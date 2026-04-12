@@ -221,3 +221,5 @@ env/
 experiments/dumps/acquired/
 *.lime
 .lime
+experiments/dumps/
+tests/fixtures/dumps/
