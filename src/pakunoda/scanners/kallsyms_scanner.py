@@ -71,6 +71,41 @@ _MAX_MARKER_VALUE = 100_000_000
 _MIN_NUM_SYMS_SCAN = 10_000    # min symbols for forward scan validation
 _MAX_RELATIVE_OFFSET = 0x1000_0000  # 256 MB
 
+# Internal upper bound on the length of a single token in
+# kallsyms_token_table.  Real kernel tokens are typically 1–6 bytes but
+# can reach ~20 bytes for long compound-literal fragments.  Keep this
+# well above config.token_max_length (12) — that config value is used
+# for other validation paths where tighter limits make sense.
+_MAX_TOKEN_BYTE_LEN: int = 31
+
+# Kernel-sized num_symbols sanity gate (analogue of KERNEL_BTF_MIN_TOTAL_SIZE).
+# Production Linux kernels export 80k–300k symbols via kallsyms; anything
+# meaningfully below 10k is almost certainly a false positive (partial
+# decode, eBPF program BTF table, fragment in page cache, etc.).  Used to
+# gate the early-exit in _scan() so that a low-quality candidate inside a
+# banner radius cannot suppress the broader fallback search — the exact
+# bug class that bit BTFScanner on ARM64 Ubuntu.
+_MIN_KERNEL_NUM_SYMBOLS = 10_000
+
+# Graduated radius search around each hint (banner or BTF). Banner, BTF,
+# and kallsyms all live in .rodata — typically within single-digit MB
+# of each other — but on ARM64 the canonical .rodata copy may be far
+# from non-canonical banner copies (printk ringbuffer, page cache), so
+# we widen progressively until a kernel-sized table appears.
+_HINT_RADII: list[int] = [
+    4 * 1024 * 1024,    # 4 MB  — typical .rodata span
+    16 * 1024 * 1024,   # 16 MB — generous .rodata + padding
+    64 * 1024 * 1024,   # 64 MB — wide .rodata + adjacent init/kallsyms
+]
+
+
+def _has_kernel_sized_kallsyms(results: list[ScanResult]) -> bool:
+    """True if any result decoded at least _MIN_KERNEL_NUM_SYMBOLS symbols."""
+    return any(
+        int(r.metadata.get("num_symbols", 0)) >= _MIN_KERNEL_NUM_SYMBOLS
+        for r in results
+    )
+
 
 def _kernel_va_min(arch: ArchDefinition) -> int:
     """Return the minimum valid kernel VA for the given architecture."""
@@ -85,8 +120,13 @@ def _all_ones(pointer_size: int) -> int:
 class KallsymsScanner(Scanner):
     """Find and decode kernel symbol tables from memory dumps."""
 
-    def __init__(self, banner_phys_hints: Sequence[int] | None = None) -> None:
+    def __init__(
+        self,
+        banner_phys_hints: Sequence[int] | None = None,
+        btf_phys_hints: Sequence[int] | None = None,
+    ) -> None:
         self._banner_hints = banner_phys_hints or []
+        self._btf_hints = btf_phys_hints or []
 
     @property
     def name(self) -> str:
@@ -105,26 +145,24 @@ class KallsymsScanner(Scanner):
         if arch is None:
             return []
 
-        # --- Phase 1: graduated-radius search around each banner hint ---
-        # Banner, BTF, and kallsyms all live in .rodata, typically within
-        # a few MB of each other.  Scanning small radii first keeps
-        # the \x00\x00 hit count well below max_results, so the fast
-        # path reliably finds the token_index.
-        _HINT_RADII = [
-            4 * 1024 * 1024,    # 4 MB — typical .rodata span
-            16 * 1024 * 1024,   # 16 MB — generous .rodata + padding
-            64 * 1024 * 1024,   # 64 MB — original radius
-        ]
+        # --- Phase 1: graduated-radius search around hints ---
+        # Both banner and BTF offsets anchor into .rodata.  BTF is the
+        # stronger anchor on ARM64 because banner appears in many non-
+        # canonical copies (printk ringbuffer, /proc/version page cache,
+        # decompression scratch area), whereas the full vmlinux BTF blob
+        # is unambiguous.  We search around both and let the sanity gate
+        # on _MIN_KERNEL_NUM_SYMBOLS reject spurious matches.
+        all_hints = sorted(set(self._banner_hints) | set(self._btf_hints))
 
         results: list[ScanResult] = []
 
         for radius in _HINT_RADII:
-            for hint in sorted(set(self._banner_hints)):
+            for hint in all_hints:
                 hint_region = ScanRegion(
                     start=max(0, hint - radius),
                     end=hint + radius,
                     alignment=4,
-                    description=f"banner-hint {radius // (1024*1024)}MB around {hint:#x}",
+                    description=f"hint {radius // (1024*1024)}MB around {hint:#x}",
                 )
                 phys_ranges = dump.format.physical_ranges()
                 for range_start, range_end in phys_ranges:
@@ -139,13 +177,19 @@ class KallsymsScanner(Scanner):
                     )
                     if result is not None:
                         results.append(result)
-                        if result.confidence >= 0.6:
+                        # Early-exit requires both high confidence AND a
+                        # kernel-sized symbol count.  Without the size gate,
+                        # a partial-decode false positive (<10k symbols)
+                        # could prematurely terminate the search and block
+                        # the broader fallback from finding the real table.
+                        if (result.confidence >= 0.6
+                                and _has_kernel_sized_kallsyms([result])):
                             return results[:3]
-            if results:
-                break  # found at this radius, skip wider
+            if _has_kernel_sized_kallsyms(results):
+                break  # kernel-sized table found at this radius — done
 
         # --- Phase 2: fall back to arch regions with slow path ---
-        if not results:
+        if not _has_kernel_sized_kallsyms(results):
             for region in list(arch.kallsyms_scan_regions):
                 phys_ranges = dump.format.physical_ranges()
                 for range_start, range_end in phys_ranges:
@@ -159,7 +203,8 @@ class KallsymsScanner(Scanner):
                     )
                     if result is not None:
                         results.append(result)
-                        if result.confidence >= 0.6:
+                        if (result.confidence >= 0.6
+                                and _has_kernel_sized_kallsyms([result])):
                             results.sort(key=lambda r: r.confidence, reverse=True)
                             return results[:3]
 
@@ -305,9 +350,10 @@ class KallsymsScanner(Scanner):
                 token_index_phys, token_table_phys,
             )
 
-            # Cross-validate tokens[0] length against token_index
-            if values[1] != len(tokens[0]) + 1:
-                continue
+            # Note: we deliberately do NOT enforce
+            #   values[1] == len(tokens[0]) + 1
+            # Tokens in kallsyms_token_table may suffix-share, so the step
+            # from values[0]=0 to values[1] can exceed len(token[0])+1.
 
             # Decode symbols using the existing method
             symbols = self._try_decode_symbols(
@@ -370,19 +416,29 @@ class KallsymsScanner(Scanner):
         if values[0] != 0:
             return False, values
 
-        # Second value = length of first token + 1 (null terminator)
-        if not (1 <= values[1] <= 15):
+        # Second value = length of first token + 1 (null terminator).
+        # First tokens are invariably short (1-6 chars), but allow 1..31
+        # to cover future compression variants.
+        if not (1 <= values[1] <= 31):
             return False, values
 
-        # Last value = total table size (typically 300-2000 bytes)
-        if not (300 <= values[255] <= 2000):
+        # Last value = total table size. Observed range across kernels:
+        #   ~400 bytes (minimal embedded kernels) to ~3000 bytes (full distro).
+        # Ubuntu 24.04 aarch64 6.8.0-106 has last_val=966, fits in old bound.
+        # Ubuntu x86_64 5.15+ can have last_val up to ~2500. Widen bounds.
+        if not (200 <= values[255] <= 4000):
             return False, values
 
-        # Monotonically non-decreasing, no single step > 20 bytes
+        # Strictly monotonically increasing (each token is >= 2 bytes:
+        # at least 1 char + null terminator).
+        # Max per-step upper bound: real kernel token_tables include a
+        # few long "compound" tokens (e.g. 'nd_literal.1' + padding) —
+        # observed max on Ubuntu 6.8 aarch64 is 22, on x86_64 is ~18.
+        # Use 48 as a safe ceiling: well above any observed real token,
+        # still tight enough to reject unstructured data with random jumps.
         for i in range(1, 256):
-            if values[i] < values[i - 1]:
-                return False, values
-            if values[i] - values[i - 1] > 20:
+            diff = values[i] - values[i - 1]
+            if diff < 1 or diff > 48:
                 return False, values
 
         return True, values
@@ -404,48 +460,68 @@ class KallsymsScanner(Scanner):
         """
         last_offset = values[255]
 
-        for gap in range(0, 8):  # alignment padding between table and index
+        # kallsyms_token_table uses suffix-sharing: token[i+1] may start
+        # inside token[i]'s byte range, so tokens can overlap.  Reconstruct
+        # by direct lookup at values[i] rather than walking sequentially
+        # (the old "p += null + 1" approach breaks on overlap, producing
+        # len(tokens)<256 on any kernel with shared-suffix tokens — which
+        # includes Ubuntu 6.8 aarch64 where tokens like 'pound_literal.1'
+        # and 'nd_literal.1' share the same byte sequence).
+        #
+        # Multiple (gap, extra) pairs can yield 256 "valid" tokens at
+        # different table_start positions — but only ONE gives the real
+        # token_table.  The wrong positions typically produce many empty
+        # (single-null) tokens, so we score candidates by total non-empty
+        # content length and return the highest-scoring one.
+        best: tuple[list[str], int, int] | None = None
+        # extra upper bound widened: some kernels have a last token up to
+        # ~16 bytes long (e.g. 'compound_literal.1') so we need to try
+        # enough values here; keep gap wider to cover alignment padding.
+        for gap in range(0, 16):
             table_end = index_offset_in_data - gap
 
-            for extra in range(1, config.token_max_length + 2):
+            for extra in range(1, 32):
                 total_size = last_offset + extra
                 table_start = table_end - total_size
                 if table_start < 0:
                     continue
 
-                # Parse 256 tokens, cross-validating offsets against values[i]
                 tokens: list[str] = []
-                p = table_start
                 valid = True
                 for i in range(KALLSYMS_TOKEN_COUNT):
-                    # Cross-validate: current position must match index
-                    if (p - table_start) != values[i]:
+                    p = table_start + values[i]
+                    if p < 0 or p >= table_end:
                         valid = False
                         break
-
-                    null = data[p:table_end].find(b"\x00")
-                    if null < 0 or null > config.token_max_length:
+                    scan_end = min(p + _MAX_TOKEN_BYTE_LEN + 1, table_end)
+                    null_rel = data[p:scan_end].find(b"\x00")
+                    if null_rel < 0:
                         valid = False
                         break
-
-                    if null > 0:
-                        chunk = data[p : p + null]
+                    if null_rel > 0:
+                        chunk = data[p : p + null_rel]
                         if len(chunk.translate(None, _NON_PRINTABLE)) != len(chunk):
                             valid = False
                             break
-
-                    tokens.append(data[p : p + null].decode("ascii"))
-                    p = p + null + 1
+                    tokens.append(data[p : p + null_rel].decode("ascii"))
 
                 if not valid or len(tokens) != KALLSYMS_TOKEN_COUNT:
                     continue
 
-                # Heuristic: must contain "_" and lowercase letters
                 all_chars = "".join(tokens)
-                if "_" in all_chars and any(c.islower() for c in all_chars):
-                    return tokens, table_start
+                if "_" not in all_chars or not any(c.islower() for c in all_chars):
+                    continue
 
-        return None, 0
+                # Score by total content length — the CORRECT table_start
+                # has the longest token content because wrong alignments
+                # produce many degenerate empty or 1-char tokens.
+                score = len(all_chars)
+                if best is None or score > best[1]:
+                    best = (tokens, score, table_start)
+
+        if best is None:
+            return None, 0
+        return best[0], best[2]
 
     def _find_token_table_in_chunk(
         self,
@@ -665,27 +741,44 @@ class KallsymsScanner(Scanner):
         except Exception:
             return 0
 
-        count = 0
-        pos = read_size - 4
-        prev_val = float("inf")
-        while pos >= 0:
-            val = struct.unpack_from(f"{endian}I", data, pos)[0]
-            if val > prev_val or val >= _MAX_MARKER_VALUE:
-                break
-            if count > 0:
-                diff = prev_val - val
-                # Each 256-symbol block: min ~256 bytes, max ~1MB compressed
-                if diff < _MIN_MARKER_DIFF or diff > _MAX_MARKER_DIFF:
+        # The scanner used to assume kallsyms_markers ends IMMEDIATELY before
+        # token_table, but real kernels insert alignment padding between
+        # the end of the u32 markers array and the start of token_table
+        # (observed: 9 bytes on Ubuntu 6.8 aarch64, due to token_table's
+        # natural alignment).  Try each possible alignment gap and accept
+        # the first walk that produces a plausible marker array ending
+        # at the canonical first value of 0.
+        best_count = 0
+        self._last_markers_gap = 0  # bytes between markers_end and token_table
+        # Try byte-level alignment gaps: token_table has char alignment
+        # so markers_end can sit at any byte offset before it (up to 63
+        # bytes of padding, though in practice <16 is typical; observed
+        # 9 bytes on Ubuntu 6.8 aarch64).
+        for gap in range(0, 64):
+            pos = read_size - 4 - gap
+            if pos < 0:
+                continue
+            count = 0
+            prev_val = float("inf")
+            while pos >= 0:
+                val = struct.unpack_from(f"{endian}I", data, pos)[0]
+                if val > prev_val or val >= _MAX_MARKER_VALUE:
                     break
-            prev_val = val
-            count += 1
-            pos -= 4
+                if count > 0:
+                    diff = prev_val - val
+                    # Each 256-symbol block: min ~256 bytes, max ~1MB compressed
+                    if diff < _MIN_MARKER_DIFF or diff > _MAX_MARKER_DIFF:
+                        break
+                prev_val = val
+                count += 1
+                pos -= 4
+            # Accept walks that reached marker[0] == 0 and saw enough entries.
+            # Minimum 50 markers == 12,800 symbols, well below any real kernel.
+            if count >= 50 and prev_val == 0 and count > best_count:
+                best_count = count
+                self._last_markers_gap = gap
 
-        # First marker must be 0 (offset of first symbol = start of names)
-        if count > 0 and prev_val != 0:
-            return 0
-
-        return count
+        return best_count
 
     def _compute_num_syms_candidates(
         self,
@@ -703,8 +796,12 @@ class KallsymsScanner(Scanner):
         Returns list of (num_syms_value, num_syms_phys_addr) candidates,
         ordered from closest-to-expected position outward.
         """
+        # Account for alignment padding between markers_end and token_table.
+        # _count_markers stashes the detected gap on self; fall back to 0 if
+        # this is called without a prior _count_markers invocation.
+        gap = getattr(self, "_last_markers_gap", 0)
         markers_size = markers_count * 4
-        markers_start = token_table_phys - markers_size
+        markers_start = token_table_phys - gap - markers_size
 
         # Read markers array (few KB, not 32MB)
         try:
@@ -747,8 +844,12 @@ class KallsymsScanner(Scanner):
         expected_min = max(markers_count * 256 - 255, 1000)
         expected_max = markers_count * 256
 
+        # num_syms is a 4-byte-aligned u32 in PHYSICAL memory. The window
+        # start (search_start) may not itself be 4-byte aligned, so iterate
+        # at phys-aligned offsets within the window.
         candidates: list[tuple[int, int]] = []
-        for off in range(0, min(len(window) - 3, len(window)), 4):
+        align_skew = (-search_start) & 3
+        for off in range(align_skew, len(window) - 3, 4):
             val = struct.unpack_from(f"{endian}I", window, off)[0]
             if expected_min <= val <= expected_max:
                 candidates.append((val, search_start + off))
@@ -809,12 +910,19 @@ class KallsymsScanner(Scanner):
                 if len(small_data) < 8:
                     continue
 
-                names_start = 4
-                names_start = ((names_start + 7) // 8) * 8
-
-                decoded, resume_pos = self._decode_first_n_symbols(
-                    small_data, names_start, tokens, min(1000, num_syms)
-                )
+                # kallsyms_names is .balign 8-aligned in the linker script,
+                # so 4 bytes of zero padding typically follow the u32
+                # kallsyms_num_syms before names begin (observed on
+                # Ubuntu 6.8 aarch64).  Try both names_start = 4 and 8
+                # to cover distros that drop the alignment directive.
+                decoded = None
+                resume_pos = 0
+                for names_start in (8, 4):
+                    decoded, resume_pos = self._decode_first_n_symbols(
+                        small_data, names_start, tokens, min(1000, num_syms)
+                    )
+                    if decoded:
+                        break
                 if not decoded:
                     continue
 

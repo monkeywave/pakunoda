@@ -266,11 +266,19 @@ class Pipeline:
                     ver = str(sr.metadata.get("kernel_version", ""))
                     if ver not in version_hints:
                         version_hints[ver] = sr.offset
+            # Use BTF candidate offsets as additional search anchors.
+            # On ARM64 with full physical KASLR the canonical .rodata can
+            # sit hundreds of MB away from any non-canonical banner copy,
+            # so banner hints alone miss kallsyms. The vmlinux BTF blob
+            # is unambiguous and co-located with kallsyms in .rodata, so
+            # it's a much stronger anchor.
+            btf_phys_hints = [sr.offset for sr in btf_results]
             symbols: dict[str, int] = {}
             t0 = time.monotonic()
             try:
                 kallsyms_scanner = KallsymsScanner(
                     banner_phys_hints=list(version_hints.values()),
+                    btf_phys_hints=btf_phys_hints,
                 )
                 if kallsyms_scanner.can_run(dump, arch):
                     kallsyms_results = kallsyms_scanner.scan(dump, arch, config)
