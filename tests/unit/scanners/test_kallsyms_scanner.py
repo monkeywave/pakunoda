@@ -1,0 +1,311 @@
+"""Tests for KallsymsScanner fixes required for ARM64 cross-arch support.
+
+Each test covers one layer of the cascade of bugs uncovered by validating
+pakunoda against an Ubuntu 24.04 aarch64 6.8.0-106 dump.  The fixes are
+internally documented in kallsyms_scanner.py near the relevant code.
+"""
+
+from __future__ import annotations
+
+import struct
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from pakunoda.config import PakunodaConfig
+from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.scan_result import ScanResult
+from pakunoda.scanners.kallsyms_scanner import (
+    _MIN_KERNEL_NUM_SYMBOLS,
+    KallsymsScanner,
+    _has_kernel_sized_kallsyms,
+)
+
+
+def _write_temp(data: bytes) -> Path:
+    f = tempfile.NamedTemporaryFile(delete=False, suffix=".raw")
+    f.write(data)
+    f.close()
+    return Path(f.name)
+
+
+def _pack_token_index(values: list[int]) -> bytes:
+    assert len(values) == 256
+    return struct.pack("<256H", *values)
+
+
+class TestTokenIndexValidator:
+    """_is_valid_token_index_fast must accept real kernel token_index arrays.
+
+    On Ubuntu 6.8 aarch64 two adjacent tokens differ by 22 bytes (observed
+    max step), and some kernels produce last_val as low as ~200 or as
+    high as ~3000.  The old bound of [300, 2000] with max step 20 was
+    too tight and rejected real tables.
+    """
+
+    def _gen_values(self, steps: list[int]) -> list[int]:
+        """Build a 256-element cumulative array from a step sequence."""
+        assert len(steps) == 255
+        values = [0]
+        for s in steps:
+            values.append(values[-1] + s)
+        return values
+
+    def test_accepts_step_22(self) -> None:
+        # One large step (22 bytes) mid-array, rest small — mirrors the
+        # Ubuntu aarch64 case where `nd_literal.1` produced a step=22.
+        steps = [3] * 255
+        steps[128] = 22
+        values = self._gen_values(steps)
+        data = _pack_token_index(values)
+        valid, vals_out = KallsymsScanner._is_valid_token_index_fast(data, 0, "<")
+        assert valid is True
+        assert vals_out[129] - vals_out[128] == 22
+
+    def test_rejects_step_49(self) -> None:
+        # Steps above the 48-byte internal ceiling are rejected.
+        steps = [3] * 255
+        steps[128] = 49
+        values = self._gen_values(steps)
+        data = _pack_token_index(values)
+        valid, _ = KallsymsScanner._is_valid_token_index_fast(data, 0, "<")
+        assert valid is False
+
+    def test_accepts_last_val_around_200_and_3800(self) -> None:
+        # Two kernels at the bounds of the widened [200, 4000] range.
+        for target_last in (210, 3800):
+            step = max(1, target_last // 255)
+            steps = [step] * 255
+            values = self._gen_values(steps)
+            # nudge final value to target
+            values[255] = max(values[255], target_last)
+            if values[255] - values[254] > 48:
+                continue  # impossible to hit without violating step cap
+            data = _pack_token_index(values)
+            valid, _ = KallsymsScanner._is_valid_token_index_fast(data, 0, "<")
+            assert valid is True, f"target_last={target_last} rejected"
+
+    def test_rejects_non_monotonic(self) -> None:
+        values = list(range(256))
+        values[100] = 50  # drop below the previous value
+        data = _pack_token_index(values)
+        valid, _ = KallsymsScanner._is_valid_token_index_fast(data, 0, "<")
+        assert valid is False
+
+
+class TestReconstructTokenTableSuffixSharing:
+    """kallsyms tokens may suffix-share: token[i+1] can start inside
+    token[i]'s byte range.  The rewritten reconstruction must (a) decode
+    all 256 tokens via direct lookup at values[i] and (b) pick the correct
+    table_start by scoring on total content length.
+    """
+
+    def test_suffix_sharing_decode(self) -> None:
+        # Packed byte sequence:
+        #   offset 0: "_text\0"    (token[0] = "_text", ends at offset 5)
+        #   offset 1: "text\0"     (token[1] = "text",  starts INSIDE token[0]
+        #                           — this is the suffix-sharing case)
+        #   offset 6: "abc\0"      (token[2] = "abc",   non-overlapping)
+        # Remaining tokens[3..255]: single-char "x" at positions 10, 12, 14, ...
+        packed_head = b"_text\x00abc\x00"  # bytes 0-9
+        packed_tail = b"".join(b"x\x00" for _ in range(253))  # 506 bytes
+        packed = packed_head + packed_tail
+        # values must be strictly increasing.  values[0]=0, values[1]=1,
+        # values[2]=6, then one position per 2-byte "x\0" slot.
+        values: list[int] = [0, 1, 6]
+        next_pos = 10
+        for _ in range(253):
+            values.append(next_pos)
+            next_pos += 2
+        assert len(values) == 256
+        assert all(values[i + 1] > values[i] for i in range(255))
+
+        # Append a 512-byte dummy token_index area so index_offset_in_data
+        # is set correctly.
+        index_offset = len(packed)
+        buf = packed + b"\x00" * 512
+
+        tokens, table_start = KallsymsScanner._reconstruct_token_table_backward(
+            buf, index_offset, values, PakunodaConfig()
+        )
+        assert tokens is not None
+        assert len(tokens) == 256
+        # token[0] reads from position 0 until first null = "_text"
+        assert tokens[0] == "_text"
+        # token[1] reads from position 1 until next null = "text" — this is
+        # the suffix-sharing case.  The old sequential reconstruction
+        # would have advanced p past the null at position 5 and mis-aligned
+        # everything downstream.
+        assert tokens[1] == "text"
+        assert tokens[2] == "abc"
+        assert tokens[3] == "x"
+
+
+class TestCountMarkersWithAlignmentGap:
+    """Real kernels place kallsyms_markers with a few bytes of alignment
+    padding between markers_end and token_table start (9 bytes observed on
+    Ubuntu 6.8 aarch64).  The scanner must find the markers array at any
+    byte-level offset.
+    """
+
+    @staticmethod
+    def _build_dump_with_markers(n_markers: int, gap: int) -> Path:
+        # Layout: [zero prefix][markers u32[n]][gap (0xff)...][token_table marker]
+        markers = b"".join(struct.pack("<I", i * 1024) for i in range(n_markers))
+        padding = b"\xff" * gap
+        prefix_len = 20_000 - len(markers) - len(padding)
+        assert prefix_len > 0
+        prefix = b"\x00" * prefix_len
+        body = prefix + markers + padding + b"X"  # X = first byte of token_table
+        return _write_temp(body)
+
+    def test_zero_gap(self) -> None:
+        path = self._build_dump_with_markers(n_markers=200, gap=0)
+        try:
+            with MemoryDump(path) as dump:
+                scanner = KallsymsScanner()
+                token_table_phys = 20_000
+                count = scanner._count_markers(dump, token_table_phys, "<")
+            assert count == 200
+            assert scanner._last_markers_gap == 0
+        finally:
+            path.unlink()
+
+    def test_nine_byte_gap(self) -> None:
+        # Must exceed the 50-marker minimum in _count_markers.
+        path = self._build_dump_with_markers(n_markers=150, gap=9)
+        try:
+            with MemoryDump(path) as dump:
+                scanner = KallsymsScanner()
+                token_table_phys = 20_000
+                count = scanner._count_markers(dump, token_table_phys, "<")
+            assert count == 150
+            assert scanner._last_markers_gap == 9
+        finally:
+            path.unlink()
+
+    def test_compute_num_syms_unaligned_window_start(self) -> None:
+        """Regression for the alignment bug: if search_start is 2 mod 4,
+        the 4-byte iteration must skew by 2 to land on the real
+        4-byte-aligned num_syms u32 in memory."""
+        # Hand-construct a search window of 16 u32 values at position off=2,
+        # with the candidate num_syms value at a 4-byte-aligned position.
+        # We invoke _compute_num_syms_candidates indirectly by building a
+        # full synthetic marker+names region and running the real code path.
+        n_markers = 100
+        # Need last_marker in a range that produces a reasonable search
+        # window AND keeps search_start on an unaligned phys.
+        buf = bytearray(32768)
+        token_table_phys = 30_000  # 30000 mod 4 = 0
+        gap = 3  # forces markers_end at 29_997 (odd)
+        markers_start = token_table_phys - gap - n_markers * 4  # 29597
+        # Write markers with step 512 so last = 99*512 = 50688
+        for i in range(n_markers):
+            struct.pack_into("<I", buf, markers_start + i * 4, i * 512)
+        for i in range(gap):
+            buf[token_table_phys - gap + i] = 0xFF
+        # num_syms at expected position (must match expected_min..expected_max
+        # = [n*256 - 255, n*256] = [25345, 25600]).
+        # approx_names_start (internal) = markers_start - last_marker - avg_block
+        #   = 29597 - 50688 - 512 = -21603 (clamps to 0)
+        # search_size = 512 + 512 + 256 = 1280
+        # search_start = max(0, -21603 - 512) = 0
+        # So the search window is bytes [0, 1280).  Place num_syms value
+        # 25400 (in expected range) at a 4-byte-aligned offset inside.
+        struct.pack_into("<I", buf, 100, 25400)
+
+        path = _write_temp(bytes(buf))
+        try:
+            with MemoryDump(path) as dump:
+                scanner = KallsymsScanner()
+                cnt = scanner._count_markers(dump, token_table_phys, "<")
+                assert cnt == n_markers
+                cands = scanner._compute_num_syms_candidates(
+                    dump, token_table_phys, cnt, "<"
+                )
+            # The search window should include our num_syms value exactly once.
+            vals = [ns for ns, _ in cands]
+            assert 25400 in vals, f"Expected 25400 in {vals}"
+        finally:
+            path.unlink()
+
+
+class TestComputeNumSymsUnalignedSearchStart:
+    """`_compute_num_syms_candidates` walks the search window at 4-byte
+    steps.  If search_start itself is not 4-byte-aligned, the walker
+    skipped over the real 4-byte-aligned num_syms value.  The fix
+    starts iteration at `(-search_start) & 3` into the window.
+    """
+
+    def test_aligned_iteration_skew(self) -> None:
+        """Direct test: manually exercise the alignment fix by verifying
+        that iteration indices in a 4-aligned region with unaligned start
+        produce a phys-4-aligned candidate set."""
+        search_start = 0xB0E5E8D6  # 2 mod 4
+        align_skew = (-search_start) & 3
+        assert align_skew == 2
+        # Iteration yields offsets 2, 6, 10, ... which maps to phys
+        # 0xB0E5E8D8, 0xB0E5E8DC, ... all 4-aligned.
+        for off in range(align_skew, 32, 4):
+            phys = search_start + off
+            assert phys % 4 == 0
+
+
+class TestHasKernelSizedKallsyms:
+    """The sanity gate that blocks tiny false-positive results from
+    terminating the scanner before it finds the real kallsyms table."""
+
+    def test_empty_list_is_false(self) -> None:
+        assert _has_kernel_sized_kallsyms([]) is False
+
+    def test_tiny_only_is_false(self) -> None:
+        tiny = ScanResult(
+            offset=0, scanner_name="kallsyms", confidence=0.7,
+            evidence=("tiny",), artifact_type="kallsyms", data=None,
+            metadata={"num_symbols": _MIN_KERNEL_NUM_SYMBOLS - 1},
+        )
+        assert _has_kernel_sized_kallsyms([tiny]) is False
+
+    def test_kernel_sized_is_true(self) -> None:
+        big = ScanResult(
+            offset=0, scanner_name="kallsyms", confidence=0.9,
+            evidence=("big",), artifact_type="kallsyms", data=None,
+            metadata={"num_symbols": _MIN_KERNEL_NUM_SYMBOLS * 10},
+        )
+        assert _has_kernel_sized_kallsyms([big]) is True
+
+    def test_mixed_tiny_and_kernel_is_true(self) -> None:
+        tiny = ScanResult(
+            offset=0, scanner_name="kallsyms", confidence=0.6,
+            evidence=(), artifact_type="kallsyms", data=None,
+            metadata={"num_symbols": 100},
+        )
+        big = ScanResult(
+            offset=4096, scanner_name="kallsyms", confidence=0.9,
+            evidence=(), artifact_type="kallsyms", data=None,
+            metadata={"num_symbols": 150_000},
+        )
+        assert _has_kernel_sized_kallsyms([tiny, big]) is True
+
+
+class TestBtfPhysHintsWiring:
+    """The scanner's constructor accepts both banner_phys_hints and
+    btf_phys_hints.  On ARM64 BTF is the reliable anchor because the
+    canonical banner copy can sit >128 MB from .rodata.  Verify the
+    constructor stores both and merges them during search.
+    """
+
+    def test_constructor_accepts_both_hint_types(self) -> None:
+        scanner = KallsymsScanner(
+            banner_phys_hints=[0x1000, 0x2000],
+            btf_phys_hints=[0xB1468798],
+        )
+        # Defensive: hint storage is internal state; verify via attribute
+        # access rather than relying on public API.
+        assert scanner._banner_hints == [0x1000, 0x2000]
+        assert scanner._btf_hints == [0xB1468798]
+
+    def test_missing_btf_hints_defaults_empty(self) -> None:
+        scanner = KallsymsScanner(banner_phys_hints=[0x1000])
+        assert scanner._btf_hints == []

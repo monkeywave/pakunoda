@@ -25,7 +25,7 @@ from pakunoda.core.constants import (
 )
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
-from pakunoda.scanners.base import Scanner
+from pakunoda.scanners.base import Scanner, has_min_metadata_value
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +44,7 @@ _BANNER_RADII: list[int] = [
 
 def _has_kernel_sized_btf(results: list[ScanResult]) -> bool:
     """Return True if any result looks like a vmlinux BTF, not a program BTF."""
-    return any(
-        int(r.metadata.get("total_size", 0)) >= KERNEL_BTF_MIN_TOTAL_SIZE
-        for r in results
-    )
+    return has_min_metadata_value(results, "total_size", KERNEL_BTF_MIN_TOTAL_SIZE)
 
 
 class BTFScanner(Scanner):

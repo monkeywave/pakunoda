@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave
 from pakunoda.config import PakunodaConfig
@@ -12,6 +13,18 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 
 logger = logging.getLogger(__name__)
+
+
+def has_min_metadata_value(
+    results: Iterable[ScanResult], key: str, threshold: int
+) -> bool:
+    """Return True if any result's ``metadata[key]`` meets ``threshold``.
+
+    Shared sanity-gate used by scanners to reject tiny false-positive
+    artifacts (e.g. eBPF program BTFs < 256 KB, or kallsyms fragments
+    with < 10k symbols) without stopping a broader fallback search.
+    """
+    return any(int(r.metadata.get(key, 0)) >= threshold for r in results)
 
 
 class Scanner(ABC):

@@ -1,0 +1,268 @@
+{
+  "total_profiles_scored": 8587,
+  "ground_truth_version": "",
+  "ground_truth_rank": 1,
+  "ground_truth_equivalence_class_rank": 1,
+  "ground_truth_score": 51.089285714285715,
+  "best_score": 51.089285714285715,
+  "best_version": "4.4.0-1001-aws",
+  "top_20": [
+    {
+      "rank": 1,
+      "kernel_version": "4.4.0-1001-aws",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1001-aws_4.4.0-1001.10_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 2,
+      "kernel_version": "4.4.0-1003-aws",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1003-aws_4.4.0-1003.12_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 3,
+      "kernel_version": "4.4.0-1003-gke",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1003-gke_4.4.0-1003.3_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 4,
+      "kernel_version": "4.4.0-1004-aws",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1004-aws_4.4.0-1004.13_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 5,
+      "kernel_version": "4.4.0-1005-gke",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1005-gke_4.4.0-1005.6_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 6,
+      "kernel_version": "4.4.0-1006-gke",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1006-gke_4.4.0-1006.6_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 7,
+      "kernel_version": "4.4.0-1007-aws",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1007-aws_4.4.0-1007.16_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 8,
+      "kernel_version": "4.4.0-1008-gke",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1008-gke_4.4.0-1008.8_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 9,
+      "kernel_version": "4.4.0-1009-aws",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1009-aws_4.4.0-1009.18_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 10,
+      "kernel_version": "4.4.0-1009-gke",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1009-gke_4.4.0-1009.9_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 11,
+      "kernel_version": "4.4.0-101-generic",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-101-generic_4.4.0-101.124_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 12,
+      "kernel_version": "4.4.0-101-lowlatency",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-101-lowlatency_4.4.0-101.124_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 13,
+      "kernel_version": "4.4.0-1010-gke",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1010-gke_4.4.0-1010.10_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 14,
+      "kernel_version": "4.4.0-1011-aws",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1011-aws_4.4.0-1011.20_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 15,
+      "kernel_version": "4.4.0-1012-aws",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1012-aws_4.4.0-1012.21_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 16,
+      "kernel_version": "4.4.0-1012-gke",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1012-gke_4.4.0-1012.12_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 17,
+      "kernel_version": "4.4.0-1013-gke",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1013-gke_4.4.0-1013.13_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 18,
+      "kernel_version": "4.4.0-1014-gke",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1014-gke_4.4.0-1014.14_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 19,
+      "kernel_version": "4.4.0-1016-aws",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1016-aws_4.4.0-1016.25_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    },
+    {
+      "rank": 20,
+      "kernel_version": "4.4.0-1016-gke",
+      "distro": "unknown",
+      "filename": "Ubuntu_4.4.0-1016-gke_4.4.0-1016.16_amd64.json.xz",
+      "total_score": 51.089285714285715,
+      "num_fields": 69,
+      "match_count": 34,
+      "partial_count": 33,
+      "mismatch_count": 2,
+      "struct_size": 896
+    }
+  ],
+  "baselines": {
+    "banner_match": {
+      "candidates": 8587,
+      "ground_truth_found": true,
+      "elapsed_s": 0.0
+    },
+    "version_prefix": {
+      "candidates": 8587,
+      "ground_truth_found": true,
+      "elapsed_s": 0.001
+    },
+    "struct_size": {
+      "candidates": 0,
+      "ground_truth_found": false,
+      "elapsed_s": 124.472
+    }
+  }
+}
