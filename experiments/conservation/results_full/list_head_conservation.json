@@ -1,0 +1,94 @@
+{
+  "struct_name": "list_head",
+  "scores": [
+    {
+      "field_name": "next",
+      "presence_ratio": 1.0,
+      "type_stability": 1.0,
+      "majority_type": "P",
+      "offset_mean": 0.0,
+      "offset_std": 0.0,
+      "offset_cv": 0.0,
+      "majority_size": 8,
+      "size_stability": 1.0,
+      "conservation_tier": "core"
+    },
+    {
+      "field_name": "prev",
+      "presence_ratio": 1.0,
+      "type_stability": 1.0,
+      "majority_type": "P",
+      "offset_mean": 8.0,
+      "offset_std": 0.0,
+      "offset_cv": 0.0,
+      "majority_size": 8,
+      "size_stability": 1.0,
+      "conservation_tier": "core"
+    }
+  ],
+  "summary": {
+    "total_columns": 2,
+    "tier_counts": {
+      "core": 2,
+      "stable": 0,
+      "variable": 0,
+      "rare": 0
+    },
+    "anchors": [
+      "next",
+      "prev"
+    ],
+    "top_conserved": [
+      {
+        "field_name": "next",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "P",
+        "offset_mean": 0.0,
+        "offset_std": 0.0,
+        "offset_cv": 0.0,
+        "majority_size": 8,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "prev",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "P",
+        "offset_mean": 8.0,
+        "offset_std": 0.0,
+        "offset_cv": 0.0,
+        "majority_size": 8,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      }
+    ],
+    "most_variable": [
+      {
+        "field_name": "next",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "P",
+        "offset_mean": 0.0,
+        "offset_std": 0.0,
+        "offset_cv": 0.0,
+        "majority_size": 8,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "prev",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "P",
+        "offset_mean": 8.0,
+        "offset_std": 0.0,
+        "offset_cv": 0.0,
+        "majority_size": 8,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      }
+    ]
+  }
+}

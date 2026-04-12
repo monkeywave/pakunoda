@@ -1,0 +1,123 @@
+"""Linux banner scanner with Android GKI detection.
+
+Finds 'Linux version X.Y.Z ...' strings in memory dumps.
+Also detects Android GKI kernels from the banner pattern.
+"""
+
+from __future__ import annotations
+
+import re
+
+from pakunoda.arch.base import ArchDefinition, ScanRegion, ScannerWave
+from pakunoda.arch.detection import detect_android_gki, detect_arch_from_banner
+from pakunoda.config import PakunodaConfig
+from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.scan_result import ScanResult
+from pakunoda.scanners.base import Scanner
+
+# Pattern matches: Linux version 6.1.0-21-amd64 (...) #1 SMP ...
+_BANNER_PATTERN = rb"Linux version (\d+\.\d+\.\d+[^\x00\n]{0,256})"
+_BANNER_RE = re.compile(_BANNER_PATTERN)
+
+# Kernel version extraction
+_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
+
+
+class LinuxBannerScanner(Scanner):
+    """Scan for Linux kernel banner strings.
+
+    The banner is always present in every Linux kernel and provides:
+    - Exact kernel version
+    - Compiler information (useful for arch detection)
+    - Android GKI version (if applicable)
+    """
+
+    @property
+    def name(self) -> str:
+        return "linux_banner"
+
+    @property
+    def wave(self) -> ScannerWave:
+        return ScannerWave.DISCOVERY
+
+    def _scan(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition | None,
+        config: PakunodaConfig,
+    ) -> list[ScanResult]:
+        # Use C-speed mmap.find() to locate "Linux version " prefixes,
+        # then apply regex only at the ~10 match locations.
+        regions = [
+            ScanRegion(start=s, end=e, alignment=1, description="banner")
+            for s, e in dump.format.physical_ranges()
+        ]
+        offsets = dump.scan_pattern(b"Linux version ", regions, max_results=64)
+
+        results = [
+            r for off in offsets if (r := self._extract_at(dump, off)) is not None
+        ]
+        results.sort(key=lambda r: r.confidence, reverse=True)
+        return results
+
+    def _extract_at(
+        self, dump: MemoryDump, phys_addr: int
+    ) -> ScanResult | None:
+        """Extract and validate a banner at a known physical address."""
+        try:
+            chunk = dump.read_chunk(phys_addr, 512)
+        except Exception:
+            return None
+
+        match = _BANNER_RE.match(chunk)
+        if not match:
+            return None
+
+        banner_bytes = match.group(0)
+        banner_text = banner_bytes.decode("ascii", errors="replace")
+        evidence, metadata = self._build_evidence(match, banner_text)
+
+        confidence = min(0.5 + 0.1 * len(evidence), 0.99)
+        return ScanResult(
+            offset=phys_addr,
+            scanner_name=self.name,
+            confidence=confidence,
+            evidence=tuple(evidence),
+            artifact_type="banner",
+            data=banner_bytes,
+            metadata=metadata,
+        )
+
+    def _build_evidence(
+        self, match: re.Match[bytes], banner_text: str
+    ) -> tuple[list[str], dict[str, object]]:
+        """Build evidence list and metadata from a banner match."""
+        evidence = ["pattern_match"]
+        metadata: dict[str, object] = {
+            "banner_text": banner_text,
+            "banner_bytes": match.group(0),
+        }
+
+        version_match = _VERSION_RE.match(
+            match.group(1).decode("ascii", errors="replace")
+        )
+        if version_match:
+            metadata["kernel_version"] = version_match.group(0)
+            evidence.append("version_parsed")
+
+        detected_arch = detect_arch_from_banner(banner_text)
+        if detected_arch:
+            metadata["detected_arch"] = detected_arch.name
+            evidence.append("arch_detected")
+
+        gki_info = detect_android_gki(banner_text)
+        if gki_info:
+            metadata.update(gki_info)
+            evidence.append("android_gki")
+
+        if len(match.group(0)) >= 150:
+            evidence.append("long_banner")
+        if len(match.group(0)) >= 250:
+            evidence.append("full_banner")
+
+        return evidence, metadata

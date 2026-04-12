@@ -1,0 +1,22 @@
+[
+  {
+    "struct_name": "task_struct",
+    "old_threshold": 49.6,
+    "new_ga_threshold": 3889.269001274396,
+    "new_tc_threshold": 3889.269001274396,
+    "new_nc_threshold": 3889.269001274396,
+    "old_gumbel_lambda": 0.6728456902523436,
+    "old_gumbel_mu": 16.649790773734782,
+    "new_gumbel_lambda": 0.0009191819564442952,
+    "new_gumbel_mu": 2320.2705732430577,
+    "total_hits": 1493,
+    "tp_count": 1,
+    "fp_count": 1492,
+    "old_pass": 1491,
+    "old_fp_pass": 1490,
+    "new_pass": 63,
+    "new_fp_pass": 62,
+    "old_precision": 0.0006706908115358819,
+    "new_precision": 0.015873015873015872
+  }
+]

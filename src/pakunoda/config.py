@@ -1,0 +1,53 @@
+"""Pakunoda configuration."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class PakunodaConfig:
+    """Immutable configuration for a pakunoda extraction run."""
+
+    # Architecture: "auto", "x86_64", or "aarch64"
+    arch: str = "auto"
+
+    # Maximum wall-clock seconds for the full scan pipeline
+    scan_timeout_seconds: float = 300.0
+
+    # Cap on number of candidate offsets returned per scanner
+    max_scan_results_per_scanner: int = 1024
+
+    # BTF blob size limits (bytes)
+    min_btf_size_bytes: int = 1024
+    max_btf_size_bytes: int = 33_554_432  # 32 MB
+
+    # Kallsyms num_syms valid range
+    kallsyms_num_syms_min: int = 1_000
+    kallsyms_num_syms_max: int = 1_000_000
+
+    # Kallsyms token table constraints
+    token_max_length: int = 12  # kernel MAX_TOK_SIZE = 11 + null
+    token_table_max_size: int = 8192
+
+    # Output options
+    output_compress: bool = False  # xz compression for ISF output
+    output_indent: int = 2  # JSON indentation (0 for compact)
+
+    # Skip BTF scanning — forces the no-BTF fallback path
+    # (profile selection via struct detection). For testing and for
+    # dumps from pre-5.2 kernels without embedded BTF.
+    skip_btf: bool = False
+
+    # Research mode: frozenset of enabled algorithm CLI names.
+    # Empty frozenset = research mode disabled.
+    research_algorithms: frozenset[str] = frozenset()
+
+    @property
+    def research_enabled(self) -> bool:
+        """True when any research algorithms are active."""
+        return len(self.research_algorithms) > 0
+
+    def is_research_active(self, algorithm: str) -> bool:
+        """Check whether a specific research algorithm is enabled."""
+        return algorithm in self.research_algorithms

@@ -1,0 +1,106 @@
+"""Magic numbers, size limits, and other constants."""
+
+from __future__ import annotations
+
+# BTF (BPF Type Format) constants
+BTF_MAGIC: int = 0xEB9F
+BTF_VERSION: int = 1
+BTF_HDR_MIN_SIZE: int = 24
+BTF_HDR_MAX_SIZE: int = 280  # 24 + generous room for future extensions
+
+# BTF size limits
+BTF_MIN_SIZE: int = 1024  # 1 KB - smallest plausible kernel BTF
+BTF_MAX_SIZE: int = 33_554_432  # 32 MB - 2x kernel enforced max
+
+# Minimum total_size for a BTF to be treated as "kernel-sized" (i.e. vmlinux
+# BTF rather than an eBPF program BTF). Used as a sanity gate for the
+# banner-radius optimisation: the heuristic assumes the vmlinux BTF sits
+# within a few MB of the linux_banner, but this holds on x86_64 only.
+# On ARM64 the banner and BTF can be 100+ MB apart (observed: 187 MB on
+# Ubuntu 24.04 aarch64, 6.8.0-106). If the banner-radius search returns
+# only tiny program BTFs below this threshold, the scanner falls through
+# to a full-dump scan to locate the real vmlinux BTF.
+KERNEL_BTF_MIN_TOTAL_SIZE: int = 256 * 1024  # 256 KB
+
+# Kallsyms constants
+KALLSYMS_TOKEN_COUNT: int = 256
+KALLSYMS_TOKEN_INDEX_SIZE: int = 512  # 256 * sizeof(u16)
+KALLSYMS_MAX_TOKEN_LEN: int = 12  # kernel MAX_TOK_SIZE = 11 + null
+
+# LiME dump format
+LIME_MAGIC: int = 0x4C694D45  # "LiME"
+LIME_HEADER_SIZE: int = 32
+
+# ELF magic
+ELF_MAGIC: bytes = b"\x7fELF"
+
+# Device Tree Blob
+DTB_MAGIC: bytes = b"\xd0\x0d\xfe\xed"
+DTB_VERSION: int = 17
+
+# Kernel fingerprint strings (presence in BTF string section confirms kernel BTF)
+KERNEL_BTF_FINGERPRINTS: tuple[bytes, ...] = (
+    b"task_struct",
+    b"mm_struct",
+    b"file",
+    b"inode",
+    b"dentry",
+    b"socket",
+    b"module",
+    b"net_device",
+    b"sk_buff",
+    b"super_block",
+    b"cred",
+)
+
+# DTB / page table base symbols (Vol3 LinuxIntelStacker needs one of these)
+DTB_SYMBOLS: tuple[str, ...] = (
+    "init_top_pgt",       # x86_64 DTB (kernels >= 4.13)
+    "init_level4_pgt",    # x86_64 DTB (kernels < 4.13)
+    "swapper_pg_dir",     # x86-32 / ARM DTB
+)
+
+# Volatility 3 required symbols
+VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
+    "init_task",
+    "init_pid_ns",
+    "init_mm",
+    *DTB_SYMBOLS,
+    "init_files",         # KASLR shift calculation
+    "modules",
+    "init_net",
+    "socket_file_ops",
+    "mount_hashtable",
+    "mountpoint_hashtable",
+    "super_blocks",
+    "log_buf",
+    "log_buf_len",
+    "log_first_idx",
+    "log_next_idx",
+    "clear_idx",
+    "prb",
+    "__per_cpu_offset",
+    "linux_banner",
+    "_text",
+    "_etext",
+    "_stext",
+    "vmap_area_list",
+    "page_offset_base",
+    "vmemmap_base",
+    "vmalloc_base",
+    "tcp4_seq_afinfo",
+    "tcp6_seq_afinfo",
+    "udp4_seq_afinfo",
+    "udp6_seq_afinfo",
+    "sysctl_table_root",
+    "idt_table",
+    "net_namespace_list",
+)
+
+# ISF schema version
+ISF_FORMAT_VERSION: str = "6.2.0"
+
+# Page sizes
+PAGE_SIZE_4K: int = 4096
+PAGE_SIZE_16K: int = 16384
+PAGE_SIZE_64K: int = 65536

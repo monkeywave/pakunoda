@@ -1,0 +1,81 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pakunoda"
+version = "0.1.0"
+description = "Extract Volatility 3 ISF profiles from raw Linux memory dumps via BTF and kallsyms"
+readme = "README.md"
+license = "Apache 2.0"
+requires-python = ">=3.10"
+authors = [
+    {name = "Daniel Baier", email = "daniel.baier@fkie.fraunhofer.de"},
+]
+keywords = ["memory-forensics", "volatility", "btf", "kallsyms", "linux", "isf"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: System :: Operating System Kernels :: Linux",
+]
+dependencies = [
+    "click>=8.1",
+    "jsonschema>=4.0",
+]
+
+[project.optional-dependencies]
+volatility3 = ["volatility3>=2.4"]
+dev = [
+    "pytest>=7.0",
+    "pytest-cov>=4.0",
+    "pytest-benchmark>=4.0",
+    "mypy>=1.0",
+    "ruff>=0.1",
+    "hypothesis>=6.0",
+]
+
+[project.scripts]
+pakunoda = "pakunoda.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/siemens/pakunoda"
+Repository = "https://github.com/siemens/pakunoda"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pakunoda"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "real_dump: requires PAKUNODA_TEST_DUMP env var pointing to a real memory dump",
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "A", "C4", "SIM", "TCH"]
+
+[tool.coverage.run]
+source = ["pakunoda"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true

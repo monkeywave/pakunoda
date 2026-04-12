@@ -1,0 +1,315 @@
+{
+  "struct_name": "fs_struct",
+  "scores": [
+    {
+      "field_name": "users",
+      "presence_ratio": 1.0,
+      "type_stability": 1.0,
+      "majority_type": "4",
+      "offset_mean": 0.0,
+      "offset_std": 0.0,
+      "offset_cv": 0.0,
+      "majority_size": 4,
+      "size_stability": 1.0,
+      "conservation_tier": "core"
+    },
+    {
+      "field_name": "lock",
+      "presence_ratio": 0.9677664012135002,
+      "type_stability": 1.0,
+      "majority_type": "S",
+      "offset_mean": 4.2844827586206895,
+      "offset_std": 1.028105342136846,
+      "offset_cv": 0.23996020057922363,
+      "majority_size": 4,
+      "size_stability": 0.9288793103448276,
+      "conservation_tier": "core"
+    },
+    {
+      "field_name": "seq",
+      "presence_ratio": 0.9960182025028441,
+      "type_stability": 1.0,
+      "majority_type": "S",
+      "offset_mean": 10.716162193032552,
+      "offset_std": 10.596216381556268,
+      "offset_cv": 0.9888070179122269,
+      "majority_size": 4,
+      "size_stability": 0.9232819341328764,
+      "conservation_tier": "core"
+    },
+    {
+      "field_name": "umask",
+      "presence_ratio": 1.0,
+      "type_stability": 1.0,
+      "majority_type": "4",
+      "offset_mean": 15.629124004550626,
+      "offset_std": 12.828398106591871,
+      "offset_cv": 0.8208008396924046,
+      "majority_size": 4,
+      "size_stability": 1.0,
+      "conservation_tier": "core"
+    },
+    {
+      "field_name": "in_exec",
+      "presence_ratio": 1.0,
+      "type_stability": 1.0,
+      "majority_type": "4",
+      "offset_mean": 19.629124004550626,
+      "offset_std": 12.828398106591871,
+      "offset_cv": 0.653539001721007,
+      "majority_size": 4,
+      "size_stability": 1.0,
+      "conservation_tier": "core"
+    },
+    {
+      "field_name": "pwd_refs",
+      "presence_ratio": 0.0,
+      "type_stability": 0.0,
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0,
+      "offset_cv": 0.0,
+      "majority_size": 0,
+      "size_stability": 0.0,
+      "conservation_tier": "rare"
+    },
+    {
+      "field_name": "root",
+      "presence_ratio": 1.0,
+      "type_stability": 1.0,
+      "majority_type": "S",
+      "offset_mean": 27.408418657565417,
+      "offset_std": 12.142328940811339,
+      "offset_cv": 0.44301457492002183,
+      "majority_size": 16,
+      "size_stability": 1.0,
+      "conservation_tier": "core"
+    },
+    {
+      "field_name": "pwd",
+      "presence_ratio": 1.0,
+      "type_stability": 1.0,
+      "majority_type": "S",
+      "offset_mean": 43.40841865756541,
+      "offset_std": 12.14232894081134,
+      "offset_cv": 0.27972290436558256,
+      "majority_size": 16,
+      "size_stability": 1.0,
+      "conservation_tier": "core"
+    }
+  ],
+  "summary": {
+    "total_columns": 8,
+    "tier_counts": {
+      "core": 7,
+      "stable": 0,
+      "variable": 0,
+      "rare": 1
+    },
+    "anchors": [
+      "users",
+      "pwd",
+      "root",
+      "in_exec",
+      "umask",
+      "seq",
+      "lock"
+    ],
+    "top_conserved": [
+      {
+        "field_name": "users",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "4",
+        "offset_mean": 0.0,
+        "offset_std": 0.0,
+        "offset_cv": 0.0,
+        "majority_size": 4,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "umask",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "4",
+        "offset_mean": 15.629124004550626,
+        "offset_std": 12.828398106591871,
+        "offset_cv": 0.8208008396924046,
+        "majority_size": 4,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "in_exec",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "4",
+        "offset_mean": 19.629124004550626,
+        "offset_std": 12.828398106591871,
+        "offset_cv": 0.653539001721007,
+        "majority_size": 4,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "root",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "S",
+        "offset_mean": 27.408418657565417,
+        "offset_std": 12.142328940811339,
+        "offset_cv": 0.44301457492002183,
+        "majority_size": 16,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "pwd",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "S",
+        "offset_mean": 43.40841865756541,
+        "offset_std": 12.14232894081134,
+        "offset_cv": 0.27972290436558256,
+        "majority_size": 16,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "seq",
+        "presence_ratio": 0.9960182025028441,
+        "type_stability": 1.0,
+        "majority_type": "S",
+        "offset_mean": 10.716162193032552,
+        "offset_std": 10.596216381556268,
+        "offset_cv": 0.9888070179122269,
+        "majority_size": 4,
+        "size_stability": 0.9232819341328764,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "lock",
+        "presence_ratio": 0.9677664012135002,
+        "type_stability": 1.0,
+        "majority_type": "S",
+        "offset_mean": 4.2844827586206895,
+        "offset_std": 1.028105342136846,
+        "offset_cv": 0.23996020057922363,
+        "majority_size": 4,
+        "size_stability": 0.9288793103448276,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "pwd_refs",
+        "presence_ratio": 0.0,
+        "type_stability": 0.0,
+        "majority_type": null,
+        "offset_mean": 0.0,
+        "offset_std": 0.0,
+        "offset_cv": 0.0,
+        "majority_size": 0,
+        "size_stability": 0.0,
+        "conservation_tier": "rare"
+      }
+    ],
+    "most_variable": [
+      {
+        "field_name": "users",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "4",
+        "offset_mean": 0.0,
+        "offset_std": 0.0,
+        "offset_cv": 0.0,
+        "majority_size": 4,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "umask",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "4",
+        "offset_mean": 15.629124004550626,
+        "offset_std": 12.828398106591871,
+        "offset_cv": 0.8208008396924046,
+        "majority_size": 4,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "in_exec",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "4",
+        "offset_mean": 19.629124004550626,
+        "offset_std": 12.828398106591871,
+        "offset_cv": 0.653539001721007,
+        "majority_size": 4,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "root",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "S",
+        "offset_mean": 27.408418657565417,
+        "offset_std": 12.142328940811339,
+        "offset_cv": 0.44301457492002183,
+        "majority_size": 16,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "pwd",
+        "presence_ratio": 1.0,
+        "type_stability": 1.0,
+        "majority_type": "S",
+        "offset_mean": 43.40841865756541,
+        "offset_std": 12.14232894081134,
+        "offset_cv": 0.27972290436558256,
+        "majority_size": 16,
+        "size_stability": 1.0,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "seq",
+        "presence_ratio": 0.9960182025028441,
+        "type_stability": 1.0,
+        "majority_type": "S",
+        "offset_mean": 10.716162193032552,
+        "offset_std": 10.596216381556268,
+        "offset_cv": 0.9888070179122269,
+        "majority_size": 4,
+        "size_stability": 0.9232819341328764,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "lock",
+        "presence_ratio": 0.9677664012135002,
+        "type_stability": 1.0,
+        "majority_type": "S",
+        "offset_mean": 4.2844827586206895,
+        "offset_std": 1.028105342136846,
+        "offset_cv": 0.23996020057922363,
+        "majority_size": 4,
+        "size_stability": 0.9288793103448276,
+        "conservation_tier": "core"
+      },
+      {
+        "field_name": "pwd_refs",
+        "presence_ratio": 0.0,
+        "type_stability": 0.0,
+        "majority_type": null,
+        "offset_mean": 0.0,
+        "offset_std": 0.0,
+        "offset_cv": 0.0,
+        "majority_size": 0,
+        "size_stability": 0.0,
+        "conservation_tier": "rare"
+      }
+    ]
+  }
+}

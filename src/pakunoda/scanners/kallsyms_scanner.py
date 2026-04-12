@@ -1,0 +1,1330 @@
+"""Kallsyms scanner — finds kernel symbol tables via token table heuristic.
+
+Detection algorithm:
+1. Find token_table: 256 consecutive null-terminated printable ASCII strings
+2. Cross-validate token_index: u16[256] AFTER token_table (not before!)
+3. Walk backward to find markers, names, num_syms
+4. Walk further backward past num_syms to find the address table
+5. Auto-detect address format (relative i32, absolute u64, absolute u32)
+6. Read real symbol addresses and store them in the result
+
+Kernel memory layout (low to high address):
+    [addresses] [num_syms] [names] [markers] [token_table] [token_index]
+
+Fixes from prototype:
+- token_index searched forward (AFTER token_table), not backward
+- Addresses are BEFORE num_syms, not after token_index
+- Supports base-relative i32 (4.6+), absolute u64 (pre-6.2), absolute u32 (32-bit)
+- Auto-detects address format by sampling values
+- Stores real symbol addresses (not placeholder 0)
+- ULEB128 name lengths for kernel 6.6+
+- Uses join() not string concatenation (O(n) not O(n^2))
+- Passes arch endianness to token_index validation
+"""
+
+from __future__ import annotations
+
+import logging
+import struct
+
+from collections.abc import Callable, Sequence
+
+from pakunoda.arch.base import ArchDefinition, ScanRegion, ScannerWave
+from pakunoda.config import PakunodaConfig
+from pakunoda.core.constants import (
+    KALLSYMS_TOKEN_COUNT,
+    KALLSYMS_TOKEN_INDEX_SIZE,
+    VOL3_REQUIRED_SYMBOLS,
+)
+from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.scan_result import ScanResult
+from pakunoda.scanners.base import Scanner
+
+logger = logging.getLogger(__name__)
+
+# Known kernel symbol names for validation
+_KNOWN_KERNEL_SYMBOLS = frozenset({
+    "startup_64", "_start", "start_kernel", "__init_begin",
+    "kallsyms_token_table", "kallsyms_num_syms",
+    "init_task", "swapper_pg_dir", "linux_banner",
+    "_text", "_stext", "_etext",
+})
+
+# Kernel virtual address lower bounds per pointer size, used for absolute
+# address format detection when no arch is available.  These are
+# conservative: any kernel VA should be above these thresholds.
+# When an ArchDefinition is available, prefer arch.kernel_text_vaddr_range.
+_KERNEL_VA_MIN_64 = 0xFFFF_0000_0000_0000
+_KERNEL_VA_MIN_32 = 0xC000_0000
+
+# Lookup table for fast printable ASCII validation (bytes.translate).
+# Non-printable bytes (outside 0x20–0x7E) are mapped to None (deleted).
+# If translate(data) is shorter than data, non-printable bytes were found.
+_NON_PRINTABLE = bytes(
+    b for b in range(256) if b < 32 or b > 126
+)
+
+# Markers validation bounds (per 256-symbol block)
+_MIN_MARKER_DIFF = 0x100       # min compressed names per 256 symbols
+_MAX_MARKER_DIFF = 0x10_0000   # max compressed names per 256 symbols
+_MAX_MARKER_VALUE = 100_000_000
+_MIN_NUM_SYMS_SCAN = 10_000    # min symbols for forward scan validation
+_MAX_RELATIVE_OFFSET = 0x1000_0000  # 256 MB
+
+
+def _kernel_va_min(arch: ArchDefinition) -> int:
+    """Return the minimum valid kernel VA for the given architecture."""
+    return arch.kernel_text_vaddr_range[0]
+
+
+def _all_ones(pointer_size: int) -> int:
+    """Return the all-ones value for the given pointer size (implausible VA)."""
+    return (1 << (pointer_size * 8)) - 1
+
+
+class KallsymsScanner(Scanner):
+    """Find and decode kernel symbol tables from memory dumps."""
+
+    def __init__(self, banner_phys_hints: Sequence[int] | None = None) -> None:
+        self._banner_hints = banner_phys_hints or []
+
+    @property
+    def name(self) -> str:
+        return "kallsyms"
+
+    @property
+    def wave(self) -> ScannerWave:
+        return ScannerWave.PRIMARY
+
+    def _scan(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition | None,
+        config: PakunodaConfig,
+    ) -> list[ScanResult]:
+        if arch is None:
+            return []
+
+        # --- Phase 1: graduated-radius search around each banner hint ---
+        # Banner, BTF, and kallsyms all live in .rodata, typically within
+        # a few MB of each other.  Scanning small radii first keeps
+        # the \x00\x00 hit count well below max_results, so the fast
+        # path reliably finds the token_index.
+        _HINT_RADII = [
+            4 * 1024 * 1024,    # 4 MB — typical .rodata span
+            16 * 1024 * 1024,   # 16 MB — generous .rodata + padding
+            64 * 1024 * 1024,   # 64 MB — original radius
+        ]
+
+        results: list[ScanResult] = []
+
+        for radius in _HINT_RADII:
+            for hint in sorted(set(self._banner_hints)):
+                hint_region = ScanRegion(
+                    start=max(0, hint - radius),
+                    end=hint + radius,
+                    alignment=4,
+                    description=f"banner-hint {radius // (1024*1024)}MB around {hint:#x}",
+                )
+                phys_ranges = dump.format.physical_ranges()
+                for range_start, range_end in phys_ranges:
+                    scan_start = max(hint_region.start, range_start)
+                    scan_end = min(hint_region.end, range_end)
+                    if scan_start >= scan_end:
+                        continue
+
+                    result = self._search_region(
+                        dump, scan_start, scan_end, arch, config,
+                        fast_only=True,
+                    )
+                    if result is not None:
+                        results.append(result)
+                        if result.confidence >= 0.6:
+                            return results[:3]
+            if results:
+                break  # found at this radius, skip wider
+
+        # --- Phase 2: fall back to arch regions with slow path ---
+        if not results:
+            for region in list(arch.kallsyms_scan_regions):
+                phys_ranges = dump.format.physical_ranges()
+                for range_start, range_end in phys_ranges:
+                    scan_start = max(region.start, range_start)
+                    scan_end = min(region.end, range_end)
+                    if scan_start >= scan_end:
+                        continue
+
+                    result = self._search_region(
+                        dump, scan_start, scan_end, arch, config,
+                    )
+                    if result is not None:
+                        results.append(result)
+                        if result.confidence >= 0.6:
+                            results.sort(key=lambda r: r.confidence, reverse=True)
+                            return results[:3]
+
+        results.sort(key=lambda r: r.confidence, reverse=True)
+        return results[:3]
+
+    def _search_region(
+        self,
+        dump: MemoryDump,
+        start: int,
+        end: int,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        fast_only: bool = False,
+    ) -> ScanResult | None:
+        """Search a physical memory region for a token table.
+
+        Fast path: scan for token_index (fixed 512-byte structure) via
+        mmap.find() at C speed, then reconstruct token_table backward.
+        Slow path: byte-by-byte chunk scanning (original approach).
+
+        When fast_only is True, skip the slow path.  Used for banner-hint
+        regions where the fast path is reliable enough and the slow path
+        would waste seconds scanning unrelated memory.
+        """
+        # --- Fast path: token-index-first search ---
+        result = self._search_token_index_fast(
+            dump, start, end, arch, config
+        )
+        if result is not None:
+            return result
+
+        if fast_only:
+            return None
+
+        # --- Slow path: byte-by-byte chunk scanning (fallback) ---
+        chunk_size = min(end - start, 4 * 1024 * 1024)
+
+        offset = start
+        while offset < end:
+            read_size = min(chunk_size, end - offset)
+            try:
+                data = dump.read_chunk(offset, read_size)
+            except Exception:
+                offset += chunk_size
+                continue
+
+            result = self._find_token_table_in_chunk(
+                data, offset, arch, config, dump
+            )
+            if result is not None:
+                return result
+
+            offset += chunk_size - 8192  # overlap (must exceed token table size)
+
+        return None
+
+    def _search_token_index_fast(
+        self,
+        dump: MemoryDump,
+        start: int,
+        end: int,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+    ) -> ScanResult | None:
+        """Fast path: find token_index via mmap pattern scan, then
+        reconstruct token_table backward.
+
+        The token_index is u16[256] = 512 bytes with a very distinctive
+        signature: first u16 is 0, values are monotonically non-decreasing,
+        last value is 300-2000, max step between consecutive values <= 20.
+        We scan for distinctive 4-byte prefixes at 4-byte alignment
+        (C-speed via mmap.find), then validate each candidate.
+
+        The token_index starts with u16 values[0]=0 and values[1]=len(token0)+1.
+        On little-endian: bytes are [0x00, 0x00, N, 0x00] where N in 1..15.
+        We scan for each possible 4-byte prefix to avoid drowning in
+        generic \\x00\\x00 matches from zeroed memory.
+        """
+        endian = arch.endianness.value
+
+        # Scan for specific 4-byte token_index prefixes at 4-byte alignment.
+        # token_index starts with u16 values[0]=0 and values[1]=N where
+        # N = len(first_token) + 1, typically 2-6.  Using full 4-byte
+        # prefixes instead of just \x00\x00 dramatically reduces false
+        # hits (by ~65536x), keeping us well under max_results even in
+        # large regions.
+        region = ScanRegion(
+            start=start, end=end, alignment=4,
+            description="token-index-first scan",
+        )
+        raw_hits: list[int] = []
+        for val1 in range(1, 16):
+            if endian == "<":
+                prefix = b"\x00\x00" + struct.pack("<H", val1)
+            else:
+                prefix = b"\x00\x00" + struct.pack(">H", val1)
+            hits = dump.scan_pattern(prefix, [region], max_results=512)
+            raw_hits.extend(hits)
+        raw_hits.sort()
+
+        for phys_offset in raw_hits:
+            try:
+                idx_data = dump.read(phys_offset, KALLSYMS_TOKEN_INDEX_SIZE)
+            except Exception:
+                continue
+            if len(idx_data) < KALLSYMS_TOKEN_INDEX_SIZE:
+                continue
+
+            valid, values = self._is_valid_token_index_fast(
+                idx_data, 0, endian
+            )
+            if not valid:
+                continue
+
+            # Read backward to reconstruct token_table.
+            # Table size is approximately values[255] + last_token_len + 1.
+            # Read extra for alignment padding search.
+            lookback = values[255] + 64  # generous: table size + padding
+            table_read_start = phys_offset - lookback
+            if table_read_start < start:
+                table_read_start = start
+            actual_lookback = phys_offset - table_read_start
+
+            try:
+                table_data = dump.read(table_read_start, actual_lookback)
+            except Exception:
+                continue
+            if len(table_data) < values[255]:
+                continue
+
+            tokens, table_start_in_data = self._reconstruct_token_table_backward(
+                table_data, len(table_data), values, config
+            )
+            if tokens is None:
+                continue
+
+            token_table_phys = table_read_start + table_start_in_data
+            token_index_phys = phys_offset
+
+            logger.info(
+                "Fast path: token_index at %#x, token_table at %#x",
+                token_index_phys, token_table_phys,
+            )
+
+            # Cross-validate tokens[0] length against token_index
+            if values[1] != len(tokens[0]) + 1:
+                continue
+
+            # Decode symbols using the existing method
+            symbols = self._try_decode_symbols(
+                dump, token_table_phys,
+                tokens, arch, config,
+                token_index_phys=token_index_phys,
+            )
+
+            if symbols:
+                return self._build_kallsyms_result(
+                    token_table_phys, symbols,
+                    ["token_index_first", "token_table_backward", "token_index_valid"],
+                )
+
+        return None
+
+    def _build_kallsyms_result(
+        self,
+        offset: int,
+        symbols: dict[str, int],
+        base_evidence: list[str],
+    ) -> ScanResult:
+        """Build a ScanResult with standard confidence scoring."""
+        vol3_found = sum(
+            1 for s in symbols if s in VOL3_REQUIRED_SYMBOLS
+        )
+        evidence = list(base_evidence)
+        evidence.append("symbols_decoded")
+        if vol3_found >= 2:
+            evidence.append("vol3_symbols_found")
+        confidence = min(0.5 + min(vol3_found * 0.05, 0.4), 0.95)
+        return ScanResult(
+            offset=offset,
+            scanner_name=self.name,
+            confidence=confidence,
+            evidence=tuple(evidence),
+            artifact_type="kallsyms",
+            metadata={
+                "num_symbols": len(symbols),
+                "vol3_symbols_found": vol3_found,
+                "symbols": symbols,
+            },
+        )
+
+    @staticmethod
+    def _is_valid_token_index_fast(
+        data: bytes, pos: int, endian: str
+    ) -> tuple[bool, list[int]]:
+        """Validate 512 bytes as a kallsyms token_index (u16[256]).
+
+        Returns (is_valid, values).  Much faster than full token_table
+        parsing since it operates on a fixed-size binary structure.
+        """
+        if pos + KALLSYMS_TOKEN_INDEX_SIZE > len(data):
+            return False, []
+
+        values = list(struct.unpack_from(f"{endian}256H", data, pos))
+
+        # First value must be 0 (offset of first token = start of table)
+        if values[0] != 0:
+            return False, values
+
+        # Second value = length of first token + 1 (null terminator)
+        if not (1 <= values[1] <= 15):
+            return False, values
+
+        # Last value = total table size (typically 300-2000 bytes)
+        if not (300 <= values[255] <= 2000):
+            return False, values
+
+        # Monotonically non-decreasing, no single step > 20 bytes
+        for i in range(1, 256):
+            if values[i] < values[i - 1]:
+                return False, values
+            if values[i] - values[i - 1] > 20:
+                return False, values
+
+        return True, values
+
+    @staticmethod
+    def _reconstruct_token_table_backward(
+        data: bytes,
+        index_offset_in_data: int,
+        values: list[int],
+        config: PakunodaConfig,
+    ) -> tuple[list[str] | None, int]:
+        """Reconstruct 256 tokens by reading backward from token_index.
+
+        The token_index values give byte offsets of each token within
+        the token_table.  We try small gaps (alignment padding between
+        table end and index start) and small extras (last token length).
+
+        Returns (tokens, table_start_offset_in_data) or (None, 0).
+        """
+        last_offset = values[255]
+
+        for gap in range(0, 8):  # alignment padding between table and index
+            table_end = index_offset_in_data - gap
+
+            for extra in range(1, config.token_max_length + 2):
+                total_size = last_offset + extra
+                table_start = table_end - total_size
+                if table_start < 0:
+                    continue
+
+                # Parse 256 tokens, cross-validating offsets against values[i]
+                tokens: list[str] = []
+                p = table_start
+                valid = True
+                for i in range(KALLSYMS_TOKEN_COUNT):
+                    # Cross-validate: current position must match index
+                    if (p - table_start) != values[i]:
+                        valid = False
+                        break
+
+                    null = data[p:table_end].find(b"\x00")
+                    if null < 0 or null > config.token_max_length:
+                        valid = False
+                        break
+
+                    if null > 0:
+                        chunk = data[p : p + null]
+                        if len(chunk.translate(None, _NON_PRINTABLE)) != len(chunk):
+                            valid = False
+                            break
+
+                    tokens.append(data[p : p + null].decode("ascii"))
+                    p = p + null + 1
+
+                if not valid or len(tokens) != KALLSYMS_TOKEN_COUNT:
+                    continue
+
+                # Heuristic: must contain "_" and lowercase letters
+                all_chars = "".join(tokens)
+                if "_" in all_chars and any(c.islower() for c in all_chars):
+                    return tokens, table_start
+
+        return None, 0
+
+    def _find_token_table_in_chunk(
+        self,
+        data: bytes,
+        base_offset: int,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        dump: MemoryDump,
+    ) -> ScanResult | None:
+        """Look for a valid token table within a data chunk.
+
+        Uses a fast scan that minimises wasted work:
+        - _try_parse_token_table returns the byte position where parsing
+          failed, so the caller can skip ahead instead of advancing by 1.
+        - A quick two-token pre-check filters out most positions before
+          entering the expensive 256-token loop.
+        """
+        endian = arch.endianness.value
+        data_len = len(data)
+        max_tok = config.token_max_length
+
+        pos = 0
+        while pos < data_len - KALLSYMS_TOKEN_INDEX_SIZE:
+            # Quick pre-check: first byte must be printable ASCII
+            if not (32 <= data[pos] <= 126):
+                pos += 1
+                continue
+
+            # Quick pre-check: a null must follow within max_tok bytes
+            null1 = data.find(b"\x00", pos, pos + max_tok + 1)
+            if null1 < 0 or null1 == pos:
+                pos = (null1 + 1) if null1 >= 0 else (pos + max_tok + 1)
+                continue
+
+            # Quick pre-check: the second token must also start with
+            # printable ASCII and end with a null within max_tok bytes
+            next_start = null1 + 1
+            if (
+                next_start >= data_len
+                or not (32 <= data[next_start] <= 126)
+            ):
+                pos = next_start + 1
+                continue
+            null2 = data.find(b"\x00", next_start, next_start + max_tok + 1)
+            if null2 < 0 or null2 == next_start:
+                pos = next_start + 1
+                continue
+
+            # Two consecutive token-like patterns found.  Attempt a
+            # full 256-token parse.  On failure, skip_to tells us
+            # where the parse broke — we jump there instead of pos+1.
+            tokens, table_end, skip_to = self._try_parse_token_table_ex(
+                data, pos, config
+            )
+            if tokens is None:
+                pos = max(pos + 1, skip_to)
+                continue
+
+            # Cross-validate token_index right after token_table
+            token_index_pos = None
+            for align in (4, 8):
+                candidate = ((table_end + align - 1) // align) * align
+                if candidate + KALLSYMS_TOKEN_INDEX_SIZE > data_len:
+                    continue
+                if self._validate_token_index(
+                    data, candidate, tokens, endian
+                ):
+                    token_index_pos = candidate
+                    break
+
+            if token_index_pos is None:
+                pos += 1
+                continue
+
+            phys_offset = base_offset + pos
+            token_index_phys = base_offset + token_index_pos
+            evidence = ["token_table_found", "token_index_valid"]
+
+            symbols = self._try_decode_symbols(
+                dump, phys_offset,
+                tokens, arch, config,
+                token_index_phys=token_index_phys,
+            )
+
+            if symbols:
+                return self._build_kallsyms_result(
+                    phys_offset, symbols, evidence,
+                )
+
+            pos += 1
+
+        return None
+
+    def _try_parse_token_table_ex(
+        self,
+        data: bytes,
+        pos: int,
+        config: PakunodaConfig,
+    ) -> tuple[list[str] | None, int, int]:
+        """Parse 256 tokens with fast-skip on failure.
+
+        Returns (tokens, table_end, skip_to).  On failure, skip_to
+        is the position past the byte that caused the failure, allowing
+        the caller to jump ahead.
+        """
+        tokens, table_end = self._try_parse_token_table(data, pos, config)
+        if tokens is not None:
+            return tokens, table_end, 0
+        # On failure, try to figure out how far to skip.
+        # Walk forward from pos through valid tokens to find where
+        # parsing actually broke, then skip past that point.
+        p = pos
+        for _ in range(KALLSYMS_TOKEN_COUNT):
+            null = data.find(b"\x00", p, p + config.token_max_length + 1)
+            if null < 0:
+                return None, 0, p + config.token_max_length
+            if null == p:
+                return None, 0, p + 1
+            chunk = data[p:null]
+            if len(chunk.translate(None, _NON_PRINTABLE)) != len(chunk):
+                # Non-printable byte found — skip past it
+                for i in range(p, null):
+                    if not (32 <= data[i] <= 126):
+                        return None, 0, i + 1
+                return None, 0, p + 1
+            p = null + 1
+        return None, 0, p
+
+    def _try_parse_token_table(
+        self, data: bytes, pos: int, config: PakunodaConfig
+    ) -> tuple[list[str] | None, int]:
+        """Try to parse 256 consecutive null-terminated ASCII tokens."""
+        tokens: list[str] = []
+        p = pos
+
+        for _ in range(KALLSYMS_TOKEN_COUNT):
+            # Find null terminator
+            null = data.find(b"\x00", p, p + config.token_max_length + 1)
+            if null < 0 or null == p:
+                if null == p and len(tokens) > 0:
+                    # Empty token (single null byte)
+                    tokens.append("")
+                    p = null + 1
+                    continue
+                return None, 0
+
+            token = data[p:null]
+            # Validate: printable ASCII (C-speed via bytes.translate)
+            if len(token.translate(None, _NON_PRINTABLE)) != len(token):
+                return None, 0
+            if len(token) > config.token_max_length:
+                return None, 0
+
+            tokens.append(token.decode("ascii"))
+            p = null + 1
+
+        if len(tokens) != KALLSYMS_TOKEN_COUNT:
+            return None, 0
+
+        # Heuristic: should contain underscore and lowercase letters
+        all_chars = "".join(tokens)
+        if "_" not in all_chars or not any(c.islower() for c in all_chars):
+            return None, 0
+
+        return tokens, p
+
+    def _validate_token_index(
+        self, data: bytes, pos: int, tokens: list[str], endian: str
+    ) -> bool:
+        """Validate token_index u16[256] is monotonically non-decreasing.
+
+        Args:
+            data: Raw bytes containing the token index.
+            pos: Offset into data where token_index starts.
+            tokens: The parsed token strings (for cross-validation).
+            endian: Struct endianness character ('<' or '>').
+        """
+        if pos + KALLSYMS_TOKEN_INDEX_SIZE > len(data):
+            return False
+
+        values = struct.unpack_from(f"{endian}256H", data, pos)
+        if values[0] != 0:
+            return False
+
+        # Check monotonically non-decreasing
+        for i in range(1, len(values)):
+            if values[i] < values[i - 1]:
+                return False
+
+        # Cross-validate: second value should match first token length + 1
+        expected_second = len(tokens[0]) + 1
+        if values[1] != expected_second:
+            return False
+
+        return True
+
+    def _count_markers(
+        self,
+        dump: MemoryDump,
+        token_table_phys: int,
+        endian: str,
+    ) -> int:
+        """Count kallsyms_markers entries right before token_table.
+
+        Markers are a u32 array where markers[i] = cumulative byte
+        offset of the (i*256)-th symbol in the names section.  Values
+        are monotonically non-decreasing, starting at 0.  Each pair
+        of consecutive markers must differ by a plausible amount
+        (256 symbols × 1..4096 compressed bytes each).
+
+        Returns the number of markers found, or 0 if invalid.
+        The estimated num_syms is approximately markers_count * 256.
+        """
+        read_size = min(16384, token_table_phys)
+        try:
+            data = dump.read(token_table_phys - read_size, read_size)
+        except Exception:
+            return 0
+
+        count = 0
+        pos = read_size - 4
+        prev_val = float("inf")
+        while pos >= 0:
+            val = struct.unpack_from(f"{endian}I", data, pos)[0]
+            if val > prev_val or val >= _MAX_MARKER_VALUE:
+                break
+            if count > 0:
+                diff = prev_val - val
+                # Each 256-symbol block: min ~256 bytes, max ~1MB compressed
+                if diff < _MIN_MARKER_DIFF or diff > _MAX_MARKER_DIFF:
+                    break
+            prev_val = val
+            count += 1
+            pos -= 4
+
+        # First marker must be 0 (offset of first symbol = start of names)
+        if count > 0 and prev_val != 0:
+            return 0
+
+        return count
+
+    def _compute_num_syms_candidates(
+        self,
+        dump: MemoryDump,
+        token_table_phys: int,
+        markers_count: int,
+        endian: str,
+    ) -> list[tuple[int, int]]:
+        """Find num_syms candidates from markers array position.
+
+        The markers array (u32[markers_count]) sits immediately before
+        token_table. The last marker value approximates the names
+        section size. num_syms (u32) sits just before names.
+
+        Returns list of (num_syms_value, num_syms_phys_addr) candidates,
+        ordered from closest-to-expected position outward.
+        """
+        markers_size = markers_count * 4
+        markers_start = token_table_phys - markers_size
+
+        # Read markers array (few KB, not 32MB)
+        try:
+            markers_data = dump.read(markers_start, markers_size)
+        except Exception:
+            return []
+        if len(markers_data) < markers_size:
+            return []
+
+        # Last marker ≈ names section size (undercounts by the last
+        # partial block of up to 255 symbols, typically ~200-1000 bytes)
+        last_marker = struct.unpack_from(
+            f"{endian}I", markers_data, markers_size - 4
+        )[0]
+        if last_marker == 0 or last_marker > 16 * 1024 * 1024:
+            return []
+
+        # Estimate extra bytes from the last partial block using the
+        # average block size from the last two markers.
+        extra_estimate = 0
+        if markers_count >= 2:
+            second_last = struct.unpack_from(
+                f"{endian}I", markers_data, markers_size - 8
+            )[0]
+            avg_block_size = last_marker - second_last
+            extra_estimate = avg_block_size  # ~1 block worth
+
+        approx_names_start = markers_start - last_marker - extra_estimate
+
+        # Search a window around the expected position
+        search_start = max(0, approx_names_start - 512)
+        search_size = 512 + extra_estimate + 256
+        try:
+            window = dump.read(search_start, search_size)
+        except Exception:
+            return []
+        if len(window) < 8:
+            return []
+
+        expected_min = max(markers_count * 256 - 255, 1000)
+        expected_max = markers_count * 256
+
+        candidates: list[tuple[int, int]] = []
+        for off in range(0, min(len(window) - 3, len(window)), 4):
+            val = struct.unpack_from(f"{endian}I", window, off)[0]
+            if expected_min <= val <= expected_max:
+                candidates.append((val, search_start + off))
+
+        return candidates
+
+    def _try_decode_symbols(
+        self,
+        dump: MemoryDump,
+        token_table_phys: int,
+        tokens: list[str],
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        token_index_phys: int = 0,
+    ) -> dict[str, int] | None:
+        """Walk backward from token_table to find and decode symbols.
+
+        Kernel memory layout varies by version:
+
+        <= 6.1:  [addresses] [num_syms] [names] [markers] [token_table] [token_index]
+        >= 6.2:  [num_syms] [names] [markers] [token_table] [token_index] [offsets] [relative_base]
+
+        Strategy:
+        1. Read backward from token_table, scan for plausible num_syms
+        2. Validate by decoding symbol names after num_syms
+        3. Read address table: try BEFORE num_syms (old layout),
+           then AFTER token_index (new layout, kernel 6.2+)
+        """
+        endian = arch.endianness.value
+
+        # Count markers to estimate num_syms (robust cross-validation)
+        markers_count = self._count_markers(dump, token_table_phys, endian)
+        markers_estimated_num_syms = markers_count * 256 if markers_count > 0 else 0
+        if markers_estimated_num_syms > 0:
+            logger.info(
+                "Markers count: %d, estimated num_syms: ~%d",
+                markers_count, markers_estimated_num_syms,
+            )
+
+        # --- Fast path: compute num_syms directly from markers ---
+        if markers_count > 0:
+            candidates = self._compute_num_syms_candidates(
+                dump, token_table_phys, markers_count, endian
+            )
+            for num_syms, num_syms_phys in candidates:
+                logger.debug(
+                    "Trying direct num_syms candidate: %d at %#x",
+                    num_syms, num_syms_phys,
+                )
+                # Read only what we need: from num_syms to token_table
+                small_size = token_table_phys - num_syms_phys
+                if small_size <= 0 or small_size > 16 * 1024 * 1024:
+                    continue
+                try:
+                    small_data = dump.read(num_syms_phys, small_size)
+                except Exception:
+                    continue
+                if len(small_data) < 8:
+                    continue
+
+                names_start = 4
+                names_start = ((names_start + 7) // 8) * 8
+
+                decoded, resume_pos = self._decode_first_n_symbols(
+                    small_data, names_start, tokens, min(1000, num_syms)
+                )
+                if not decoded:
+                    continue
+
+                known_found = sum(
+                    1 for _, name in decoded
+                    if name in _KNOWN_KERNEL_SYMBOLS
+                )
+                vol3_found = sum(
+                    1 for _, name in decoded
+                    if name in VOL3_REQUIRED_SYMBOLS
+                )
+                if known_found < 2 and vol3_found < 1:
+                    continue
+
+                logger.info(
+                    "Direct num_syms lookup: %d at %#x", num_syms, num_syms_phys
+                )
+                remaining, _ = self._decode_first_n_symbols(
+                    small_data, resume_pos, tokens,
+                    num_syms - len(decoded),
+                )
+                all_decoded = decoded + remaining
+
+                # Try forward address table (kernel 6.4+)
+                addresses = None
+                if token_index_phys > 0:
+                    addresses = self._read_forward_address_table(
+                        dump,
+                        token_index_phys + KALLSYMS_TOKEN_INDEX_SIZE,
+                        num_syms, arch,
+                        markers_estimated_num_syms=markers_estimated_num_syms,
+                    )
+
+                # Fallback: backward address table
+                if addresses is None:
+                    addr_size = num_syms * 4 + 64
+                    try:
+                        addr_start = max(0, num_syms_phys - addr_size)
+                        addr_data = dump.read(addr_start, addr_size)
+                        addresses = self._read_address_table(
+                            addr_data, len(addr_data), num_syms, arch
+                        )
+                    except Exception:
+                        pass
+
+                if addresses is not None:
+                    fast_symbols: dict[str, int] = {}
+                    for idx, (sym_type, sym_name) in enumerate(all_decoded):
+                        if sym_name in VOL3_REQUIRED_SYMBOLS:
+                            if idx < len(addresses):
+                                fast_symbols[sym_name] = addresses[idx]
+                    if fast_symbols:
+                        return fast_symbols
+
+        # Walk backward up to 8 MB looking for num_syms (fallback)
+        search_range = min(8 * 1024 * 1024, token_table_phys)
+
+        try:
+            backward_data = dump.read(
+                token_table_phys - search_range, search_range
+            )
+        except Exception:
+            return None
+
+        # Try different positions for num_syms.
+        # Optimization: when markers are available, num_syms is in
+        # [markers_count*256 - 255, markers_count*256].  Instead of
+        # brute-forcing 2M offsets, scan backward_data for values in
+        # this narrow range — dramatically fewer candidates to test.
+        if markers_estimated_num_syms > 0:
+            # Markers-based direct lookup: only test offsets whose
+            # u32 value is within the expected range.
+            # Since num_syms = markers_count * 256 (±255), the range
+            # is very narrow — typically only a few hits in 8MB.
+            num_syms_min_expected = max(
+                markers_estimated_num_syms - 255,
+                config.kallsyms_num_syms_min,
+            )
+            num_syms_max_expected = min(
+                markers_estimated_num_syms,
+                config.kallsyms_num_syms_max,
+            )
+        else:
+            num_syms_min_expected = config.kallsyms_num_syms_min
+            num_syms_max_expected = config.kallsyms_num_syms_max
+
+        # Scan backward_data for 4-byte-aligned u32 values in range,
+        # starting from the end (closest to token_table) and working backward.
+        scan_start = max(search_range - 8 * 1024 * 1024, 0)
+        candidate_offsets: list[tuple[int, int]] = []
+
+        # Vectorized scan: bulk-unpack all u32 values, then filter.
+        # ~10x faster than individual struct.unpack_from() calls.
+        aligned_start = (scan_start + 3) // 4 * 4
+        slice_data = backward_data[aligned_start:search_range]
+        n_u32 = len(slice_data) // 4
+        if n_u32 > 0:
+            all_vals = struct.unpack_from(f"{endian}{n_u32}I", slice_data, 0)
+            candidate_offsets = [
+                (aligned_start + i * 4, all_vals[i])
+                for i in range(n_u32 - 1, -1, -1)
+                if num_syms_min_expected <= all_vals[i] <= num_syms_max_expected
+            ]
+
+        for try_offset, num_syms in candidate_offsets:
+
+            # Names start after num_syms, aligned to 8 bytes
+            # (kernel assembly uses ALGN = .balign 8 before each label).
+            # This means there may be 0-4 bytes of padding after the
+            # 4-byte num_syms value.
+            names_start = try_offset + 4
+            names_start = ((names_start + 7) // 8) * 8
+            if names_start >= len(backward_data):
+                continue
+
+            # Decode enough symbols to reach past percpu section.
+            # On x86_64, the first ~420 symbols are percpu variables
+            # (type A, small positive addresses).  Known kernel symbols
+            # like _text, init_task appear after those.
+            decoded, resume_pos = self._decode_first_n_symbols(
+                backward_data, names_start, tokens, min(1000, num_syms)
+            )
+            if not decoded:
+                continue
+
+            # Check if we got known kernel symbols
+            known_found = sum(
+                1 for _, name in decoded if name in _KNOWN_KERNEL_SYMBOLS
+            )
+            vol3_found = sum(
+                1 for _, name in decoded if name in VOL3_REQUIRED_SYMBOLS
+            )
+
+            # With markers cross-validation active, known_found >= 2
+            # is sufficient.  Without markers, require known_found >= 3.
+            min_known = 2 if markers_estimated_num_syms > 0 else 3
+            if known_found >= min_known or vol3_found >= 1:
+                # Decode remaining symbols, resuming from where validation left off
+                remaining, _ = self._decode_first_n_symbols(
+                    backward_data, resume_pos, tokens, num_syms - len(decoded)
+                )
+                all_decoded = decoded + remaining
+
+                # Try new layout first (kernel 6.4+): addresses AFTER
+                # token_index.  Pass markers estimate for direct lookup.
+                addresses = None
+                if token_index_phys > 0:
+                    addresses = self._read_forward_address_table(
+                        dump, token_index_phys + KALLSYMS_TOKEN_INDEX_SIZE,
+                        num_syms, arch,
+                        markers_estimated_num_syms=markers_estimated_num_syms,
+                    )
+
+                # Fall back to old layout: addresses BEFORE num_syms
+                if addresses is None:
+                    addresses = self._read_address_table(
+                        backward_data, try_offset, num_syms, arch
+                    )
+
+                # If both fail, continue backward walk to find a
+                # better num_syms candidate instead of returning garbage.
+                if addresses is None:
+                    logger.debug(
+                        "num_syms=%d at offset %#x: address resolution failed, continuing",
+                        num_syms, try_offset,
+                    )
+                    continue
+
+                # Build symbol dict with real addresses
+                symbols: dict[str, int] = {}
+                for idx, (sym_type, sym_name) in enumerate(all_decoded):
+                    if sym_name in VOL3_REQUIRED_SYMBOLS:
+                        if idx < len(addresses):
+                            symbols[sym_name] = addresses[idx]
+
+                if symbols:
+                    return symbols
+
+        return None
+
+    def _read_address_table(
+        self,
+        data: bytes,
+        num_syms_offset: int,
+        num_syms: int,
+        arch: ArchDefinition,
+    ) -> list[int] | None:
+        """Read the address table located before num_syms.
+
+        Auto-detects the address format by sampling values:
+        - Relative i32 (4 bytes each, kernel 4.6+): small signed integers
+        - Absolute u64 (8 bytes each, pre-6.2 x86_64): kernel VA range values
+        - Absolute u32 (4 bytes each, 32-bit archs): kernel VA range values
+
+        Args:
+            data: The backward-read data buffer.
+            num_syms_offset: Offset of num_syms within data.
+            num_syms: Number of symbols.
+            arch: Architecture definition (for pointer size, endianness).
+
+        Returns:
+            List of resolved absolute virtual addresses, or None on failure.
+        """
+        endian = arch.endianness.value
+        pointer_size = arch.pointer_size
+        sample_count = min(32, num_syms)
+
+        # Try relative i32 format first (most common, kernel 4.6+)
+        rel_table_size = num_syms * 4
+        rel_table_start = num_syms_offset - rel_table_size
+        if rel_table_start >= 0:
+            if self._check_address_format(
+                data, rel_table_start, sample_count, endian,
+                "i", 4, lambda v: -_MAX_RELATIVE_OFFSET <= v <= _MAX_RELATIVE_OFFSET,
+            ):
+                return self._read_typed_array(
+                    data, rel_table_start, num_syms, endian, "i", 4
+                )
+
+        # Try absolute u64 format (pre-6.2 kernels on 64-bit)
+        va_min = _kernel_va_min(arch)
+        if pointer_size == 8:
+            abs64_table_size = num_syms * 8
+            abs64_table_start = num_syms_offset - abs64_table_size
+            if abs64_table_start >= 0:
+                if self._check_address_format(
+                    data, abs64_table_start, sample_count, endian,
+                    "Q", 8, lambda v: v >= va_min,
+                ):
+                    return self._read_typed_array(
+                        data, abs64_table_start, num_syms, endian, "Q", 8
+                    )
+
+        # Try absolute u32 format (32-bit architectures)
+        abs32_table_size = num_syms * 4
+        abs32_table_start = num_syms_offset - abs32_table_size
+        if abs32_table_start >= 0:
+            va_min_32 = va_min if pointer_size == 4 else _KERNEL_VA_MIN_32
+            if self._check_address_format(
+                data, abs32_table_start, sample_count, endian,
+                "I", 4, lambda v: v >= va_min_32,
+            ):
+                return self._read_typed_array(
+                    data, abs32_table_start, num_syms, endian, "I", 4
+                )
+
+        return None
+
+    def _read_forward_address_table(
+        self,
+        dump: MemoryDump,
+        offsets_phys: int,
+        num_syms: int,
+        arch: ArchDefinition,
+        markers_estimated_num_syms: int = 0,
+    ) -> list[int] | None:
+        """Read the address table located AFTER token_index (kernel 6.4+).
+
+        Layout after token_index:
+            [offsets: i32 * num_syms] [relative_base: PTR]
+
+        Uses two strategies to find relative_base:
+        1. Direct lookup at known num_syms * 4 (from markers estimate)
+        2. Hardened forward scan (fallback with strict validation)
+
+        Address resolution is architecture-aware:
+        - x86_64 SMP (kernel < 6.15): ABSOLUTE_PERCPU signed encoding
+        - All other archs: simple unsigned offsets
+        """
+        endian = arch.endianness.value
+        pointer_size = arch.pointer_size
+        kernel_va_min = _kernel_va_min(arch)
+        all_ones = _all_ones(pointer_size)
+        rb_fmt = f"{endian}Q" if pointer_size == 8 else f"{endian}I"
+
+        # Read enough data: need offsets + relative_base
+        # Use the larger of the two num_syms estimates
+        best_estimate = max(num_syms, markers_estimated_num_syms)
+        max_read = min(best_estimate * 4 + pointer_size + 1024, 8 * 1024 * 1024)
+        try:
+            data = dump.read(offsets_phys, max_read)
+        except Exception:
+            return None
+
+        relative_base: int | None = None
+        actual_num_syms: int = 0
+
+        # --- Strategy 1: Direct lookup using markers-estimated num_syms ---
+        # This is the most robust approach (mquire uses this).
+        if markers_estimated_num_syms > 0:
+            # Markers give count * 256; actual num_syms is in
+            # [count*256 - 255, count*256].  Try each candidate.
+            for candidate_n in range(
+                markers_estimated_num_syms,
+                max(1, markers_estimated_num_syms - 256) - 1,
+                -1,
+            ):
+                rb_offset = candidate_n * 4
+                # Align to pointer size
+                rb_offset = (
+                    (rb_offset + pointer_size - 1) // pointer_size
+                ) * pointer_size
+                if rb_offset + pointer_size > len(data):
+                    continue
+                candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
+                if candidate_rb >= kernel_va_min and candidate_rb != all_ones:
+                    relative_base = candidate_rb
+                    actual_num_syms = rb_offset // 4
+                    logger.info(
+                        "Forward table: direct lookup via markers, "
+                        "num_syms=%d, relative_base=%#x",
+                        actual_num_syms, relative_base,
+                    )
+                    break
+
+        # --- Strategy 2: Direct lookup using backward-walk num_syms ---
+        if relative_base is None and num_syms > 0:
+            rb_offset = num_syms * 4
+            rb_offset = (
+                (rb_offset + pointer_size - 1) // pointer_size
+            ) * pointer_size
+            if rb_offset + pointer_size <= len(data):
+                candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
+                if candidate_rb >= kernel_va_min and candidate_rb != all_ones:
+                    relative_base = candidate_rb
+                    actual_num_syms = rb_offset // 4
+                    logger.info(
+                        "Forward table: direct lookup via num_syms, "
+                        "num_syms=%d, relative_base=%#x",
+                        actual_num_syms, relative_base,
+                    )
+
+        # --- Strategy 3: Hardened forward scan (fallback) ---
+        if relative_base is None:
+            for off in range(0, len(data) - pointer_size, 4):
+                val = struct.unpack_from(rb_fmt, data, off)[0]
+                if val < kernel_va_min or val == all_ones:
+                    continue
+                candidate_num = off // 4
+                # Real kernels have at least 10k symbols
+                if candidate_num < _MIN_NUM_SYMS_SCAN:
+                    continue
+                # Verify preceding i32 is a valid offset
+                if off >= 4:
+                    prev = struct.unpack_from(f"{endian}i", data, off - 4)[0]
+                    if not (-_MAX_RELATIVE_OFFSET <= prev <= _MAX_RELATIVE_OFFSET):
+                        continue
+                relative_base = val
+                actual_num_syms = candidate_num
+                logger.info(
+                    "Forward table: scan fallback, "
+                    "num_syms=%d, relative_base=%#x",
+                    actual_num_syms, relative_base,
+                )
+                break
+
+        if relative_base is None or actual_num_syms == 0:
+            return None
+
+        # Read all offsets
+        if actual_num_syms * 4 > len(data):
+            return None
+        offsets = list(struct.unpack_from(
+            f"{endian}{actual_num_syms}i", data, 0
+        ))
+
+        # Resolve offsets → virtual addresses (arch-aware)
+        resolved = self._resolve_offsets(offsets, relative_base, arch)
+
+        # Validate: sample resolved addresses from the MIDDLE of the array,
+        # not the beginning.  On x86_64 with ABSOLUTE_PERCPU, the first
+        # ~420 entries are percpu symbols with small positive addresses.
+        # Sampling from the middle ensures we hit kernel text symbols.
+        mid = len(resolved) // 2
+        sample_n = min(32, len(resolved))
+        sample_start = max(0, mid - sample_n // 2)
+        sample = resolved[sample_start:sample_start + sample_n]
+        in_kernel = sum(1 for a in sample if a >= kernel_va_min)
+        if in_kernel < sample_n * 3 // 4:
+            logger.debug(
+                "Forward table validation failed: %d/%d in kernel VA range "
+                "(sample from offset %d)",
+                in_kernel, sample_n, sample_start,
+            )
+            return None
+
+        return resolved
+
+    def _resolve_offsets(
+        self,
+        offsets: list[int],
+        relative_base: int,
+        arch: ArchDefinition,
+    ) -> list[int]:
+        """Resolve i32 offsets to virtual addresses, arch-aware.
+
+        - x86_64: May use ABSOLUTE_PERCPU (kernel < 6.15).
+          Detected by checking for a mix of positive and negative offsets.
+          Positive = absolute percpu address, negative = relative_base - 1 - offset.
+        - All other archs: simple unsigned: addr = relative_base + (u32)offset.
+        """
+        mask = _all_ones(arch.pointer_size)
+
+        if arch.has_absolute_percpu:
+            # Detect ABSOLUTE_PERCPU by sampling
+            sample = offsets[:min(500, len(offsets))]
+            has_negative = any(o < 0 for o in sample)
+            has_small_positive = any(0 <= o < 0x10_0000 for o in sample)
+
+            if has_negative and has_small_positive:
+                # ABSOLUTE_PERCPU: positive = absolute, negative = relative
+                return [
+                    (off & mask) if off >= 0
+                    else ((relative_base - 1 - off) & mask)
+                    for off in offsets
+                ]
+
+        # Default: simple unsigned offsets (all archs, or x86_64 >= 6.15)
+        return [(relative_base + (off & 0xFFFF_FFFF)) & mask for off in offsets]
+
+    # ------------------------------------------------------------------
+    # Address format detection helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _check_address_format(
+        data: bytes, table_start: int, sample_count: int, endian: str,
+        fmt_char: str, elem_size: int,
+        predicate: Callable[[int], bool],
+    ) -> bool:
+        """Check if sampled values match the given address format predicate."""
+        if table_start + sample_count * elem_size > len(data):
+            return False
+        plausible = 0
+        for i in range(sample_count):
+            val = struct.unpack_from(f"{endian}{fmt_char}", data, table_start + i * elem_size)[0]
+            if predicate(val):
+                plausible += 1
+        return plausible >= sample_count * 3 // 4
+
+    # ------------------------------------------------------------------
+    # Address reading helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _read_typed_array(
+        data: bytes, table_start: int, num_syms: int, endian: str,
+        fmt_char: str, elem_size: int,
+    ) -> list[int]:
+        """Read an array of typed values from binary data."""
+        fmt = f"{endian}{num_syms}{fmt_char}"
+        needed = num_syms * elem_size
+        if table_start + needed > len(data):
+            needed = len(data) - table_start
+            count = needed // elem_size
+            fmt = f"{endian}{count}{fmt_char}"
+        else:
+            count = num_syms
+        values = struct.unpack_from(fmt, data, table_start)
+        return list(values[:count])
+
+    def _decode_first_n_symbols(
+        self,
+        data: bytes,
+        names_start: int,
+        tokens: list[str],
+        count: int,
+    ) -> tuple[list[tuple[str, str]], int]:
+        """Decode the first N compressed symbol names."""
+        result: list[tuple[str, str]] = []
+        pos = names_start
+
+        for _ in range(count):
+            if pos >= len(data):
+                break
+
+            # Read name length — ULEB128 for 6.6+, but single byte for < 128
+            name_len = data[pos]
+            pos += 1
+            if name_len & 0x80:
+                # ULEB128 continuation
+                name_len = name_len & 0x7F
+                shift = 7
+                while pos < len(data) and data[pos] & 0x80:
+                    name_len |= (data[pos] & 0x7F) << shift
+                    shift += 7
+                    pos += 1
+                if pos < len(data):
+                    name_len |= (data[pos] & 0x7F) << shift
+                    pos += 1
+
+            if name_len == 0 or pos + name_len > len(data):
+                break
+
+            # Decompress: each byte indexes into token table (O(n) via join)
+            try:
+                decoded = "".join(
+                    tokens[data[pos + i]]
+                    if data[pos + i] < len(tokens)
+                    else "?"
+                    for i in range(name_len)
+                )
+            except IndexError:
+                break
+
+            pos += name_len
+
+            if len(decoded) >= 2:
+                sym_type = decoded[0]
+                sym_name = decoded[1:]
+                result.append((sym_type, sym_name))
+
+        return result, pos

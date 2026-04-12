@@ -1,0 +1,84 @@
+{
+  "struct_name": "fs_struct",
+  "num_versions": 116,
+  "num_columns": 7,
+  "tier_counts": {
+    "core": 6,
+    "stable": 1,
+    "variable": 0,
+    "rare": 0
+  },
+  "anchors": [
+    "users",
+    "pwd",
+    "root",
+    "in_exec",
+    "umask",
+    "lock"
+  ],
+  "fields": [
+    {
+      "name": "users",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "4",
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "lock",
+      "presence": 0.9655,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "S",
+      "offset_mean": 4.3,
+      "offset_std": 1.1
+    },
+    {
+      "name": "seq",
+      "presence": 0.9224,
+      "type_stability": 1.0,
+      "tier": "stable",
+      "majority_type": "S",
+      "offset_mean": 11.9,
+      "offset_std": 13.4
+    },
+    {
+      "name": "umask",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "4",
+      "offset_mean": 15.9,
+      "offset_std": 13.9
+    },
+    {
+      "name": "in_exec",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "4",
+      "offset_mean": 19.9,
+      "offset_std": 13.9
+    },
+    {
+      "name": "root",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "S",
+      "offset_mean": 27.5,
+      "offset_std": 13.9
+    },
+    {
+      "name": "pwd",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "S",
+      "offset_mean": 43.5,
+      "offset_std": 13.9
+    }
+  ]
+}

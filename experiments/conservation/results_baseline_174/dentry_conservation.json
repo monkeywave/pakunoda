@@ -1,0 +1,276 @@
+{
+  "struct_name": "dentry",
+  "num_versions": 116,
+  "num_columns": 28,
+  "tier_counts": {
+    "core": 9,
+    "stable": 4,
+    "variable": 4,
+    "rare": 11
+  },
+  "anchors": [
+    "d_time",
+    "d_fsdata",
+    "d_sb",
+    "d_op",
+    "d_u",
+    "d_parent",
+    "d_inode",
+    "d_flags",
+    "d_name"
+  ],
+  "fields": [
+    {
+      "name": "d_flags",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "4",
+      "offset_mean": 0.3,
+      "offset_std": 1.1
+    },
+    {
+      "name": "d_count",
+      "presence": 0.2155,
+      "type_stability": 0.64,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 56.3,
+      "offset_std": 42.2
+    },
+    {
+      "name": "d_seq",
+      "presence": 0.9224,
+      "type_stability": 1.0,
+      "tier": "stable",
+      "majority_type": "S",
+      "offset_mean": 4.1,
+      "offset_std": 0.5
+    },
+    {
+      "name": "d_hash",
+      "presence": 1.0,
+      "type_stability": 0.9224,
+      "tier": "stable",
+      "majority_type": "S",
+      "offset_mean": 9.5,
+      "offset_std": 4.7
+    },
+    {
+      "name": "d_lock",
+      "presence": 0.2155,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "S",
+      "offset_mean": 62.6,
+      "offset_std": 40.9
+    },
+    {
+      "name": "d_parent",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 25.5,
+      "offset_std": 4.7
+    },
+    {
+      "name": "d_mounted",
+      "presence": 0.0776,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 12.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "d_name",
+      "presence": 0.9828,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "S",
+      "offset_mean": 33.4,
+      "offset_std": 4.5
+    },
+    {
+      "name": "d_inode",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 45.8,
+      "offset_std": 8.9
+    },
+    {
+      "name": "d_iname",
+      "presence": 0.9397,
+      "type_stability": 1.0,
+      "tier": "stable",
+      "majority_type": "1",
+      "offset_mean": 65.2,
+      "offset_std": 30.2
+    },
+    {
+      "name": "d_shortname",
+      "presence": 0.0603,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "U",
+      "offset_mean": 58.3,
+      "offset_std": 5.6
+    },
+    {
+      "name": "d_lockref",
+      "presence": 0.7845,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "S",
+      "offset_mean": 94.2,
+      "offset_std": 13.5
+    },
+    {
+      "name": "d_op",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 103.9,
+      "offset_std": 16.3
+    },
+    {
+      "name": "d_sb",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 111.9,
+      "offset_std": 16.3
+    },
+    {
+      "name": "d_time",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "8",
+      "offset_mean": 118.0,
+      "offset_std": 13.7
+    },
+    {
+      "name": "d_fsdata",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 127.2,
+      "offset_std": 15.1
+    },
+    {
+      "name": "d_alias",
+      "presence": 0.1983,
+      "type_stability": 0.9565,
+      "tier": "rare",
+      "majority_type": "L",
+      "offset_mean": 157.2,
+      "offset_std": 39.4
+    },
+    {
+      "name": "unnamed_field_0",
+      "presence": 0.5517,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "U",
+      "offset_mean": 130.2,
+      "offset_std": 19.9
+    },
+    {
+      "name": "unnamed_field_80",
+      "presence": 0.1207,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "U",
+      "offset_mean": 128.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "unnamed_field_b0",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "d_lru",
+      "presence": 0.3276,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "L",
+      "offset_mean": 120.4,
+      "offset_std": 35.7
+    },
+    {
+      "name": "unnamed_field_1",
+      "presence": 0.0172,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "U",
+      "offset_mean": 160.0,
+      "offset_std": 24.0
+    },
+    {
+      "name": "d_child",
+      "presence": 0.6121,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "L",
+      "offset_mean": 148.3,
+      "offset_std": 14.2
+    },
+    {
+      "name": "d_sib",
+      "presence": 0.1897,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "h",
+      "offset_mean": 154.2,
+      "offset_std": 10.0
+    },
+    {
+      "name": "d_children",
+      "presence": 0.1897,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "H",
+      "offset_mean": 170.2,
+      "offset_std": 10.0
+    },
+    {
+      "name": "d_subdirs",
+      "presence": 0.8103,
+      "type_stability": 1.0,
+      "tier": "stable",
+      "majority_type": "L",
+      "offset_mean": 158.6,
+      "offset_std": 25.1
+    },
+    {
+      "name": "d_u",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "U",
+      "offset_mean": 169.0,
+      "offset_std": 30.4
+    },
+    {
+      "name": "dentry_bc",
+      "presence": 0.0172,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "S",
+      "offset_mean": 160.0,
+      "offset_std": 0.0
+    }
+  ]
+}

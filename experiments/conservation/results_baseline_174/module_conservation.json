@@ -1,0 +1,1168 @@
+{
+  "struct_name": "module",
+  "num_versions": 116,
+  "num_columns": 127,
+  "tier_counts": {
+    "core": 33,
+    "stable": 4,
+    "variable": 44,
+    "rare": 46
+  },
+  "anchors": [
+    "state",
+    "list",
+    "name",
+    "mkobj",
+    "num_syms",
+    "crcs",
+    "syms",
+    "holders_dir",
+    "srcversion",
+    "version"
+  ],
+  "fields": [
+    {
+      "name": "state",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "E",
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "list",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "L",
+      "offset_mean": 8.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "name",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "C",
+      "offset_mean": 24.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "mkobj",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "S",
+      "offset_mean": 80.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "modinfo_attrs",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 174.3,
+      "offset_std": 3.3
+    },
+    {
+      "name": "version",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 182.3,
+      "offset_std": 3.3
+    },
+    {
+      "name": "srcversion",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 190.3,
+      "offset_std": 3.3
+    },
+    {
+      "name": "holders_dir",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 198.3,
+      "offset_std": 3.3
+    },
+    {
+      "name": "rhelversion",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "syms",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 206.3,
+      "offset_std": 3.3
+    },
+    {
+      "name": "crcs",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 214.3,
+      "offset_std": 3.3
+    },
+    {
+      "name": "num_syms",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "4",
+      "offset_mean": 222.3,
+      "offset_std": 3.3
+    },
+    {
+      "name": "param_lock",
+      "presence": 0.7241,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "S",
+      "offset_mean": 232.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "kp",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 254.2,
+      "offset_std": 17.8
+    },
+    {
+      "name": "num_kp",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "4",
+      "offset_mean": 262.2,
+      "offset_std": 17.8
+    },
+    {
+      "name": "num_gpl_syms",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "4",
+      "offset_mean": 266.2,
+      "offset_std": 17.8
+    },
+    {
+      "name": "gpl_syms",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 270.2,
+      "offset_std": 17.8
+    },
+    {
+      "name": "gpl_crcs",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 278.2,
+      "offset_std": 17.8
+    },
+    {
+      "name": "unused_syms",
+      "presence": 0.5,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 275.6,
+      "offset_std": 20.1
+    },
+    {
+      "name": "using_gplonly_symbols",
+      "presence": 0.4052,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "b",
+      "offset_mean": 296.2,
+      "offset_std": 1.2
+    },
+    {
+      "name": "unused_crcs",
+      "presence": 0.5,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 283.6,
+      "offset_std": 20.1
+    },
+    {
+      "name": "sig_ok",
+      "presence": 0.6724,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "b",
+      "offset_mean": 310.3,
+      "offset_std": 18.7
+    },
+    {
+      "name": "num_unused_syms",
+      "presence": 0.5,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 291.6,
+      "offset_std": 20.1
+    },
+    {
+      "name": "async_probe_requested",
+      "presence": 0.7241,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "b",
+      "offset_mean": 310.9,
+      "offset_std": 18.7
+    },
+    {
+      "name": "num_unused_gpl_syms",
+      "presence": 0.5,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 295.6,
+      "offset_std": 20.1
+    },
+    {
+      "name": "unused_gpl_syms",
+      "presence": 0.5,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 299.6,
+      "offset_std": 20.1
+    },
+    {
+      "name": "unused_gpl_crcs",
+      "presence": 0.5,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 307.6,
+      "offset_std": 20.1
+    },
+    {
+      "name": "gpl_future_syms",
+      "presence": 0.6293,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 316.9,
+      "offset_std": 21.9
+    },
+    {
+      "name": "gpl_future_crcs",
+      "presence": 0.6293,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 324.9,
+      "offset_std": 21.9
+    },
+    {
+      "name": "mem",
+      "presence": 0.2155,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "S",
+      "offset_mean": 320.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "num_gpl_future_syms",
+      "presence": 0.6293,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 332.9,
+      "offset_std": 21.9
+    },
+    {
+      "name": "num_exentries",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "4",
+      "offset_mean": 323.2,
+      "offset_std": 24.9
+    },
+    {
+      "name": "core_layout",
+      "presence": 0.5,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "S",
+      "offset_mean": 368.6,
+      "offset_std": 36.3
+    },
+    {
+      "name": "extable",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 327.2,
+      "offset_std": 24.9
+    },
+    {
+      "name": "init",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "F",
+      "offset_mean": 335.2,
+      "offset_std": 24.9
+    },
+    {
+      "name": "init_layout",
+      "presence": 0.5,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "S",
+      "offset_mean": 448.6,
+      "offset_std": 36.3
+    },
+    {
+      "name": "module_init",
+      "presence": 0.2845,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 341.6,
+      "offset_std": 19.3
+    },
+    {
+      "name": "module_core",
+      "presence": 0.2845,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 349.6,
+      "offset_std": 19.3
+    },
+    {
+      "name": "kallsyms",
+      "presence": 0.6983,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 667.1,
+      "offset_std": 145.0
+    },
+    {
+      "name": "init_size",
+      "presence": 0.2845,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 357.6,
+      "offset_std": 19.3
+    },
+    {
+      "name": "core_kallsyms",
+      "presence": 0.6983,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "S",
+      "offset_mean": 675.1,
+      "offset_std": 145.0
+    },
+    {
+      "name": "core_size",
+      "presence": 0.2845,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 361.6,
+      "offset_std": 19.3
+    },
+    {
+      "name": "init_text_size",
+      "presence": 0.2845,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 365.6,
+      "offset_std": 19.3
+    },
+    {
+      "name": "arch",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "S",
+      "offset_mean": 552.2,
+      "offset_std": 162.2
+    },
+    {
+      "name": "core_text_size",
+      "presence": 0.2845,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 369.6,
+      "offset_std": 19.3
+    },
+    {
+      "name": "taints",
+      "presence": 1.0,
+      "type_stability": 0.6466,
+      "tier": "variable",
+      "majority_type": "8",
+      "offset_mean": 556.1,
+      "offset_std": 165.1
+    },
+    {
+      "name": "init_ro_size",
+      "presence": 0.2069,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 380.3,
+      "offset_std": 44.4
+    },
+    {
+      "name": "num_bugs",
+      "presence": 0.9914,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "4",
+      "offset_mean": 562.8,
+      "offset_std": 166.9
+    },
+    {
+      "name": "core_ro_size",
+      "presence": 0.2069,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 384.3,
+      "offset_std": 44.4
+    },
+    {
+      "name": "bug_list",
+      "presence": 0.9914,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "L",
+      "offset_mean": 569.4,
+      "offset_std": 168.1
+    },
+    {
+      "name": "mtn_core",
+      "presence": 0.0086,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "S",
+      "offset_mean": 480.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "bug_table",
+      "presence": 0.9914,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 585.4,
+      "offset_std": 168.1
+    },
+    {
+      "name": "noinstr_text_start",
+      "presence": 0.4052,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 798.0,
+      "offset_std": 173.6
+    },
+    {
+      "name": "mtn_init",
+      "presence": 0.0086,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "S",
+      "offset_mean": 536.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "noinstr_text_size",
+      "presence": 0.4052,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 806.0,
+      "offset_std": 173.6
+    },
+    {
+      "name": "percpu_size",
+      "presence": 0.931,
+      "type_stability": 1.0,
+      "tier": "stable",
+      "majority_type": "4",
+      "offset_mean": 676.1,
+      "offset_std": 165.9
+    },
+    {
+      "name": "sect_attrs",
+      "presence": 0.9828,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 632.3,
+      "offset_std": 168.7
+    },
+    {
+      "name": "notes_attrs",
+      "presence": 0.9828,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 640.3,
+      "offset_std": 168.7
+    },
+    {
+      "name": "num_srcu_structs",
+      "presence": 0.4914,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 795.6,
+      "offset_std": 167.7
+    },
+    {
+      "name": "tracepoints_ptrs",
+      "presence": 0.9224,
+      "type_stability": 1.0,
+      "tier": "stable",
+      "majority_type": "P",
+      "offset_mean": 693.4,
+      "offset_std": 170.0
+    },
+    {
+      "name": "symtab",
+      "presence": 0.2845,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 414.8,
+      "offset_std": 38.9
+    },
+    {
+      "name": "args",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 647.4,
+      "offset_std": 166.7
+    },
+    {
+      "name": "srcu_struct_ptrs",
+      "presence": 0.4914,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 803.6,
+      "offset_std": 167.7
+    },
+    {
+      "name": "core_symtab",
+      "presence": 0.2845,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 422.8,
+      "offset_std": 38.9
+    },
+    {
+      "name": "num_bpf_raw_events",
+      "presence": 0.5,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 809.1,
+      "offset_std": 167.3
+    },
+    {
+      "name": "percpu",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 653.5,
+      "offset_std": 168.9
+    },
+    {
+      "name": "num_symtab",
+      "presence": 0.2845,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 430.8,
+      "offset_std": 38.9
+    },
+    {
+      "name": "bpf_raw_events",
+      "presence": 0.5,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 817.1,
+      "offset_std": 167.3
+    },
+    {
+      "name": "btf_data_size",
+      "presence": 0.3707,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 864.2,
+      "offset_std": 178.1
+    },
+    {
+      "name": "core_num_syms",
+      "presence": 0.2845,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 434.8,
+      "offset_std": 38.9
+    },
+    {
+      "name": "btf_base_data_size",
+      "presence": 0.0948,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 1034.5,
+      "offset_std": 24.8
+    },
+    {
+      "name": "num_tracepoints",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "4",
+      "offset_mean": 673.5,
+      "offset_std": 172.2
+    },
+    {
+      "name": "strtab",
+      "presence": 0.2845,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 438.8,
+      "offset_std": 38.9
+    },
+    {
+      "name": "btf_data",
+      "presence": 0.3707,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 872.2,
+      "offset_std": 178.1
+    },
+    {
+      "name": "core_strtab",
+      "presence": 0.2845,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 446.8,
+      "offset_std": 38.9
+    },
+    {
+      "name": "btf_base_data",
+      "presence": 0.0948,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 1046.5,
+      "offset_std": 24.8
+    },
+    {
+      "name": "jump_entries",
+      "presence": 0.75,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 772.6,
+      "offset_std": 174.5
+    },
+    {
+      "name": "num_jump_entries",
+      "presence": 0.75,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 780.6,
+      "offset_std": 174.5
+    },
+    {
+      "name": "tracepoints",
+      "presence": 0.0776,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 472.9,
+      "offset_std": 2.5
+    },
+    {
+      "name": "trace_enums",
+      "presence": 0.0862,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 727.2,
+      "offset_std": 33.1
+    },
+    {
+      "name": "num_trace_enums",
+      "presence": 0.0862,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 735.2,
+      "offset_std": 33.1
+    },
+    {
+      "name": "num_trace_bprintk_fmt",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "4",
+      "offset_mean": 717.5,
+      "offset_std": 192.0
+    },
+    {
+      "name": "trace_bprintk_fmt_start",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 720.8,
+      "offset_std": 192.9
+    },
+    {
+      "name": "trace_evals",
+      "presence": 0.6379,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 841.1,
+      "offset_std": 168.6
+    },
+    {
+      "name": "trace_events",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 729.7,
+      "offset_std": 191.9
+    },
+    {
+      "name": "num_trace_evals",
+      "presence": 0.6379,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 849.1,
+      "offset_std": 168.6
+    },
+    {
+      "name": "num_trace_events",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "4",
+      "offset_mean": 737.7,
+      "offset_std": 191.9
+    },
+    {
+      "name": "num_ftrace_callsites",
+      "presence": 0.7672,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 820.5,
+      "offset_std": 175.4
+    },
+    {
+      "name": "modules_which_use_me",
+      "presence": 0.069,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "L",
+      "offset_mean": 520.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "ftrace_callsites",
+      "presence": 0.7672,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 824.5,
+      "offset_std": 175.4
+    },
+    {
+      "name": "waiter",
+      "presence": 0.2155,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 553.3,
+      "offset_std": 12.1
+    },
+    {
+      "name": "kprobes_text_start",
+      "presence": 0.3966,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 940.0,
+      "offset_std": 174.3
+    },
+    {
+      "name": "kprobes_text_size",
+      "presence": 0.3966,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 948.0,
+      "offset_std": 174.3
+    },
+    {
+      "name": "kprobe_blacklist",
+      "presence": 0.3966,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 956.0,
+      "offset_std": 174.3
+    },
+    {
+      "name": "unnamed_field_0",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "unnamed_field_338",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "ctors",
+      "presence": 0.1034,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 570.0,
+      "offset_std": 14.3
+    },
+    {
+      "name": "num_kprobe_blacklist",
+      "presence": 0.3966,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 964.0,
+      "offset_std": 174.3
+    },
+    {
+      "name": "unnamed_field_1",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "unnamed_field_340",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "num_ctors",
+      "presence": 0.1034,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 578.0,
+      "offset_std": 14.3
+    },
+    {
+      "name": "num_static_call_sites",
+      "presence": 0.3966,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 964.2,
+      "offset_std": 179.0
+    },
+    {
+      "name": "rh_reserved3",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "unnamed_field_2",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "exit",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "F",
+      "offset_mean": 822.7,
+      "offset_std": 218.1
+    },
+    {
+      "name": "klp",
+      "presence": 0.6552,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "b",
+      "offset_mean": 887.0,
+      "offset_std": 178.2
+    },
+    {
+      "name": "rh_reserved4",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "static_call_sites",
+      "presence": 0.3966,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 968.2,
+      "offset_std": 179.0
+    },
+    {
+      "name": "unnamed_field_3",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "unnamed_field_348",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "refptr",
+      "presence": 0.2586,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 573.3,
+      "offset_std": 14.4
+    },
+    {
+      "name": "source_list",
+      "presence": 0.931,
+      "type_stability": 1.0,
+      "tier": "stable",
+      "majority_type": "L",
+      "offset_mean": 810.1,
+      "offset_std": 213.6
+    },
+    {
+      "name": "klp_alive",
+      "presence": 0.7069,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "b",
+      "offset_mean": 879.5,
+      "offset_std": 174.4
+    },
+    {
+      "name": "target_list",
+      "presence": 0.931,
+      "type_stability": 1.0,
+      "tier": "stable",
+      "majority_type": "L",
+      "offset_mean": 826.1,
+      "offset_std": 213.6
+    },
+    {
+      "name": "klp_info",
+      "presence": 0.6552,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 894.9,
+      "offset_std": 178.3
+    },
+    {
+      "name": "num_kunit_init_suites",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "kunit_init_suites",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "num_kunit_suites",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "kunit_suites",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "refcnt",
+      "presence": 0.7414,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "A",
+      "offset_mean": 920.5,
+      "offset_std": 181.5
+    },
+    {
+      "name": "ei_funcs",
+      "presence": 0.4741,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 977.6,
+      "offset_std": 175.9
+    },
+    {
+      "name": "its_num_pages",
+      "presence": 0.0345,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 986.0,
+      "offset_std": 214.5
+    },
+    {
+      "name": "num_ei_funcs",
+      "presence": 0.4741,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "4",
+      "offset_mean": 985.6,
+      "offset_std": 175.9
+    },
+    {
+      "name": "its_page_array",
+      "presence": 0.0345,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 990.0,
+      "offset_std": 214.5
+    },
+    {
+      "name": "dyndbg_info",
+      "presence": 0.2155,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "S",
+      "offset_mean": 1216.0,
+      "offset_std": 23.9
+    },
+    {
+      "name": "printk_index_size",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "printk_index_start",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    }
+  ]
+}

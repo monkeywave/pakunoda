@@ -1,0 +1,957 @@
+{
+  "timestamp": "2026-04-09T19:34:45",
+  "phase_times": {
+    "1. Load ground truth": 0.4590985419927165,
+    "3. Find ground truth": 6.859991500037722,
+    "2. Scan dump": 122.6001315000467,
+    "4. Compare hits": 7.166992872953415e-06,
+    "5. Field comparison": 1.2909295037388802e-06
+  },
+  "scan_results": {
+    "task_struct": {
+      "model_length": 457,
+      "num_hits": 0,
+      "scan_time_s": 8.597039832966402,
+      "bytes_scanned": 134217728,
+      "windows_evaluated": 0,
+      "top_hits": []
+    },
+    "cred": {
+      "model_length": 30,
+      "num_hits": 31608,
+      "scan_time_s": 109.6534499169793,
+      "bytes_scanned": 134217728,
+      "windows_evaluated": 31608,
+      "top_hits": [
+        {
+          "phys_addr": "0x16ba36f80",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16babb5f0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16babc6e0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bac7c00",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bad5ff0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bb1c540",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bb25f60",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bb2f050",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bb3b1e0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bb55620",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bb6ca50",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bb6def0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bb7ed80",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bb864d0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bba8720",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bbecd80",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bbefc00",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bc00ec0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bc4dbf0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bc58090",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bc59860",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bc6afc0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bc78e80",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bc79670",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bc8d860",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bca8be0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bcac620",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bcaf360",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bcb47c0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bcb4e30",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bcb7320",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bcb7c60",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bcb7d90",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bcbe2e0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bccd3d0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bccd680",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bcf01a0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bcf08d0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bcfcdc0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bd41560",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bd6f380",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bd9e0c0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bdc9290",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bdc9400",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bdc9670",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bdeb590",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bdecf70",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bdede40",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16bdf5ad0",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        },
+        {
+          "phys_addr": "0x16be06400",
+          "bit_score": 125.76195700116057,
+          "matched_positions": 27,
+          "model_range": "1-30",
+          "match_fraction": 0.9,
+          "evalue": 0.0,
+          "confidence": 0.95
+        }
+      ]
+    },
+    "list_head": {
+      "model_length": 2,
+      "num_hits": 12983,
+      "scan_time_s": 4.343783791991882,
+      "bytes_scanned": 134217728,
+      "windows_evaluated": 27201,
+      "top_hits": [
+        {
+          "phys_addr": "0x16ba37040",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16ba39580",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16ba39900",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16ba39bc0",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16ba39e80",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16ba3a140",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16ba3a400",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16ba3a6c0",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16ba3af00",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16ba3bdc0",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16ba51340",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16baa8d40",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16baa9080",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16baa9300",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bab2d00",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bab7e40",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb10380",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb17b00",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb23d80",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb24100",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb6af00",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb7e040",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb86500",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb86d40",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb9dd00",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb9df40",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb9dfc0",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb9e5c0",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb9e640",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bb9ea00",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bba9680",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc16a40",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc4c1c0",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc4d340",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc58940",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc6e5c0",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc7dd00",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc93900",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc93940",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc93980",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc939c0",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc93a00",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc93a40",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc93b00",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc93b80",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc93c40",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc93c80",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc93cc0",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc93d80",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        },
+        {
+          "phys_addr": "0x16bc93ec0",
+          "bit_score": 1.9975152398374738,
+          "matched_positions": 2,
+          "model_range": "1-2",
+          "match_fraction": 1.0,
+          "evalue": 7.887184619903564e-05,
+          "confidence": 0.7
+        }
+      ]
+    }
+  },
+  "ground_truth": {
+    "count": 1,
+    "instances": [
+      {
+        "phys_addr": "0x16fa10f00",
+        "comm": "swapper/0"
+      }
+    ]
+  },
+  "field_comparison": [],
+  "comparison": {
+    "tolerance_bytes": 64,
+    "true_positives": 0,
+    "false_positives": 0,
+    "false_negatives": 1,
+    "precision": 0.0,
+    "recall": 0.0,
+    "f1": 0.0
+  }
+}

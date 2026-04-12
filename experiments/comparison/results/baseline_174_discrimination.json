@@ -1,0 +1,100 @@
+[
+  {
+    "struct_name": "task_struct",
+    "correct_score": 62.04,
+    "wrong_score": 15.17,
+    "gap": 46.87,
+    "passed": true
+  },
+  {
+    "struct_name": "mm_struct",
+    "correct_score": 68.88,
+    "wrong_score": 10.17,
+    "gap": 58.71,
+    "passed": true
+  },
+  {
+    "struct_name": "file",
+    "correct_score": 17.22,
+    "wrong_score": 5.15,
+    "gap": 12.07,
+    "passed": true
+  },
+  {
+    "struct_name": "inode",
+    "correct_score": 13.08,
+    "wrong_score": 5.01,
+    "gap": 8.07,
+    "passed": true
+  },
+  {
+    "struct_name": "dentry",
+    "correct_score": 9.12,
+    "wrong_score": 4.61,
+    "gap": 4.51,
+    "passed": true
+  },
+  {
+    "struct_name": "socket",
+    "correct_score": 6.71,
+    "wrong_score": 5.68,
+    "gap": 1.03,
+    "passed": true
+  },
+  {
+    "struct_name": "module",
+    "correct_score": 54.97,
+    "wrong_score": 5.36,
+    "gap": 49.62,
+    "passed": true
+  },
+  {
+    "struct_name": "net_device",
+    "correct_score": 27.51,
+    "wrong_score": 6.36,
+    "gap": 21.16,
+    "passed": true
+  },
+  {
+    "struct_name": "sk_buff",
+    "correct_score": 15.98,
+    "wrong_score": 5.1,
+    "gap": 10.89,
+    "passed": true
+  },
+  {
+    "struct_name": "super_block",
+    "correct_score": 19.2,
+    "wrong_score": 2.64,
+    "gap": 16.56,
+    "passed": true
+  },
+  {
+    "struct_name": "cred",
+    "correct_score": 32.14,
+    "wrong_score": 10.93,
+    "gap": 21.22,
+    "passed": true
+  },
+  {
+    "struct_name": "list_head",
+    "correct_score": -0.0,
+    "wrong_score": 2.0,
+    "gap": -2.0,
+    "passed": false
+  },
+  {
+    "struct_name": "vm_area_struct",
+    "correct_score": 10.25,
+    "wrong_score": 6.42,
+    "gap": 3.83,
+    "passed": true
+  },
+  {
+    "struct_name": "fs_struct",
+    "correct_score": 4.86,
+    "wrong_score": 2.39,
+    "gap": 2.47,
+    "passed": true
+  }
+]

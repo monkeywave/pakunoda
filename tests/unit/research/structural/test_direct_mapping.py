@@ -1,0 +1,88 @@
+"""Tests for DirectMappingCalibrator and VA-to-PA translation."""
+from __future__ import annotations
+
+from pakunoda.research.base import ResearchMode
+from pakunoda.research.structural.direct_mapping import (
+    DirectMappingCalibrator,
+    translate_va_to_pa,
+)
+
+
+class TestDirectMappingCalibrator:
+    def test_name(self) -> None:
+        cal = DirectMappingCalibrator()
+        assert cal.name == "direct_mapping"
+
+    def test_mode(self) -> None:
+        cal = DirectMappingCalibrator()
+        assert cal.mode == ResearchMode.COMPLEMENT
+
+    def test_description(self) -> None:
+        cal = DirectMappingCalibrator()
+        assert "V2P" in cal.description or "page_offset_base" in cal.description
+
+    def test_no_dependencies(self) -> None:
+        cal = DirectMappingCalibrator()
+        assert cal.dependencies == ()
+
+
+class TestTranslateVaToPa:
+    """Tests for the translate_va_to_pa function."""
+
+    # Typical x86_64 values (non-KASLR defaults)
+    POB = 0xFFFF_8880_0000_0000  # default page_offset_base
+    PHYS_BASE = 0x100_0000  # typical phys_base (16 MB)
+
+    def test_x86_64_direct_mapping(self) -> None:
+        """VA in direct-map region -> phys = va - page_offset_base."""
+        va = self.POB + 0x1000  # page_offset_base + 0x1000
+        pa = translate_va_to_pa(va, self.POB, "x86_64", self.PHYS_BASE)
+        assert pa == 0x1000
+
+    def test_x86_64_text_mapping(self) -> None:
+        """VA in kernel text region -> phys = va - __START_KERNEL_map + phys_base.
+
+        init_task lives here — this is the critical case the kernel expert
+        flagged as a bug when using page_offset_base alone.
+        """
+        # __START_KERNEL_map = 0xFFFF_FFFF_8000_0000
+        va = 0xFFFF_FFFF_8100_0000  # 16 MB into text mapping
+        pa = translate_va_to_pa(va, self.POB, "x86_64", self.PHYS_BASE)
+        # Expected: va - 0xFFFF_FFFF_8000_0000 + phys_base
+        assert pa == 0x0100_0000 + self.PHYS_BASE
+
+    def test_x86_64_text_mapping_zero_phys_base(self) -> None:
+        """With phys_base=0, text mapping VA translates to low physical."""
+        va = 0xFFFF_FFFF_8100_0000
+        pa = translate_va_to_pa(va, self.POB, "x86_64", phys_base=0)
+        assert pa == 0x0100_0000
+
+    def test_x86_64_invalid_va(self) -> None:
+        """VA outside both mappings returns None."""
+        va = 0x0000_0000_0040_0000  # userspace address
+        pa = translate_va_to_pa(va, self.POB, "x86_64")
+        assert pa is None
+
+    def test_aarch64_linear_map(self) -> None:
+        """aarch64: VA in upper half -> phys = va - page_offset_base."""
+        pob = 0xFFFF_0000_0000_0000
+        va = pob + 0x8000_0000  # 2 GB into linear map
+        pa = translate_va_to_pa(va, pob, "aarch64")
+        assert pa == 0x8000_0000
+
+    def test_aarch64_invalid_va(self) -> None:
+        """aarch64: userspace VA returns None."""
+        pa = translate_va_to_pa(0x4000_0000, 0xFFFF_0000_0000_0000, "aarch64")
+        assert pa is None
+
+    def test_unsupported_arch(self) -> None:
+        """Unknown architecture returns None."""
+        pa = translate_va_to_pa(0xFFFF_0000, 0xFFFF_0000, "mips")
+        assert pa is None
+
+    def test_x86_64_direct_map_large_offset(self) -> None:
+        """Direct mapping with KASLR-shifted page_offset_base."""
+        kaslr_pob = 0xFFFF_8900_0000_0000  # shifted by KASLR
+        va = kaslr_pob + 0x2000_0000
+        pa = translate_va_to_pa(va, kaslr_pob, "x86_64")
+        assert pa == 0x2000_0000

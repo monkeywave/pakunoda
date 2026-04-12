@@ -1,0 +1,527 @@
+"""Sequential pipeline orchestrator.
+
+Ties all components together: scan -> parse -> generate.
+NOT threaded (mmap is not thread-safe; scanning is CPU-bound).
+
+Error handling follows abort/skip/degrade decision table:
+- MemoryMapError: ABORT
+- ArchDetectionError + no override: ABORT
+- BTF scan no candidates: ABORT (ISF without types is useless)
+- BTF parse corrupted: SKIP candidate, try next
+- Kallsyms not found: DEGRADE (types-only ISF + warning)
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from pakunoda.arch.base import ArchDefinition, Endianness
+from pakunoda.arch.detection import detect_arch_from_banner
+from pakunoda.arch.registry import get_arch
+from pakunoda.config import PakunodaConfig
+from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.type_store import TypeStore
+from pakunoda.errors import (
+    ArchDetectionError,
+    MemoryAccessError,
+    PakunodaError,
+    ParseError,
+)
+from pakunoda.generators.isf_generator import ISFGenerator
+from pakunoda.research.base import ResearchContext, ResearchResult
+from pakunoda.generators.isf_validator import validate_isf
+from pakunoda.parsers.btf.parser import BTFParser, BTFTypeTable
+from pakunoda.scanners.btf_scanner import BTFScanner
+from pakunoda.scanners.dtb_scanner import DTBScanner
+from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
+from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class PipelineResult:
+    """Result of a complete extraction pipeline run."""
+
+    success: bool = False
+    isf_json: dict[str, Any] | None = None
+    type_store: TypeStore | None = None
+    scan_results: list[ScanResult] = field(default_factory=list)
+    architecture: ArchDefinition | None = None
+    kernel_version: str | None = None
+    banner_bytes: bytes | None = None
+    research_results: list[ResearchResult] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    timings: dict[str, float] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+class Pipeline:
+    """Sequential extraction pipeline: scan -> parse -> generate."""
+
+    def run(
+        self,
+        dump_path: Path,
+        config: PakunodaConfig | None = None,
+    ) -> PipelineResult:
+        """Run the full extraction pipeline."""
+        if config is None:
+            config = PakunodaConfig()
+
+        result = PipelineResult()
+        total_start = time.monotonic()
+
+        try:
+            self._execute(dump_path, config, result)
+        except MemoryAccessError as e:
+            result.errors.append(f"Fatal: {e}")
+            logger.error("Pipeline aborted: %s", e)
+        except PakunodaError as e:
+            result.errors.append(str(e))
+            logger.error("Pipeline error: %s", e)
+        except Exception as e:
+            result.errors.append(f"Unexpected error: {e}")
+            logger.exception("Pipeline crashed")
+
+        result.timings["total"] = time.monotonic() - total_start
+        return result
+
+    def _execute(
+        self,
+        dump_path: Path,
+        config: PakunodaConfig,
+        result: PipelineResult,
+    ) -> None:
+        """Internal pipeline execution."""
+
+        # Step 1: Open dump
+        with MemoryDump(dump_path) as dump:
+            logger.info("Opened dump: %s (%d bytes)", dump_path, len(dump))
+
+            # Step 2: Discovery wave — banner + DTB + arch detection
+            arch = self._discovery_wave(dump, config, result)
+            result.architecture = arch
+
+            # Step 2.5: Run Mode A (ACCELERATE) research if enabled
+            narrowed_scan_regions: list[tuple[int, int]] = []
+            if config.is_research_active("pointer_oracle") and arch is not None:
+                from pakunoda.research.base import ResearchContext
+                from pakunoda.research.structural.pointer_oracle import PointerOracle
+
+                t0 = time.monotonic()
+                accel_context = ResearchContext(
+                    dump=dump,
+                    arch=arch,
+                    config=config,
+                    scan_results=list(result.scan_results),
+                    banner_bytes=result.banner_bytes,
+                    kernel_version=result.kernel_version,
+                )
+                oracle = PointerOracle()
+                accel_results = oracle.execute(accel_context)
+                result.research_results.extend(accel_results)
+                result.timings["research_accelerate"] = time.monotonic() - t0
+
+                # Extract narrowed regions from results
+                for r in accel_results:
+                    if r.narrowed_regions:
+                        narrowed_scan_regions.extend(r.narrowed_regions)
+                        logger.info(
+                            "PointerOracle narrowed scan to %d regions",
+                            len(r.narrowed_regions),
+                        )
+
+            # Step 3: Scan for BTF (skipped if --no-btf / skip_btf)
+            banner_hints = [
+                sr.offset for sr in result.scan_results
+                if sr.scanner_name == "linux_banner"
+            ]
+            btf_results: list[ScanResult] = []
+            if not config.skip_btf:
+                t0 = time.monotonic()
+                btf_scanner = BTFScanner(
+                    banner_phys_hints=banner_hints,
+                    narrowed_scan_regions=(
+                        narrowed_scan_regions if narrowed_scan_regions else None
+                    ),
+                )
+                btf_results = btf_scanner.scan(dump, arch, config)
+                result.scan_results.extend(btf_results)
+                result.timings["btf_scan"] = time.monotonic() - t0
+            else:
+                logger.info("BTF scanning skipped (--no-btf mode)")
+
+            if not btf_results:
+                # No-BTF fallback: try profile selection via struct detection
+                isf_json = self._no_btf_fallback(dump, arch, config, result)
+                if isf_json is not None:
+                    result.isf_json = isf_json
+                    result.success = True
+                    return
+                result.errors.append(
+                    "No BTF blob found and no-BTF fallback failed. "
+                    "The kernel may not have CONFIG_DEBUG_INFO_BTF=y."
+                )
+                return
+
+            # Step 4: Parse BTF — try candidates in confidence order
+            t0 = time.monotonic()
+            btf_table = None
+            endianness = arch.endianness if arch else Endianness.LITTLE
+            parser = BTFParser(endianness=endianness)
+
+            # (scan_result, type_table, named_struct_count)
+            parsed_candidates: list[tuple[ScanResult, BTFTypeTable, int]] = []
+            for btf_result in btf_results:
+                if btf_result.data is None:
+                    continue
+                try:
+                    table = parser.parse(btf_result.data)
+                    n_named = len(table.structs) + len(table.unions)
+                    logger.info(
+                        "Parsed BTF at %#x: %d types, %d named structs/unions",
+                        btf_result.offset, len(table), n_named,
+                    )
+                    parsed_candidates.append((btf_result, table, n_named))
+                except ParseError as e:
+                    logger.warning(
+                        "BTF at %#x parse failed: %s", btf_result.offset, e
+                    )
+                    result.warnings.append(
+                        f"BTF at {btf_result.offset:#x} corrupted: {e}"
+                    )
+            result.timings["btf_parse"] = time.monotonic() - t0
+
+            if parsed_candidates:
+                parsed_candidates.sort(key=lambda c: c[2], reverse=True)
+                best_scan, btf_table, best_named = parsed_candidates[0]
+                logger.info(
+                    "Selected BTF at %#x: %d named structs/unions "
+                    "(best of %d candidates)",
+                    best_scan.offset, best_named, len(parsed_candidates),
+                )
+                if best_named == 0:
+                    result.warnings.append(
+                        "Best BTF candidate has 0 named types. "
+                        "ISF will lack user types."
+                    )
+            if not parsed_candidates:
+                # Mode C: Try research structural analysis as BTF alternative
+                if config.research_enabled and arch is not None:
+                    from pakunoda.research.research_type_table import ResearchTypeTable
+                    from pakunoda.research.runner import run_research
+
+                    logger.info("BTF parse failed; attempting Mode C structural analysis")
+                    t0_mc = time.monotonic()
+                    mode_c_context = ResearchContext(
+                        dump=dump,
+                        arch=arch,
+                        config=config,
+                        scan_results=list(result.scan_results),
+                        banner_bytes=result.banner_bytes,
+                        kernel_version=result.kernel_version,
+                    )
+                    # Pre-populate prior research from earlier Mode A
+                    for r in result.research_results:
+                        if r.algorithm_name not in mode_c_context.prior_research:
+                            mode_c_context.prior_research[r.algorithm_name] = []
+                        mode_c_context.prior_research[r.algorithm_name].append(r)
+
+                    mode_c_results = run_research(mode_c_context)
+                    result.research_results.extend(mode_c_results)
+                    result.timings["research_mode_c"] = time.monotonic() - t0_mc
+
+                    # Check if structural analysis discovered any types
+                    for r in mode_c_results:
+                        if r.discovered_types:
+                            btf_table = ResearchTypeTable(r.discovered_types)
+                            result.warnings.append(
+                                f"Using research-discovered types ({len(btf_table.structs)} structs) — no BTF available"
+                            )
+                            logger.info(
+                                "Mode C: ResearchTypeTable with %d types",
+                                len(btf_table),
+                            )
+                            break
+
+                if btf_table is None:
+                    result.errors.append("All BTF candidates failed to parse")
+                    return
+
+            # Step 5: Scan for kallsyms
+            # Pass one banner location per unique kernel version so the
+            # scanner searches near the actual kernel load address,
+            # which may be outside the default [16MB, 1GB] region.
+            # Dedup by version to avoid scanning the same region for
+            # duplicate banners of the same kernel.
+            version_hints: dict[str, int] = {}
+            for sr in result.scan_results:
+                if sr.scanner_name == "linux_banner":
+                    ver = str(sr.metadata.get("kernel_version", ""))
+                    if ver not in version_hints:
+                        version_hints[ver] = sr.offset
+            symbols: dict[str, int] = {}
+            t0 = time.monotonic()
+            try:
+                kallsyms_scanner = KallsymsScanner(
+                    banner_phys_hints=list(version_hints.values()),
+                )
+                if kallsyms_scanner.can_run(dump, arch):
+                    kallsyms_results = kallsyms_scanner.scan(dump, arch, config)
+                    result.scan_results.extend(kallsyms_results)
+                    if kallsyms_results:
+                        best = kallsyms_results[0]
+                        syms = best.metadata.get("symbols", {})
+                        if isinstance(syms, dict):
+                            symbols = syms
+                            logger.info("Found %d Vol3-relevant symbols", len(symbols))
+                            # De-shift KASLR: Vol3 expects un-randomized addresses
+                            stext = symbols.get("_stext") or symbols.get("_text")
+                            if stext and arch is not None:
+                                kaslr_shift = stext - arch.default_stext
+                                if kaslr_shift > 0 and kaslr_shift % (2 * 1024 * 1024) == 0:
+                                    symbols = {k: v - kaslr_shift for k, v in symbols.items()}
+                                    logger.info("De-shifted KASLR offset: 0x%x", kaslr_shift)
+                    else:
+                        result.warnings.append(
+                            "Kallsyms not found. ISF will lack symbol addresses."
+                        )
+            except PakunodaError as e:
+                result.warnings.append(f"Kallsyms scan failed: {e}")
+                logger.warning("Kallsyms failed: %s", e)
+            result.timings["kallsyms"] = time.monotonic() - t0
+
+            # Step 5.5: Run research algorithms if enabled
+            if config.research_enabled and arch is not None:
+                research_context = ResearchContext(
+                    dump=dump,
+                    arch=arch,
+                    config=config,
+                    btf_table=btf_table,
+                    symbols=symbols,
+                    scan_results=list(result.scan_results),
+                    banner_bytes=result.banner_bytes,
+                    kernel_version=result.kernel_version,
+                )
+
+                # Pre-populate results from Mode A algorithms that already ran
+                for r in result.research_results:
+                    if r.algorithm_name not in research_context.prior_research:
+                        research_context.prior_research[r.algorithm_name] = []
+                    research_context.prior_research[r.algorithm_name].append(r)
+
+                t0 = time.monotonic()
+                from pakunoda.research.runner import run_research
+                research_results = run_research(research_context)
+                result.research_results.extend(research_results)
+                result.timings["research"] = time.monotonic() - t0
+
+                # Merge any research-discovered symbols into symbols dict
+                for r in research_results:
+                    if r.discovered_symbols:
+                        for sym_name, sym_addr in r.discovered_symbols.items():
+                            if sym_name not in symbols:
+                                symbols[sym_name] = sym_addr
+                                logger.info(
+                                    "Research discovered symbol: %s = %#x",
+                                    sym_name, sym_addr,
+                                )
+
+            # Step 6: Generate ISF (arch guaranteed non-None by _discovery_wave)
+            t0 = time.monotonic()
+            assert arch is not None
+            assert btf_table is not None
+            generator = ISFGenerator(
+                btf_table=btf_table,
+                arch=arch,
+                symbols=symbols if symbols else None,
+                banner_bytes=result.banner_bytes,
+            )
+            type_store = generator.generate()
+            result.type_store = type_store
+            result.timings["isf_generate"] = time.monotonic() - t0
+
+            # Step 7: Validate
+            isf_dict = type_store.to_isf_dict()
+            validation = validate_isf(isf_dict)
+            for w in validation.warnings:
+                result.warnings.append(f"Validation: {w}")
+            if validation.errors:
+                for err in validation.errors:
+                    result.errors.append(f"Validation: {err}")
+
+            result.isf_json = isf_dict
+            result.success = True
+
+    def _discovery_wave(
+        self,
+        dump: MemoryDump,
+        config: PakunodaConfig,
+        result: PipelineResult,
+    ) -> ArchDefinition | None:
+        """Run discovery scanners: banner + DTB -> arch detection."""
+        arch: ArchDefinition | None = None
+
+        # User-specified architecture
+        if config.arch != "auto":
+            arch = get_arch(config.arch)
+            if arch is None:
+                raise ArchDetectionError(
+                    f"Unknown architecture: {config.arch}. "
+                    f"Supported: x86_64, aarch64"
+                )
+
+        # Always run banner scan (needed for kernel_version and banner_bytes)
+        banner_scanner = LinuxBannerScanner()
+        banner_results = banner_scanner.scan(dump, arch, config)
+        result.scan_results.extend(banner_results)
+
+        if banner_results:
+            banner_results.sort(key=lambda r: r.confidence, reverse=True)
+            best_banner = banner_results[0]
+            banner_text = best_banner.metadata.get("banner_text", "")
+            result.banner_bytes = best_banner.data
+            result.kernel_version = str(
+                best_banner.metadata.get("kernel_version", "")
+            )
+
+            # Detect arch from banner (only if not explicitly specified)
+            if arch is None:
+                detected = detect_arch_from_banner(str(banner_text))
+                if detected:
+                    arch = detected
+                    logger.info("Detected arch from banner: %s", arch.name)
+
+        # DTB scan (useful for ARM64, skipped on x86)
+        dtb_scanner = DTBScanner()
+        dtb_results: list[ScanResult] = []
+        if dtb_scanner.can_run(dump, arch):
+            dtb_results = dtb_scanner.scan(dump, arch, config)
+            result.scan_results.extend(dtb_results)
+
+        if dtb_results and hasattr(arch, 'with_dram_ranges'):
+            best_dtb = dtb_results[0]
+            dram_base = best_dtb.metadata.get("dram_base")
+            if dram_base is not None:
+                logger.info(
+                    "DTB detected SoC: %s, DRAM base: %#x",
+                    best_dtb.metadata.get("soc_vendor", "unknown"),
+                    dram_base,
+                )
+
+        # Default to x86_64 if nothing detected
+        if arch is None:
+            from pakunoda.arch.registry import X86_64
+            arch = X86_64
+            result.warnings.append(
+                "Could not detect architecture; defaulting to x86_64. "
+                "Specify --arch if this is wrong."
+            )
+
+        return arch
+
+    def _no_btf_fallback(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition | None,
+        config: PakunodaConfig,
+        result: PipelineResult,
+    ) -> dict[str, Any] | None:
+        """Fallback when BTF is absent: detect init_task, select profile.
+
+        Uses InitTaskFinder (string search for "swapper/0") to locate
+        init_task without any BTF or prior knowledge. Then runs profile
+        selection against the ISF profile database to find the best match.
+
+        Returns the selected ISF JSON dict, or None on failure.
+        """
+        logger.info("No BTF found — attempting no-BTF fallback via profile selection")
+        t0 = time.monotonic()
+
+        init_task_phys = self._find_init_task_blind(dump, arch)
+        if init_task_phys is None:
+            logger.warning("No-BTF fallback: could not locate init_task")
+            result.warnings.append(
+                "No-BTF fallback failed: init_task not found via swapper/0 scan"
+            )
+            return None
+
+        logger.info("No-BTF fallback: init_task at %#x", init_task_phys)
+        result.warnings.append(
+            f"No BTF available. Detected init_task at {init_task_phys:#x} "
+            f"via string scan. Profile selection required to generate ISF."
+        )
+        result.timings["no_btf_init_task"] = time.monotonic() - t0
+
+        # Store the detected address for downstream consumers
+        result.metadata["init_task_phys"] = init_task_phys
+        result.metadata["no_btf_fallback"] = True
+        return None  # ISF generation deferred to profile selection experiment
+
+    def _find_init_task_blind(
+        self, dump: MemoryDump, arch: ArchDefinition | None
+    ) -> int | None:
+        """Find init_task via swapper/0 string scan (no BTF required).
+
+        Scans for the "swapper/0" comm string and validates PID=0 using
+        common task_struct offset heuristics.
+        """
+        from pakunoda.arch.base import ScanRegion
+
+        patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
+        # Scan the first 6GB or full dump, whichever is smaller
+        scan_end = min(len(dump), 6 * 1024 * 1024 * 1024)
+        regions = [ScanRegion(start=0, end=scan_end, alignment=1, description="init_task")]
+
+        for pattern in patterns:
+            offsets = dump.scan_pattern(pattern, regions, max_results=256)
+            for comm_phys in offsets:
+                task_phys = self._validate_init_task_at(dump, comm_phys)
+                if task_phys is not None:
+                    return task_phys
+        return None
+
+    def _validate_init_task_at(
+        self, dump: MemoryDump, comm_phys: int
+    ) -> int | None:
+        """Validate a swapper/0 candidate as init_task by checking PID=0.
+
+        Tries common pid-to-comm offset deltas across kernel versions.
+        """
+        import struct
+
+        # pid is at a smaller offset than comm. The delta varies by version:
+        # kernel 3.x-4.x: ~200-400 bytes before comm
+        # kernel 5.x-6.x: ~1000-1400 bytes before comm
+        pid_deltas = (1200, 1208, 1216, 1192, 1184, 400, 392, 384, 376, 368)
+
+        for delta in pid_deltas:
+            pid_phys = comm_phys - delta
+            if pid_phys < 0:
+                continue
+            try:
+                pid_data = dump.read(pid_phys, 4)
+                pid_val = struct.unpack("<i", pid_data)[0]
+                if pid_val == 0:
+                    # PID=0 found — compute task_struct base
+                    # (pid_phys is the pid field; the struct starts earlier,
+                    # but for profile selection we need the comm address's
+                    # containing struct. We approximate: struct_base ~ pid_phys - pid_offset,
+                    # but since we don't know pid_offset without BTF, we store
+                    # the comm address and let profile selection handle it.)
+                    # Actually: the profile selection experiment expects the
+                    # struct base address. For init_task, we can approximate
+                    # by scanning backward for a page-aligned address or
+                    # simply return pid_phys - delta_to_struct_start.
+                    # For now, return comm_phys as a landmark that
+                    # profile selection can work with given known offsets.
+                    return pid_phys  # Close to struct start
+            except Exception:
+                continue
+        return None

@@ -1,0 +1,306 @@
+"""Device Tree Blob (DTB) scanner for SoC and DRAM identification.
+
+Scans for Flattened Device Tree (FDT) magic 0xD00DFEED to identify:
+- SoC vendor (Qualcomm, Samsung, MediaTek, etc.)
+- DRAM physical address ranges
+- Hardware platform information
+
+Critical for ARM64 dumps where DRAM base address varies by SoC.
+"""
+
+from __future__ import annotations
+
+import struct
+
+from pakunoda.arch.base import ArchDefinition, ScanRegion, ScannerWave
+from pakunoda.config import PakunodaConfig
+from pakunoda.core.constants import DTB_MAGIC, DTB_VERSION
+from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.scan_result import ScanResult
+from pakunoda.scanners.base import Scanner
+
+# SoC vendor to typical DRAM base mapping
+_SOC_DRAM_BASES: dict[str, int] = {
+    "qcom": 0x8000_0000,
+    "samsung": 0x8000_0000,
+    "mediatek": 0x4000_0000,
+    "brcm": 0x0000_0000,
+    "apple": 0x8_0000_0000,
+    "rockchip": 0x0020_0000,
+    "amlogic": 0x0000_0000,
+}
+
+# FDT structure block tokens
+_FDT_BEGIN_NODE = 0x01
+_FDT_END_NODE = 0x02
+_FDT_PROP = 0x03
+_FDT_NOP = 0x04
+_FDT_END = 0x09
+
+
+class DTBScanner(Scanner):
+    """Scan for Device Tree Blobs in memory dumps.
+
+    The DTB provides SoC identification and exact DRAM physical address
+    ranges, enabling precise ARM64 scan region selection.
+    """
+
+    @property
+    def name(self) -> str:
+        return "dtb"
+
+    @property
+    def wave(self) -> ScannerWave:
+        return ScannerWave.DISCOVERY
+
+    def can_run(
+        self, dump: MemoryDump, arch: ArchDefinition | None
+    ) -> bool:
+        """DTB scanning is only useful on ARM architectures."""
+        if arch is not None and arch.name in ("x86_64", "x86_32"):
+            return False
+        return True
+
+    def _scan(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition | None,
+        config: PakunodaConfig,
+    ) -> list[ScanResult]:
+        # Scan for DTB magic in likely locations
+        # DTB is typically in the first 2GB or near kernel load address
+        regions = [
+            ScanRegion(start=0, end=min(len(dump), 0x8000_0000), alignment=4,
+                       description="DTB search region"),
+        ]
+        magic_offsets = dump.scan_pattern(
+            DTB_MAGIC, regions, max_results=32
+        )
+
+        results: list[ScanResult] = []
+        for offset in magic_offsets:
+            result = self._validate_dtb(dump, offset)
+            if result is not None:
+                results.append(result)
+
+        # Sort by confidence, return best candidates
+        results.sort(key=lambda r: r.confidence, reverse=True)
+        return results[:5]
+
+    def _validate_dtb(
+        self, dump: MemoryDump, offset: int
+    ) -> ScanResult | None:
+        """Validate a DTB candidate and extract metadata."""
+        try:
+            header = dump.read(offset, 40)
+        except Exception:
+            return None
+
+        if len(header) < 40:
+            return None
+
+        # FDT header is big-endian
+        (
+            magic, totalsize, off_dt_struct, off_dt_strings,
+            off_mem_rsvmap, version, last_comp_version,
+            boot_cpuid_phys, size_dt_strings, size_dt_struct,
+        ) = struct.unpack(">IIIIIIIIII", header)
+
+        if magic != 0xD00DFEED:
+            return None
+
+        evidence = ["magic_ok"]
+        metadata: dict[str, object] = {}
+
+        # Validate version
+        if version != DTB_VERSION or last_comp_version > version:
+            return None
+        evidence.append("version_valid")
+
+        # Validate sizes
+        if totalsize < 64 or totalsize > 2 * 1024 * 1024:
+            return None
+        evidence.append("size_valid")
+
+        if off_dt_struct >= totalsize or off_dt_strings >= totalsize:
+            return None
+
+        metadata["totalsize"] = totalsize
+        metadata["version"] = version
+
+        # Try to extract compatible string and memory ranges
+        try:
+            dtb_data = dump.read(offset, min(totalsize, 256 * 1024))
+            compatible = self._extract_compatible(
+                dtb_data, off_dt_struct, off_dt_strings, size_dt_struct
+            )
+            if compatible:
+                metadata["compatible"] = compatible
+                evidence.append("compatible_found")
+
+                # Identify SoC vendor
+                soc_vendor = self._identify_soc(compatible)
+                if soc_vendor:
+                    metadata["soc_vendor"] = soc_vendor
+                    evidence.append("soc_identified")
+                    if soc_vendor in _SOC_DRAM_BASES:
+                        metadata["dram_base"] = _SOC_DRAM_BASES[soc_vendor]
+            # Extract DRAM ranges from /memory node
+            memory_ranges = self._extract_memory_ranges(
+                dtb_data, off_dt_struct, off_dt_strings, size_dt_struct
+            )
+            if memory_ranges:
+                metadata["dram_ranges"] = memory_ranges
+                evidence.append("memory_ranges_found")
+        except Exception:
+            pass
+
+        confidence = 0.3 + 0.15 * len(evidence)
+        confidence = min(confidence, 0.95)
+
+        return ScanResult(
+            offset=offset,
+            scanner_name=self.name,
+            confidence=confidence,
+            evidence=tuple(evidence),
+            artifact_type="dtb",
+            metadata=dict(metadata),
+        )
+
+    def _extract_compatible(
+        self,
+        dtb_data: bytes,
+        off_struct: int,
+        off_strings: int,
+        size_struct: int,
+    ) -> str | None:
+        """Extract the root 'compatible' property from DTB structure block."""
+        pos = off_struct
+        end = min(off_struct + size_struct, len(dtb_data))
+        depth = 0
+
+        while pos + 4 <= end:
+            token = struct.unpack_from(">I", dtb_data, pos)[0]
+            pos += 4
+
+            if token == _FDT_BEGIN_NODE:
+                # Skip node name (null-terminated, 4-byte aligned)
+                name_start = pos
+                while pos < end and dtb_data[pos] != 0:
+                    pos += 1
+                pos += 1  # skip null
+                pos = (pos + 3) & ~3  # align to 4
+                depth += 1
+
+            elif token == _FDT_END_NODE:
+                depth -= 1
+                if depth <= 0:
+                    break
+
+            elif token == _FDT_PROP:
+                if pos + 8 > end:
+                    break
+                prop_len, name_off = struct.unpack_from(">II", dtb_data, pos)
+                pos += 8
+                # Get property name from strings block
+                prop_name_off = off_strings + name_off
+                if prop_name_off < len(dtb_data):
+                    name_end = dtb_data.find(b"\x00", prop_name_off)
+                    if name_end > prop_name_off:
+                        prop_name = dtb_data[prop_name_off:name_end].decode(
+                            "ascii", errors="replace"
+                        )
+                        if prop_name == "compatible" and depth == 1:
+                            # Found root compatible
+                            prop_data = dtb_data[pos : pos + prop_len]
+                            return prop_data.split(b"\x00")[0].decode(
+                                "ascii", errors="replace"
+                            )
+                pos += prop_len
+                pos = (pos + 3) & ~3  # align to 4
+
+            elif token == _FDT_NOP:
+                continue
+
+            elif token == _FDT_END:
+                break
+
+            else:
+                break  # unknown token, stop
+
+        return None
+
+    def _extract_memory_ranges(
+        self,
+        dtb_data: bytes,
+        off_struct: int,
+        off_strings: int,
+        size_struct: int,
+    ) -> list[tuple[int, int]] | None:
+        """Extract DRAM ranges from /memory node reg property."""
+        pos = off_struct
+        end = min(off_struct + size_struct, len(dtb_data))
+        depth = 0
+        in_memory_node = False
+
+        while pos + 4 <= end:
+            token = struct.unpack_from(">I", dtb_data, pos)[0]
+            pos += 4
+
+            if token == _FDT_BEGIN_NODE:
+                name_start = pos
+                while pos < end and dtb_data[pos] != 0:
+                    pos += 1
+                node_name = dtb_data[name_start:pos].decode("ascii", errors="replace")
+                pos += 1
+                pos = (pos + 3) & ~3
+                depth += 1
+                if depth == 1 and node_name.startswith("memory"):
+                    in_memory_node = True
+
+            elif token == _FDT_END_NODE:
+                if in_memory_node and depth == 1:
+                    in_memory_node = False
+                depth -= 1
+                if depth <= 0:
+                    break
+
+            elif token == _FDT_PROP:
+                if pos + 8 > end:
+                    break
+                prop_len, name_off = struct.unpack_from(">II", dtb_data, pos)
+                pos += 8
+                prop_name_off = off_strings + name_off
+                if prop_name_off < len(dtb_data):
+                    name_end = dtb_data.find(b"\x00", prop_name_off)
+                    if name_end > prop_name_off:
+                        prop_name = dtb_data[prop_name_off:name_end].decode("ascii", errors="replace")
+                        if in_memory_node and prop_name == "reg" and prop_len >= 16:
+                            # Parse address/size pairs (each 8 bytes BE)
+                            ranges = []
+                            reg_data = dtb_data[pos:pos + prop_len]
+                            for i in range(0, len(reg_data) - 15, 16):
+                                addr = struct.unpack_from(">Q", reg_data, i)[0]
+                                size = struct.unpack_from(">Q", reg_data, i + 8)[0]
+                                if size > 0:
+                                    ranges.append((addr, addr + size))
+                            if ranges:
+                                return ranges
+                pos += prop_len
+                pos = (pos + 3) & ~3
+
+            elif token == _FDT_NOP:
+                continue
+            elif token == _FDT_END:
+                break
+            else:
+                break
+
+        return None
+
+    def _identify_soc(self, compatible: str) -> str | None:
+        """Identify SoC vendor from compatible string."""
+        for vendor in _SOC_DRAM_BASES:
+            if compatible.startswith(f"{vendor},"):
+                return vendor
+        return None

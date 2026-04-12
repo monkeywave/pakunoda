@@ -1,0 +1,35 @@
+{
+  "struct_name": "list_head",
+  "num_versions": 116,
+  "num_columns": 2,
+  "tier_counts": {
+    "core": 2,
+    "stable": 0,
+    "variable": 0,
+    "rare": 0
+  },
+  "anchors": [
+    "next",
+    "prev"
+  ],
+  "fields": [
+    {
+      "name": "next",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "prev",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 8.0,
+      "offset_std": 0.0
+    }
+  ]
+}

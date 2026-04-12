@@ -1,0 +1,338 @@
+{
+  "struct_name": "vm_area_struct",
+  "num_versions": 116,
+  "num_columns": 35,
+  "tier_counts": {
+    "core": 8,
+    "stable": 1,
+    "variable": 11,
+    "rare": 15
+  },
+  "anchors": [
+    "vm_policy",
+    "vm_file",
+    "vm_private_data",
+    "vm_pgoff",
+    "vm_ops",
+    "anon_vma",
+    "vm_page_prot",
+    "vm_mm"
+  ],
+  "fields": [
+    {
+      "name": "unnamed_field_0",
+      "presence": 0.2414,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "U",
+      "offset_mean": 6.0,
+      "offset_std": 18.8
+    },
+    {
+      "name": "vm_start",
+      "presence": 0.7845,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "8",
+      "offset_mean": 2.2,
+      "offset_std": 3.6
+    },
+    {
+      "name": "vm_end",
+      "presence": 0.7845,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "8",
+      "offset_mean": 10.2,
+      "offset_std": 3.6
+    },
+    {
+      "name": "vm_mm",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 38.2,
+      "offset_std": 28.2
+    },
+    {
+      "name": "vm_next",
+      "presence": 0.75,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 18.3,
+      "offset_std": 3.6
+    },
+    {
+      "name": "unnamed_field_1",
+      "presence": 0.2155,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "U",
+      "offset_mean": 32.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "vm_prev",
+      "presence": 0.7328,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 36.3,
+      "offset_std": 38.6
+    },
+    {
+      "name": "vm_lock_seq",
+      "presence": 0.2155,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "4",
+      "offset_mean": 41.1,
+      "offset_std": 1.8
+    },
+    {
+      "name": "vm_rb",
+      "presence": 0.75,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "S",
+      "offset_mean": 38.2,
+      "offset_std": 9.9
+    },
+    {
+      "name": "rb_subtree_gap",
+      "presence": 0.5345,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "8",
+      "offset_mean": 56.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "vm_lock",
+      "presence": 0.181,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 48.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "vm_page_prot",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "S",
+      "offset_mean": 52.6,
+      "offset_std": 21.4
+    },
+    {
+      "name": "detached",
+      "presence": 0.181,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "b",
+      "offset_mean": 50.7,
+      "offset_std": 7.5
+    },
+    {
+      "name": "shared",
+      "presence": 0.9741,
+      "type_stability": 0.7434,
+      "tier": "variable",
+      "majority_type": "S",
+      "offset_mean": 81.6,
+      "offset_std": 15.6
+    },
+    {
+      "name": "vm_flags",
+      "presence": 0.7845,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "8",
+      "offset_mean": 68.4,
+      "offset_std": 17.3
+    },
+    {
+      "name": "anon_vma_node",
+      "presence": 0.069,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "L",
+      "offset_mean": 104.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "anon_vma",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 124.8,
+      "offset_std": 17.0
+    },
+    {
+      "name": "anon_vma_chain",
+      "presence": 0.931,
+      "type_stability": 1.0,
+      "tier": "stable",
+      "majority_type": "L",
+      "offset_mean": 109.1,
+      "offset_std": 17.6
+    },
+    {
+      "name": "vm_ops",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 132.8,
+      "offset_std": 17.0
+    },
+    {
+      "name": "vm_pgoff",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "8",
+      "offset_mean": 140.8,
+      "offset_std": 17.0
+    },
+    {
+      "name": "vm_file",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 148.8,
+      "offset_std": 17.0
+    },
+    {
+      "name": "vm_private_data",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 160.8,
+      "offset_std": 19.4
+    },
+    {
+      "name": "vm_truncate_count",
+      "presence": 0.1034,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "8",
+      "offset_mean": 162.7,
+      "offset_std": 3.8
+    },
+    {
+      "name": "anon_name",
+      "presence": 0.1983,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 151.0,
+      "offset_std": 8.3
+    },
+    {
+      "name": "vm_refcnt",
+      "presence": 0.0345,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "A",
+      "offset_mean": 128.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "vm_prfile",
+      "presence": 0.5086,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "P",
+      "offset_mean": 165.6,
+      "offset_std": 10.5
+    },
+    {
+      "name": "swap_readahead_info",
+      "presence": 0.6293,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "A",
+      "offset_mean": 168.5,
+      "offset_std": 21.6
+    },
+    {
+      "name": "vm_policy",
+      "presence": 1.0,
+      "type_stability": 1.0,
+      "tier": "core",
+      "majority_type": "P",
+      "offset_mean": 176.1,
+      "offset_std": 17.7
+    },
+    {
+      "name": "numab_state",
+      "presence": 0.2069,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 165.7,
+      "offset_std": 18.0
+    },
+    {
+      "name": "pfnmap_track_ctx",
+      "presence": 0.0345,
+      "type_stability": 1.0,
+      "tier": "rare",
+      "majority_type": "P",
+      "offset_mean": 182.0,
+      "offset_std": 3.5
+    },
+    {
+      "name": "vm_userfaultfd_ctx",
+      "presence": 0.7241,
+      "type_stability": 1.0,
+      "tier": "variable",
+      "majority_type": "S",
+      "offset_mean": 190.1,
+      "offset_std": 12.4
+    },
+    {
+      "name": "rh_reserved1",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "rh_reserved2",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "rh_reserved3",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    },
+    {
+      "name": "rh_reserved4",
+      "presence": 0.0,
+      "type_stability": 0.0,
+      "tier": "rare",
+      "majority_type": null,
+      "offset_mean": 0.0,
+      "offset_std": 0.0
+    }
+  ]
+}
