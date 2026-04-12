@@ -212,3 +212,13 @@ __marimo__/
 env/
 *.md
 .md 
+*.qcow2
+*.elf
+.elf
+.img
+*.img
+*.elf.meta.json
+.elf.meta.json
+experiments/dumps/acquired/
+*.lime
+.lime
