@@ -84,7 +84,9 @@ class OffsetGraph(ResearchAlgorithmBase):
         pointer_locations: list[int] = oracle_results[0].metadata["pointer_locations"]
 
         arch = context.arch
-        va_lo, va_hi = arch.kernel_text_vaddr_range
+        # A7: use arch.is_kernel_va so ARM64 KASAN_SW_TAGS / MTE tagged
+        # pointers are recognized after top-byte masking.
+        is_kernel_va = arch.is_kernel_va
         dump = context.dump
         endian_prefix = "<" if arch.endianness.value == "<" else ">"
         unpack_fmt = f"{endian_prefix}Q"
@@ -106,7 +108,7 @@ class OffsetGraph(ResearchAlgorithmBase):
                 except Exception:
                     continue
 
-                if va_lo <= value <= va_hi:
+                if is_kernel_va(value):
                     edge = DirectedEdge(source=ptr_phys, target=value)
                     graph_data.graphs[offset_x].append(edge)
                     graph_data.edge_counts[offset_x] += 1

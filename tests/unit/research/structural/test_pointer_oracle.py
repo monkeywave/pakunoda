@@ -14,9 +14,21 @@ class MockArch:
 
     name = "x86_64"
     kernel_text_vaddr_range = (0xFFFF_8000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
+    kernel_va_range = (0xFFFF_8000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
     class endianness:
         value = "<"
+
+    @staticmethod
+    def mask_pointer(value: int) -> int:
+        return value
+
+    @classmethod
+    def is_kernel_va(cls, value: int) -> bool:
+        # A7: PointerOracle now calls arch.is_kernel_va instead of inline
+        # va_lo<=value<=va_hi. Mock matches the production helper.
+        lo, hi = cls.kernel_va_range
+        return lo <= cls.mask_pointer(value) <= hi
 
 
 class MockDump:

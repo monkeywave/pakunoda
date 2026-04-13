@@ -58,7 +58,6 @@ class FieldProber(ResearchAlgorithmBase):
 
         arch = context.arch
         dump = context.dump
-        va_lo, va_hi = arch.kernel_text_vaddr_range
         endian_prefix = "<" if arch.endianness.value == "<" else ">"
 
         discovered_types: dict[str, dict[str, Any]] = {}
@@ -79,8 +78,7 @@ class FieldProber(ResearchAlgorithmBase):
                 estimated_size,
                 dump,
                 endian_prefix,
-                va_lo,
-                va_hi,
+                arch,
             )
 
             if fields:
@@ -137,8 +135,7 @@ def _probe_fields(
     estimated_size: int,
     dump: Any,
     endian_prefix: str,
-    va_lo: int,
-    va_hi: int,
+    arch: Any,
 ) -> dict[int, str]:
     """Probe fields at aligned offsets across struct instances."""
     fields: dict[int, str] = {}
@@ -156,19 +153,23 @@ def _probe_fields(
         if len(values) < 3:
             continue
 
-        field_type = _classify_field(values, va_lo, va_hi)
+        field_type = _classify_field(values, arch)
         if field_type != "unknown":
             fields[offset] = field_type
 
     return fields
 
 
-def _classify_field(values: list[int], va_lo: int, va_hi: int) -> str:
-    """Classify a field based on observed values across instances."""
+def _classify_field(values: list[int], arch: Any) -> str:
+    """Classify a field based on observed values across instances.
+
+    A7: uses arch.is_kernel_va so ARM64 KASAN_SW_TAGS / MTE tagged
+    pointers (top-byte tag) are correctly recognized as kernel VAs.
+    """
     n = len(values)
 
     # All kernel VA pointers?
-    ptr_count = sum(1 for v in values if va_lo <= v <= va_hi)
+    ptr_count = sum(1 for v in values if arch.is_kernel_va(v))
     if ptr_count >= n * 0.8:
         return "pointer"
 

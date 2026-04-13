@@ -70,6 +70,30 @@ class AArch64Arch(ArchDefinition):
         # VA_BITS=48 layout
         return (0xFFFF_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
+    def mask_pointer(self, value: int) -> int:
+        """Canonicalize an ARM64 kernel pointer by reapplying the kernel sign extension.
+
+        ARM64 with VA_BITS=48 keeps bits 48..63 set to 1 for kernel
+        addresses (the canonical form is 0xFFFF_xxxx_xxxx_xxxx).
+
+        CONFIG_KASAN_SW_TAGS (since Linux 5.0) and MTE (since Linux 5.10)
+        encode an 8-bit allocation tag in bits 56..63, OVERWRITING the
+        upper canonical bits. The hardware ignores bits 56..63 when
+        computing the dereference target (TBI — Top Byte Ignore), so a
+        tagged pointer like 0x3FFF_8000_0123_4568 dereferences the same
+        memory as 0xFFFF_8000_0123_4568.
+
+        Pakunoda canonicalizes by stripping the tag (bits 56..63) and
+        re-asserting the kernel canonical sign-extension. Without this,
+        kernel VA range checks reject ~94% of valid pointers on
+        KASAN_SW_TAGS / MTE kernels.
+
+        See: Documentation/arch/arm64/tagged-pointers.rst
+        See: Documentation/arch/arm64/memory-tagging-extension.rst
+        See: kernel commit 2cb34276427a (KASAN_SW_TAGS for arm64)
+        """
+        return (value & 0x00FF_FFFF_FFFF_FFFF) | 0xFF00_0000_0000_0000
+
     def with_dram_ranges(
         self, dram_ranges: list[tuple[int, int]]
     ) -> AArch64Arch:

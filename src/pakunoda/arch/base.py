@@ -103,6 +103,29 @@ class ArchDefinition(ABC):
         """Full kernel virtual address range (includes direct mapping, vmalloc, etc.)."""
         return self.kernel_text_vaddr_range
 
+    def mask_pointer(self, value: int) -> int:
+        """Strip architecture-specific tag bits from a pointer value.
+
+        Default: identity. ARM64 with CONFIG_KASAN_SW_TAGS / MTE encodes
+        an allocation tag in the top byte of every kernel pointer; that
+        byte is not part of the addressable VA. Subclasses for tagged
+        architectures override this to clear the tag so kernel-VA range
+        checks see the canonical address.
+        """
+        return value
+
+    def is_kernel_va(self, value: int) -> bool:
+        """Return True if `value` falls within this architecture's kernel VA range.
+
+        Applies `mask_pointer` first so tagged-pointer architectures
+        (ARM64 KASAN_SW_TAGS / MTE) match correctly. Use this helper in
+        place of inline `va_lo <= value <= va_hi` checks so the masking
+        cannot be forgotten by future call sites.
+        """
+        masked = self.mask_pointer(value)
+        va_lo, va_hi = self.kernel_va_range
+        return va_lo <= masked <= va_hi
+
     @property
     def default_kernel_base(self) -> int:
         """Default kernel text virtual base (no KASLR)."""

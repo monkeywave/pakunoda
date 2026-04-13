@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchMode, ResearchResult
 
 if TYPE_CHECKING:
+    from pakunoda.arch.base import ArchDefinition
     from pakunoda.research.base import ResearchContext
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,6 @@ class InitTaskFinder(ResearchAlgorithmBase):
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
         dump = context.dump
         arch = context.arch
-        va_lo, va_hi = arch.kernel_text_vaddr_range
         endian_prefix = "<" if arch.endianness.value == "<" else ">"
 
         # Search for swapper/0 pattern in dump
@@ -101,7 +101,7 @@ class InitTaskFinder(ResearchAlgorithmBase):
 
         for comm_phys in swapper_locations:
             score = _validate_init_task(
-                dump, comm_phys, va_lo, va_hi, endian_prefix
+                dump, comm_phys, arch, endian_prefix
             )
             if score > 0:
                 candidates.append((comm_phys, score))
@@ -152,13 +152,15 @@ class InitTaskFinder(ResearchAlgorithmBase):
 def _validate_init_task(
     dump: object,
     comm_phys: int,
-    va_lo: int,
-    va_hi: int,
+    arch: ArchDefinition,
     endian_prefix: str,
 ) -> float:
     """Validate if comm_phys is the comm field of init_task.
 
     Returns a score 0.0-1.0 based on how many constraints match.
+
+    A7: Uses arch.is_kernel_va so ARM64 KASAN_SW_TAGS / MTE tagged
+    pointers (top-byte tag) match the kernel VA range correctly.
     """
     score = 0.0
     checks = 0
@@ -191,7 +193,7 @@ def _validate_init_task(
         try:
             raw = dump.read_chunk(tasks_phys, 16)  # type: ignore[attr-defined]
             p1, p2 = struct.unpack(f"{endian_prefix}QQ", raw)
-            if va_lo <= p1 <= va_hi and va_lo <= p2 <= va_hi:
+            if arch.is_kernel_va(p1) and arch.is_kernel_va(p2):
                 score += 1.0
                 checks += 1
                 break

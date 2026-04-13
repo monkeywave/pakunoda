@@ -46,8 +46,10 @@ class PointerOracle(ResearchAlgorithmBase):
         arch = context.arch
         dump = context.dump
 
-        # Get kernel VA range from architecture
-        va_lo, va_hi = arch.kernel_text_vaddr_range
+        # A7: arch.is_kernel_va applies arch.mask_pointer first, so ARM64
+        # KASAN_SW_TAGS / MTE tagged pointers (top byte) are recognized.
+        # Direct va_lo<=value<=va_hi inline checks would miss those.
+        is_kernel_va = arch.is_kernel_va
 
         # Scan for 8-byte aligned values in kernel VA range
         pointer_locations: list[int] = []
@@ -68,7 +70,7 @@ class PointerOracle(ResearchAlgorithmBase):
             # Scan 8-byte aligned values
             for offset in range(0, len(chunk) - 7, 8):
                 value = struct.unpack_from(unpack_fmt, chunk, offset)[0]
-                if va_lo <= value <= va_hi:
+                if is_kernel_va(value):
                     phys_offset = chunk_start + offset
                     pointer_locations.append(phys_offset)
                     page = phys_offset // _PAGE_SIZE

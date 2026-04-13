@@ -477,8 +477,10 @@ class Pipeline:
     ) -> int | None:
         """Find init_task via swapper/0 string scan (no BTF required).
 
-        Scans for the "swapper/0" comm string and validates PID=0 using
-        common task_struct offset heuristics.
+        Scans for the "swapper/0" comm string and validates each hit by
+        looking for a PID=0 + tasks list_head pair within the expected
+        task_struct window. See ``_validate_init_task_at`` for the
+        validation strategy.
         """
         from pakunoda.arch.base import ScanRegion
 
@@ -490,46 +492,88 @@ class Pipeline:
         for pattern in patterns:
             offsets = dump.scan_pattern(pattern, regions, max_results=256)
             for comm_phys in offsets:
-                task_phys = self._validate_init_task_at(dump, comm_phys)
+                task_phys = self._validate_init_task_at(dump, comm_phys, arch)
                 if task_phys is not None:
                     return task_phys
         return None
 
     def _validate_init_task_at(
-        self, dump: MemoryDump, comm_phys: int
+        self,
+        dump: MemoryDump,
+        comm_phys: int,
+        arch: ArchDefinition | None,
     ) -> int | None:
-        """Validate a swapper/0 candidate as init_task by checking PID=0.
+        """Validate a swapper/0 candidate as init_task.
 
-        Tries common pid-to-comm offset deltas across kernel versions.
+        A6: replaces the prior hardcoded ``pid_deltas`` tuple
+        ``(1200, 1208, ..., 400, 392, ...)`` which only "happened to
+        work" on a handful of kernel versions and silently failed
+        elsewhere.
+
+        Strategy:
+
+        1. Read a backward window from comm in one I/O so per-offset
+           probing is in-memory.
+        2. Pass 1: scan every 4-byte aligned position for ``u32 == 0``
+           (PID candidates).
+        3. Pass 2: for each PID candidate, search forward (toward comm)
+           for a ``list_head`` pair — two consecutive 8-byte aligned
+           values that both pass ``arch.is_kernel_va`` (which masks
+           ARM64 KASAN/MTE top-byte tags via A7).
+        4. The first PID candidate that has BOTH zero AND a downstream
+           list_head wins. Return its physical address.
+
+        The window covers 56..2400 bytes before comm — wide enough for
+        every ``task_struct`` size from kernel 3.10 (~3 KB) through 6.14
+        (~14 KB) without requiring per-version offset tables.
         """
         import struct
 
-        # pid is at a smaller offset than comm. The delta varies by version:
-        # kernel 3.x-4.x: ~200-400 bytes before comm
-        # kernel 5.x-6.x: ~1000-1400 bytes before comm
-        pid_deltas = (1200, 1208, 1216, 1192, 1184, 400, 392, 384, 376, 368)
+        # Conservative: covers comm offsets 1200..3200 (research.md)
+        # plus older kernels' ~600-byte task_struct pre-comm region.
+        SEARCH_WINDOW = 2400
+        window_size = min(SEARCH_WINDOW, comm_phys)
+        if window_size < 56:  # smallest plausible task_struct prefix
+            return None
+        window_start = comm_phys - window_size
+        try:
+            window = dump.read(window_start, window_size)
+        except Exception:
+            return None
+        if len(window) != window_size:
+            return None
 
-        for delta in pid_deltas:
-            pid_phys = comm_phys - delta
-            if pid_phys < 0:
-                continue
-            try:
-                pid_data = dump.read(pid_phys, 4)
-                pid_val = struct.unpack("<i", pid_data)[0]
-                if pid_val == 0:
-                    # PID=0 found — compute task_struct base
-                    # (pid_phys is the pid field; the struct starts earlier,
-                    # but for profile selection we need the comm address's
-                    # containing struct. We approximate: struct_base ~ pid_phys - pid_offset,
-                    # but since we don't know pid_offset without BTF, we store
-                    # the comm address and let profile selection handle it.)
-                    # Actually: the profile selection experiment expects the
-                    # struct base address. For init_task, we can approximate
-                    # by scanning backward for a page-aligned address or
-                    # simply return pid_phys - delta_to_struct_start.
-                    # For now, return comm_phys as a landmark that
-                    # profile selection can work with given known offsets.
-                    return pid_phys  # Close to struct start
-            except Exception:
-                continue
+        endian = "<"
+        if arch is not None and arch.endianness.value == ">":
+            endian = ">"
+
+        def is_kernel_va(value: int) -> bool:
+            if arch is not None:
+                return arch.is_kernel_va(value)
+            # Fallback: assume x86_64 4-level paging canonical kernel range.
+            return 0xFFFF_8000_0000_0000 <= value <= 0xFFFF_FFFF_FFFF_FFFF
+
+        # Pass 1: collect PID=0 candidates (4-byte aligned u32 == 0).
+        # Skip the last 8 bytes of the window; PID must sit before any
+        # following list_head and well before comm.
+        pid_candidates: list[int] = []
+        for off in range(0, window_size - 16, 4):
+            val = struct.unpack_from(f"{endian}I", window, off)[0]
+            if val == 0:
+                pid_candidates.append(off)
+        if not pid_candidates:
+            return None
+
+        # Pass 2: validate via a list_head pair (two consecutive 8-byte
+        # aligned kernel VA pointers) appearing AFTER the PID and BEFORE
+        # comm. The tasks list_head sits between pid and comm in every
+        # known task_struct layout (kernel 3.x through 6.x).
+        for pid_off in pid_candidates:
+            search_start = ((pid_off + 4) + 7) & ~7  # round up to 8
+            for lh_off in range(search_start, window_size - 16, 8):
+                p1 = struct.unpack_from(f"{endian}Q", window, lh_off)[0]
+                p2 = struct.unpack_from(f"{endian}Q", window, lh_off + 8)[0]
+                if is_kernel_va(p1) and is_kernel_va(p2):
+                    # PID=0 + tasks list_head confirmed.
+                    return window_start + pid_off
         return None

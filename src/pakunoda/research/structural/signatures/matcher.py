@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchMode, ResearchResult
 from pakunoda.research.structural.signatures.definitions import ALL_SIGNATURES
@@ -131,11 +131,6 @@ def _find_brute_force(
     chunk_size = 1024 * 1024
     stride = 8  # Check every 8-byte boundary
 
-    # Get kernel VA range if available
-    va_lo, va_hi = (0, 0)
-    if hasattr(arch, "kernel_text_vaddr_range"):
-        va_lo, va_hi = getattr(arch, "kernel_text_vaddr_range", (0, 0))
-
     required_constraints = [c for c in sig.constraints if c.required]
     if not required_constraints:
         return []
@@ -170,7 +165,7 @@ def _find_brute_force(
                     failed = True
                     break
                 field_bytes = chunk[offset + test_off:offset + test_off + max(constraint.size, 8)]
-                if _check_constraint(field_bytes, constraint, va_lo, va_hi):
+                if _check_constraint(field_bytes, constraint, arch):
                     match_count += 1
                     cumulative_entropy += constraint.entropy_bits
                 else:
@@ -193,10 +188,14 @@ def _find_brute_force(
 def _check_constraint(
     field_bytes: bytes,
     constraint: FieldConstraint,
-    va_lo: int,
-    va_hi: int,
+    arch: Any,
 ) -> bool:
-    """Check if bytes at a field location satisfy a constraint."""
+    """Check if bytes at a field location satisfy a constraint.
+
+    A7: KERNEL_VA constraints route through ``arch.is_kernel_va`` so
+    ARM64 KASAN_SW_TAGS / MTE tagged pointers are masked before the
+    range check.
+    """
     import struct as struct_mod
 
     if len(field_bytes) < max(constraint.size, 1):
@@ -206,7 +205,9 @@ def _check_constraint(
         if constraint.kind == FieldConstraintKind.KERNEL_VA:
             if len(field_bytes) >= 8:
                 value = struct_mod.unpack_from("<Q", field_bytes)[0]
-                return bool(va_lo <= value <= va_hi)
+                if arch is not None and hasattr(arch, "is_kernel_va"):
+                    return bool(arch.is_kernel_va(value))
+                return False
         elif constraint.kind == FieldConstraintKind.BOUNDED_INT:
             lo = int(str(constraint.params.get("lo", 0)))
             hi = int(str(constraint.params.get("hi", 0xFFFFFFFF)))
@@ -232,7 +233,9 @@ def _check_constraint(
             if len(field_bytes) >= 16:
                 p1 = struct_mod.unpack_from("<Q", field_bytes, 0)[0]
                 p2 = struct_mod.unpack_from("<Q", field_bytes, 8)[0]
-                return bool((va_lo <= p1 <= va_hi) and (va_lo <= p2 <= va_hi))
+                if arch is not None and hasattr(arch, "is_kernel_va"):
+                    return bool(arch.is_kernel_va(p1) and arch.is_kernel_va(p2))
+                return False
         elif constraint.kind == FieldConstraintKind.PRINTABLE_ASCII:
             return all(32 <= b <= 126 or b == 0 for b in field_bytes[:constraint.size])
     except Exception:
