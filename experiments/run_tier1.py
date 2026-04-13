@@ -29,6 +29,7 @@ from typing import Any
 
 EXPERIMENTS = ("consensus", "cv")
 CONSENSUS_STRUCTS = ("task_struct", "cred", "module")
+BOOTSTRAP_SEED = 20260413
 
 
 def is_complete(output_dir: Path, name: str) -> bool:
@@ -250,6 +251,15 @@ def _sha256_file(path: Path | None) -> str | None:
     return h.hexdigest()
 
 
+def _read_layouts_cache_fingerprint(cache_pkl: Path) -> str | None:
+    """Return stripped contents of the layouts cache fingerprint sidecar, or None."""
+    sidecar = cache_pkl.with_suffix(cache_pkl.suffix + ".fingerprint")
+    try:
+        return sidecar.read_text(encoding="utf-8").strip()
+    except (FileNotFoundError, OSError):
+        return None
+
+
 def _git_head() -> str | None:
     try:
         out = subprocess.run(
@@ -308,6 +318,11 @@ def _collect_reproducibility_block(dump: Path | None, isf: Path | None) -> dict[
             time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(manifest.stat().st_mtime))
             if manifest.exists() else None
         ),
+        "manifest_sha256": _sha256_file(manifest),
+        "layouts_cache_fingerprint": _read_layouts_cache_fingerprint(cache_pkl),
+        "bootstrap_seed": BOOTSTRAP_SEED,
+        "numpy_seed": int(os.environ.get("PAKUNODA_NUMPY_SEED", BOOTSTRAP_SEED)),
+        "python_hash_seed": os.environ.get("PYTHONHASHSEED"),
         "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
         "mkl_num_threads": os.environ.get("MKL_NUM_THREADS"),
         "veclib_maximum_threads": os.environ.get("VECLIB_MAXIMUM_THREADS"),

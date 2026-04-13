@@ -8,6 +8,8 @@ empty-partition into an immediate RuntimeError.
 from __future__ import annotations
 
 import json
+import logging
+import pickle
 import sys
 from pathlib import Path
 
@@ -151,3 +153,123 @@ def test_run_temporal_split_soft_failure_for_small_fixture(tmp_path: Path) -> No
     small_layouts = {"task_struct": list(range(10))}
     result = cvh.run_temporal_split(small_layouts, small_profiles, 5, tmp_path)
     assert result.get("error") == "empty_partition"
+
+
+# ---------------------------------------------------------------------------
+# Layout cache fingerprint sidecar (A3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def cache_paths(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
+    pkl = tmp_path / "ext.pkl"
+    fp = tmp_path / "ext.pkl.fingerprint"
+    monkeypatch.setattr(cvh, "LAYOUT_CACHE_PATH", pkl)
+    monkeypatch.setattr(cvh, "LAYOUT_FINGERPRINT_PATH", fp)
+    return pkl, fp
+
+
+def test_compute_layout_fingerprint_deterministic() -> None:
+    a = [{"path": "/a.json"}, {"path": "/b.json"}]
+    b = [{"path": "/b.json"}, {"path": "/a.json"}]
+    assert cvh.compute_layout_fingerprint(a) == cvh.compute_layout_fingerprint(b)
+    c = [{"path": "/a.json"}, {"path": "/c.json"}]
+    assert cvh.compute_layout_fingerprint(a) != cvh.compute_layout_fingerprint(c)
+
+
+def test_compute_layout_fingerprint_includes_extractor_version(monkeypatch) -> None:
+    profiles = [{"path": "/a.json"}, {"path": "/b.json"}]
+    monkeypatch.setattr(cvh, "LAYOUT_EXTRACTOR_VERSION", "1")
+    h1 = cvh.compute_layout_fingerprint(profiles)
+    monkeypatch.setattr(cvh, "LAYOUT_EXTRACTOR_VERSION", "2")
+    h2 = cvh.compute_layout_fingerprint(profiles)
+    assert h1 != h2
+
+
+def _stub_extractor(monkeypatch, layouts, failures) -> dict[str, int]:
+    counter = {"calls": 0}
+
+    def fake(profiles):
+        counter["calls"] += 1
+        return layouts, failures
+
+    monkeypatch.setattr(cvh, "extract_layouts", fake)
+    return counter
+
+
+def test_load_or_extract_layouts_uses_cache_when_fingerprint_matches(
+    cache_paths: tuple[Path, Path], monkeypatch
+) -> None:
+    pkl, fp = cache_paths
+    profiles = [{"path": "/a.json"}, {"path": "/b.json"}]
+    expected = cvh.compute_layout_fingerprint(profiles)
+    cached_layouts = {"task_struct": ["L1", "L2"]}
+    cached_failures: list = []
+    with open(pkl, "wb") as f:
+        pickle.dump({"layouts": cached_layouts, "failures": cached_failures}, f)
+    fp.write_text(expected + "\n", encoding="utf-8")
+
+    def boom(profiles):
+        raise AssertionError("extract_layouts must not be called when cache is valid")
+
+    monkeypatch.setattr(cvh, "extract_layouts", boom)
+    layouts, failures = cvh.load_or_extract_layouts(profiles)
+    assert layouts == cached_layouts
+    assert failures == cached_failures
+
+
+def test_load_or_extract_layouts_rejects_mismatched_fingerprint(
+    cache_paths: tuple[Path, Path], monkeypatch, caplog
+) -> None:
+    pkl, fp = cache_paths
+    profiles = [{"path": "/a.json"}, {"path": "/b.json"}]
+    with open(pkl, "wb") as f:
+        pickle.dump({"layouts": {"task_struct": ["stale"]}, "failures": []}, f)
+    fp.write_text("deadbeef\n", encoding="utf-8")
+
+    fresh_layouts = {"task_struct": ["fresh"]}
+    counter = _stub_extractor(monkeypatch, fresh_layouts, [])
+    with caplog.at_level(logging.WARNING, logger=cvh.logger.name):
+        layouts, failures = cvh.load_or_extract_layouts(profiles)
+
+    assert counter["calls"] == 1
+    assert layouts == fresh_layouts
+    assert any("fingerprint mismatch" in r.message for r in caplog.records)
+    assert fp.read_text(encoding="utf-8").strip() == cvh.compute_layout_fingerprint(profiles)
+
+
+def test_load_or_extract_layouts_rejects_missing_sidecar(
+    cache_paths: tuple[Path, Path], monkeypatch, caplog
+) -> None:
+    pkl, fp = cache_paths
+    profiles = [{"path": "/a.json"}]
+    with open(pkl, "wb") as f:
+        pickle.dump({"layouts": {"task_struct": ["stale"]}, "failures": []}, f)
+    assert not fp.exists()
+
+    fresh_layouts = {"task_struct": ["fresh"]}
+    counter = _stub_extractor(monkeypatch, fresh_layouts, [])
+    with caplog.at_level(logging.WARNING, logger=cvh.logger.name):
+        cvh.load_or_extract_layouts(profiles)
+
+    assert counter["calls"] == 1
+    assert any("sidecar missing" in r.message for r in caplog.records)
+    assert fp.read_text(encoding="utf-8").strip() == cvh.compute_layout_fingerprint(profiles)
+
+
+def test_load_or_extract_layouts_writes_sidecar_on_fresh_extract(
+    cache_paths: tuple[Path, Path], monkeypatch
+) -> None:
+    pkl, fp = cache_paths
+    profiles = [{"path": "/a.json"}, {"path": "/b.json"}]
+    assert not pkl.exists() and not fp.exists()
+
+    fresh_layouts = {"task_struct": ["L"]}
+    fresh_failures = [("x", "boom")]
+    _stub_extractor(monkeypatch, fresh_layouts, fresh_failures)
+    layouts, failures = cvh.load_or_extract_layouts(profiles)
+
+    assert layouts == fresh_layouts
+    assert failures == fresh_failures
+    assert pkl.exists()
+    assert fp.read_text(encoding="utf-8").strip() == cvh.compute_layout_fingerprint(profiles)

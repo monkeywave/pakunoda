@@ -10,6 +10,7 @@ Extraction (~3,236s) is cached via pickle; MSA+training (~346s/fold) runs fresh.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import pickle
@@ -40,6 +41,10 @@ MAX_CORRECT_SAMPLES = 50
 logger = logging.getLogger(__name__)
 
 LAYOUT_CACHE_PATH = Path.home() / ".cache" / "pakunoda" / "extracted_layouts.pkl"
+LAYOUT_FINGERPRINT_PATH = LAYOUT_CACHE_PATH.with_suffix(
+    LAYOUT_CACHE_PATH.suffix + ".fingerprint"
+)
+LAYOUT_EXTRACTOR_VERSION = "1"
 
 
 # ---------------------------------------------------------------------------
@@ -302,15 +307,64 @@ def run_temporal_split(
 # Layout caching
 # ---------------------------------------------------------------------------
 
+def compute_layout_fingerprint(profiles: list[dict]) -> str:
+    """SHA256 over sorted profile paths + extractor version."""
+    paths = sorted(str(p.get("path", "")) for p in profiles)
+    payload = (
+        b"\n".join(p.encode("utf-8") for p in paths)
+        + b"\n"
+        + LAYOUT_EXTRACTOR_VERSION.encode("utf-8")
+    )
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _read_cache_fingerprint() -> str | None:
+    """Return stripped sidecar contents, or None if missing/unreadable."""
+    try:
+        return LAYOUT_FINGERPRINT_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def _load_cached_layouts() -> tuple[dict[str, list], list]:
+    """Open the layout cache pickle. Caller must validate fingerprint first."""
+    logger.info("Loading cached layouts from %s", LAYOUT_CACHE_PATH)
+    with open(LAYOUT_CACHE_PATH, "rb") as f:
+        cached = pickle.load(f)
+    return cached["layouts"], cached["failures"]
+
+
+def _write_cached_layouts(
+    layouts: dict[str, list], failures: list, fingerprint: str
+) -> None:
+    """Persist layouts pickle plus fingerprint sidecar."""
+    LAYOUT_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(LAYOUT_CACHE_PATH, "wb") as f:
+        pickle.dump({"layouts": layouts, "failures": failures}, f, protocol=5)
+    logger.info("Cached layouts to %s", LAYOUT_CACHE_PATH)
+    LAYOUT_FINGERPRINT_PATH.write_text(fingerprint + "\n", encoding="utf-8")
+    logger.info("Wrote fingerprint sidecar to %s", LAYOUT_FINGERPRINT_PATH)
+
+
 def load_or_extract_layouts(
     profiles: list[dict],
 ) -> tuple[dict[str, list], list]:
-    """Load cached layouts or extract fresh, then cache."""
+    """Load cached layouts if fingerprint matches, else extract fresh and cache."""
+    expected = compute_layout_fingerprint(profiles)
     if LAYOUT_CACHE_PATH.exists():
-        logger.info("Loading cached layouts from %s", LAYOUT_CACHE_PATH)
-        with open(LAYOUT_CACHE_PATH, "rb") as f:
-            cached = pickle.load(f)
-        return cached["layouts"], cached["failures"]
+        actual = _read_cache_fingerprint()
+        if actual == expected:
+            return _load_cached_layouts()
+        if actual is None:
+            logger.warning(
+                "Layout cache sidecar missing at %s — re-extracting",
+                LAYOUT_FINGERPRINT_PATH,
+            )
+        else:
+            logger.warning(
+                "Layout cache fingerprint mismatch (expected=%s, got=%s) — re-extracting",
+                expected, actual,
+            )
 
     logger.info("Extracting layouts (this takes ~3,200s)...")
     t0 = time.monotonic()
@@ -318,11 +372,7 @@ def load_or_extract_layouts(
     elapsed = time.monotonic() - t0
     logger.info("Extraction done in %.1fs (%d failures)", elapsed, len(failures))
 
-    LAYOUT_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(LAYOUT_CACHE_PATH, "wb") as f:
-        pickle.dump({"layouts": layouts, "failures": failures}, f, protocol=5)
-    logger.info("Cached layouts to %s", LAYOUT_CACHE_PATH)
-
+    _write_cached_layouts(layouts, failures, expected)
     return layouts, failures
 
 
