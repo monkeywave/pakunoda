@@ -97,6 +97,19 @@ class KernelConfigScanner(Scanner):
             if kallsyms_enabled:
                 evidence.append("kallsyms_enabled")
 
+            # CONFIG_RANDSTRUCT shuffles struct field order at compile time
+            # (https://lwn.net/Articles/722293/). Without BTF (which preserves
+            # field names), field-offset-based heuristics produce silent garbage.
+            # A5: surface this flag so the pipeline can hard-fail on BTF-less
+            # RANDSTRUCT kernels instead of emitting wrong ISF output.
+            randstruct_enabled = (
+                config_opts.get("CONFIG_RANDSTRUCT") == "y"
+                or config_opts.get("CONFIG_GCC_PLUGIN_RANDSTRUCT") == "y"
+            )
+            metadata["randstruct_enabled"] = randstruct_enabled
+            if randstruct_enabled:
+                evidence.append("randstruct_enabled")
+
             # Architecture detection from config
             if config_opts.get("CONFIG_X86_64") == "y":
                 metadata["config_arch"] = "x86_64"

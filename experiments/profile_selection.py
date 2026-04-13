@@ -413,7 +413,15 @@ def run_experiment(
     gt_extractor = ISFExtractor()
     gt_isf = gt_extractor._load_isf(ground_truth_isf)
     gt_version = gt_extractor._extract_kernel_version(gt_isf.get("metadata", {}))
-    print(f"  Ground truth kernel: {gt_version}")
+    if not gt_version:
+        # FU-2 guard: empty gt_version made every substring check match rank 1.
+        # Loud-fail here so the caller must supply a usable version string.
+        print(
+            f"  WARNING: ground truth ISF metadata has no kernel_version; "
+            f"ranking will report gt_rank=-1 unless --gt-version is given"
+        )
+        gt_version = ""
+    print(f"  Ground truth kernel: {gt_version or '(unknown)'}")
     print(f"  Scoring struct: {struct_name}")
 
     results: list[ProfileScore] = []
@@ -474,13 +482,17 @@ def analyze_results(
     )
 
     # Find ground truth rank (raw profile rank).
+    # FU-2 fix: an empty ground_truth_version previously matched every profile
+    # via `"" in kernel_version`, silently anointing rank #1 and producing the
+    # paper-visible gt_rank=1 / best_version=<wrong-kernel> anomaly.
     gt_rank = -1
     gt_score = None
-    for i, r in enumerate(ranked):
-        if ground_truth_version in r.kernel_version:
-            gt_rank = i + 1
-            gt_score = r
-            break
+    if ground_truth_version:
+        for i, r in enumerate(ranked):
+            if ground_truth_version in r.kernel_version:
+                gt_rank = i + 1
+                gt_score = r
+                break
 
     # Equivalence class rank: profiles with identical forensic fingerprints
     # are functionally interchangeable for Vol3 analysis.
@@ -509,7 +521,11 @@ def analyze_results(
           f"{'-----':>5}  {'----':>5}  {'----':>5}  {'----':>6}  "
           f"{'-' * 40}")
     for i, r in enumerate(ranked[:20]):
-        marker = " <-- GT" if ground_truth_version in r.kernel_version else ""
+        marker = (
+            " <-- GT"
+            if ground_truth_version and ground_truth_version in r.kernel_version
+            else ""
+        )
         print(f"  {i + 1:4d}  {r.normalized_score:.4f}  "
               f"{r.total_score:8.1f}  {r.num_fields:6d}  "
               f"{r.match_count:5d}  {r.partial_count:5d}  "
@@ -585,6 +601,23 @@ def analyze_results(
             print(f"  {method:<20}  {info['candidates']:>10}  {gt_str:>8}  "
                   f"{info['elapsed_s']:>8.3f}")
 
+    # FU-2 disclosure: how many profiles are tied at the best rank.
+    # The paper table must state "best_version (tied with N others)" so that
+    # reviewers understand the equivalence class sizes and rank-1 doesn't
+    # imply uniqueness.
+    tied_with_best_count = 0
+    if ranked:
+        best_key = (
+            ranked[0].mismatch_count,
+            -ranked[0].match_count,
+            -ranked[0].total_score,
+        )
+        for r in ranked[1:]:
+            if (r.mismatch_count, -r.match_count, -r.total_score) == best_key:
+                tied_with_best_count += 1
+            else:
+                break
+
     return {
         "total_profiles_scored": len(ranked),
         "ground_truth_version": ground_truth_version,
@@ -593,6 +626,7 @@ def analyze_results(
         "ground_truth_score": gt_score.total_score if gt_score else None,
         "best_score": ranked[0].total_score if ranked else None,
         "best_version": ranked[0].kernel_version if ranked else None,
+        "tied_with_best_count": tied_with_best_count,
         "top_20": [
             {
                 "rank": i + 1,
@@ -622,6 +656,10 @@ def baseline_banner_match(
     banner_version: str,
 ) -> list[str]:
     """Return filenames of profiles whose kernel_version contains the banner."""
+    # FU-2 guard: an empty banner_version would substring-match every profile
+    # and collapse the baseline into "all 8587", polluting any comparison.
+    if not banner_version:
+        return []
     return [
         p["filename"]
         for p in profiles
@@ -680,7 +718,10 @@ def run_baselines(
         t0 = time.monotonic()
         matches = fn()
         elapsed = time.monotonic() - t0
-        gt_found = any(ground_truth_version in m for m in matches)
+        gt_found = bool(
+            ground_truth_version
+            and any(ground_truth_version in m for m in matches)
+        )
         results[name] = {
             "candidates": len(matches),
             "ground_truth_found": gt_found,

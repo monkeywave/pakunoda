@@ -104,6 +104,18 @@ class VMCoreinfoScanner(Scanner):
             metadata["symbols"] = symbols
             evidence.append("symbols_found")
 
+        # A8: Surface phys_base and page_offset_base as dedicated fields.
+        # These are the two independently-KASLR-randomized bases (text mapping
+        # and direct mapping respectively). Consumers recovering KASLR offsets
+        # need a clean read path that does not dig through `symbols` to know
+        # which keys happened to be present.
+        if "phys_base" in symbols:
+            metadata["phys_base"] = symbols["phys_base"]
+            evidence.append("phys_base_found")
+        if "page_offset_base" in symbols:
+            metadata["page_offset_base"] = symbols["page_offset_base"]
+            evidence.append("page_offset_base_found")
+
         # Extract offsets
         offsets_map: dict[str, dict[str, int]] = {}
         for match in _OFFSET_RE.finditer(text):
