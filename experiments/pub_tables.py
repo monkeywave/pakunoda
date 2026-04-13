@@ -64,75 +64,113 @@ def table_consensus(results_dir: Path) -> str:
     )
 
 
+def _fmt_gap(disc: dict[str, Any], struct: str) -> str:
+    """Render a discrimination gap cell, or '---' if absent."""
+    entry = disc.get(struct) if isinstance(disc, dict) else None
+    if not entry or "gap" not in entry:
+        return "---"
+    return f"{entry['gap']:+.1f}"
+
+
 def table_cv(results_dir: Path) -> str:
-    """Generate LaTeX table for cross-validation results."""
+    """Generate LaTeX table for cross-validation results.
+
+    Reads the cv_results.json shape produced by cross_validate_hmm.py:
+      {"lovo": [{"fold","train_profiles","test_profiles",
+                 "discrimination":{struct:{"gap":...}},"train_time_s"}, ...],
+       "temporal": {"fold","train_profiles","test_profiles",...}}
+    """
     cv = load_json(results_dir / "cv.json")
     if not cv:
         return "% No CV results found\n"
 
-    rows: list[str] = []
-    for fold in cv.get("folds", []):
-        version = fold.get("held_out_version", "?")
-        n_train = fold.get("num_train", 0)
-        n_test = fold.get("num_test", 0)
-        metrics = fold.get("metrics", {})
-        disc = metrics.get("discrimination_pass_rate", 0)
-        rows.append(
-            f"  {version:<12} & {n_train:>6} & {n_test:>5} "
-            f"& {disc:>6.1%} \\\\"
+    structs = ("task_struct", "cred", "module")
+
+    lovo_rows: list[str] = []
+    for fold in cv.get("lovo", []) or []:
+        name = fold.get("fold", "?")
+        n_train = fold.get("train_profiles", 0)
+        n_test = fold.get("test_profiles", 0)
+        disc = fold.get("discrimination", {}) or {}
+        gap_cells = " & ".join(_fmt_gap(disc, s) for s in structs)
+        train_s = fold.get("train_time_s", 0)
+        lovo_rows.append(
+            f"  {name:<8} & {n_train:>6} & {n_test:>5} & {gap_cells} & {train_s:>6.0f} \\\\"
+        )
+    if not lovo_rows:
+        lovo_rows.append("  \\multicolumn{7}{l}{\\textit{No LOVO folds}} \\\\")
+
+    temporal_block = ""
+    temporal = cv.get("temporal") or {}
+    if temporal and "error" not in temporal:
+        n_train = temporal.get("train_profiles", 0)
+        n_test = temporal.get("test_profiles", 0)
+        disc = temporal.get("discrimination", {}) or {}
+        gap_cells = " & ".join(_fmt_gap(disc, s) for s in structs)
+        train_s = temporal.get("train_time_s", 0)
+        split_at = temporal.get("split_at_major", "?")
+        temporal_block = (
+            "\\midrule\n"
+            f"  \\textit{{temporal $\\leq${split_at}}} & {n_train:>6} & {n_test:>5} "
+            f"& {gap_cells} & {train_s:>6.0f} \\\\\n"
         )
 
     return (
         "\\begin{table}[t]\n"
         "\\centering\n"
-        "\\caption{Leave-one-version-out cross-validation results}\n"
+        "\\caption{Leave-one-version-out and temporal cross-validation "
+        "(discrimination gap in nats: correct $-$ wrong-struct log-likelihood)}\n"
         "\\label{tab:cv}\n"
-        "\\begin{tabular}{lrrr}\n"
+        "\\begin{tabular}{lrrrrrr}\n"
         "\\toprule\n"
-        "Held-out Version & Train & Test & Disc. Rate \\\\\n"
+        "Fold & Train & Test & task\\_struct & cred & module & Time (s) \\\\\n"
         "\\midrule\n"
-        + "\n".join(rows) + "\n"
-        "\\bottomrule\n"
+        + "\n".join(lovo_rows) + "\n"
+        + temporal_block
+        + "\\bottomrule\n"
         "\\end{tabular}\n"
         "\\end{table}\n"
     )
 
 
 def table_baselines(results_dir: Path) -> str:
-    """Generate LaTeX table for baseline comparison."""
-    # Baselines are embedded in consensus results
-    consensus = load_json(results_dir / "consensus_task_struct.json")
-    if not consensus:
+    """Generate LaTeX table for baseline comparison across all three structs."""
+    structs = ("task_struct", "cred", "module")
+    per_struct: dict[str, dict[str, Any]] = {}
+    for s in structs:
+        data = load_json(results_dir / f"consensus_{s}.json")
+        if data:
+            per_struct[s] = data
+    if not per_struct:
         return "% No baseline results found\n"
 
-    baselines = consensus.get("baselines", {})
-    if not baselines:
-        return "% No baseline data in results\n"
-
     rows: list[str] = []
-    for method, info in baselines.items():
-        cand = info.get("candidates", "?")
-        found = "Yes" if info.get("ground_truth_found") else "No"
-        elapsed = info.get("elapsed_s", 0)
+    for struct_name, consensus in per_struct.items():
+        baselines = consensus.get("baselines", {}) or {}
+        for method, info in baselines.items():
+            cand = info.get("candidates", "?")
+            found = "Yes" if info.get("ground_truth_found") else "No"
+            elapsed = info.get("elapsed_s", 0)
+            elapsed_s = f"{elapsed:>6.3f}" if isinstance(elapsed, (int, float)) else str(elapsed)
+            rows.append(
+                f"  {struct_name:<12} & {method:<20} & {cand:>8} & {found:>4} & {elapsed_s} \\\\"
+            )
+        gt_rank = consensus.get("ground_truth_rank", "?")
         rows.append(
-            f"  {method:<20} & {cand:>8} & {found:>4} & {elapsed:>6.3f} \\\\"
+            f"  {struct_name:<12} & {'field-type scoring':<20} & {gt_rank:>8} & {'Yes':>4} & {'---':>6} \\\\"
         )
-
-    # Add our method row
-    gt_rank = consensus.get("ground_truth_rank", "?")
-    total = consensus.get("total_profiles_scored", "?")
-    rows.append(
-        f"  {'field-type scoring':<20} & {gt_rank:>8} & {'Yes':>4} & {'—':>6} \\\\"
-    )
+        rows.append("  \\midrule")
+    if rows and rows[-1] == "  \\midrule":
+        rows.pop()
 
     return (
         "\\begin{table}[t]\n"
         "\\centering\n"
-        "\\caption{Baseline comparison for profile selection}\n"
+        "\\caption{Baseline comparison for profile selection (all three structs)}\n"
         "\\label{tab:baselines}\n"
-        "\\begin{tabular}{lrrr}\n"
+        "\\begin{tabular}{llrrr}\n"
         "\\toprule\n"
-        "Method & Candidates & GT Found & Time (s) \\\\\n"
+        "Struct & Method & Candidates & GT Found & Time (s) \\\\\n"
         "\\midrule\n"
         + "\n".join(rows) + "\n"
         "\\bottomrule\n"
@@ -175,12 +213,30 @@ def markdown_summary(results_dir: Path) -> str:
     cv = load_json(results_dir / "cv.json")
     if cv:
         lines.append("## Cross-Validation\n")
-        folds = cv.get("folds", [])
-        if folds:
-            lines.append(f"- Folds: {len(folds)}")
-            lines.append(
-                f"- Experiment type: {cv.get('experiment_type', '?')}\n"
-            )
+        lovo = cv.get("lovo", []) or []
+        lines.append(f"- LOVO folds: {len(lovo)}")
+        lines.append(f"- Total profiles: {cv.get('num_profiles', '?')}")
+        if lovo:
+            lines.append("")
+            lines.append("| Fold | Train | Test | task_struct gap | cred gap | module gap | Time (s) |")
+            lines.append("|------|-------|------|-----------------|----------|------------|----------|")
+            for fold in lovo:
+                disc = fold.get("discrimination", {}) or {}
+                lines.append(
+                    f"| {fold.get('fold','?')} "
+                    f"| {fold.get('train_profiles',0)} "
+                    f"| {fold.get('test_profiles',0)} "
+                    f"| {_fmt_gap(disc, 'task_struct')} "
+                    f"| {_fmt_gap(disc, 'cred')} "
+                    f"| {_fmt_gap(disc, 'module')} "
+                    f"| {fold.get('train_time_s',0):.0f} |"
+                )
+        temporal = cv.get("temporal") or {}
+        if temporal and "error" not in temporal:
+            lines.append("")
+            lines.append(f"- Temporal split at major={temporal.get('split_at_major','?')}: "
+                         f"train={temporal.get('train_profiles',0)}, "
+                         f"test={temporal.get('test_profiles',0)}")
 
     return "\n".join(lines)
 

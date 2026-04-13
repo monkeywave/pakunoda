@@ -17,7 +17,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import platform
 import subprocess
 import sys
 import time
@@ -31,6 +34,21 @@ CONSENSUS_STRUCTS = ("task_struct", "cred", "module")
 def is_complete(output_dir: Path, name: str) -> bool:
     """Check if an experiment already has results (checkpoint)."""
     return (output_dir / f"{name}.json").exists()
+
+
+def _assert_manifest_has_kernel_version() -> None:
+    """Raise if the cached profile manifest has no kernel_version fields."""
+    manifest_path = Path.home() / ".cache" / "pakunoda" / "profile_manifest.json"
+    if not manifest_path.exists():
+        return
+    with open(manifest_path) as f:
+        manifest = json.load(f)
+    profiles = manifest.get("profiles", []) if isinstance(manifest, dict) else []
+    if profiles and not any(p.get("kernel_version") for p in profiles):
+        raise RuntimeError(
+            f"Manifest {manifest_path} has zero profiles with 'kernel_version' populated. "
+            "CV partitioning would produce empty folds."
+        )
 
 
 def save_result(output_dir: Path, name: str, data: dict[str, Any]) -> None:
@@ -105,13 +123,19 @@ def run_consensus(
     return summary
 
 
-def run_cv(output_dir: Path, experiment: str = "all") -> dict[str, Any]:
+def run_cv(
+    output_dir: Path,
+    experiment: str = "all",
+    min_fold_size: int = 100,
+) -> dict[str, Any]:
     """Run cross-validation experiments."""
+    _assert_manifest_has_kernel_version()
     cmd = [
         sys.executable, "experiments/cross_validate_hmm.py",
         "--experiment", experiment,
         "--output-dir", str(output_dir / "cv"),
         "--skip-calibration",
+        "--min-fold-size", str(min_fold_size),
     ]
     print(f"\n{'=' * 60}")
     print(f"  Cross-validation ({experiment})")
@@ -206,8 +230,103 @@ def main() -> None:
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "experiments_run": list(tier1_results.keys()),
         "total_elapsed_s": round(total_elapsed, 1),
+        "reproducibility": _collect_reproducibility_block(args.dump, args.isf),
         "results": tier1_results,
     })
+
+    if _cv_output_looks_ok(output_dir):
+        _generate_pub_tables(output_dir)
+    else:
+        print("\n  Skipping pub_tables: CV output is missing or empty")
+
+
+def _sha256_file(path: Path | None) -> str | None:
+    if path is None or not path.exists():
+        return None
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _git_head() -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(Path(__file__).parent.parent),
+            capture_output=True, text=True, timeout=5,
+        )
+        if out.returncode == 0:
+            return out.stdout.strip()
+    except (subprocess.SubprocessError, OSError, FileNotFoundError):
+        pass
+    return None
+
+
+def _cv_output_looks_ok(output_dir: Path) -> bool:
+    """Return True if cv.json exists, parses, and has a non-empty lovo list."""
+    path = output_dir / "cv.json"
+    if not path.exists():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return False
+    return bool(data.get("lovo")) or bool(data.get("temporal"))
+
+
+def _collect_reproducibility_block(dump: Path | None, isf: Path | None) -> dict[str, Any]:
+    """Collect dump/isf/git/cache provenance for the tier1 summary."""
+    cache_pkl = Path.home() / ".cache" / "pakunoda" / "extracted_layouts.pkl"
+    manifest = Path.home() / ".cache" / "pakunoda" / "profile_manifest.json"
+    try:
+        pakunoda_version = subprocess.run(
+            [sys.executable, "-c", "import pakunoda; print(pakunoda.__version__)"],
+            capture_output=True, text=True, timeout=5,
+        ).stdout.strip() or None
+    except (subprocess.SubprocessError, OSError):
+        pakunoda_version = None
+
+    return {
+        "dump_path": str(dump) if dump else None,
+        "dump_sha256": _sha256_file(dump),
+        "isf_path": str(isf) if isf else None,
+        "isf_sha256": _sha256_file(isf),
+        "git_head": _git_head(),
+        "pakunoda_version": pakunoda_version,
+        "python_version": sys.version.split()[0],
+        "platform": platform.platform(),
+        "host": platform.node(),
+        "layout_cache_path": str(cache_pkl),
+        "layout_cache_size": cache_pkl.stat().st_size if cache_pkl.exists() else None,
+        "layout_cache_mtime": (
+            time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(cache_pkl.stat().st_mtime))
+            if cache_pkl.exists() else None
+        ),
+        "manifest_mtime": (
+            time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(manifest.stat().st_mtime))
+            if manifest.exists() else None
+        ),
+        "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
+        "mkl_num_threads": os.environ.get("MKL_NUM_THREADS"),
+        "veclib_maximum_threads": os.environ.get("VECLIB_MAXIMUM_THREADS"),
+    }
+
+
+def _generate_pub_tables(output_dir: Path) -> None:
+    """Run pub_tables.py to regenerate LaTeX + Markdown artifacts."""
+    cmd = [
+        sys.executable, "experiments/pub_tables.py",
+        "--results-dir", str(output_dir),
+        "--output-dir", str(output_dir / "pub"),
+    ]
+    print(f"\n{'=' * 60}")
+    print("  Publication artifacts")
+    print(f"{'=' * 60}")
+    result = subprocess.run(cmd, cwd=str(Path(__file__).parent.parent))
+    status = "OK" if result.returncode == 0 else f"FAILED ({result.returncode})"
+    print(f"  [{status}] pub_tables")
 
 
 if __name__ == "__main__":

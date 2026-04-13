@@ -1,0 +1,25 @@
+\begin{table}[t]
+\centering
+\caption{Baseline comparison for profile selection (all three structs)}
+\label{tab:baselines}
+\begin{tabular}{llrrr}
+\toprule
+Struct & Method & Candidates & GT Found & Time (s) \\
+\midrule
+  task_struct  & banner_match         &     8587 &  Yes &  0.000 \\
+  task_struct  & version_prefix       &     8587 &  Yes &  0.001 \\
+  task_struct  & struct_size          &        0 &   No & 124.964 \\
+  task_struct  & field-type scoring   &        1 &  Yes &    --- \\
+  \midrule
+  cred         & banner_match         &     8587 &  Yes &  0.001 \\
+  cred         & version_prefix       &     8587 &  Yes &  0.001 \\
+  cred         & struct_size          &        0 &   No & 125.238 \\
+  cred         & field-type scoring   &        1 &  Yes &    --- \\
+  \midrule
+  module       & banner_match         &     8587 &  Yes &  0.000 \\
+  module       & version_prefix       &     8587 &  Yes &  0.001 \\
+  module       & struct_size          &        0 &   No & 124.472 \\
+  module       & field-type scoring   &        1 &  Yes &    --- \\
+\bottomrule
+\end{tabular}
+\end{table}

@@ -13,6 +13,7 @@ import argparse
 import json
 import logging
 import pickle
+import statistics
 import sys
 import time
 from collections import defaultdict
@@ -27,6 +28,14 @@ from train_hmm_models import (  # noqa: E402
     select_profiles,
     train_models,
 )
+from pakunoda.research.hmm.alphabet import FieldTypeSymbol  # noqa: E402
+from pakunoda.research.hmm.model import ProfileHMMModel  # noqa: E402
+from pakunoda.research.hmm.training.extractor import StructLayout  # noqa: E402
+from pakunoda.research.hmm.viterbi import viterbi  # noqa: E402
+
+PADDING_SYMBOL = FieldTypeSymbol.PADDING
+DISCRIMINATION_STRUCTS = ("task_struct", "cred", "module")
+MAX_CORRECT_SAMPLES = 50
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +82,7 @@ def split_by_version(
     test_indices: set[int] = set()
 
     for i, profile in enumerate(profiles):
-        version = profile.get("version", "")
+        version = profile.get("kernel_version", "")
         parsed = parse_kernel_version(version)
         if parsed == held_out_version:
             test_indices.add(i)
@@ -98,6 +107,48 @@ def split_by_version(
 # Metrics
 # ---------------------------------------------------------------------------
 
+def _layout_to_symbols(layout: StructLayout, max_length: int) -> list[FieldTypeSymbol]:
+    """Extract non-padding symbols from a layout, truncated to model length."""
+    symbols = [rec.symbol for rec in layout.fields if rec.symbol != PADDING_SYMBOL]
+    return symbols[:max_length]
+
+
+def _discriminate_struct(
+    model: ProfileHMMModel,
+    sampled_layouts: list[StructLayout],
+) -> dict[str, float] | None:
+    """Score sampled layouts against model vs all-INT32 null query of same length."""
+    null_cache: dict[int, float] = {}
+    correct_scores: list[float] = []
+    wrong_scores: list[float] = []
+    for layout in sampled_layouts:
+        query = _layout_to_symbols(layout, model.length)
+        if not query:
+            continue
+        correct_scores.append(viterbi(query, model).bit_score)
+        n = len(query)
+        cached = null_cache.get(n)
+        if cached is None:
+            cached = viterbi([FieldTypeSymbol.INT32] * n, model).bit_score
+            null_cache[n] = cached
+        wrong_scores.append(cached)
+
+    if not correct_scores or not wrong_scores:
+        return None
+
+    avg_correct = sum(correct_scores) / len(correct_scores)
+    avg_wrong = sum(wrong_scores) / len(wrong_scores)
+    per_sample_gaps = [c - w for c, w in zip(correct_scores, wrong_scores)]
+    return {
+        "avg_correct_score": avg_correct,
+        "avg_wrong_score": avg_wrong,
+        "gap": avg_correct - avg_wrong,
+        "median_per_sample_gap": statistics.median(per_sample_gaps),
+        "num_samples": len(correct_scores),
+        "pass_rate": sum(1 for g in per_sample_gaps if g > 0) / len(per_sample_gaps),
+    }
+
+
 def compute_fold_metrics(
     fold_name: str,
     train_layouts: dict[str, list],
@@ -105,53 +156,25 @@ def compute_fold_metrics(
     models: dict,
     msas: dict,
 ) -> dict:
-    """Compute per-fold metrics: counts, model widths, discrimination scores."""
-    train_count = max(
-        (len(v) for v in train_layouts.values()), default=0
-    )
-    test_count = max(
-        (len(v) for v in test_layouts.values()), default=0
-    )
+    """Per-fold metrics: counts, model widths, and discrimination vs null query."""
+    train_count = max((len(v) for v in train_layouts.values()), default=0)
+    test_count = max((len(v) for v in test_layouts.values()), default=0)
 
-    model_widths = {}
-    discrimination_scores = {}
-
-    for struct_name, model in models.items():
+    model_widths: dict[str, int] = {}
+    for struct_name, _model in models.items():
         msa = msas.get(struct_name)
         if msa is not None and hasattr(msa, "width"):
             model_widths[struct_name] = msa.width
 
-        # Discrimination: score held-out layouts vs. wrong-struct layouts
-        correct_scores = []
-        wrong_scores = []
-
-        test_for_struct = test_layouts.get(struct_name, [])
-        if hasattr(model, "score") and test_for_struct:
-            for layout in test_for_struct:
-                try:
-                    correct_scores.append(model.score(layout))
-                except Exception:
-                    pass
-
-            # Score layouts from a different struct as negatives
-            for other_name, other_layouts in test_layouts.items():
-                if other_name == struct_name or not other_layouts:
-                    continue
-                for layout in other_layouts[:3]:  # sample a few
-                    try:
-                        wrong_scores.append(model.score(layout))
-                    except Exception:
-                        pass
-                break  # one other struct is enough
-
-        if correct_scores and wrong_scores:
-            avg_correct = sum(correct_scores) / len(correct_scores)
-            avg_wrong = sum(wrong_scores) / len(wrong_scores)
-            discrimination_scores[struct_name] = {
-                "avg_correct_score": avg_correct,
-                "avg_wrong_score": avg_wrong,
-                "gap": avg_correct - avg_wrong,
-            }
+    discrimination_scores: dict[str, dict[str, float]] = {}
+    for struct_name in DISCRIMINATION_STRUCTS:
+        model = models.get(struct_name)
+        if model is None:
+            continue
+        sampled = test_layouts.get(struct_name, [])[:MAX_CORRECT_SAMPLES]
+        result = _discriminate_struct(model, sampled)
+        if result is not None:
+            discrimination_scores[struct_name] = result
 
     return {
         "fold": fold_name,
@@ -172,18 +195,31 @@ def run_lovo(
     profiles: list[dict],
     output_dir: Path,
     calibrate: bool = False,
+    min_fold_size: int = 5,
 ) -> list[dict]:
-    """Leave-One-Version-Out: hold out each major.minor with >= 5 profiles."""
+    """Leave-One-Version-Out: hold out each major.minor with >= min_fold_size profiles."""
     version_groups: dict[tuple[int, int], list[int]] = defaultdict(list)
     for i, p in enumerate(profiles):
-        ver = parse_kernel_version(p.get("version", ""))
+        ver = parse_kernel_version(p.get("kernel_version", ""))
         version_groups[ver].append(i)
 
     eligible = {
         v: idxs for v, idxs in version_groups.items()
-        if len(idxs) >= 5 and v != (0, 0)
+        if len(idxs) >= min_fold_size and v != (0, 0)
     }
-    logger.info("LOVO: %d eligible versions out of %d total", len(eligible), len(version_groups))
+    logger.info(
+        "LOVO: %d eligible versions out of %d total (min_fold_size=%d)",
+        len(eligible), len(version_groups), min_fold_size,
+    )
+
+    if len(profiles) >= 100 and not eligible:
+        observed = {f"{v[0]}.{v[1]}": len(idxs) for v, idxs in version_groups.items()}
+        raise RuntimeError(
+            f"LOVO: 0 eligible version buckets from {len(profiles)} profiles. "
+            f"Observed buckets={observed}. "
+            "Check that profiles[*]['kernel_version'] is populated and "
+            "min_fold_size is reasonable."
+        )
 
     results = []
     for version in sorted(eligible):
@@ -194,7 +230,7 @@ def run_lovo(
 
         t0 = time.monotonic()
         msas = build_msas(train_layouts)
-        models = train_models(msas, output_dir / f"lovo_{fold_name}", calibrate, samples=500, seed=42)
+        models = train_models(msas, output_dir / f"lovo_{fold_name}", calibrate, calibration_samples=500, seed=42)
         elapsed = time.monotonic() - t0
 
         metrics = compute_fold_metrics(fold_name, train_layouts, test_layouts, models, msas)
@@ -221,7 +257,7 @@ def run_temporal_split(
     test_indices: set[int] = set()
 
     for i, p in enumerate(profiles):
-        major, _ = parse_kernel_version(p.get("version", ""))
+        major, _ = parse_kernel_version(p.get("kernel_version", ""))
         if major <= train_max_major and major > 0:
             train_indices.add(i)
         elif major > train_max_major:
@@ -233,6 +269,13 @@ def run_temporal_split(
     )
 
     if not train_indices or not test_indices:
+        if len(profiles) >= 100:
+            raise RuntimeError(
+                f"Temporal split: empty partition from {len(profiles)} profiles "
+                f"(train={len(train_indices)}, test={len(test_indices)}, "
+                f"split_at_major={train_max_major}). "
+                "Check that profiles[*]['kernel_version'] is populated."
+            )
         logger.warning("Empty train or test set — aborting temporal split")
         return {"error": "empty_partition", "train": len(train_indices), "test": len(test_indices)}
 
@@ -244,7 +287,7 @@ def run_temporal_split(
 
     t0 = time.monotonic()
     msas = build_msas(train_layouts)
-    models = train_models(msas, output_dir / "temporal", calibrate, samples=500, seed=42)
+    models = train_models(msas, output_dir / "temporal", calibrate, calibration_samples=500, seed=42)
     elapsed = time.monotonic() - t0
 
     metrics = compute_fold_metrics(
@@ -321,6 +364,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip null-model calibration for faster iteration",
     )
+    parser.add_argument(
+        "--min-fold-size",
+        type=int,
+        default=5,
+        help=(
+            "Minimum profile count per LOVO fold (default: 5). "
+            "Raise to 100+ for faster runs with tighter test-set statistics."
+        ),
+    )
     return parser
 
 
@@ -345,7 +397,10 @@ def main() -> None:
     results: dict = {"tier": args.tier, "num_profiles": len(profiles)}
 
     if args.experiment in ("lovo", "all"):
-        lovo_results = run_lovo(all_layouts, profiles, args.output_dir, calibrate)
+        lovo_results = run_lovo(
+            all_layouts, profiles, args.output_dir, calibrate,
+            min_fold_size=args.min_fold_size,
+        )
         results["lovo"] = lovo_results
 
     if args.experiment in ("temporal", "all"):
