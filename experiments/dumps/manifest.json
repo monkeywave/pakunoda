@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "description": "Stream C dump/profile pair manifest. Versionable index of (dump, ISF, meta, ps_at_dump) quadruples acquired via experiments/dumps/acquire_dump.sh. Binaries themselves live in experiments/dumps/acquired/ (gitignored).",
+  "generated_at": "2026-04-14T00:00:00Z",
+  "pairs": [
+    {
+      "id": "ubuntu-22.04-x86_5.15.0-173-generic",
+      "stream_c_row": "C1e",
+      "distro": "Ubuntu 22.04",
+      "kernel_version": "5.15.0-173-generic",
+      "architecture": "x86_64",
+      "acquisition_tool": "avml",
+      "dump_path": "experiments/dumps/acquired/ubuntu-22.04-x86_5.15.0-173-generic_lime.lime",
+      "isf_path": "experiments/dumps/acquired/ubuntu-22.04-x86_5.15.0-173-generic.isf.json",
+      "meta_path": "experiments/dumps/acquired/ubuntu-22.04-x86_5.15.0-173-generic_lime.lime.meta.json",
+      "ps_at_dump_path": null,
+      "btf_available": true,
+      "ebpf_available": true,
+      "randstruct": null,
+      "kaslr": null,
+      "la57": null,
+      "vol3_pslist_validated": null,
+      "notes": "Pre-Stream-C acquisition (2026-04-12). Legacy meta.json schema — missing ps_at_dump and sha256 fields. Vol3 pslist STRICT validation not yet run."
+    },
+    {
+      "id": "ubuntu-24.04-arm64_6.8.0-106-generic",
+      "stream_c_row": "C1f",
+      "distro": "Ubuntu 24.04",
+      "kernel_version": "6.8.0-106-generic",
+      "architecture": "arm64",
+      "acquisition_tool": "lime-dkms-builtfromsource",
+      "dump_path": "experiments/dumps/acquired/ubuntu-24.04-arm64_6.8.0-106-generic_lime.lime",
+      "isf_path": null,
+      "meta_path": "experiments/dumps/acquired/ubuntu-24.04-arm64_6.8.0-106-generic_lime.lime.meta.json",
+      "ps_at_dump_path": null,
+      "btf_available": true,
+      "ebpf_available": true,
+      "randstruct": null,
+      "kaslr": null,
+      "la57": null,
+      "vol3_pslist_validated": null,
+      "notes": "ISF pairing pending (Stream C / C1f follow-up). LEMON aarch64 prebuilt crashed with SIGILL on Apple HVF — had to fall back to LiME built in-VM against 6.8.0-106 headers."
+    }
+  ]
+}

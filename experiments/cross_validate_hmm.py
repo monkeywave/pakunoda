@@ -1351,31 +1351,94 @@ def _aggregate_top_k_stats(
     }
 
 
+RANKING_METRIC_RAW_BITS = "raw_bits"
+RANKING_METRIC_NEGLOG10_EVALUE = "neglog10_evalue"
+RANKING_METRIC_LENGTH_NORMALIZED = "length_normalized"
+RANKING_METRIC_LENGTH_NORMALIZED_SQRT = "length_normalized_sqrt"
+VALID_RANKING_METRICS = (
+    RANKING_METRIC_RAW_BITS,
+    RANKING_METRIC_NEGLOG10_EVALUE,
+    RANKING_METRIC_LENGTH_NORMALIZED,
+    RANKING_METRIC_LENGTH_NORMALIZED_SQRT,
+)
+
+# Divisor exponent per ranking metric: score /= M ** exponent.
+_LENGTH_NORM_EXPONENTS: dict[str, float] = {
+    RANKING_METRIC_LENGTH_NORMALIZED: 1.0,
+    RANKING_METRIC_LENGTH_NORMALIZED_SQRT: 0.5,
+}
+
+
 def _compute_effective_score_matrix(
     raw_matrix: np.ndarray,
     model_names: list[str],
     ranking_metric: str,
     gumbel_params: dict[str, tuple[float, float]] | None,
+    model_lengths: dict[str, int] | None = None,
 ) -> np.ndarray:
     """Return the score matrix that downstream ranking/permutation should see.
 
     Single choke point used by both ``compute_global_top_k_rank`` and
     ``permutation_test_rank1`` so they always observe a byte-identical matrix
-    for the same ``(raw_matrix, ranking_metric, gumbel_params)`` triple.
+    for the same ``(raw_matrix, ranking_metric, gumbel_params, model_lengths)``
+    tuple.
 
-    - ``ranking_metric == "raw_bits"``      -> passthrough of ``raw_matrix``.
-    - ``ranking_metric == "neglog10_evalue"`` -> apply the per-column Gumbel
+    - ``ranking_metric == "raw_bits"``         -> passthrough of ``raw_matrix``.
+    - ``ranking_metric == "neglog10_evalue"``  -> apply the per-column Gumbel
       ``-log10(E-value)`` transform when ``gumbel_params`` is supplied;
       passthrough otherwise (caller explicitly opted into raw bits).
+    - ``ranking_metric == "length_normalized"`` -> divide each column by its
+      HMM's match-state count ``M`` so longer models can no longer outscore
+      shorter ones purely on accumulated log-odds. Requires ``model_lengths``.
+    - ``ranking_metric == "length_normalized_sqrt"`` -> divide each column by
+      ``sqrt(M)`` instead of ``M`` — a milder correction motivated by the
+      empirical finding that linear M-division over-corrects (smallest-M
+      model dominates). Requires ``model_lengths``.
     """
-    if ranking_metric == "raw_bits" or not gumbel_params:
+    if ranking_metric == RANKING_METRIC_RAW_BITS:
         return raw_matrix
-    if ranking_metric != "neglog10_evalue":
-        raise ValueError(
-            f"unknown ranking_metric={ranking_metric!r}; "
-            "expected 'raw_bits' or 'neglog10_evalue'"
+    if ranking_metric == RANKING_METRIC_NEGLOG10_EVALUE:
+        if not gumbel_params:
+            return raw_matrix
+        return _apply_gumbel_transform_to_matrix(raw_matrix, model_names, gumbel_params)
+    if ranking_metric in _LENGTH_NORM_EXPONENTS:
+        if model_lengths is None:
+            raise ValueError(
+                f"ranking_metric={ranking_metric!r} requires model_lengths"
+            )
+        return _apply_length_normalization_to_matrix(
+            raw_matrix, model_names, model_lengths,
+            exponent=_LENGTH_NORM_EXPONENTS[ranking_metric],
         )
-    return _apply_gumbel_transform_to_matrix(raw_matrix, model_names, gumbel_params)
+    raise ValueError(
+        f"unknown ranking_metric={ranking_metric!r}; "
+        f"expected one of {VALID_RANKING_METRICS}"
+    )
+
+
+def _apply_length_normalization_to_matrix(
+    matrix: np.ndarray,
+    model_names: list[str],
+    model_lengths: dict[str, int],
+    *,
+    exponent: float = 1.0,
+) -> np.ndarray:
+    """Return a copy of ``matrix`` with per-column bit_scores divided by M**exponent.
+
+    Columns whose model is missing from ``model_lengths`` (or has M<=0) are
+    left unchanged. NaN cells remain NaN. ``exponent=1.0`` is linear
+    length-normalization; ``exponent=0.5`` is the milder sqrt variant.
+    """
+    out = matrix.copy()
+    for col, name in enumerate(model_names):
+        m = model_lengths.get(name)
+        if m is None or m <= 0:
+            continue
+        divisor = float(m) ** exponent
+        col_vals = out[:, col]
+        normalized = col_vals / divisor
+        out[:, col] = np.where(np.isnan(col_vals), col_vals, normalized)
+    return out
 
 
 def _apply_gumbel_transform_to_matrix(
@@ -1405,12 +1468,41 @@ def _apply_gumbel_transform_to_matrix(
     return out
 
 
+def _resolve_ranking_metric(
+    ranking_metric: str | None,
+    gumbel_params: dict[str, tuple[float, float]] | None,
+) -> str:
+    """Pick the effective ranking metric for top-k / permutation steps.
+
+    Explicit ``ranking_metric`` wins. When unset, fall back to the legacy
+    auto-derivation: ``neglog10_evalue`` if Gumbel params were provided,
+    else ``raw_bits``.
+    """
+    if ranking_metric is not None:
+        if ranking_metric not in VALID_RANKING_METRICS:
+            raise ValueError(
+                f"unknown ranking_metric={ranking_metric!r}; "
+                f"expected one of {VALID_RANKING_METRICS}"
+            )
+        return ranking_metric
+    return RANKING_METRIC_NEGLOG10_EVALUE if gumbel_params else RANKING_METRIC_RAW_BITS
+
+
+def _derive_model_lengths(
+    global_models: dict[str, ProfileHMMModel],
+) -> dict[str, int]:
+    """Return ``{model_name: M}`` for length-normalization ranking metrics."""
+    return {name: m.length for name, m in global_models.items()}
+
+
 def compute_global_top_k_rank(
     all_layouts: dict[str, list],
     global_models: dict[str, ProfileHMMModel],
     *,
     score_matrix_cache: Path | None = None,
     gumbel_params: dict[str, tuple[float, float]] | None = None,
+    ranking_metric: str | None = None,
+    model_lengths: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Numpy implementation of the 15-model global top-k ranking metric.
 
@@ -1419,16 +1511,21 @@ def compute_global_top_k_rank(
     disk via ``score_matrix_cache``), then computes ranks/ties via vectorized
     numpy operations.
 
-    When ``gumbel_params`` is supplied, the bit_score matrix is transformed
-    per-column to ``-log10(E-value)`` so ranking is length-bias-free. Otherwise
-    ranking uses raw bit_scores (legacy behaviour).
+    Ranking transform is selected by ``ranking_metric`` (or auto-derived from
+    ``gumbel_params`` for backwards compatibility). Supported values:
+    ``raw_bits`` (passthrough), ``neglog10_evalue`` (per-column Gumbel
+    E-value, length-bias-free; needs ``gumbel_params``), and
+    ``length_normalized`` / ``length_normalized_sqrt`` (divide each column
+    by ``M`` or ``sqrt(M)``; needs ``model_lengths``).
     """
     matrix, labels, model_names = _build_score_matrix(
         all_layouts, global_models, cache_path=score_matrix_cache,
     )
-    ranking_metric = "neglog10_evalue" if gumbel_params else "raw_bits"
+    metric = _resolve_ranking_metric(ranking_metric, gumbel_params)
+    if metric in _LENGTH_NORM_EXPONENTS and model_lengths is None:
+        model_lengths = _derive_model_lengths(global_models)
     matrix = _compute_effective_score_matrix(
-        matrix, model_names, ranking_metric, gumbel_params,
+        matrix, model_names, metric, gumbel_params, model_lengths,
     )
     return _aggregate_top_k_stats(matrix, labels, model_names, all_layouts)
 
@@ -1441,19 +1538,28 @@ def permutation_test_rank1(
     *,
     score_matrix_cache: Path | None = None,
     gumbel_params: dict[str, tuple[float, float]] | None = None,
+    ranking_metric: str | None = None,
+    model_lengths: dict[str, int] | None = None,
 ) -> dict[str, float]:
     """Vectorized permutation test on rank-1 fraction.
 
     Builds the score matrix once (optionally cached), pre-computes the per-row
     argmax model index, then evaluates all ``num_permutations`` shuffled label
     fractions in a single vectorized step. ~1000x faster than the Python loop.
+
+    ``ranking_metric`` and ``model_lengths`` follow the same semantics as
+    :func:`compute_global_top_k_rank` — they MUST match the values passed to
+    ``compute_global_top_k_rank`` for the same run, otherwise the C1 invariant
+    (``observed_rank_1_fraction`` byte-equal to ``rank_1_fraction``) breaks.
     """
     matrix, labels, model_names = _build_score_matrix(
         all_layouts, global_models, cache_path=score_matrix_cache,
     )
-    ranking_metric = "neglog10_evalue" if gumbel_params else "raw_bits"
+    metric = _resolve_ranking_metric(ranking_metric, gumbel_params)
+    if metric in _LENGTH_NORM_EXPONENTS and model_lengths is None:
+        model_lengths = _derive_model_lengths(global_models)
     matrix = _compute_effective_score_matrix(
-        matrix, model_names, ranking_metric, gumbel_params,
+        matrix, model_names, metric, gumbel_params, model_lengths,
     )
     finite_row_mask = np.isfinite(matrix).any(axis=1) & (labels >= 0)
     matrix_valid = matrix[finite_row_mask]
@@ -1800,9 +1906,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tier", default="full", help="Profile tier (default: full)")
     parser.add_argument(
         "--experiment",
-        choices=["lovo", "temporal", "all"],
+        choices=["lovo", "temporal", "all", "none"],
         default="all",
-        help="Which experiment to run (default: all)",
+        help=(
+            "Which experiment to run (default: all). 'none' skips lovo + "
+            "temporal entirely and only runs the global top-k + permutation "
+            "steps — useful for cheap post-hoc reruns under a different "
+            "--ranking-metric that reuse the cached global_score_matrix.npz."
+        ),
     )
     parser.add_argument(
         "--output-dir",
@@ -1883,6 +1994,30 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Path to .npz cache for the layout x model bit_score matrix. "
             "Default: <checkpoint-dir>/global_score_matrix.npz."
+        ),
+    )
+    parser.add_argument(
+        "--ranking-metric",
+        choices=list(VALID_RANKING_METRICS),
+        default=None,
+        help=(
+            "Override the ranking transform applied to the layout x model "
+            "bit_score matrix before global top-k + permutation testing. "
+            "Default: auto (neglog10_evalue if --null-mode empirical_gumbel "
+            "produced Gumbel params, else raw_bits). 'length_normalized' "
+            "divides each column by its HMM's match-state count M — "
+            "intended for the length-bias ablation."
+        ),
+    )
+    parser.add_argument(
+        "--output-results-path",
+        type=Path,
+        default=None,
+        help=(
+            "Override the final cv_results.json output path. Default: "
+            "<output-dir>/cv_results.json. Use a distinct path when "
+            "rerunning under a different --ranking-metric so the original "
+            "cv_results.json stays intact."
         ),
     )
     parser.add_argument(
@@ -2060,6 +2195,21 @@ def _calibrate_global_models_gumbel(
     return params
 
 
+def _annotate_ranking_metric(
+    data: dict[str, Any], effective_metric: str,
+) -> dict[str, Any]:
+    """Attach ranking_metric to a checkpoint payload unless it's the default.
+
+    The ``raw_bits`` default is left unannotated so existing checkpoints from
+    runs that pre-date the flag stay byte-identical.
+    """
+    if effective_metric == RANKING_METRIC_RAW_BITS:
+        return data
+    annotated = dict(data)
+    annotated["ranking_metric"] = effective_metric
+    return annotated
+
+
 def _run_global_top_k_step(
     all_layouts: dict[str, list],
     global_models: dict[str, ProfileHMMModel],
@@ -2069,6 +2219,8 @@ def _run_global_top_k_step(
     score_matrix_cache: Path | None = None,
     use_python_ranking: bool = False,
     gumbel_params: dict[str, tuple[float, float]] | None = None,
+    ranking_metric: str | None = None,
+    model_lengths: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Compute or resume the global top-k checkpoint."""
     ckpt = checkpoint_dir / "global_top_k.json"
@@ -2083,10 +2235,11 @@ def _run_global_top_k_step(
         data = compute_global_top_k_rank(
             all_layouts, global_models, score_matrix_cache=score_matrix_cache,
             gumbel_params=gumbel_params,
+            ranking_metric=ranking_metric, model_lengths=model_lengths,
         )
-    if gumbel_params:
-        data = dict(data)
-        data["ranking_metric"] = "neglog10_evalue"
+    data = _annotate_ranking_metric(
+        data, _resolve_ranking_metric(ranking_metric, gumbel_params),
+    )
     _atomic_write_json(ckpt, data)
     logger.info("Wrote global_top_k checkpoint %s", ckpt)
     return data
@@ -2102,12 +2255,15 @@ def _run_permutation_step(
     score_matrix_cache: Path | None = None,
     use_python_ranking: bool = False,
     gumbel_params: dict[str, tuple[float, float]] | None = None,
+    ranking_metric: str | None = None,
+    model_lengths: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Compute or resume the permutation-test checkpoint.
 
-    ``gumbel_params`` must match whatever was passed to
-    ``_run_global_top_k_step`` so both steps observe the same effective
-    score matrix — otherwise their rank-1 counts will diverge (bug C1).
+    ``gumbel_params``, ``ranking_metric``, and ``model_lengths`` must match
+    whatever was passed to ``_run_global_top_k_step`` so both steps observe
+    the same effective score matrix — otherwise their rank-1 counts will
+    diverge (bug C1).
     """
     ckpt = checkpoint_dir / "permutation_test.json"
     if "permutation_test" not in force_rebuild:
@@ -2122,10 +2278,11 @@ def _run_permutation_step(
             all_layouts, global_models, seed=seed,
             score_matrix_cache=score_matrix_cache,
             gumbel_params=gumbel_params,
+            ranking_metric=ranking_metric, model_lengths=model_lengths,
         )
-    if gumbel_params:
-        data = dict(data)
-        data["ranking_metric"] = "neglog10_evalue"
+    data = _annotate_ranking_metric(
+        data, _resolve_ranking_metric(ranking_metric, gumbel_params),
+    )
     _atomic_write_json(ckpt, data)
     logger.info("Wrote permutation_test checkpoint %s", ckpt)
     return data
@@ -2269,12 +2426,15 @@ def main() -> None:
                 cache_dir=global_cache_dir,
             )
         if global_models:
+            global_model_lengths = _derive_model_lengths(global_models)
             set_step("global_top_k")
             results["global_top_k"] = _run_global_top_k_step(
                 all_layouts, global_models, checkpoint_dir, force_rebuild,
                 score_matrix_cache=score_matrix_cache,
                 use_python_ranking=args.ablation_python_ranking,
                 gumbel_params=global_gumbel_params,
+                ranking_metric=args.ranking_metric,
+                model_lengths=global_model_lengths,
             )
             set_step("permutation_test")
             results["permutation_test"] = _run_permutation_step(
@@ -2283,12 +2443,18 @@ def main() -> None:
                 score_matrix_cache=score_matrix_cache,
                 use_python_ranking=args.ablation_python_ranking,
                 gumbel_params=global_gumbel_params,
+                ranking_metric=args.ranking_metric,
+                model_lengths=global_model_lengths,
+            )
+            results["ranking_metric"] = _resolve_ranking_metric(
+                args.ranking_metric, global_gumbel_params,
             )
         else:
             logger.warning("Global top-k skipped: no global models trained")
 
         set_step("finalize_cv_results")
-        out_path = args.output_dir / "cv_results.json"
+        out_path = args.output_results_path or (args.output_dir / "cv_results.json")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write_json(out_path, results)
         logger.info("Results written to %s", out_path)
     finally:

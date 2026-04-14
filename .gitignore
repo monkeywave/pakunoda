@@ -221,5 +221,8 @@ env/
 experiments/dumps/acquired/
 *.lime
 .lime
-experiments/dumps/
+experiments/dumps/*
+!experiments/dumps/acquire_dump.sh
+!experiments/dumps/update_manifest.py
+!experiments/dumps/manifest.json
 tests/fixtures/dumps/

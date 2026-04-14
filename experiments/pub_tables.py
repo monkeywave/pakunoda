@@ -295,6 +295,111 @@ def _format_permutation_block(cv: dict[str, Any]) -> str:
     )
 
 
+_LENGTH_NORM_ABLATION_VARIANTS: tuple[tuple[str, str, str], ...] = (
+    # (filename, LaTeX label, Markdown label)
+    ("cv.json", "raw", "raw"),
+    ("cv_length_normalized.json", r"$\div M$", "÷M"),
+    ("cv_length_normalized_sqrt.json", r"$\div \sqrt{M}$", "÷√M"),
+)
+
+
+def _collect_length_norm_ablation_rows(
+    results_dir: Path,
+) -> tuple[list[tuple[str, str, dict[str, Any]]], list[str]] | None:
+    """Load the ablation variants and return loaded-list + sorted struct names.
+
+    Returns ``None`` if fewer than 2 variants have usable ``global_top_k``
+    payloads. Each loaded entry is ``(tex_label, md_label, cv_dict)``.
+    """
+    loaded: list[tuple[str, str, dict[str, Any]]] = []
+    for filename, tex_label, md_label in _LENGTH_NORM_ABLATION_VARIANTS:
+        data = load_json(results_dir / filename)
+        if data and data.get("global_top_k"):
+            loaded.append((tex_label, md_label, data))
+    if len(loaded) < 2:
+        return None
+
+    all_structs: list[str] = []
+    seen: set[str] = set()
+    for _, _, data in loaded:
+        for name in (data["global_top_k"].get("per_struct") or {}).keys():
+            if name not in seen:
+                seen.add(name)
+                all_structs.append(name)
+    all_structs.sort()
+    return loaded, all_structs
+
+
+def _struct_rank1_fraction(data: dict[str, Any], struct: str) -> float | None:
+    per_struct = data["global_top_k"].get("per_struct") or {}
+    stats = per_struct.get(struct) or {}
+    return stats.get("rank_1_fraction")
+
+
+def _overall_rank1_fraction(data: dict[str, Any]) -> float | None:
+    return (data["global_top_k"].get("overall") or {}).get("rank_1_fraction")
+
+
+def table_cv_length_norm_ablation(results_dir: Path) -> str:
+    """Generate LaTeX table comparing per-struct rank-1 across ranking metrics.
+
+    Reads the primary ``cv.json`` (raw_bits) plus two optional
+    ``cv_length_normalized.json`` / ``cv_length_normalized_sqrt.json`` files.
+    Returns a placeholder comment if fewer than two variants are present.
+    """
+    collected = _collect_length_norm_ablation_rows(results_dir)
+    if collected is None:
+        return "% length-norm ablation: not enough variants (need at least 2 cv_*.json files)\n"
+    loaded, all_structs = collected
+
+    col_spec = "l" + "r" * len(loaded)
+    header_cells = " & ".join(["Struct"] + [tex_label for tex_label, _, _ in loaded])
+    rows: list[str] = []
+    for struct in all_structs:
+        cells = [_tex_escape(struct)]
+        for _, _, data in loaded:
+            frac = _struct_rank1_fraction(data, struct)
+            cells.append("---" if frac is None else f"{frac * 100:.2f}\\%")
+        rows.append("  " + " & ".join(cells) + " \\\\")
+
+    overall_cells = [r"\textit{overall}"]
+    for _, _, data in loaded:
+        ov = _overall_rank1_fraction(data)
+        overall_cells.append("---" if ov is None else f"{ov * 100:.2f}\\%")
+    overall_row = "  " + " & ".join(overall_cells) + " \\\\"
+
+    caption = (
+        "Length-bias ablation: per-struct rank-1 under three post-hoc transforms "
+        "of the cached 128{,}229 $\\times$ 15 layout$\\times$model bit\\_score matrix. "
+        "``raw'' is the paper primary; ``$\\div M$'' divides each column by its HMM's "
+        "match-state count (naive length normalization); ``$\\div \\sqrt{M}$'' divides "
+        "by the square root (milder correction). All three reruns share the same "
+        "cached score matrix --- only the post-hoc transform differs. "
+        "Empirically, no single correction recovers the 7 pointer-dominated structs "
+        "(\\texttt{mm\\_struct}, \\texttt{list\\_head}, \\texttt{sk\\_buff}, "
+        "\\texttt{net\\_device}, \\texttt{socket}, \\texttt{fs\\_struct}, "
+        "\\texttt{mount}), which motivates the per-column distribution model in "
+        "Section~\\ref{sec:hmm-calibration}."
+    )
+
+    return (
+        "\\begin{table}[t]\n"
+        "\\centering\n"
+        f"\\caption{{{caption}}}\n"
+        "\\label{tab:cv-length-norm-ablation}\n"
+        f"\\begin{{tabular}}{{{col_spec}}}\n"
+        "\\toprule\n"
+        f"{header_cells} \\\\\n"
+        "\\midrule\n"
+        + "\n".join(rows) + "\n"
+        "\\midrule\n"
+        f"{overall_row}\n"
+        "\\bottomrule\n"
+        "\\end{tabular}\n"
+        "\\end{table}\n"
+    )
+
+
 def table_baselines(results_dir: Path) -> str:
     """Generate LaTeX table for baseline comparison across all three structs."""
     structs = ("task_struct", "cred", "module")
@@ -400,6 +505,34 @@ def markdown_summary(results_dir: Path) -> str:
                          f"train={temporal.get('train_profiles',0)}, "
                          f"test={temporal.get('test_profiles',0)}")
 
+    collected = _collect_length_norm_ablation_rows(results_dir)
+    if collected is not None:
+        loaded, all_structs = collected
+        lines.append("")
+        lines.append("## Length-bias ablation\n")
+        header = "| Struct | " + " | ".join(md for _, md, _ in loaded) + " |"
+        sep = "|--------|" + "|".join("------" for _ in loaded) + "|"
+        lines.append(header)
+        lines.append(sep)
+        for struct in all_structs:
+            cells = [struct]
+            for _, _, data in loaded:
+                frac = _struct_rank1_fraction(data, struct)
+                cells.append("---" if frac is None else f"{frac * 100:.2f}%")
+            lines.append("| " + " | ".join(cells) + " |")
+        overall_cells = ["**overall**"]
+        for _, _, data in loaded:
+            ov = _overall_rank1_fraction(data)
+            overall_cells.append("---" if ov is None else f"**{ov * 100:.2f}%**")
+        lines.append("| " + " | ".join(overall_cells) + " |")
+        lines.append("")
+        lines.append(
+            "Naive ÷M over-corrects (smallest-M model dominates). "
+            "÷√M is milder but still breaks 4 previously-good structs while "
+            "recovering only 2. Neither single transform recovers the 7 "
+            "pointer-dominated structs."
+        )
+
     return "\n".join(lines)
 
 
@@ -440,6 +573,8 @@ def main() -> None:
         tables = [
             ("consensus.tex", table_consensus(args.results_dir)),
             ("cv.tex", table_cv(args.results_dir)),
+            ("cv_length_norm_ablation.tex",
+             table_cv_length_norm_ablation(args.results_dir)),
             ("baselines.tex", table_baselines(args.results_dir)),
         ]
         for name, content in tables:

@@ -1,0 +1,8 @@
+{
+  "observed_rank_1_fraction": 0.0,
+  "null_mean": 0.0669688026889393,
+  "null_std": 0.00034781237137029565,
+  "p_value": 1.0,
+  "num_permutations": 10000,
+  "ranking_metric": "length_normalized"
+}

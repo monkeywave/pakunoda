@@ -1,0 +1,11 @@
+{
+  "pid": 11540,
+  "start_utc": "2026-04-14T11:39:18Z",
+  "git_head": "0be559de8bcb604b083085adaca5000845f7d3d2",
+  "bootstrap_seed": 20260413,
+  "num_null_samples": 500,
+  "top_k_max_layouts": null,
+  "calibration_dump_path": null,
+  "calibration_dump_size": -1,
+  "legacy_null": false
+}

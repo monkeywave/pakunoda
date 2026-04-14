@@ -1356,3 +1356,183 @@ def test_bootstrap_ci_empty_when_all_folds_missing_gap() -> None:
     # No crash, empty dict — well-formed.
     assert isinstance(out, dict)
     assert out == {}
+
+
+# ---------------------------------------------------------------------------
+# Length-normalized ranking metrics
+# ---------------------------------------------------------------------------
+
+
+def test_compute_effective_score_matrix_length_normalized_divides_by_M() -> None:
+    """Each column must be divided by its model's match-state count M."""
+    raw = _np.array(
+        [[10.0, 80.0, 320.0], [20.0, 160.0, 640.0]], dtype=_np.float64,
+    )
+    model_names = ["m_short", "m_mid", "m_long"]
+    model_lengths = {"m_short": 2, "m_mid": 8, "m_long": 32}
+    out = cvh._compute_effective_score_matrix(
+        raw, model_names, "length_normalized",
+        gumbel_params=None, model_lengths=model_lengths,
+    )
+    assert out is not raw  # transformed copy, not passthrough
+    expected = _np.array(
+        [[5.0, 10.0, 10.0], [10.0, 20.0, 20.0]], dtype=_np.float64,
+    )
+    assert _np.allclose(out, expected)
+
+
+def test_compute_effective_score_matrix_length_normalized_preserves_nan() -> None:
+    """NaN cells must survive the per-column division."""
+    raw = _np.array(
+        [[_np.nan, 16.0], [4.0, _np.nan]], dtype=_np.float64,
+    )
+    out = cvh._compute_effective_score_matrix(
+        raw, ["a", "b"], "length_normalized",
+        gumbel_params=None, model_lengths={"a": 2, "b": 4},
+    )
+    assert _np.isnan(out[0, 0])
+    assert _np.isnan(out[1, 1])
+    assert out[0, 1] == pytest.approx(4.0)
+    assert out[1, 0] == pytest.approx(2.0)
+
+
+def test_compute_effective_score_matrix_length_normalized_requires_model_lengths() -> None:
+    raw = _np.zeros((2, 2), dtype=_np.float64)
+    with pytest.raises(ValueError, match="model_lengths"):
+        cvh._compute_effective_score_matrix(
+            raw, ["a", "b"], "length_normalized",
+            gumbel_params=None, model_lengths=None,
+        )
+
+
+def test_compute_effective_score_matrix_length_normalized_skips_unknown_columns() -> None:
+    """Columns missing from model_lengths (or with M<=0) are left untouched."""
+    raw = _np.array([[10.0, 20.0, 30.0]], dtype=_np.float64)
+    out = cvh._compute_effective_score_matrix(
+        raw, ["a", "b", "c"], "length_normalized",
+        gumbel_params=None,
+        model_lengths={"a": 2, "b": 0},  # b has M<=0; c is missing entirely
+    )
+    assert out[0, 0] == pytest.approx(5.0)
+    assert out[0, 1] == pytest.approx(20.0)  # untouched
+    assert out[0, 2] == pytest.approx(30.0)  # untouched
+
+
+def test_global_top_k_length_normalized_overrides_auto_derivation(monkeypatch) -> None:
+    """Explicit ranking_metric must win even when gumbel_params is supplied."""
+    layouts, models = _build_c1_layouts_and_models()
+    _patch_viterbi_perfect_discriminator(monkeypatch, models)
+
+    seen: dict[str, int] = {"length_calls": 0, "gumbel_calls": 0}
+    real_length = cvh._apply_length_normalization_to_matrix
+    real_gumbel = cvh._apply_gumbel_transform_to_matrix
+
+    def spy_length(matrix, model_names, model_lengths, *, exponent=1.0):
+        seen["length_calls"] += 1
+        return real_length(matrix, model_names, model_lengths, exponent=exponent)
+
+    def spy_gumbel(matrix, model_names, gumbel_params):
+        seen["gumbel_calls"] += 1
+        return real_gumbel(matrix, model_names, gumbel_params)
+
+    monkeypatch.setattr(cvh, "_apply_length_normalization_to_matrix", spy_length)
+    monkeypatch.setattr(cvh, "_apply_gumbel_transform_to_matrix", spy_gumbel)
+
+    gumbel_params = {
+        "task_struct": (1.0, 0.0),
+        "cred": (1.0, 0.0),
+        "module": (1.0, 0.0),
+    }
+    cvh.compute_global_top_k_rank(
+        layouts, models, gumbel_params=gumbel_params,
+        ranking_metric="length_normalized",
+    )
+    assert seen["length_calls"] == 1
+    assert seen["gumbel_calls"] == 0  # length_normalized must shadow Gumbel
+
+
+def test_length_normalized_permutation_uses_transformed_matrix(monkeypatch) -> None:
+    """C1 analogue: both top-k AND permutation must apply length normalization."""
+    layouts, models = _build_c1_layouts_and_models()
+    _patch_viterbi_perfect_discriminator(monkeypatch, models)
+
+    seen: dict[str, int] = {"calls": 0}
+    real_length = cvh._apply_length_normalization_to_matrix
+
+    def spy_length(matrix, model_names, model_lengths, *, exponent=1.0):
+        seen["calls"] += 1
+        return real_length(matrix, model_names, model_lengths, exponent=exponent)
+
+    monkeypatch.setattr(cvh, "_apply_length_normalization_to_matrix", spy_length)
+
+    cvh.compute_global_top_k_rank(
+        layouts, models, ranking_metric="length_normalized",
+    )
+    cvh.permutation_test_rank1(
+        layouts, models, num_permutations=10, seed=42,
+        ranking_metric="length_normalized",
+    )
+    assert seen["calls"] == 2
+
+
+def test_global_top_k_and_permutation_agree_on_rank1_count_length_normalized(
+    monkeypatch,
+) -> None:
+    """C1 invariant: byte-equal rank-1 fraction under length-normalized ranking."""
+    layouts, models = _build_c1_layouts_and_models()
+    _patch_viterbi_perfect_discriminator(monkeypatch, models)
+
+    top_k = cvh.compute_global_top_k_rank(
+        layouts, models, ranking_metric="length_normalized",
+    )
+    perm = cvh.permutation_test_rank1(
+        layouts, models, num_permutations=50, seed=20260413,
+        ranking_metric="length_normalized",
+    )
+    overall = top_k["overall"]
+    n = overall["num_layouts_scored"]
+    assert n > 0
+    top_k_fraction = overall["rank_1_count"] / n
+    assert top_k_fraction == pytest.approx(
+        perm["observed_rank_1_fraction"], abs=1e-9,
+    )
+
+
+def test_resolve_ranking_metric_explicit_wins_over_gumbel_autoderive() -> None:
+    assert cvh._resolve_ranking_metric(
+        "length_normalized", {"a": (1.0, 0.0)},
+    ) == "length_normalized"
+    assert cvh._resolve_ranking_metric(
+        "raw_bits", {"a": (1.0, 0.0)},
+    ) == "raw_bits"
+
+
+def test_resolve_ranking_metric_falls_back_to_gumbel_autoderive() -> None:
+    assert cvh._resolve_ranking_metric(None, {"a": (1.0, 0.0)}) == "neglog10_evalue"
+    assert cvh._resolve_ranking_metric(None, None) == "raw_bits"
+
+
+def test_resolve_ranking_metric_rejects_unknown() -> None:
+    with pytest.raises(ValueError, match="unknown ranking_metric"):
+        cvh._resolve_ranking_metric("bogus", None)
+
+
+def test_compute_effective_score_matrix_length_normalized_sqrt_divides_by_sqrt_m() -> None:
+    """length_normalized_sqrt divides by sqrt(M), not M."""
+    raw = _np.array([[4.0, 16.0]], dtype=_np.float64)
+    out = cvh._compute_effective_score_matrix(
+        raw, ["a", "b"], "length_normalized_sqrt",
+        gumbel_params=None, model_lengths={"a": 4, "b": 16},
+    )
+    # sqrt(4)=2 -> 4/2=2; sqrt(16)=4 -> 16/4=4
+    assert out[0, 0] == pytest.approx(2.0)
+    assert out[0, 1] == pytest.approx(4.0)
+
+
+def test_compute_effective_score_matrix_length_normalized_sqrt_requires_model_lengths() -> None:
+    raw = _np.zeros((2, 2), dtype=_np.float64)
+    with pytest.raises(ValueError, match="model_lengths"):
+        cvh._compute_effective_score_matrix(
+            raw, ["a", "b"], "length_normalized_sqrt",
+            gumbel_params=None, model_lengths=None,
+        )
