@@ -128,6 +128,9 @@ def run_cv(
     output_dir: Path,
     experiment: str = "all",
     min_fold_size: int = 100,
+    calibration_dump: Path | None = None,
+    legacy_null: bool = False,
+    score_matrix_cache: Path | None = None,
 ) -> dict[str, Any]:
     """Run cross-validation experiments."""
     _assert_manifest_has_kernel_version()
@@ -137,7 +140,14 @@ def run_cv(
         "--output-dir", str(output_dir / "cv"),
         "--skip-calibration",
         "--min-fold-size", str(min_fold_size),
+        "--bootstrap-seed", str(BOOTSTRAP_SEED),
     ]
+    if calibration_dump is not None:
+        cmd.extend(["--calibration-dump", str(calibration_dump)])
+    if legacy_null:
+        cmd.append("--legacy-null")
+    if score_matrix_cache is not None:
+        cmd.extend(["--score-matrix-cache", str(score_matrix_cache)])
     print(f"\n{'=' * 60}")
     print(f"  Cross-validation ({experiment})")
     print(f"{'=' * 60}")
@@ -184,6 +194,22 @@ def parse_args() -> argparse.Namespace:
         "--max-profiles", type=int, default=0,
         help="Limit profiles per struct (0 = all, useful for quick tests)",
     )
+    parser.add_argument(
+        "--calibration-dump", type=Path, default=None,
+        help="Linux raw/LiME memory dump for empirical-null CV calibration.",
+    )
+    parser.add_argument(
+        "--legacy-null", action="store_true",
+        help="Use legacy INT32 synthetic null baseline in CV (ablation mode).",
+    )
+    parser.add_argument(
+        "--score-matrix-cache", type=Path, default=None,
+        help=(
+            "Path to .npz cache for the layout x model bit_score matrix. "
+            "Threaded through to cross_validate_hmm.py to skip rebuilding the "
+            "matrix on subsequent runs."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -220,7 +246,12 @@ def main() -> None:
         if is_complete(output_dir, "cv"):
             print("\n  Skipping CV (already complete)")
         else:
-            tier1_results["cv"] = run_cv(output_dir)
+            tier1_results["cv"] = run_cv(
+                output_dir,
+                calibration_dump=args.calibration_dump,
+                legacy_null=args.legacy_null,
+                score_matrix_cache=args.score_matrix_cache,
+            )
 
     total_elapsed = time.monotonic() - t_start
     print(f"\n{'=' * 60}")
@@ -231,7 +262,11 @@ def main() -> None:
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "experiments_run": list(tier1_results.keys()),
         "total_elapsed_s": round(total_elapsed, 1),
-        "reproducibility": _collect_reproducibility_block(args.dump, args.isf),
+        "reproducibility": _collect_reproducibility_block(
+            args.dump, args.isf,
+            calibration_dump=args.calibration_dump,
+            legacy_null=args.legacy_null,
+        ),
         "results": tier1_results,
     })
 
@@ -286,7 +321,12 @@ def _cv_output_looks_ok(output_dir: Path) -> bool:
     return bool(data.get("lovo")) or bool(data.get("temporal"))
 
 
-def _collect_reproducibility_block(dump: Path | None, isf: Path | None) -> dict[str, Any]:
+def _collect_reproducibility_block(
+    dump: Path | None,
+    isf: Path | None,
+    calibration_dump: Path | None = None,
+    legacy_null: bool = False,
+) -> dict[str, Any]:
     """Collect dump/isf/git/cache provenance for the tier1 summary."""
     cache_pkl = Path.home() / ".cache" / "pakunoda" / "extracted_layouts.pkl"
     manifest = Path.home() / ".cache" / "pakunoda" / "profile_manifest.json"
@@ -303,6 +343,9 @@ def _collect_reproducibility_block(dump: Path | None, isf: Path | None) -> dict[
         "dump_sha256": _sha256_file(dump),
         "isf_path": str(isf) if isf else None,
         "isf_sha256": _sha256_file(isf),
+        "calibration_dump_path": str(calibration_dump) if calibration_dump else None,
+        "calibration_dump_sha256": _sha256_file(calibration_dump),
+        "cv_legacy_null": legacy_null,
         "git_head": _git_head(),
         "pakunoda_version": pakunoda_version,
         "python_version": sys.version.split()[0],

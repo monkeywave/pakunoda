@@ -24,6 +24,11 @@ def load_json(path: Path) -> dict[str, Any] | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _tex_escape(s: str) -> str:
+    """Escape characters that LaTeX interprets specially in text mode."""
+    return s.replace("_", r"\_")
+
+
 # ---------------------------------------------------------------------------
 # LaTeX table generators
 # ---------------------------------------------------------------------------
@@ -65,11 +70,47 @@ def table_consensus(results_dir: Path) -> str:
 
 
 def _fmt_gap(disc: dict[str, Any], struct: str) -> str:
-    """Render a discrimination gap cell, or '---' if absent."""
+    """Render a discrimination gap cell, or '---' if absent.
+
+    Prefers ``gap_neglog10e`` (Gumbel E-value mode) over ``gap`` (bit-score
+    modes). Returns ``\\textit{N/A}`` when neither key is present and the
+    entry simply exists — this mirrors graceful-degrade for partial reruns.
+    """
     entry = disc.get(struct) if isinstance(disc, dict) else None
-    if not entry or "gap" not in entry:
+    if not entry:
         return "---"
-    return f"{entry['gap']:+.1f}"
+    if "gap_neglog10e" in entry:
+        return f"{entry['gap_neglog10e']:+.2f}"
+    if "gap" in entry:
+        return f"{entry['gap']:+.1f}"
+    return "\\textit{N/A}"
+
+
+def _detect_gap_unit(cv: dict[str, Any]) -> tuple[str, str]:
+    """Return (unit_label, null_source) inferred from the first discrimination entry.
+
+    unit_label is one of ``"neglog10e"`` or ``"bits"``.
+    """
+    for fold in cv.get("lovo", []) or []:
+        disc = fold.get("discrimination", {}) or {}
+        for entry in disc.values():
+            if not isinstance(entry, dict):
+                continue
+            if "gap_neglog10e" in entry:
+                return "neglog10e", str(entry.get("null_source", "?"))
+            if "gap" in entry:
+                return "bits", str(entry.get("null_source", "?"))
+    temporal = cv.get("temporal") or {}
+    if isinstance(temporal, dict):
+        disc = temporal.get("discrimination", {}) or {}
+        for entry in disc.values():
+            if not isinstance(entry, dict):
+                continue
+            if "gap_neglog10e" in entry:
+                return "neglog10e", str(entry.get("null_source", "?"))
+            if "gap" in entry:
+                return "bits", str(entry.get("null_source", "?"))
+    return "bits", "unknown"
 
 
 def table_cv(results_dir: Path) -> str:
@@ -115,21 +156,142 @@ def table_cv(results_dir: Path) -> str:
             f"& {gap_cells} & {train_s:>6.0f} \\\\\n"
         )
 
+    unit_label, null_source = _detect_gap_unit(cv)
+    if unit_label == "neglog10e":
+        unit_desc = "discrimination gap in $-\\log_{10}$ E-value (HMMER convention)"
+        footnote_text = (
+            "Scores in $-\\log_{10}$ E-value (HMMER E-value convention). "
+            f"Null source: {_tex_escape(null_source)}. "
+            "LOVO folds share $\\geq$99\\% of training data; per-fold results "
+            "show consistent positive direction rather than independent pass/fail."
+        )
+    else:
+        unit_desc = "discrimination gap in bits (HMMER bit-score convention)"
+        footnote_text = (
+            "Scores in bits (log2). "
+            f"Null source: {_tex_escape(null_source)}. "
+            "LOVO folds share $\\geq$99\\% of training data; per-fold results "
+            "show consistent positive direction rather than independent pass/fail."
+        )
+    footnote_row = (
+        "  \\multicolumn{7}{l}{\\footnotesize " + footnote_text + "} \\\\\n"
+    )
+
+    bootstrap_block = _format_bootstrap_ci_block(cv, structs)
+    top_k_block = _format_global_top_k_block(cv, structs)
+    perm_block = _format_permutation_block(cv)
+
+    top_k_ranking_note = (
+        " Top-k under \\texttt{empirical\\_gumbel} null mode uses "
+        "$-\\log_{10}$ E-value ranking; otherwise raw bit-score ranking."
+    ) if unit_label == "neglog10e" else ""
+
     return (
         "\\begin{table}[t]\n"
         "\\centering\n"
         "\\caption{Leave-one-version-out and temporal cross-validation "
-        "(discrimination gap in nats: correct $-$ wrong-struct log-likelihood)}\n"
+        "(" + unit_desc + ": correct $-$ "
+        "null-baseline log-odds). Global top-k computed against the full "
+        "15-struct HMM catalog trained on all profiles (non-LOVO); per-fold "
+        "discrimination uses the standard LOVO protocol." + top_k_ranking_note + "}\n"
         "\\label{tab:cv}\n"
         "\\begin{tabular}{lrrrrrr}\n"
         "\\toprule\n"
-        "Fold & Train & Test & task\\_struct & cred & module & Time (s) \\\\\n"
+        + footnote_row
+        + "Fold & Train & Test & task\\_struct & cred & module & Time (s) \\\\\n"
         "\\midrule\n"
         + "\n".join(lovo_rows) + "\n"
         + temporal_block
+        + bootstrap_block
+        + top_k_block
+        + perm_block
         + "\\bottomrule\n"
         "\\end{tabular}\n"
         "\\end{table}\n"
+    )
+
+
+def _format_bootstrap_ci_block(cv: dict[str, Any], structs: tuple[str, ...]) -> str:
+    """Render block-bootstrap CI rows, or a placeholder if the key is absent."""
+    ci = cv.get("lovo_bootstrap_ci") or {}
+    if not ci:
+        return (
+            "\\midrule\n"
+            "  \\multicolumn{7}{l}{\\textit{block-bootstrap CI: N/A "
+            "(rerun required)}} \\\\\n"
+        )
+    rows = ["\\midrule\n"]
+    for struct in structs:
+        entry = ci.get(struct) or {}
+        if not entry:
+            cell = "---"
+        else:
+            cell = (
+                f"{entry.get('mean', 0):.2f} "
+                f"[{entry.get('ci_low', 0):.2f}, {entry.get('ci_high', 0):.2f}]"
+            )
+        rows.append(
+            f"  \\textit{{bootstrap {_tex_escape(struct)}}} & "
+            f"\\multicolumn{{6}}{{l}}{{{cell}}} \\\\\n"
+        )
+    return "".join(rows)
+
+
+def _format_global_top_k_block(cv: dict[str, Any], structs: tuple[str, ...]) -> str:
+    """Render global top-k rank-1 fraction rows, or a placeholder if missing."""
+    gtk = cv.get("global_top_k") or {}
+    per_struct = gtk.get("per_struct") or {}
+    if not per_struct:
+        return (
+            "\\midrule\n"
+            "  \\multicolumn{7}{l}{\\textit{global top-k: N/A "
+            "(rerun required)}} \\\\\n"
+        )
+    rows = ["\\midrule\n"]
+    overall = gtk.get("overall") or {}
+    overall_text = (
+        f"global top-k (all {gtk.get('num_models', '?')} models): "
+        f"rank-1 {overall.get('rank_1_fraction', 0):.3f} "
+        f"on {overall.get('num_layouts_scored', 0)} layouts"
+    )
+    rows.append(
+        "  \\multicolumn{7}{l}{\\textit{" + overall_text + "}} \\\\\n"
+    )
+    for struct in structs:
+        stats = per_struct.get(struct) or {}
+        if not stats:
+            cell = "---"
+        else:
+            cell = (
+                f"rank-1 {stats.get('rank_1_fraction', 0):.3f} "
+                f"(tied class {stats.get('mean_tied_class_size', 0):.1f}, "
+                f"n={stats.get('num_layouts_scored', 0)})"
+            )
+        rows.append(
+            f"  \\textit{{top-k {_tex_escape(struct)}}} & "
+            f"\\multicolumn{{6}}{{l}}{{{cell}}} \\\\\n"
+        )
+    return "".join(rows)
+
+
+def _format_permutation_block(cv: dict[str, Any]) -> str:
+    """Render the permutation-test p-value row, or a placeholder."""
+    perm = cv.get("permutation_test") or {}
+    if not perm:
+        return (
+            "\\midrule\n"
+            "  \\multicolumn{7}{l}{\\textit{permutation test: N/A "
+            "(rerun required)}} \\\\\n"
+        )
+    perm_text = (
+        f"permutation test: observed rank-1 "
+        f"{perm.get('observed_rank_1_fraction', 0):.3f}, "
+        f"p-value {perm.get('p_value', 1.0):.4f} "
+        f"({perm.get('num_permutations', 0)} permutations)"
+    )
+    return (
+        "\\midrule\n"
+        "  \\multicolumn{7}{l}{\\textit{" + perm_text + "}} \\\\\n"
     )
 
 

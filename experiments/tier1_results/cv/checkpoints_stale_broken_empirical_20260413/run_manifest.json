@@ -1,0 +1,11 @@
+{
+  "pid": 9337,
+  "start_utc": "2026-04-13T18:24:11Z",
+  "git_head": "a0835fafe28efc99d4046480f47aa33bdea02d45",
+  "bootstrap_seed": 20260413,
+  "num_null_samples": 500,
+  "top_k_max_layouts": null,
+  "calibration_dump_path": "/Users/danielbaier/Downloads/x86_64_ipsec_dump.lime",
+  "calibration_dump_size": 6441987168,
+  "legacy_null": false
+}

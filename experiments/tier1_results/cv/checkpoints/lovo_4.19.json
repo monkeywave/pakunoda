@@ -1,0 +1,53 @@
+{
+  "fold": "4.19",
+  "train_profiles": 8367,
+  "test_profiles": 220,
+  "model_widths": {
+    "task_struct": 496,
+    "mm_struct": 115,
+    "file": 32,
+    "inode": 109,
+    "dentry": 31,
+    "socket": 11,
+    "module": 129,
+    "net_device": 341,
+    "sk_buff": 139,
+    "super_block": 90,
+    "cred": 31,
+    "list_head": 2,
+    "vm_area_struct": 38,
+    "fs_struct": 8,
+    "mount": 48
+  },
+  "discrimination": {
+    "task_struct": {
+      "avg_correct_score": 205.45230518015785,
+      "avg_wrong_score": 15.32055224497208,
+      "gap": 190.13175293518577,
+      "median_per_sample_gap": 192.81706930085795,
+      "num_samples": 50,
+      "pass_rate": 1.0,
+      "null_source": "int32_synthetic"
+    },
+    "cred": {
+      "avg_correct_score": 40.716529813378436,
+      "avg_wrong_score": 4.513333889172139,
+      "gap": 36.2031959242063,
+      "median_per_sample_gap": 37.38687976437839,
+      "num_samples": 50,
+      "pass_rate": 1.0,
+      "null_source": "int32_synthetic"
+    },
+    "module": {
+      "avg_correct_score": 93.14290128494154,
+      "avg_wrong_score": 5.698602199254627,
+      "gap": 87.44429908568692,
+      "median_per_sample_gap": 90.0487771584139,
+      "num_samples": 50,
+      "pass_rate": 1.0,
+      "null_source": "int32_synthetic"
+    }
+  },
+  "num_structs_trained": 15,
+  "train_time_s": 5.1
+}
