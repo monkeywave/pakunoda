@@ -36,7 +36,9 @@ def meta_to_pair(meta: dict, stream_c_row: str) -> dict:
     """Project a .meta.json into the manifest pair schema."""
     vm_name = meta.get("vm_name", "unknown")
     kernel = meta.get("kernel_version", "unknown")
-    pair_id = f"{vm_name}_{kernel}" if vm_name and kernel else vm_name
+    # vm_name already includes the kernel suffix (acquire_dump.sh builds
+    # it as `${DISTRO}_${KERNEL}`). Don't double-append.
+    pair_id = vm_name if kernel and kernel in vm_name else f"{vm_name}_{kernel}"
     return {
         "id": pair_id,
         "stream_c_row": stream_c_row,

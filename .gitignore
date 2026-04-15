@@ -220,9 +220,16 @@ env/
 .elf.meta.json
 experiments/dumps/acquired/
 *.lime
+*.tex
+.tex
 .lime
 experiments/dumps/*
 !experiments/dumps/acquire_dump.sh
+!experiments/dumps/download_images.sh
+!experiments/dumps/run_stream_c.sh
 !experiments/dumps/update_manifest.py
 !experiments/dumps/manifest.json
 tests/fixtures/dumps/
+
+# misc
+.*/
