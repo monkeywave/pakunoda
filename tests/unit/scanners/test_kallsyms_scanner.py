@@ -309,3 +309,113 @@ class TestBtfPhysHintsWiring:
     def test_missing_btf_hints_defaults_empty(self) -> None:
         scanner = KallsymsScanner(banner_phys_hints=[0x1000])
         assert scanner._btf_hints == []
+
+
+class TestReadAddressTableRelativeBase:
+    """Old-layout (pre-6.4) kernels with CONFIG_KALLSYMS_BASE_RELATIVE store
+    the address table as [offsets:i32*N][relative_base:ulong][num_syms:ulong].
+
+    Regression test for: the relative-i32 branch used to return raw signed
+    offsets without reading relative_base or calling _resolve_offsets, so the
+    scanner emitted negative Python ints straight into the ISF symbol table
+    (observed on a Debian 11 / kernel 5.10 dump: init_task serialized as
+    -23160289 instead of 0xffffffff82613940).
+    """
+
+    def _build_table(
+        self, offsets: list[int], relative_base: int, num_syms: int
+    ) -> tuple[bytes, int]:
+        """Pack an old-layout address table and return (buffer, num_syms_offset)."""
+        packed_offsets = struct.pack(f"<{len(offsets)}i", *offsets)
+        packed_rb = struct.pack("<Q", relative_base)
+        packed_n = struct.pack("<Q", num_syms)
+        # Leading pad so num_syms_offset is non-zero and realistic.
+        pad = b"\x00" * 64
+        buf = pad + packed_offsets + packed_rb + packed_n
+        num_syms_offset = len(pad) + len(packed_offsets) + len(packed_rb)
+        return buf, num_syms_offset
+
+    def test_resolves_simple_unsigned_offsets(self) -> None:
+        """Non-percpu arch path: addr = relative_base + (u32)offset."""
+        from pakunoda.arch.x86_64 import X86_64Arch
+
+        relative_base = 0xFFFF_FFFF_8100_0000
+        # All positive offsets (forces fall-through past percpu detection
+        # since has_small_positive && has_negative both need to be true).
+        offsets = [0x1000, 0x2000, 0x3000] + [0x4000] * 29
+        buf, nso = self._build_table(offsets, relative_base, num_syms=len(offsets))
+
+        scanner = KallsymsScanner()
+        resolved = scanner._read_address_table(buf, nso, len(offsets), X86_64Arch())
+
+        assert resolved is not None
+        # First three resolved correctly; rest are duplicates at rb + 0x4000
+        assert resolved[0] == relative_base + 0x1000
+        assert resolved[1] == relative_base + 0x2000
+        assert resolved[2] == relative_base + 0x3000
+        # Not raw offsets (the pre-fix bug):
+        assert resolved[0] != 0x1000
+        # All in kernel VA range:
+        assert all(a >= 0xFFFF_0000_0000_0000 for a in resolved)
+
+    def test_resolves_absolute_percpu_mixed_signs(self) -> None:
+        """x86_64 ABSOLUTE_PERCPU path: positive = absolute percpu,
+        negative = relative_base - 1 - offset."""
+        from pakunoda.arch.x86_64 import X86_64Arch
+
+        relative_base = 0xFFFF_FFFF_8100_0000
+        # Real kernels put percpu symbols at the FRONT of kallsyms and
+        # text symbols in the middle/tail (sort order).  The validator
+        # samples the middle of the array so the middle must be mostly
+        # text (kernel VA).  Use 4 percpu at the head, 60 text after.
+        percpu = [0x100, 0x200, 0x300, 0x400]
+        text = [-0x1000 - i * 0x10 for i in range(60)]
+        offsets = percpu + text
+        buf, nso = self._build_table(offsets, relative_base, num_syms=len(offsets))
+
+        scanner = KallsymsScanner()
+        resolved = scanner._read_address_table(buf, nso, len(offsets), X86_64Arch())
+
+        assert resolved is not None
+        # Percpu entries resolve as absolute (masked):
+        assert resolved[0] == 0x100
+        assert resolved[3] == 0x400
+        # Text entries resolve via relative_base - 1 - offset:
+        assert resolved[4] == (relative_base - 1 - (-0x1000)) & 0xFFFF_FFFF_FFFF_FFFF
+        assert resolved[5] == (relative_base - 1 - (-0x1010)) & 0xFFFF_FFFF_FFFF_FFFF
+
+    def test_returns_none_when_relative_base_is_not_kernel_va(self) -> None:
+        """If the slot before num_syms doesn't contain a plausible kernel VA,
+        the relative branch must fall through (to absolute u64 / u32)."""
+        from pakunoda.arch.x86_64 import X86_64Arch
+
+        # Garbage relative_base (below kernel VA threshold) forces fallthrough.
+        bad_rb = 0x1234_5678
+        offsets = [0x1000] * 32
+        buf, nso = self._build_table(offsets, bad_rb, num_syms=32)
+
+        scanner = KallsymsScanner()
+        resolved = scanner._read_address_table(buf, nso, 32, X86_64Arch())
+
+        # Relative branch should reject bad_rb, and no absolute table is
+        # packed into `buf`, so result is None — NOT a list of raw offsets.
+        assert resolved is None
+
+    def test_pre_fix_bug_would_emit_raw_offsets(self) -> None:
+        """Documentation test: confirm that resolved addresses are NOT the
+        raw int32 offsets.  Pre-fix, this is exactly what shipped to the ISF
+        and caused Vol3 pslist to return zero rows (init_task unreachable)."""
+        from pakunoda.arch.x86_64 import X86_64Arch
+
+        relative_base = 0xFFFF_FFFF_8260_0000
+        offsets = [0x13940, 0x14000, 0x15000] + [0x16000] * 29
+        buf, nso = self._build_table(offsets, relative_base, num_syms=len(offsets))
+
+        scanner = KallsymsScanner()
+        resolved = scanner._read_address_table(buf, nso, len(offsets), X86_64Arch())
+
+        assert resolved is not None
+        # The resolved init_task lookalike must be a proper kernel VA:
+        assert resolved[0] == 0xFFFF_FFFF_8261_3940
+        # And crucially NOT equal to the raw offset it was pre-fix:
+        assert resolved[0] != 0x13940

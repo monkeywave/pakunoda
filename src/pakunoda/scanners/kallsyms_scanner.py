@@ -1126,21 +1126,41 @@ class KallsymsScanner(Scanner):
         endian = arch.endianness.value
         pointer_size = arch.pointer_size
         sample_count = min(32, num_syms)
-
-        # Try relative i32 format first (most common, kernel 4.6+)
-        rel_table_size = num_syms * 4
-        rel_table_start = num_syms_offset - rel_table_size
-        if rel_table_start >= 0:
-            if self._check_address_format(
-                data, rel_table_start, sample_count, endian,
-                "i", 4, lambda v: -_MAX_RELATIVE_OFFSET <= v <= _MAX_RELATIVE_OFFSET,
-            ):
-                return self._read_typed_array(
-                    data, rel_table_start, num_syms, endian, "i", 4
-                )
-
-        # Try absolute u64 format (pre-6.2 kernels on 64-bit)
         va_min = _kernel_va_min(arch)
+        all_ones = _all_ones(pointer_size)
+        rb_fmt = f"{endian}Q" if pointer_size == 8 else f"{endian}I"
+
+        # Try relative i32 with relative_base (CONFIG_KALLSYMS_BASE_RELATIVE,
+        # kernel 4.6+ old layout). Memory layout reading low→high:
+        #     [offsets: i32*N] [pad] [relative_base: PTR] [num_syms: ULONG]
+        # relative_base sits immediately before num_syms; resolve offsets
+        # via _resolve_offsets (arch-aware, handles ABSOLUTE_PERCPU on x86_64).
+        rb_offset = num_syms_offset - pointer_size
+        rel_table_start = rb_offset - num_syms * 4
+        if rel_table_start >= 0 and rb_offset + pointer_size <= len(data):
+            candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
+            if candidate_rb >= va_min and candidate_rb != all_ones:
+                if self._check_address_format(
+                    data, rel_table_start, sample_count, endian,
+                    "i", 4,
+                    lambda v: -_MAX_RELATIVE_OFFSET <= v <= _MAX_RELATIVE_OFFSET,
+                ):
+                    offsets = self._read_typed_array(
+                        data, rel_table_start, num_syms, endian, "i", 4
+                    )
+                    resolved = self._resolve_offsets(offsets, candidate_rb, arch)
+                    # Validate: sample middle of array (first ~500 entries
+                    # on x86_64 SMP are percpu vars with small addresses).
+                    if resolved:
+                        mid = len(resolved) // 2
+                        sample_n = min(32, len(resolved))
+                        sample_start = max(0, mid - sample_n // 2)
+                        sample = resolved[sample_start:sample_start + sample_n]
+                        in_kernel = sum(1 for a in sample if a >= va_min)
+                        if in_kernel >= sample_n * 3 // 4:
+                            return resolved
+
+        # Try absolute u64 format (pre-4.6 kernels, no BASE_RELATIVE)
         if pointer_size == 8:
             abs64_table_size = num_syms * 8
             abs64_table_start = num_syms_offset - abs64_table_size
