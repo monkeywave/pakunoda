@@ -1026,6 +1026,10 @@ class KallsymsScanner(Scanner):
             # (kernel assembly uses ALGN = .balign 8 before each label).
             # This means there may be 0-4 bytes of padding after the
             # 4-byte num_syms value.
+            # NOTE: on 64-bit kernels, num_syms is unsigned long (8 bytes),
+            # but the +4 here works because the alignment round-up to 8
+            # absorbs the difference. A deeper fix for the kallsyms drift
+            # on kernels 4.18/5.4 is tracked as a known limitation.
             names_start = try_offset + 4
             names_start = ((names_start + 7) // 8) * 8
             if names_start >= len(backward_data):

@@ -14,9 +14,8 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 try:
-    from volatility3.framework import interfaces, renderers  # type: ignore[import-not-found]
-    from volatility3.framework.configuration import requirements  # type: ignore[import-not-found]
-
+    from volatility3.framework import interfaces, renderers
+    from volatility3.framework.configuration import requirements
     HAS_VOLATILITY = True
 except ImportError:
     HAS_VOLATILITY = False
