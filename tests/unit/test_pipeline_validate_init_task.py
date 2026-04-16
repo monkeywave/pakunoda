@@ -218,3 +218,85 @@ class TestValidateInitTaskAtAcrossKernels:
             _StubDump(data), comm_phys, None  # type: ignore[arg-type]
         )
         assert pid_phys == comm_phys - (comm_off - pid_off)
+
+
+class TestDisambiguateInitTaskCandidates:
+    """A12: container-host init_task disambiguation.
+
+    When multiple ``swapper/0`` windows validate, pick the bootstrap host
+    kernel's init_task deterministically:
+
+    1. empty list → None
+    2. single candidate → that candidate (no change)
+    3. kallsyms has init_task → candidate whose low 12 bits (page offset)
+       match the kallsyms VA
+    4. no kallsyms → lowest VA wins and result is flagged container_host
+    """
+
+    def _make_result(self) -> object:
+        """Build a minimal PipelineResult-like object exercised by the helper."""
+        from pakunoda.pipeline import PipelineResult
+
+        return PipelineResult(success=False)
+
+    def test_empty_candidates_returns_none(self) -> None:
+        pipeline = Pipeline()
+        assert (
+            pipeline._disambiguate_init_task_candidates([], None, None, None) is None
+        )
+
+    def test_single_candidate_short_circuits(self) -> None:
+        pipeline = Pipeline()
+        result = self._make_result()
+        chosen = pipeline._disambiguate_init_task_candidates(
+            [0x1_0000_0000], None, None, result,  # type: ignore[arg-type]
+        )
+        assert chosen == 0x1_0000_0000
+        # Single-candidate path must NOT flag container_host.
+        assert "container_host" not in result.metadata  # type: ignore[attr-defined]
+
+    def test_kallsyms_match_wins_over_lowest_va(self) -> None:
+        """Candidate whose page offset matches kallsyms init_task must win
+        even if a different candidate sits lower in memory."""
+        pipeline = Pipeline()
+        result = self._make_result()
+        # Kallsyms says init_task is at 0xffffffff82613940 (low bits 0x940).
+        symbols = {"init_task": 0xFFFF_FFFF_8261_3940}
+        # Two candidates: 0x82000000 sits lower but low bits don't match.
+        # 0x82700940 sits higher but page offset matches.
+        candidates = [0x8200_0000, 0x8270_0940]
+        chosen = pipeline._disambiguate_init_task_candidates(
+            candidates, symbols, None, result,  # type: ignore[arg-type]
+        )
+        assert chosen == 0x8270_0940
+        # kallsyms-matching branch must NOT set container_host.
+        assert "container_host" not in result.metadata  # type: ignore[attr-defined]
+
+    def test_lowest_va_wins_without_kallsyms(self) -> None:
+        pipeline = Pipeline()
+        result = self._make_result()
+        candidates = [0x8270_0000, 0x8200_0000, 0x82FF_0000]
+        chosen = pipeline._disambiguate_init_task_candidates(
+            candidates, None, None, result,  # type: ignore[arg-type]
+        )
+        assert chosen == 0x8200_0000
+        assert result.metadata["container_host"] is True  # type: ignore[attr-defined]
+        # Warning surfaced so downstream operators can investigate.
+        assert any(
+            "container_host" in w.lower() or "multiple init_task" in w.lower()
+            for w in result.warnings  # type: ignore[attr-defined]
+        )
+
+    def test_kallsyms_miss_falls_through_to_lowest_va(self) -> None:
+        """Kallsyms present but none of the candidates match → lowest VA
+        + container_host flag (same as no-kallsyms path)."""
+        pipeline = Pipeline()
+        result = self._make_result()
+        symbols = {"init_task": 0xFFFF_FFFF_8261_3940}
+        # None of these have low bits 0x940.
+        candidates = [0x8270_0000, 0x8200_0100, 0x82FF_0000]
+        chosen = pipeline._disambiguate_init_task_candidates(
+            candidates, symbols, None, result,  # type: ignore[arg-type]
+        )
+        assert chosen == 0x8200_0100  # lowest
+        assert result.metadata["container_host"] is True  # type: ignore[attr-defined]

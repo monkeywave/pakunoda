@@ -149,6 +149,39 @@ class TestArchDetection:
         banner = "Linux version 6.1.0 (gcc) unknown-linux"
         assert detect_arch_from_banner(banner) is None
 
+    def test_detect_x86_64_from_debian_amd64_banner(self) -> None:
+        """Debian uses 'cloud-amd64' / 'amd64' in banners, never 'x86_64'."""
+        banner = (
+            "Linux version 5.10.0-39-cloud-amd64 "
+            "(debian-kernel@lists.debian.org) (gcc-10 (Debian 10.2.1-6) "
+            "10.2.1 20210110) #1 SMP Debian 5.10.251-1 (2026-03-09)"
+        )
+        arch = detect_arch_from_banner(banner)
+        assert arch is not None
+        assert arch.name == "x86_64"
+
+    def test_detect_x86_64_from_ubuntu_amd64_banner(self) -> None:
+        """Ubuntu buildd hostnames carry the 'amd64' tag."""
+        banner = (
+            "Linux version 5.4.0-216-generic (buildd@lcy02-amd64-014) "
+            "(gcc version 9.4.0 (Ubuntu 9.4.0-1ubuntu1~20.04.2)) "
+            "#236-Ubuntu SMP Fri Apr 11 19:53:21 UTC 2025"
+        )
+        arch = detect_arch_from_banner(banner)
+        assert arch is not None
+        assert arch.name == "x86_64"
+
+    def test_aarch64_wins_over_amd64_in_buildd_host(self) -> None:
+        """A banner built on an amd64 host for aarch64 must still detect aarch64."""
+        banner = (
+            "Linux version 6.8.0-106-generic (buildd@bos03-amd64-013) "
+            "(aarch64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0) "
+            "#106-Ubuntu SMP PREEMPT_DYNAMIC"
+        )
+        arch = detect_arch_from_banner(banner)
+        assert arch is not None
+        assert arch.name == "aarch64"
+
 
 class TestAndroidGKI:
     def test_detect_gki(self) -> None:

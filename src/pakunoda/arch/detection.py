@@ -32,10 +32,17 @@ def detect_arch_from_banner(banner: str) -> ArchDefinition | None:
     banner_lower = banner.lower()
 
     # 64-bit architectures first (more specific patterns)
-    if "x86_64" in banner_lower or "x86-64" in banner_lower:
-        return X86_64
     if "aarch64" in banner_lower or "arm64" in banner_lower:
         return AARCH64
+    if "x86_64" in banner_lower or "x86-64" in banner_lower:
+        return X86_64
+    # Distro package-arch naming used by Debian / Ubuntu banners
+    # ("cloud-amd64", "buildd@host-amd64-NN", "generic-amd64", ...).
+    # Checked after aarch64/arm64 so we don't misfire on hosts like
+    # "buildd@bos03-arm64-013" where "amd64" could not appear but we
+    # want aarch64 to win anyway.
+    if "amd64" in banner_lower:
+        return X86_64
     if "mips64" in banner_lower:
         return MIPS64
 

@@ -452,7 +452,7 @@ class Pipeline:
         logger.info("No BTF found — attempting no-BTF fallback via profile selection")
         t0 = time.monotonic()
 
-        init_task_phys = self._find_init_task_blind(dump, arch)
+        init_task_phys = self._find_init_task_blind(dump, arch, result=result)
         if init_task_phys is None:
             logger.warning("No-BTF fallback: could not locate init_task")
             result.warnings.append(
@@ -473,7 +473,11 @@ class Pipeline:
         return None  # ISF generation deferred to profile selection experiment
 
     def _find_init_task_blind(
-        self, dump: MemoryDump, arch: ArchDefinition | None
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition | None,
+        symbols: dict[str, int] | None = None,
+        result: PipelineResult | None = None,
     ) -> int | None:
         """Find init_task via swapper/0 string scan (no BTF required).
 
@@ -481,6 +485,12 @@ class Pipeline:
         looking for a PID=0 + tasks list_head pair within the expected
         task_struct window. See ``_validate_init_task_at`` for the
         validation strategy.
+
+        A12: collects ALL validated candidates rather than early-returning
+        on the first hit, then disambiguates via
+        ``_disambiguate_init_task_candidates``. Containerized hosts expose
+        the host-kernel init_task plus one per guest VM — the first hit
+        is not reliably the host.
         """
         from pakunoda.arch.base import ScanRegion
 
@@ -489,13 +499,88 @@ class Pipeline:
         scan_end = min(len(dump), 6 * 1024 * 1024 * 1024)
         regions = [ScanRegion(start=0, end=scan_end, alignment=1, description="init_task")]
 
+        candidates: list[int] = []
         for pattern in patterns:
             offsets = dump.scan_pattern(pattern, regions, max_results=256)
             for comm_phys in offsets:
                 task_phys = self._validate_init_task_at(dump, comm_phys, arch)
-                if task_phys is not None:
-                    return task_phys
-        return None
+                if task_phys is not None and task_phys not in candidates:
+                    candidates.append(task_phys)
+
+        return self._disambiguate_init_task_candidates(
+            candidates, symbols, arch, result
+        )
+
+    def _disambiguate_init_task_candidates(
+        self,
+        candidates: list[int],
+        symbols: dict[str, int] | None,
+        arch: ArchDefinition | None,
+        result: PipelineResult | None,
+    ) -> int | None:
+        """Pick the host init_task from a list of validated candidates.
+
+        Ranking rules (A12):
+
+        1. If zero candidates → None.
+        2. If exactly one candidate → that candidate.
+        3. If ``symbols`` contains a kallsyms ``init_task`` VA and one
+           candidate's virtual address matches, prefer that candidate.
+           (Kallsyms is the ground truth when available.)
+        4. Otherwise pick the candidate with the LOWEST virtual address
+           and tag the result with ``container_host=True`` + a warning.
+           Rationale: the bootstrap host kernel loads at the lowest
+           kernel VA; guest kernels under containers/virtualization sit
+           above it in memory.
+
+        Returns the selected physical address (candidates already hold
+        physical addresses from ``_validate_init_task_at``).
+        """
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            return candidates[0]
+
+        logger.info(
+            "A12: %d init_task candidates validated, disambiguating", len(candidates)
+        )
+
+        # Rule 3: prefer kallsyms-matching candidate when kallsyms is present.
+        # The scan returned physical addresses, so compare against kallsyms'
+        # init_task VA only when we can translate — in practice the phys/VA
+        # relation is preserved by the low bits (page offset), so match on
+        # the low 12 bits as a conservative proxy.
+        if symbols is not None and "init_task" in symbols:
+            kallsyms_va = symbols["init_task"]
+            page_mask = 0xFFF
+            for cand_phys in candidates:
+                if (cand_phys & page_mask) == (kallsyms_va & page_mask):
+                    logger.info(
+                        "A12: selected candidate %#x matching kallsyms init_task %#x",
+                        cand_phys, kallsyms_va,
+                    )
+                    return cand_phys
+            logger.info(
+                "A12: no candidate matched kallsyms init_task page offset, "
+                "falling through to lowest-VA rule",
+            )
+
+        # Rule 4: lowest kernel VA wins, flag container_host.
+        selected = min(candidates)
+        logger.warning(
+            "A12: no kallsyms anchor available, selecting lowest-VA "
+            "candidate %#x from %d candidates (container_host=True)",
+            selected, len(candidates),
+        )
+        if result is not None:
+            result.metadata["container_host"] = True
+            result.warnings.append(
+                f"Multiple init_task candidates detected ({len(candidates)}); "
+                f"no kallsyms anchor available; selected lowest-VA candidate "
+                f"{selected:#x}. Result may be a containerized guest rather "
+                f"than the bootstrap host kernel."
+            )
+        return selected
 
     def _validate_init_task_at(
         self,
