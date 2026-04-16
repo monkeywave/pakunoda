@@ -514,6 +514,13 @@ class Pipeline:
             f"to {closest.offset:#x} (closer to .rodata anchors)"
         )
 
+    # ------------------------------------------------------------------
+    # No-BTF fallback: version-based profile selection
+    # ------------------------------------------------------------------
+
+    _PROFILE_MANIFEST_PATH = Path.home() / ".cache/pakunoda/profile_manifest.json"
+    _ISF_CACHE_DIR = Path.home() / ".cache/pakunoda/isf_profiles"
+
     def _no_btf_fallback(
         self,
         dump: MemoryDump,
@@ -524,8 +531,9 @@ class Pipeline:
         """Fallback when BTF is absent: detect init_task, select profile.
 
         Uses InitTaskFinder (string search for "swapper/0") to locate
-        init_task without any BTF or prior knowledge. Then runs profile
-        selection against the ISF profile database to find the best match.
+        init_task without any BTF or prior knowledge. Then selects the
+        closest-version profile from the manifest and returns its ISF
+        JSON dict.
 
         Returns the selected ISF JSON dict, or None on failure.
         """
@@ -541,16 +549,188 @@ class Pipeline:
             return None
 
         logger.info("No-BTF fallback: init_task at %#x", init_task_phys)
-        result.warnings.append(
-            f"No BTF available. Detected init_task at {init_task_phys:#x} "
-            f"via string scan. Profile selection required to generate ISF."
-        )
         result.timings["no_btf_init_task"] = time.monotonic() - t0
 
         # Store the detected address for downstream consumers
         result.metadata["init_task_phys"] = init_task_phys
         result.metadata["no_btf_fallback"] = True
-        return None  # ISF generation deferred to profile selection experiment
+
+        # Select and load the closest-version profile ISF.
+        dump_version = result.kernel_version or ""
+        if not dump_version:
+            result.warnings.append(
+                "No-BTF fallback: no kernel version detected from banner, "
+                "cannot select profile."
+            )
+            return None
+
+        t0 = time.monotonic()
+        profile = self._select_profile_from_manifest(dump_version)
+        if profile is None:
+            result.warnings.append(
+                f"No-BTF fallback: no profile found matching version "
+                f"'{dump_version}' in manifest."
+            )
+            return None
+
+        logger.info(
+            "No-BTF fallback: selected profile '%s' (version %s, distro %s)",
+            profile.get("filename", "?"),
+            profile.get("kernel_version", "?"),
+            profile.get("distro", "?"),
+        )
+
+        isf_dict = self._load_profile_isf(profile)
+        if isf_dict is None:
+            result.warnings.append(
+                f"No-BTF fallback: failed to load ISF for profile "
+                f"'{profile.get('filename', '?')}'"
+            )
+            return None
+
+        result.timings["no_btf_profile_select"] = time.monotonic() - t0
+
+        # Stamp the dump's actual banner as constant_data so Vol3 can
+        # match this ISF to the dump via linux_banner.
+        if result.banner_bytes and "symbols" in isf_dict:
+            self._stamp_banner_constant_data(isf_dict, result.banner_bytes)
+
+        result.metadata["profile_selected"] = profile.get("filename", "?")
+        result.metadata["profile_version"] = profile.get("kernel_version", "?")
+        result.warnings.append(
+            f"No BTF available. Using version-matched profile "
+            f"'{profile.get('filename', '?')}' (version "
+            f"{profile.get('kernel_version', '?')}). Struct layouts may "
+            f"differ from the running kernel if CONFIG options differ."
+        )
+        return isf_dict
+
+    def _select_profile_from_manifest(
+        self, dump_version: str
+    ) -> dict[str, Any] | None:
+        """Find the closest-version profile entry from the manifest.
+
+        Scoring (A11-aware):
+        - Exact kernel_version match: 100 points
+        - Same X.Y.Z prefix: 50 points
+        - Same X.Y major.minor: 30 points
+        - Matching patch_variant (generic/rt/cloud/...): +20 points
+        - Same base version (X.Y.Z-ABI): +15 points
+
+        Returns the highest-scoring profile dict, or None if the manifest
+        is missing or no profile scores above 0.
+        """
+        import json
+
+        from pakunoda.core.version_utils import extract_patch_variant
+
+        if not self._PROFILE_MANIFEST_PATH.exists():
+            logger.warning(
+                "Profile manifest not found at %s", self._PROFILE_MANIFEST_PATH
+            )
+            return None
+
+        try:
+            with self._PROFILE_MANIFEST_PATH.open(encoding="utf-8") as f:
+                manifest = json.load(f)
+        except (json.JSONDecodeError, OSError) as e:
+            logger.warning("Failed to load profile manifest: %s", e)
+            return None
+
+        profiles: list[dict[str, Any]] = manifest.get("profiles", [])
+        if not profiles:
+            return None
+
+        dump_mmp = dump_version.split("-")[0]  # "3.10.0"
+        dump_mm = ".".join(dump_mmp.split(".")[:2])  # "3.10"
+        dump_variant = extract_patch_variant(dump_version)
+
+        best_score = 0.0
+        best_profile: dict[str, Any] | None = None
+
+        for profile in profiles:
+            kv = profile.get("kernel_version", "")
+            if not kv:
+                continue
+
+            if kv == dump_version:
+                return profile  # exact match, short-circuit
+
+            score = 0.0
+            prof_mmp = kv.split("-")[0]
+            prof_mm = ".".join(prof_mmp.split(".")[:2])
+
+            if dump_mmp == prof_mmp:
+                score += 50.0
+            elif dump_mm == prof_mm:
+                score += 30.0
+            else:
+                continue  # completely different version family
+
+            prof_variant = extract_patch_variant(kv)
+            if dump_variant == prof_variant:
+                score += 20.0
+            elif dump_variant is None or prof_variant is None:
+                score += 10.0
+
+            if score > best_score:
+                best_score = score
+                best_profile = profile
+
+        if best_profile is not None:
+            logger.info(
+                "Profile selection: best match score %.1f for '%s'",
+                best_score, best_profile.get("kernel_version", "?"),
+            )
+        return best_profile
+
+    def _load_profile_isf(self, profile: dict[str, Any]) -> dict[str, Any] | None:
+        """Load an ISF JSON dict from a cached profile file.
+
+        Handles both ``.json`` and ``.json.xz`` (lzma-compressed) formats.
+        """
+        import json
+        import lzma
+
+        filename = profile.get("filename", "")
+        if not filename:
+            return None
+
+        path = self._ISF_CACHE_DIR / filename
+        if not path.exists():
+            logger.warning("Profile ISF not found: %s", path)
+            return None
+
+        try:
+            result: dict[str, Any]
+            if path.suffix == ".xz" or filename.endswith(".json.xz"):
+                with lzma.open(path, "rt", encoding="utf-8") as f:
+                    result = json.load(f)
+            else:
+                with path.open(encoding="utf-8") as f:
+                    result = json.load(f)
+            return result
+        except (json.JSONDecodeError, lzma.LZMAError, OSError) as e:
+            logger.warning("Failed to load profile ISF %s: %s", path, e)
+            return None
+
+    @staticmethod
+    def _stamp_banner_constant_data(
+        isf_dict: dict[str, Any], banner_bytes: bytes
+    ) -> None:
+        """Stamp the dump's actual linux_banner as constant_data in the ISF.
+
+        Vol3 uses linux_banner.constant_data for identifier matching.
+        The profile's original banner may differ (different build of the
+        same version), so we replace it with the dump's observed banner.
+        """
+        import base64
+
+        symbols = isf_dict.get("symbols", {})
+        if "linux_banner" in symbols:
+            symbols["linux_banner"]["constant_data"] = base64.b64encode(
+                banner_bytes
+            ).decode("ascii")
 
     def _find_init_task_blind(
         self,
@@ -575,9 +755,12 @@ class Pipeline:
         from pakunoda.arch.base import ScanRegion
 
         patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
-        # Scan the first 6GB or full dump, whichever is smaller
-        scan_end = min(len(dump), 6 * 1024 * 1024 * 1024)
-        regions = [ScanRegion(start=0, end=scan_end, alignment=1, description="init_task")]
+        # Scan the full physical address space. On systems with >4 GB RAM,
+        # the PCI hole (typically 2-4 GB) pushes kernel .data above 4 GB
+        # physical, so a 6 GB cap misses init_task on large-RAM systems.
+        phys_ranges = dump.format.physical_ranges()
+        max_phys = max(end for _, end in phys_ranges) if phys_ranges else len(dump)
+        regions = [ScanRegion(start=0, end=max_phys, alignment=1, description="init_task")]
 
         candidates: list[int] = []
         for pattern in patterns:
