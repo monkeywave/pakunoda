@@ -301,10 +301,22 @@ def score_profile_layout(
 # ---------------------------------------------------------------------------
 
 
-def load_manifest() -> dict[str, Any]:
-    """Load the profile manifest."""
+def load_manifest(*, enrich_variant: bool = True) -> dict[str, Any]:
+    """Load the profile manifest, optionally enriching with patch_variant.
+
+    When ``enrich_variant`` is True (default), each profile entry gains a
+    ``patch_variant`` key (str | None) parsed from the kernel_version
+    field (A11).
+    """
+    from pakunoda.core.version_utils import extract_patch_variant
+
     with MANIFEST_PATH.open(encoding="utf-8") as f:
-        return json.load(f)
+        manifest = json.load(f)
+    if enrich_variant:
+        for profile in manifest.get("profiles", []):
+            kv = profile.get("kernel_version", "")
+            profile["patch_variant"] = extract_patch_variant(kv)
+    return manifest
 
 
 def resolve_profile_path(profile: dict[str, Any]) -> Path:

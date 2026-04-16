@@ -274,6 +274,7 @@ class Pipeline:
             # it's a much stronger anchor.
             btf_phys_hints = [sr.offset for sr in btf_results]
             symbols: dict[str, int] = {}
+            kallsyms_results: list[ScanResult] = []
             t0 = time.monotonic()
             try:
                 kallsyms_scanner = KallsymsScanner(
@@ -305,7 +306,15 @@ class Pipeline:
                 logger.warning("Kallsyms failed: %s", e)
             result.timings["kallsyms"] = time.monotonic() - t0
 
-            # Step 5.5: Run research algorithms if enabled
+            # Step 5.5 (A10): Revalidate banner against BTF/kallsyms anchors.
+            # On ARM64 or when stale banners are in page cache, the
+            # highest-confidence banner may be >128 MB from .rodata
+            # anchors. If a closer candidate exists, switch to it.
+            self._revalidate_banner_proximity(
+                result, btf_results, kallsyms_results
+            )
+
+            # Step 5.6: Run research algorithms if enabled
             if config.research_enabled and arch is not None:
                 research_context = ResearchContext(
                     dump=dump,
@@ -433,6 +442,77 @@ class Pipeline:
             )
 
         return arch
+
+    # ------------------------------------------------------------------
+    # A10: Banner proximity revalidation
+    # ------------------------------------------------------------------
+
+    _BANNER_ISOLATION_RADIUS = 128 * 1024 * 1024  # 128 MB
+
+    def _revalidate_banner_proximity(
+        self,
+        result: PipelineResult,
+        btf_results: list[ScanResult],
+        kallsyms_results: list[ScanResult],
+    ) -> None:
+        """A10: reject the selected banner if it is isolated from anchors.
+
+        After BTF and kallsyms scans complete, their physical addresses
+        serve as ground-truth .rodata anchors. If the highest-confidence
+        banner is >128 MB from every anchor AND another banner candidate
+        is closer, switch to that candidate and update the result's
+        banner_bytes, kernel_version, and scan_results ordering.
+
+        When all banners are equally isolated (e.g. no BTF / no kallsyms),
+        the original selection stands — this filter only acts when
+        proximity evidence is available AND contradicts the initial pick.
+        """
+        banner_candidates = [
+            sr for sr in result.scan_results
+            if sr.scanner_name == "linux_banner"
+        ]
+        if len(banner_candidates) < 2:
+            return  # nothing to revalidate
+
+        anchors = [sr.offset for sr in btf_results] + [
+            sr.offset for sr in kallsyms_results
+        ]
+        if not anchors:
+            return  # no ground-truth anchors to compare against
+
+        def min_distance(banner_phys: int) -> int:
+            return min(abs(banner_phys - a) for a in anchors)
+
+        current_best = banner_candidates[0]
+        current_dist = min_distance(current_best.offset)
+
+        if current_dist <= self._BANNER_ISOLATION_RADIUS:
+            return  # current selection is fine
+
+        # Find the closest alternative.
+        closest = min(banner_candidates, key=lambda sr: min_distance(sr.offset))
+        closest_dist = min_distance(closest.offset)
+
+        if closest_dist >= current_dist:
+            return  # no better candidate available
+
+        # Switch to the closer banner.
+        logger.warning(
+            "A10: re-selecting banner at phys %#x (%.1f MB from nearest anchor) "
+            "over previous best at %#x (%.1f MB away)",
+            closest.offset,
+            closest_dist / (1024 * 1024),
+            current_best.offset,
+            current_dist / (1024 * 1024),
+        )
+        result.banner_bytes = closest.data
+        result.kernel_version = str(
+            closest.metadata.get("kernel_version", "")
+        )
+        result.warnings.append(
+            f"A10: banner re-selected from {current_best.offset:#x} "
+            f"to {closest.offset:#x} (closer to .rodata anchors)"
+        )
 
     def _no_btf_fallback(
         self,
