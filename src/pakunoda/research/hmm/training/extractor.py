@@ -84,7 +84,10 @@ _DISTRO_KEYWORDS: tuple[tuple[str, str], ...] = (
 
 def _extract_banner(metadata: dict[str, Any]) -> str:
     """Return the raw banner string from ISF metadata, or empty."""
-    return str(metadata.get("linux", {}).get("banner", ""))
+    linux = metadata.get("linux")
+    if not isinstance(linux, dict):
+        return ""
+    return str(linux.get("banner", ""))
 
 
 # ---------------------------------------------------------------------------
@@ -144,7 +147,8 @@ class ISFExtractor:
         if match:
             return match.group(1)
         # Fallback: check symbols[].name for "vmlinux-X.Y.Z-..."
-        for sym in metadata.get("linux", {}).get("symbols", []):
+        linux = metadata.get("linux")
+        for sym in (linux.get("symbols", []) if isinstance(linux, dict) else []):
             name = sym.get("name", "")
             ver_match = re.search(r"vmlinux-(\S+)", name)
             if ver_match:
