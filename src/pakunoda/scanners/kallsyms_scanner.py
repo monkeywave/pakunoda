@@ -1020,18 +1020,27 @@ class KallsymsScanner(Scanner):
                 if num_syms_min_expected <= all_vals[i] <= num_syms_max_expected
             ]
 
+        va_min = _kernel_va_min(arch)
+
         for try_offset, num_syms in candidate_offsets:
 
-            # Names start after num_syms, aligned to 8 bytes
-            # (kernel assembly uses ALGN = .balign 8 before each label).
-            # This means there may be 0-4 bytes of padding after the
-            # 4-byte num_syms value.
-            # NOTE: on 64-bit kernels, num_syms is unsigned long (8 bytes),
-            # but the +4 here works because the alignment round-up to 8
-            # absorbs the difference. A deeper fix for the kallsyms drift
-            # on kernels 4.18/5.4 is tracked as a known limitation.
-            names_start = try_offset + 4
-            names_start = ((names_start + 7) // 8) * 8
+            # Pre-filter (fast): on kernels with CONFIG_KALLSYMS_BASE_RELATIVE
+            # (4.6+), relative_base sits 8 bytes before num_syms and must be
+            # a kernel VA.  Reject candidates where it's not — eliminates
+            # false hits from names/markers data that happen to contain
+            # plausible num_syms values.  On pre-4.6 kernels the 8 bytes
+            # before num_syms are the LAST u64 absolute address, which is
+            # also a kernel VA, so this filter works for both layouts.
+            if try_offset >= arch.pointer_size:
+                rb_fmt = f"{endian}Q" if arch.pointer_size == 8 else f"{endian}I"
+                pre_val = struct.unpack_from(rb_fmt, backward_data, try_offset - arch.pointer_size)[0]
+                if pre_val < va_min:
+                    continue  # not a kernel VA → false num_syms candidate
+
+            # Names start after num_syms, aligned to pointer size.
+            # On 64-bit kernels, num_syms is unsigned long (8 bytes).
+            names_start = try_offset + arch.pointer_size
+            names_start = ((names_start + arch.pointer_size - 1) // arch.pointer_size) * arch.pointer_size
             if names_start >= len(backward_data):
                 continue
 
@@ -1136,11 +1145,19 @@ class KallsymsScanner(Scanner):
 
         # Try relative i32 with relative_base (CONFIG_KALLSYMS_BASE_RELATIVE,
         # kernel 4.6+ old layout). Memory layout reading low→high:
-        #     [offsets: i32*N] [pad] [relative_base: PTR] [num_syms: ULONG]
-        # relative_base sits immediately before num_syms; resolve offsets
-        # via _resolve_offsets (arch-aware, handles ABSOLUTE_PERCPU on x86_64).
+        #     [offsets: i32*N] [align-pad] [relative_base: PTR] [num_syms: ULONG]
+        # relative_base sits immediately before num_syms; the offsets array
+        # is padded to pointer-size alignment (the kernel's scripts/kallsyms.c
+        # emits `.balign 8` before each label). When num_syms is ODD on a
+        # 64-bit kernel, the offsets occupy num_syms*4 bytes + 4 padding
+        # bytes before relative_base.
         rb_offset = num_syms_offset - pointer_size
-        rel_table_start = rb_offset - num_syms * 4
+        offsets_byte_size = num_syms * 4
+        # Round up to pointer-size alignment (matches kernel's ALGN directive)
+        offsets_byte_size = (
+            (offsets_byte_size + pointer_size - 1) // pointer_size
+        ) * pointer_size
+        rel_table_start = rb_offset - offsets_byte_size
         if rel_table_start >= 0 and rb_offset + pointer_size <= len(data):
             candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
             if candidate_rb >= va_min and candidate_rb != all_ones:
