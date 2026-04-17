@@ -16,7 +16,7 @@ from pakunoda.core.scan_result import ScanResult
 from pakunoda.scanners.base import Scanner
 
 # Pattern matches: Linux version 6.1.0-21-amd64 (...) #1 SMP ...
-_BANNER_PATTERN = rb"Linux version (\d+\.\d+\.\d+[^\x00\n]{0,256})"
+_BANNER_PATTERN = rb"Linux version (\d+\.\d+\.\d+[^\x00\n]{0,496})"
 _BANNER_RE = re.compile(_BANNER_PATTERN)
 
 # Kernel version extraction
@@ -57,7 +57,14 @@ class LinuxBannerScanner(Scanner):
         results = [
             r for off in offsets if (r := self._extract_at(dump, off)) is not None
         ]
-        results.sort(key=lambda r: r.confidence, reverse=True)
+        results.sort(
+            key=lambda r: (
+                r.confidence,
+                "has_build_number" in r.evidence,
+                "clean_termination" in r.evidence,
+            ),
+            reverse=True,
+        )
         return results
 
     def _extract_at(
@@ -75,7 +82,7 @@ class LinuxBannerScanner(Scanner):
 
         banner_bytes = match.group(0)
         banner_text = banner_bytes.decode("ascii", errors="replace")
-        evidence, metadata = self._build_evidence(match, banner_text)
+        evidence, metadata = self._build_evidence(match, chunk, banner_text)
 
         confidence = min(0.5 + 0.1 * len(evidence), 0.99)
         return ScanResult(
@@ -89,7 +96,7 @@ class LinuxBannerScanner(Scanner):
         )
 
     def _build_evidence(
-        self, match: re.Match[bytes], banner_text: str
+        self, match: re.Match[bytes], chunk: bytes, banner_text: str
     ) -> tuple[list[str], dict[str, object]]:
         """Build evidence list and metadata from a banner match."""
         evidence = ["pattern_match"]
@@ -119,5 +126,21 @@ class LinuxBannerScanner(Scanner):
             evidence.append("long_banner")
         if len(match.group(0)) >= 250:
             evidence.append("full_banner")
+
+        # Prefer banners that end cleanly with \n\x00 — the canonical linux_banner
+        # termination sequence. Without this, longer-but-corrupt copies (where the
+        # regex reads into an adjacent string before hitting \n) rank ahead of the
+        # real symbol. This evidence item raises confidence above length-equal copies.
+        end = match.end()
+        if len(chunk) > end + 1 and chunk[end : end + 2] == b"\n\x00":
+            evidence.append("clean_termination")
+
+        # Prefer banners that include a build number (#N SMP) — the canonical
+        # linux_banner format. Banners with "# SMP" (missing number) are secondary
+        # copies or truncated strings and should rank lower.
+        if b"#" in match.group(0):
+            after_hash = match.group(0).split(b"#", 1)[1]
+            if after_hash and after_hash[0:1].isdigit():
+                evidence.append("has_build_number")
 
         return evidence, metadata
