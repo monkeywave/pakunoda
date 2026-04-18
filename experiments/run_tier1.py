@@ -165,6 +165,138 @@ def run_cv(
     return {"error": f"CV failed with exit code {result.returncode}"}
 
 
+MANIFEST_PATH = Path("experiments/dumps/manifest.json")
+
+
+def load_dump_pairs() -> list[dict[str, Any]]:
+    """Load dump/ISF pairs from manifest, filtering to pairs where both exist."""
+    if not MANIFEST_PATH.exists():
+        print(f"  WARNING: manifest not found at {MANIFEST_PATH}")
+        return []
+    with open(MANIFEST_PATH) as f:
+        manifest = json.load(f)
+    pairs = []
+    for entry in manifest.get("pairs", []):
+        dump_path = entry.get("dump_path")
+        isf_path = entry.get("isf_path")
+        if not dump_path or not isf_path:
+            continue
+        if not Path(dump_path).exists() or not Path(isf_path).exists():
+            continue
+        pairs.append(entry)
+    return pairs
+
+
+def run_all_dumps(
+    output_dir: Path, max_profiles: int = 0,
+) -> dict[str, Any]:
+    """Run consensus scoring for all dumps in the manifest."""
+    pairs = load_dump_pairs()
+    if not pairs:
+        print("  No valid dump/ISF pairs found in manifest.")
+        return {"error": "no pairs"}
+
+    print(f"\n  Found {len(pairs)} dump/ISF pairs in manifest")
+    all_results: dict[str, Any] = {}
+
+    for i, entry in enumerate(pairs, 1):
+        dump_id = entry["id"]
+        dump_path = Path(entry["dump_path"])
+        isf_path = Path(entry["isf_path"])
+        kernel = entry.get("kernel_version", "unknown")
+
+        print(f"\n{'=' * 60}")
+        print(f"  [{i}/{len(pairs)}] {dump_id} (kernel {kernel})")
+        print(f"{'=' * 60}")
+
+        dump_out = output_dir / "per_dump" / dump_id
+        dump_out.mkdir(parents=True, exist_ok=True)
+
+        result = run_consensus(
+            dump_path, isf_path, "0", dump_out,
+            max_profiles=max_profiles,
+        )
+        all_results[dump_id] = {
+            "kernel_version": kernel,
+            "architecture": entry.get("architecture", "unknown"),
+            "stream_c_row": entry.get("stream_c_row", ""),
+            "consensus": result,
+        }
+
+    aggregated = _aggregate_ranks(all_results)
+    save_result(output_dir, "all_dumps_summary", {
+        "num_dumps": len(all_results),
+        "per_dump": all_results,
+        "aggregated": aggregated,
+    })
+    _print_scoreboard(all_results, aggregated)
+    return all_results
+
+
+def _aggregate_ranks(all_results: dict[str, Any]) -> dict[str, Any]:
+    """Compute MRR and Recall@K from per-dump consensus results."""
+    ranks: dict[str, list[int]] = {s: [] for s in CONSENSUS_STRUCTS}
+    for dump_id, dump_data in all_results.items():
+        consensus = dump_data.get("consensus", {})
+        per_struct = consensus.get("per_struct", {})
+        for struct_name in CONSENSUS_STRUCTS:
+            struct_result = per_struct.get(struct_name, {})
+            gt_rank = struct_result.get("ground_truth_rank", -1)
+            if gt_rank > 0:
+                ranks[struct_name].append(gt_rank)
+
+    aggregated: dict[str, Any] = {}
+    for struct_name, rank_list in ranks.items():
+        if not rank_list:
+            aggregated[struct_name] = {"mrr": 0, "recall_at_1": 0, "n": 0}
+            continue
+        n = len(rank_list)
+        mrr = sum(1.0 / r for r in rank_list) / n
+        recall_1 = sum(1 for r in rank_list if r <= 1) / n
+        recall_5 = sum(1 for r in rank_list if r <= 5) / n
+        recall_10 = sum(1 for r in rank_list if r <= 10) / n
+        aggregated[struct_name] = {
+            "mrr": round(mrr, 4),
+            "recall_at_1": round(recall_1, 4),
+            "recall_at_5": round(recall_5, 4),
+            "recall_at_10": round(recall_10, 4),
+            "n": n,
+            "ranks": rank_list,
+            "mean_rank": round(sum(rank_list) / n, 1),
+        }
+    return aggregated
+
+
+def _print_scoreboard(
+    all_results: dict[str, Any], aggregated: dict[str, Any],
+) -> None:
+    """Print a summary scoreboard to stdout."""
+    print(f"\n{'=' * 70}")
+    print("  C2 MULTI-DUMP CONSENSUS SCOREBOARD")
+    print(f"{'=' * 70}")
+    header = f"  {'Dump':<40} {'task_struct':>12} {'cred':>8} {'module':>8}"
+    print(header)
+    print(f"  {'-' * 68}")
+    for dump_id, dump_data in sorted(all_results.items()):
+        per_struct = dump_data.get("consensus", {}).get("per_struct", {})
+        row = f"  {dump_id:<40}"
+        for s in CONSENSUS_STRUCTS:
+            r = per_struct.get(s, {}).get("ground_truth_rank", -1)
+            row += f" {'#' + str(r) if r > 0 else 'N/A':>12}"
+        print(row)
+    print(f"  {'-' * 68}")
+    print(f"  {'AGGREGATED MRR':<40}", end="")
+    for s in CONSENSUS_STRUCTS:
+        mrr = aggregated.get(s, {}).get("mrr", 0)
+        print(f" {mrr:>12.4f}", end="")
+    print()
+    print(f"  {'Recall@1':<40}", end="")
+    for s in CONSENSUS_STRUCTS:
+        r1 = aggregated.get(s, {}).get("recall_at_1", 0)
+        print(f" {r1:>11.0%} ", end="")
+    print()
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Tier 1 experiment orchestrator",
@@ -176,6 +308,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--isf", type=Path,
         help="Ground truth ISF profile (required for consensus)",
+    )
+    parser.add_argument(
+        "--all-dumps", action="store_true",
+        help="Run consensus for all dumps in experiments/dumps/manifest.json",
     )
     parser.add_argument(
         "--address", default="0",
@@ -230,7 +366,11 @@ def main() -> None:
 
     # 1. Multi-struct consensus (parallel, requires dump)
     if "consensus" in selected:
-        if args.dump and args.isf:
+        if args.all_dumps:
+            tier1_results["all_dumps"] = run_all_dumps(
+                output_dir, max_profiles=args.max_profiles,
+            )
+        elif args.dump and args.isf:
             if is_complete(output_dir, "consensus"):
                 print("\n  Skipping consensus (already complete)")
             else:
@@ -239,7 +379,7 @@ def main() -> None:
                     max_profiles=args.max_profiles,
                 )
         else:
-            print("\n  Skipping consensus (--dump and --isf required)")
+            print("\n  Skipping consensus (--dump and --isf, or --all-dumps required)")
 
     # 2. Cross-validation (no dump needed)
     if "cv" in selected:
