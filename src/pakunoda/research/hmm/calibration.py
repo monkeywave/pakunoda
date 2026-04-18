@@ -323,6 +323,157 @@ def calibrate_from_memory(
 
 
 # ---------------------------------------------------------------------------
+# D4: Offset-bounded null calibration
+# ---------------------------------------------------------------------------
+
+
+def calibrate_bounded_null(
+    model: ProfileHMMModel,
+    memory_data: bytes,
+    va_lo: int,
+    va_hi: int,
+    endian_prefix: str = "<",
+    num_samples: int = 500,
+    seed: int = 42,
+    exclude_ranges: list[tuple[int, int]] | None = None,
+) -> GumbelParameters:
+    """Calibrate Gumbel parameters for offset-bounded Viterbi scoring.
+
+    Unlike :func:`calibrate_from_memory` which uses 2× model-length
+    windows (for local alignment), this function samples windows of
+    **exactly** the model's struct size.  This produces a null
+    distribution matched to the constrained support of a bounded
+    query — the same size a real struct instance occupies.
+
+    To avoid circularity (Agent 2 info-theory trap), windows that
+    overlap with known struct instance locations are excluded.
+
+    Parameters
+    ----------
+    model:
+        Trained Profile HMM for the target struct type.
+    memory_data:
+        Raw bytes from a memory dump.
+    va_lo, va_hi:
+        Kernel virtual address range for pointer classification.
+    endian_prefix:
+        Byte order prefix (``"<"`` or ``">"``).
+    num_samples:
+        Number of random windows to sample (default 500).
+    seed:
+        Random seed for reproducibility.
+    exclude_ranges:
+        List of (start_offset, end_offset) byte ranges to avoid.
+        Typically the physical address ranges of known struct instances.
+
+    Returns
+    -------
+    GumbelParameters
+        Fitted Gumbel distribution for bounded E-value computation.
+    """
+    window_slots = model.length
+    window_bytes = window_slots * 8
+    max_offset = len(memory_data) - window_bytes
+
+    if max_offset < 0:
+        logger.warning(
+            "Memory too small for bounded calibration (%d bytes, need %d)",
+            len(memory_data), window_bytes,
+        )
+        return GumbelParameters(lambda_=1.0, mu=0.0)
+
+    excludes = exclude_ranges or []
+    classifier = FieldTypeClassifier(va_lo, va_hi, endian_prefix)
+    rng = random.Random(seed)
+    scores: list[float] = []
+
+    attempts = 0
+    max_attempts = num_samples * 10
+
+    while len(scores) < num_samples and attempts < max_attempts:
+        attempts += 1
+        offset = rng.randrange(0, max_offset + 1) & ~7
+        window_end = offset + window_bytes
+
+        if any(offset < er and window_end > sr for sr, er in excludes):
+            continue
+
+        window = memory_data[offset:window_end]
+        query = classifier.classify_sequence(window)
+        result = viterbi(query, model)
+
+        if math.isfinite(result.bit_score) and result.bit_score != 0.0:
+            scores.append(result.bit_score)
+
+    if len(scores) < 3:
+        logger.warning(
+            "Only %d bounded null scores; cannot fit Gumbel", len(scores),
+        )
+        return GumbelParameters(lambda_=1.0, mu=0.0)
+
+    params = _fit_gumbel(scores)
+    mean_val = _mean(scores)
+    logger.info(
+        "Bounded null '%s': lambda=%.4f, mu=%.4f "
+        "(%d scores, mean=%.1f, std=%.1f, window=%d slots)",
+        model.struct_name, params.lambda_, params.mu,
+        len(scores), mean_val, _std(scores, mean_val), window_slots,
+    )
+    return params
+
+
+def score_bounded_window(
+    window_symbols: list[FieldTypeSymbol],
+    model: ProfileHMMModel,
+    bounded_null: GumbelParameters,
+    database_size: int = 1,
+) -> tuple[float, float, float]:
+    """Score a bounded memory window with offset-bounded E-value.
+
+    Runs standard Viterbi alignment, then computes E-value using
+    the bounded null Gumbel parameters (from :func:`calibrate_bounded_null`)
+    instead of the model's global Gumbel parameters.
+
+    Parameters
+    ----------
+    window_symbols:
+        Classified field type symbols for the bounded window.
+    model:
+        Profile HMM for the target struct type.
+    bounded_null:
+        Gumbel parameters fitted on constrained support.
+    database_size:
+        Number of candidate windows (typically 1 for single-instance scoring).
+
+    Returns
+    -------
+    tuple of (bit_score, bounded_evalue, bounded_confidence)
+    """
+    result = viterbi(window_symbols, model)
+    bit_score = result.bit_score
+
+    lam = bounded_null.lambda_
+    mu = bounded_null.mu
+
+    if lam == 0.0:
+        return bit_score, float("inf"), 0.0
+
+    exponent = -lam * (bit_score - mu)
+    if exponent > 700:
+        evalue = float(database_size)
+    elif exponent < -700:
+        evalue = 0.0
+    else:
+        survival_prob = 1.0 - math.exp(-math.exp(exponent))
+        evalue = database_size * survival_prob
+
+    from pakunoda.research.hmm.viterbi import evalue_to_confidence
+    confidence = evalue_to_confidence(evalue)
+
+    return bit_score, evalue, confidence
+
+
+# ---------------------------------------------------------------------------
 # Gathering threshold computation (Pfam-style GA/TC/NC)
 # ---------------------------------------------------------------------------
 

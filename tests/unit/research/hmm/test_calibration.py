@@ -363,3 +363,81 @@ class TestComputeGatheringThresholds:
         assert result.tc_threshold == 150.0
         assert result.nc_threshold == 20.0
         assert result.ga_threshold == (150.0 + 20.0) / 2.0
+
+
+# ── D4: calibrate_bounded_null ──────────────────────────────────────
+
+
+class TestCalibrateBoundedNull:
+    """Tests for offset-bounded null calibration (D4 Viterbi)."""
+
+    def test_returns_gumbel_parameters(self) -> None:
+        from pakunoda.research.hmm.calibration import calibrate_bounded_null
+
+        model = _make_model(length=4)
+        memory = bytes(random.Random(99).getrandbits(8) for _ in range(4096))
+        params = calibrate_bounded_null(
+            model, memory, va_lo=0xFFFF800000000000,
+            va_hi=0xFFFFFFFFFFFFFFFF, num_samples=20, seed=42,
+        )
+        assert isinstance(params, GumbelParameters)
+        assert math.isfinite(params.lambda_)
+        assert math.isfinite(params.mu)
+
+    def test_exclude_ranges_respected(self) -> None:
+        from pakunoda.research.hmm.calibration import calibrate_bounded_null
+
+        model = _make_model(length=4)
+        mem_size = 1024
+        memory = bytes(random.Random(77).getrandbits(8) for _ in range(mem_size))
+        params = calibrate_bounded_null(
+            model, memory, va_lo=0xFFFF800000000000,
+            va_hi=0xFFFFFFFFFFFFFFFF, num_samples=10, seed=42,
+            exclude_ranges=[(0, mem_size)],
+        )
+        assert params.lambda_ == 1.0 and params.mu == 0.0
+
+    def test_small_memory_returns_default(self) -> None:
+        from pakunoda.research.hmm.calibration import calibrate_bounded_null
+
+        model = _make_model(length=100)
+        memory = b"\x00" * 16
+        params = calibrate_bounded_null(
+            model, memory, va_lo=0xFFFF800000000000,
+            va_hi=0xFFFFFFFFFFFFFFFF, num_samples=10, seed=42,
+        )
+        assert params.lambda_ == 1.0
+        assert params.mu == 0.0
+
+
+class TestScoreBoundedWindow:
+    """Tests for offset-bounded window scoring (D4 Viterbi)."""
+
+    def test_returns_three_values(self) -> None:
+        from pakunoda.research.hmm.calibration import (
+            calibrate_bounded_null,
+            score_bounded_window,
+        )
+
+        model = calibrate_model(_make_model(length=4), num_samples=30)
+        query = [FieldTypeSymbol.PTR] * 4
+        null_params = GumbelParameters(lambda_=0.5, mu=2.0)
+        bit_score, evalue, confidence = score_bounded_window(
+            query, model, null_params,
+        )
+        assert isinstance(bit_score, float)
+        assert isinstance(evalue, float)
+        assert isinstance(confidence, float)
+        assert 0.0 <= confidence <= 1.0
+
+    def test_strong_match_has_low_evalue(self) -> None:
+        from pakunoda.research.hmm.calibration import score_bounded_window
+
+        model = calibrate_model(_make_model(length=4), num_samples=30)
+        query = [FieldTypeSymbol.PTR] * 4
+        null_params = GumbelParameters(lambda_=0.5, mu=-5.0)
+        bit_score, evalue, confidence = score_bounded_window(
+            query, model, null_params,
+        )
+        assert bit_score > 0
+        assert evalue < 1.0
