@@ -233,3 +233,8 @@ tests/fixtures/dumps/
 
 # misc
 .*/
+# Exceptions: GitHub Actions and key project docs
+!.github/
+!.github/workflows/
+!.github/workflows/*.yml
+!README.md

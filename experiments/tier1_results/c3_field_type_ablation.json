@@ -1,0 +1,449 @@
+{
+  "task_struct": {
+    "model_length": 496,
+    "importance_ranked": [
+      {
+        "symbol": "_",
+        "name": "PADDING",
+        "total_positive_logodds": 6044.96,
+        "dominant_positions": 495,
+        "dominant_fraction": 0.998,
+        "max_logodds": 22.65
+      },
+      {
+        "symbol": "?",
+        "name": "UNKNOWN",
+        "total_positive_logodds": 6044.96,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 22.65
+      },
+      {
+        "symbol": "E",
+        "name": "ENUM",
+        "total_positive_logodds": 1486.1,
+        "dominant_positions": 1,
+        "dominant_fraction": 0.002,
+        "max_logodds": 16.35
+      },
+      {
+        "symbol": "F",
+        "name": "CALLBACK",
+        "total_positive_logodds": 873.46,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 13.14
+      },
+      {
+        "symbol": "b",
+        "name": "BOOL",
+        "total_positive_logodds": 459.17,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 9.76
+      },
+      {
+        "symbol": "U",
+        "name": "UNION",
+        "total_positive_logodds": 433.57,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 7.2
+      },
+      {
+        "symbol": "h",
+        "name": "HLIST_NODE",
+        "total_positive_logodds": 281.38,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 8.2
+      },
+      {
+        "symbol": "1",
+        "name": "INT8",
+        "total_positive_logodds": 255.72,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 7.41
+      },
+      {
+        "symbol": "H",
+        "name": "HLIST_HEAD",
+        "total_positive_logodds": 248.01,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 7.84
+      },
+      {
+        "symbol": "C",
+        "name": "CHAR_ARRAY",
+        "total_positive_logodds": 247.83,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 7.84
+      },
+      {
+        "symbol": "4",
+        "name": "INT32",
+        "total_positive_logodds": 204.83,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 2.19
+      },
+      {
+        "symbol": "P",
+        "name": "PTR",
+        "total_positive_logodds": 187.69,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 1.99
+      },
+      {
+        "symbol": "S",
+        "name": "EMBEDDED_STRUCT",
+        "total_positive_logodds": 175.62,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 2.45
+      },
+      {
+        "symbol": "2",
+        "name": "INT16",
+        "total_positive_logodds": 165.03,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 6.23
+      },
+      {
+        "symbol": "8",
+        "name": "INT64",
+        "total_positive_logodds": 156.6,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 2.57
+      },
+      {
+        "symbol": "A",
+        "name": "ATOMIC",
+        "total_positive_logodds": 144.04,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 5.69
+      },
+      {
+        "symbol": "B",
+        "name": "BITFIELD",
+        "total_positive_logodds": 121.16,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 3.92
+      },
+      {
+        "symbol": "L",
+        "name": "LIST_HEAD",
+        "total_positive_logodds": 80.69,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 4.24
+      }
+    ]
+  },
+  "cred": {
+    "model_length": 31,
+    "importance_ranked": [
+      {
+        "symbol": "2",
+        "name": "INT16",
+        "total_positive_logodds": 172.95,
+        "dominant_positions": 29,
+        "dominant_fraction": 0.935,
+        "max_logodds": 14.66
+      },
+      {
+        "symbol": "8",
+        "name": "INT64",
+        "total_positive_logodds": 172.95,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 14.66
+      },
+      {
+        "symbol": "L",
+        "name": "LIST_HEAD",
+        "total_positive_logodds": 172.95,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 14.66
+      },
+      {
+        "symbol": "H",
+        "name": "HLIST_HEAD",
+        "total_positive_logodds": 172.95,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 14.66
+      },
+      {
+        "symbol": "h",
+        "name": "HLIST_NODE",
+        "total_positive_logodds": 172.95,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 14.66
+      },
+      {
+        "symbol": "C",
+        "name": "CHAR_ARRAY",
+        "total_positive_logodds": 172.95,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 14.66
+      },
+      {
+        "symbol": "E",
+        "name": "ENUM",
+        "total_positive_logodds": 172.95,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 14.66
+      },
+      {
+        "symbol": "B",
+        "name": "BITFIELD",
+        "total_positive_logodds": 172.95,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 14.66
+      },
+      {
+        "symbol": "b",
+        "name": "BOOL",
+        "total_positive_logodds": 172.95,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 14.66
+      },
+      {
+        "symbol": "F",
+        "name": "CALLBACK",
+        "total_positive_logodds": 172.95,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 14.66
+      },
+      {
+        "symbol": "_",
+        "name": "PADDING",
+        "total_positive_logodds": 172.95,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 14.66
+      },
+      {
+        "symbol": "?",
+        "name": "UNKNOWN",
+        "total_positive_logodds": 172.95,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 14.66
+      },
+      {
+        "symbol": "U",
+        "name": "UNION",
+        "total_positive_logodds": 19.57,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 4.91
+      },
+      {
+        "symbol": "P",
+        "name": "PTR",
+        "total_positive_logodds": 15.85,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 1.59
+      },
+      {
+        "symbol": "S",
+        "name": "EMBEDDED_STRUCT",
+        "total_positive_logodds": 13.39,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 0.97
+      },
+      {
+        "symbol": "1",
+        "name": "INT8",
+        "total_positive_logodds": 4.67,
+        "dominant_positions": 1,
+        "dominant_fraction": 0.032,
+        "max_logodds": 4.67
+      },
+      {
+        "symbol": "A",
+        "name": "ATOMIC",
+        "total_positive_logodds": 4.67,
+        "dominant_positions": 1,
+        "dominant_fraction": 0.032,
+        "max_logodds": 4.67
+      },
+      {
+        "symbol": "4",
+        "name": "INT32",
+        "total_positive_logodds": 4.52,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 4.52
+      }
+    ]
+  },
+  "module": {
+    "model_length": 129,
+    "importance_ranked": [
+      {
+        "symbol": "1",
+        "name": "INT8",
+        "total_positive_logodds": 1237.91,
+        "dominant_positions": 128,
+        "dominant_fraction": 0.992,
+        "max_logodds": 20.94
+      },
+      {
+        "symbol": "2",
+        "name": "INT16",
+        "total_positive_logodds": 1237.91,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 20.94
+      },
+      {
+        "symbol": "H",
+        "name": "HLIST_HEAD",
+        "total_positive_logodds": 1237.91,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 20.94
+      },
+      {
+        "symbol": "h",
+        "name": "HLIST_NODE",
+        "total_positive_logodds": 1237.91,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 20.94
+      },
+      {
+        "symbol": "U",
+        "name": "UNION",
+        "total_positive_logodds": 1237.91,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 20.94
+      },
+      {
+        "symbol": "B",
+        "name": "BITFIELD",
+        "total_positive_logodds": 1237.91,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 20.94
+      },
+      {
+        "symbol": "_",
+        "name": "PADDING",
+        "total_positive_logodds": 1237.91,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 20.94
+      },
+      {
+        "symbol": "?",
+        "name": "UNKNOWN",
+        "total_positive_logodds": 1237.91,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 20.94
+      },
+      {
+        "symbol": "4",
+        "name": "INT32",
+        "total_positive_logodds": 66.62,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 1.9
+      },
+      {
+        "symbol": "P",
+        "name": "PTR",
+        "total_positive_logodds": 59.09,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 1.18
+      },
+      {
+        "symbol": "8",
+        "name": "INT64",
+        "total_positive_logodds": 43.22,
+        "dominant_positions": 1,
+        "dominant_fraction": 0.008,
+        "max_logodds": 6.1
+      },
+      {
+        "symbol": "A",
+        "name": "ATOMIC",
+        "total_positive_logodds": 41.42,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 6.13
+      },
+      {
+        "symbol": "C",
+        "name": "CHAR_ARRAY",
+        "total_positive_logodds": 40.89,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 6.1
+      },
+      {
+        "symbol": "E",
+        "name": "ENUM",
+        "total_positive_logodds": 40.89,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 6.1
+      },
+      {
+        "symbol": "S",
+        "name": "EMBEDDED_STRUCT",
+        "total_positive_logodds": 35.45,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 3.55
+      },
+      {
+        "symbol": "F",
+        "name": "CALLBACK",
+        "total_positive_logodds": 27.0,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 5.1
+      },
+      {
+        "symbol": "L",
+        "name": "LIST_HEAD",
+        "total_positive_logodds": 20.5,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 4.11
+      },
+      {
+        "symbol": "b",
+        "name": "BOOL",
+        "total_positive_logodds": 19.97,
+        "dominant_positions": 0,
+        "dominant_fraction": 0.0,
+        "max_logodds": 3.99
+      }
+    ]
+  }
+}

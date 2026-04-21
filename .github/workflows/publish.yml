@@ -1,0 +1,93 @@
+name: Publish to PyPI
+
+# Triggers on every push to main. Only publishes if the version in
+# pyproject.toml is newer than what's already on PyPI. No git tags needed.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "pyproject.toml"
+
+permissions:
+  contents: read
+  id-token: write  # Required for trusted publishing (OIDC)
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    outputs:
+      should_publish: ${{ steps.check.outputs.should_publish }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Extract version from pyproject.toml
+        id: check
+        run: |
+          VERSION=$(python -c "
+          import re
+          with open('pyproject.toml') as f:
+              content = f.read()
+          match = re.search(r'^version\s*=\s*\"(.+?)\"', content, re.MULTILINE)
+          print(match.group(1))
+          ")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Detected version: $VERSION"
+
+          # Check if this version already exists on PyPI
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            "https://pypi.org/pypi/pakunoda/$VERSION/json")
+
+          if [ "$STATUS" = "200" ]; then
+            echo "Version $VERSION already on PyPI — skipping publish"
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Version $VERSION not on PyPI — will publish"
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-publish:
+    needs: check-version
+    if: needs.check-version.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/pakunoda
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install build tools
+        run: pip install build
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Verify package
+        run: |
+          pip install dist/*.whl
+          pakunoda --version || pakunoda --help | head -3
+          echo "Package installs and runs correctly"
+
+      - name: Publish to PyPI (trusted publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        # No API token needed — uses OIDC trusted publishing.
+        # One-time setup required on PyPI:
+        #   1. Go to https://pypi.org/manage/project/pakunoda/settings/publishing/
+        #   2. Add a "trusted publisher":
+        #      - Owner: monkeywave
+        #      - Repository: pakunoda
+        #      - Workflow: publish.yml
+        #      - Environment: pypi
+
+      - name: Published
+        run: |
+          echo "Published pakunoda ${{ needs.check-version.outputs.version }} to PyPI"
