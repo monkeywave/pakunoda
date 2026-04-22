@@ -1289,7 +1289,9 @@ def _aggregate_top_k_stats(
     labels_valid = labels[finite_row_mask]
 
     nan_safe = np.where(np.isnan(matrix_valid), -np.inf, matrix_valid)
-    order = np.argsort(-nan_safe, axis=1, kind="stable")
+    # Tiebreaker: 1e-15 * index ensures deterministic argsort across platforms
+    tiebreaker = np.arange(nan_safe.shape[1]) * 1e-15
+    order = np.argsort(-(nan_safe + tiebreaker), axis=1, kind="stable")
     gt_rank = (order == labels_valid[:, None]).argmax(axis=1) + 1
     gt_score = matrix_valid[np.arange(matrix_valid.shape[0]), labels_valid]
     gt_rank = np.where(np.isfinite(gt_score), gt_rank, 0)
@@ -1574,7 +1576,9 @@ def permutation_test_rank1(
         }
 
     nan_safe = np.where(np.isnan(matrix_valid), -np.inf, matrix_valid)
-    row_argmax = nan_safe.argmax(axis=1)
+    # Tiebreaker: 1e-15 * index ensures deterministic argmax across platforms
+    tiebreaker = np.arange(nan_safe.shape[1]) * 1e-15
+    row_argmax = (nan_safe + tiebreaker).argmax(axis=1)
     observed = float((row_argmax == labels_valid).mean())
 
     logger.info("permutation test: vectorized %d permutations on N=%d", num_permutations, n_valid)

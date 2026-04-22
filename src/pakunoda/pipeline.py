@@ -105,7 +105,9 @@ class Pipeline:
             logger.info("Opened dump: %s (%d bytes)", dump_path, len(dump))
 
             # Step 2: Discovery wave — banner + DTB + arch detection
+            t0 = time.monotonic()
             arch = self._discovery_wave(dump, config, result)
+            result.timings["discovery_wave"] = time.monotonic() - t0
             result.architecture = arch
 
             # Step 2.5: Run Mode A (ACCELERATE) research if enabled

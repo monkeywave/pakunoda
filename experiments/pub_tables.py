@@ -451,6 +451,140 @@ def table_baselines(results_dir: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
+def generate_paper_tables_json(results_dir: Path) -> dict[str, Any]:
+    """Collect paper-critical numbers into a hierarchical dict.
+
+    Excludes timing/wall-clock values (not reproducibility claims).
+    Includes: LOVO fold gaps, bootstrap CIs, top-k ranks, permutation
+    p-value, and consensus scores.
+    """
+    result: dict[str, Any] = {}
+
+    # -- table_consensus data --
+    consensus = load_json(results_dir / "consensus.json")
+    if consensus:
+        per_struct_raw = consensus.get("per_struct", {})
+        table_consensus_dict: dict[str, Any] = {}
+        for struct_name, data in per_struct_raw.items():
+            table_consensus_dict[struct_name] = {
+                "ground_truth_rank": data.get("ground_truth_rank"),
+                "ground_truth_equivalence_class_rank": data.get(
+                    "ground_truth_equivalence_class_rank"
+                ),
+                "ground_truth_score": data.get("ground_truth_score"),
+                "best_score": data.get("best_score"),
+                "total_profiles_scored": data.get("total_profiles_scored"),
+            }
+        result["table_consensus"] = table_consensus_dict
+
+    # -- table_cv data --
+    cv = load_json(results_dir / "cv.json")
+    if cv:
+        cv_out: dict[str, Any] = {}
+
+        # LOVO folds (exclude train_time_s — wall-clock)
+        folds_out: list[dict[str, Any]] = []
+        for fold in cv.get("lovo", []) or []:
+            disc = fold.get("discrimination", {}) or {}
+            fold_entry: dict[str, Any] = {
+                "fold": fold.get("fold"),
+                "train_profiles": fold.get("train_profiles"),
+                "test_profiles": fold.get("test_profiles"),
+                "discrimination": {},
+            }
+            for struct, entry in disc.items():
+                if not isinstance(entry, dict):
+                    continue
+                gap_entry: dict[str, Any] = {}
+                if "gap_neglog10e" in entry:
+                    gap_entry["gap_neglog10e"] = entry["gap_neglog10e"]
+                if "gap" in entry:
+                    gap_entry["gap"] = entry["gap"]
+                if "null_source" in entry:
+                    gap_entry["null_source"] = entry["null_source"]
+                if gap_entry:
+                    fold_entry["discrimination"][struct] = gap_entry
+            folds_out.append(fold_entry)
+        cv_out["folds"] = folds_out
+
+        # Temporal fold (exclude train_time_s)
+        temporal = cv.get("temporal") or {}
+        if temporal and "error" not in temporal:
+            temporal_disc = temporal.get("discrimination", {}) or {}
+            temporal_out: dict[str, Any] = {
+                "fold": "temporal",
+                "split_at_major": temporal.get("split_at_major"),
+                "train_profiles": temporal.get("train_profiles"),
+                "test_profiles": temporal.get("test_profiles"),
+                "discrimination": {},
+            }
+            for struct, entry in temporal_disc.items():
+                if not isinstance(entry, dict):
+                    continue
+                gap_entry_t: dict[str, Any] = {}
+                if "gap_neglog10e" in entry:
+                    gap_entry_t["gap_neglog10e"] = entry["gap_neglog10e"]
+                if "gap" in entry:
+                    gap_entry_t["gap"] = entry["gap"]
+                if "null_source" in entry:
+                    gap_entry_t["null_source"] = entry["null_source"]
+                if gap_entry_t:
+                    temporal_out["discrimination"][struct] = gap_entry_t
+            cv_out["temporal"] = temporal_out
+
+        # Bootstrap CI
+        ci = cv.get("lovo_bootstrap_ci") or {}
+        if ci:
+            bootstrap_out: dict[str, Any] = {}
+            for struct, entry in ci.items():
+                if not isinstance(entry, dict):
+                    continue
+                bootstrap_out[struct] = {
+                    "mean": entry.get("mean"),
+                    "ci_low": entry.get("ci_low"),
+                    "ci_high": entry.get("ci_high"),
+                }
+            cv_out["bootstrap_ci"] = bootstrap_out
+
+        # Global top-k
+        gtk = cv.get("global_top_k") or {}
+        if gtk:
+            top_k_out: dict[str, Any] = {
+                "num_models": gtk.get("num_models"),
+                "overall": {},
+                "per_struct": {},
+            }
+            overall = gtk.get("overall") or {}
+            if overall:
+                top_k_out["overall"] = {
+                    "rank_1_fraction": overall.get("rank_1_fraction"),
+                    "num_layouts_scored": overall.get("num_layouts_scored"),
+                }
+            per_struct_gtk = gtk.get("per_struct") or {}
+            for struct, stats in per_struct_gtk.items():
+                if not isinstance(stats, dict):
+                    continue
+                top_k_out["per_struct"][struct] = {
+                    "rank_1_fraction": stats.get("rank_1_fraction"),
+                    "mean_tied_class_size": stats.get("mean_tied_class_size"),
+                    "num_layouts_scored": stats.get("num_layouts_scored"),
+                }
+            cv_out["global_top_k"] = top_k_out
+
+        # Permutation test
+        perm = cv.get("permutation_test") or {}
+        if perm:
+            cv_out["permutation_test"] = {
+                "observed_rank_1_fraction": perm.get("observed_rank_1_fraction"),
+                "p_value": perm.get("p_value"),
+                "num_permutations": perm.get("num_permutations"),
+            }
+
+        result["table_cv"] = cv_out
+
+    return result
+
+
 def markdown_summary(results_dir: Path) -> str:
     """Generate a Markdown summary of all results."""
     lines = ["# Tier 1 Experiment Results\n"]
@@ -556,8 +690,12 @@ def parse_args() -> argparse.Namespace:
         help="Output directory for tables and figures",
     )
     parser.add_argument(
-        "--format", choices=["latex", "markdown", "all"], default="all",
+        "--format", choices=["latex", "markdown", "json", "all"], default="all",
         help="Output format",
+    )
+    parser.add_argument(
+        "--output", type=Path, default=None,
+        help="Output path for JSON format (default: <results-dir>/pub/paper_tables.json)",
     )
     return parser.parse_args()
 
@@ -587,6 +725,16 @@ def main() -> None:
         path = out / "summary.md"
         path.write_text(md, encoding="utf-8")
         print(f"  {path}")
+
+    if args.format in ("json", "all"):
+        tables_dict = generate_paper_tables_json(args.results_dir)
+        json_path = args.output or (out / "paper_tables.json")
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(
+            json.dumps(tables_dict, sort_keys=True, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(f"  {json_path}")
 
     print("Done.")
 

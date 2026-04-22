@@ -2,13 +2,42 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from pakunoda.core.constants import DTB_SYMBOLS
 
 logger = logging.getLogger(__name__)
+
+_VENDORED_SCHEMA_PATH = Path(__file__).parent.parent / "vendor" / "isf_schema_6_2_0.json"
+
+
+def _load_isf_schema() -> dict[str, Any] | None:
+    """Load the ISF 6.2.0 JSON schema, vendored copy first.
+
+    Falls back to the volatility3 package schema if the vendored copy
+    is not found.  Returns ``None`` when neither source is available.
+    """
+    # 1. Vendored copy (works without volatility3 installed)
+    if _VENDORED_SCHEMA_PATH.is_file():
+        try:
+            return json.loads(_VENDORED_SCHEMA_PATH.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning("Failed to load vendored ISF schema: %s", exc)
+
+    # 2. Fallback: volatility3 package
+    try:
+        import importlib.resources as _resources  # noqa: PLC0415
+
+        _vol3_schemas = _resources.files("volatility3") / "schemas" / "schema-6.2.0.json"
+        return json.loads(_vol3_schemas.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+    except Exception:  # noqa: BLE001 — optional dependency
+        logger.debug("volatility3 schema not available either")
+
+    return None
 
 # Critical types that Volatility 3 Linux plugins need
 CRITICAL_STRUCTS: tuple[str, ...] = (
@@ -46,6 +75,22 @@ def validate_isf(isf: dict[str, Any]) -> ValidationResult:
     4. task_struct has essential fields
     """
     result = ValidationResult(is_valid=True)
+
+    # JSON Schema validation (best-effort — degrades gracefully)
+    schema = _load_isf_schema()
+    if schema is not None:
+        try:
+            import jsonschema  # noqa: PLC0415
+
+            jsonschema.validate(instance=isf, schema=schema)
+            logger.debug("ISF passed JSON schema validation")
+        except jsonschema.ValidationError as exc:
+            result.errors.append(f"JSON schema violation: {exc.message}")
+            result.is_valid = False
+        except ImportError:
+            logger.debug("jsonschema not installed — skipping schema validation")
+    else:
+        logger.debug("ISF schema not available — skipping schema validation")
 
     # Check required sections
     for section in ("metadata", "base_types", "user_types", "enums", "symbols"):
