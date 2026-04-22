@@ -4,10 +4,10 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pakunoda"
-version = "0.2.0"
+version = "0.3.0"
 description = "Extract Volatility 3 ISF profiles from raw Linux memory dumps via BTF and kallsyms"
 readme = "README.md"
-license = "Apache 2.0"
+license = "Apache-2.0"
 requires-python = ">=3.10"
 authors = [
     {name = "Anonymous", email = "anonymous@example.com"},
@@ -17,7 +17,7 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
