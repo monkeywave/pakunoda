@@ -238,3 +238,10 @@ tests/fixtures/dumps/
 !.github/workflows/
 !.github/workflows/*.yml
 !README.md
+.xz
+*.xz
+.pkl
+*.pkl
+*.lock
+.lock
+paper/

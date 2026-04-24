@@ -301,12 +301,21 @@ def score_profile_layout(
 # ---------------------------------------------------------------------------
 
 
-def load_manifest(*, enrich_variant: bool = True) -> dict[str, Any]:
-    """Load the profile manifest, optionally enriching with patch_variant.
+def load_manifest(
+    *,
+    enrich_variant: bool = True,
+    arch_filter: str | None = None,
+) -> dict[str, Any]:
+    """Load the profile manifest, optionally enriching and filtering.
 
     When ``enrich_variant`` is True (default), each profile entry gains a
     ``patch_variant`` key (str | None) parsed from the kernel_version
     field (A11).
+
+    When ``arch_filter`` is set (e.g. ``"arm64"`` or ``"amd64"``), only
+    profiles whose ``arch`` field matches the given architecture are kept.
+    Profiles without an ``arch`` field default to ``"amd64"`` for backward
+    compatibility with older manifests.
     """
     from pakunoda.core.version_utils import extract_patch_variant
 
@@ -316,6 +325,14 @@ def load_manifest(*, enrich_variant: bool = True) -> dict[str, Any]:
         for profile in manifest.get("profiles", []):
             kv = profile.get("kernel_version", "")
             profile["patch_variant"] = extract_patch_variant(kv)
+
+    if arch_filter is not None:
+        manifest["profiles"] = [
+            p for p in manifest.get("profiles", [])
+            if p.get("arch", "amd64") == arch_filter
+        ]
+        manifest["total_count"] = len(manifest["profiles"])
+
     return manifest
 
 

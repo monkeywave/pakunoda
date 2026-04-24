@@ -1,0 +1,188 @@
+{
+  "task_struct": [
+    {
+      "version_a": "5.4",
+      "version_b": "5.15",
+      "distance": 1,
+      "jaccard": 0.80916
+    },
+    {
+      "version_a": "5.4",
+      "version_b": "6.8",
+      "distance": 2,
+      "jaccard": 0.717314
+    },
+    {
+      "version_a": "5.4",
+      "version_b": "6.17",
+      "distance": 3,
+      "jaccard": 0.675862
+    },
+    {
+      "version_a": "5.4",
+      "version_b": "7.0",
+      "distance": 4,
+      "jaccard": 0.680702
+    },
+    {
+      "version_a": "5.15",
+      "version_b": "6.8",
+      "distance": 1,
+      "jaccard": 0.868132
+    },
+    {
+      "version_a": "5.15",
+      "version_b": "6.17",
+      "distance": 2,
+      "jaccard": 0.795775
+    },
+    {
+      "version_a": "5.15",
+      "version_b": "7.0",
+      "distance": 3,
+      "jaccard": 0.783688
+    },
+    {
+      "version_a": "6.8",
+      "version_b": "6.17",
+      "distance": 1,
+      "jaccard": 0.919118
+    },
+    {
+      "version_a": "6.8",
+      "version_b": "7.0",
+      "distance": 2,
+      "jaccard": 0.852518
+    },
+    {
+      "version_a": "6.17",
+      "version_b": "7.0",
+      "distance": 1,
+      "jaccard": 0.928839
+    }
+  ],
+  "cred": [
+    {
+      "version_a": "5.4",
+      "version_b": "5.15",
+      "distance": 1,
+      "jaccard": 0.961538
+    },
+    {
+      "version_a": "5.4",
+      "version_b": "6.8",
+      "distance": 2,
+      "jaccard": 0.961538
+    },
+    {
+      "version_a": "5.4",
+      "version_b": "6.17",
+      "distance": 3,
+      "jaccard": 0.961538
+    },
+    {
+      "version_a": "5.4",
+      "version_b": "7.0",
+      "distance": 4,
+      "jaccard": 0.961538
+    },
+    {
+      "version_a": "5.15",
+      "version_b": "6.8",
+      "distance": 1,
+      "jaccard": 1.0
+    },
+    {
+      "version_a": "5.15",
+      "version_b": "6.17",
+      "distance": 2,
+      "jaccard": 1.0
+    },
+    {
+      "version_a": "5.15",
+      "version_b": "7.0",
+      "distance": 3,
+      "jaccard": 1.0
+    },
+    {
+      "version_a": "6.8",
+      "version_b": "6.17",
+      "distance": 1,
+      "jaccard": 1.0
+    },
+    {
+      "version_a": "6.8",
+      "version_b": "7.0",
+      "distance": 2,
+      "jaccard": 1.0
+    },
+    {
+      "version_a": "6.17",
+      "version_b": "7.0",
+      "distance": 1,
+      "jaccard": 1.0
+    }
+  ],
+  "module": [
+    {
+      "version_a": "5.4",
+      "version_b": "5.15",
+      "distance": 1,
+      "jaccard": 0.763158
+    },
+    {
+      "version_a": "5.4",
+      "version_b": "6.8",
+      "distance": 2,
+      "jaccard": 0.717949
+    },
+    {
+      "version_a": "5.4",
+      "version_b": "6.17",
+      "distance": 3,
+      "jaccard": 0.674699
+    },
+    {
+      "version_a": "5.4",
+      "version_b": "7.0",
+      "distance": 4,
+      "jaccard": 0.674699
+    },
+    {
+      "version_a": "5.15",
+      "version_b": "6.8",
+      "distance": 1,
+      "jaccard": 0.942029
+    },
+    {
+      "version_a": "5.15",
+      "version_b": "6.17",
+      "distance": 2,
+      "jaccard": 0.878378
+    },
+    {
+      "version_a": "5.15",
+      "version_b": "7.0",
+      "distance": 3,
+      "jaccard": 0.878378
+    },
+    {
+      "version_a": "6.8",
+      "version_b": "6.17",
+      "distance": 1,
+      "jaccard": 0.930556
+    },
+    {
+      "version_a": "6.8",
+      "version_b": "7.0",
+      "distance": 2,
+      "jaccard": 0.930556
+    },
+    {
+      "version_a": "6.17",
+      "version_b": "7.0",
+      "distance": 1,
+      "jaccard": 1.0
+    }
+  ]
+}

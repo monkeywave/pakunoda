@@ -1,0 +1,285 @@
+{
+  "task_struct": [
+    {
+      "version_a": "5.4",
+      "version_b": "5.15",
+      "jaccard": 0.80916,
+      "fields_added": [
+        "__state",
+        "bpf_ctx",
+        "bpf_storage",
+        "core_cookie",
+        "core_node",
+        "core_occupation",
+        "hardirq_chain_key",
+        "hardirq_threaded",
+        "in_eventfd",
+        "in_eventfd_signal",
+        "in_memstall",
+        "in_ubsan",
+        "io_uring",
+        "irq_config",
+        "irqtrace",
+        "kmap_ctrl",
+        "kretprobe_instances",
+        "migration_disabled",
+        "migration_flags",
+        "migration_pending",
+        "pf_io_worker",
+        "rcu_blocked_node",
+        "rcu_node_entry",
+        "rcu_read_lock_nesting",
+        "rcu_read_unlock_special",
+        "sched_task_hot",
+        "start_boottime",
+        "stats",
+        "syscall_dispatch",
+        "tick_dep_mask",
+        "trc_holdout_list",
+        "trc_ipi_to_cpu",
+        "trc_reader_checked",
+        "trc_reader_nesting",
+        "trc_reader_special",
+        "user_cpus_ptr",
+        "vtime"
+      ],
+      "fields_removed": [
+        "hardirq_context",
+        "hardirq_disable_event",
+        "hardirq_disable_ip",
+        "hardirq_enable_event",
+        "hardirq_enable_ip",
+        "hardirqs_enabled",
+        "irq_events",
+        "real_start_time",
+        "softirq_disable_event",
+        "softirq_disable_ip",
+        "softirq_enable_event",
+        "softirq_enable_ip",
+        "state"
+      ],
+      "fields_shared": 212,
+      "fields_total_union": 262
+    },
+    {
+      "version_a": "5.15",
+      "version_b": "6.8",
+      "jaccard": 0.868132,
+      "fields_added": [
+        "cid_work",
+        "dl_server",
+        "faults_disabled_mapping",
+        "in_lru_fault",
+        "in_thrashing",
+        "last_mm_cid",
+        "migrate_from_cpu",
+        "mm_cid",
+        "mm_cid_active",
+        "objcg",
+        "posix_cputimers_work",
+        "rcu",
+        "rcu_tasks_exit_cpu",
+        "rcu_tasks_exit_list",
+        "rcu_users",
+        "rseq_len",
+        "rv",
+        "saved_state",
+        "sched_rt_mutex",
+        "throttle_disk",
+        "trc_blkd_cpu",
+        "trc_blkd_node",
+        "user_event_mm",
+        "worker_private"
+      ],
+      "fields_removed": [
+        "backing_dev_info",
+        "cpu",
+        "in_eventfd_signal",
+        "pf_io_worker",
+        "rss_stat",
+        "sched_psi_wake_requeue",
+        "thread_group",
+        "throttle_queue",
+        "trace",
+        "trc_reader_checked",
+        "unnamed_field_0",
+        "vmacache"
+      ],
+      "fields_shared": 237,
+      "fields_total_union": 273
+    },
+    {
+      "version_a": "6.8",
+      "version_b": "6.17",
+      "jaccard": 0.919118,
+      "fields_added": [
+        "blocked_on",
+        "blocker",
+        "bpf_net_context",
+        "ftrace_sleeptime",
+        "il_weight",
+        "in_nf_duplicate",
+        "max_allowed_capacity",
+        "patch_state",
+        "perf_ctx_data",
+        "perf_recursion",
+        "scx"
+      ],
+      "fields_removed": [
+        "cpuset_slab_spread_rotor",
+        "hardirq_chain_key",
+        "hardirq_threaded",
+        "in_user_fault",
+        "irq_config",
+        "irqtrace",
+        "memcg_in_oom",
+        "memcg_oom_gfp_mask",
+        "memcg_oom_order",
+        "softirq_context",
+        "softirqs_enabled"
+      ],
+      "fields_shared": 250,
+      "fields_total_union": 272
+    },
+    {
+      "version_a": "6.17",
+      "version_b": "7.0",
+      "jaccard": 0.928839,
+      "fields_added": [
+        "io_uring_restrict",
+        "lazy_mmu_state",
+        "sched_throttle_work",
+        "throttle_node",
+        "throttled",
+        "trc_reader_scp"
+      ],
+      "fields_removed": [
+        "cid_work",
+        "faults_disabled_mapping",
+        "last_mm_cid",
+        "migrate_from_cpu",
+        "mm_cid_active",
+        "rseq_event_mask",
+        "rseq_len",
+        "rseq_sig",
+        "trc_blkd_cpu",
+        "trc_blkd_node",
+        "trc_holdout_list",
+        "trc_ipi_to_cpu",
+        "trc_reader_special"
+      ],
+      "fields_shared": 248,
+      "fields_total_union": 267
+    }
+  ],
+  "cred": [
+    {
+      "version_a": "5.4",
+      "version_b": "5.15",
+      "jaccard": 0.961538,
+      "fields_added": [
+        "ucounts"
+      ],
+      "fields_removed": [],
+      "fields_shared": 25,
+      "fields_total_union": 26
+    },
+    {
+      "version_a": "5.15",
+      "version_b": "6.8",
+      "jaccard": 1.0,
+      "fields_added": [],
+      "fields_removed": [],
+      "fields_shared": 26,
+      "fields_total_union": 26
+    },
+    {
+      "version_a": "6.8",
+      "version_b": "6.17",
+      "jaccard": 1.0,
+      "fields_added": [],
+      "fields_removed": [],
+      "fields_shared": 26,
+      "fields_total_union": 26
+    },
+    {
+      "version_a": "6.17",
+      "version_b": "7.0",
+      "jaccard": 1.0,
+      "fields_added": [],
+      "fields_removed": [],
+      "fields_shared": 26,
+      "fields_total_union": 26
+    }
+  ],
+  "module": [
+    {
+      "version_a": "5.4",
+      "version_b": "5.15",
+      "jaccard": 0.763158,
+      "fields_added": [
+        "btf_data",
+        "btf_data_size",
+        "kprobe_blacklist",
+        "kprobes_text_size",
+        "kprobes_text_start",
+        "noinstr_text_size",
+        "noinstr_text_start",
+        "num_kprobe_blacklist",
+        "using_gplonly_symbols"
+      ],
+      "fields_removed": [
+        "gpl_future_crcs",
+        "gpl_future_syms",
+        "num_gpl_future_syms",
+        "num_unused_gpl_syms",
+        "num_unused_syms",
+        "unused_crcs",
+        "unused_gpl_crcs",
+        "unused_gpl_syms",
+        "unused_syms"
+      ],
+      "fields_shared": 58,
+      "fields_total_union": 76
+    },
+    {
+      "version_a": "5.15",
+      "version_b": "6.8",
+      "jaccard": 0.942029,
+      "fields_added": [
+        "dyndbg_info",
+        "mem"
+      ],
+      "fields_removed": [
+        "core_layout",
+        "init_layout"
+      ],
+      "fields_shared": 65,
+      "fields_total_union": 69
+    },
+    {
+      "version_a": "6.8",
+      "version_b": "6.17",
+      "jaccard": 0.930556,
+      "fields_added": [
+        "btf_base_data",
+        "btf_base_data_size",
+        "klp",
+        "klp_alive",
+        "klp_info"
+      ],
+      "fields_removed": [],
+      "fields_shared": 67,
+      "fields_total_union": 72
+    },
+    {
+      "version_a": "6.17",
+      "version_b": "7.0",
+      "jaccard": 1.0,
+      "fields_added": [],
+      "fields_removed": [],
+      "fields_shared": 72,
+      "fields_total_union": 72
+    }
+  ]
+}

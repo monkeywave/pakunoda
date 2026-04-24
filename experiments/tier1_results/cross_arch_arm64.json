@@ -1,0 +1,57 @@
+{
+  "description": "Cross-architecture validation: x86_64-trained HMMs scored against ARM64 layouts",
+  "train_arch": "x86_64",
+  "test_arch": "arm64",
+  "arm64_profiles": 168,
+  "scoring_time_s": 63.7,
+  "results": {
+    "task_struct": {
+      "arm64_layouts": 168,
+      "correct_mean_bits": 293.39,
+      "null_int32_mean_bits": 15.32,
+      "discrimination_gap_bits": 278.08,
+      "pass_rate": 1.0,
+      "pass_count": 168,
+      "total_scored": 168,
+      "gap_min": 168.37,
+      "gap_max": 316.74,
+      "gap_std": 32.29,
+      "cross_struct_scores": {
+        "cred": 18.54,
+        "module": 252.47
+      }
+    },
+    "cred": {
+      "arm64_layouts": 168,
+      "correct_mean_bits": 41.25,
+      "null_int32_mean_bits": 4.52,
+      "discrimination_gap_bits": 36.74,
+      "pass_rate": 1.0,
+      "pass_count": 168,
+      "total_scored": 168,
+      "gap_min": 30.99,
+      "gap_max": 42.15,
+      "gap_std": 4.78,
+      "cross_struct_scores": {
+        "task_struct": 37.87,
+        "module": 52.51
+      }
+    },
+    "module": {
+      "arm64_layouts": 168,
+      "correct_mean_bits": 118.29,
+      "null_int32_mean_bits": 5.71,
+      "discrimination_gap_bits": 112.58,
+      "pass_rate": 1.0,
+      "pass_count": 168,
+      "total_scored": 168,
+      "gap_min": 78.52,
+      "gap_max": 131.96,
+      "gap_std": 24.2,
+      "cross_struct_scores": {
+        "task_struct": 110.51,
+        "cred": 24.83
+      }
+    }
+  }
+}

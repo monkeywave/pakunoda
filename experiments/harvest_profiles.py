@@ -41,6 +41,7 @@ DEFAULT_REPO_DIR = Path.home() / ".cache" / "pakunoda" / "volatility3-symbols"
 DEFAULT_OUTPUT = Path.home() / ".cache" / "pakunoda" / "profile_manifest.json"
 
 AMD64_ARCH_NAMES = frozenset({"amd64", "x86_64"})
+ARM64_ARCH_NAMES = frozenset({"arm64", "aarch64"})
 
 TINY_SIZE = 20
 MEDIUM_SIZE = 200
@@ -129,7 +130,12 @@ def discover_profiles(
     arch_filter: str,
 ) -> list[ProfileRecord]:
     """Walk repo_dir and collect matching ISF profile metadata."""
-    arch_names = AMD64_ARCH_NAMES if arch_filter in AMD64_ARCH_NAMES else {arch_filter}
+    if arch_filter in AMD64_ARCH_NAMES:
+        arch_names: frozenset[str] | set[str] = AMD64_ARCH_NAMES
+    elif arch_filter in ARM64_ARCH_NAMES:
+        arch_names = ARM64_ARCH_NAMES
+    else:
+        arch_names = {arch_filter}
     profiles: list[ProfileRecord] = []
 
     if not repo_dir.is_dir():
@@ -168,14 +174,26 @@ def discover_profiles(
     return profiles
 
 
+def _normalize_arch(raw_arch: str) -> str:
+    """Normalize an architecture string to a canonical name.
+
+    Maps x86_64 -> amd64, aarch64 -> arm64, and passes through others.
+    """
+    if raw_arch in AMD64_ARCH_NAMES:
+        return "amd64"
+    if raw_arch in ARM64_ARCH_NAMES:
+        return "arm64"
+    return raw_arch
+
+
 def _find_arch_in_path(
     parts: tuple[str, ...],
     arch_names: frozenset[str] | set[str],
 ) -> str | None:
-    """Return the matching arch string if found in path components."""
+    """Return the normalized arch string if found in path components."""
     for part in parts:
         if part in arch_names:
-            return part
+            return _normalize_arch(part)
     return None
 
 
@@ -291,14 +309,23 @@ def build_manifest(
     profiles: list[ProfileRecord],
     arch_filter: str,
 ) -> dict[str, Any]:
-    """Build the complete manifest dictionary."""
+    """Build the complete manifest dictionary.
+
+    Emits both ``architectures`` (list of canonical arch names found in
+    profiles) and ``arch_filter`` (the filter string used during discovery)
+    for backward compatibility.
+    """
     tiny_indices = _build_tiny_subset(profiles, TINY_SIZE)
     medium_indices = _build_medium_subset(profiles, MEDIUM_SIZE)
     full_indices = list(range(len(profiles)))
 
+    # Collect the set of canonical architectures present in the profiles.
+    architectures = sorted({p.arch for p in profiles})
+
     return {
         "total_count": len(profiles),
-        "arch_filter": arch_filter,
+        "arch_filter": arch_filter,  # backward compat
+        "architectures": architectures,
         "profiles": [asdict(p) for p in profiles],
         "subsets": {
             "tiny": tiny_indices,

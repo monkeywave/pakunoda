@@ -90,6 +90,13 @@ LAYOUT_CACHE_PATH = Path.home() / ".cache" / "pakunoda" / "extracted_layouts.pkl
 LAYOUT_FINGERPRINT_PATH = LAYOUT_CACHE_PATH.with_suffix(
     LAYOUT_CACHE_PATH.suffix + ".fingerprint"
 )
+ARM64_LAYOUT_CACHE_PATH = Path.home() / ".cache" / "pakunoda" / "extracted_layouts_arm64.pkl"
+ARM64_LAYOUT_FINGERPRINT_PATH = ARM64_LAYOUT_CACHE_PATH.with_suffix(
+    ARM64_LAYOUT_CACHE_PATH.suffix + ".fingerprint"
+)
+DEFAULT_ARM64_MANIFEST = (
+    Path(__file__).resolve().parent / "profiles" / "arm64" / "manifest.json"
+)
 LAYOUT_EXTRACTOR_VERSION = "1"
 
 GLOBAL_TOP_K_PROGRESS_EVERY = 500
@@ -1894,6 +1901,157 @@ def load_or_extract_layouts(
 
 
 # ---------------------------------------------------------------------------
+# Cross-architecture validation
+# ---------------------------------------------------------------------------
+
+
+def _load_arm64_profiles(manifest_path: Path) -> list[dict]:
+    """Load ARM64 profiles from the ARM64 manifest.
+
+    The ARM64 manifest uses ``isf_path`` (absolute) rather than the
+    x86_64 ``path`` + ``filename`` convention. We normalise each entry
+    so that ``resolve_profile_path`` can find it: set ``filename`` to
+    the basename and ``path`` to the absolute path.
+    """
+    manifest = load_manifest(manifest_path)
+    raw_profiles = manifest.get("profiles", [])
+    normalised: list[dict] = []
+    for p in raw_profiles:
+        entry = dict(p)
+        isf = p.get("isf_path", "")
+        if isf:
+            entry["path"] = isf
+            entry.setdefault("filename", Path(isf).name)
+        normalised.append(entry)
+    return normalised
+
+
+def _compute_arm64_layout_fingerprint(profiles: list[dict]) -> str:
+    """SHA256 over sorted ARM64 profile paths + extractor version."""
+    paths = sorted(str(p.get("isf_path", p.get("path", ""))) for p in profiles)
+    payload = (
+        b"\n".join(p.encode("utf-8") for p in paths)
+        + b"\n"
+        + LAYOUT_EXTRACTOR_VERSION.encode("utf-8")
+    )
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _load_or_extract_arm64_layouts(
+    profiles: list[dict],
+) -> tuple[dict[str, list], list]:
+    """Load cached ARM64 layouts if fingerprint matches, else extract fresh."""
+    expected = _compute_arm64_layout_fingerprint(profiles)
+    if ARM64_LAYOUT_CACHE_PATH.exists():
+        try:
+            actual = ARM64_LAYOUT_FINGERPRINT_PATH.read_text(encoding="utf-8").strip()
+        except OSError:
+            actual = None
+        if actual == expected:
+            logger.info("Loading cached ARM64 layouts from %s", ARM64_LAYOUT_CACHE_PATH)
+            with open(ARM64_LAYOUT_CACHE_PATH, "rb") as f:
+                cached = pickle.load(f)
+            return cached["layouts"], cached["failures"]
+        logger.warning("ARM64 layout cache fingerprint mismatch — re-extracting")
+
+    logger.info("Extracting ARM64 layouts from %d profiles...", len(profiles))
+    t0 = time.monotonic()
+    layouts, failures = extract_layouts(profiles)
+    elapsed = time.monotonic() - t0
+    logger.info("ARM64 extraction done in %.1fs (%d failures)", elapsed, len(failures))
+
+    ARM64_LAYOUT_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(ARM64_LAYOUT_CACHE_PATH, "wb") as f:
+        pickle.dump({"layouts": layouts, "failures": failures}, f, protocol=5)
+    ARM64_LAYOUT_FINGERPRINT_PATH.write_text(expected + "\n", encoding="utf-8")
+    return layouts, failures
+
+
+def run_cross_arch_validation(
+    x86_layouts: dict[str, list],
+    arm64_manifest_path: Path,
+    checkpoint_dir: Path,
+    null_mode: str,
+    bootstrap_seed: int,
+    output_dir: Path,
+    calibrate: bool = False,
+    *,
+    empirical_memory: bytes | None = None,
+    va_lo: int = DEFAULT_VA_LO,
+    va_hi: int = DEFAULT_VA_HI,
+    endian_prefix: str = DEFAULT_ENDIAN_PREFIX,
+    legacy_null: bool = False,
+    force_rebuild: set[str] | None = None,
+    gumbel_cache_dir: Path | None = None,
+) -> dict:
+    """Score ARM64 layouts against x86_64-trained HMMs.
+
+    1. Load ARM64 profiles from manifest
+    2. Extract ARM64 layouts (separate cache)
+    3. Train x86_64 HMMs on ALL x86_64 layouts (reuse global_models/)
+    4. Score each ARM64 layout against each HMM
+    5. Compute discrimination metrics (same as LOVO)
+    6. Return fold result dict
+    """
+    force_rebuild = force_rebuild or set()
+    fold_name = "cross_arch_arm64"
+
+    # Resume from checkpoint if present.
+    ckpt_path = checkpoint_dir / f"{fold_name}.json"
+    force_this = fold_name in force_rebuild or "cross_arch" in force_rebuild
+    if not force_this:
+        cached = _load_checkpoint(ckpt_path)
+        if cached is not None:
+            logger.info("Resuming cross-arch fold from checkpoint %s", ckpt_path)
+            return cached
+
+    # 1. Load ARM64 profiles and extract layouts.
+    arm64_profiles = _load_arm64_profiles(arm64_manifest_path)
+    logger.info("Cross-arch: loaded %d ARM64 profiles", len(arm64_profiles))
+    arm64_layouts, arm64_failures = _load_or_extract_arm64_layouts(arm64_profiles)
+    if arm64_failures:
+        logger.warning(
+            "Cross-arch: %d ARM64 profiles failed extraction", len(arm64_failures),
+        )
+
+    # 2. Train x86_64 models on the full x86_64 layout set.
+    fold_output_dir = output_dir / fold_name
+    msas, models, elapsed = _train_or_load_fold_models(
+        fold_output_dir, x86_layouts, calibrate,
+    )
+
+    # 3. Score ARM64 layouts against x86_64 models.
+    fold_gumbel_cache = (
+        (gumbel_cache_dir / fold_name) if gumbel_cache_dir else None
+    )
+    metrics = compute_fold_metrics(
+        fold_name,
+        x86_layouts,       # train = all x86_64
+        arm64_layouts,     # test  = all ARM64
+        models,
+        msas,
+        empirical_memory=empirical_memory,
+        va_lo=va_lo,
+        va_hi=va_hi,
+        endian_prefix=endian_prefix,
+        legacy_null=legacy_null,
+        null_mode=null_mode,
+        bootstrap_seed=bootstrap_seed,
+        gumbel_cache_dir=fold_gumbel_cache,
+    )
+    metrics["train_time_s"] = round(elapsed, 1)
+    metrics["train_arch"] = "x86_64"
+    metrics["test_arch"] = "arm64"
+    metrics["arm64_profiles"] = len(arm64_profiles)
+    metrics["arm64_failures"] = len(arm64_failures)
+
+    _atomic_write_json(ckpt_path, metrics)
+    logger.info("Wrote cross-arch checkpoint %s", ckpt_path)
+    logger.info("Cross-arch fold done in %.1fs", elapsed)
+    return metrics
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -2041,7 +2199,24 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Force recompute of a single step even if its checkpoint exists. "
             "Repeatable. STEP is one of: lovo, lovo_<version>, temporal, "
-            "global_top_k, permutation_test, lovo_bootstrap_ci."
+            "global_top_k, permutation_test, lovo_bootstrap_ci, cross_arch."
+        ),
+    )
+    parser.add_argument(
+        "--cross-arch",
+        action="store_true",
+        help=(
+            "Enable cross-architecture validation: train on all x86_64 "
+            "profiles and test on all ARM64 profiles from --manifest-arm64."
+        ),
+    )
+    parser.add_argument(
+        "--manifest-arm64",
+        type=Path,
+        default=DEFAULT_ARM64_MANIFEST,
+        help=(
+            "Path to ARM64 profile manifest JSON "
+            f"(default: {DEFAULT_ARM64_MANIFEST})."
         ),
     )
     return parser
@@ -2405,6 +2580,22 @@ def main() -> None:
                 **cv_kwargs,
             )
             results["temporal"] = temporal_result
+
+        if args.cross_arch:
+            set_step("cross_arch_arm64")
+            logger.info(
+                "Running cross-architecture validation (x86_64 -> ARM64)"
+            )
+            cross_arch_result = run_cross_arch_validation(
+                x86_layouts=all_layouts,
+                arm64_manifest_path=args.manifest_arm64,
+                checkpoint_dir=checkpoint_dir,
+                output_dir=args.output_dir,
+                calibrate=calibrate,
+                force_rebuild=force_rebuild,
+                **cv_kwargs,
+            )
+            results["cross_arch_arm64"] = cross_arch_result
 
         # Global 15-model top-k + permutation test (once, independent of fold).
         set_step("global_models_train_or_load")

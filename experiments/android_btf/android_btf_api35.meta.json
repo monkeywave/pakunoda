@@ -1,0 +1,13 @@
+{
+  "api_level": 35,
+  "kernel_version": "Linux localhost 6.6.30-android15-8-gdd9c02ccfe27-ab11987101-4k #1 SMP PREEMPT Tue Jun 18 20:50:32 UTC 2024 aarch64 Toybox",
+  "btf_path": "experiments/android_btf/android_btf_api35.btf",
+  "btf_size": 5931769,
+  "dump_path": null,
+  "lemon_status": "not_attempted",
+  "kernel_info": {
+    "uname": "Linux localhost 6.6.30-android15-8-gdd9c02ccfe27-ab11987101-4k #1 SMP PREEMPT Tue Jun 18 20:50:32 UTC 2024 aarch64 Toybox",
+    "proc_version": "Linux version 6.6.30-android15-8-gdd9c02ccfe27-ab11987101-4k (kleaf@build-host) (Android clang 18.0.0, LLD 18.0.0) #1 SMP PREEMPT Tue Jun 18 20:50:32 UTC 2024",
+    "variant": "default (manually harvested)"
+  }
+}
