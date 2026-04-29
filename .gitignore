@@ -232,6 +232,7 @@ experiments/dumps/*
 tests/fixtures/dumps/
 
 # misc
+tools/
 .*/
 # Exceptions: GitHub Actions and key project docs
 !.github/
@@ -245,3 +246,4 @@ tests/fixtures/dumps/
 *.lock
 .lock
 paper/
+

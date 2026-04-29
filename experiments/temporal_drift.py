@@ -17,7 +17,6 @@ import argparse
 import json
 import logging
 import pickle
-import re
 import sys
 import time
 from collections import defaultdict
@@ -31,6 +30,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from pakunoda.core.version_utils import parse_kernel_version  # noqa: E402
 from pakunoda.research.hmm.training.extractor import (  # noqa: E402
     StructLayout,
     TARGET_STRUCT_TYPES,
@@ -51,42 +51,8 @@ LAYOUT_CACHE_PATH = Path.home() / ".cache" / "pakunoda" / "extracted_layouts.pkl
 DEFAULT_STRUCTS = ("task_struct", "cred", "module")
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent / "temporal_drift" / "results"
 
-# Version regex: extract major.minor.patch from kernel version strings
-_VERSION_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?")
-
-
-# ---------------------------------------------------------------------------
-# Version parsing
-# ---------------------------------------------------------------------------
-
-
-def parse_kernel_version_full(version_str: str) -> tuple[int, int, int]:
-    """Extract (major, minor, patch) from a kernel version string.
-
-    Examples:
-        "6.14.0-37-generic" -> (6, 14, 0)
-        "5.4.123"           -> (5, 4, 123)
-        "5.4"               -> (5, 4, 0)
-        ""                  -> (0, 0, 0)
-    """
-    if not version_str or not isinstance(version_str, str):
-        return (0, 0, 0)
-    match = _VERSION_RE.match(version_str.strip())
-    if not match:
-        return (0, 0, 0)
-    major = int(match.group(1))
-    minor = int(match.group(2))
-    patch = int(match.group(3)) if match.group(3) is not None else 0
-    return (major, minor, patch)
-
-
-def parse_kernel_version(version_str: str) -> tuple[int, int]:
-    """Extract (major, minor) from a kernel version string.
-
-    Thin wrapper for compatibility with cross_validate_hmm.py convention.
-    """
-    major, minor, _ = parse_kernel_version_full(version_str)
-    return (major, minor)
+# parse_kernel_version and parse_kernel_version_full are imported from
+# pakunoda.core.version_utils (canonical location).
 
 
 # ---------------------------------------------------------------------------
@@ -379,6 +345,62 @@ def generate_latex_table(summaries: list[dict[str, Any]]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Output writing
+# ---------------------------------------------------------------------------
+
+
+def _write_drift_outputs(
+    output_dir: Path,
+    results_by_struct: dict[str, Any],
+    aggregate: dict[str, Any],
+) -> None:
+    """Write all drift study outputs (4 JSON data files + summary + LaTeX).
+
+    Args:
+        output_dir: Directory for output files.
+        results_by_struct: Dict with keys 'consecutive', 'core_fields',
+            'decay_rates', 'distance_data'.
+        aggregate: The aggregate summary dict (written as summary.json).
+    """
+    # 1. Consecutive Jaccard
+    consecutive_path = output_dir / "jaccard_consecutive.json"
+    with open(consecutive_path, "w", encoding="utf-8") as fh:
+        json.dump(results_by_struct["consecutive"], fh, indent=2)
+    logger.info("Wrote %s", consecutive_path)
+
+    # 2. Stable core fields
+    core_path = output_dir / "stable_core_fields.json"
+    with open(core_path, "w", encoding="utf-8") as fh:
+        json.dump(results_by_struct["core_fields"], fh, indent=2)
+    logger.info("Wrote %s", core_path)
+
+    # 3. Decay rates
+    decay_path = output_dir / "decay_rates.json"
+    with open(decay_path, "w", encoding="utf-8") as fh:
+        json.dump(results_by_struct["decay_rates"], fh, indent=2)
+    logger.info("Wrote %s", decay_path)
+
+    # 4. Distance vs Jaccard (for scatter plots)
+    distance_path = output_dir / "distance_vs_jaccard.json"
+    with open(distance_path, "w", encoding="utf-8") as fh:
+        json.dump(results_by_struct["distance_data"], fh, indent=2)
+    logger.info("Wrote %s", distance_path)
+
+    # 5. Summary
+    summary_path = output_dir / "summary.json"
+    with open(summary_path, "w", encoding="utf-8") as fh:
+        json.dump(aggregate, fh, indent=2)
+    logger.info("Wrote %s", summary_path)
+
+    # 6. LaTeX table
+    latex = generate_latex_table(aggregate["per_struct"])
+    latex_path = output_dir / "drift_table.tex"
+    with open(latex_path, "w", encoding="utf-8") as fh:
+        fh.write(latex)
+    logger.info("Wrote %s", latex_path)
+
+
+# ---------------------------------------------------------------------------
 # Main orchestration
 # ---------------------------------------------------------------------------
 
@@ -450,35 +472,7 @@ def run_temporal_drift(
             f"{decay:.6f}" if decay is not None else "N/A",
         )
 
-    # -----------------------------------------------------------------------
-    # Write outputs
-    # -----------------------------------------------------------------------
-
-    # 1. Consecutive Jaccard
-    consecutive_path = output_dir / "jaccard_consecutive.json"
-    with open(consecutive_path, "w", encoding="utf-8") as fh:
-        json.dump(all_consecutive, fh, indent=2)
-    logger.info("Wrote %s", consecutive_path)
-
-    # 2. Stable core fields
-    core_path = output_dir / "stable_core_fields.json"
-    with open(core_path, "w", encoding="utf-8") as fh:
-        json.dump(all_core_fields, fh, indent=2)
-    logger.info("Wrote %s", core_path)
-
-    # 3. Decay rates
-    decay_path = output_dir / "decay_rates.json"
-    with open(decay_path, "w", encoding="utf-8") as fh:
-        json.dump(all_decay_rates, fh, indent=2)
-    logger.info("Wrote %s", decay_path)
-
-    # 4. Distance vs Jaccard (for scatter plots)
-    distance_path = output_dir / "distance_vs_jaccard.json"
-    with open(distance_path, "w", encoding="utf-8") as fh:
-        json.dump(all_distance_data, fh, indent=2)
-    logger.info("Wrote %s", distance_path)
-
-    # 5. Summary
+    # Build aggregate results
     aggregate: dict[str, Any] = {
         "total_struct_types": len(all_summaries),
         "total_profiles_in_cache": sum(
@@ -486,17 +480,18 @@ def run_temporal_drift(
         ),
         "per_struct": all_summaries,
     }
-    summary_path = output_dir / "summary.json"
-    with open(summary_path, "w", encoding="utf-8") as fh:
-        json.dump(aggregate, fh, indent=2)
-    logger.info("Wrote %s", summary_path)
 
-    # 6. LaTeX table
-    latex = generate_latex_table(all_summaries)
-    latex_path = output_dir / "drift_table.tex"
-    with open(latex_path, "w", encoding="utf-8") as fh:
-        fh.write(latex)
-    logger.info("Wrote %s", latex_path)
+    # Write all output files (JSON + LaTeX)
+    _write_drift_outputs(
+        output_dir,
+        {
+            "consecutive": all_consecutive,
+            "core_fields": all_core_fields,
+            "decay_rates": all_decay_rates,
+            "distance_data": all_distance_data,
+        },
+        aggregate,
+    )
 
     return aggregate
 

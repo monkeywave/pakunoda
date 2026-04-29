@@ -161,6 +161,12 @@ if [[ -z "${SSH_USER}" ]]; then
         alma*)     SSH_USER="almalinux" ;;
         fedora*)         SSH_USER="fedora" ;;
         arch*)           SSH_USER="arch" ;;
+        opensuse*)       SSH_USER="opensuse" ;;
+        alpine*)         SSH_USER="alpine" ;;
+        amzn*|al2023*)   SSH_USER="ec2-user" ;;
+        oracle*)         SSH_USER="cloud-user" ;;
+        rocky-9*)        SSH_USER="rocky" ;;
+        alma-9*)         SSH_USER="almalinux" ;;
         *)               SSH_USER="ubuntu" ;;
     esac
 fi
@@ -264,16 +270,66 @@ instance-id: ${VM_NAME}
 local-hostname: ${VM_NAME}
 EOF
 
+    # Alpine-specific: ensure sshd is started and STAYS started (OpenRC, not systemd).
+    # runcmd runs too late — sshd starts then gets killed during boot finalization.
+    # Use write_files to create a persistent local.d script + bootcmd for immediate start.
+    if [[ "${DISTRO}" == alpine* ]]; then
+        cat > "${cidata}/user-data" <<EOF
+#cloud-config
+hostname: ${VM_NAME}
+users:
+  - name: ${SSH_USER}
+    sudo: ['ALL=(ALL) NOPASSWD:ALL']
+    shell: /bin/ash
+    lock_passwd: false
+    ssh_authorized_keys:
+      - ${SSH_PUB}
+ssh_pwauth: true
+disable_root: false
+packages:
+  - openssh-server
+  - openssh-client
+write_files:
+  - path: /etc/local.d/sshd.start
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      rc-update add sshd default 2>/dev/null
+      rc-service sshd start 2>/dev/null
+      true
+  - path: /etc/ssh/sshd_config.d/allow_alpine.conf
+    permissions: '0644'
+    content: |
+      PermitRootLogin yes
+      PasswordAuthentication yes
+bootcmd:
+  - rc-update add local default 2>/dev/null || true
+  - rc-update add sshd default 2>/dev/null || true
+runcmd:
+  - rc-service sshd restart
+EOF
+    fi
+
+    # network-config: required by cloud-init >=24.x (Ubuntu 24.10+)
+    cat > "${cidata}/network-config" <<'NETEOF'
+version: 2
+ethernets:
+  id0:
+    match:
+      driver: virtio_net
+    dhcp4: true
+NETEOF
+
     local iso="${RUNTIME_DIR}/seed.iso"
     if (( ! DRY_RUN )); then
         case "${ISO_TOOL}" in
             xorriso)
                 xorriso -as mkisofs -output "${iso}" -volid cidata -joliet -rock \
-                    "${cidata}/user-data" "${cidata}/meta-data" 2>/dev/null
+                    "${cidata}/user-data" "${cidata}/meta-data" "${cidata}/network-config" 2>/dev/null
                 ;;
             mkisofs|genisoimage)
                 "${ISO_TOOL}" -output "${iso}" -volid cidata -joliet -rock \
-                    "${cidata}/user-data" "${cidata}/meta-data" 2>/dev/null
+                    "${cidata}/user-data" "${cidata}/meta-data" "${cidata}/network-config" 2>/dev/null
                 ;;
             hdiutil)
                 hdiutil makehybrid -o "${iso}" -hfs -joliet -iso \
@@ -283,6 +339,61 @@ EOF
     fi
     SEED_ISO="${iso}"
     log "  seed ISO at ${SEED_ISO}"
+}
+
+# ---------------------------------------------------------------------------
+# Combustion disk for openSUSE (bypasses jeos-firstboot + cloud-init)
+# ---------------------------------------------------------------------------
+
+build_combustion_disk() {
+    # Combustion is the SUSE-native provisioning mechanism for Minimal VMs.
+    # It runs a shell script from a FAT/ext4 disk labeled "combustion" on
+    # first boot, before jeos-firstboot, and suppresses the interactive wizard.
+    local combustion_dir="${RUNTIME_DIR}/combustion_mount"
+    mkdir -p "${combustion_dir}/combustion"
+
+    cat > "${combustion_dir}/combustion/script" <<COMBEOF
+#!/bin/bash
+# combustion: network
+
+# Set root password (plaintext for automation; VM is ephemeral)
+echo 'root:pakunoda' | chpasswd
+
+# Inject SSH key
+mkdir -p /root/.ssh
+chmod 700 /root/.ssh
+cat >> /root/.ssh/authorized_keys <<'SSHKEY'
+${SSH_PUB}
+SSHKEY
+chmod 600 /root/.ssh/authorized_keys
+
+# Enable and start sshd
+systemctl enable sshd.service
+systemctl start sshd.service
+
+# Enable and start network (wicked or NetworkManager)
+systemctl enable wickedd.service 2>/dev/null || true
+systemctl enable NetworkManager.service 2>/dev/null || true
+COMBEOF
+    chmod +x "${combustion_dir}/combustion/script"
+
+    COMBUSTION_DISK="${RUNTIME_DIR}/combustion.iso"
+    # Create ISO with volume label "combustion"
+    case "${ISO_TOOL}" in
+        xorriso)
+            xorriso -as mkisofs -output "${COMBUSTION_DISK}" -volid combustion \
+                -joliet -rock "${combustion_dir}/combustion" 2>/dev/null
+            ;;
+        mkisofs|genisoimage)
+            "${ISO_TOOL}" -output "${COMBUSTION_DISK}" -volid combustion \
+                -V combustion -joliet -rock "${combustion_dir}" 2>/dev/null
+            ;;
+        hdiutil)
+            hdiutil makehybrid -o "${COMBUSTION_DISK}" -hfs -joliet -iso \
+                -default-volume-name combustion "${combustion_dir}" >/dev/null
+            ;;
+    esac
+    log "  combustion disk at ${COMBUSTION_DISK}"
 }
 
 # ---------------------------------------------------------------------------
@@ -315,7 +426,10 @@ boot_vm() {
     case "${ARCH}" in
         x86_64)
             qemu_bin="qemu-system-x86_64"
-            machine_args+=(-machine q35)
+            # -cpu max exposes all TCG-supported ISA extensions (SSE4.2,
+            # POPCNT, etc.). Required for RHEL 9+ / AlmaLinux 9+ / Rocky 9+
+            # which mandate x86-64-v2.
+            machine_args+=(-machine q35 -cpu max)
             ;;
         arm64)
             qemu_bin="qemu-system-aarch64"
@@ -346,6 +460,7 @@ boot_vm() {
         -smp "${QEMU_CPUS}"
         -drive "file=${WORKING_IMAGE},if=virtio"
         -drive "file=${SEED_ISO},if=virtio,format=raw"
+        ${COMBUSTION_DISK:+-drive "file=${COMBUSTION_DISK},if=virtio,format=raw"}
         -netdev "user,id=net0,hostfwd=tcp::${SSH_PORT}-:22"
         -device "virtio-net,netdev=net0"
         -display none
@@ -439,6 +554,11 @@ install_guest_toolchain() {
         ubuntu*) install_ubuntu ;;
         fedora*) install_fedora ;;
         arch*) install_arch ;;
+        rocky-9*|alma-9*) install_el9 ;;
+        opensuse*) install_opensuse ;;
+        alpine*) install_alpine ;;
+        amzn*|al2023*) install_amzn2023 ;;
+        oracle*) install_oracle ;;
         *) die "unsupported --distro ${DISTRO}; add a case branch" ;;
     esac
 }
@@ -499,18 +619,45 @@ sudo growpart /dev/vda 1 2>/dev/null || true
 sudo resize2fs /dev/vda1 2>/dev/null || true
 df -h / | awk 'NR==2 {print "guest / free:", $4}'
 
-sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    curl ca-certificates
-
-# Debian 11 debug symbols live in the debian-debug archive.
-if ! apt-cache show "linux-image-$(uname -r)-dbg" >/dev/null 2>&1; then
-    echo 'deb http://deb.debian.org/debian-debug/ bullseye-debug main' \
-        | sudo tee /etc/apt/sources.list.d/debug.list
+# EOL Debian releases (buster, stretch) have repos removed from deb.debian.org.
+# Detect and redirect to archive.debian.org.
+if ! sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 | grep -q "^E:"; then
+    : # repos work
+else
+    echo "WARN: apt repos may be EOL; redirecting to archive.debian.org"
+    CODENAME=$(cat /etc/os-release | grep VERSION_CODENAME | cut -d= -f2)
+    sudo tee /etc/apt/sources.list >/dev/null <<EOFAPT
+deb http://archive.debian.org/debian ${CODENAME} main
+deb http://archive.debian.org/debian-security ${CODENAME}/updates main
+EOFAPT
+    # Disable valid-until check for archived repos
+    echo 'Acquire::Check-Valid-Until "false";' | sudo tee /etc/apt/apt.conf.d/99no-check-valid-until
     sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
 fi
+
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    "linux-image-$(uname -r)-dbg"
+    curl ca-certificates lsb-release || true
+
+# Debian debug symbols live in the debian-debug archive.
+CODENAME=$(lsb_release -cs 2>/dev/null || cat /etc/os-release | grep VERSION_CODENAME | cut -d= -f2)
+if ! apt-cache show "linux-image-$(uname -r)-dbg" >/dev/null 2>&1; then
+    # Try standard debug repo first, then archive
+    echo "deb http://deb.debian.org/debian-debug/ ${CODENAME}-debug main" \
+        | sudo tee /etc/apt/sources.list.d/debug.list
+    if ! sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 | grep -q "^E:"; then
+        : # debug repo works
+    else
+        echo "deb http://archive.debian.org/debian-debug/ ${CODENAME}-debug main" \
+            | sudo tee /etc/apt/sources.list.d/debug.list
+        sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
+    fi
+fi
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+    "linux-image-$(uname -r)-dbg" || {
+    echo "WARN: dbg package install failed; trying unsigned variant"
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+        "linux-image-unsigned-$(uname -r)-dbg" 2>/dev/null || echo "WARN: no dbg package found"
+}
 # Verify the vmlinux landed.
 find /usr/lib/debug -name "vmlinux*" 2>/dev/null | head -3
 REMOTE
@@ -520,7 +667,25 @@ install_ubuntu() {
     # Minimal install: only what dwarf2json needs. Skip build-essential/headers.
     guest_exec <<'REMOTE'
 set -e
-sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+# Non-LTS Ubuntu releases (e.g., 24.10 "oracular") go EOL after 9 months and
+# their repos move to old-releases.ubuntu.com. Detect and redirect.
+if ! sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 | grep -q "^E:"; then
+    : # repos work, nothing to do
+else
+    echo "WARN: apt repos may be EOL; redirecting to old-releases.ubuntu.com"
+    sudo sed -i \
+        -e 's|http://archive.ubuntu.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g' \
+        -e 's|http://security.ubuntu.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g' \
+        /etc/apt/sources.list 2>/dev/null || true
+    # Ubuntu 24.04+ uses deb822 format in /etc/apt/sources.list.d/ubuntu.sources
+    if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
+        sudo sed -i \
+            -e 's|http://archive.ubuntu.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g' \
+            -e 's|http://security.ubuntu.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g' \
+            /etc/apt/sources.list.d/ubuntu.sources
+    fi
+    sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+fi
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
     curl ca-certificates lsb-release || true
 # Ubuntu debug symbols live in ddebs.ubuntu.com (separate signing key).
@@ -567,6 +732,96 @@ fi
 REMOTE
 }
 
+install_el9() {
+    guest_exec <<'REMOTE'
+set -e
+sudo dnf -y -q install curl ca-certificates gcc make elfutils-libelf-devel \
+    kernel-devel-$(uname -r) || true
+sudo dnf -y -q --enablerepo=crb install dwarves 2>/dev/null || true
+sudo dnf -y -q debuginfo-install kernel-$(uname -r) || {
+    echo "WARN: kernel-debuginfo install failed"
+}
+REMOTE
+}
+
+install_opensuse() {
+    guest_exec <<'REMOTE'
+set -e
+sudo zypper -n --gpg-auto-import-keys refresh
+sudo zypper -n install curl ca-certificates gcc make
+
+# Detect Tumbleweed vs Leap and use the correct debug repo URL.
+if grep -qi tumbleweed /etc/os-release 2>/dev/null; then
+    DEBUG_REPO="https://download.opensuse.org/debug/tumbleweed/repo/oss/"
+    echo "Detected openSUSE Tumbleweed"
+else
+    # Leap: extract version (e.g., 15.6) from os-release
+    LEAP_VER=$(grep VERSION_ID /etc/os-release | cut -d'"' -f2)
+    DEBUG_REPO="https://download.opensuse.org/debug/distribution/leap/${LEAP_VER}/repo/oss/"
+    echo "Detected openSUSE Leap ${LEAP_VER}"
+fi
+
+sudo zypper -n addrepo -cfp 90 "${DEBUG_REPO}" debuginfo 2>/dev/null || true
+sudo zypper -n --gpg-auto-import-keys refresh
+
+# Install debuginfo WITHOUT version pinning — zypper auto-resolves to the
+# running kernel's version. Version-pinning fails because uname -r returns
+# e.g. "6.4.0-150600.23-default" but the package version is "6.4.0-150600.23.92.1".
+# See: https://nullrequest.com/posts/debugging-a-crashed-kernel-on-opensuse
+echo "Kernel: $(uname -r), installing kernel-default-debuginfo..."
+sudo zypper -n install kernel-default-debuginfo || {
+    echo "WARN: kernel-default-debuginfo install failed"
+}
+echo "vmlinux search results:"
+find /usr/lib/debug -name "vmlinux*" 2>/dev/null | head -5
+REMOTE
+}
+
+install_alpine() {
+    guest_exec <<'REMOTE'
+set -e
+# Alpine uses apk, not apt/dnf. BTF is in-kernel, unaffected by musl.
+sudo apk update
+sudo apk add curl ca-certificates build-base linux-lts-dev
+# Debug symbols package provides vmlinux with DWARF.
+sudo apk add linux-lts-dbg || {
+    echo "WARN: linux-lts-dbg install failed; trying linux-virt-dbg"
+    sudo apk add linux-virt-dbg || echo "WARN: no dbg package found"
+}
+find /usr/lib/debug -name "vmlinux*" 2>/dev/null | head -3
+REMOTE
+}
+
+install_amzn2023() {
+    guest_exec <<'REMOTE'
+set -e
+sudo dnf -y -q install curl ca-certificates gcc make elfutils-libelf-devel \
+    kernel-devel-$(uname -r) || true
+sudo dnf -y -q debuginfo-install kernel-$(uname -r) || {
+    echo "WARN: kernel-debuginfo install failed"
+}
+REMOTE
+}
+
+install_oracle() {
+    guest_exec <<'REMOTE'
+set -e
+# Oracle UEK debug symbols are in a separate debuginfo repo.
+sudo dnf -y -q install curl ca-certificates gcc make elfutils-libelf-devel || true
+# Check if running UEK or RHCK.
+KVER=$(uname -r)
+if [[ "${KVER}" == *uek* ]]; then
+    sudo dnf -y -q --enablerepo="ol8_UEKR*_debuginfo" debuginfo-install kernel-uek-${KVER} || {
+        echo "WARN: UEK debuginfo install failed"
+    }
+else
+    sudo dnf -y -q debuginfo-install kernel-${KVER} || {
+        echo "WARN: kernel-debuginfo install failed"
+    }
+fi
+REMOTE
+}
+
 # ---------------------------------------------------------------------------
 # Stage 5b: stage acquisition tool in guest
 # ---------------------------------------------------------------------------
@@ -592,6 +847,18 @@ stage_tool() {
         lime)
             guest_exec <<'REMOTE'
 set -e
+# LiME needs git, make, and kernel headers to build the kernel module.
+which git >/dev/null 2>&1 || {
+    if command -v apt-get >/dev/null; then
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git build-essential "linux-headers-$(uname -r)" 2>/dev/null || true
+    elif command -v apk >/dev/null; then
+        sudo apk add git build-base "linux-lts-dev" 2>/dev/null || sudo apk add git build-base "linux-virt-dev" 2>/dev/null || true
+    elif command -v dnf >/dev/null; then
+        sudo dnf -y -q install git gcc make "kernel-devel-$(uname -r)" 2>/dev/null || true
+    elif command -v zypper >/dev/null; then
+        sudo zypper -n install git gcc make "kernel-default-devel" 2>/dev/null || true
+    fi
+}
 [[ -d ~/LiME ]] || git clone --depth=1 https://github.com/504ensicsLabs/LiME.git ~/LiME
 cd ~/LiME/src
 make -s
@@ -700,6 +967,14 @@ do_dwarf2json() {
         /usr/src/kernels/$(uname -r)/vmlinux; do
       [[ -f "$p" ]] && { echo "$p"; exit 0; }
     done
+    # Fallback: broad search if fixed paths miss (e.g., openSUSE naming quirks
+    # where uname -r version doesn't match debuginfo package version exactly)
+    VMLINUX=$(find /usr/lib/debug -name "vmlinux*" -type f 2>/dev/null | head -1)
+    if [[ -n "${VMLINUX}" ]]; then
+        echo "  found via fallback search: ${VMLINUX}" >&2
+        echo "${VMLINUX}"
+        exit 0
+    fi
     echo NOT_FOUND')"
     if [[ "${vmlinux}" == "NOT_FOUND" ]]; then
         log "  WARN: no vmlinux in guest — skipping dwarf2json (ISF will be absent)"
@@ -810,11 +1085,16 @@ run_vol3_pslist() {
         VOL3_VALIDATED="skipped-no-isf"
         return
     fi
+    # Use project-specific Vol3 forks (stock vol has ARM64 + newer-kernel issues).
+    local vol3_base="/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/keylifespan/ipsec/volatility_versions"
     local vol_bin
-    if command -v vol >/dev/null 2>&1; then
-        vol_bin="vol"
+    if [[ "${ARCH}" == "arm64" || "${ARCH}" == "aarch64" ]]; then
+        vol_bin="python3 ${vol3_base}/volatility3-arm64/vol.py"
     else
-        log "  'vol' entry point not on PATH — skipping (install volatility3: pip install volatility3)"
+        vol_bin="python3 ${vol3_base}/volatility3/vol.py"
+    fi
+    if [[ ! -f "${vol3_base}/volatility3/vol.py" ]]; then
+        log "  Vol3 fork not found at ${vol3_base} — skipping"
         VOL3_VALIDATED="skipped-no-vol3"
         return
     fi
@@ -830,7 +1110,7 @@ run_vol3_pslist() {
     local symdir="${RUNTIME_DIR}/vol3_symbols"
     mkdir -p "${symdir}/linux"
     cp "${ISF_FILE}" "${symdir}/linux/"
-    "${vol_bin}" -f "${DUMP_FILE}" -s "${symdir}" linux.pslist \
+    ${vol_bin} -f "${DUMP_FILE}" -s "${symdir}" linux.pslist \
         > "${vol_out}" 2>&1 || true
     log "  Vol3 output at ${vol_out}"
 
@@ -910,6 +1190,13 @@ main() {
     preflight
     ensure_ssh_key
     build_cloud_init_iso
+    # openSUSE kvm-and-xen images use Combustion instead of cloud-init.
+    # Only activate for kvm images (Cloud images have cloud-init).
+    COMBUSTION_DISK=""
+    if [[ "${DISTRO}" == opensuse* && "${IMAGE}" == *kvm* ]]; then
+        build_combustion_disk
+        SSH_USER="root"  # combustion provisions root, not a cloud-init user
+    fi
     clone_image
     boot_vm
     # Install EXIT trap AFTER boot so any subsequent failure triggers teardown

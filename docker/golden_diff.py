@@ -19,7 +19,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 # Keys whose JSON path contains any of these patterns get the wider
 # stochastic tolerance instead of the deterministic one.
@@ -56,7 +56,7 @@ class Mismatch:
 class DiffReport:
     """Top-level comparison result."""
 
-    status: str  # "PASS" or "FAIL"
+    status: Literal["PASS", "FAIL"]
     total_keys: int
     mismatches: list[Mismatch] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)

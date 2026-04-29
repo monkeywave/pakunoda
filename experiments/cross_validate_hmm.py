@@ -48,6 +48,7 @@ from train_hmm_models import (  # noqa: E402
     select_profiles,
     train_models,
 )
+from pakunoda.core.version_utils import parse_kernel_version  # noqa: E402
 from pakunoda.research.hmm.alphabet import FieldTypeClassifier, FieldTypeSymbol  # noqa: E402
 from pakunoda.research.hmm.calibration import calibrate_from_memory  # noqa: E402
 from pakunoda.research.hmm.model import ProfileHMMModel  # noqa: E402
@@ -290,27 +291,8 @@ def _load_trained_fold_models(fold_output_dir: Path) -> dict[str, ProfileHMMMode
     return models
 
 
-# ---------------------------------------------------------------------------
-# Version parsing
-# ---------------------------------------------------------------------------
-
-def parse_kernel_version(version_str: str) -> tuple[int, int]:
-    """Extract (major, minor) from a kernel version string.
-
-    Examples:
-        "6.14.0-37-generic" -> (6, 14)
-        "5.4.123"           -> (5, 4)
-        ""                  -> (0, 0)
-    """
-    if not version_str or not isinstance(version_str, str):
-        return (0, 0)
-    parts = version_str.strip().split(".")
-    try:
-        major = int(parts[0]) if len(parts) > 0 else 0
-        minor = int(parts[1]) if len(parts) > 1 else 0
-    except (ValueError, IndexError):
-        return (0, 0)
-    return (major, minor)
+# parse_kernel_version is imported from pakunoda.core.version_utils
+# (canonical location).
 
 
 # ---------------------------------------------------------------------------
@@ -1842,61 +1824,69 @@ def compute_layout_fingerprint(profiles: list[dict]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _read_cache_fingerprint() -> str | None:
-    """Return stripped sidecar contents, or None if missing/unreadable."""
-    try:
-        return LAYOUT_FINGERPRINT_PATH.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-
-
-def _load_cached_layouts() -> tuple[dict[str, list], list]:
-    """Open the layout cache pickle. Caller must validate fingerprint first."""
-    logger.info("Loading cached layouts from %s", LAYOUT_CACHE_PATH)
-    with open(LAYOUT_CACHE_PATH, "rb") as f:
-        cached = pickle.load(f)
-    return cached["layouts"], cached["failures"]
-
-
-def _write_cached_layouts(
-    layouts: dict[str, list], failures: list, fingerprint: str
-) -> None:
-    """Persist layouts pickle plus fingerprint sidecar."""
-    LAYOUT_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(LAYOUT_CACHE_PATH, "wb") as f:
-        pickle.dump({"layouts": layouts, "failures": failures}, f, protocol=5)
-    logger.info("Cached layouts to %s", LAYOUT_CACHE_PATH)
-    LAYOUT_FINGERPRINT_PATH.write_text(fingerprint + "\n", encoding="utf-8")
-    logger.info("Wrote fingerprint sidecar to %s", LAYOUT_FINGERPRINT_PATH)
-
-
 def load_or_extract_layouts(
     profiles: list[dict],
+    *,
+    cache_path: Path | None = None,
+    fingerprint_path: Path | None = None,
+    fingerprint_fn: Callable[[list[dict]], str] | None = None,
+    label: str = "layouts",
 ) -> tuple[dict[str, list], list]:
-    """Load cached layouts if fingerprint matches, else extract fresh and cache."""
-    expected = compute_layout_fingerprint(profiles)
-    if LAYOUT_CACHE_PATH.exists():
-        actual = _read_cache_fingerprint()
+    """Load cached layouts if fingerprint matches, else extract fresh and cache.
+
+    Parameters
+    ----------
+    profiles:
+        List of profile dicts to extract layouts from.
+    cache_path:
+        Path for the pickle cache file (default: LAYOUT_CACHE_PATH).
+    fingerprint_path:
+        Path for the fingerprint sidecar file (default: derived from cache_path).
+    fingerprint_fn:
+        Callable to compute the fingerprint string (default: compute_layout_fingerprint).
+    label:
+        Human-readable label used in log messages (e.g. "layouts", "ARM64 layouts").
+    """
+    effective_cache = cache_path or LAYOUT_CACHE_PATH
+    effective_fp = fingerprint_path or effective_cache.with_suffix(
+        effective_cache.suffix + ".fingerprint"
+    )
+    effective_fingerprint_fn = fingerprint_fn or compute_layout_fingerprint
+
+    expected = effective_fingerprint_fn(profiles)
+    if effective_cache.exists():
+        try:
+            actual = effective_fp.read_text(encoding="utf-8").strip()
+        except OSError:
+            actual = None
         if actual == expected:
-            return _load_cached_layouts()
+            logger.info("Loading cached %s from %s", label, effective_cache)
+            with open(effective_cache, "rb") as f:
+                cached = pickle.load(f)
+            return cached["layouts"], cached["failures"]
         if actual is None:
             logger.warning(
-                "Layout cache sidecar missing at %s — re-extracting",
-                LAYOUT_FINGERPRINT_PATH,
+                "%s cache sidecar missing at %s — re-extracting",
+                label.capitalize(), effective_fp,
             )
         else:
             logger.warning(
-                "Layout cache fingerprint mismatch (expected=%s, got=%s) — re-extracting",
-                expected, actual,
+                "%s cache fingerprint mismatch (expected=%s, got=%s) — re-extracting",
+                label.capitalize(), expected, actual,
             )
 
-    logger.info("Extracting layouts (this takes ~3,200s)...")
+    logger.info("Extracting %s from %d profiles...", label, len(profiles))
     t0 = time.monotonic()
     layouts, failures = extract_layouts(profiles)
     elapsed = time.monotonic() - t0
-    logger.info("Extraction done in %.1fs (%d failures)", elapsed, len(failures))
+    logger.info("%s extraction done in %.1fs (%d failures)", label.capitalize(), elapsed, len(failures))
 
-    _write_cached_layouts(layouts, failures, expected)
+    effective_cache.parent.mkdir(parents=True, exist_ok=True)
+    with open(effective_cache, "wb") as f:
+        pickle.dump({"layouts": layouts, "failures": failures}, f, protocol=5)
+    logger.info("Cached %s to %s", label, effective_cache)
+    effective_fp.write_text(expected + "\n", encoding="utf-8")
+    logger.info("Wrote fingerprint sidecar to %s", effective_fp)
     return layouts, failures
 
 
@@ -1940,31 +1930,18 @@ def _compute_arm64_layout_fingerprint(profiles: list[dict]) -> str:
 def _load_or_extract_arm64_layouts(
     profiles: list[dict],
 ) -> tuple[dict[str, list], list]:
-    """Load cached ARM64 layouts if fingerprint matches, else extract fresh."""
-    expected = _compute_arm64_layout_fingerprint(profiles)
-    if ARM64_LAYOUT_CACHE_PATH.exists():
-        try:
-            actual = ARM64_LAYOUT_FINGERPRINT_PATH.read_text(encoding="utf-8").strip()
-        except OSError:
-            actual = None
-        if actual == expected:
-            logger.info("Loading cached ARM64 layouts from %s", ARM64_LAYOUT_CACHE_PATH)
-            with open(ARM64_LAYOUT_CACHE_PATH, "rb") as f:
-                cached = pickle.load(f)
-            return cached["layouts"], cached["failures"]
-        logger.warning("ARM64 layout cache fingerprint mismatch — re-extracting")
+    """Load cached ARM64 layouts if fingerprint matches, else extract fresh.
 
-    logger.info("Extracting ARM64 layouts from %d profiles...", len(profiles))
-    t0 = time.monotonic()
-    layouts, failures = extract_layouts(profiles)
-    elapsed = time.monotonic() - t0
-    logger.info("ARM64 extraction done in %.1fs (%d failures)", elapsed, len(failures))
-
-    ARM64_LAYOUT_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(ARM64_LAYOUT_CACHE_PATH, "wb") as f:
-        pickle.dump({"layouts": layouts, "failures": failures}, f, protocol=5)
-    ARM64_LAYOUT_FINGERPRINT_PATH.write_text(expected + "\n", encoding="utf-8")
-    return layouts, failures
+    Thin wrapper around :func:`load_or_extract_layouts` with ARM64-specific
+    cache paths and fingerprint function.
+    """
+    return load_or_extract_layouts(
+        profiles,
+        cache_path=ARM64_LAYOUT_CACHE_PATH,
+        fingerprint_path=ARM64_LAYOUT_FINGERPRINT_PATH,
+        fingerprint_fn=_compute_arm64_layout_fingerprint,
+        label="ARM64 layouts",
+    )
 
 
 def run_cross_arch_validation(

@@ -77,5 +77,54 @@ fetch Arch-Linux-x86_64-cloudimg.qcow2 \
 fetch ubuntu-24.04-server-cloudimg-amd64.img \
     https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img
 
+# --- Stream C2: Evaluation expansion (reviewer-requested diversity) ---
+
+# C2a — AlmaLinux 9 5.14 x86_64
+fetch AlmaLinux-9-GenericCloud-latest.x86_64.qcow2 \
+    https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/AlmaLinux-9-GenericCloud-latest.x86_64.qcow2
+
+# C2b — Debian 12 6.1 x86_64
+fetch debian-12-genericcloud-amd64.qcow2 \
+    https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2
+
+# C2c — openSUSE Leap 15.6 6.4 x86_64 (must use the -Cloud variant which includes cloud-init;
+# the generic Minimal-VM image does NOT have cloud-init installed)
+fetch openSUSE-Leap-15.6-Minimal-VM.x86_64-Cloud.qcow2 \
+    https://download.opensuse.org/distribution/leap/15.6/appliances/openSUSE-Leap-15.6-Minimal-VM.x86_64-15.6.0-Cloud-Build19.143.qcow2
+
+# C2d — Rocky Linux 9 5.14 x86_64
+fetch Rocky-9-GenericCloud-Base.latest.x86_64.qcow2 \
+    https://download.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base.latest.x86_64.qcow2
+
+# C2e — Fedora 40 6.8 x86_64 (moved to archives; note the filename format change)
+fetch Fedora-Cloud-Base-Generic.x86_64-40-1.14.qcow2 \
+    https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/40/Cloud/x86_64/images/Fedora-Cloud-Base-Generic.x86_64-40-1.14.qcow2
+
+# C2f — Debian 12 6.1 ARM64
+fetch debian-12-genericcloud-arm64.qcow2 \
+    https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-arm64.qcow2
+
+# C2g — Ubuntu 25.04 6.14 x86_64 (replaces 24.10 which went EOL; repos removed)
+fetch ubuntu-25.04-server-cloudimg-amd64.img \
+    https://cloud-images.ubuntu.com/releases/25.04/release/ubuntu-25.04-server-cloudimg-amd64.img
+
+# C2h — Alpine 3.20 6.6 x86_64 (musl-based; uses nocloud variant with cloud-init)
+fetch nocloud_alpine-3.20.0-x86_64-bios-cloudinit-r0.qcow2 \
+    https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/cloud/nocloud_alpine-3.20.0-x86_64-bios-cloudinit-r0.qcow2
+
+# C2i — Amazon Linux 2023 6.1 x86_64 (KVM image)
+# NOTE: Amazon CDN blocks directory listing. If URL 404s, check
+# https://docs.aws.amazon.com/linux/al2023/ug/outside-ec2-download.html
+# for the latest KVM image version string.
+fetch al2023-kvm-2023.7-kernel-6.1-x86_64.xfs.gpt.qcow2 \
+    https://cdn.amazonlinux.com/al2023/os-images/2023.7.20250414/kvm/al2023-kvm-2023.7.20250414-kernel-6.1-x86_64.xfs.gpt.qcow2
+
+# C2j — Oracle Linux 8 UEK 5.15 x86_64
+# NOTE: Oracle's yum.oracle.com blocks directory listing. If URL 404s,
+# check https://yum.oracle.com/oracle-linux-templates.html for the
+# latest OL8 U-release cloud image.
+fetch OracleLinux-R8-U10-x86_64-GenericCloud.qcow2 \
+    https://yum.oracle.com/templates/OracleLinux/OL8/u10/x86_64/OracleLinux-R8-U10-x86_64-GenericCloud.qcow2
+
 log "DONE: all images in ${IMAGES}"
 ls -lh "${IMAGES}"

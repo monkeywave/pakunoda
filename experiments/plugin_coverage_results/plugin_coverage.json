@@ -1,0 +1,1476 @@
+{
+  "timestamp": "2026-04-29T20:20:13.842395+00:00",
+  "num_dumps": 20,
+  "plugins": [
+    "linux.pslist.PsList",
+    "linux.pstree.PsTree",
+    "linux.lsmod.Lsmod",
+    "linux.bash.Bash",
+    "linux.sockstat.Sockstat",
+    "linux.mountinfo.MountInfo",
+    "linux.lsof.Lsof",
+    "linux.check_modules.Check_modules"
+  ],
+  "results": [
+    {
+      "dump_id": "alma-8_4.18.0-553.16.1.el8_10",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/alma-8_4.18.0-553.16.1.el8_10.lime",
+      "architecture": "x86_64",
+      "kernel_version": "4.18.0-553.16.1.el8_10",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/alma-8_4.18.0-553.16.1.el8_10.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 45,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 65.44,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 66.73,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 116,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 73.13,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 484,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 10.91,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 116,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 78.91,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 270,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 15.28,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 8.01,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 584,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 14.04,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "alma-9_5.14.0-427.el9",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/alma-9_5.14.0-427.el9.lime",
+      "architecture": "x86_64",
+      "kernel_version": "5.14.0-427.el9",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/alma-9_5.14.0-427.el9.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 76.32,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 76.42,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 76.97,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 77.14,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 8.21,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 9.01,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 9.2,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 9.01,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "android-api36_6.6.66-android15",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/android-api36_6.6.66-android15.raw",
+      "architecture": "arm64",
+      "kernel_version": "6.6.66-android15-8-gb66429556fb8-ab13070261-4k",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/android-api36_6.6.66-android15.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 89 files...\n\nProgress:    1.12\t\tUpdating caches for 89 files...\n\nProgress:    2.25\t\tUpdating caches for 89 files...\n\nProgress:    3.37\t\tUpdating caches for 89 files...\n\nProgress:    4.49\t\tUpdating caches for 89 files...\n\nProgress:    5.62\t\tUpdating caches for 89 files...\n\nProgress:    6.74\t\tUpdating caches for 89 files...\n\nProgress:    7.87\t\tUpdating caches for 89 files...\n\nProgress:    8.99\t\tUpdating caches for 89 files...\n\nProgress:   10.11\t\tUpdating cac",
+          "elapsed_s": 8.78,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    1.43\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    2.86\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    4.30\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    5.73\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    7.16\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    8.59\t\tScanning FileLayer using MultiStringScanner\n\nProgress:   10.02\t\tScanning FileLayer using MultiSt",
+          "elapsed_s": 0.74,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    1.43\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    2.86\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    4.30\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    5.73\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    7.16\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    8.59\t\tScanning FileLayer using MultiStringScanner\n\nProgress:   10.02\t\tScanning FileLayer using MultiSt",
+          "elapsed_s": 0.75,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    1.43\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    2.86\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    4.30\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    5.73\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    7.16\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    8.59\t\tScanning FileLayer using MultiStringScanner\n\nProgress:   10.02\t\tScanning FileLayer using MultiSt",
+          "elapsed_s": 0.78,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    1.43\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    2.86\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    4.30\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    5.73\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    7.16\t\tScanning FileLayer using MultiStringScanner\n\nProgress:    8.59\t\tScanning FileLayer using MultiStringScanner\n\nProgress:   10.02\t\tScanning FileLayer using MultiSt",
+          "elapsed_s": 0.76,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 89 files...\n\nProgress:    1.12\t\tUpdating caches for 89 files...\n\nProgress:    2.25\t\tUpdating caches for 89 files...\n\nProgress:    3.37\t\tUpdating caches for 89 files...\n\nProgress:    4.49\t\tUpdating caches for 89 files...\n\nProgress:    5.62\t\tUpdating caches for 89 files...\n\nProgress:    6.74\t\tUpdating caches for 89 files...\n\nProgress:    7.87\t\tUpdating caches for 89 files...\n\nProgress:    8.99\t\tUpdating caches for 89 files...\n\nProgress:   10.11\t\tUpdating cac",
+          "elapsed_s": 14.36,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 89 files...\n\nProgress:    1.12\t\tUpdating caches for 89 files...\n\nProgress:    2.25\t\tUpdating caches for 89 files...\n\nProgress:    3.37\t\tUpdating caches for 89 files...\n\nProgress:    4.49\t\tUpdating caches for 89 files...\n\nProgress:    5.62\t\tUpdating caches for 89 files...\n\nProgress:    6.74\t\tUpdating caches for 89 files...\n\nProgress:    7.87\t\tUpdating caches for 89 files...\n\nProgress:    8.99\t\tUpdating caches for 89 files...\n\nProgress:   10.11\t\tUpdating cac",
+          "elapsed_s": 22.08,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 89 files...\n\nProgress:    1.12\t\tUpdating caches for 89 files...\n\nProgress:    2.25\t\tUpdating caches for 89 files...\n\nProgress:    3.37\t\tUpdating caches for 89 files...\n\nProgress:    4.49\t\tUpdating caches for 89 files...\n\nProgress:    5.62\t\tUpdating caches for 89 files...\n\nProgress:    6.74\t\tUpdating caches for 89 files...\n\nProgress:    7.87\t\tUpdating caches for 89 files...\n\nProgress:    8.99\t\tUpdating caches for 89 files...\n\nProgress:   10.11\t\tUpdating cac",
+          "elapsed_s": 29.74,
+          "status": "crash"
+        }
+      ]
+    },
+    {
+      "dump_id": "arch_6.19.10-arch1-1",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/arch_6.19.10-arch1-1.lime",
+      "architecture": "x86_64",
+      "kernel_version": "unknown",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/arch_6.19.10-arch1-1.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 31.42,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.58\t\tScanning LimeLay",
+          "elapsed_s": 4.75,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 143,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 39.27,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.58\t\tScanning LimeLay",
+          "elapsed_s": 4.51,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.58\t\tScanning LimeLay",
+          "elapsed_s": 4.94,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.58\t\tScanning LimeLay",
+          "elapsed_s": 3.91,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 143,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 47.31,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 55.01,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "centos-7_3.10.0-1160.el7",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/centos-7_3.10.0-1160.el7.lime",
+      "architecture": "x86_64",
+      "kernel_version": "3.10.0-1160.el7",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/centos-7_3.10.0-1160.el7.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 50.36,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 102,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 50.92,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 43,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 54.78,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 102,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 62.7,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 72,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 12.01,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 275,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 18.05,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 8.63,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 591,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 16.67,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "debian-10_4.19.0-27-amd64",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-10_4.19.0-27-amd64.lime",
+      "architecture": "x86_64",
+      "kernel_version": "4.19.0-27-amd64",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-10_4.19.0-27-amd64.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 55.2,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 64,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 56.03,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 64,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 56.49,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 40,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 60.26,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 166,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 12.19,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 10.46,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 112,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 16.64,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 286,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 16.39,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "debian-11_5.10.0-36-amd64",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-11_5.10.0-36-amd64.lime",
+      "architecture": "x86_64",
+      "kernel_version": "5.10.0-36-amd64",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-11_5.10.0-36-amd64.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer usin",
+          "elapsed_s": 71.22,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 72,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer usin",
+          "elapsed_s": 71.56,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 72,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer usin",
+          "elapsed_s": 71.7,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 28,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer usin",
+          "elapsed_s": 78.0,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 194,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.58\t\tScanning LimeLay",
+          "elapsed_s": 9.95,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.58\t\tScanning LimeLay",
+          "elapsed_s": 7.44,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 360,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.58\t\tScanning LimeLay",
+          "elapsed_s": 14.53,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 137,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.58\t\tScanning LimeLay",
+          "elapsed_s": 15.1,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "debian-12_6.1.0-28-amd64",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-12_6.1.0-28-amd64.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.1.0-28-amd64",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-12_6.1.0-28-amd64.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 54.19,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 56.29,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 56.66,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 57.31,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 6.25,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 6.16,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 5.47,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 6.14,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "debian-12_6.1.0-28-arm64",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-12_6.1.0-28-arm64.lime",
+      "architecture": "arm64",
+      "kernel_version": "6.1.0-28-arm64",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-12_6.1.0-28-arm64.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 81,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 89 files...\n\nProgress:    1.12\t\tUpdating caches for 89 files...\n\nProgress:    2.25\t\tUpdating caches for 89 files...\n\nProgress:    3.37\t\tUpdating caches for 89 files...\n\nProgress:    4.49\t\tUpdating caches for 89 files...\n\nProgress:    5.62\t\tUpdating caches for 89 files...\n\nProgress:    6.74\t\tUpdating caches for 89 files...\n\nProgress:    7.87\t\tUpdating caches for 89 files...\n\nProgress:    8.99\t\tUpdating caches for 89 files...\n\nProgress:   10.11\t\tUpdating cac",
+          "elapsed_s": 71.53,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 81,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 89 files...\n\nProgress:    1.12\t\tUpdating caches for 89 files...\n\nProgress:    2.25\t\tUpdating caches for 89 files...\n\nProgress:    3.37\t\tUpdating caches for 89 files...\n\nProgress:    4.49\t\tUpdating caches for 89 files...\n\nProgress:    5.62\t\tUpdating caches for 89 files...\n\nProgress:    6.74\t\tUpdating caches for 89 files...\n\nProgress:    7.87\t\tUpdating caches for 89 files...\n\nProgress:    8.99\t\tUpdating caches for 89 files...\n\nProgress:   10.11\t\tUpdating cac",
+          "elapsed_s": 82.06,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 141,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.78\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    1.17\t\tScanning LimeLayer using MultiSt",
+          "elapsed_s": 15.84,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 46,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 89 files...\n\nProgress:    1.12\t\tUpdating caches for 89 files...\n\nProgress:    2.25\t\tUpdating caches for 89 files...\n\nProgress:    3.37\t\tUpdating caches for 89 files...\n\nProgress:    4.49\t\tUpdating caches for 89 files...\n\nProgress:    5.62\t\tUpdating caches for 89 files...\n\nProgress:    6.74\t\tUpdating caches for 89 files...\n\nProgress:    7.87\t\tUpdating caches for 89 files...\n\nProgress:    8.99\t\tUpdating caches for 89 files...\n\nProgress:   10.11\t\tUpdating cac",
+          "elapsed_s": 89.76,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 349,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.78\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    1.17\t\tScanning LimeLayer using MultiSt",
+          "elapsed_s": 11.94,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 89 files...\n\nProgress:    1.12\t\tUpdating caches for 89 files...\n\nProgress:    2.25\t\tUpdating caches for 89 files...\n\nProgress:    3.37\t\tUpdating caches for 89 files...\n\nProgress:    4.49\t\tUpdating caches for 89 files...\n\nProgress:    5.62\t\tUpdating caches for 89 files...\n\nProgress:    6.74\t\tUpdating caches for 89 files...\n\nProgress:    7.87\t\tUpdating caches for 89 files...\n\nProgress:    8.99\t\tUpdating caches for 89 files...\n\nProgress:   10.11\t\tUpdating cac",
+          "elapsed_s": 98.08,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.78\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    1.17\t\tScanning LimeLayer using MultiSt",
+          "elapsed_s": 9.7,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 282,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.78\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    1.17\t\tScanning LimeLayer using MultiSt",
+          "elapsed_s": 14.95,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "fedora-40_6.8.5-301.fc40.aarch64",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-40_6.8.5-301.fc40.aarch64.lime",
+      "architecture": "arm64",
+      "kernel_version": "6.8.5-301.fc40.aarch64",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-40_6.8.5-301.fc40.aarch64.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.79\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\n",
+          "elapsed_s": 78.86,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.79\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\n",
+          "elapsed_s": 78.87,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.79\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\n",
+          "elapsed_s": 78.88,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.79\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\n",
+          "elapsed_s": 78.89,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.79\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    1.18\t\tScanning LimeLayer using MultiSt",
+          "elapsed_s": 6.54,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.79\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    1.18\t\tScanning LimeLayer using MultiSt",
+          "elapsed_s": 6.53,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.79\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    1.18\t\tScanning LimeLayer using MultiSt",
+          "elapsed_s": 6.59,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.79\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    1.18\t\tScanning LimeLayer using MultiSt",
+          "elapsed_s": 6.61,
+          "status": "crash"
+        }
+      ]
+    },
+    {
+      "dump_id": "fedora-40_6.8.5-301.fc40.x86_64",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-40_6.8.5-301.fc40.x86_64.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.8.5-301.fc40.x86_64",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-40_6.8.5-301.fc40.x86_64.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 79.52,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 6.82,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 86.43,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 6.67,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 6.76,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 93.73,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 5.38,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 99.58,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "fedora-41_6.11.4-301.fc41.x86_64",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-41_6.11.4-301.fc41.x86_64.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.11.4-301.fc41.x86_64",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-41_6.11.4-301.fc41.x86_64.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer usin",
+          "elapsed_s": 81.55,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 139,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer usin",
+          "elapsed_s": 82.83,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 139,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer usin",
+          "elapsed_s": 83.15,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 34,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer usin",
+          "elapsed_s": 91.25,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 478,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.58\t\tScanning LimeLay",
+          "elapsed_s": 9.66,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 3,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.58\t\tScanning LimeLay",
+          "elapsed_s": 6.46,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 261,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.58\t\tScanning LimeLay",
+          "elapsed_s": 18.3,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 608,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.28\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.54\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.80\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.06\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.58\t\tScanning LimeLay",
+          "elapsed_s": 17.25,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "opensuse-leap-15.6_6.4.0-150600.23-default",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/opensuse-leap-15.6_6.4.0-150600.23-default.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.4.0-150600.23-default",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/opensuse-leap-15.6_6.4.0-150600.23-default.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 19.44,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 20.15,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 20.19,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 20.38,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 4.03,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 3.73,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 4.15,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 4.27,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "opensuse-tumbleweed_6.14.0-1-default",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/opensuse-tumbleweed_6.14.0-1-default.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.14.0-1-default",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/opensuse-tumbleweed_6.14.0-1-default.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 19.5,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 19.92,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 20.03,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 20.03,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 3.35,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 2.96,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 3.63,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 3.59,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "rocky-9_5.14.0-427.el9",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/rocky-9_5.14.0-427.el9.lime",
+      "architecture": "x86_64",
+      "kernel_version": "5.14.0-427.el9",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/rocky-9_5.14.0-427.el9.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 73.64,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 73.96,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 74.36,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 75.04,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 6.91,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 6.96,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 6.16,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 6.96,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "ubuntu-18.04_4.15.0-213-generic",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-18.04_4.15.0-213-generic.lime",
+      "architecture": "x86_64",
+      "kernel_version": "4.15.0-213-generic",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-18.04_4.15.0-213-generic.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 52.15,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 102,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 52.22,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 102,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 52.33,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 55,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 56.73,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 321,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 11.12,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 9.97,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 209,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 15.43,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 509,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 15.26,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "ubuntu-20.04_5.4.0-216-generic",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-20.04_5.4.0-216-generic.lime",
+      "architecture": "x86_64",
+      "kernel_version": "5.4.0-216-generic",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-20.04_5.4.0-216-generic.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 110,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 83.82,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 83.98,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 110,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 84.23,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 55,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer usin",
+          "elapsed_s": 90.54,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 675,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 17.85,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 13.13,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 782,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 22.76,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 367,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 23.59,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "ubuntu-22.04-x86_5.15.0-173-generic",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04-x86_5.15.0-173-generic_lime.lime",
+      "architecture": "x86_64",
+      "kernel_version": "5.15.0-173-generic",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04-x86_5.15.0-173-generic.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 102,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer usin",
+          "elapsed_s": 25.08,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer usin",
+          "elapsed_s": 25.11,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 46,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer usin",
+          "elapsed_s": 25.15,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 102,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 1 files...\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer usin",
+          "elapsed_s": 25.21,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.07\t\tScanning LimeLay",
+          "elapsed_s": 2.26,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.07\t\tScanning LimeLay",
+          "elapsed_s": 2.69,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.07\t\tScanning LimeLay",
+          "elapsed_s": 2.85,
+          "status": "crash"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 0,
+          "returncode": 1,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.02\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.55\t\tScanning LimeLayer using BytesScanner\n\nProgress:    1.07\t\tScanning LimeLay",
+          "elapsed_s": 2.85,
+          "status": "crash"
+        }
+      ]
+    },
+    {
+      "dump_id": "ubuntu-22.04_5.15.0-131-generic",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04_5.15.0-131-generic.lime",
+      "architecture": "arm64",
+      "kernel_version": "5.15.0-131-generic",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04_5.15.0-131-generic.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 89 files...\n\nProgress:    1.12\t\tUpdating caches for 89 files...\n\nProgress:    2.25\t\tUpdating caches for 89 files...\n\nProgress:    3.37\t\tUpdating caches for 89 files...\n\nProgress:    4.49\t\tUpdating caches for 89 files...\n\nProgress:    5.62\t\tUpdating caches for 89 files...\n\nProgress:    6.74\t\tUpdating caches for 89 files...\n\nProgress:    7.87\t\tUpdating caches for 89 files...\n\nProgress:    8.99\t\tUpdating caches for 89 files...\n\nProgress:   10.11\t\tUpdating cac",
+          "elapsed_s": 96.73,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 102,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 89 files...\n\nProgress:    1.12\t\tUpdating caches for 89 files...\n\nProgress:    2.25\t\tUpdating caches for 89 files...\n\nProgress:    3.37\t\tUpdating caches for 89 files...\n\nProgress:    4.49\t\tUpdating caches for 89 files...\n\nProgress:    5.62\t\tUpdating caches for 89 files...\n\nProgress:    6.74\t\tUpdating caches for 89 files...\n\nProgress:    7.87\t\tUpdating caches for 89 files...\n\nProgress:    8.99\t\tUpdating caches for 89 files...\n\nProgress:   10.11\t\tUpdating cac",
+          "elapsed_s": 107.31,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 102,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 89 files...\n\nProgress:    1.12\t\tUpdating caches for 89 files...\n\nProgress:    2.25\t\tUpdating caches for 89 files...\n\nProgress:    3.37\t\tUpdating caches for 89 files...\n\nProgress:    4.49\t\tUpdating caches for 89 files...\n\nProgress:    5.62\t\tUpdating caches for 89 files...\n\nProgress:    6.74\t\tUpdating caches for 89 files...\n\nProgress:    7.87\t\tUpdating caches for 89 files...\n\nProgress:    8.99\t\tUpdating caches for 89 files...\n\nProgress:   10.11\t\tUpdating cac",
+          "elapsed_s": 116.51,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 199,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.78\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    1.17\t\tScanning LimeLayer using MultiSt",
+          "elapsed_s": 20.15,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 437,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.78\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    1.17\t\tScanning LimeLayer using MultiSt",
+          "elapsed_s": 14.99,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 53,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 89 files...\n\nProgress:    1.12\t\tUpdating caches for 89 files...\n\nProgress:    2.25\t\tUpdating caches for 89 files...\n\nProgress:    3.37\t\tUpdating caches for 89 files...\n\nProgress:    4.49\t\tUpdating caches for 89 files...\n\nProgress:    5.62\t\tUpdating caches for 89 files...\n\nProgress:    6.74\t\tUpdating caches for 89 files...\n\nProgress:    7.87\t\tUpdating caches for 89 files...\n\nProgress:    8.99\t\tUpdating caches for 89 files...\n\nProgress:   10.11\t\tUpdating cac",
+          "elapsed_s": 125.38,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.78\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    1.17\t\tScanning LimeLayer using MultiSt",
+          "elapsed_s": 12.3,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 393,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.00\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.20\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.39\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.59\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.78\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    0.98\t\tScanning LimeLayer using MultiStringScanner\n\nProgress:    1.17\t\tScanning LimeLayer using MultiSt",
+          "elapsed_s": 19.02,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "ubuntu-24.04_6.8.0-52-generic",
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-24.04_6.8.0-52-generic.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.8.0-52-generic",
+      "isf_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-24.04_6.8.0-52-generic.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 113,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 98.6,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 45,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 101.09,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 113,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 104.98,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 309,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 9.2,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tUpdating caches for 115 files...\n\nProgress:    0.87\t\tUpdating caches for 115 files...\n\nProgress:    1.74\t\tUpdating caches for 115 files...\n\nProgress:    2.61\t\tUpdating caches for 115 files...\n\nProgress:    3.48\t\tUpdating caches for 115 files...\n\nProgress:    4.35\t\tUpdating caches for 115 files...\n\nProgress:    5.22\t\tUpdating caches for 115 files...\n\nProgress:    6.09\t\tUpdating caches for 115 files...\n\nProgress:    6.96\t\tUpdating caches for 115 files...\n\nProgress:    7.83\t\tUpd",
+          "elapsed_s": 113.16,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 7.84,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 305,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 19.6,
+          "status": "ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 752,
+          "returncode": 0,
+          "stderr": "\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.00\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.01\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.17\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.32\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.48\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.63\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.79\t\tScanning LimeLayer using BytesScanner\n\nProgress:    0.95\t\tScanning LimeLay",
+          "elapsed_s": 18.4,
+          "status": "ok"
+        }
+      ]
+    }
+  ]
+}

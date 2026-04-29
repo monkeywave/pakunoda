@@ -17,11 +17,20 @@ from pathlib import Path
 from typing import Any
 
 
+_json_cache: dict[Path, dict[str, Any] | None] = {}
+
+
 def load_json(path: Path) -> dict[str, Any] | None:
-    """Load JSON file, return None if missing."""
+    """Load JSON file, return None if missing. Results are cached."""
+    resolved = path.resolve()
+    if resolved in _json_cache:
+        return _json_cache[resolved]
     if not path.exists():
+        _json_cache[resolved] = None
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    result = json.loads(path.read_text(encoding="utf-8"))
+    _json_cache[resolved] = result
+    return result
 
 
 def _tex_escape(s: str) -> str:

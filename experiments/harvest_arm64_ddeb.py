@@ -691,14 +691,38 @@ def _extract_banner_from_isf(isf_path: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _load_banner_cache(manifest_path: Path) -> dict[str, str]:
+    """Load banner strings from an existing manifest to avoid re-parsing ISFs.
+
+    Returns a dict mapping ISF filename to banner string.
+    """
+    if not manifest_path.exists():
+        return {}
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        return {
+            p["filename"]: p.get("banner", "")
+            for p in manifest.get("profiles", [])
+            if p.get("filename")
+        }
+    except (json.JSONDecodeError, OSError, KeyError) as exc:
+        logger.debug("Could not load banner cache from %s: %s", manifest_path, exc)
+        return {}
+
+
 def process_one_package(
     pkg: PackageInfo,
     isf_dir: Path,
     dwarf2json_bin: Path,
+    banner_cache: dict[str, str] | None = None,
 ) -> ProfileResult | None:
     """Orchestrate the full pipeline for a single DDEB package.
 
     download -> extract vmlinux -> dwarf2json -> compress -> cleanup
+
+    Args:
+        banner_cache: Optional dict mapping ISF filename to banner string,
+            used to avoid re-parsing ISF files on re-runs.
 
     Returns ProfileResult on success, None on failure.
     """
@@ -711,7 +735,11 @@ def process_one_package(
     # Skip if already generated
     if isf_xz_path.exists():
         logger.info("ISF already exists: %s, skipping", isf_xz_name)
-        banner = _extract_banner_from_isf(isf_xz_path)
+        # Use cached banner if available, avoiding expensive ISF re-parse
+        if banner_cache and isf_xz_name in banner_cache:
+            banner = banner_cache[isf_xz_name]
+        else:
+            banner = _extract_banner_from_isf(isf_xz_path)
         return ProfileResult(
             kernel_version=kernel_version,
             variant=variant,
@@ -1148,6 +1176,13 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     # Phase 2: Process each package sequentially
+    # Load cached banners from existing manifest to avoid re-parsing ISFs
+    banner_cache = _load_banner_cache(manifest_path)
+    if banner_cache:
+        logger.info(
+            "Loaded %d cached banners from existing manifest", len(banner_cache),
+        )
+
     results: list[ProfileResult] = []
     failures: list[str] = []
 
@@ -1155,7 +1190,7 @@ def main(argv: list[str] | None = None) -> None:
         kernel_version = _extract_kernel_version(pkg)
         print(f"\n[{i}/{len(all_packages)}] Processing {kernel_version} ({pkg.release})...")
 
-        result = process_one_package(pkg, output_dir, dwarf2json_bin)
+        result = process_one_package(pkg, output_dir, dwarf2json_bin, banner_cache)
 
         if result is not None:
             results.append(result)

@@ -53,6 +53,43 @@ def extract_patch_variant(kernel_version: str) -> str | None:
     return None
 
 
+_VERSION_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?")
+
+
+def parse_kernel_version_full(version_str: str) -> tuple[int, int, int]:
+    """Extract (major, minor, patch) from a kernel version string.
+
+    Examples::
+
+        "6.14.0-37-generic" -> (6, 14, 0)
+        "5.4.123"           -> (5, 4, 123)
+        "5.4"               -> (5, 4, 0)
+        ""                  -> (0, 0, 0)
+    """
+    if not version_str or not isinstance(version_str, str):
+        return (0, 0, 0)
+    match = _VERSION_RE.match(version_str.strip())
+    if not match:
+        return (0, 0, 0)
+    major = int(match.group(1))
+    minor = int(match.group(2))
+    patch = int(match.group(3)) if match.group(3) is not None else 0
+    return (major, minor, patch)
+
+
+def parse_kernel_version(version_str: str) -> tuple[int, int]:
+    """Extract (major, minor) from a kernel version string.
+
+    Examples::
+
+        "6.14.0-37-generic" -> (6, 14)
+        "5.4.123"           -> (5, 4)
+        ""                  -> (0, 0)
+    """
+    major, minor, _ = parse_kernel_version_full(version_str)
+    return (major, minor)
+
+
 def split_kernel_version(kernel_version: str) -> tuple[str, str | None]:
     """Split a kernel version into (base_version, patch_variant).
 
