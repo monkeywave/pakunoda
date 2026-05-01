@@ -964,9 +964,8 @@ class KallsymsScanner(Scanner):
                 if addresses is not None:
                     fast_symbols: dict[str, int] = {}
                     for idx, (sym_type, sym_name) in enumerate(all_decoded):
-                        if sym_name in VOL3_REQUIRED_SYMBOLS:
-                            if idx < len(addresses):
-                                fast_symbols[sym_name] = addresses[idx]
+                        if sym_name and idx < len(addresses) and addresses[idx] != 0:
+                            fast_symbols[sym_name] = addresses[idx]
                     if fast_symbols:
                         return fast_symbols
 
@@ -1097,12 +1096,11 @@ class KallsymsScanner(Scanner):
                     )
                     continue
 
-                # Build symbol dict with real addresses
+                # Build symbol dict with real addresses (emit ALL kallsyms)
                 symbols: dict[str, int] = {}
                 for idx, (sym_type, sym_name) in enumerate(all_decoded):
-                    if sym_name in VOL3_REQUIRED_SYMBOLS:
-                        if idx < len(addresses):
-                            symbols[sym_name] = addresses[idx]
+                    if sym_name and idx < len(addresses) and addresses[idx] != 0:
+                        symbols[sym_name] = addresses[idx]
 
                 if symbols:
                     if cache is not None:

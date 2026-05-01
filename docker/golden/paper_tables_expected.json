@@ -512,5 +512,22 @@
       "test_profiles": 2686,
       "train_profiles": 5901
     }
+  },
+  "table_plugin_coverage": {
+    "timestamp": "2026-04-29T20:20:13.842395+00:00",
+    "num_dumps": 20,
+    "overall_pass_rate": 0.79375,
+    "total_ok": 127,
+    "total_runs": 160,
+    "per_plugin": {
+      "linux.pslist.PsList": {"ok": 18, "total": 20, "rate": 0.9},
+      "linux.pstree.PsTree": {"ok": 18, "total": 20, "rate": 0.9},
+      "linux.lsmod.Lsmod": {"ok": 18, "total": 20, "rate": 0.9},
+      "linux.bash.Bash": {"ok": 17, "total": 20, "rate": 0.85},
+      "linux.sockstat.Sockstat": {"ok": 14, "total": 20, "rate": 0.7},
+      "linux.mountinfo.MountInfo": {"ok": 16, "total": 20, "rate": 0.8},
+      "linux.lsof.Lsof": {"ok": 16, "total": 20, "rate": 0.8},
+      "linux.check_modules.Check_modules": {"ok": 10, "total": 20, "rate": 0.5}
+    }
   }
 }

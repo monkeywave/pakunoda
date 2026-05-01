@@ -291,7 +291,15 @@ class Pipeline:
                         syms = best.metadata.get("symbols", {})
                         if isinstance(syms, dict):
                             symbols = syms
-                            logger.info("Found %d Vol3-relevant symbols", len(symbols))
+                            logger.info("Found %d kallsyms symbols", len(symbols))
+                            # Check that critical Vol3 symbols are present
+                            from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
+                            missing = [s for s in VOL3_REQUIRED_SYMBOLS if s not in symbols]
+                            if missing:
+                                logger.warning(
+                                    "%d Vol3-required symbols missing: %s",
+                                    len(missing), ", ".join(missing[:10]),
+                                )
                             # De-shift KASLR: Vol3 expects un-randomized addresses
                             stext = symbols.get("_stext") or symbols.get("_text")
                             if stext and arch is not None:
@@ -569,11 +577,10 @@ class Pipeline:
         t0 = time.monotonic()
         profile = self._select_profile_from_manifest(dump_version)
         if profile is None:
-            result.warnings.append(
-                f"No-BTF fallback: no profile found matching version "
-                f"'{dump_version}' in manifest."
+            # Secondary fallback: try closest profile + live kallsyms
+            return self._no_btf_best_effort_fallback(
+                dump, arch, config, result, dump_version,
             )
-            return None
 
         logger.info(
             "No-BTF fallback: selected profile '%s' (version %s, distro %s)",
@@ -606,6 +613,127 @@ class Pipeline:
             f"differ from the running kernel if CONFIG options differ."
         )
         return isf_dict
+
+    def _no_btf_best_effort_fallback(
+        self,
+        dump: "MemoryDump",
+        arch: "ArchDefinition | None",
+        config: "PakunodaConfig",
+        result: "PipelineResult",
+        dump_version: str,
+    ) -> dict[str, Any] | None:
+        """Secondary no-BTF fallback: closest profile types + live kallsyms.
+
+        When exact profile selection fails, this method:
+        1. Finds the closest profile (relaxed version matching)
+        2. Extracts live kallsyms symbols from the dump
+        3. Combines: profile types + live symbols + dump banner
+        """
+        logger.warning(
+            "No exact profile match for '%s' — attempting best-effort ISF",
+            dump_version,
+        )
+
+        # Find closest profile (relax major.minor requirement)
+        closest = self._select_closest_profile(dump_version)
+        if closest is None:
+            result.warnings.append(
+                f"No-BTF fallback: no profile found matching version "
+                f"'{dump_version}' in manifest (not even approximate)."
+            )
+            return None
+
+        isf_dict = self._load_profile_isf(closest)
+        if isf_dict is None:
+            return None
+
+        # Try extracting kallsyms from the dump for live symbols
+        try:
+            from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
+
+            ks = KallsymsScanner(banner_phys_hints=[], btf_phys_hints=[])
+            if ks.can_run(dump, arch):
+                ks_results = ks.scan(dump, arch, config)
+                if ks_results:
+                    syms = ks_results[0].metadata.get("symbols", {})
+                    if isinstance(syms, dict) and syms:
+                        # Replace profile symbols with live kallsyms
+                        from pakunoda.generators.known_symbols import get_symbol_type
+
+                        isf_dict["symbols"] = {
+                            name: {"address": addr, "type": get_symbol_type(name)}
+                            for name, addr in syms.items()
+                        }
+                        logger.info(
+                            "Best-effort ISF: %d live kallsyms symbols injected",
+                            len(syms),
+                        )
+        except Exception as exc:
+            logger.warning("Kallsyms extraction failed in best-effort: %s", exc)
+
+        # Stamp banner
+        if result.banner_bytes and "symbols" in isf_dict:
+            self._stamp_banner_constant_data(isf_dict, result.banner_bytes)
+
+        result.metadata["profile_selected"] = closest.get("filename", "?")
+        result.metadata["profile_version"] = closest.get("kernel_version", "?")
+        result.metadata["best_effort"] = True
+        result.warnings.append(
+            f"Best-effort ISF: types from approximate profile "
+            f"'{closest.get('kernel_version', '?')}', symbols from "
+            f"live kallsyms. Struct layouts may not be exact."
+        )
+        return isf_dict
+
+    def _select_closest_profile(
+        self, dump_version: str
+    ) -> dict[str, Any] | None:
+        """Find the closest profile even without major.minor match.
+
+        Relaxes _select_profile_from_manifest by scoring ALL profiles
+        based on version distance rather than requiring same X.Y.
+        """
+        import json
+
+        if not self._PROFILE_MANIFEST_PATH.exists():
+            return None
+
+        try:
+            with self._PROFILE_MANIFEST_PATH.open(encoding="utf-8") as f:
+                manifest = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            return None
+
+        profiles: list[dict[str, Any]] = manifest.get("profiles", [])
+        if not profiles:
+            return None
+
+        from pakunoda.core.version_utils import parse_kernel_version_full
+
+        dump_parts = parse_kernel_version_full(dump_version)
+        if dump_parts == (0, 0, 0):
+            return None
+
+        def version_distance(kv: str) -> float:
+            parts = parse_kernel_version_full(kv)
+            if parts == (0, 0, 0):
+                return float("inf")
+            return (
+                abs(dump_parts[0] - parts[0]) * 10000
+                + abs(dump_parts[1] - parts[1]) * 100
+                + abs(dump_parts[2] - parts[2])
+            )
+
+        closest = min(profiles, key=lambda p: version_distance(p.get("kernel_version", "")))
+        dist = version_distance(closest.get("kernel_version", ""))
+        if dist == float("inf"):
+            return None
+
+        logger.info(
+            "Closest profile: '%s' (distance %.0f from '%s')",
+            closest.get("kernel_version", "?"), dist, dump_version,
+        )
+        return closest
 
     def _select_profile_from_manifest(
         self, dump_version: str
