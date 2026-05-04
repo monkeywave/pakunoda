@@ -359,6 +359,12 @@ class Pipeline:
                                     sym_name, sym_addr,
                                 )
 
+            # Synthesize linux_banner symbol if kallsyms missed it.
+            # Vol3 only uses constant_data for profile matching, not the address.
+            if result.banner_bytes and "linux_banner" not in symbols:
+                symbols["linux_banner"] = 0
+                logger.info("Synthesized linux_banner symbol (kallsyms missed it)")
+
             # Step 6: Generate ISF (arch guaranteed non-None by _discovery_wave)
             t0 = time.monotonic()
             assert arch is not None

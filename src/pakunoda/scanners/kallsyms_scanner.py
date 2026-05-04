@@ -1018,14 +1018,15 @@ class KallsymsScanner(Scanner):
         if markers_estimated_num_syms > 0:
             # Markers-based direct lookup: only test offsets whose
             # u32 value is within the expected range.
-            # Since num_syms = markers_count * 256 (±255), the range
-            # is very narrow — typically only a few hits in 8MB.
+            # Use ±10% margin to tolerate marker miscounting on older kernels
+            # (e.g. debian-10 miscounts by +57 blocks, ubuntu-18.04 by -125).
+            margin = max(markers_estimated_num_syms // 10, 512)
             num_syms_min_expected = max(
-                markers_estimated_num_syms - 255,
+                markers_estimated_num_syms - margin,
                 config.kallsyms_num_syms_min,
             )
             num_syms_max_expected = min(
-                markers_estimated_num_syms,
+                markers_estimated_num_syms + margin,
                 config.kallsyms_num_syms_max,
             )
         else:
@@ -1102,6 +1103,16 @@ class KallsymsScanner(Scanner):
                 )
                 all_decoded = decoded + remaining
 
+                # Cross-validate: decoded count should be close to num_syms.
+                # A large gap indicates num_syms is wrong (marker miscounting).
+                if len(all_decoded) < num_syms * 0.90:
+                    logger.debug(
+                        "num_syms=%d but only decoded %d symbols (%.0f%%) — skipping",
+                        num_syms, len(all_decoded),
+                        100 * len(all_decoded) / num_syms,
+                    )
+                    continue
+
                 # Try new layout first (kernel 6.4+): addresses AFTER
                 # token_index.  Pass markers estimate for direct lookup.
                 addresses = None
@@ -1126,6 +1137,29 @@ class KallsymsScanner(Scanner):
                         num_syms, try_offset,
                     )
                     continue
+
+                # Sanity gate: verify _stext address is in kernel VA range.
+                # Catches misaligned address tables from wrong num_syms.
+                stext_idx = next(
+                    (i for i, (_, n) in enumerate(all_decoded) if n == "_stext"),
+                    None,
+                )
+                if stext_idx is not None and stext_idx < len(addresses):
+                    stext_addr = addresses[stext_idx]
+                    if not arch.is_kernel_va(stext_addr):
+                        logger.debug(
+                            "num_syms=%d: _stext addr %#x outside kernel VA — skipping",
+                            num_syms, stext_addr,
+                        )
+                        continue
+
+                if len(addresses) < len(all_decoded):
+                    logger.warning(
+                        "Address array (%d) shorter than decoded symbols (%d) "
+                        "— %d tail symbols will lack addresses",
+                        len(addresses), len(all_decoded),
+                        len(all_decoded) - len(addresses),
+                    )
 
                 symbols: dict[str, int] = {}
                 for idx, (sym_type, sym_name) in enumerate(all_decoded):
@@ -1297,7 +1331,11 @@ class KallsymsScanner(Scanner):
                 candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
                 if candidate_rb >= kernel_va_min and candidate_rb != all_ones:
                     relative_base = candidate_rb
-                    actual_num_syms = rb_offset // 4
+                    # Use candidate_n directly, NOT rb_offset // 4.
+                    # rb_offset includes pointer-alignment padding, so
+                    # rb_offset // 4 can be larger than the real symbol
+                    # count on ARM64 (pointer_size=8) when N is odd.
+                    actual_num_syms = candidate_n
                     logger.info(
                         "Forward table: direct lookup via markers, "
                         "num_syms=%d, relative_base=%#x",
@@ -1315,7 +1353,7 @@ class KallsymsScanner(Scanner):
                 candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
                 if candidate_rb >= kernel_va_min and candidate_rb != all_ones:
                     relative_base = candidate_rb
-                    actual_num_syms = rb_offset // 4
+                    actual_num_syms = num_syms
                     logger.info(
                         "Forward table: direct lookup via num_syms, "
                         "num_syms=%d, relative_base=%#x",
@@ -1349,11 +1387,29 @@ class KallsymsScanner(Scanner):
         if relative_base is None or actual_num_syms == 0:
             return None
 
-        # Read all offsets
-        if actual_num_syms * 4 > len(data):
+        # Cross-validate: if the caller provided num_syms (from backward walk)
+        # and our actual_num_syms disagrees significantly, reject.  A small
+        # difference (±1) is expected due to pointer-alignment rounding, but
+        # a large gap means we found a false-positive relative_base (common
+        # on pre-6.2 kernels where the forward table doesn't exist).
+        if num_syms > 0 and abs(actual_num_syms - num_syms) > 1:
+            logger.debug(
+                "Forward table: actual_num_syms=%d vs caller num_syms=%d "
+                "(delta=%d) — rejecting false-positive relative_base",
+                actual_num_syms, num_syms,
+                actual_num_syms - num_syms,
+            )
+            return None
+
+        # Use the caller's num_syms when available: it comes from the
+        # kallsyms_num_syms field and matches the decoded symbol count.
+        # actual_num_syms is derived from offset/alignment arithmetic and
+        # can be off by 1 on ARM64 (pointer_size=8, odd symbol count).
+        read_count = num_syms if num_syms > 0 else actual_num_syms
+        if read_count * 4 > len(data):
             return None
         offsets = list(struct.unpack_from(
-            f"{endian}{actual_num_syms}i", data, 0
+            f"{endian}{read_count}i", data, 0
         ))
 
         # Resolve offsets → virtual addresses (arch-aware)
