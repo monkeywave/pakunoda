@@ -301,10 +301,9 @@ class Pipeline:
                                     len(missing), ", ".join(missing[:10]),
                                 )
                             # De-shift KASLR: Vol3 expects un-randomized addresses
-                            stext = symbols.get("_stext") or symbols.get("_text")
-                            if stext and arch is not None:
-                                kaslr_shift = stext - arch.default_stext
-                                if kaslr_shift > 0 and kaslr_shift % (2 * 1024 * 1024) == 0:
+                            if arch is not None:
+                                kaslr_shift = arch.compute_kaslr_shift(symbols)
+                                if kaslr_shift > 0:
                                     symbols = {k: v - kaslr_shift for k, v in symbols.items()}
                                     logger.info("De-shifted KASLR offset: 0x%x", kaslr_shift)
                     else:

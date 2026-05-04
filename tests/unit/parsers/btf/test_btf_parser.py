@@ -202,14 +202,15 @@ class TestBTFParser:
         assert resolved.kind == BTFKind.VOID
 
     def test_anonymous_member_naming(self) -> None:
-        """Members with name_off=0 should get __anon_ synthetic names."""
+        """Members with name_off=0 should get unnamed_field_N synthetic names."""
         strings = b"\x00s\x00"
         type_data = _make_btf_type(1, 4, 1, 4)  # STRUCT, 1 member
         type_data += struct.pack("<III", 0, 0, 0)  # anon member
         blob = _make_btf_blob(type_data, strings)
         parser = BTFParser()
         table = parser.parse(blob)
-        assert table[1].members[0].name.startswith("__anon_")
+        assert table[1].members[0].name == "unnamed_field_0"
+        assert table[1].members[0].is_anonymous is True
 
     def test_fwd_type(self) -> None:
         strings = b"\x00fwd_struct\x00"

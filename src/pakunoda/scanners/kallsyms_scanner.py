@@ -25,6 +25,7 @@ Fixes from prototype:
 from __future__ import annotations
 
 import logging
+import re as _re
 import struct
 
 from collections.abc import Callable, Sequence
@@ -112,6 +113,35 @@ def _kernel_va_min(arch: ArchDefinition) -> int:
 def _all_ones(pointer_size: int) -> int:
     """Return the all-ones value for the given pointer size (implausible VA)."""
     return (1 << (pointer_size * 8)) - 1
+
+
+# Symbol type chars for global/exported symbols only
+_EMIT_SYMBOL_TYPES = frozenset("TDBRAW")
+
+# Safety net: always emit Vol3-required symbols regardless of type
+_VOL3_REQUIRED_SET = frozenset(VOL3_REQUIRED_SYMBOLS)
+
+# Compiler-generated junk patterns to exclude
+_JUNK_SYMBOL_RE = _re.compile(
+    r"^\.L"           # GCC local labels: .LC0, .L1, .LANCHOR0
+    r"|^\.E_"         # GCC exception labels
+    r"|^__pfx_"       # x86 prefix padding (kernel 6.2+)
+    r"|^__cfi_"       # CFI jump table entries
+    r"|^\$[a-z]$"     # ARM mapping symbols: $a, $d, $t, $x
+    r"|^[0-9]+$"      # Purely numeric (debug artifacts)
+    r"|^.?$"          # Empty or single-char names
+)
+
+
+def _should_emit_symbol(sym_type: str, sym_name: str) -> bool:
+    """Return True if a kallsyms symbol should appear in ISF output."""
+    if sym_name in _VOL3_REQUIRED_SET:
+        return True
+    if sym_type.upper() not in _EMIT_SYMBOL_TYPES:
+        return False
+    if _JUNK_SYMBOL_RE.search(sym_name):
+        return False
+    return True
 
 
 class KallsymsScanner(Scanner):
@@ -965,7 +995,8 @@ class KallsymsScanner(Scanner):
                     fast_symbols: dict[str, int] = {}
                     for idx, (sym_type, sym_name) in enumerate(all_decoded):
                         if sym_name and idx < len(addresses) and addresses[idx] != 0:
-                            fast_symbols[sym_name] = addresses[idx]
+                            if _should_emit_symbol(sym_type, sym_name):
+                                fast_symbols[sym_name] = addresses[idx]
                     if fast_symbols:
                         return fast_symbols
 
@@ -1096,11 +1127,11 @@ class KallsymsScanner(Scanner):
                     )
                     continue
 
-                # Build symbol dict with real addresses (emit ALL kallsyms)
                 symbols: dict[str, int] = {}
                 for idx, (sym_type, sym_name) in enumerate(all_decoded):
                     if sym_name and idx < len(addresses) and addresses[idx] != 0:
-                        symbols[sym_name] = addresses[idx]
+                        if _should_emit_symbol(sym_type, sym_name):
+                            symbols[sym_name] = addresses[idx]
 
                 if symbols:
                     if cache is not None:

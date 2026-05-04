@@ -43,6 +43,7 @@ class BTFMember:
     type_id: int
     bit_offset: int
     bit_size: int = 0  # 0 = not a bitfield
+    is_anonymous: bool = False  # True if member was originally unnamed
 
 
 @dataclass
@@ -287,6 +288,7 @@ class BTFParser:
                 if pos + skip > len(type_section):
                     logger.warning("STRUCT/UNION type_id %d: members overflow", type_id)
                     break
+                anon_counter = 0
                 for _ in range(vlen):
                     m_name_off, m_type, m_offset = struct.unpack_from(
                         f"{self._endian}III", type_section, pos
@@ -300,13 +302,17 @@ class BTFParser:
                     else:
                         bit_offset = m_offset
                         bit_size = 0
+                    is_anon = False
                     if not member_name:
-                        member_name = f"__anon_{m_type}"
+                        member_name = f"unnamed_field_{anon_counter}"
+                        anon_counter += 1
+                        is_anon = True
                     t.members.append(BTFMember(
                         name=member_name,
                         type_id=m_type,
                         bit_offset=bit_offset,
                         bit_size=bit_size,
+                        is_anonymous=is_anon,
                     ))
 
             elif kind == BTFKind.ENUM:

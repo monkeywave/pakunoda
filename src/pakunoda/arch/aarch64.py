@@ -70,6 +70,49 @@ class AArch64Arch(ArchDefinition):
         # VA_BITS=48 layout
         return (0xFFFF_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
+    # Known KIMAGE_VADDR values (link-time _text address, no KASLR)
+    _KIMAGE_VADDR_CANDIDATES = (
+        0xFFFF_8000_0800_0000,  # VA_BITS=48, pre-6.6 kernels
+        0xFFFF_8000_8000_0000,  # VA_BITS=48, post-6.6 kernels
+    )
+    _TEXT_OFFSET = 0x10000  # Offset from _text to _stext
+
+    @property
+    def default_stext(self) -> int:
+        """Default _stext for VA_BITS=48, post-6.6 kernel (most common)."""
+        return 0xFFFF_8000_8001_0000
+
+    def compute_kaslr_shift(self, symbols: dict[str, int]) -> int:
+        """Compute KASLR shift for ARM64.
+
+        Tries multiple KIMAGE_VADDR candidates and accepts the first
+        that gives a positive, alignment-valid offset.
+        """
+        alignment = self.kaslr_alignment
+
+        # Prefer _text: sits at exactly KIMAGE_VADDR + kaslr_offset
+        text = symbols.get("_text")
+        if text is not None:
+            for kimage_vaddr in self._KIMAGE_VADDR_CANDIDATES:
+                shift = text - kimage_vaddr
+                if shift == 0:
+                    return 0  # No KASLR
+                if shift > 0 and shift % alignment == 0:
+                    return shift
+
+        # Fallback: use _stext with TEXT_OFFSET correction
+        stext = symbols.get("_stext")
+        if stext is not None:
+            inferred_text = stext - self._TEXT_OFFSET
+            for kimage_vaddr in self._KIMAGE_VADDR_CANDIDATES:
+                shift = inferred_text - kimage_vaddr
+                if shift == 0:
+                    return 0
+                if shift > 0 and shift % alignment == 0:
+                    return shift
+
+        return 0
+
     def mask_pointer(self, value: int) -> int:
         """Canonicalize an ARM64 kernel pointer by reapplying the kernel sign extension.
 

@@ -50,13 +50,21 @@ KNOWN_SYMBOL_TYPES: dict[str, dict[str, Any]] = {
     # CPU
     "__per_cpu_offset": {"kind": "array", "subtype": {"kind": "base", "name": "long unsigned int"}, "count": 1},
     # Kernel text
-    "linux_banner": {"kind": "base", "name": "char"},
+    "linux_banner": {"kind": "array", "subtype": {"kind": "base", "name": "char"}, "count": 0},
     "_text": {"kind": "base", "name": "void"},
     "_etext": {"kind": "base", "name": "void"},
     "_stext": {"kind": "base", "name": "void"},
     # Security
     "sysctl_table_root": {"kind": "struct", "name": "ctl_table_root"},
     "idt_table": {"kind": "struct", "name": "gate_struct"},
+    # Module introspection (Vol3 check_modules needs typed access)
+    "module_kset": {"kind": "pointer", "subtype": {"kind": "struct", "name": "kset"}},
+    # Module tainting (Vol3 tainting.py iterates this array)
+    "taint_flags": {
+        "kind": "array",
+        "subtype": {"kind": "struct", "name": "taint_flag"},
+        "count": 32,
+    },
 }
 
 

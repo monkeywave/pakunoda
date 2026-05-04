@@ -145,6 +145,25 @@ class ArchDefinition(ABC):
         """Whether this arch uses ABSOLUTE_PERCPU kallsyms encoding."""
         return False
 
+    @property
+    def kaslr_alignment(self) -> int:
+        """KASLR randomization alignment in bytes (default 2 MB)."""
+        return 2 * 1024 * 1024
+
+    def compute_kaslr_shift(self, symbols: dict[str, int]) -> int:
+        """Compute the KASLR shift from runtime symbol addresses.
+
+        Returns the KASLR offset (>= 0) if detectable, or 0 if no shift
+        is detected or the values are not plausible.
+        """
+        stext = symbols.get("_stext") or symbols.get("_text")
+        if stext is None:
+            return 0
+        shift = stext - self.default_stext
+        if shift > 0 and shift % self.kaslr_alignment == 0:
+            return shift
+        return 0
+
     def btf_magic_bytes(self) -> bytes:
         """BTF magic (0xEB9F) in this architecture's byte order."""
         return struct.pack(f"{self.endianness.value}H", 0xEB9F)

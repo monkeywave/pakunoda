@@ -16,6 +16,7 @@ Fixes from prototype:
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 from typing import Any
 
@@ -34,6 +35,7 @@ from pakunoda.parsers.btf.parser import BTFTypeTable
 logger = logging.getLogger(__name__)
 
 MAX_RESOLVE_DEPTH = 32
+_VOID_TYPE: dict[str, str] = {"kind": "base", "name": "void"}
 
 
 class ISFGenerator:
@@ -63,6 +65,7 @@ class ISFGenerator:
 
         # 2. User types (structs + unions)
         self._emit_user_types(store)
+        self._emit_typedef_user_types(store)
         self._emit_vol3_type_aliases(store)
 
         # 3. Enums
@@ -75,6 +78,10 @@ class ISFGenerator:
         store.metadata = {
             "format": ISF_FORMAT_VERSION,
             "producer": {"name": "pakunoda", "version": "0.1.0"},
+            "linux": {
+                "symbols": [{"kind": "system-map", "name": "kallsyms"}],
+                "types": [{"kind": "dwarf", "name": "vmlinux_btf"}],
+            },
         }
 
         logger.info(
@@ -151,8 +158,7 @@ class ISFGenerator:
             if t.kind not in (BTFKind.STRUCT, BTFKind.UNION):
                 continue
 
-            anon_prefix = "__anon_struct_" if t.kind == BTFKind.STRUCT else "__anon_union_"
-            name = t.name or f"{anon_prefix}{type_id}"
+            name = t.name or self._anon_type_name(type_id)
 
             # Deduplication: prefer definition with more members over FWD
             existing = store.user_types.get(name)
@@ -184,6 +190,8 @@ class ISFGenerator:
                         "type": field_desc,
                         "offset": byte_offset,
                     }
+                if m.is_anonymous:
+                    fields[m.name]["anonymous"] = True
 
             store.user_types[name] = {
                 "kind": kind_str,
@@ -207,6 +215,36 @@ class ISFGenerator:
         "module_sect_attr": "module_sect_attrs",
     }
 
+    def _emit_typedef_user_types(self, store: TypeStore) -> None:
+        """Emit TYPEDEF aliases as separate user_types/enum entries.
+
+        For each BTF TYPEDEF that resolves to a STRUCT/UNION, emit the
+        typedef name as a user_types entry with the same definition.
+        This matches dwarf2json behavior where both 'atomic' and
+        'atomic_t' appear as separate user_types entries.
+        """
+        for t in self._btf.types:
+            if t.kind != BTFKind.TYPEDEF or not t.name:
+                continue
+
+            resolved = self._btf.resolve_type(t.type_id)
+
+            if resolved.kind in (BTFKind.STRUCT, BTFKind.UNION):
+                if t.name in store.user_types:
+                    continue
+                resolved_name = resolved.name or self._anon_type_name(resolved.id)
+                source = store.user_types.get(resolved_name)
+                if source is not None:
+                    store.user_types[t.name] = dict(source)
+
+            elif resolved.kind in (BTFKind.ENUM, BTFKind.ENUM64):
+                if t.name in store.enums:
+                    continue
+                resolved_name = resolved.name or self._anon_type_name(resolved.id)
+                source = store.enums.get(resolved_name)
+                if source is not None:
+                    store.enums[t.name] = dict(source)
+
     def _emit_vol3_type_aliases(self, store: TypeStore) -> None:
         """Add aliases for kernel types that Vol3 expects under older names."""
         for alias, source in self._VOL3_TYPE_ALIASES.items():
@@ -219,13 +257,17 @@ class ISFGenerator:
             if t.kind not in (BTFKind.ENUM, BTFKind.ENUM64):
                 continue
 
-            name = t.name or f"__anon_enum_{type_id}"
+            name = t.name or self._anon_type_name(type_id)
 
             constants: dict[str, int] = {}
             for v in t.values:
                 constants[v.name] = v.value
 
-            base = "long" if t.kind == BTFKind.ENUM64 else "unsigned int"
+            signed = bool(t.kflag)
+            if t.kind == BTFKind.ENUM64:
+                base = "long long int" if signed else "long long unsigned int"
+            else:
+                base = "int" if signed else "unsigned int"
 
             store.enums[name] = {
                 "size": t.size,
@@ -233,12 +275,32 @@ class ISFGenerator:
                 "constants": constants,
             }
 
+    def _resolve_symbol_type_from_btf(
+        self, sym_name: str
+    ) -> dict[str, Any] | None:
+        """Try to resolve a symbol's type from BTF FUNC/VAR entries.
+
+        Returns the ISF type descriptor if the symbol matches a BTF VAR,
+        or None if not found or if it's a FUNC (dwarf2json uses void for
+        functions, so we follow suit).
+        """
+        entries = self._btf.get_by_name(sym_name)
+        for entry in entries:
+            if entry.kind == BTFKind.VAR:
+                return self._make_type_descriptor(entry.type_id)
+        return None
+
     def _emit_symbols(self, store: TypeStore) -> None:
-        """Emit symbols from kallsyms with type descriptors from known_symbols."""
+        """Emit symbols from kallsyms with type descriptors."""
         for name, addr in self._symbols.items():
+            sym_type = get_symbol_type(name)
+            if sym_type == _VOID_TYPE:
+                btf_type = self._resolve_symbol_type_from_btf(name)
+                if btf_type is not None:
+                    sym_type = btf_type
             entry: dict[str, Any] = {
                 "address": addr,
-                "type": get_symbol_type(name),
+                "type": sym_type,
             }
             # linux_banner: add constant_data for Volatility 3 banner matching
             if name == "linux_banner" and self._banner_bytes:
@@ -247,6 +309,23 @@ class ISFGenerator:
                 ).decode("ascii")
 
             store.symbols[name] = entry
+
+    def _anon_type_name(self, type_id: int) -> str:
+        """Generate a deterministic name for an anonymous struct/union/enum."""
+        t = self._btf[type_id]
+        h = hashlib.sha1()
+        h.update(t.kind.name.encode())
+        h.update(t.size.to_bytes(4, "little"))
+        for m in t.members:
+            h.update(m.name.encode())
+            h.update(m.type_id.to_bytes(4, "little"))
+            h.update(m.bit_offset.to_bytes(4, "little"))
+            h.update(m.bit_size.to_bytes(4, "little"))
+        for v in t.values:
+            val_bytes = v.value.to_bytes(8, "little", signed=(v.value < 0))
+            h.update(v.name.encode())
+            h.update(val_bytes)
+        return f"unnamed_{h.hexdigest()[:16]}"
 
     def _make_type_descriptor(
         self, type_id: int, depth: int = 0
@@ -281,11 +360,11 @@ class ISFGenerator:
             subtype = self._make_type_descriptor(t.elem_type, depth + 1)
             result = {"kind": "array", "subtype": subtype, "count": t.nelems}
         elif t.kind == BTFKind.STRUCT:
-            result = {"kind": "struct", "name": t.name or f"__anon_struct_{type_id}"}
+            result = {"kind": "struct", "name": t.name or self._anon_type_name(type_id)}
         elif t.kind == BTFKind.UNION:
-            result = {"kind": "union", "name": t.name or f"__anon_union_{type_id}"}
+            result = {"kind": "union", "name": t.name or self._anon_type_name(type_id)}
         elif t.kind in (BTFKind.ENUM, BTFKind.ENUM64):
-            result = {"kind": "enum", "name": t.name or f"__anon_enum_{type_id}"}
+            result = {"kind": "enum", "name": t.name or self._anon_type_name(type_id)}
         elif t.kind == BTFKind.FWD:
             fwd_kind = "union" if t.kflag else "struct"
             result = {"kind": fwd_kind, "name": t.name or f"__fwd_{type_id}"}

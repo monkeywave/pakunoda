@@ -179,12 +179,18 @@ def run_vol3_plugin(
         )
         elapsed = round(time.monotonic() - t0, 2)
 
+        # Filter progress lines from stderr to preserve real error messages.
+        stderr_filtered = "\n".join(
+            line for line in result.stderr.splitlines()
+            if not line.strip().startswith("Progress:")
+        ).strip()[:1000]
+
         if result.returncode != 0:
             return _make_run(
                 plugin,
                 row_count=0,
                 returncode=result.returncode,
-                stderr=result.stderr[:500],
+                stderr=stderr_filtered,
                 elapsed_s=elapsed,
                 status="crash",
             )
@@ -196,7 +202,7 @@ def run_vol3_plugin(
             plugin,
             row_count=row_count,
             returncode=0,
-            stderr=result.stderr[:500] if result.stderr else "",
+            stderr=stderr_filtered,
             elapsed_s=elapsed,
             status=status,
         )
@@ -319,26 +325,19 @@ def evaluate_dump(
 
     runs: list[PluginRun] = []
     try:
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            futures = {
-                executor.submit(
-                    run_vol3_plugin,
-                    tmp_dir,
-                    entry.dump_path,
-                    plugin,
-                    entry.architecture,
-                    timeout,
-                ): plugin
-                for plugin in plugins
-            }
-            for future in as_completed(futures):
-                run = future.result()
-                print(
-                    f"  {entry.dump_id} | {run.plugin} ... "
-                    f"{run.status} ({run.row_count} rows, {run.elapsed_s:.1f}s)",
-                    file=sys.stderr,
-                )
-                runs.append(run)
+        # Run plugins sequentially to avoid sqlite3 cache lock contention.
+        # Parallel execution caused non-deterministic "database is locked"
+        # crashes that masked real ISF issues.
+        for plugin in plugins:
+            run = run_vol3_plugin(
+                tmp_dir, entry.dump_path, plugin, entry.architecture, timeout,
+            )
+            print(
+                f"  {entry.dump_id} | {run.plugin} ... "
+                f"{run.status} ({run.row_count} rows, {run.elapsed_s:.1f}s)",
+                file=sys.stderr,
+            )
+            runs.append(run)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -487,6 +486,18 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _clear_vol3_cache() -> None:
+    """Remove Vol3 identifier cache to prevent stale ISF matching."""
+    cache_paths = [
+        Path.home() / ".cache" / "volatility3" / "identifier_cache.sqlite3",
+        Path.home() / ".cache" / "volatility3" / "identifier_cache.sqlite3-journal",
+    ]
+    for p in cache_paths:
+        if p.exists():
+            p.unlink()
+            print(f"  Cleared {p}", file=sys.stderr)
+
+
 def main() -> None:
     args = parse_args()
     plugins = args.plugins if args.plugins else PLUGINS
@@ -494,6 +505,9 @@ def main() -> None:
     dumps_dir = args.dumps_dir.resolve()
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    print("Clearing Vol3 identifier cache ...", file=sys.stderr)
+    _clear_vol3_cache()
 
     print(f"Discovering dumps in {dumps_dir} (ISF suffix: {args.isf_suffix}) ...", file=sys.stderr)
     entries = discover_dumps(dumps_dir, isf_suffix=args.isf_suffix)
