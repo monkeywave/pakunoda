@@ -1167,10 +1167,12 @@ class KallsymsScanner(Scanner):
                         if _should_emit_symbol(sym_type, sym_name):
                             symbols[sym_name] = addresses[idx]
 
-                if symbols:
-                    if cache is not None:
-                        cache[token_table_phys] = symbols
-                    return symbols
+                if not symbols:
+                    continue
+
+                if cache is not None:
+                    cache[token_table_phys] = symbols
+                return symbols
 
         if cache is not None:
             cache[token_table_phys] = None
@@ -1383,6 +1385,54 @@ class KallsymsScanner(Scanner):
                     actual_num_syms, relative_base,
                 )
                 break
+
+        # --- Strategy 4: Infer relative_base from arch defaults ---
+        # On ARM64 with KASLR, relative_base may be stored as 0 in memory
+        # because boot-time relocations don't persist to .rodata.  If the
+        # offsets look valid (monotonically increasing i32), use the arch's
+        # default _text address as relative_base.
+        if relative_base is None and num_syms > 0:
+            # Check if data contains plausible relative offsets
+            sample_n = min(32, num_syms)
+            mid_off = (num_syms // 2) * 4
+            if mid_off + sample_n * 4 <= len(data):
+                sample = list(struct.unpack_from(
+                    f"{endian}{sample_n}i", data, mid_off
+                ))
+                # Valid offsets should be positive and monotonically increasing
+                mono_increasing = all(
+                    sample[i] < sample[i + 1] for i in range(len(sample) - 1)
+                )
+                all_positive = all(0 <= s < _MAX_RELATIVE_OFFSET for s in sample)
+                if mono_increasing and all_positive:
+                    # Try each KIMAGE_VADDR candidate if ARM64, else default_stext
+                    candidates = getattr(arch, '_KIMAGE_VADDR_CANDIDATES', None)
+                    if candidates:
+                        for kimage in candidates:
+                            test_resolved = [(kimage + (o & 0xFFFF_FFFF)) & _all_ones(pointer_size) for o in sample]
+                            in_kernel = sum(1 for a in test_resolved if a >= kernel_va_min)
+                            if in_kernel >= sample_n * 3 // 4:
+                                relative_base = kimage
+                                actual_num_syms = num_syms
+                                logger.info(
+                                    "Forward table: inferred relative_base=%#x from arch "
+                                    "defaults (stored value was 0), num_syms=%d",
+                                    relative_base, actual_num_syms,
+                                )
+                                break
+                    if relative_base is None:
+                        # Generic fallback: try arch.default_kernel_base
+                        test_base = arch.default_kernel_base
+                        test_resolved = [(test_base + (o & 0xFFFF_FFFF)) & _all_ones(pointer_size) for o in sample]
+                        in_kernel = sum(1 for a in test_resolved if a >= kernel_va_min)
+                        if in_kernel >= sample_n * 3 // 4:
+                            relative_base = test_base
+                            actual_num_syms = num_syms
+                            logger.info(
+                                "Forward table: inferred relative_base=%#x from "
+                                "default_kernel_base, num_syms=%d",
+                                relative_base, actual_num_syms,
+                            )
 
         if relative_base is None or actual_num_syms == 0:
             return None
