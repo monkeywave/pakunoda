@@ -66,6 +66,12 @@ class X86_64Arch(ArchDefinition):
                 alignment=4,
                 description="extended KASLR region (256MB-1GB)",
             ),
+            ScanRegion(
+                start=0x4000_0000,
+                end=0x8000_0000,
+                alignment=4,
+                description="high-RAM KASLR region (1GB-2GB)",
+            ),
         )
 
     @property

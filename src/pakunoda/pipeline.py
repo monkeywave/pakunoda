@@ -415,7 +415,15 @@ class Pipeline:
         result.scan_results.extend(banner_results)
 
         if banner_results:
-            banner_results.sort(key=lambda r: r.confidence, reverse=True)
+            banner_results.sort(
+                key=lambda r: (
+                    r.confidence,
+                    "has_build_number" in r.evidence,
+                    "has_timestamp" in r.evidence,
+                    "clean_termination" in r.evidence,
+                ),
+                reverse=True,
+            )
             best_banner = banner_results[0]
             banner_text = best_banner.metadata.get("banner_text", "")
             result.banner_bytes = best_banner.data
@@ -604,6 +612,47 @@ class Pipeline:
 
         result.timings["no_btf_profile_select"] = time.monotonic() - t0
 
+        # Try extracting live kallsyms to replace profile's static symbols.
+        # Profile symbols have addresses from a reference vmlinux which may
+        # differ from the running kernel (different patch version, KASLR).
+        try:
+            from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
+            from pakunoda.generators.known_symbols import get_symbol_type
+
+            banner_hints = [
+                sr.offset for sr in result.scan_results
+                if sr.scanner_name == "linux_banner"
+            ]
+            ks = KallsymsScanner(
+                banner_phys_hints=banner_hints, btf_phys_hints=[]
+            )
+            if ks.can_run(dump, arch):
+                ks_results = ks.scan(dump, arch, config)
+                if ks_results:
+                    syms = ks_results[0].metadata.get("symbols", {})
+                    if isinstance(syms, dict) and syms:
+                        # De-shift KASLR: Vol3 expects base addresses
+                        if arch is not None:
+                            kaslr_shift = arch.compute_kaslr_shift(syms)
+                            if kaslr_shift > 0:
+                                syms = {
+                                    k: v - kaslr_shift for k, v in syms.items()
+                                }
+                                logger.info(
+                                    "De-shifted KASLR offset: 0x%x", kaslr_shift
+                                )
+                        isf_dict["symbols"] = {
+                            name: {"address": addr, "type": get_symbol_type(name)}
+                            for name, addr in syms.items()
+                        }
+                        logger.info(
+                            "No-BTF profile: %d live kallsyms symbols injected "
+                            "(replacing profile addresses)",
+                            len(syms),
+                        )
+        except Exception as exc:
+            logger.warning("Kallsyms extraction in profile path failed: %s", exc)
+
         # Stamp the dump's actual banner as constant_data so Vol3 can
         # match this ISF to the dump via linux_banner.
         if result.banner_bytes and "symbols" in isf_dict:
@@ -652,16 +701,35 @@ class Pipeline:
         if isf_dict is None:
             return None
 
-        # Try extracting kallsyms from the dump for live symbols
+        # Try extracting kallsyms from the dump for live symbols.
+        # Pass banner offsets as hints so the scanner searches near the
+        # actual kernel .rodata (which may be outside the default scan
+        # region, e.g. kernel at physical >1GB on large-RAM VMs).
         try:
             from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 
-            ks = KallsymsScanner(banner_phys_hints=[], btf_phys_hints=[])
+            banner_hints = [
+                sr.offset for sr in result.scan_results
+                if sr.scanner_name == "linux_banner"
+            ]
+            ks = KallsymsScanner(
+                banner_phys_hints=banner_hints, btf_phys_hints=[]
+            )
             if ks.can_run(dump, arch):
                 ks_results = ks.scan(dump, arch, config)
                 if ks_results:
                     syms = ks_results[0].metadata.get("symbols", {})
                     if isinstance(syms, dict) and syms:
+                        # De-shift KASLR: Vol3 expects base addresses
+                        if arch is not None:
+                            kaslr_shift = arch.compute_kaslr_shift(syms)
+                            if kaslr_shift > 0:
+                                syms = {
+                                    k: v - kaslr_shift for k, v in syms.items()
+                                }
+                                logger.info(
+                                    "De-shifted KASLR offset: 0x%x", kaslr_shift
+                                )
                         # Replace profile symbols with live kallsyms
                         from pakunoda.generators.known_symbols import get_symbol_type
 

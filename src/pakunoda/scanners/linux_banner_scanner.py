@@ -61,6 +61,7 @@ class LinuxBannerScanner(Scanner):
             key=lambda r: (
                 r.confidence,
                 "has_build_number" in r.evidence,
+                "has_timestamp" in r.evidence,
                 "clean_termination" in r.evidence,
             ),
             reverse=True,
@@ -142,5 +143,14 @@ class LinuxBannerScanner(Scanner):
             after_hash = match.group(0).split(b"#", 1)[1]
             if after_hash and after_hash[0:1].isdigit():
                 evidence.append("has_build_number")
+
+        # Since kernel 6.1, linux_banner (dateless) and linux_proc_banner
+        # (dated) are separate symbols. Vol3 needs the dated version for
+        # dump matching. Prefer banners that include a build timestamp.
+        if re.search(
+            rb"(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\w+\s+\d+\s+\d+:\d+:\d+",
+            match.group(0),
+        ):
+            evidence.append("has_timestamp")
 
         return evidence, metadata

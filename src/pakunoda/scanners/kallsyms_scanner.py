@@ -742,6 +742,7 @@ class KallsymsScanner(Scanner):
         dump: MemoryDump,
         token_table_phys: int,
         endian: str,
+        pointer_size: int = 4,
     ) -> int:
         """Count kallsyms_markers entries right before token_table.
 
@@ -751,51 +752,103 @@ class KallsymsScanner(Scanner):
         of consecutive markers must differ by a plausible amount
         (256 symbols × 1..4096 compressed bytes each).
 
+        On kernels <= 4.19 (x86_64), markers are PTR-sized (u64).
+        On kernels >= 6.1 with CONFIG_KALLSYMS_ALL, kallsyms_seqs_of_names
+        (3 bytes * num_syms, ~131KB) may sit between markers and token_table.
+
         Returns the number of markers found, or 0 if invalid.
         The estimated num_syms is approximately markers_count * 256.
         """
-        read_size = min(16384, token_table_phys)
+        # Read up to 256KB to handle large seqs_of_names gaps
+        read_size = min(262144, token_table_phys)
         try:
             data = dump.read(token_table_phys - read_size, read_size)
         except Exception:
             return 0
 
-        # The scanner used to assume kallsyms_markers ends IMMEDIATELY before
-        # token_table, but real kernels insert alignment padding between
-        # the end of the u32 markers array and the start of token_table
-        # (observed: 9 bytes on Ubuntu 6.8 aarch64, due to token_table's
-        # natural alignment).  Try each possible alignment gap and accept
-        # the first walk that produces a plausible marker array ending
-        # at the canonical first value of 0.
         best_count = 0
         self._last_markers_gap = 0  # bytes between markers_end and token_table
-        # Try byte-level alignment gaps: token_table has char alignment
-        # so markers_end can sit at any byte offset before it (up to 63
-        # bytes of padding, though in practice <16 is typical; observed
-        # 9 bytes on Ubuntu 6.8 aarch64).
-        for gap in range(0, 64):
-            pos = read_size - 4 - gap
-            if pos < 0:
-                continue
-            count = 0
-            prev_val = float("inf")
-            while pos >= 0:
-                val = struct.unpack_from(f"{endian}I", data, pos)[0]
-                if val > prev_val or val >= _MAX_MARKER_VALUE:
-                    break
-                if count > 0:
-                    diff = prev_val - val
-                    # Each 256-symbol block: min ~256 bytes, max ~1MB compressed
-                    if diff < _MIN_MARKER_DIFF or diff > _MAX_MARKER_DIFF:
+        self._last_marker_elem_size = 4  # detected marker element size
+
+        # Try both u32 (kernel >= 4.20) and u64 (kernel <= 4.19 on 64-bit)
+        elem_sizes = [4]
+        if pointer_size == 8:
+            elem_sizes.append(8)
+
+        # Phase 1: Try small gaps (0-63 bytes) for each element size.
+        # This handles >90% of kernels where markers are adjacent to token_table.
+        for elem_size in elem_sizes:
+            fmt = f"{endian}I" if elem_size == 4 else f"{endian}Q"
+            for gap in range(0, 64):
+                pos = read_size - elem_size - gap
+                if pos < 0:
+                    continue
+                count = 0
+                prev_val = float("inf")
+                while pos >= 0:
+                    val = struct.unpack_from(fmt, data, pos)[0]
+                    if val > prev_val or val >= _MAX_MARKER_VALUE:
                         break
-                prev_val = val
-                count += 1
-                pos -= 4
-            # Accept walks that reached marker[0] == 0 and saw enough entries.
-            # Minimum 50 markers == 12,800 symbols, well below any real kernel.
-            if count >= 50 and prev_val == 0 and count > best_count:
-                best_count = count
-                self._last_markers_gap = gap
+                    if count > 0:
+                        diff = prev_val - val
+                        if diff < _MIN_MARKER_DIFF or diff > _MAX_MARKER_DIFF:
+                            break
+                    prev_val = val
+                    count += 1
+                    pos -= elem_size
+                if count >= 50 and prev_val == 0 and count > best_count:
+                    best_count = count
+                    self._last_markers_gap = gap
+                    self._last_marker_elem_size = elem_size
+
+        if best_count > 0:
+            return best_count
+
+        # Phase 2: Scan the full buffer for marker arrays.
+        # Handles kernels with kallsyms_seqs_of_names (up to ~200KB gap).
+        # Strategy: find zero values that could be marker[0], walk forward
+        # to validate monotonically increasing sequence with diff constraints.
+        for elem_size in elem_sizes:
+            fmt = f"{endian}I" if elem_size == 4 else f"{endian}Q"
+            zero_bytes = b"\x00" * elem_size
+
+            search_pos = 0
+            while search_pos < read_size - elem_size * 50:
+                idx = data.find(zero_bytes, search_pos, read_size - elem_size * 50)
+                if idx == -1:
+                    break
+                # Markers are naturally aligned to their element size
+                if idx % elem_size != 0:
+                    search_pos = idx + 1
+                    continue
+
+                # Walk forward from this zero to count markers
+                count = 0
+                prev_val = -1
+                walk_pos = idx
+                while walk_pos + elem_size <= read_size:
+                    val = struct.unpack_from(fmt, data, walk_pos)[0]
+                    if count == 0:
+                        if val != 0:
+                            break
+                    else:
+                        if val < prev_val or val >= _MAX_MARKER_VALUE:
+                            break
+                        diff = val - prev_val
+                        if diff < _MIN_MARKER_DIFF or diff > _MAX_MARKER_DIFF:
+                            break
+                    prev_val = val
+                    count += 1
+                    walk_pos += elem_size
+
+                if count >= 50 and count > best_count:
+                    markers_end = idx + count * elem_size
+                    gap = read_size - markers_end
+                    best_count = count
+                    self._last_markers_gap = gap
+                    self._last_marker_elem_size = elem_size
+
+                search_pos = idx + elem_size
 
         return best_count
 
@@ -816,10 +869,11 @@ class KallsymsScanner(Scanner):
         ordered from closest-to-expected position outward.
         """
         # Account for alignment padding between markers_end and token_table.
-        # _count_markers stashes the detected gap on self; fall back to 0 if
-        # this is called without a prior _count_markers invocation.
+        # _count_markers stashes the detected gap and element size on self.
         gap = getattr(self, "_last_markers_gap", 0)
-        markers_size = markers_count * 4
+        marker_elem_size = getattr(self, "_last_marker_elem_size", 4)
+        mk_fmt = f"{endian}I" if marker_elem_size == 4 else f"{endian}Q"
+        markers_size = markers_count * marker_elem_size
         markers_start = token_table_phys - gap - markers_size
 
         # Read markers array (few KB, not 32MB)
@@ -833,7 +887,7 @@ class KallsymsScanner(Scanner):
         # Last marker ≈ names section size (undercounts by the last
         # partial block of up to 255 symbols, typically ~200-1000 bytes)
         last_marker = struct.unpack_from(
-            f"{endian}I", markers_data, markers_size - 4
+            mk_fmt, markers_data, markers_size - marker_elem_size
         )[0]
         if last_marker == 0 or last_marker > 16 * 1024 * 1024:
             return []
@@ -843,7 +897,7 @@ class KallsymsScanner(Scanner):
         extra_estimate = 0
         if markers_count >= 2:
             second_last = struct.unpack_from(
-                f"{endian}I", markers_data, markers_size - 8
+                mk_fmt, markers_data, markers_size - 2 * marker_elem_size
             )[0]
             avg_block_size = last_marker - second_last
             extra_estimate = avg_block_size  # ~1 block worth
@@ -904,7 +958,9 @@ class KallsymsScanner(Scanner):
         endian = arch.endianness.value
 
         # Count markers to estimate num_syms (robust cross-validation)
-        markers_count = self._count_markers(dump, token_table_phys, endian)
+        markers_count = self._count_markers(
+            dump, token_table_phys, endian, arch.pointer_size
+        )
         markers_estimated_num_syms = markers_count * 256 if markers_count > 0 else 0
         if markers_estimated_num_syms > 0:
             logger.info(
@@ -1015,164 +1071,184 @@ class KallsymsScanner(Scanner):
         # [markers_count*256 - 255, markers_count*256].  Instead of
         # brute-forcing 2M offsets, scan backward_data for values in
         # this narrow range — dramatically fewer candidates to test.
+        # Build the list of num_syms candidate ranges to try.
+        # First try the marker-constrained range; if that yields nothing,
+        # retry with the full unconstrained range.  This handles kernels
+        # where _count_markers returns a wildly wrong estimate (e.g.
+        # debian-12-arm64 gets 170 blocks instead of 575).
+        ranges_to_try: list[tuple[int, int]] = []
         if markers_estimated_num_syms > 0:
-            # Markers-based direct lookup: only test offsets whose
-            # u32 value is within the expected range.
-            # Use ±10% margin to tolerate marker miscounting on older kernels
-            # (e.g. debian-10 miscounts by +57 blocks, ubuntu-18.04 by -125).
             margin = max(markers_estimated_num_syms // 10, 512)
-            num_syms_min_expected = max(
-                markers_estimated_num_syms - margin,
-                config.kallsyms_num_syms_min,
-            )
-            num_syms_max_expected = min(
-                markers_estimated_num_syms + margin,
-                config.kallsyms_num_syms_max,
-            )
-        else:
-            num_syms_min_expected = config.kallsyms_num_syms_min
-            num_syms_max_expected = config.kallsyms_num_syms_max
+            ranges_to_try.append((
+                max(markers_estimated_num_syms - margin, config.kallsyms_num_syms_min),
+                min(markers_estimated_num_syms + margin, config.kallsyms_num_syms_max),
+            ))
+        # Always add unconstrained range as fallback
+        ranges_to_try.append((
+            config.kallsyms_num_syms_min,
+            config.kallsyms_num_syms_max,
+        ))
 
         # Scan backward_data for 4-byte-aligned u32 values in range,
         # starting from the end (closest to token_table) and working backward.
         scan_start = max(search_range - 8 * 1024 * 1024, 0)
-        candidate_offsets: list[tuple[int, int]] = []
-
-        # Vectorized scan: bulk-unpack all u32 values, then filter.
-        # ~10x faster than individual struct.unpack_from() calls.
         aligned_start = (scan_start + 3) // 4 * 4
         slice_data = backward_data[aligned_start:search_range]
         n_u32 = len(slice_data) // 4
+        all_vals: tuple[int, ...] = ()
         if n_u32 > 0:
             all_vals = struct.unpack_from(f"{endian}{n_u32}I", slice_data, 0)
-            candidate_offsets = [
-                (aligned_start + i * 4, all_vals[i])
-                for i in range(n_u32 - 1, -1, -1)
-                if num_syms_min_expected <= all_vals[i] <= num_syms_max_expected
-            ]
 
         va_min = _kernel_va_min(arch)
 
-        for try_offset, num_syms in candidate_offsets:
+        for range_idx, (num_syms_min_expected, num_syms_max_expected) in enumerate(ranges_to_try):
+            if num_syms_min_expected > num_syms_max_expected:
+                continue  # invalid range (marker estimate too small)
 
-            # Pre-filter (fast): on kernels with CONFIG_KALLSYMS_BASE_RELATIVE
-            # (4.6+), relative_base sits 8 bytes before num_syms and must be
-            # a kernel VA.  Reject candidates where it's not — eliminates
-            # false hits from names/markers data that happen to contain
-            # plausible num_syms values.  On pre-4.6 kernels the 8 bytes
-            # before num_syms are the LAST u64 absolute address, which is
-            # also a kernel VA, so this filter works for both layouts.
-            if try_offset >= arch.pointer_size:
-                rb_fmt = f"{endian}Q" if arch.pointer_size == 8 else f"{endian}I"
-                pre_val = struct.unpack_from(rb_fmt, backward_data, try_offset - arch.pointer_size)[0]
-                if pre_val < va_min:
-                    continue  # not a kernel VA → false num_syms candidate
-
-            # Names start after num_syms, aligned to pointer size.
-            # On 64-bit kernels, num_syms is unsigned long (8 bytes).
-            names_start = try_offset + arch.pointer_size
-            names_start = ((names_start + arch.pointer_size - 1) // arch.pointer_size) * arch.pointer_size
-            if names_start >= len(backward_data):
+            candidate_offsets: list[tuple[int, int]] = []
+            if all_vals:
+                candidate_offsets = [
+                    (aligned_start + i * 4, all_vals[i])
+                    for i in range(n_u32 - 1, -1, -1)
+                    if num_syms_min_expected <= all_vals[i] <= num_syms_max_expected
+                ]
+            if not candidate_offsets:
                 continue
 
-            # Decode enough symbols to reach past percpu section.
-            # On x86_64, the first ~420 symbols are percpu variables
-            # (type A, small positive addresses).  Known kernel symbols
-            # like _text, init_task appear after those.
-            decoded, resume_pos = self._decode_first_n_symbols(
-                backward_data, names_start, tokens, min(1000, num_syms)
-            )
-            if not decoded:
-                continue
-
-            # Check if we got known kernel symbols
-            known_found = sum(
-                1 for _, name in decoded if name in _KNOWN_KERNEL_SYMBOLS
-            )
-            vol3_found = sum(
-                1 for _, name in decoded if name in VOL3_REQUIRED_SYMBOLS
-            )
-
-            # With markers cross-validation active, known_found >= 2
-            # is sufficient.  Without markers, require known_found >= 3.
-            min_known = 2 if markers_estimated_num_syms > 0 else 3
-            if known_found >= min_known or vol3_found >= 1:
-                # Decode remaining symbols, resuming from where validation left off
-                remaining, _ = self._decode_first_n_symbols(
-                    backward_data, resume_pos, tokens, num_syms - len(decoded)
+            if range_idx > 0:
+                logger.info(
+                    "Marker-constrained search failed, retrying with "
+                    "unconstrained range [%d, %d] (%d candidates)",
+                    num_syms_min_expected, num_syms_max_expected,
+                    len(candidate_offsets),
                 )
-                all_decoded = decoded + remaining
 
-                # Cross-validate: decoded count should be close to num_syms.
-                # A large gap indicates num_syms is wrong (marker miscounting).
-                if len(all_decoded) < num_syms * 0.90:
-                    logger.debug(
-                        "num_syms=%d but only decoded %d symbols (%.0f%%) — skipping",
-                        num_syms, len(all_decoded),
-                        100 * len(all_decoded) / num_syms,
-                    )
+            for try_offset, num_syms in candidate_offsets:
+
+                # Pre-filter (fast): on kernels with CONFIG_KALLSYMS_BASE_RELATIVE
+                # (4.6+), relative_base sits 8 bytes before num_syms and must be
+                # a kernel VA.  On ARM64 with KASLR, relative_base may be 0
+                # (boot relocation not persisted to .rodata), so also accept 0.
+                if try_offset >= arch.pointer_size:
+                    rb_fmt = f"{endian}Q" if arch.pointer_size == 8 else f"{endian}I"
+                    pre_val = struct.unpack_from(rb_fmt, backward_data, try_offset - arch.pointer_size)[0]
+                    if pre_val != 0 and pre_val < va_min:
+                        continue
+
+                # Names start after num_syms, aligned to pointer size.
+                names_start = try_offset + arch.pointer_size
+                names_start = ((names_start + arch.pointer_size - 1) // arch.pointer_size) * arch.pointer_size
+                if names_start >= len(backward_data):
                     continue
 
-                # Try new layout first (kernel 6.4+): addresses AFTER
-                # token_index.  Pass markers estimate for direct lookup.
-                addresses = None
-                if token_index_phys > 0:
-                    addresses = self._read_forward_address_table(
-                        dump, token_index_phys + KALLSYMS_TOKEN_INDEX_SIZE,
-                        num_syms, arch,
-                        markers_estimated_num_syms=markers_estimated_num_syms,
-                    )
-
-                # Fall back to old layout: addresses BEFORE num_syms
-                if addresses is None:
-                    addresses = self._read_address_table(
-                        backward_data, try_offset, num_syms, arch
-                    )
-
-                # If both fail, continue backward walk to find a
-                # better num_syms candidate instead of returning garbage.
-                if addresses is None:
-                    logger.debug(
-                        "num_syms=%d at offset %#x: address resolution failed, continuing",
-                        num_syms, try_offset,
-                    )
+                decoded, resume_pos = self._decode_first_n_symbols(
+                    backward_data, names_start, tokens, min(1000, num_syms)
+                )
+                if not decoded:
                     continue
 
-                # Sanity gate: verify _stext address is in kernel VA range.
-                # Catches misaligned address tables from wrong num_syms.
-                stext_idx = next(
-                    (i for i, (_, n) in enumerate(all_decoded) if n == "_stext"),
-                    None,
+                known_found = sum(
+                    1 for _, name in decoded if name in _KNOWN_KERNEL_SYMBOLS
                 )
-                if stext_idx is not None and stext_idx < len(addresses):
-                    stext_addr = addresses[stext_idx]
-                    if not arch.is_kernel_va(stext_addr):
+                vol3_found = sum(
+                    1 for _, name in decoded if name in VOL3_REQUIRED_SYMBOLS
+                )
+
+                # Unconstrained retry requires stricter validation (>= 3 known).
+                min_known = 2 if range_idx == 0 else 3
+                if known_found >= min_known or vol3_found >= 1:
+                    remaining, _ = self._decode_first_n_symbols(
+                        backward_data, resume_pos, tokens, num_syms - len(decoded)
+                    )
+                    all_decoded = decoded + remaining
+
+                    if len(all_decoded) < num_syms * 0.90:
                         logger.debug(
-                            "num_syms=%d: _stext addr %#x outside kernel VA — skipping",
-                            num_syms, stext_addr,
+                            "num_syms=%d but only decoded %d symbols (%.0f%%) — skipping",
+                            num_syms, len(all_decoded),
+                            100 * len(all_decoded) / num_syms,
                         )
                         continue
 
-                if len(addresses) < len(all_decoded):
-                    logger.warning(
-                        "Address array (%d) shorter than decoded symbols (%d) "
-                        "— %d tail symbols will lack addresses",
-                        len(addresses), len(all_decoded),
-                        len(all_decoded) - len(addresses),
+                    # Try new layout first (kernel 6.4+)
+                    addresses = None
+                    if token_index_phys > 0:
+                        addresses = self._read_forward_address_table(
+                            dump, token_index_phys + KALLSYMS_TOKEN_INDEX_SIZE,
+                            num_syms, arch,
+                            markers_estimated_num_syms=markers_estimated_num_syms,
+                        )
+
+                    # Fall back to old layout: addresses BEFORE num_syms
+                    if addresses is None:
+                        addresses = self._read_address_table(
+                            backward_data, try_offset, num_syms, arch
+                        )
+
+                    if addresses is None:
+                        logger.debug(
+                            "num_syms=%d at offset %#x: address resolution failed",
+                            num_syms, try_offset,
+                        )
+                        continue
+
+                    # Sanity gate: verify _stext address is in kernel VA range.
+                    stext_idx = next(
+                        (i for i, (_, n) in enumerate(all_decoded) if n == "_stext"),
+                        None,
                     )
+                    if stext_idx is not None and stext_idx < len(addresses):
+                        stext_addr = addresses[stext_idx]
+                        if not arch.is_kernel_va(stext_addr):
+                            logger.debug(
+                                "num_syms=%d: _stext addr %#x outside kernel VA — skipping",
+                                num_syms, stext_addr,
+                            )
+                            continue
 
-                symbols: dict[str, int] = {}
-                for idx, (sym_type, sym_name) in enumerate(all_decoded):
-                    if sym_name and idx < len(addresses) and addresses[idx] != 0:
-                        if _should_emit_symbol(sym_type, sym_name):
-                            symbols[sym_name] = addresses[idx]
+                    if len(addresses) < len(all_decoded):
+                        logger.warning(
+                            "Address array (%d) shorter than decoded symbols (%d) "
+                            "— %d tail symbols will lack addresses",
+                            len(addresses), len(all_decoded),
+                            len(all_decoded) - len(addresses),
+                        )
 
-                if not symbols:
-                    continue
+                    symbols: dict[str, int] = {}
+                    for idx, (sym_type, sym_name) in enumerate(all_decoded):
+                        if sym_name and idx < len(addresses) and addresses[idx] != 0:
+                            if _should_emit_symbol(sym_type, sym_name):
+                                symbols[sym_name] = addresses[idx]
 
-                if cache is not None:
-                    cache[token_table_phys] = symbols
-                return symbols
+                    if not symbols:
+                        continue
+
+                    # Quality gate: if essential symbols are missing and we're
+                    # in the marker-constrained range, reject and retry with
+                    # unconstrained range. Marker miscounting can produce
+                    # valid-looking but incomplete results.
+                    # Note: CONFIG_KALLSYMS_ALL=n kernels legitimately lack
+                    # init_task (data symbol), so accept if _stext or _text
+                    # is present (always in text-only kallsyms).
+                    _essential_syms = {"init_task", "_stext", "_text"}
+                    if range_idx == 0 and not (symbols.keys() & _essential_syms):
+                        logger.info(
+                            "num_syms=%d: no essential symbols in %d symbols "
+                            "— rejecting marker-constrained result",
+                            num_syms, len(symbols),
+                        )
+                        continue
+                    if "init_task" not in symbols:
+                        logger.warning(
+                            "init_task absent from %d kallsyms symbols "
+                            "(CONFIG_KALLSYMS_ALL=n?) — Vol3 may have "
+                            "limited functionality",
+                            len(symbols),
+                        )
+
+                    if cache is not None:
+                        cache[token_table_phys] = symbols
+                    return symbols
 
         if cache is not None:
             cache[token_table_phys] = None
@@ -1225,6 +1301,35 @@ class KallsymsScanner(Scanner):
         rel_table_start = rb_offset - offsets_byte_size
         if rel_table_start >= 0 and rb_offset + pointer_size <= len(data):
             candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
+
+            # On ARM64 with KASLR, relative_base may be 0 (boot relocation
+            # not persisted).  Infer it from arch defaults if the offsets
+            # look like valid relative values.
+            if candidate_rb == 0 and self._check_address_format(
+                data, rel_table_start, sample_count, endian,
+                "i", 4,
+                lambda v: -_MAX_RELATIVE_OFFSET <= v <= _MAX_RELATIVE_OFFSET,
+            ):
+                # Try each KIMAGE_VADDR candidate (ARM64) or default_kernel_base
+                for inferred_rb in getattr(arch, '_KIMAGE_VADDR_CANDIDATES', (arch.default_kernel_base,)):
+                    offsets = self._read_typed_array(
+                        data, rel_table_start, num_syms, endian, "i", 4
+                    )
+                    resolved = self._resolve_offsets(offsets, inferred_rb, arch)
+                    if resolved:
+                        mid = len(resolved) // 2
+                        sample_n = min(32, len(resolved))
+                        sample_start = max(0, mid - sample_n // 2)
+                        sample = resolved[sample_start:sample_start + sample_n]
+                        in_kernel = sum(1 for a in sample if a >= va_min)
+                        if in_kernel >= sample_n * 3 // 4:
+                            logger.info(
+                                "Backward table: inferred relative_base=%#x "
+                                "(stored as 0), num_syms=%d",
+                                inferred_rb, num_syms,
+                            )
+                            return resolved
+
             if candidate_rb >= va_min and candidate_rb != all_ones:
                 if self._check_address_format(
                     data, rel_table_start, sample_count, endian,
@@ -1235,8 +1340,6 @@ class KallsymsScanner(Scanner):
                         data, rel_table_start, num_syms, endian, "i", 4
                     )
                     resolved = self._resolve_offsets(offsets, candidate_rb, arch)
-                    # Validate: sample middle of array (first ~500 entries
-                    # on x86_64 SMP are percpu vars with small addresses).
                     if resolved:
                         mid = len(resolved) // 2
                         sample_n = min(32, len(resolved))
