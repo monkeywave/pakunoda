@@ -276,6 +276,7 @@ class Pipeline:
             # it's a much stronger anchor.
             btf_phys_hints = [sr.offset for sr in btf_results]
             symbols: dict[str, int] = {}
+            kaslr_shift = 0
             kallsyms_results: list[ScanResult] = []
             t0 = time.monotonic()
             try:
@@ -364,6 +365,29 @@ class Pipeline:
             if result.banner_bytes and "linux_banner" not in symbols:
                 symbols["linux_banner"] = 0
                 logger.info("Synthesized linux_banner symbol (kallsyms missed it)")
+
+            # Synthesize init_task VA if absent from kallsyms.
+            # CONFIG_KALLSYMS_ALL=n kernels lack data symbols like init_task.
+            # Vol3 requires init_task to walk the process list.
+            if "init_task" not in symbols and arch is not None:
+                t0 = time.monotonic()
+                init_task_va = self._synthesize_init_task_va(
+                    dump, arch, kaslr_shift, symbols,
+                    btf_table=btf_table,
+                )
+                if init_task_va is not None:
+                    symbols["init_task"] = init_task_va
+                    logger.info(
+                        "Synthesized init_task VA: %#x "
+                        "(CONFIG_KALLSYMS_ALL=n workaround)",
+                        init_task_va,
+                    )
+                else:
+                    result.warnings.append(
+                        "init_task absent from kallsyms and VA synthesis "
+                        "failed. Vol3 will lack process listing."
+                    )
+                result.timings["init_task_synthesis"] = time.monotonic() - t0
 
             # Step 6: Generate ISF (arch guaranteed non-None by _discovery_wave)
             t0 = time.monotonic()
@@ -1127,4 +1151,238 @@ class Pipeline:
                 if is_kernel_va(p1) and is_kernel_va(p2):
                     # PID=0 + tasks list_head confirmed.
                     return window_start + pid_off
+        return None
+
+    def _synthesize_init_task_va(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        kaslr_shift: int,
+        symbols: dict[str, int],
+        btf_table: "BTFTypeTable | None" = None,
+    ) -> int | None:
+        """Derive init_task virtual address from self-referential list_head fields.
+
+        When CONFIG_KALLSYMS_ALL=n, init_task (a .data symbol) is absent
+        from kallsyms.  This method recovers its de-shifted VA by:
+
+        1. Scanning for "swapper/0" to locate init_task physically.
+        2. Validating via PID=0 + list_head (existing ``_validate_init_task_at``).
+        3. Reading a window covering the full task_struct.
+        4. Finding self-referential ``list_head`` pairs where ``next == prev``
+           and both are kernel VAs.  init_task (PID 0) is always single-
+           threaded and never ptraced, so ``thread_group``, ``ptraced``,
+           and ``ptrace_entry`` point to themselves.
+        5. Computing virt-to-phys delta from majority vote of agreeing pairs.
+        6. Determining struct base precisely using BTF field offsets (preferred)
+           or cache-line alignment heuristic (fallback).
+        7. Returning ``struct_base + delta - kaslr_shift``.
+
+        Returns the de-shifted init_task VA, or None on failure.
+        """
+        import struct as _struct
+        from collections import Counter
+        from pakunoda.arch.base import ScanRegion
+
+        # --- Get known self-referential field offsets from BTF ---
+        # These fields are self-referential on init_task because it's
+        # single-threaded (thread_group) and never ptraced (ptraced,
+        # ptrace_entry).
+        _SELF_REF_FIELDS = ("ptraced", "ptrace_entry", "thread_group")
+        btf_field_offsets: dict[int, str] = {}  # byte_offset -> field_name
+        if btf_table is not None:
+            for ts in btf_table.get_by_name("task_struct"):
+                if ts.members:
+                    for m in ts.members:
+                        if m.name in _SELF_REF_FIELDS and m.bit_offset % 8 == 0:
+                            btf_field_offsets[m.bit_offset // 8] = m.name
+                    break
+
+        patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
+        phys_ranges = dump.format.physical_ranges()
+        if not phys_ranges:
+            return None
+        max_phys = max(end for _, end in phys_ranges)
+        regions = [ScanRegion(
+            start=0, end=max_phys, alignment=1, description="init_task_va",
+        )]
+
+        endian = arch.endianness.value
+        ptr_size = arch.pointer_size
+        ptr_fmt = f"{endian}Q" if ptr_size == 8 else f"{endian}I"
+
+        for pattern in patterns:
+            offsets = dump.scan_pattern(pattern, regions, max_results=256)
+            for comm_phys in offsets:
+                task_phys = self._validate_init_task_at(dump, comm_phys, arch)
+                if task_phys is None:
+                    continue
+
+                # Read window: 4KB before PID field (covers struct base)
+                # through 2KB past comm (covers late-struct list_heads).
+                read_start = max(0, task_phys - 4096)
+                read_end = comm_phys + 2048
+                read_size = read_end - read_start
+                if read_size <= 0 or read_size > 32768:
+                    continue
+                try:
+                    data = dump.read(read_start, read_size)
+                except Exception:
+                    continue
+                if len(data) < read_size:
+                    continue
+
+                # --- Stage A: find self-referential list_head pairs ---
+                self_ref_pairs: list[tuple[int, int]] = []  # (phys, masked_va)
+                for off in range(0, len(data) - 2 * ptr_size, ptr_size):
+                    next_val = _struct.unpack_from(ptr_fmt, data, off)[0]
+                    prev_val = _struct.unpack_from(ptr_fmt, data, off + ptr_size)[0]
+                    if next_val == 0 or next_val != prev_val:
+                        continue
+                    if not arch.is_kernel_va(next_val):
+                        continue
+                    pair_phys = read_start + off
+                    self_ref_pairs.append((pair_phys, arch.mask_pointer(next_val)))
+
+                if len(self_ref_pairs) < 2:
+                    continue
+
+                # --- Stage B: compute virt-to-phys delta (majority vote) ---
+                deltas = [v - p for p, v in self_ref_pairs]
+                delta_counts = Counter(deltas)
+                best_delta, best_count = delta_counts.most_common(1)[0]
+                if best_count < 2:
+                    continue
+
+                agreeing = [(p, v) for p, v in self_ref_pairs if v - p == best_delta]
+
+                # --- Stage C: determine struct base ---
+                init_task_va = self._resolve_init_task_base(
+                    agreeing, best_delta, task_phys, read_start, data,
+                    btf_field_offsets, arch, kaslr_shift, symbols, ptr_fmt,
+                )
+                if init_task_va is not None:
+                    return init_task_va
+
+        return None
+
+    def _resolve_init_task_base(
+        self,
+        agreeing: list[tuple[int, int]],
+        delta: int,
+        task_phys: int,
+        read_start: int,
+        data: bytes,
+        btf_field_offsets: dict[int, str],
+        arch: "ArchDefinition",
+        kaslr_shift: int,
+        symbols: dict[str, int],
+        ptr_fmt: str,
+    ) -> int | None:
+        """Compute init_task de-shifted VA from self-referential pairs + delta.
+
+        Uses BTF field offsets (precise) when available, falls back to
+        cache-line-alignment + first-bytes heuristic.
+        """
+        import struct as _struct
+
+        # --- Strategy 1 (preferred): BTF-guided exact computation ---
+        # If BTF gives us the byte offset of a known self-ref field within
+        # task_struct, we can compute init_task_phys directly:
+        #   field_phys = init_task_phys + field_byte_offset
+        #   init_task_phys = field_phys - field_byte_offset
+        # We do NOT rely on task_phys here because the validator's PID=0
+        # match may hit a zero in an adjacent struct.
+        if btf_field_offsets:
+            from collections import Counter as _Ctr
+
+            va_candidates: list[int] = []
+            for pair_phys, pair_va in agreeing:
+                for byte_offset, field_name in btf_field_offsets.items():
+                    base_phys = pair_phys - byte_offset
+                    if base_phys % 64 != 0 or base_phys < 0:
+                        continue
+                    va = arch.mask_pointer(
+                        (base_phys + delta - kaslr_shift) & ((1 << 64) - 1)
+                    )
+                    if not arch.is_kernel_va(va):
+                        continue
+                    va_candidates.append(va)
+
+            if va_candidates:
+                va_counts = _Ctr(va_candidates)
+                best_va, count = va_counts.most_common(1)[0]
+                # Require ≥2 independent fields to agree (prevents false
+                # positives from non-init_task self-ref pairs).
+                if count >= 2:
+                    logger.info(
+                        "init_task VA (BTF-guided): %#x (%d/%d fields agree)",
+                        best_va, count, len(va_candidates),
+                    )
+                    return best_va
+                logger.debug(
+                    "BTF-guided: best VA %#x has only %d agreement(s), "
+                    "falling through to heuristic",
+                    best_va, count,
+                )
+
+        # --- Strategy 2 (fallback): heuristic struct base estimation ---
+        stext_va = symbols.get("_stext") or symbols.get("_text")
+        earliest_pair_phys = min(p for p, _ in agreeing)
+        best_base: int | None = None
+        best_score = -1
+
+        for pid_offset in range(200, 3200, 4):
+            base = task_phys - pid_offset
+            if base % 64 != 0 or base < 0:
+                continue
+            if base > earliest_pair_phys:
+                continue
+
+            va = arch.mask_pointer((base + delta) & ((1 << 64) - 1))
+            if not arch.is_kernel_va(va):
+                continue
+            if not all(0 < (p - base) < 14336 for p, _ in agreeing):
+                continue
+
+            score = 0
+            if stext_va is not None:
+                dist = abs(va - kaslr_shift - stext_va)
+                if dist > 256 * 1024 * 1024:
+                    continue
+                score += max(0, 28 - (dist >> 20))
+
+            # First-bytes heuristic: thread_info.flags at offset 0
+            base_in_window = base - read_start
+            if 0 <= base_in_window <= len(data) - 16:
+                first_qword = _struct.unpack_from(ptr_fmt, data, base_in_window)[0]
+                if first_qword == 0:
+                    score += 30
+                elif first_qword < 0x100:
+                    score += 10
+                # Check for a kernel VA at offset 16-32 (stack pointer)
+                for stack_off in (16, 24):
+                    if base_in_window + stack_off + 8 <= len(data):
+                        stack_val = _struct.unpack_from(
+                            ptr_fmt, data, base_in_window + stack_off
+                        )[0]
+                        if arch.is_kernel_va(stack_val):
+                            score += 20
+                            break
+
+            if score > best_score:
+                best_score = score
+                best_base = base
+
+        if best_base is not None:
+            result_va = arch.mask_pointer(
+                (best_base + delta - kaslr_shift) & ((1 << 64) - 1)
+            )
+            logger.info(
+                "init_task VA (heuristic): %#x (base_phys=%#x, score=%d, "
+                "%d self-ref ptrs)",
+                result_va, best_base, best_score, len(agreeing),
+            )
+            return result_va
+
         return None
