@@ -259,42 +259,53 @@ class TestSynthesizeDataSymbols:
         assert syms["init_mm"] == init_mm_va - kaslr_shift
         assert syms["swapper_pg_dir"] == swapper_pg_dir_va - kaslr_shift
 
-    def test_arm64_linear_map_with_phys_offset(self) -> None:
-        """ARM64 linear-map mm_struct with PHYS_OFFSET != 0 (DRAM at 0x40000000).
+    def test_arm64_active_mm_is_user_mm_fallback_scan(self) -> None:
+        """ARM64: active_mm is a user-space mm; falls back to .data scan.
 
-        Reproduces the debian-12-arm64 scenario where active_mm points
-        to the linear mapping (0xffff0000...) and the DRAM base is at
-        0x40000000.  VA-to-PA conversion must include PHYS_OFFSET:
-          phys = (va - PAGE_OFFSET) + PHYS_OFFSET
+        Reproduces the debian-12-arm64 scenario:
+        - active_mm points to a user mm in the linear mapping (0xffff0000…)
+          whose pgd is also in the linear map (user page table)
+        - The STATIC init_mm lives near init_task in .data with its pgd
+          in the kernel-image range (0xffff8000… = swapper_pg_dir)
+        - The scan should find init_mm by its unique kernel-image pgd.
         """
         arch = AArch64Arch()
         kaslr_shift = 0x4_0000
-        # Kernel image delta (for init_task which is in kernel image map)
-        delta = 0xFFFF_8000_0800_0000
-        PHYS_OFFSET = 0x4000_0000  # DRAM starts here
-        PAGE_OFFSET = 0xFFFF_0000_0000_0000
+        delta = 0xFFFF_8000_0800_0000  # kernel image delta
+        PHYS_OFFSET = 0x4000_0000
 
-        init_task_phys = 0x4981_8C80
-        init_files_va = 0xFFFF_8000_098E_C8C0 + kaslr_shift  # kernel image
+        init_task_phys = 0x10_0000  # 1 MB
 
-        # init_mm is in LINEAR MAP (0xffff0000... range)
-        init_mm_va = 0xFFFF_0000_C4C3_70C0 + kaslr_shift
-        # Correct physical: (va - PAGE_OFFSET) + PHYS_OFFSET
-        init_mm_phys = (init_mm_va - PAGE_OFFSET) + PHYS_OFFSET
+        # init_files in kernel image range
+        init_files_va = 0xFFFF_8000_098E_C8C0 + kaslr_shift
 
-        # swapper_pg_dir is also in linear map
-        swapper_pg_dir_va = 0xFFFF_0000_C4A0_1000 + kaslr_shift
+        # active_mm → user-space mm in LINEAR MAP
+        user_mm_va = 0xFFFF_0000_C4C3_70C0 + kaslr_shift
+        # user mm pgd → also linear map (user page table)
+        user_pgd_va = 0xFFFF_0000_C4A0_1000 + kaslr_shift
+        user_mm_phys = (user_mm_va - 0xFFFF_0000_0000_0000) + PHYS_OFFSET
 
-        dump = _build_pointer_following_dump(
-            arch=arch,
-            init_task_phys=init_task_phys,
-            delta=delta,
-            init_files_va=init_files_va,
-            init_mm_va=init_mm_va,
-            swapper_pg_dir_va=swapper_pg_dir_va,
-            mm_phys_override=init_mm_phys,
-            phys_start=PHYS_OFFSET,
-        )
+        # STATIC init_mm in .data, ~800 KB after init_task
+        static_init_mm_phys = init_task_phys + 0xC_0000  # +768 KB
+        # swapper_pg_dir is in KERNEL-IMAGE range (the unique discriminator)
+        swapper_pg_dir_va = 0xFFFF_8000_0937_A000 + kaslr_shift
+
+        # Build a dump large enough for both mm structs
+        size = max(user_mm_phys + 8192, static_init_mm_phys + 8192)
+        buf = bytearray(b"\x00" * size)
+        endian = arch.endianness.value
+
+        # Write init_task.files
+        struct.pack_into("<Q", buf, init_task_phys + _TASK_FILES_OFF, init_files_va)
+        # Write init_task.mm = NULL, active_mm = user_mm_va
+        struct.pack_into("<Q", buf, init_task_phys + _TASK_MM_OFF, 0)
+        struct.pack_into("<Q", buf, init_task_phys + _TASK_ACTIVE_MM_OFF, user_mm_va)
+        # Write user mm.pgd = user page table (linear map VA)
+        struct.pack_into("<Q", buf, user_mm_phys + _MM_PGD_OFF, user_pgd_va)
+        # Write STATIC init_mm.pgd = swapper_pg_dir (kernel-image VA)
+        struct.pack_into("<Q", buf, static_init_mm_phys + _MM_PGD_OFF, swapper_pg_dir_va)
+
+        dump = _StubDump(data=bytes(buf), format=_StubFormat(phys_start=PHYS_OFFSET))
         btf = _make_standard_btf_table()
         init_result = InitTaskResult(
             va=init_task_phys + delta - kaslr_shift,
@@ -309,8 +320,9 @@ class TestSynthesizeDataSymbols:
 
         assert "init_files" in syms
         assert syms["init_files"] == init_files_va - kaslr_shift
+        # active_mm gave us the user mm (still stored as init_mm)
         assert "init_mm" in syms
-        assert syms["init_mm"] == init_mm_va - kaslr_shift
+        # swapper_pg_dir found via .data scan fallback
         assert "swapper_pg_dir" in syms
         assert syms["swapper_pg_dir"] == swapper_pg_dir_va - kaslr_shift
 

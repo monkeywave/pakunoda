@@ -400,12 +400,6 @@ class Pipeline:
                                     sym_name, sym_addr,
                                 )
 
-            # Synthesize linux_banner symbol if kallsyms missed it.
-            # Vol3 only uses constant_data for profile matching, not the address.
-            if result.banner_bytes and "linux_banner" not in symbols:
-                symbols["linux_banner"] = 0
-                logger.info("Synthesized linux_banner symbol (kallsyms missed it)")
-
             # Synthesize init_task VA if absent from kallsyms.
             # CONFIG_KALLSYMS_ALL=n kernels lack data symbols like init_task.
             # Vol3 requires init_task to walk the process list.
@@ -454,6 +448,25 @@ class Pipeline:
                     result.timings["data_symbol_synthesis"] = (
                         time.monotonic() - t0
                     )
+
+            # Synthesize linux_banner VA if kallsyms missed it.
+            # Vol3 ARM64 automagic uses linux_banner.address to compute
+            # VA_BITS: va_bits = (addr ^ (2^64 - 1)).bit_length() + 1.
+            # With address=0 this gives VA_BITS=65 → translation fails.
+            # We compute the real VA from the banner's physical scan
+            # address + the kernel-image VA-to-PA delta from init_task.
+            #
+            # Complication: the dump may contain multiple copies of the
+            # banner string (dmesg log buffer, /proc/version, loaded
+            # modules).  Only the copy in the kernel image's .rodata
+            # section has the correct VA.  We identify it by checking
+            # that phys + delta lands in the kernel-image VA range
+            # (≥ 0xffff_8000… on ARM64 VA_BITS=48).
+            if result.banner_bytes and "linux_banner" not in symbols:
+                banner_va = self._compute_banner_va(
+                    result, init_task_result, arch, kaslr_shift,
+                )
+                symbols["linux_banner"] = banner_va
 
             # Step 6: Generate ISF (arch guaranteed non-None by _discovery_wave)
             t0 = time.monotonic()
@@ -1138,6 +1151,63 @@ class Pipeline:
             )
         return selected
 
+    @staticmethod
+    def _compute_banner_va(
+        result: "PipelineResult",
+        init_task_result: InitTaskResult | None,
+        arch: ArchDefinition | None,
+        kaslr_shift: int,
+    ) -> int:
+        """Compute the linux_banner VA for the ISF symbol table.
+
+        The dump may contain multiple copies of the banner string
+        (dmesg log, /proc/version, modules).  Only the copy in the
+        kernel image's ``.rodata`` has the correct VA.  We identify it
+        by applying the kernel-image VA-to-PA delta from init_task and
+        checking that the result is in the kernel-image VA range
+        (≥ 0xFFFF_8000_0000_0000 on ARM64 VA_BITS=48).
+
+        Returns a de-shifted VA, or 0 if the VA cannot be determined.
+        """
+        if init_task_result is None or arch is None:
+            return 0
+
+        delta = init_task_result.va_to_pa_delta
+        _KIMAGE_FLOOR = 0xFFFF_8000_0000_0000
+        best_va = 0
+        best_dist = 2**63
+
+        for sr in result.scan_results:
+            if sr.scanner_name != "linux_banner":
+                continue
+            # Must match the selected banner content (avoid mixing
+            # linux_banner with linux_proc_banner on 6.1+ kernels).
+            if sr.data != result.banner_bytes:
+                continue
+            raw_va = sr.offset + delta
+            masked = arch.mask_pointer(raw_va & ((1 << 64) - 1))
+            if masked < _KIMAGE_FLOOR:
+                continue  # not in kernel image — spurious copy
+            de_shifted = arch.mask_pointer(
+                (masked - kaslr_shift) & ((1 << 64) - 1)
+            )
+            dist = abs(sr.offset - init_task_result.phys)
+            if dist < best_dist:
+                best_dist = dist
+                best_va = de_shifted
+        if best_va != 0:
+            logger.info(
+                "Synthesized linux_banner VA: %#x "
+                "(kernel-image copy, %d bytes from init_task)",
+                best_va, best_dist,
+            )
+        else:
+            logger.info(
+                "Synthesized linux_banner with address=0 "
+                "(no kernel-image banner copy found)"
+            )
+        return best_va
+
     def _validate_init_task_at(
         self,
         dump: MemoryDump,
@@ -1589,18 +1659,162 @@ class Pipeline:
                     break
 
         # --- swapper_pg_dir: init_mm.pgd -> pgd_t* ---
-        if mm_va is not None:
+        #
+        # On swapper (PID 0), active_mm borrows the LAST running
+        # process's mm — it is NOT necessarily the static init_mm.
+        # init_mm.pgd → swapper_pg_dir (kernel-image VA, 0xffff8000…),
+        # whereas a user mm.pgd → user page table (linear-map VA,
+        # 0xffff0000…).  We try active_mm first; if the pgd is in the
+        # linear map we fall back to scanning .data for the real init_mm.
+        pgd_off = _btf_member_offset(btf_table, "mm_struct", "pgd")
+        swapper_pgd_va: int | None = None
+
+        if mm_va is not None and pgd_off is not None:
             mm_phys = _va_to_phys(mm_va)
             if mm_phys is not None:
-                pgd_off = _btf_member_offset(btf_table, "mm_struct", "pgd")
-                if pgd_off is not None:
-                    pgd_va = _read_ptr(mm_phys + pgd_off)
-                    if pgd_va is not None:
-                        synthesized["swapper_pg_dir"] = _de_shift(pgd_va)
+                pgd_va = _read_ptr(mm_phys + pgd_off)
+                if pgd_va is not None:
+                    # Check: is pgd in kernel-image range?  If yes this
+                    # is the real init_mm and pgd == swapper_pg_dir.
+                    if pgd_va >= _LINEAR_MAP_CEILING:
+                        swapper_pgd_va = pgd_va
                         logger.debug(
-                            "Pointer-following: init_mm.pgd=%#x -> "
-                            "swapper_pg_dir=%#x",
-                            pgd_va, synthesized["swapper_pg_dir"],
+                            "Pointer-following: init_mm.pgd=%#x "
+                            "(kernel-image range) -> swapper_pg_dir",
+                            pgd_va,
+                        )
+                    else:
+                        # active_mm is a user-space mm.  Need to find
+                        # the static init_mm by scanning .data.
+                        logger.debug(
+                            "active_mm.pgd=%#x is linear-map (user mm);"
+                            " falling back to init_mm scan", pgd_va,
                         )
 
+        # Fallback: scan .data near init_task for init_mm.
+        # init_mm is the ONLY mm_struct whose pgd points to the
+        # kernel-image range (swapper_pg_dir is a static linker symbol
+        # at 0xffff8000…).  Empirical distance from init_task to
+        # init_mm is 800 KB – 1.6 MB, so a ±4 MB window covers it.
+        if swapper_pgd_va is None and pgd_off is not None:
+            mm_count_off = _btf_member_offset(btf_table, "mm_struct", "mm_count")
+            mm_users_off = _btf_member_offset(btf_table, "mm_struct", "mm_users")
+            swapper_pgd_va = self._scan_for_kernel_pgd(
+                dump, arch, init_task.phys, pgd_off,
+                mm_count_off=mm_count_off,
+                mm_users_off=mm_users_off,
+            )
+
+        if swapper_pgd_va is not None:
+            synthesized["swapper_pg_dir"] = _de_shift(swapper_pgd_va)
+            logger.debug(
+                "swapper_pg_dir=%#x (runtime VA %#x)",
+                synthesized["swapper_pg_dir"], swapper_pgd_va,
+            )
+
         return synthesized
+
+    # ------------------------------------------------------------------
+    # Scan for init_mm in .data section
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _scan_for_kernel_pgd(
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        init_task_phys: int,
+        pgd_byte_offset: int,
+        *,
+        mm_count_off: int | None = None,
+        mm_users_off: int | None = None,
+    ) -> int | None:
+        """Find swapper_pg_dir by scanning for init_mm near init_task.
+
+        init_mm is the only ``mm_struct`` whose ``pgd`` field points to
+        the kernel-image mapping (0xffff8000… on ARM64 VA_BITS=48).
+        All user-space mm_structs have ``pgd`` in the linear/direct map
+        (0xffff0000…).  We exploit this unique discriminator, plus
+        validate ``mm_count`` (should be 1) and ``mm_users`` (≥ 1).
+
+        Scans ±4 MB of physical memory around *init_task_phys* at
+        64-byte (cache-line) granularity.
+
+        Returns the runtime VA of swapper_pg_dir, or None.
+        """
+        import struct as _struct
+
+        SCAN_RADIUS = 4 * 1024 * 1024
+        STEP = 8  # pointer-aligned (mm_struct may not be cache-line aligned)
+        _KIMAGE_FLOOR = 0xFFFF_8000_0000_0000
+
+        endian = arch.endianness.value
+        ptr_size = arch.pointer_size
+        ptr_fmt = f"{endian}Q" if ptr_size == 8 else f"{endian}I"
+        i32_fmt = f"{endian}i"
+
+        # Determine the maximum field offset we need to read.
+        max_field = pgd_byte_offset + ptr_size
+        if mm_count_off is not None:
+            max_field = max(max_field, mm_count_off + 4)
+        if mm_users_off is not None:
+            max_field = max(max_field, mm_users_off + 4)
+
+        scan_start = max(0, init_task_phys - SCAN_RADIUS)
+        scan_size = 2 * SCAN_RADIUS
+        need = scan_size + max_field
+
+        try:
+            window = dump.read(scan_start, need)
+        except Exception:
+            return None
+        if len(window) < max_field:
+            return None
+
+        best_va: int | None = None
+        best_dist = scan_size  # pick candidate closest to init_task
+
+        for off in range(0, len(window) - max_field, STEP):
+            pgd_val = _struct.unpack_from(ptr_fmt, window, off + pgd_byte_offset)[0]
+            if pgd_val == 0:
+                continue
+            masked = arch.mask_pointer(pgd_val)
+            # Must be in kernel-image range AND page-aligned (≥4 KB).
+            if masked < _KIMAGE_FLOOR or (masked & 0xFFF) != 0:
+                continue
+
+            # Validate mm_count: init_mm should have mm_count = 1.
+            if mm_count_off is not None:
+                mm_count = _struct.unpack_from(
+                    i32_fmt, window, off + mm_count_off,
+                )[0]
+                if mm_count < 1 or mm_count > 10:
+                    continue
+
+            # Validate mm_users: init_mm should have mm_users ≥ 1.
+            if mm_users_off is not None:
+                mm_users = _struct.unpack_from(
+                    i32_fmt, window, off + mm_users_off,
+                )[0]
+                if mm_users < 1 or mm_users > 1000:
+                    continue
+
+            # Pick the candidate closest to init_task.
+            dist = abs((scan_start + off) - init_task_phys)
+            if dist < best_dist:
+                best_dist = dist
+                best_va = masked
+                logger.debug(
+                    "init_mm candidate at phys %#x "
+                    "(pgd=%#x, mm_count=%s, dist=%d)",
+                    scan_start + off, masked,
+                    mm_count if mm_count_off is not None else "?",
+                    dist,
+                )
+
+        if best_va is not None:
+            logger.info(
+                "Found init_mm via .data scan: pgd (swapper_pg_dir) "
+                "= %#x (%d bytes from init_task)",
+                best_va, best_dist,
+            )
+        return best_va
