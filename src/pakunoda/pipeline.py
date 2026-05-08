@@ -62,6 +62,46 @@ class PipelineResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class InitTaskResult:
+    """Result of init_task VA synthesis, including data needed for pointer-following."""
+
+    va: int  # de-shifted VA for ISF
+    phys: int  # physical address (for pointer following)
+    va_to_pa_delta: int  # runtime_VA - phys (for VA->PA conversion)
+
+
+def _btf_member_offset(
+    btf_table: BTFTypeTable, struct_name: str, field_name: str,
+) -> int | None:
+    """Return the byte offset of *field_name* within *struct_name*, or None.
+
+    Handles anonymous inner structs (common in modern kernels where
+    mm_struct wraps its real fields inside an unnamed struct).  Searches
+    up to one level of anonymous nesting.
+    """
+    from pakunoda.parsers.btf.kinds import BTFKind
+
+    for t in btf_table.get_by_name(struct_name):
+        if t.kind == BTFKind.STRUCT and t.members:
+            # Direct member lookup.
+            for m in t.members:
+                if m.name == field_name and m.bit_size == 0:
+                    return m.bit_offset // 8
+
+            # Search inside anonymous inner structs (one level deep).
+            for m in t.members:
+                if not m.name or m.name.startswith("unnamed") or m.is_anonymous:
+                    inner = btf_table[m.type_id]
+                    if inner.kind == BTFKind.STRUCT and inner.members:
+                        parent_off = m.bit_offset
+                        for im in inner.members:
+                            if im.name == field_name and im.bit_size == 0:
+                                return (parent_off + im.bit_offset) // 8
+            break  # only check first STRUCT definition
+    return None
+
+
 class Pipeline:
     """Sequential extraction pipeline: scan -> parse -> generate."""
 
@@ -369,18 +409,19 @@ class Pipeline:
             # Synthesize init_task VA if absent from kallsyms.
             # CONFIG_KALLSYMS_ALL=n kernels lack data symbols like init_task.
             # Vol3 requires init_task to walk the process list.
+            init_task_result: InitTaskResult | None = None
             if "init_task" not in symbols and arch is not None:
                 t0 = time.monotonic()
-                init_task_va = self._synthesize_init_task_va(
+                init_task_result = self._synthesize_init_task_va(
                     dump, arch, kaslr_shift, symbols,
                     btf_table=btf_table,
                 )
-                if init_task_va is not None:
-                    symbols["init_task"] = init_task_va
+                if init_task_result is not None:
+                    symbols["init_task"] = init_task_result.va
                     logger.info(
                         "Synthesized init_task VA: %#x "
                         "(CONFIG_KALLSYMS_ALL=n workaround)",
-                        init_task_va,
+                        init_task_result.va,
                     )
                 else:
                     result.warnings.append(
@@ -388,6 +429,31 @@ class Pipeline:
                         "failed. Vol3 will lack process listing."
                     )
                 result.timings["init_task_synthesis"] = time.monotonic() - t0
+
+            # Synthesize data symbols via pointer-following from init_task.
+            # When CONFIG_KALLSYMS_ALL=n, data symbols like init_files and
+            # swapper_pg_dir are absent from kallsyms. Vol3 ARM64 automagic
+            # requires init_files (ASLR shift) and swapper_pg_dir (DTB).
+            # We follow pointers: init_task.files -> init_files,
+            # init_task.active_mm -> init_mm -> pgd -> swapper_pg_dir.
+            if init_task_result is not None and btf_table is not None:
+                needed = {"init_files", "swapper_pg_dir", "init_mm"} - symbols.keys()
+                if needed:
+                    assert arch is not None  # guaranteed by init_task gate
+                    t0 = time.monotonic()
+                    data_syms = self._synthesize_data_symbols(
+                        dump, arch, init_task_result, kaslr_shift, btf_table,
+                    )
+                    for sym_name, sym_addr in data_syms.items():
+                        if sym_name not in symbols:
+                            symbols[sym_name] = sym_addr
+                            logger.info(
+                                "Synthesized %s via pointer-following: %#x",
+                                sym_name, sym_addr,
+                            )
+                    result.timings["data_symbol_synthesis"] = (
+                        time.monotonic() - t0
+                    )
 
             # Step 6: Generate ISF (arch guaranteed non-None by _discovery_wave)
             t0 = time.monotonic()
@@ -1160,7 +1226,7 @@ class Pipeline:
         kaslr_shift: int,
         symbols: dict[str, int],
         btf_table: "BTFTypeTable | None" = None,
-    ) -> int | None:
+    ) -> InitTaskResult | None:
         """Derive init_task virtual address from self-referential list_head fields.
 
         When CONFIG_KALLSYMS_ALL=n, init_task (a .data symbol) is absent
@@ -1176,9 +1242,10 @@ class Pipeline:
         5. Computing virt-to-phys delta from majority vote of agreeing pairs.
         6. Determining struct base precisely using BTF field offsets (preferred)
            or cache-line alignment heuristic (fallback).
-        7. Returning ``struct_base + delta - kaslr_shift``.
+        7. Returning ``InitTaskResult(va, phys, delta)``.
 
-        Returns the de-shifted init_task VA, or None on failure.
+        Returns an InitTaskResult with de-shifted VA, physical address,
+        and the VA-to-PA delta (for pointer-following), or None on failure.
         """
         import struct as _struct
         from collections import Counter
@@ -1257,12 +1324,16 @@ class Pipeline:
                 agreeing = [(p, v) for p, v in self_ref_pairs if v - p == best_delta]
 
                 # --- Stage C: determine struct base ---
-                init_task_va = self._resolve_init_task_base(
+                resolved = self._resolve_init_task_base(
                     agreeing, best_delta, task_phys, read_start, data,
                     btf_field_offsets, arch, kaslr_shift, symbols, ptr_fmt,
                 )
-                if init_task_va is not None:
-                    return init_task_va
+                if resolved is not None:
+                    va, base_phys = resolved
+                    return InitTaskResult(
+                        va=va, phys=base_phys,
+                        va_to_pa_delta=best_delta,
+                    )
 
         return None
 
@@ -1278,11 +1349,13 @@ class Pipeline:
         kaslr_shift: int,
         symbols: dict[str, int],
         ptr_fmt: str,
-    ) -> int | None:
+    ) -> tuple[int, int] | None:
         """Compute init_task de-shifted VA from self-referential pairs + delta.
 
         Uses BTF field offsets (precise) when available, falls back to
         cache-line-alignment + first-bytes heuristic.
+
+        Returns ``(de_shifted_va, base_phys)`` or None.
         """
         import struct as _struct
 
@@ -1296,7 +1369,8 @@ class Pipeline:
         if btf_field_offsets:
             from collections import Counter as _Ctr
 
-            va_candidates: list[int] = []
+            # Track (va, base_phys) for each candidate.
+            va_with_phys: list[tuple[int, int]] = []
             for pair_phys, pair_va in agreeing:
                 for byte_offset, field_name in btf_field_offsets.items():
                     base_phys = pair_phys - byte_offset
@@ -1307,19 +1381,21 @@ class Pipeline:
                     )
                     if not arch.is_kernel_va(va):
                         continue
-                    va_candidates.append(va)
+                    va_with_phys.append((va, base_phys))
 
-            if va_candidates:
-                va_counts = _Ctr(va_candidates)
+            if va_with_phys:
+                va_counts = _Ctr(va for va, _ in va_with_phys)
                 best_va, count = va_counts.most_common(1)[0]
                 # Require ≥2 independent fields to agree (prevents false
                 # positives from non-init_task self-ref pairs).
                 if count >= 2:
+                    # Pick the base_phys that produced best_va.
+                    best_phys = next(p for v, p in va_with_phys if v == best_va)
                     logger.info(
                         "init_task VA (BTF-guided): %#x (%d/%d fields agree)",
-                        best_va, count, len(va_candidates),
+                        best_va, count, len(va_with_phys),
                     )
-                    return best_va
+                    return best_va, best_phys
                 logger.debug(
                     "BTF-guided: best VA %#x has only %d agreement(s), "
                     "falling through to heuristic",
@@ -1383,6 +1459,148 @@ class Pipeline:
                 "%d self-ref ptrs)",
                 result_va, best_base, best_score, len(agreeing),
             )
-            return result_va
+            return result_va, best_base
 
         return None
+
+    # ------------------------------------------------------------------
+    # Pointer-following: synthesize data symbols from init_task
+    # ------------------------------------------------------------------
+
+    def _synthesize_data_symbols(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        init_task: InitTaskResult,
+        kaslr_shift: int,
+        btf_table: BTFTypeTable,
+    ) -> dict[str, int]:
+        """Follow pointers from init_task to synthesize missing data symbols.
+
+        Uses BTF field offsets to read pointer fields from init_task in
+        physical memory, then de-shifts the runtime VAs to produce ISF
+        symbol addresses.
+
+        Pointer chain::
+
+            init_task.files      -> init_files   (files_struct)
+            init_task.active_mm  -> init_mm      (mm_struct)
+            init_mm.pgd          -> swapper_pg_dir (page table base)
+
+        Note: init_task.mm is NULL for kernel threads (PID 0 = swapper).
+        We use active_mm instead, which always points to init_mm.
+
+        All steps are wrapped in try/except for graceful degradation —
+        partial results are still useful (e.g. init_files alone unblocks
+        Vol3 ASLR shift computation).
+        """
+        import struct as _struct
+
+        synthesized: dict[str, int] = {}
+        endian = arch.endianness
+        ptr_size = arch.pointer_size
+        ptr_fmt = f"{endian.value}Q" if ptr_size == 8 else f"{endian.value}I"
+        delta = init_task.va_to_pa_delta
+
+        # ARM64 VA_BITS=48 layout has TWO kernel mapping regions with
+        # different VA-to-PA mappings:
+        #   Linear/direct map:  0xFFFF_0000_0000_0000 .. 0xFFFF_7FFF_FFFF_FFFF
+        #     phys = (va - PAGE_OFFSET) + PHYS_OFFSET
+        #   Kernel image map:   0xFFFF_8000_0000_0000 .. 0xFFFF_FFFF_FFFF_FFFF
+        #     phys = va - delta  (delta from self-ref list_head pointers)
+        #
+        # init_task sits in the kernel image map (.data section), but
+        # active_mm may point to an mm_struct in the linear map region
+        # (kernel allocates via slab / the linear map at runtime).
+        # We must detect which region a VA is in to convert correctly.
+        #
+        # PHYS_OFFSET (memstart_addr) is the physical DRAM base — the
+        # start of the first LiME segment.  PAGE_OFFSET = -(1 << VA_BITS)
+        # maps the linear region starting at PHYS_OFFSET, so the
+        # conversion is: phys = (va - PAGE_OFFSET) + PHYS_OFFSET.
+        _LINEAR_MAP_CEILING = 0xFFFF_8000_0000_0000  # ARM64 VA_BITS=48
+        _PAGE_OFFSET = 0xFFFF_0000_0000_0000  # -(1 << 48)
+
+        # Derive PHYS_OFFSET from the dump's physical memory layout.
+        phys_ranges = dump.format.physical_ranges()
+        _PHYS_OFFSET = min(start for start, _ in phys_ranges) if phys_ranges else 0
+
+        def _va_to_phys(va: int) -> int | None:
+            """Convert a kernel VA to physical address.
+
+            Detects linear-map vs kernel-image-map on ARM64 and uses the
+            appropriate conversion.  Returns None if the result is
+            negative or outside the dump's physical range.
+            """
+            if ptr_size == 8 and va < _LINEAR_MAP_CEILING:
+                # Linear/direct mapping (ARM64):
+                #   phys = (va - PAGE_OFFSET) + PHYS_OFFSET
+                phys = (va - _PAGE_OFFSET) + _PHYS_OFFSET
+            else:
+                # Kernel image mapping: use the delta from init_task.
+                phys = va - delta
+            if phys < 0:
+                return None
+            return phys
+
+        def _read_ptr(phys: int) -> int | None:
+            """Read a pointer at *phys*, mask tags, validate as kernel VA."""
+            try:
+                raw = _struct.unpack(
+                    ptr_fmt, dump.read(phys, ptr_size),
+                )[0]
+            except Exception:
+                return None
+            if raw == 0:
+                return None
+            masked = arch.mask_pointer(raw)
+            return masked if arch.is_kernel_va(masked) else None
+
+        def _de_shift(runtime_va: int) -> int:
+            """Convert runtime VA to de-shifted ISF base VA."""
+            return arch.mask_pointer(
+                (runtime_va - kaslr_shift) & ((1 << (ptr_size * 8)) - 1)
+            )
+
+        # --- init_files: init_task.files -> files_struct ---
+        files_off = _btf_member_offset(btf_table, "task_struct", "files")
+        if files_off is not None:
+            files_va = _read_ptr(init_task.phys + files_off)
+            if files_va is not None:
+                synthesized["init_files"] = _de_shift(files_va)
+                logger.debug(
+                    "Pointer-following: init_task.files=%#x -> init_files=%#x",
+                    files_va, synthesized["init_files"],
+                )
+
+        # --- init_mm: init_task.active_mm -> mm_struct ---
+        # (init_task.mm is NULL because swapper is a kernel thread)
+        mm_va: int | None = None
+        for mm_field in ("active_mm", "mm"):
+            mm_off = _btf_member_offset(btf_table, "task_struct", mm_field)
+            if mm_off is not None:
+                mm_va = _read_ptr(init_task.phys + mm_off)
+                if mm_va is not None:
+                    synthesized["init_mm"] = _de_shift(mm_va)
+                    logger.debug(
+                        "Pointer-following: init_task.%s=%#x -> init_mm=%#x",
+                        mm_field, mm_va, synthesized["init_mm"],
+                    )
+                    break
+
+        # --- swapper_pg_dir: init_mm.pgd -> pgd_t* ---
+        if mm_va is not None:
+            mm_phys = _va_to_phys(mm_va)
+            if mm_phys is not None:
+                pgd_off = _btf_member_offset(btf_table, "mm_struct", "pgd")
+                if pgd_off is not None:
+                    pgd_va = _read_ptr(mm_phys + pgd_off)
+                    if pgd_va is not None:
+                        synthesized["swapper_pg_dir"] = _de_shift(pgd_va)
+                        logger.debug(
+                            "Pointer-following: init_mm.pgd=%#x -> "
+                            "swapper_pg_dir=%#x",
+                            pgd_va, synthesized["swapper_pg_dir"],
+                        )
+
+        return synthesized
