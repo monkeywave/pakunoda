@@ -43,6 +43,11 @@ from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
 
 logger = logging.getLogger(__name__)
 
+# ARM64 VA_BITS=48: boundary between the linear/direct map (below) and
+# the kernel image map (above).  Used to distinguish kernel-image VAs
+# from linear-map VAs when synthesizing data symbols.
+_KIMAGE_VA_FLOOR = 0xFFFF_8000_0000_0000
+
 
 @dataclass
 class PipelineResult:
@@ -1173,7 +1178,6 @@ class Pipeline:
             return 0
 
         delta = init_task_result.va_to_pa_delta
-        _KIMAGE_FLOOR = 0xFFFF_8000_0000_0000
         best_va = 0
         best_dist = 2**63
 
@@ -1186,7 +1190,7 @@ class Pipeline:
                 continue
             raw_va = sr.offset + delta
             masked = arch.mask_pointer(raw_va & ((1 << 64) - 1))
-            if masked < _KIMAGE_FLOOR:
+            if masked < _KIMAGE_VA_FLOOR:
                 continue  # not in kernel image — spurious copy
             de_shifted = arch.mask_pointer(
                 (masked - kaslr_shift) & ((1 << 64) - 1)
@@ -1588,7 +1592,7 @@ class Pipeline:
         # start of the first LiME segment.  PAGE_OFFSET = -(1 << VA_BITS)
         # maps the linear region starting at PHYS_OFFSET, so the
         # conversion is: phys = (va - PAGE_OFFSET) + PHYS_OFFSET.
-        _LINEAR_MAP_CEILING = 0xFFFF_8000_0000_0000  # ARM64 VA_BITS=48
+        _LINEAR_MAP_CEILING = _KIMAGE_VA_FLOOR  # ARM64 VA_BITS=48
         _PAGE_OFFSET = 0xFFFF_0000_0000_0000  # -(1 << 48)
 
         # Derive PHYS_OFFSET from the dump's physical memory layout.
@@ -1676,7 +1680,7 @@ class Pipeline:
                 if pgd_va is not None:
                     # Check: is pgd in kernel-image range?  If yes this
                     # is the real init_mm and pgd == swapper_pg_dir.
-                    if pgd_va >= _LINEAR_MAP_CEILING:
+                    if pgd_va >= _KIMAGE_VA_FLOOR:
                         swapper_pgd_va = pgd_va
                         logger.debug(
                             "Pointer-following: init_mm.pgd=%#x "
@@ -1737,7 +1741,7 @@ class Pipeline:
         validate ``mm_count`` (should be 1) and ``mm_users`` (≥ 1).
 
         Scans ±4 MB of physical memory around *init_task_phys* at
-        64-byte (cache-line) granularity.
+        8-byte (pointer-aligned) granularity.
 
         Returns the runtime VA of swapper_pg_dir, or None.
         """
@@ -1745,8 +1749,6 @@ class Pipeline:
 
         SCAN_RADIUS = 4 * 1024 * 1024
         STEP = 8  # pointer-aligned (mm_struct may not be cache-line aligned)
-        _KIMAGE_FLOOR = 0xFFFF_8000_0000_0000
-
         endian = arch.endianness.value
         ptr_size = arch.pointer_size
         ptr_fmt = f"{endian}Q" if ptr_size == 8 else f"{endian}I"
@@ -1779,10 +1781,11 @@ class Pipeline:
                 continue
             masked = arch.mask_pointer(pgd_val)
             # Must be in kernel-image range AND page-aligned (≥4 KB).
-            if masked < _KIMAGE_FLOOR or (masked & 0xFFF) != 0:
+            if masked < _KIMAGE_VA_FLOOR or (masked & 0xFFF) != 0:
                 continue
 
-            # Validate mm_count: init_mm should have mm_count = 1.
+            # Validate mm_count: init_mm has mm_count ≥ 1 (always
+            # referenced by the kernel).  Upper bound filters noise.
             if mm_count_off is not None:
                 mm_count = _struct.unpack_from(
                     i32_fmt, window, off + mm_count_off,
@@ -1790,7 +1793,8 @@ class Pipeline:
                 if mm_count < 1 or mm_count > 10:
                     continue
 
-            # Validate mm_users: init_mm should have mm_users ≥ 1.
+            # Validate mm_users: init_mm has mm_users ≥ 1.  Upper
+            # bound 1000 is generous (typical value is 2).
             if mm_users_off is not None:
                 mm_users = _struct.unpack_from(
                     i32_fmt, window, off + mm_users_off,

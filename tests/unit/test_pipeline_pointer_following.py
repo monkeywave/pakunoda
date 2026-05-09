@@ -293,7 +293,6 @@ class TestSynthesizeDataSymbols:
         # Build a dump large enough for both mm structs
         size = max(user_mm_phys + 8192, static_init_mm_phys + 8192)
         buf = bytearray(b"\x00" * size)
-        endian = arch.endianness.value
 
         # Write init_task.files
         struct.pack_into("<Q", buf, init_task_phys + _TASK_FILES_OFF, init_files_va)
