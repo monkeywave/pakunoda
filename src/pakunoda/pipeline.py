@@ -434,9 +434,15 @@ class Pipeline:
             # swapper_pg_dir are absent from kallsyms. Vol3 ARM64 automagic
             # requires init_files (ASLR shift) and swapper_pg_dir (DTB).
             # We follow pointers: init_task.files -> init_files,
-            # init_task.active_mm -> init_mm -> pgd -> swapper_pg_dir.
+            # init_task.active_mm -> init_mm -> pgd -> swapper_pg_dir,
+            # init_task.nsproxy -> nsproxy.net_ns -> init_net.
+            # Also scans .data near init_task for the modules list_head.
             if init_task_result is not None and btf_table is not None:
-                needed = {"init_files", "swapper_pg_dir", "init_mm"} - symbols.keys()
+                needed = (
+                    {"init_files", "swapper_pg_dir", "init_mm",
+                     "init_net", "modules"}
+                    - symbols.keys()
+                )
                 if needed:
                     assert arch is not None  # guaranteed by init_task gate
                     t0 = time.monotonic()
@@ -1555,11 +1561,13 @@ class Pipeline:
         physical memory, then de-shifts the runtime VAs to produce ISF
         symbol addresses.
 
-        Pointer chain::
+        Pointer chains::
 
             init_task.files      -> init_files   (files_struct)
             init_task.active_mm  -> init_mm      (mm_struct)
             init_mm.pgd          -> swapper_pg_dir (page table base)
+            init_task.nsproxy    -> nsproxy.net_ns -> init_net (struct net)
+            .data scan near init_task -> modules  (list_head sentinel)
 
         Note: init_task.mm is NULL for kernel threads (PID 0 = swapper).
         We use active_mm instead, which always points to init_mm.
@@ -1716,7 +1724,73 @@ class Pipeline:
                 synthesized["swapper_pg_dir"], swapper_pgd_va,
             )
 
+        # --- init_net: init_task.nsproxy -> nsproxy.net_ns -> net ---
+        # Vol3 sockstat needs init_net to access network namespace data.
+        init_net_va = self._follow_nsproxy_to_init_net(
+            btf_table, init_task.phys,
+            _btf_member_offset, _read_ptr, _va_to_phys,
+        )
+        if init_net_va is not None:
+            synthesized["init_net"] = _de_shift(init_net_va)
+            logger.debug(
+                "Pointer-following: init_task.nsproxy"
+                ".net_ns=%#x -> init_net=%#x",
+                init_net_va, synthesized["init_net"],
+            )
+
+        # --- modules: scan .data near init_task for modules list_head ---
+        # Vol3 check_modules needs the 'modules' symbol to walk the
+        # loaded module list.  The sentinel is a standalone list_head in
+        # .data — not reachable from init_task via pointer chains.
+        # We scan ±4 MB and validate by following next→struct module.name.
+        mod_list_off = _btf_member_offset(btf_table, "module", "list")
+        mod_name_off = _btf_member_offset(btf_table, "module", "name")
+        if mod_list_off is not None and mod_name_off is not None:
+            modules_va = self._scan_for_modules_list(
+                dump, arch, init_task.phys,
+                mod_list_off, mod_name_off,
+                va_to_phys=_va_to_phys,
+                va_pa_delta=delta,
+            )
+            if modules_va is not None:
+                synthesized["modules"] = _de_shift(modules_va)
+                logger.debug(
+                    "modules list_head=%#x (runtime VA %#x)",
+                    synthesized["modules"], modules_va,
+                )
+
         return synthesized
+
+    # ------------------------------------------------------------------
+    # Pointer-chain helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _follow_nsproxy_to_init_net(
+        btf_table: BTFTypeTable,
+        init_task_phys: int,
+        _btf_member_offset: Any,
+        _read_ptr: Any,
+        _va_to_phys: Any,
+    ) -> int | None:
+        """Follow init_task.nsproxy -> nsproxy.net_ns to find init_net VA.
+
+        Returns the runtime VA of init_net, or None if any step fails.
+        """
+        nsproxy_off = _btf_member_offset(btf_table, "task_struct", "nsproxy")
+        if nsproxy_off is None:
+            return None
+        nsproxy_va = _read_ptr(init_task_phys + nsproxy_off)
+        if nsproxy_va is None:
+            return None
+        nsproxy_phys = _va_to_phys(nsproxy_va)
+        if nsproxy_phys is None:
+            return None
+        net_ns_off = _btf_member_offset(btf_table, "nsproxy", "net_ns")
+        if net_ns_off is None:
+            return None
+        result: int | None = _read_ptr(nsproxy_phys + net_ns_off)
+        return result
 
     # ------------------------------------------------------------------
     # Scan for init_mm in .data section
@@ -1819,6 +1893,133 @@ class Pipeline:
             logger.info(
                 "Found init_mm via .data scan: pgd (swapper_pg_dir) "
                 "= %#x (%d bytes from init_task)",
+                best_va, best_dist,
+            )
+        return best_va
+
+    # ------------------------------------------------------------------
+    # Scan for modules list_head in .data section
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _scan_for_modules_list(
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        init_task_phys: int,
+        mod_list_off: int,
+        mod_name_off: int,
+        *,
+        va_to_phys: Any,
+        va_pa_delta: int,
+    ) -> int | None:
+        """Find the ``modules`` list_head by scanning .data near init_task.
+
+        The ``modules`` global is a ``list_head`` sentinel linking all
+        loaded ``struct module`` instances via their ``list`` member.
+        We validate candidates by following ``next`` to a putative
+        module, then checking that its ``name`` field is printable
+        ASCII and its ``list.prev`` points back to the sentinel
+        (doubly-linked consistency).
+
+        *va_to_phys* translates kernel VAs to physical addresses,
+        handling both kernel-image and linear-map regions on ARM64.
+        Module structs are slab-allocated and may reside in the linear
+        map, so a simple kernel-image delta is insufficient.
+
+        *va_pa_delta* is the kernel-image mapping offset, used only for
+        the sentinel itself (which lives in ``.data``).
+
+        Returns the runtime VA of the sentinel, or None.
+        """
+        import struct as _struct
+
+        SCAN_RADIUS = 4 * 1024 * 1024
+        STEP = 8
+        endian = arch.endianness.value
+        ptr_size = arch.pointer_size
+        ptr_fmt = f"{endian}Q" if ptr_size == 8 else f"{endian}I"
+
+        scan_start = max(0, init_task_phys - SCAN_RADIUS)
+        scan_size = 2 * SCAN_RADIUS
+        lh_size = 2 * ptr_size  # next + prev
+
+        try:
+            window = dump.read(scan_start, scan_size + lh_size)
+        except Exception:
+            return None
+        if len(window) < lh_size:
+            return None
+
+        best_va: int | None = None
+        best_dist = scan_size
+
+        for off in range(0, len(window) - lh_size, STEP):
+            next_val = _struct.unpack_from(ptr_fmt, window, off)[0]
+            prev_val = _struct.unpack_from(
+                ptr_fmt, window, off + ptr_size,
+            )[0]
+            if next_val == 0 or prev_val == 0:
+                continue
+            next_m = arch.mask_pointer(next_val)
+            prev_m = arch.mask_pointer(prev_val)
+            if not arch.is_kernel_va(next_m) or not arch.is_kernel_va(prev_m):
+                continue
+
+            candidate_phys = scan_start + off
+            # Sentinel is in .data (kernel image), so use the image delta.
+            candidate_va = candidate_phys + va_pa_delta
+
+            if next_m == candidate_va and prev_m == candidate_va:
+                continue  # empty list -- no modules loaded
+
+            # Module structs may be in a different VA region (linear map
+            # on ARM64), so use the region-aware va_to_phys converter.
+            mod_list_phys = va_to_phys(next_m)
+            if mod_list_phys is None or mod_list_phys < 0:
+                continue
+
+            # Doubly-linked invariant: module.list.prev must point back
+            # to the sentinel VA for this to be a valid list_head pair.
+            try:
+                prev_of_next = _struct.unpack(
+                    ptr_fmt,
+                    dump.read(mod_list_phys + ptr_size, ptr_size),
+                )[0]
+            except Exception:
+                continue
+            if arch.mask_pointer(prev_of_next) != candidate_va:
+                continue
+
+            # Validate that the module's name field is printable ASCII.
+            mod_base_phys = mod_list_phys - mod_list_off
+            if mod_base_phys < 0:
+                continue
+            try:
+                name_bytes = dump.read(mod_base_phys + mod_name_off, 56)
+            except Exception:
+                continue
+            nul = name_bytes.find(b"\x00")
+            if nul < 1:
+                continue
+            name = name_bytes[:nul]
+            if not all(32 <= b < 127 for b in name):
+                continue
+
+            dist = abs(candidate_phys - init_task_phys)
+            if dist < best_dist:
+                best_dist = dist
+                best_va = candidate_va
+                logger.debug(
+                    "modules candidate at phys %#x (VA %#x, "
+                    "first module=%s, dist=%d)",
+                    candidate_phys, candidate_va,
+                    name.decode("ascii", errors="replace"), dist,
+                )
+
+        if best_va is not None:
+            logger.info(
+                "Found modules list_head via .data scan: "
+                "VA=%#x (%d bytes from init_task)",
                 best_va, best_dist,
             )
         return best_va
