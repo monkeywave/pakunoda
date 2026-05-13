@@ -1,0 +1,424 @@
+"""Integration tests for pipeline error/degradation paths.
+
+Validates the paper's graceful degradation claims:
+- BTF corruption -> skip candidate, try next
+- Kallsyms not found -> degrade (types-only ISF + warning)
+- Arch detection failure -> error
+- Research algorithm safety -> caught, pipeline continues
+
+All synthetic dumps use minimal sizes to keep tests fast (<5s each).
+Kallsyms scanning is mocked out in tests that don't exercise the
+kallsyms path, since the real scanner is O(N) over the dump.
+"""
+
+from __future__ import annotations
+
+import struct
+import tempfile
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch, MagicMock
+
+import pytest
+
+from pakunoda.config import PakunodaConfig
+from pakunoda.pipeline import Pipeline, PipelineResult
+
+
+# ---------------------------------------------------------------------------
+# Helpers: synthetic dump construction
+# ---------------------------------------------------------------------------
+
+_BANNER = (
+    b"Linux version 6.1.0-test "
+    b"(gcc (test) 12.0, x86_64-linux-gnu) #1\x00"
+)
+_BANNER_OFFSET = 0x100
+
+
+def _make_btf_blob(
+    strings: bytes | None = None,
+    types: bytes | None = None,
+    *,
+    corrupt_magic: bool = False,
+) -> bytes:
+    """Build a minimal BTF blob with configurable corruption."""
+    if strings is None:
+        strings = b"\x00task_struct\x00pid\x00int\x00mm_struct\x00file\x00"
+    if types is None:
+        types = b""
+        # type 1: INT "int" (name at offset 16 in default strings)
+        info = (0 & 0xFFFF) | ((1 & 0x1F) << 24)
+        types += struct.pack("<III", 16, info, 4)
+        types += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "task_struct" (name at offset 1) with 1 member
+        info = (1 & 0xFFFF) | ((4 & 0x1F) << 24)
+        types += struct.pack("<III", 1, info, 4)
+        types += struct.pack("<III", 13, 1, 0)  # "pid", type=int, offset=0
+
+    hdr_len = 24
+    magic = 0x0000 if corrupt_magic else 0xEB9F
+
+    header = struct.pack(
+        "<HBBI IIII",
+        magic, 1, 0, hdr_len,
+        0, len(types), len(types), len(strings),
+    )
+    return header + types + strings
+
+
+def _place_in_dump(
+    dump_size: int,
+    artifacts: list[tuple[int, bytes]],
+) -> bytes:
+    """Create a zero-filled dump and splice artifacts at given offsets."""
+    data = bytearray(dump_size)
+    for offset, blob in artifacts:
+        data[offset : offset + len(blob)] = blob
+    return bytes(data)
+
+
+def _make_standard_dump(
+    btf_blobs: list[tuple[int, bytes]] | None = None,
+    include_banner: bool = True,
+) -> bytes:
+    """Build a synthetic dump with optional banner + BTF blobs.
+
+    Default BTF offset at 0x01000100 (inside x86_64 scan region).
+    """
+    btf_offset = 0x0100_0100
+    artifacts: list[tuple[int, bytes]] = []
+
+    if include_banner:
+        artifacts.append((_BANNER_OFFSET, _BANNER))
+
+    if btf_blobs is not None:
+        artifacts.extend(btf_blobs)
+    else:
+        artifacts.append((btf_offset, _make_btf_blob()))
+
+    # Dump must cover highest offset + generous padding
+    max_end = max(off + len(blob) for off, blob in artifacts) if artifacts else 4096
+    dump_size = max_end + 4096
+    return _place_in_dump(dump_size, artifacts)
+
+
+def _run_pipeline(
+    dump_data: bytes,
+    config: PakunodaConfig | None = None,
+) -> PipelineResult:
+    """Write dump_data to a temp file and run the pipeline."""
+    if config is None:
+        config = PakunodaConfig(arch="x86_64", min_btf_size_bytes=32)
+
+    with tempfile.NamedTemporaryFile(suffix=".raw", delete=False) as f:
+        f.write(dump_data)
+        path = Path(f.name)
+    try:
+        return Pipeline().run(path, config)
+    finally:
+        path.unlink()
+
+
+def _stub_kallsyms_scan(self, dump, arch, config):
+    """Stub that returns no kallsyms results (fast)."""
+    return []
+
+
+def _stub_kallsyms_can_run(self, dump, arch):
+    """Stub that prevents kallsyms scanning."""
+    return False
+
+
+# ===================================================================
+# BTF Corruption Recovery
+# ===================================================================
+
+
+class TestBTFCorruptionRecovery:
+    """Paper claim: corrupt BTF -> skip to next candidate."""
+
+    def test_corrupt_btf_magic_skipped(self) -> None:
+        """Corrupt BTF magic (0x0000 instead of 0xEB9F) -> no BTF found.
+
+        Pipeline should not crash; should report no-BTF error.
+        """
+        corrupt_blob = _make_btf_blob(corrupt_magic=True)
+        dump = _make_standard_dump(
+            btf_blobs=[(0x0100_0100, corrupt_blob)],
+        )
+        result = _run_pipeline(dump)
+
+        # Pipeline should NOT crash
+        assert result is not None
+        # BTF with bad magic is invisible to the scanner (magic mismatch),
+        # so pipeline reports "no BTF found" rather than parse failure.
+        assert not result.success
+        assert any("BTF" in e or "btf" in e.lower() for e in result.errors)
+
+    @patch(
+        "pakunoda.scanners.kallsyms_scanner.KallsymsScanner.can_run",
+        _stub_kallsyms_can_run,
+    )
+    def test_two_btf_candidates_first_corrupt(self) -> None:
+        """First BTF candidate has corrupt magic, second is valid.
+
+        Scanner only sees the valid one (bad magic = not found), so
+        pipeline succeeds using the second candidate.
+        """
+        corrupt_blob = _make_btf_blob(corrupt_magic=True)
+        valid_blob = _make_btf_blob()
+        # Place both in the scan region; scanner finds only the valid one
+        dump = _make_standard_dump(
+            btf_blobs=[
+                (0x0100_0100, corrupt_blob),
+                (0x0100_1000, valid_blob),
+            ],
+        )
+        result = _run_pipeline(dump)
+
+        assert result.success
+        assert result.isf_json is not None
+
+    @patch(
+        "pakunoda.scanners.kallsyms_scanner.KallsymsScanner.can_run",
+        _stub_kallsyms_can_run,
+    )
+    def test_btf_parse_error_caught_pipeline_continues(self) -> None:
+        """When BTFParser.parse raises ParseError, pipeline catches it
+        and records a warning. With a second valid candidate, pipeline
+        succeeds using the fallback.
+
+        This tests the error path at pipeline.py line ~239-245 where
+        ParseError is caught per-candidate.
+        """
+        valid_blob = _make_btf_blob()
+        dump = _make_standard_dump(
+            btf_blobs=[
+                (0x0100_0100, valid_blob),  # will be made to fail
+                (0x0100_1000, valid_blob),  # fallback
+            ],
+        )
+
+        # Patch the parser to fail on the first call, succeed on the second
+        call_count = [0]
+
+        from pakunoda.parsers.btf.parser import BTFParser
+        from pakunoda.errors import ParseError as PakunodaParseError
+
+        original_parse = BTFParser.parse
+
+        def patched_parse(self, data):
+            call_count[0] += 1
+            if call_count[0] == 1:
+                raise PakunodaParseError(
+                    "Simulated corruption in first BTF candidate"
+                )
+            return original_parse(self, data)
+
+        with patch.object(BTFParser, "parse", patched_parse):
+            result = _run_pipeline(dump)
+
+        # Pipeline should succeed using the second candidate
+        assert result.success
+        assert result.isf_json is not None
+        # A warning about the first candidate should be recorded
+        assert any(
+            "corrupted" in w.lower() or "simulated" in w.lower()
+            for w in result.warnings
+        ), f"Expected corruption warning, got: {result.warnings}"
+
+
+# ===================================================================
+# Kallsyms Missing
+# ===================================================================
+
+
+class TestKallsymsMissing:
+    """Paper claim: no kallsyms -> degrade to types-only ISF."""
+
+    @patch(
+        "pakunoda.scanners.kallsyms_scanner.KallsymsScanner.can_run",
+        _stub_kallsyms_can_run,
+    )
+    def test_btf_present_no_kallsyms_via_can_run(self) -> None:
+        """Kallsyms scanner returns False for can_run -> no kallsyms.
+
+        Pipeline should succeed with types-only ISF.
+        """
+        dump = _make_standard_dump()
+        result = _run_pipeline(dump)
+
+        # Pipeline succeeds (BTF parsed, ISF generated)
+        assert result.success
+        assert result.isf_json is not None
+        # Should have types
+        assert "user_types" in result.isf_json
+
+    @patch(
+        "pakunoda.scanners.kallsyms_scanner.KallsymsScanner.scan",
+        _stub_kallsyms_scan,
+    )
+    @patch(
+        "pakunoda.scanners.kallsyms_scanner.KallsymsScanner.can_run",
+        lambda self, dump, arch: True,
+    )
+    def test_btf_present_kallsyms_empty_results(self) -> None:
+        """Kallsyms scanner runs but finds nothing -> ISF with warning.
+
+        Pipeline should succeed and warn about missing symbol addresses.
+        """
+        dump = _make_standard_dump()
+        result = _run_pipeline(dump)
+
+        assert result.success
+        assert result.isf_json is not None
+        assert "user_types" in result.isf_json
+        # Pipeline warns about missing kallsyms
+        assert any(
+            "kallsyms" in w.lower() or "symbol" in w.lower()
+            for w in result.warnings
+        ), f"Expected kallsyms warning, got: {result.warnings}"
+
+    def test_no_btf_no_kallsyms(self) -> None:
+        """Dump with neither BTF nor kallsyms.
+
+        Pipeline fails gracefully with clear error message.
+        """
+        # Small dump (32 MB of zeros + banner) -- no BTF, no kallsyms
+        dump = _place_in_dump(
+            0x0200_0000,
+            [(_BANNER_OFFSET, _BANNER)],
+        )
+        result = _run_pipeline(dump)
+
+        assert not result.success
+        assert any("BTF" in e or "btf" in e.lower() for e in result.errors)
+        # Should not have crashed (no unexpected error)
+        assert not any("Unexpected" in e for e in result.errors)
+
+
+# ===================================================================
+# Architecture Detection
+# ===================================================================
+
+
+class TestArchDetection:
+    """Paper claim: arch detection failure -> clear error."""
+
+    def test_no_banner_auto_arch_defaults_to_x86(self) -> None:
+        """Dump with no linux_banner, arch=auto.
+
+        The pipeline defaults to x86_64 with a warning (not a hard
+        abort) when no banner is found and arch=auto.
+        """
+        # Small empty dump - no banner
+        dump = b"\x00" * (4 * 1024 * 1024)
+        result = _run_pipeline(
+            dump,
+            PakunodaConfig(arch="auto", min_btf_size_bytes=32),
+        )
+
+        # Pipeline should not crash; it defaults to x86_64 with a warning
+        assert result is not None
+        assert any(
+            "architecture" in w.lower() or "detect" in w.lower()
+            for w in result.warnings
+        ), f"Expected arch detection warning, got: {result.warnings}"
+
+    @patch(
+        "pakunoda.scanners.kallsyms_scanner.KallsymsScanner.can_run",
+        _stub_kallsyms_can_run,
+    )
+    def test_explicit_arch_bypasses_detection(self) -> None:
+        """Explicit --arch=x86_64 skips auto-detection entirely.
+
+        Pipeline should use the specified arch even without a banner.
+        """
+        # Dump with BTF but no banner
+        btf_blob = _make_btf_blob()
+        btf_offset = 0x0100_0100
+        dump_size = btf_offset + len(btf_blob) + 4096
+        dump = _place_in_dump(dump_size, [(btf_offset, btf_blob)])
+
+        result = _run_pipeline(
+            dump,
+            PakunodaConfig(arch="x86_64", min_btf_size_bytes=32),
+        )
+
+        # Should succeed and use x86_64
+        assert result.success
+        assert result.architecture is not None
+        assert result.architecture.name == "x86_64"
+
+    def test_invalid_arch_name_errors(self) -> None:
+        """Specifying a truly unregistered architecture name produces a
+        clear ArchDetectionError.
+        """
+        dump = b"\x00" * 4096
+        result = _run_pipeline(
+            dump,
+            PakunodaConfig(arch="sparc128", min_btf_size_bytes=32),
+        )
+
+        assert not result.success
+        all_messages = " ".join(result.errors).lower()
+        assert "sparc128" in all_messages or "unknown" in all_messages or "architecture" in all_messages, (
+            f"Expected arch-related error, got: {result.errors}"
+        )
+
+
+# ===================================================================
+# Research Algorithm Safety
+# ===================================================================
+
+
+class TestResearchAlgorithmSafety:
+    """Paper claim: research errors are caught, pipeline continues."""
+
+    @patch(
+        "pakunoda.scanners.kallsyms_scanner.KallsymsScanner.can_run",
+        _stub_kallsyms_can_run,
+    )
+    def test_unknown_research_algorithm_does_not_crash(self) -> None:
+        """Enabling a non-existent research algorithm does not crash
+        the pipeline.  The runner logs a warning and skips the unknown
+        algorithm; the pipeline still succeeds with BTF+ISF output.
+        """
+        dump = _make_standard_dump()
+        result = _run_pipeline(
+            dump,
+            PakunodaConfig(
+                arch="x86_64",
+                min_btf_size_bytes=32,
+                research_algorithms=frozenset(["nonexistent_algo"]),
+            ),
+        )
+
+        # Pipeline completes successfully — unknown algo is skipped
+        assert result is not None
+        assert result.success
+
+    @patch(
+        "pakunoda.scanners.kallsyms_scanner.KallsymsScanner.can_run",
+        _stub_kallsyms_can_run,
+    )
+    def test_research_disabled_pipeline_succeeds(self) -> None:
+        """With research disabled (default), BTF+ISF pipeline completes.
+
+        This confirms that the core extraction path is independent
+        of the research subsystem.
+        """
+        dump = _make_standard_dump()
+        result = _run_pipeline(
+            dump,
+            PakunodaConfig(
+                arch="x86_64",
+                min_btf_size_bytes=32,
+                # research_algorithms defaults to frozenset() (disabled)
+            ),
+        )
+
+        assert result.success
+        assert result.isf_json is not None
+        assert "user_types" in result.isf_json

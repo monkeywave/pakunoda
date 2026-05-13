@@ -27,7 +27,7 @@ class TestResearchAlgorithm:
             assert len(meta.description) > 0
 
     def test_algorithm_count(self) -> None:
-        assert len(ResearchAlgorithm) >= 14  # 14 original + structural_validator
+        assert len(ResearchAlgorithm) >= 11  # R3(9) + R4(1) + R5(1)
 
     def test_dependency_chain(self) -> None:
         """pointer_oracle -> offset_graph -> chain_classifier -> field_prober."""
@@ -71,14 +71,13 @@ class TestResolveSpec:
         assert result == frozenset({"pointer_oracle", "constellation"})
 
     def test_exclusion(self) -> None:
-        result = resolve_research_spec("all,-phylogenetics")
-        assert "phylogenetics" not in result
+        result = resolve_research_spec("all,-constellation")
+        assert "constellation" not in result
         assert len(result) == len(ResearchAlgorithm) - 1
 
     def test_group_exclusion(self) -> None:
-        result = resolve_research_spec("all,-r6")
-        assert "phylogenetics" not in result
-        assert "bayesian_em" not in result
+        result = resolve_research_spec("all,-r5")
+        assert "constellation" not in result
         assert "pointer_oracle" in result
 
     def test_unknown_raises(self) -> None:

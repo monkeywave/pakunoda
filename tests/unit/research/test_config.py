@@ -21,7 +21,7 @@ class TestResearchConfig:
         assert config.research_enabled
         assert config.is_research_active("pointer_oracle")
         assert config.is_research_active("constellation")
-        assert not config.is_research_active("bayesian_em")
+        assert not config.is_research_active("profile_hmm")
 
     def test_frozen(self) -> None:
         config = PakunodaConfig()

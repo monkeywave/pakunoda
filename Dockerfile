@@ -15,12 +15,14 @@ RUN apt-get update && \
 
 WORKDIR /app
 
-# Layer 2: install deps (changes on dep bump only)
+# Layer 2: project metadata + source (needed for editable install)
 COPY pyproject.toml ./
+COPY src/ src/
+
+# Layer 3: install deps via editable install (changes on dep or src bump)
 RUN pip install --no-cache-dir -e ".[reproduce]"
 
-# Layer 3: source code + data (changes on code change)
-COPY src/ src/
+# Layer 4: data + experiments + tooling (changes on data/experiment change)
 COPY data/ data/
 COPY experiments/ experiments/
 COPY docker/ docker/

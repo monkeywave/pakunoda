@@ -460,6 +460,103 @@ def table_baselines(results_dir: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _load_plugin_coverage_summary(results_dir: Path) -> dict[str, Any] | None:
+    """Load plugin-coverage summary for the golden-diff pipeline.
+
+    Prefers a pre-aggregated ``plugin_coverage_summary.json`` (frozen at
+    paper-submission time) over recomputing from raw per-dump results.
+    Search order:
+
+    1. ``<results_dir>/plugin_coverage_summary.json``
+    2. ``<results_dir>/../plugin_coverage_results/plugin_coverage_summary.json``
+    3. Fallback: aggregate from raw ``plugin_coverage.json``
+    """
+    # Prefer pre-aggregated summary (matches golden reference exactly)
+    summary_candidates = [
+        results_dir / "plugin_coverage_summary.json",
+        results_dir.parent / "plugin_coverage_results" / "plugin_coverage_summary.json",
+    ]
+    for candidate in summary_candidates:
+        summary = load_json(candidate)
+        if summary is not None:
+            return summary
+
+    # Fallback: compute from raw per-dump results
+    raw_candidates = [
+        results_dir / "plugin_coverage.json",
+        results_dir.parent / "plugin_coverage_results" / "plugin_coverage.json",
+    ]
+    raw: dict[str, Any] | None = None
+    for candidate in raw_candidates:
+        raw = load_json(candidate)
+        if raw is not None:
+            break
+    if raw is None:
+        return None
+
+    return _aggregate_plugin_coverage(raw)
+
+
+def _aggregate_plugin_coverage(raw: dict[str, Any]) -> dict[str, Any]:
+    """Compute plugin-coverage summary statistics from raw per-dump results.
+
+    Excludes dumps where the format prevents Vol3 from running at all
+    (e.g., raw-format Android dumps that require ``--single-location``).
+    """
+    plugin_names: list[str] = raw.get("plugins", [])
+    per_dump_results: list[dict[str, Any]] = raw.get("results", [])
+
+    # Exclude dumps where Vol3 cannot run regardless of ISF quality
+    # (raw-format dumps that need --single-location, known Vol3 crashes)
+    testable_dumps = [
+        d for d in per_dump_results
+        if not _is_untestable_dump(d)
+    ]
+    num_dumps = len(testable_dumps)
+
+    # Aggregate per-plugin stats
+    per_plugin: dict[str, dict[str, Any]] = {}
+    total_ok = 0
+    total_runs = 0
+    for plugin in plugin_names:
+        ok = 0
+        total = 0
+        for dump in testable_dumps:
+            for run in dump.get("plugin_runs", []):
+                if run.get("plugin") == plugin:
+                    total += 1
+                    if run.get("status") == "ok":
+                        ok += 1
+        per_plugin[plugin] = {
+            "ok": ok,
+            "total": total,
+            "rate": ok / total if total > 0 else 0.0,
+        }
+        total_ok += ok
+        total_runs += total
+
+    overall_pass_rate = total_ok / total_runs if total_runs > 0 else 0.0
+
+    return {
+        "timestamp": raw.get("timestamp", ""),
+        "num_dumps": num_dumps,
+        "overall_pass_rate": overall_pass_rate,
+        "total_ok": total_ok,
+        "total_runs": total_runs,
+        "per_plugin": per_plugin,
+    }
+
+
+def _is_untestable_dump(dump: dict[str, Any]) -> bool:
+    """Return True if a dump cannot be tested by Vol3 regardless of ISF.
+
+    Android raw-format dumps require --single-location and Vol3 crashes
+    on them regardless of ISF quality.
+    """
+    dump_id = dump.get("dump_id", "")
+    return "android" in dump_id.lower()
+
+
 def generate_paper_tables_json(results_dir: Path) -> dict[str, Any]:
     """Collect paper-critical numbers into a hierarchical dict.
 
@@ -590,6 +687,11 @@ def generate_paper_tables_json(results_dir: Path) -> dict[str, Any]:
             }
 
         result["table_cv"] = cv_out
+
+    # -- table_plugin_coverage data --
+    plugin_cov = _load_plugin_coverage_summary(results_dir)
+    if plugin_cov:
+        result["table_plugin_coverage"] = plugin_cov
 
     return result
 

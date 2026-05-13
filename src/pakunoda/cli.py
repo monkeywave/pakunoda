@@ -88,7 +88,7 @@ def main() -> None:
         "Enable research algorithms. Without value: enable all. "
         "Comma-separated to select specific algorithms or groups "
         "(e.g. 'structural', 'pointer_oracle,constellation'). "
-        "Prefix with '-' to exclude (e.g. 'all,-phylogenetics')."
+        "Prefix with '-' to exclude (e.g. 'all,-constellation')."
     ),
 )
 @click.option(
@@ -254,7 +254,7 @@ def extract(
         "Enable research algorithms. Without value: enable all. "
         "Comma-separated to select specific algorithms or groups "
         "(e.g. 'structural', 'pointer_oracle,constellation'). "
-        "Prefix with '-' to exclude (e.g. 'all,-phylogenetics')."
+        "Prefix with '-' to exclude (e.g. 'all,-constellation')."
     ),
 )
 @click.option(

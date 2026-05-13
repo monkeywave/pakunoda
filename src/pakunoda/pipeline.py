@@ -158,7 +158,6 @@ class Pipeline:
             # Step 2.5: Run Mode A (ACCELERATE) research if enabled
             narrowed_scan_regions: list[tuple[int, int]] = []
             if config.is_research_active("pointer_oracle") and arch is not None:
-                from pakunoda.research.base import ResearchContext
                 from pakunoda.research.structural.pointer_oracle import PointerOracle
 
                 t0 = time.monotonic()

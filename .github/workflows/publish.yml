@@ -2,6 +2,10 @@ name: Publish to PyPI
 
 # Triggers on every push to main. Only publishes if the version in
 # pyproject.toml is newer than what's already on PyPI. No git tags needed.
+#
+# NOTE: CI (ci.yml) runs on the same push trigger.  Use branch protection
+# rules to require the "ci" workflow to pass before merging to main, which
+# ensures publish only happens after CI succeeds.
 
 on:
   push:

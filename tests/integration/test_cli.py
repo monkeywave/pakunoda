@@ -1,0 +1,395 @@
+"""CLI integration tests using Click's CliRunner.
+
+Tests all four commands (extract, probe, info, validate) plus global flags.
+Pipeline is mocked at the import site to keep tests fast (<50ms each).
+
+Note: Click 8.3 mixes stderr into stdout by default in CliRunner.
+All assertions use result.output which contains both streams.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+from click.testing import CliRunner
+
+from pakunoda.cli import main
+from pakunoda.core.type_store import TypeStore
+from pakunoda.pipeline import PipelineResult
+
+
+@pytest.fixture
+def runner() -> CliRunner:
+    """Click test runner (we use tmp_path for file I/O, not isolated fs)."""
+    return CliRunner()
+
+
+@pytest.fixture
+def dummy_dump(tmp_path: Path) -> Path:
+    """Create a minimal file to satisfy click.Path(exists=True)."""
+    p = tmp_path / "test.lime"
+    p.write_bytes(b"\x00" * 64)
+    return p
+
+
+def _make_successful_result() -> PipelineResult:
+    """Build a PipelineResult that looks like a successful extraction."""
+    ts = TypeStore()
+    ts.user_types["task_struct"] = {"kind": "struct", "fields": {}, "size": 8}
+    ts.symbols["init_task"] = {"address": 0x1000}
+    ts.base_types["pointer"] = {
+        "size": 8, "signed": False, "kind": "int", "endian": "little",
+    }
+    isf = ts.to_isf_dict()
+    return PipelineResult(
+        success=True,
+        isf_json=isf,
+        type_store=ts,
+        kernel_version="6.14.0-test",
+        timings={"total": 2.7},
+    )
+
+
+def _make_failed_result() -> PipelineResult:
+    """Build a PipelineResult representing a failed extraction."""
+    return PipelineResult(
+        success=False,
+        errors=["BTF scan found no candidates", "Extraction aborted"],
+        warnings=["Banner not found"],
+    )
+
+
+def _minimal_isf_dict() -> dict:
+    """Return a minimal valid ISF dict for info/validate tests."""
+    return {
+        "metadata": {
+            "format": "6.2.0",
+            "producer": {"name": "pakunoda", "version": "0.1.0"},
+        },
+        "base_types": {
+            "pointer": {
+                "size": 8, "signed": False, "kind": "int", "endian": "little",
+            },
+        },
+        "user_types": {
+            "task_struct": {
+                "kind": "struct",
+                "size": 64,
+                "fields": {
+                    "pid": {"offset": 0, "type": {"kind": "base", "name": "int"}},
+                    "comm": {"offset": 4, "type": {"kind": "base", "name": "char"}},
+                    "tasks": {
+                        "offset": 8,
+                        "type": {"kind": "struct", "name": "list_head"},
+                    },
+                    "mm": {
+                        "offset": 16,
+                        "type": {
+                            "kind": "pointer",
+                            "subtype": {"kind": "struct", "name": "mm_struct"},
+                        },
+                    },
+                    "state": {"offset": 24, "type": {"kind": "base", "name": "long"}},
+                    "flags": {
+                        "offset": 32,
+                        "type": {"kind": "base", "name": "unsigned int"},
+                    },
+                },
+            },
+        },
+        "enums": {},
+        "symbols": {
+            "linux_banner": {
+                "address": 0x2000,
+                "constant_data": "TGludXggdmVyc2lvbiA2LjE0LjA=",
+            },
+            "init_task": {"address": 0x1000},
+            "modules": {"address": 0x3000},
+            "init_net": {"address": 0x4000},
+        },
+    }
+
+
+# ──────────────────────────────────────────────────────────
+# Global flags
+# ──────────────────────────────────────────────────────────
+
+
+class TestGlobalFlags:
+    """Tests for top-level CLI group flags."""
+
+    def test_version_flag(self, runner: CliRunner) -> None:
+        result = runner.invoke(main, ["--version"])
+        assert result.exit_code == 0
+        assert "pakunoda" in result.output
+        assert "0.1.0" in result.output
+
+    def test_help_flag(self, runner: CliRunner) -> None:
+        result = runner.invoke(main, ["--help"])
+        assert result.exit_code == 0
+        assert "extract" in result.output
+        assert "probe" in result.output
+        assert "info" in result.output
+        assert "validate" in result.output
+
+
+# ──────────────────────────────────────────────────────────
+# extract command
+# ──────────────────────────────────────────────────────────
+
+
+class TestExtractCommand:
+    """Tests for the 'extract' subcommand."""
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_happy_path_writes_isf(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output)],
+        )
+
+        assert result.exit_code == 0, f"output: {result.output}"
+        assert output.exists()
+        isf = json.loads(output.read_text())
+        assert "metadata" in isf
+        assert "user_types" in isf
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_json_flag_outputs_valid_json(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+        )
+
+        assert result.exit_code == 0
+        # --json writes machine-readable JSON to stdout (mixed into output)
+        # Extract only the JSON object from the output
+        info = json.loads(result.output)
+        assert info["success"] is True
+        assert "output_path" in info
+        assert info["kernel_version"] == "6.14.0-test"
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_failure_exits_nonzero(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = _make_failed_result()
+
+        result = runner.invoke(main, ["extract", str(dummy_dump)])
+
+        assert result.exit_code != 0
+        # Error messages are in the mixed output
+        combined = result.output.lower()
+        assert "failed" in combined or "error" in combined
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_quiet_flag_suppresses_output(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--quiet"],
+        )
+
+        assert result.exit_code == 0
+        # --quiet suppresses all stderr output; stdout should also be empty
+        assert result.output.strip() == ""
+
+    def test_research_list_shows_algorithms(
+        self, runner: CliRunner, dummy_dump: Path,
+    ) -> None:
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "--research-list"],
+        )
+
+        assert result.exit_code == 0
+        # Research list is echoed to stderr but mixed into output
+        assert "Research algorithms:" in result.output
+        assert "Groups:" in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_no_btf_sets_config(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--no-btf"],
+        )
+
+        # Verify the config passed to Pipeline.run has skip_btf=True
+        call_args = mock_pipeline_cls.return_value.run.call_args
+        config = call_args[0][1]  # second positional arg
+        assert config.skip_btf is True
+
+    def test_missing_dump_file_errors(self, runner: CliRunner) -> None:
+        result = runner.invoke(main, ["extract", "/nonexistent/dump.lime"])
+        assert result.exit_code != 0
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_failure_json_flag(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = _make_failed_result()
+
+        result = runner.invoke(main, ["extract", str(dummy_dump), "--json"])
+
+        assert result.exit_code != 0
+        info = json.loads(result.output)
+        assert info["success"] is False
+        assert len(info["errors"]) > 0
+
+
+# ──────────────────────────────────────────────────────────
+# probe command
+# ──────────────────────────────────────────────────────────
+
+
+class TestProbeCommand:
+    """Tests for the 'probe' subcommand."""
+
+    def test_probe_happy_path(
+        self, runner: CliRunner, dummy_dump: Path,
+    ) -> None:
+        """Probe with --scanner banner on a tiny file: expect no crash, exit 0."""
+        result = runner.invoke(
+            main, ["probe", str(dummy_dump), "--scanner", "banner"],
+        )
+        # Should exit 0 even if nothing found
+        assert result.exit_code == 0
+
+    def test_probe_json_output(
+        self, runner: CliRunner, dummy_dump: Path,
+    ) -> None:
+        result = runner.invoke(
+            main, ["probe", str(dummy_dump), "--scanner", "banner", "--json"],
+        )
+
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert isinstance(data, list)
+
+
+# ──────────────────────────────────────────────────────────
+# info command
+# ──────────────────────────────────────────────────────────
+
+
+class TestInfoCommand:
+    """Tests for the 'info' subcommand."""
+
+    def test_info_valid_isf(self, runner: CliRunner, tmp_path: Path) -> None:
+        isf_file = tmp_path / "test.isf.json"
+        isf_file.write_text(json.dumps(_minimal_isf_dict()))
+
+        result = runner.invoke(main, ["info", str(isf_file)])
+
+        assert result.exit_code == 0
+        assert "ISF:" in result.output
+        assert "Structs:" in result.output
+
+    def test_info_json_output(self, runner: CliRunner, tmp_path: Path) -> None:
+        isf_file = tmp_path / "test.isf.json"
+        isf_file.write_text(json.dumps(_minimal_isf_dict()))
+
+        result = runner.invoke(main, ["info", str(isf_file), "--json"])
+
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["structs"] == 1
+        assert data["symbols"] == 4
+
+    def test_info_missing_file(self, runner: CliRunner) -> None:
+        result = runner.invoke(main, ["info", "/nonexistent/file.json"])
+        assert result.exit_code != 0
+
+
+# ──────────────────────────────────────────────────────────
+# validate command
+# ──────────────────────────────────────────────────────────
+
+
+class TestValidateCommand:
+    """Tests for the 'validate' subcommand."""
+
+    def test_validate_valid_isf(self, runner: CliRunner, tmp_path: Path) -> None:
+        isf_file = tmp_path / "valid.isf.json"
+        isf_file.write_text(json.dumps(_minimal_isf_dict()))
+
+        result = runner.invoke(main, ["validate", str(isf_file)])
+
+        assert result.exit_code == 0
+
+    def test_validate_invalid_isf_missing_metadata(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        isf_file = tmp_path / "invalid.isf.json"
+        bad_isf = {"user_types": {}, "enums": {}, "symbols": {}, "base_types": {}}
+        isf_file.write_text(json.dumps(bad_isf))
+
+        result = runner.invoke(main, ["validate", str(isf_file)])
+
+        assert result.exit_code != 0
+
+    def test_validate_strict_with_warnings(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """--strict should exit non-zero when there are warnings."""
+        isf_file = tmp_path / "warn.isf.json"
+        # Valid structure but missing critical structs/symbols -> warnings
+        isf = {
+            "metadata": {
+                "format": "6.2.0",
+                "producer": {"name": "test", "version": "0.1"},
+            },
+            "base_types": {
+                "pointer": {
+                    "size": 8, "signed": False, "kind": "int", "endian": "little",
+                },
+            },
+            "user_types": {},
+            "enums": {},
+            "symbols": {},
+        }
+        isf_file.write_text(json.dumps(isf))
+
+        result = runner.invoke(main, ["validate", str(isf_file), "--strict"])
+
+        # Should exit 1 because of warnings treated as errors
+        assert result.exit_code != 0

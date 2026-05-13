@@ -89,27 +89,6 @@ def _ensure_registry() -> None:
         _ALGORITHM_CLASSES["constellation"] = ConstellationEngine
     except ImportError:
         pass
-    # Phase R6
-    try:
-        from pakunoda.research.cross_discipline.compressed_sensing import CompressedSensing
-        _ALGORITHM_CLASSES["compressed_sensing"] = CompressedSensing
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.cross_discipline.crystallography import Crystallography
-        _ALGORITHM_CLASSES["crystallography"] = Crystallography
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.cross_discipline.bayesian_em import BayesianEM
-        _ALGORITHM_CLASSES["bayesian_em"] = BayesianEM
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.cross_discipline.phylogenetics import Phylogenetics
-        _ALGORITHM_CLASSES["phylogenetics"] = Phylogenetics
-    except ImportError:
-        pass
 
 
 # ---------------------------------------------------------------------------

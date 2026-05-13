@@ -50,7 +50,7 @@ else
 fi
 
 # ── Step 1: Verify HMM model checksums ─────────────────────────────
-echo "[1/4] Verifying model checksums..."
+echo "[1/5] Verifying model checksums..."
 CHECKSUMS="${SCRIPT_DIR}/data/hmm_profiles/checksums.sha256"
 if [[ -f "${CHECKSUMS}" ]]; then
     # macOS uses shasum, Linux uses sha256sum
@@ -77,7 +77,7 @@ fi
 
 # ── Step 2: Run CV pipeline ─────────────────────────────────────────
 echo ""
-echo "[2/4] Running cross-validation pipeline..."
+echo "[2/5] Running cross-validation pipeline..."
 
 if [[ "${MODE}" == "--full" ]]; then
     # Full mode: retrain everything from scratch.
@@ -109,12 +109,20 @@ echo "  CV pipeline complete."
 
 # ── Step 3: Generate paper tables as JSON ───────────────────────────
 echo ""
-echo "[3/4] Generating paper tables..."
+echo "[3/5] Generating paper tables (including plugin coverage)..."
 
 if [[ ! -f "${RESULTS_DIR}/cv.json" ]]; then
     echo "FAIL: ${RESULTS_DIR}/cv.json not found after CV pipeline."
     echo "  The CV step may have failed silently. Check logs above."
     exit 1
+fi
+
+PLUGIN_COV="${SCRIPT_DIR}/experiments/plugin_coverage_results/plugin_coverage.json"
+if [[ -f "${PLUGIN_COV}" ]]; then
+    echo "  Plugin coverage data found: ${PLUGIN_COV}"
+else
+    echo "  WARNING: Plugin coverage data not found at ${PLUGIN_COV}"
+    echo "  The golden diff may report missing table_plugin_coverage keys."
 fi
 
 python3 "${SCRIPT_DIR}/experiments/pub_tables.py" \
@@ -129,9 +137,24 @@ fi
 
 echo "  Paper tables written to ${ACTUAL}"
 
-# ── Step 4: Golden diff ─────────────────────────────────────────────
+# ── Step 4: Verify actual JSON is well-formed ──────────────────────
 echo ""
-echo "[4/4] Comparing against golden reference..."
+echo "[4/5] Validating generated JSON structure..."
+
+TABLES_COUNT=$(python3 -c "
+import json, sys
+with open('${ACTUAL}') as f:
+    d = json.load(f)
+tables = [k for k in d.keys() if k.startswith('table_')]
+print(len(tables))
+for t in sorted(tables):
+    print(f'  - {t}', file=sys.stderr)
+" 2>&1)
+echo "  Found tables in output: ${TABLES_COUNT}"
+
+# ── Step 5: Golden diff ─────────────────────────────────────────────
+echo ""
+echo "[5/5] Comparing against golden reference..."
 
 if [[ ! -f "${GOLDEN_REF}" ]]; then
     echo "WARNING: Golden reference not found at ${GOLDEN_REF}"
