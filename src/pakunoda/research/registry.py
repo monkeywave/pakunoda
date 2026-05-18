@@ -1,6 +1,6 @@
 """Research algorithm registry for pakunoda.
 
-Defines the research phases (R3-R5), algorithm metadata, and a
+Defines the research phases (R3-R6), algorithm metadata, and a
 spec-based resolver that maps CLI tokens (algorithm names and group
 aliases) to concrete algorithm sets.
 """
@@ -21,6 +21,7 @@ class ResearchPhase(IntEnum):
     STRUCTURAL = 3       # R3 - Fossil-inspired structural analysis
     PROFILE_HMM = 4      # R4 - Profile HMMs from kernel profile DB
     CONSTELLATION = 5    # R5 - Constellation matching
+    CROSS_DISCIPLINE = 6  # R6 - Cross-discipline validation
 
 
 # ---------------------------------------------------------------------------
@@ -102,6 +103,24 @@ class ResearchAlgorithm(Enum):
         ),
     )
 
+    # -- Phase R6: Cross-discipline ----------------------------------------------
+    COMPRESSED_SENSING = AlgorithmMeta(
+        phase=ResearchPhase.CROSS_DISCIPLINE,
+        description="Constraint propagation on typed pointers",
+    )
+    CRYSTALLOGRAPHY = AlgorithmMeta(
+        phase=ResearchPhase.CROSS_DISCIPLINE,
+        description="Patterson function autocorrelation for struct sizing",
+    )
+    PHYLOGENETICS = AlgorithmMeta(
+        phase=ResearchPhase.CROSS_DISCIPLINE,
+        description="Version phylogenetics using profile database",
+    )
+    BAYESIAN_EM = AlgorithmMeta(
+        phase=ResearchPhase.CROSS_DISCIPLINE,
+        description="Bayesian EM inference for layout optimization",
+    )
+
     # -- Properties -------------------------------------------------------------
 
     @property
@@ -152,6 +171,12 @@ GROUP_ALIASES: dict[str, frozenset[str]] = {
     }),
     "r4": frozenset({"profile_hmm"}),
     "r5": frozenset({"constellation"}),
+    "r6": frozenset({
+        "compressed_sensing",
+        "crystallography",
+        "phylogenetics",
+        "bayesian_em",
+    }),
     "all": _ALL_CLI_NAMES,
 }
 

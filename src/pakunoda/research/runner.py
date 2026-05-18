@@ -8,13 +8,9 @@ so that later algorithms can build on earlier discoveries.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
 
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchContext, ResearchResult
 from pakunoda.research.registry import ResearchAlgorithm, _CLI_NAME_TO_ALGO
-
-if TYPE_CHECKING:
-    pass
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +83,27 @@ def _ensure_registry() -> None:
     try:
         from pakunoda.research.constellation.engine import ConstellationEngine
         _ALGORITHM_CLASSES["constellation"] = ConstellationEngine
+    except ImportError:
+        pass
+    # Phase R6
+    try:
+        from pakunoda.research.cross_discipline.compressed_sensing import CompressedSensing
+        _ALGORITHM_CLASSES["compressed_sensing"] = CompressedSensing
+    except ImportError:
+        pass
+    try:
+        from pakunoda.research.cross_discipline.crystallography import Crystallography
+        _ALGORITHM_CLASSES["crystallography"] = Crystallography
+    except ImportError:
+        pass
+    try:
+        from pakunoda.research.cross_discipline.phylogenetics import Phylogenetics
+        _ALGORITHM_CLASSES["phylogenetics"] = Phylogenetics
+    except ImportError:
+        pass
+    try:
+        from pakunoda.research.cross_discipline.bayesian_em import BayesianEM
+        _ALGORITHM_CLASSES["bayesian_em"] = BayesianEM
     except ImportError:
         pass
 
