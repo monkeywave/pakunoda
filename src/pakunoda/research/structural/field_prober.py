@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import logging
 import struct
-from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchMode, ResearchResult
+from pakunoda.research.structural.container_of_recovery import _compute_stride
 
 if TYPE_CHECKING:
     from pakunoda.research.base import ResearchContext
@@ -37,38 +37,54 @@ class FieldProber(ResearchAlgorithmBase):
 
     @property
     def dependencies(self) -> tuple[str, ...]:
-        return ("chain_classifier",)
+        return ("container_of_recovery", "direct_mapping")
 
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
-        chain_results = context.prior_research.get("chain_classifier", [])
-        if not chain_results:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=("no chain data available",),
-            )]
+        # Prefer adjusted chains from container_of_recovery (struct base VAs).
+        # Fall back to raw chains from chain_classifier (list_head VAs).
+        cof_results = context.prior_research.get("container_of_recovery", [])
+        adjusted_chains = None
+        if cof_results:
+            adjusted_chains = cof_results[0].metadata.get("adjusted_chains")
 
-        chains = chain_results[0].metadata.get("chains", [])
-        if not chains:
+        if adjusted_chains:
+            chains_to_probe = adjusted_chains
+        else:
+            chain_results = context.prior_research.get("chain_classifier", [])
+            if not chain_results:
+                return [ResearchResult(
+                    algorithm_name=self.name,
+                    confidence=0.0,
+                    evidence=("no chain data available",),
+                )]
+            chains_to_probe = chain_results[0].metadata.get("chains", [])
+
+        if not chains_to_probe:
             return [ResearchResult(
                 algorithm_name=self.name,
                 confidence=0.0,
                 evidence=("no chains to probe",),
             )]
 
+        # Chain nodes are VAs; dump.read_chunk expects physical addresses.
+        page_offset_base = context.page_offset_base
+
         arch = context.arch
         dump = context.dump
-        endian_prefix = "<" if arch.endianness.value == "<" else ">"
+        endian_prefix = arch.endianness.value
 
         discovered_types: dict[str, dict[str, Any]] = {}
 
         # Probe each chain's structures
-        for chain in chains:
+        for chain in chains_to_probe:
             if len(chain.nodes) < 3:
                 continue
 
-            # Estimate struct size from chain stride (distance between nodes)
-            estimated_size = _estimate_struct_size(chain.nodes)
+            # Use stride from container_of_recovery if available
+            if hasattr(chain, "stride"):
+                estimated_size = chain.stride
+            else:
+                estimated_size = _compute_stride(chain.nodes)
             if estimated_size is None:
                 continue
 
@@ -79,9 +95,11 @@ class FieldProber(ResearchAlgorithmBase):
                 dump,
                 endian_prefix,
                 arch,
+                page_offset_base=page_offset_base,
             )
 
             if fields:
+                container_of = getattr(chain, "container_of_offset", 0)
                 type_name = f"chain_{chain.offset_x:#x}_{len(chain.nodes)}nodes"
                 discovered_types[type_name] = {
                     "kind": "struct",
@@ -90,6 +108,7 @@ class FieldProber(ResearchAlgorithmBase):
                     "instance_count": len(chain.nodes),
                     "is_doubly_linked": chain.is_doubly_linked,
                     "list_offset": chain.offset_x,
+                    "container_of_offset": container_of,
                 }
 
         if not discovered_types:
@@ -113,21 +132,8 @@ class FieldProber(ResearchAlgorithmBase):
         )]
 
 
-def _estimate_struct_size(nodes: tuple[int, ...]) -> int | None:
-    """Estimate struct size from the most common stride between nodes."""
-    if len(nodes) < 2:
-        return None
 
-    strides: list[int] = []
-    for i in range(len(nodes) - 1):
-        stride = abs(nodes[i + 1] - nodes[i])
-        if 64 <= stride <= 8192:
-            strides.append(stride)
-
-    if not strides:
-        return None
-
-    return Counter(strides).most_common(1)[0][0]
+_MAX_PROBE_INSTANCES = 20
 
 
 def _probe_fields(
@@ -136,22 +142,39 @@ def _probe_fields(
     dump: Any,
     endian_prefix: str,
     arch: Any,
+    page_offset_base: int | None = None,
 ) -> dict[int, str]:
-    """Probe fields at aligned offsets across struct instances."""
-    fields: dict[int, str] = {}
+    """Probe fields at aligned offsets across struct instances.
 
-    for offset in range(0, estimated_size, 8):
-        values: list[int] = []
-        for node_addr in nodes[:20]:  # Sample up to 20 instances
-            try:
-                raw = dump.read_chunk(node_addr + offset, 8)
-                value = struct.unpack(f"{endian_prefix}Q", raw)[0]
-                values.append(value)
-            except Exception:
-                break
+    Reads each struct instance as a single bulk chunk, then unpacks
+    individual slots from the buffer. Node addresses may be virtual
+    (after OffsetGraph VA-space fix); page_offset_base translates
+    VA→PA before reading.
+    """
+    unpack_fmt = f"{endian_prefix}Q"
 
-        if len(values) < 3:
+    # Read each struct instance as a bulk chunk
+    instance_buffers: list[bytes] = []
+    for node_addr in nodes[:_MAX_PROBE_INSTANCES]:
+        read_addr = node_addr
+        if page_offset_base is not None:
+            read_addr = read_addr - page_offset_base
+        try:
+            buf = dump.read_chunk(read_addr, estimated_size)
+            if len(buf) >= estimated_size:
+                instance_buffers.append(buf)
+        except Exception:
             continue
+
+    if len(instance_buffers) < 3:
+        return {}
+
+    # Classify each aligned offset across all instances
+    fields: dict[int, str] = {}
+    for offset in range(0, estimated_size - 7, 8):
+        values: list[int] = []
+        for buf in instance_buffers:
+            values.append(struct.unpack_from(unpack_fmt, buf, offset)[0])
 
         field_type = _classify_field(values, arch)
         if field_type != "unknown":

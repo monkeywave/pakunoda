@@ -44,6 +44,11 @@ def _ensure_registry() -> None:
     except ImportError:
         pass
     try:
+        from pakunoda.research.structural.container_of_recovery import ContainerOfRecovery
+        _ALGORITHM_CLASSES["container_of_recovery"] = ContainerOfRecovery
+    except ImportError:
+        pass
+    try:
         from pakunoda.research.structural.field_prober import FieldProber
         _ALGORITHM_CLASSES["field_prober"] = FieldProber
     except ImportError:

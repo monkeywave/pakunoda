@@ -20,6 +20,7 @@ from pakunoda.research.hmm.alphabet import (
     FieldRecord,
     FieldTypeSymbol,
     classify_isf_field,
+    coarsen_field_record,
     resolve_isf_field_size,
 )
 
@@ -191,11 +192,20 @@ class ISFExtractor:
         kernel_version: str,
         distro: str,
     ) -> StructLayout:
-        """Build a StructLayout from a single struct definition."""
+        """Build a StructLayout from a single struct definition.
+
+        Applies symbol coarsening so that training symbols match what
+        the runtime FieldTypeClassifier produces (LIST_HEAD → PTR,
+        CALLBACK → PTR, ATOMIC → INT32, etc.). Without this, HMM
+        models trained on fine-grained ISF symbols score poorly
+        against coarse runtime observations.
+        """
         total_size: int = struct_def.get("size", 0)
         fields = self._extract_struct(
             struct_name, struct_def, base_types, user_types,
         )
+        # Coarsen symbols for training/runtime parity
+        fields = [coarsen_field_record(f) for f in fields]
         return StructLayout(
             struct_name=struct_name,
             kernel_version=kernel_version,

@@ -122,6 +122,17 @@ class ResearchContext:
         default_factory=dict,
     )
 
+    @property
+    def page_offset_base(self) -> int | None:
+        """Retrieve page_offset_base from DirectMappingCalibrator results.
+
+        Returns None if direct_mapping has not run or found no value.
+        """
+        dm_results = self.prior_research.get("direct_mapping", [])
+        if dm_results:
+            return dm_results[0].discovered_symbols.get("page_offset_base")
+        return None
+
 
 # ---------------------------------------------------------------------------
 # Algorithm ABC

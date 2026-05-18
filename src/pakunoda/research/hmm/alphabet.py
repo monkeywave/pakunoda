@@ -202,6 +202,55 @@ def _classify_array(
 
 
 # ---------------------------------------------------------------------------
+# Symbol coarsening (training ↔ runtime parity)
+# ---------------------------------------------------------------------------
+
+# The ISF classifier produces 18 fine-grained symbols (LIST_HEAD,
+# CALLBACK, ATOMIC, etc.) but the runtime memory classifier can only
+# produce ~7 distinguishable symbols (PTR, INT8/16/32, PADDING,
+# CHAR_ARRAY, UNKNOWN). Training on fine-grained symbols and scoring
+# against coarse runtime symbols causes catastrophic mismatch.
+#
+# The coarsening map projects each ISF symbol to the symbol the runtime
+# classifier would produce for the same memory content:
+
+_COARSEN_MAP: dict[FieldTypeSymbol, FieldTypeSymbol] = {
+    FieldTypeSymbol.LIST_HEAD: FieldTypeSymbol.PTR,        # 2 consecutive ptrs → each slot is PTR
+    FieldTypeSymbol.HLIST_HEAD: FieldTypeSymbol.PTR,       # 1 pointer → PTR
+    FieldTypeSymbol.HLIST_NODE: FieldTypeSymbol.PTR,       # 2 consecutive ptrs → each slot is PTR
+    FieldTypeSymbol.CALLBACK: FieldTypeSymbol.PTR,         # function pointer → PTR
+    FieldTypeSymbol.ATOMIC: FieldTypeSymbol.INT32,         # atomic_t (4 bytes) → INT32
+    FieldTypeSymbol.ENUM: FieldTypeSymbol.INT32,           # enum (typically 4 bytes) → INT32
+    FieldTypeSymbol.BOOL: FieldTypeSymbol.INT8,            # _Bool (1 byte) → INT8
+    FieldTypeSymbol.EMBEDDED_STRUCT: FieldTypeSymbol.UNKNOWN,  # can't resolve without recursion
+    FieldTypeSymbol.UNION: FieldTypeSymbol.UNKNOWN,        # depends on active member
+}
+
+
+def coarsen_symbol(symbol: FieldTypeSymbol) -> FieldTypeSymbol:
+    """Map a fine-grained ISF symbol to its runtime-equivalent coarse symbol.
+
+    Symbols already in the runtime vocabulary (PTR, INT8/16/32/64,
+    PADDING, CHAR_ARRAY, BITFIELD, UNKNOWN) pass through unchanged.
+    """
+    return _COARSEN_MAP.get(symbol, symbol)
+
+
+def coarsen_field_record(record: FieldRecord) -> FieldRecord:
+    """Return a copy of *record* with its symbol coarsened."""
+    coarsened = coarsen_symbol(record.symbol)
+    if coarsened is record.symbol:
+        return record
+    return FieldRecord(
+        name=record.name,
+        offset=record.offset,
+        size=record.size,
+        symbol=coarsened,
+        type_detail=record.type_detail,
+    )
+
+
+# ---------------------------------------------------------------------------
 # ISF type descriptor → byte size
 # ---------------------------------------------------------------------------
 

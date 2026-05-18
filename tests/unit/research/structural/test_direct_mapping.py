@@ -4,6 +4,7 @@ from __future__ import annotations
 from pakunoda.research.base import ResearchMode
 from pakunoda.research.structural.direct_mapping import (
     DirectMappingCalibrator,
+    _X86_64_DIRECT_MAP_LO,
     translate_va_to_pa,
 )
 
@@ -86,3 +87,18 @@ class TestTranslateVaToPa:
         va = kaslr_pob + 0x2000_0000
         pa = translate_va_to_pa(va, kaslr_pob, "x86_64")
         assert pa == 0x2000_0000
+
+    def test_direct_map_range_includes_pre_415(self) -> None:
+        """Module constant must cover the pre-4.15 fixed PAGE_OFFSET."""
+        assert _X86_64_DIRECT_MAP_LO <= 0xFFFF_8800_0000_0000
+
+    def test_x86_64_pre_415_page_offset(self) -> None:
+        """Pre-4.15 kernels (CentOS 7, RHEL 7) use PAGE_OFFSET = 0xFFFF_8800...
+
+        This fixed constant is lower than the post-4.15 default of
+        0xFFFF_8880... The direct-map range must include it.
+        """
+        centos7_pob = 0xFFFF_8800_0000_0000
+        va = centos7_pob + 0x4000  # 16 KB into direct map
+        pa = translate_va_to_pa(va, centos7_pob, "x86_64")
+        assert pa == 0x4000

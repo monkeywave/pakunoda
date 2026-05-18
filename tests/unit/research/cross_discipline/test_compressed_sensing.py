@@ -7,7 +7,7 @@ import pytest
 
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
-from pakunoda.research.base import ResearchContext
+from pakunoda.research.base import ResearchContext, ResearchResult
 from pakunoda.research.cross_discipline.compressed_sensing import (
     CompressedSensing,
     TraversalStats,
@@ -17,6 +17,25 @@ from pakunoda.research.cross_discipline.compressed_sensing import (
     _validate_struct_pointers,
     _build_result,
 )
+
+# page_offset_base used by tests: VAs = page_offset_base + phys_offset
+_TEST_PAGE_OFFSET_BASE = 0xFFFF_8880_0000_0000
+
+
+def _make_prior_research_with_dm(
+    page_offset_base: int = _TEST_PAGE_OFFSET_BASE,
+) -> dict[str, list[ResearchResult]]:
+    """Build a prior_research dict with direct_mapping result."""
+    return {
+        "direct_mapping": [
+            ResearchResult(
+                algorithm_name="direct_mapping",
+                confidence=0.9,
+                evidence=("mock",),
+                discovered_symbols={"page_offset_base": page_offset_base},
+            ),
+        ],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -317,7 +336,8 @@ class TestCompressedSensing:
             arch=MockArch(),  # type: ignore[arg-type]
             config=MockConfig(),  # type: ignore[arg-type]
             btf_table=btf,
-            symbols={"init_task": 0},
+            symbols={"init_task": _TEST_PAGE_OFFSET_BASE + 0},
+            prior_research=_make_prior_research_with_dm(),
         )
         results = CompressedSensing()._execute(context)
         assert len(results) == 1
@@ -336,7 +356,8 @@ class TestCompressedSensing:
             arch=MockArch(),  # type: ignore[arg-type]
             config=MockConfig(),  # type: ignore[arg-type]
             btf_table=btf,
-            symbols={"init_task": 0},
+            symbols={"init_task": _TEST_PAGE_OFFSET_BASE + 0},
+            prior_research=_make_prior_research_with_dm(),
         )
         results = CompressedSensing()._execute(context)
         assert len(results) == 1
@@ -354,7 +375,8 @@ class TestCompressedSensing:
             arch=MockArch(),  # type: ignore[arg-type]
             config=MockConfig(),  # type: ignore[arg-type]
             btf_table=btf,
-            symbols={"unknown_symbol": 0},
+            symbols={"unknown_symbol": _TEST_PAGE_OFFSET_BASE + 0},
+            prior_research=_make_prior_research_with_dm(),
         )
         results = CompressedSensing()._execute(context)
         assert len(results) == 1
@@ -370,12 +392,12 @@ class TestCompressedSensing:
             arch=MockArch(),  # type: ignore[arg-type]
             config=MockConfig(),  # type: ignore[arg-type]
             btf_table=btf,
-            symbols={"init_task": 0},
+            symbols={"init_task": _TEST_PAGE_OFFSET_BASE + 0},
+            prior_research=_make_prior_research_with_dm(),
         )
         results = CompressedSensing()._execute(context)
         report = results[0].validation_report
-        # With our simple BTF and no VA->phys translation,
-        # traversal stays at depth 0 (just the entry point)
+        # With our simple BTF, traversal stays at depth 0 (just the entry point)
         assert report["instances_visited"] <= 1
 
     def test_multiple_entry_points(self) -> None:
@@ -397,7 +419,11 @@ class TestCompressedSensing:
             arch=MockArch(),  # type: ignore[arg-type]
             config=MockConfig(),  # type: ignore[arg-type]
             btf_table=btf,
-            symbols={"init_task": 0, "modules": 4096},
+            symbols={
+                "init_task": _TEST_PAGE_OFFSET_BASE + 0,
+                "modules": _TEST_PAGE_OFFSET_BASE + 4096,
+            },
+            prior_research=_make_prior_research_with_dm(),
         )
         results = CompressedSensing()._execute(context)
         report = results[0].validation_report
@@ -413,7 +439,8 @@ class TestCompressedSensing:
             arch=MockArch(),  # type: ignore[arg-type]
             config=MockConfig(),  # type: ignore[arg-type]
             btf_table=btf,
-            symbols={"init_task": 0},
+            symbols={"init_task": _TEST_PAGE_OFFSET_BASE + 0},
+            prior_research=_make_prior_research_with_dm(),
         )
         results = CompressedSensing()._execute(context)
         types = results[0].validation_report["types_discovered"]

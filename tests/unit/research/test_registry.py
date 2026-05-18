@@ -30,10 +30,11 @@ class TestResearchAlgorithm:
         assert len(ResearchAlgorithm) >= 11  # R3(9) + R4(1) + R5(1)
 
     def test_dependency_chain(self) -> None:
-        """pointer_oracle -> offset_graph -> chain_classifier -> field_prober."""
-        assert ResearchAlgorithm.OFFSET_GRAPH.meta.dependencies == ("pointer_oracle",)
+        """pointer_oracle -> offset_graph -> chain_classifier -> container_of -> field_prober."""
+        assert ResearchAlgorithm.OFFSET_GRAPH.meta.dependencies == ("pointer_oracle", "direct_mapping")
         assert ResearchAlgorithm.CHAIN_CLASSIFIER.meta.dependencies == ("offset_graph",)
-        assert ResearchAlgorithm.FIELD_PROBER.meta.dependencies == ("chain_classifier",)
+        assert ResearchAlgorithm.CONTAINER_OF_RECOVERY.meta.dependencies == ("chain_classifier",)
+        assert ResearchAlgorithm.FIELD_PROBER.meta.dependencies == ("container_of_recovery", "direct_mapping")
         assert ResearchAlgorithm.POINTER_ORACLE.meta.dependencies == ()
 
 

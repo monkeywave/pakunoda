@@ -19,7 +19,7 @@ class TestFieldProber:
 
     def test_dependencies(self) -> None:
         prober = FieldProber()
-        assert prober.dependencies == ("chain_classifier",)
+        assert prober.dependencies == ("container_of_recovery", "direct_mapping")
 
 
 class TestClassifyField:

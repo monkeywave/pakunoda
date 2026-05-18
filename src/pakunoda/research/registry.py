@@ -56,17 +56,22 @@ class ResearchAlgorithm(Enum):
     OFFSET_GRAPH = AlgorithmMeta(
         phase=ResearchPhase.STRUCTURAL,
         description="Build directed graphs from pointer offsets",
-        dependencies=("pointer_oracle",),
+        dependencies=("pointer_oracle", "direct_mapping"),
     )
     CHAIN_CLASSIFIER = AlgorithmMeta(
         phase=ResearchPhase.STRUCTURAL,
         description="Identify linked lists from offset graphs",
         dependencies=("offset_graph",),
     )
+    CONTAINER_OF_RECOVERY = AlgorithmMeta(
+        phase=ResearchPhase.STRUCTURAL,
+        description="Recover list_head-to-struct-base offsets (container_of)",
+        dependencies=("chain_classifier",),
+    )
     FIELD_PROBER = AlgorithmMeta(
         phase=ResearchPhase.STRUCTURAL,
         description="Probe field types at consistent offsets",
-        dependencies=("chain_classifier",),
+        dependencies=("container_of_recovery", "direct_mapping"),
     )
     DIRECT_MAPPING = AlgorithmMeta(
         phase=ResearchPhase.STRUCTURAL,
@@ -107,6 +112,7 @@ class ResearchAlgorithm(Enum):
     COMPRESSED_SENSING = AlgorithmMeta(
         phase=ResearchPhase.CROSS_DISCIPLINE,
         description="Constraint propagation on typed pointers",
+        dependencies=("direct_mapping",),
     )
     CRYSTALLOGRAPHY = AlgorithmMeta(
         phase=ResearchPhase.CROSS_DISCIPLINE,
@@ -119,6 +125,7 @@ class ResearchAlgorithm(Enum):
     BAYESIAN_EM = AlgorithmMeta(
         phase=ResearchPhase.CROSS_DISCIPLINE,
         description="Bayesian EM inference for layout optimization",
+        dependencies=("direct_mapping",),
     )
 
     # -- Properties -------------------------------------------------------------
@@ -153,6 +160,7 @@ GROUP_ALIASES: dict[str, frozenset[str]] = {
         "pointer_oracle",
         "offset_graph",
         "chain_classifier",
+        "container_of_recovery",
         "field_prober",
         "direct_mapping",
         "init_task_finder",
@@ -162,6 +170,7 @@ GROUP_ALIASES: dict[str, frozenset[str]] = {
         "pointer_oracle",
         "offset_graph",
         "chain_classifier",
+        "container_of_recovery",
         "field_prober",
         "direct_mapping",
         "ssl_signatures",

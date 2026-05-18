@@ -22,6 +22,7 @@ from pakunoda.research.base import (
     ResearchMode,
     ResearchResult,
 )
+from pakunoda.research.structural.direct_mapping import translate_va_to_pa
 
 if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
@@ -276,6 +277,10 @@ class CompressedSensing(ResearchAlgorithmBase):
         return ResearchMode.PARALLEL
 
     @property
+    def dependencies(self) -> tuple[str, ...]:
+        return ("direct_mapping",)
+
+    @property
     def description(self) -> str:
         return "Constraint propagation on typed pointers"
 
@@ -285,8 +290,22 @@ class CompressedSensing(ResearchAlgorithmBase):
         if not self._has_prerequisites(context):
             return [self._empty_result()]
 
+        # Retrieve page_offset_base for VA→PA translation.
+        # context.symbols contains virtual addresses from kallsyms;
+        # dump.read_chunk expects physical addresses.
+        page_offset_base = context.page_offset_base
+        if page_offset_base is None:
+            logger.info(
+                "%s: page_offset_base not available, returning low confidence",
+                self.name,
+            )
+            return [self._empty_result()]
+
+        # phys_base is needed for text-mapping VAs (statically linked symbols)
+        phys_base = context.symbols.get("phys_base", 0)
+
         assert context.btf_table is not None  # guaranteed by _has_prerequisites
-        stats = self._run_traversal(context)
+        stats = self._run_traversal(context, page_offset_base, phys_base)
         elapsed = time.monotonic() - start
         return [_build_result(stats, elapsed)]
 
@@ -313,7 +332,12 @@ class CompressedSensing(ResearchAlgorithmBase):
             },
         )
 
-    def _run_traversal(self, context: ResearchContext) -> TraversalStats:
+    def _run_traversal(
+        self,
+        context: ResearchContext,
+        page_offset_base: int,
+        phys_base: int,
+    ) -> TraversalStats:
         """Execute the pointer traversal across all entry points."""
         assert context.btf_table is not None
         total_pointers = 0
@@ -321,10 +345,22 @@ class CompressedSensing(ResearchAlgorithmBase):
         all_types: set[str] = set()
         total_instances = 0
         entry_found = 0
+        arch_name = context.arch.name
 
         for sym_name, struct_name in _ENTRY_SYMBOLS.items():
-            phys_addr = context.symbols.get(sym_name)
+            sym_va = context.symbols.get(sym_name)
+            if sym_va is None:
+                continue
+
+            # Translate virtual address to physical address
+            phys_addr = translate_va_to_pa(
+                sym_va, page_offset_base, arch_name, phys_base,
+            )
             if phys_addr is None:
+                logger.debug(
+                    "Could not translate VA %#x for symbol %s",
+                    sym_va, sym_name,
+                )
                 continue
 
             result = _process_entry_point(

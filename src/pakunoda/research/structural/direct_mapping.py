@@ -112,7 +112,11 @@ class DirectMappingCalibrator(ResearchAlgorithmBase):
 
 
 # Architecture-specific VA ranges (module-level constants to avoid duplication)
-_X86_64_DIRECT_MAP_LO = 0xFFFF_8880_0000_0000
+# Pre-4.15 kernels used fixed PAGE_OFFSET = 0xFFFF_8800_0000_0000.
+# Post-4.15 with CONFIG_RANDOMIZE_MEMORY: page_offset_base can range from
+# 0xFFFF_8800... to 0xFFFF_C880... The low bound must include the pre-4.15
+# constant to support CentOS 7 / RHEL 7 (kernel 3.10).
+_X86_64_DIRECT_MAP_LO = 0xFFFF_8800_0000_0000
 _X86_64_DIRECT_MAP_HI = 0xFFFF_C87F_FFFF_FFFF
 _X86_64_START_KERNEL_MAP = 0xFFFF_FFFF_8000_0000
 _X86_64_TEXT_MAP_HI = 0xFFFF_FFFF_FFFF_FFFF

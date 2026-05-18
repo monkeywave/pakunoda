@@ -321,15 +321,20 @@ class TestExtractFromDict:
         mm_field = next(f for f in task.fields if f.name == "mm")
         assert mm_field.symbol == FieldTypeSymbol.PTR
 
-    def test_field_classification_tasks_list_head(
+    def test_field_classification_tasks_list_head_coarsened(
         self,
         extractor: ISFExtractor,
         sample_isf: dict[str, Any],
     ) -> None:
+        """list_head is coarsened to PTR for training/runtime parity.
+
+        At runtime, FieldTypeClassifier sees each 8-byte slot of a
+        list_head as a kernel VA pointer → PTR. Training must match.
+        """
         results = extractor.extract_from_dict(sample_isf, "5.15.0", "ubuntu")
         task = results["task_struct"]
         tasks_field = next(f for f in task.fields if f.name == "tasks")
-        assert tasks_field.symbol == FieldTypeSymbol.LIST_HEAD
+        assert tasks_field.symbol == FieldTypeSymbol.PTR
 
     def test_field_classification_comm_char_array(
         self,

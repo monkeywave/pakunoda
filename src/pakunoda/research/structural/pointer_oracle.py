@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import random
 import struct
 from collections import Counter
 from typing import TYPE_CHECKING
@@ -13,10 +14,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Page size for density analysis
-_PAGE_SIZE = 4096
 # Minimum pointers per page to be considered "dense"
 _MIN_DENSITY = 8
+# Maximum pointer locations stored in metadata for downstream algorithms
+_MAX_POINTER_LOCATIONS = 10_000
 
 
 class PointerOracle(ResearchAlgorithmBase):
@@ -51,30 +52,38 @@ class PointerOracle(ResearchAlgorithmBase):
         # Direct va_lo<=value<=va_hi inline checks would miss those.
         is_kernel_va = arch.is_kernel_va
 
+        # Use arch page size for density analysis (ARM64 may use 16K/64K)
+        page_size = getattr(arch, "page_size", 4096)
+
         # Scan for 8-byte aligned values in kernel VA range
         pointer_locations: list[int] = []
         page_density: Counter[int] = Counter()
 
-        dump_size = len(dump)
         chunk_size = 1024 * 1024  # 1MB chunks
-        endian_prefix = "<" if arch.endianness.value == "<" else ">"
+        endian_prefix = arch.endianness.value
         unpack_fmt = f"{endian_prefix}Q"
 
-        for chunk_start in range(0, dump_size, chunk_size):
-            chunk_end = min(chunk_start + chunk_size, dump_size)
-            try:
-                chunk = dump.read_chunk(chunk_start, chunk_end - chunk_start)
-            except Exception:
-                continue
+        # Iterate over physical address ranges from dump format.
+        # This correctly handles LiME (multiple segments with gaps),
+        # ELF core (PT_LOAD segments), and raw (single range).
+        # Using file size instead would read LiME headers as data
+        # and miss addresses in gaps between segments.
+        for range_start, range_end in dump.format.physical_ranges():
+            for chunk_start in range(range_start, range_end, chunk_size):
+                chunk_end = min(chunk_start + chunk_size, range_end)
+                try:
+                    chunk = dump.read_chunk(chunk_start, chunk_end - chunk_start)
+                except Exception:
+                    continue
 
-            # Scan 8-byte aligned values
-            for offset in range(0, len(chunk) - 7, 8):
-                value = struct.unpack_from(unpack_fmt, chunk, offset)[0]
-                if is_kernel_va(value):
-                    phys_offset = chunk_start + offset
-                    pointer_locations.append(phys_offset)
-                    page = phys_offset // _PAGE_SIZE
-                    page_density[page] += 1
+                # Scan 8-byte aligned values
+                for offset in range(0, len(chunk) - 7, 8):
+                    value = struct.unpack_from(unpack_fmt, chunk, offset)[0]
+                    if is_kernel_va(value):
+                        phys_offset = chunk_start + offset
+                        pointer_locations.append(phys_offset)
+                        page = phys_offset // page_size
+                        page_density[page] += 1
 
         if not pointer_locations:
             return [ResearchResult(
@@ -89,6 +98,15 @@ class PointerOracle(ResearchAlgorithmBase):
             if count >= _MIN_DENSITY
         ]
 
+        # Stratified sampling for downstream algorithms: pick up to
+        # _MAX_POINTER_LOCATIONS spread evenly across the dump rather
+        # than truncating to the first N (which biases toward low PA).
+        if len(pointer_locations) > _MAX_POINTER_LOCATIONS:
+            rng = random.Random(42)  # deterministic for reproducibility
+            sampled_locations = rng.sample(pointer_locations, _MAX_POINTER_LOCATIONS)
+        else:
+            sampled_locations = pointer_locations
+
         if not dense_pages:
             return [ResearchResult(
                 algorithm_name=self.name,
@@ -98,12 +116,12 @@ class PointerOracle(ResearchAlgorithmBase):
                 ),
                 metadata={
                     "total_pointers": len(pointer_locations),
-                    "pointer_locations": pointer_locations[:1000],
+                    "pointer_locations": sampled_locations,
                 },
             )]
 
         # Build narrowed regions from dense page clusters
-        narrowed_regions = _cluster_pages(dense_pages)
+        narrowed_regions = _cluster_pages(dense_pages, page_size=page_size)
 
         confidence = min(0.9, 0.3 + 0.1 * len(dense_pages))
 
@@ -120,7 +138,7 @@ class PointerOracle(ResearchAlgorithmBase):
                 "total_pointers": len(pointer_locations),
                 "dense_page_count": len(dense_pages),
                 "top_pages": dense_pages[:20],
-                "pointer_locations": pointer_locations[:1000],
+                "pointer_locations": sampled_locations,
             },
         )]
 
@@ -128,6 +146,7 @@ class PointerOracle(ResearchAlgorithmBase):
 def _cluster_pages(
     dense_pages: list[tuple[int, int]],
     gap_threshold: int = 16,  # max gap in pages between clusters
+    page_size: int = 4096,
 ) -> list[tuple[int, int]]:
     """Cluster dense pages into contiguous regions.
 
@@ -148,15 +167,15 @@ def _cluster_pages(
             cluster_end = page
         else:
             clusters.append((
-                cluster_start * _PAGE_SIZE,
-                (cluster_end + 1) * _PAGE_SIZE,
+                cluster_start * page_size,
+                (cluster_end + 1) * page_size,
             ))
             cluster_start = page
             cluster_end = page
 
     clusters.append((
-        cluster_start * _PAGE_SIZE,
-        (cluster_end + 1) * _PAGE_SIZE,
+        cluster_start * page_size,
+        (cluster_end + 1) * page_size,
     ))
 
     return clusters

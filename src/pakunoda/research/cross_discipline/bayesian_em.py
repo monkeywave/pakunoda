@@ -26,6 +26,7 @@ from pakunoda.research.base import (
     ResearchMode,
     ResearchResult,
 )
+from pakunoda.research.structural.direct_mapping import translate_va_to_pa
 
 if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
@@ -435,6 +436,10 @@ class BayesianEM(ResearchAlgorithmBase):
         return ResearchMode.PARALLEL
 
     @property
+    def dependencies(self) -> tuple[str, ...]:
+        return ("direct_mapping",)
+
+    @property
     def description(self) -> str:
         return "Bayesian EM inference for layout optimization"
 
@@ -444,6 +449,18 @@ class BayesianEM(ResearchAlgorithmBase):
             return [self._empty_result("no BTF table available")]
         if not context.symbols:
             return [self._empty_result("no symbols available")]
+
+        # Retrieve page_offset_base for VA→PA translation.
+        # context.symbols contains virtual addresses from kallsyms;
+        # dump.read_chunk expects physical addresses.
+        page_offset_base = context.page_offset_base
+        if page_offset_base is None:
+            return [self._empty_result(
+                "page_offset_base not available (direct_mapping required)"
+            )]
+
+        # phys_base is needed for text-mapping VAs (statically linked symbols)
+        phys_base = context.symbols.get("phys_base", 0)
 
         btf_table = context.btf_table
         arch = context.arch
@@ -457,6 +474,7 @@ class BayesianEM(ResearchAlgorithmBase):
         # Step 2: Build candidate regions from known symbols
         candidates = self._build_candidates(
             context.symbols, models, dump, arch,
+            page_offset_base, phys_base,
         )
         if not candidates:
             return [self._empty_result("no candidate regions built")]
@@ -519,25 +537,39 @@ class BayesianEM(ResearchAlgorithmBase):
         models: list[TypeModel],
         dump: Any,
         arch: ArchDefinition,
+        page_offset_base: int,
+        phys_base: int,
     ) -> list[CandidateRegion]:
         """Build candidate regions from known symbols."""
         candidates: list[CandidateRegion] = []
         model_names = {m.type_name for m in models}
         max_struct_size = max(m.struct_size for m in models)
+        arch_name = arch.name
 
-        for sym_name, sym_addr in symbols.items():
+        for sym_name, sym_va in symbols.items():
             expected_type = _SYMBOL_TYPE_MAP.get(sym_name)
             if expected_type is None or expected_type not in model_names:
                 continue
 
-            # Read data at symbol address (physical address from kallsyms)
+            # Translate virtual address to physical address
+            phys_addr = translate_va_to_pa(
+                sym_va, page_offset_base, arch_name, phys_base,
+            )
+            if phys_addr is None:
+                logger.debug(
+                    "Could not translate VA %#x for symbol %s",
+                    sym_va, sym_name,
+                )
+                continue
+
+            # Read data at physical address
             read_size = max(max_struct_size, _SEARCH_RADIUS)
             try:
-                raw_data = dump.read_chunk(sym_addr, read_size)
+                raw_data = dump.read_chunk(phys_addr, read_size)
             except Exception:
                 logger.debug(
-                    "Could not read %d bytes at %#x for symbol %s",
-                    read_size, sym_addr, sym_name,
+                    "Could not read %d bytes at PA %#x (VA %#x) for symbol %s",
+                    read_size, phys_addr, sym_va, sym_name,
                 )
                 continue
 
@@ -545,7 +577,7 @@ class BayesianEM(ResearchAlgorithmBase):
                 continue
 
             candidates.append(CandidateRegion(
-                address=sym_addr,
+                address=sym_va,
                 expected_type=expected_type,
                 raw_data=raw_data,
             ))

@@ -26,6 +26,25 @@ from pakunoda.research.cross_discipline.bayesian_em import (
     _score_field,
 )
 
+# page_offset_base used by tests: VAs = page_offset_base + phys_offset
+_TEST_PAGE_OFFSET_BASE = 0xFFFF_8880_0000_0000
+
+
+def _make_prior_research_with_dm(
+    page_offset_base: int = _TEST_PAGE_OFFSET_BASE,
+) -> dict[str, list[ResearchResult]]:
+    """Build a prior_research dict with direct_mapping result."""
+    return {
+        "direct_mapping": [
+            ResearchResult(
+                algorithm_name="direct_mapping",
+                confidence=0.9,
+                evidence=("mock",),
+                discovered_symbols={"page_offset_base": page_offset_base},
+            ),
+        ],
+    }
+
 
 # ---------------------------------------------------------------------------
 # Mocks
@@ -253,7 +272,11 @@ class TestBayesianEM:
             arch=MockArch,  # type: ignore[arg-type]
             config=MockConfig(),  # type: ignore[arg-type]
             btf_table=btf_table,
-            symbols={"init_task": 0, "init_mm": 8192},
+            symbols={
+                "init_task": _TEST_PAGE_OFFSET_BASE + 0,
+                "init_mm": _TEST_PAGE_OFFSET_BASE + 8192,
+            },
+            prior_research=_make_prior_research_with_dm(),
         )
         results = BayesianEM().execute(context)
         assert len(results) == 1
@@ -281,7 +304,8 @@ class TestBayesianEM:
             arch=MockArch,  # type: ignore[arg-type]
             config=MockConfig(),  # type: ignore[arg-type]
             btf_table=btf_table,
-            symbols={"init_task": 0},
+            symbols={"init_task": _TEST_PAGE_OFFSET_BASE + 0},
+            prior_research=_make_prior_research_with_dm(),
         )
         results = BayesianEM().execute(context)
         assert len(results) == 1
@@ -304,7 +328,8 @@ class TestBayesianEM:
             arch=MockArch,  # type: ignore[arg-type]
             config=MockConfig(),  # type: ignore[arg-type]
             btf_table=btf_table,
-            symbols={"init_task": 0},
+            symbols={"init_task": _TEST_PAGE_OFFSET_BASE + 0},
+            prior_research=_make_prior_research_with_dm(),
         )
         results = BayesianEM().execute(context)
         report = results[0].validation_report
@@ -326,7 +351,11 @@ class TestBayesianEM:
             arch=MockArch,  # type: ignore[arg-type]
             config=MockConfig(),  # type: ignore[arg-type]
             btf_table=btf_table,
-            symbols={"init_task": 0, "init_mm": 8192},
+            symbols={
+                "init_task": _TEST_PAGE_OFFSET_BASE + 0,
+                "init_mm": _TEST_PAGE_OFFSET_BASE + 8192,
+            },
+            prior_research=_make_prior_research_with_dm(),
         )
         valid_results = BayesianEM().execute(valid_ctx)
         valid_conf = valid_results[0].confidence
@@ -341,7 +370,8 @@ class TestBayesianEM:
             arch=MockArch,  # type: ignore[arg-type]
             config=MockConfig(),  # type: ignore[arg-type]
             btf_table=btf_table,
-            symbols={"init_task": 0},
+            symbols={"init_task": _TEST_PAGE_OFFSET_BASE + 0},
+            prior_research=_make_prior_research_with_dm(),
         )
         corrupt_results = BayesianEM().execute(corrupt_ctx)
         corrupt_conf = corrupt_results[0].confidence
@@ -372,7 +402,8 @@ class TestBayesianEM:
             arch=MockArch,  # type: ignore[arg-type]
             config=MockConfig(),  # type: ignore[arg-type]
             btf_table=btf_table,
-            symbols={"some_random_symbol": 0x100},
+            symbols={"some_random_symbol": _TEST_PAGE_OFFSET_BASE + 0x100},
+            prior_research=_make_prior_research_with_dm(),
         )
         results = BayesianEM().execute(context)
         assert results[0].confidence == 0.0

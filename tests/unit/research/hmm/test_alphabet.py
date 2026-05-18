@@ -12,6 +12,8 @@ from pakunoda.research.hmm.alphabet import (
     FieldTypeClassifier,
     FieldTypeSymbol,
     classify_isf_field,
+    coarsen_field_record,
+    coarsen_symbol,
     resolve_isf_field_size,
 )
 
@@ -394,3 +396,68 @@ class TestFieldTypeSymbolEnum:
         }
         actual = {m.name for m in FieldTypeSymbol}
         assert actual == expected
+
+
+# ── Coarsening ───────────────────────────────────────────────────────
+
+
+class TestCoarsenSymbol:
+    """Verify that coarsen_symbol maps fine-grained ISF symbols to
+    what the runtime FieldTypeClassifier would produce."""
+
+    def test_list_head_to_ptr(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.LIST_HEAD) == FieldTypeSymbol.PTR
+
+    def test_hlist_head_to_ptr(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.HLIST_HEAD) == FieldTypeSymbol.PTR
+
+    def test_hlist_node_to_ptr(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.HLIST_NODE) == FieldTypeSymbol.PTR
+
+    def test_callback_to_ptr(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.CALLBACK) == FieldTypeSymbol.PTR
+
+    def test_atomic_to_int32(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.ATOMIC) == FieldTypeSymbol.INT32
+
+    def test_enum_to_int32(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.ENUM) == FieldTypeSymbol.INT32
+
+    def test_bool_to_int8(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.BOOL) == FieldTypeSymbol.INT8
+
+    def test_embedded_struct_to_unknown(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.EMBEDDED_STRUCT) == FieldTypeSymbol.UNKNOWN
+
+    def test_union_to_unknown(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.UNION) == FieldTypeSymbol.UNKNOWN
+
+    def test_ptr_unchanged(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.PTR) == FieldTypeSymbol.PTR
+
+    def test_int32_unchanged(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.INT32) == FieldTypeSymbol.INT32
+
+    def test_padding_unchanged(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.PADDING) == FieldTypeSymbol.PADDING
+
+    def test_char_array_unchanged(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.CHAR_ARRAY) == FieldTypeSymbol.CHAR_ARRAY
+
+    def test_unknown_unchanged(self) -> None:
+        assert coarsen_symbol(FieldTypeSymbol.UNKNOWN) == FieldTypeSymbol.UNKNOWN
+
+
+class TestCoarsenFieldRecord:
+    def test_coarsens_list_head_record(self) -> None:
+        record = FieldRecord("tasks", 16, 16, FieldTypeSymbol.LIST_HEAD, "struct list_head")
+        coarsened = coarsen_field_record(record)
+        assert coarsened.symbol == FieldTypeSymbol.PTR
+        assert coarsened.name == "tasks"
+        assert coarsened.offset == 16
+        assert coarsened.size == 16
+
+    def test_passthrough_for_ptr(self) -> None:
+        record = FieldRecord("mm", 8, 8, FieldTypeSymbol.PTR, "*struct mm_struct")
+        result = coarsen_field_record(record)
+        assert result is record  # same object, not a copy
