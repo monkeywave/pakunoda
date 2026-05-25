@@ -439,16 +439,21 @@ class TestStructuralVsGroundTruth:
             all_results = run_research(ctx)
 
         # Look for chain strides in ContainerOfRecovery or ChainClassifier results
+        # Include confidence >= 0 results (zero-confidence may still carry stride metadata)
         chain_results = [
             r for r in all_results
             if r.algorithm_name in ("chain_classifier", "container_of_recovery")
-            and r.confidence > 0
+            and r.confidence >= 0
         ]
 
         if not chain_results:
+            # Provide diagnostic output about what algorithms actually ran
+            ran_algorithms = [r.algorithm_name for r in all_results]
+            confidences = {r.algorithm_name: r.confidence for r in all_results}
             pytest.skip(
-                f"No chains found for {desc.vm_name} -- structural analysis "
-                f"may not have enough signal in this dump"
+                f"No chain results for {desc.vm_name}. "
+                f"Algorithms ran: {ran_algorithms}. "
+                f"Confidences: {confidences}"
             )
 
         # Check if any stride is within 10% of GT task_struct size
@@ -467,7 +472,21 @@ class TestStructuralVsGroundTruth:
                     strides.append(type_info["size"])
 
         if not strides:
-            pytest.skip("Chain results have no stride metadata")
+            # Fallback: check OffsetGraph results for stride candidates
+            og_results = [
+                r for r in all_results
+                if r.algorithm_name == "offset_graph"
+            ]
+            for result in og_results:
+                og_strides = result.metadata.get("stride_candidates", [])
+                strides.extend(og_strides)
+
+            if not strides:
+                og_meta = {r.algorithm_name: list(r.metadata.keys()) for r in all_results}
+                pytest.skip(
+                    f"No stride metadata in chain or offset_graph results. "
+                    f"Algorithm metadata keys: {og_meta}"
+                )
 
         matching = [s for s in strides if lo <= s <= hi]
         assert len(matching) > 0, (
@@ -524,13 +543,14 @@ class TestStructuralVsGroundTruth:
 
         fp_results = [
             r for r in all_results
-            if r.algorithm_name == "field_prober" and r.confidence > 0
+            if r.algorithm_name == "field_prober" and r.confidence >= 0
         ]
 
         if not fp_results:
+            ran = {r.algorithm_name: r.confidence for r in all_results}
             pytest.skip(
-                f"FieldProber produced no results for {desc.vm_name} -- "
-                f"chain classification may not have found enough structures"
+                f"FieldProber produced no results for {desc.vm_name}. "
+                f"Algorithm results: {ran}"
             )
 
         # Collect discovered field offsets

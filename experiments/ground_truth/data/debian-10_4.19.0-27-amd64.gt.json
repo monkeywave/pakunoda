@@ -1,0 +1,2301 @@
+{
+  "vm_name": "debian-10_4.19.0-27-amd64",
+  "kernel_version": "4.19.0-27-amd64",
+  "architecture": "x86_64",
+  "struct_layouts": {
+    "task_struct": {
+      "size": 7104,
+      "fields": {
+        "acct_rss_mem1": {
+          "offset": 2056,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "acct_timexpd": {
+          "offset": 2072,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "acct_vm_mem1": {
+          "offset": 2064,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "active_memcg": {
+          "offset": 2656,
+          "type_kind": "pointer",
+          "type_name": "mem_cgroup",
+          "size": 8
+        },
+        "active_mm": {
+          "offset": 1064,
+          "type_kind": "pointer",
+          "type_name": "mm_struct",
+          "size": 8
+        },
+        "alloc_lock": {
+          "offset": 1888,
+          "type_kind": "struct",
+          "type_name": "spinlock_t",
+          "size": 4
+        },
+        "atomic_flags": {
+          "offset": 1176,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "audit_context": {
+          "offset": 1840,
+          "type_kind": "pointer",
+          "type_name": "audit_context",
+          "size": 8
+        },
+        "backing_dev_info": {
+          "offset": 1968,
+          "type_kind": "pointer",
+          "type_name": "backing_dev_info",
+          "size": 8
+        },
+        "bio_list": {
+          "offset": 1944,
+          "type_kind": "pointer",
+          "type_name": "bio_list",
+          "size": 8
+        },
+        "blocked": {
+          "offset": 1760,
+          "type_kind": "struct",
+          "type_name": "sigset_t",
+          "size": 8
+        },
+        "btrace_seq": {
+          "offset": 864,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "cg_list": {
+          "offset": 2112,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "cgroups": {
+          "offset": 2104,
+          "type_kind": "pointer",
+          "type_name": "css_set",
+          "size": 8
+        },
+        "children": {
+          "offset": 1264,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "clear_child_tid": {
+          "offset": 1456,
+          "type_kind": "pointer",
+          "type_name": "int",
+          "size": 8
+        },
+        "comm": {
+          "offset": 1656,
+          "type_kind": "array",
+          "type_name": "char",
+          "size": 16
+        },
+        "compat_robust_list": {
+          "offset": 2136,
+          "type_kind": "pointer",
+          "type_name": "compat_robust_list_head",
+          "size": 8
+        },
+        "cpu": {
+          "offset": 60,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "cpu_timers": {
+          "offset": 1584,
+          "type_kind": "array",
+          "type_name": "list_head"
+        },
+        "cpus_allowed": {
+          "offset": 880,
+          "type_kind": "struct",
+          "type_name": "cpumask_t",
+          "size": 64
+        },
+        "cpuset_mem_spread_rotor": {
+          "offset": 2092,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "cpuset_slab_spread_rotor": {
+          "offset": 2096,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "cputime_expires": {
+          "offset": 1560,
+          "type_kind": "struct",
+          "type_name": "task_cputime",
+          "size": 24
+        },
+        "cred": {
+          "offset": 1648,
+          "type_kind": "pointer",
+          "type_name": "cred",
+          "size": 8
+        },
+        "curr_ret_depth": {
+          "offset": 2588,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "curr_ret_stack": {
+          "offset": 2584,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "default_timer_slack_ns": {
+          "offset": 2576,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "delays": {
+          "offset": 2544,
+          "type_kind": "pointer",
+          "type_name": "task_delay_info",
+          "size": 8
+        },
+        "dirty_paused_when": {
+          "offset": 2560,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "dl": {
+          "offset": 632,
+          "type_kind": "struct",
+          "type_name": "sched_dl_entity",
+          "size": 224
+        },
+        "exit_code": {
+          "offset": 1136,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "exit_signal": {
+          "offset": 1140,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "exit_state": {
+          "offset": 1132,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "files": {
+          "offset": 1728,
+          "type_kind": "pointer",
+          "type_name": "files_struct",
+          "size": 8
+        },
+        "flags": {
+          "offset": 36,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "fs": {
+          "offset": 1720,
+          "type_kind": "pointer",
+          "type_name": "fs_struct",
+          "size": 8
+        },
+        "ftrace_timestamp": {
+          "offset": 2600,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "futex_exit_mutex": {
+          "offset": 2168,
+          "type_kind": "struct",
+          "type_name": "mutex",
+          "size": 32
+        },
+        "futex_state": {
+          "offset": 2200,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "group_leader": {
+          "offset": 1296,
+          "type_kind": "pointer",
+          "type_name": "task_struct",
+          "size": 8
+        },
+        "gtime": {
+          "offset": 1480,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "il_prev": {
+          "offset": 2280,
+          "type_kind": "base",
+          "type_name": "short int",
+          "size": 2
+        },
+        "in_execve": {
+          "offset": 1168,
+          "type_kind": "bitfield",
+          "type_name": null
+        },
+        "in_iowait": {
+          "offset": 1168,
+          "type_kind": "bitfield",
+          "type_name": null
+        },
+        "in_user_fault": {
+          "offset": 1168,
+          "type_kind": "bitfield",
+          "type_name": null
+        },
+        "io_context": {
+          "offset": 1976,
+          "type_kind": "pointer",
+          "type_name": "io_context",
+          "size": 8
+        },
+        "ioac": {
+          "offset": 2000,
+          "type_kind": "struct",
+          "type_name": "task_io_accounting",
+          "size": 56
+        },
+        "jobctl": {
+          "offset": 1152,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "journal_info": {
+          "offset": 1936,
+          "type_kind": "pointer",
+          "type_name": "void",
+          "size": 8
+        },
+        "last_siginfo": {
+          "offset": 1992,
+          "type_kind": "pointer",
+          "type_name": "siginfo_t",
+          "size": 8
+        },
+        "last_sum_exec_runtime": {
+          "offset": 2328,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "last_switch_count": {
+          "offset": 1704,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "last_switch_time": {
+          "offset": 1712,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "last_task_numa_placement": {
+          "offset": 2320,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "last_wakee": {
+          "offset": 80,
+          "type_kind": "pointer",
+          "type_name": "task_struct",
+          "size": 8
+        },
+        "loginuid": {
+          "offset": 1848,
+          "type_kind": "struct",
+          "type_name": "kuid_t",
+          "size": 4
+        },
+        "maj_flt": {
+          "offset": 1552,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "memcg_in_oom": {
+          "offset": 2632,
+          "type_kind": "pointer",
+          "type_name": "mem_cgroup",
+          "size": 8
+        },
+        "memcg_kmem_skip_account": {
+          "offset": 1168,
+          "type_kind": "bitfield",
+          "type_name": null
+        },
+        "memcg_nr_pages_over_high": {
+          "offset": 2648,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "memcg_oom_gfp_mask": {
+          "offset": 2640,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "memcg_oom_order": {
+          "offset": 2644,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "mempolicy": {
+          "offset": 2272,
+          "type_kind": "pointer",
+          "type_name": "mempolicy",
+          "size": 8
+        },
+        "mems_allowed": {
+          "offset": 2080,
+          "type_kind": "struct",
+          "type_name": "nodemask_t",
+          "size": 8
+        },
+        "mems_allowed_seq": {
+          "offset": 2088,
+          "type_kind": "struct",
+          "type_name": "seqcount_t",
+          "size": 4
+        },
+        "min_flt": {
+          "offset": 1544,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "mm": {
+          "offset": 1056,
+          "type_kind": "pointer",
+          "type_name": "mm_struct",
+          "size": 8
+        },
+        "nameidata": {
+          "offset": 1672,
+          "type_kind": "pointer",
+          "type_name": "nameidata",
+          "size": 8
+        },
+        "nivcsw": {
+          "offset": 1520,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "no_cgroup_migration": {
+          "offset": 1168,
+          "type_kind": "bitfield",
+          "type_name": null
+        },
+        "node_stamp": {
+          "offset": 2312,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "normal_prio": {
+          "offset": 108,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "nr_cpus_allowed": {
+          "offset": 872,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "nr_dirtied": {
+          "offset": 2552,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "nr_dirtied_pause": {
+          "offset": 2556,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "nsproxy": {
+          "offset": 1736,
+          "type_kind": "pointer",
+          "type_name": "nsproxy",
+          "size": 8
+        },
+        "numa_faults": {
+          "offset": 2360,
+          "type_kind": "pointer",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "numa_faults_locality": {
+          "offset": 2376,
+          "type_kind": "array",
+          "type_name": "long unsigned int",
+          "size": 24
+        },
+        "numa_group": {
+          "offset": 2352,
+          "type_kind": "pointer",
+          "type_name": "numa_group",
+          "size": 8
+        },
+        "numa_migrate_retry": {
+          "offset": 2304,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "numa_pages_migrated": {
+          "offset": 2400,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "numa_preferred_nid": {
+          "offset": 2296,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "numa_scan_period": {
+          "offset": 2288,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "numa_scan_period_max": {
+          "offset": 2292,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "numa_scan_seq": {
+          "offset": 2284,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "numa_work": {
+          "offset": 2336,
+          "type_kind": "struct",
+          "type_name": "callback_head",
+          "size": 16
+        },
+        "nvcsw": {
+          "offset": 1512,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "on_cpu": {
+          "offset": 56,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "on_rq": {
+          "offset": 96,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "oom_reaper_list": {
+          "offset": 2696,
+          "type_kind": "pointer",
+          "type_name": "task_struct",
+          "size": 8
+        },
+        "pagefault_disabled": {
+          "offset": 2688,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "parent": {
+          "offset": 1256,
+          "type_kind": "pointer",
+          "type_name": "task_struct",
+          "size": 8
+        },
+        "parent_exec_id": {
+          "offset": 1872,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "patch_state": {
+          "offset": 2716,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "pdeath_signal": {
+          "offset": 1144,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "pending": {
+          "offset": 1784,
+          "type_kind": "struct",
+          "type_name": "sigpending",
+          "size": 24
+        },
+        "perf_event_ctxp": {
+          "offset": 2208,
+          "type_kind": "array",
+          "type_name": null
+        },
+        "perf_event_list": {
+          "offset": 2256,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "perf_event_mutex": {
+          "offset": 2224,
+          "type_kind": "struct",
+          "type_name": "mutex",
+          "size": 32
+        },
+        "personality": {
+          "offset": 1160,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "pi_blocked_on": {
+          "offset": 1928,
+          "type_kind": "pointer",
+          "type_name": "rt_mutex_waiter",
+          "size": 8
+        },
+        "pi_lock": {
+          "offset": 1892,
+          "type_kind": "struct",
+          "type_name": "raw_spinlock_t",
+          "size": 4
+        },
+        "pi_state_cache": {
+          "offset": 2160,
+          "type_kind": "pointer",
+          "type_name": "futex_pi_state",
+          "size": 8
+        },
+        "pi_state_list": {
+          "offset": 2144,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "pi_top_task": {
+          "offset": 1920,
+          "type_kind": "pointer",
+          "type_name": "task_struct",
+          "size": 8
+        },
+        "pi_waiters": {
+          "offset": 1904,
+          "type_kind": "struct",
+          "type_name": "rb_root_cached",
+          "size": 16
+        },
+        "pid": {
+          "offset": 1232,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "pid_links": {
+          "offset": 1344,
+          "type_kind": "array",
+          "type_name": "hlist_node"
+        },
+        "plug": {
+          "offset": 1952,
+          "type_kind": "pointer",
+          "type_name": "blk_plug",
+          "size": 8
+        },
+        "policy": {
+          "offset": 868,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "preempt_notifiers": {
+          "offset": 856,
+          "type_kind": "struct",
+          "type_name": "hlist_head",
+          "size": 8
+        },
+        "pref_node_fork": {
+          "offset": 2282,
+          "type_kind": "base",
+          "type_name": "short int",
+          "size": 2
+        },
+        "prev_cputime": {
+          "offset": 1488,
+          "type_kind": "struct",
+          "type_name": "prev_cputime",
+          "size": 24
+        },
+        "prio": {
+          "offset": 100,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "ptrace": {
+          "offset": 40,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "ptrace_entry": {
+          "offset": 1320,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "ptrace_message": {
+          "offset": 1984,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "ptraced": {
+          "offset": 1304,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "ptracer_cred": {
+          "offset": 1632,
+          "type_kind": "pointer",
+          "type_name": "cred",
+          "size": 8
+        },
+        "pushable_dl_tasks": {
+          "offset": 1032,
+          "type_kind": "struct",
+          "type_name": "rb_node",
+          "size": 24
+        },
+        "pushable_tasks": {
+          "offset": 992,
+          "type_kind": "struct",
+          "type_name": "plist_node",
+          "size": 40
+        },
+        "rcu": {
+          "offset": 2504,
+          "type_kind": "struct",
+          "type_name": "callback_head",
+          "size": 16
+        },
+        "real_blocked": {
+          "offset": 1768,
+          "type_kind": "struct",
+          "type_name": "sigset_t",
+          "size": 8
+        },
+        "real_cred": {
+          "offset": 1640,
+          "type_kind": "pointer",
+          "type_name": "cred",
+          "size": 8
+        },
+        "real_parent": {
+          "offset": 1248,
+          "type_kind": "pointer",
+          "type_name": "task_struct",
+          "size": 8
+        },
+        "real_start_time": {
+          "offset": 1536,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "recent_used_cpu": {
+          "offset": 88,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "reclaim_state": {
+          "offset": 1960,
+          "type_kind": "pointer",
+          "type_name": "reclaim_state",
+          "size": 8
+        },
+        "restart_block": {
+          "offset": 1184,
+          "type_kind": "struct",
+          "type_name": "restart_block",
+          "size": 48
+        },
+        "restore_sigmask": {
+          "offset": 1168,
+          "type_kind": "bitfield",
+          "type_name": null
+        },
+        "ret_stack": {
+          "offset": 2592,
+          "type_kind": "pointer",
+          "type_name": "ftrace_ret_stack",
+          "size": 8
+        },
+        "robust_list": {
+          "offset": 2128,
+          "type_kind": "pointer",
+          "type_name": "robust_list_head",
+          "size": 8
+        },
+        "rseq": {
+          "offset": 2408,
+          "type_kind": "pointer",
+          "type_name": "rseq",
+          "size": 8
+        },
+        "rseq_event_mask": {
+          "offset": 2424,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "rseq_len": {
+          "offset": 2416,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "rseq_sig": {
+          "offset": 2420,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "rss_stat": {
+          "offset": 1112,
+          "type_kind": "struct",
+          "type_name": "task_rss_stat",
+          "size": 20
+        },
+        "rt": {
+          "offset": 576,
+          "type_kind": "struct",
+          "type_name": "sched_rt_entity",
+          "size": 48
+        },
+        "rt_priority": {
+          "offset": 112,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "sas_ss_flags": {
+          "offset": 1824,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "sas_ss_size": {
+          "offset": 1816,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "sas_ss_sp": {
+          "offset": 1808,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "saved_sigmask": {
+          "offset": 1776,
+          "type_kind": "struct",
+          "type_name": "sigset_t",
+          "size": 8
+        },
+        "sched_class": {
+          "offset": 120,
+          "type_kind": "pointer",
+          "type_name": "sched_class",
+          "size": 8
+        },
+        "sched_contributes_to_load": {
+          "offset": 1164,
+          "type_kind": "bitfield",
+          "type_name": null
+        },
+        "sched_info": {
+          "offset": 944,
+          "type_kind": "struct",
+          "type_name": "sched_info",
+          "size": 32
+        },
+        "sched_migrated": {
+          "offset": 1164,
+          "type_kind": "bitfield",
+          "type_name": null
+        },
+        "sched_remote_wakeup": {
+          "offset": 1164,
+          "type_kind": "bitfield",
+          "type_name": null
+        },
+        "sched_reset_on_fork": {
+          "offset": 1164,
+          "type_kind": "bitfield",
+          "type_name": null
+        },
+        "sched_task_group": {
+          "offset": 624,
+          "type_kind": "pointer",
+          "type_name": "task_group",
+          "size": 8
+        },
+        "se": {
+          "offset": 128,
+          "type_kind": "struct",
+          "type_name": "sched_entity",
+          "size": 448
+        },
+        "seccomp": {
+          "offset": 1856,
+          "type_kind": "struct",
+          "type_name": "seccomp",
+          "size": 16
+        },
+        "security": {
+          "offset": 2720,
+          "type_kind": "pointer",
+          "type_name": "void",
+          "size": 8
+        },
+        "self_exec_id": {
+          "offset": 1880,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "sequential_io": {
+          "offset": 2680,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "sequential_io_avg": {
+          "offset": 2684,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "sessionid": {
+          "offset": 1852,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "set_child_tid": {
+          "offset": 1448,
+          "type_kind": "pointer",
+          "type_name": "int",
+          "size": 8
+        },
+        "sibling": {
+          "offset": 1280,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "sighand": {
+          "offset": 1752,
+          "type_kind": "pointer",
+          "type_name": "sighand_struct",
+          "size": 8
+        },
+        "signal": {
+          "offset": 1744,
+          "type_kind": "pointer",
+          "type_name": "signal_struct",
+          "size": 8
+        },
+        "splice_pipe": {
+          "offset": 2520,
+          "type_kind": "pointer",
+          "type_name": "pipe_inode_info",
+          "size": 8
+        },
+        "stack": {
+          "offset": 24,
+          "type_kind": "pointer",
+          "type_name": "void",
+          "size": 8
+        },
+        "stack_canary": {
+          "offset": 1240,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "stack_refcount": {
+          "offset": 2712,
+          "type_kind": "struct",
+          "type_name": "atomic_t",
+          "size": 4
+        },
+        "stack_vm_area": {
+          "offset": 2704,
+          "type_kind": "pointer",
+          "type_name": "vm_struct",
+          "size": 8
+        },
+        "start_time": {
+          "offset": 1528,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "state": {
+          "offset": 16,
+          "type_kind": "base",
+          "type_name": "long int",
+          "size": 8
+        },
+        "static_prio": {
+          "offset": 104,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "stime": {
+          "offset": 1472,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "sysvsem": {
+          "offset": 1680,
+          "type_kind": "struct",
+          "type_name": "sysv_sem",
+          "size": 8
+        },
+        "sysvshm": {
+          "offset": 1688,
+          "type_kind": "struct",
+          "type_name": "sysv_shm",
+          "size": 16
+        },
+        "task_frag": {
+          "offset": 2528,
+          "type_kind": "struct",
+          "type_name": "page_frag",
+          "size": 16
+        },
+        "task_works": {
+          "offset": 1832,
+          "type_kind": "pointer",
+          "type_name": "callback_head",
+          "size": 8
+        },
+        "tasks": {
+          "offset": 976,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "tgid": {
+          "offset": 1236,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "thread": {
+          "offset": 2752,
+          "type_kind": "struct",
+          "type_name": "thread_struct",
+          "size": 4352
+        },
+        "thread_group": {
+          "offset": 1408,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "thread_info": {
+          "offset": 0,
+          "type_kind": "struct",
+          "type_name": "thread_info",
+          "size": 16
+        },
+        "thread_node": {
+          "offset": 1424,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "thread_pid": {
+          "offset": 1336,
+          "type_kind": "pointer",
+          "type_name": "pid",
+          "size": 8
+        },
+        "throttle_queue": {
+          "offset": 2664,
+          "type_kind": "pointer",
+          "type_name": "request_queue",
+          "size": 8
+        },
+        "timer_slack_ns": {
+          "offset": 2568,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "tlb_ubc": {
+          "offset": 2432,
+          "type_kind": "struct",
+          "type_name": "tlbflush_unmap_batch",
+          "size": 72
+        },
+        "total_numa_faults": {
+          "offset": 2368,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "trace": {
+          "offset": 2616,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "trace_overrun": {
+          "offset": 2608,
+          "type_kind": "struct",
+          "type_name": "atomic_t",
+          "size": 4
+        },
+        "trace_recursion": {
+          "offset": 2624,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "tracing_graph_pause": {
+          "offset": 2612,
+          "type_kind": "struct",
+          "type_name": "atomic_t",
+          "size": 4
+        },
+        "usage": {
+          "offset": 32,
+          "type_kind": "struct",
+          "type_name": "atomic_t",
+          "size": 4
+        },
+        "use_memdelay": {
+          "offset": 1168,
+          "type_kind": "bitfield",
+          "type_name": null
+        },
+        "utask": {
+          "offset": 2672,
+          "type_kind": "pointer",
+          "type_name": "uprobe_task",
+          "size": 8
+        },
+        "utime": {
+          "offset": 1464,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "vfork_done": {
+          "offset": 1440,
+          "type_kind": "pointer",
+          "type_name": "completion",
+          "size": 8
+        },
+        "vmacache": {
+          "offset": 1072,
+          "type_kind": "struct",
+          "type_name": "vmacache",
+          "size": 40
+        },
+        "wake_cpu": {
+          "offset": 92,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "wake_entry": {
+          "offset": 48,
+          "type_kind": "struct",
+          "type_name": "llist_node",
+          "size": 8
+        },
+        "wake_q": {
+          "offset": 1896,
+          "type_kind": "struct",
+          "type_name": "wake_q_node",
+          "size": 8
+        },
+        "wakee_flip_decay_ts": {
+          "offset": 72,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "wakee_flips": {
+          "offset": 64,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        }
+      }
+    },
+    "cred": {
+      "size": 168,
+      "fields": {
+        "cap_ambient": {
+          "offset": 76,
+          "type_kind": "struct",
+          "type_name": "kernel_cap_t",
+          "size": 8
+        },
+        "cap_bset": {
+          "offset": 68,
+          "type_kind": "struct",
+          "type_name": "kernel_cap_t",
+          "size": 8
+        },
+        "cap_effective": {
+          "offset": 60,
+          "type_kind": "struct",
+          "type_name": "kernel_cap_t",
+          "size": 8
+        },
+        "cap_inheritable": {
+          "offset": 44,
+          "type_kind": "struct",
+          "type_name": "kernel_cap_t",
+          "size": 8
+        },
+        "cap_permitted": {
+          "offset": 52,
+          "type_kind": "struct",
+          "type_name": "kernel_cap_t",
+          "size": 8
+        },
+        "egid": {
+          "offset": 28,
+          "type_kind": "struct",
+          "type_name": "kgid_t",
+          "size": 4
+        },
+        "euid": {
+          "offset": 24,
+          "type_kind": "struct",
+          "type_name": "kuid_t",
+          "size": 4
+        },
+        "fsgid": {
+          "offset": 36,
+          "type_kind": "struct",
+          "type_name": "kgid_t",
+          "size": 4
+        },
+        "fsuid": {
+          "offset": 32,
+          "type_kind": "struct",
+          "type_name": "kuid_t",
+          "size": 4
+        },
+        "gid": {
+          "offset": 12,
+          "type_kind": "struct",
+          "type_name": "kgid_t",
+          "size": 4
+        },
+        "group_info": {
+          "offset": 144,
+          "type_kind": "pointer",
+          "type_name": "group_info",
+          "size": 8
+        },
+        "jit_keyring": {
+          "offset": 84,
+          "type_kind": "base",
+          "type_name": "unsigned char",
+          "size": 1
+        },
+        "process_keyring": {
+          "offset": 96,
+          "type_kind": "pointer",
+          "type_name": "key",
+          "size": 8
+        },
+        "request_key_auth": {
+          "offset": 112,
+          "type_kind": "pointer",
+          "type_name": "key",
+          "size": 8
+        },
+        "securebits": {
+          "offset": 40,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "security": {
+          "offset": 120,
+          "type_kind": "pointer",
+          "type_name": "void",
+          "size": 8
+        },
+        "session_keyring": {
+          "offset": 88,
+          "type_kind": "pointer",
+          "type_name": "key",
+          "size": 8
+        },
+        "sgid": {
+          "offset": 20,
+          "type_kind": "struct",
+          "type_name": "kgid_t",
+          "size": 4
+        },
+        "suid": {
+          "offset": 16,
+          "type_kind": "struct",
+          "type_name": "kuid_t",
+          "size": 4
+        },
+        "thread_keyring": {
+          "offset": 104,
+          "type_kind": "pointer",
+          "type_name": "key",
+          "size": 8
+        },
+        "uid": {
+          "offset": 8,
+          "type_kind": "struct",
+          "type_name": "kuid_t",
+          "size": 4
+        },
+        "unnamed_field_0": {
+          "offset": 152,
+          "type_kind": "union",
+          "type_name": "unnamed_9c1dab9cf778b117"
+        },
+        "usage": {
+          "offset": 0,
+          "type_kind": "struct",
+          "type_name": "atomic64_t",
+          "size": 8
+        },
+        "user": {
+          "offset": 128,
+          "type_kind": "pointer",
+          "type_name": "user_struct",
+          "size": 8
+        },
+        "user_ns": {
+          "offset": 136,
+          "type_kind": "pointer",
+          "type_name": "user_namespace",
+          "size": 8
+        }
+      }
+    },
+    "mm_struct": {
+      "size": 1024,
+      "fields": {
+        "cpu_bitmap": {
+          "offset": 1024,
+          "type_kind": "array",
+          "type_name": "long unsigned int",
+          "size": 0
+        },
+        "unnamed_field_0": {
+          "offset": 0,
+          "type_kind": "struct",
+          "type_name": "unnamed_d740b18b8642642a",
+          "size": 1024
+        }
+      }
+    },
+    "module": {
+      "size": 832,
+      "fields": {
+        "arch": {
+          "offset": 544,
+          "type_kind": "struct",
+          "type_name": "mod_arch_specific",
+          "size": 24
+        },
+        "args": {
+          "offset": 656,
+          "type_kind": "pointer",
+          "type_name": "char",
+          "size": 8
+        },
+        "async_probe_requested": {
+          "offset": 298,
+          "type_kind": "base",
+          "type_name": "_Bool",
+          "size": 1
+        },
+        "bug_list": {
+          "offset": 584,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "bug_table": {
+          "offset": 600,
+          "type_kind": "pointer",
+          "type_name": "bug_entry",
+          "size": 8
+        },
+        "core_kallsyms": {
+          "offset": 616,
+          "type_kind": "struct",
+          "type_name": "mod_kallsyms",
+          "size": 24
+        },
+        "core_layout": {
+          "offset": 384,
+          "type_kind": "struct",
+          "type_name": "module_layout",
+          "size": 80
+        },
+        "crcs": {
+          "offset": 216,
+          "type_kind": "pointer",
+          "type_name": "int",
+          "size": 8
+        },
+        "exit": {
+          "offset": 800,
+          "type_kind": "pointer",
+          "type_name": null,
+          "size": 8
+        },
+        "extable": {
+          "offset": 328,
+          "type_kind": "pointer",
+          "type_name": "exception_table_entry",
+          "size": 8
+        },
+        "ftrace_callsites": {
+          "offset": 744,
+          "type_kind": "pointer",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "gpl_crcs": {
+          "offset": 288,
+          "type_kind": "pointer",
+          "type_name": "int",
+          "size": 8
+        },
+        "gpl_future_crcs": {
+          "offset": 312,
+          "type_kind": "pointer",
+          "type_name": "int",
+          "size": 8
+        },
+        "gpl_future_syms": {
+          "offset": 304,
+          "type_kind": "pointer",
+          "type_name": "kernel_symbol",
+          "size": 8
+        },
+        "gpl_syms": {
+          "offset": 280,
+          "type_kind": "pointer",
+          "type_name": "kernel_symbol",
+          "size": 8
+        },
+        "holders_dir": {
+          "offset": 200,
+          "type_kind": "pointer",
+          "type_name": "kobject",
+          "size": 8
+        },
+        "init": {
+          "offset": 336,
+          "type_kind": "pointer",
+          "type_name": null,
+          "size": 8
+        },
+        "init_layout": {
+          "offset": 464,
+          "type_kind": "struct",
+          "type_name": "module_layout",
+          "size": 80
+        },
+        "jump_entries": {
+          "offset": 688,
+          "type_kind": "pointer",
+          "type_name": "jump_entry",
+          "size": 8
+        },
+        "kallsyms": {
+          "offset": 608,
+          "type_kind": "pointer",
+          "type_name": "mod_kallsyms",
+          "size": 8
+        },
+        "klp": {
+          "offset": 752,
+          "type_kind": "base",
+          "type_name": "_Bool",
+          "size": 1
+        },
+        "klp_alive": {
+          "offset": 753,
+          "type_kind": "base",
+          "type_name": "_Bool",
+          "size": 1
+        },
+        "klp_info": {
+          "offset": 760,
+          "type_kind": "pointer",
+          "type_name": "klp_modinfo",
+          "size": 8
+        },
+        "kp": {
+          "offset": 264,
+          "type_kind": "pointer",
+          "type_name": "kernel_param",
+          "size": 8
+        },
+        "list": {
+          "offset": 8,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "mkobj": {
+          "offset": 80,
+          "type_kind": "struct",
+          "type_name": "module_kobject",
+          "size": 96
+        },
+        "modinfo_attrs": {
+          "offset": 176,
+          "type_kind": "pointer",
+          "type_name": "module_attribute",
+          "size": 8
+        },
+        "name": {
+          "offset": 24,
+          "type_kind": "array",
+          "type_name": "char",
+          "size": 56
+        },
+        "notes_attrs": {
+          "offset": 648,
+          "type_kind": "pointer",
+          "type_name": "module_notes_attrs",
+          "size": 8
+        },
+        "num_bugs": {
+          "offset": 576,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "num_exentries": {
+          "offset": 324,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "num_ftrace_callsites": {
+          "offset": 740,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "num_gpl_future_syms": {
+          "offset": 320,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "num_gpl_syms": {
+          "offset": 276,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "num_jump_entries": {
+          "offset": 696,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "num_kp": {
+          "offset": 272,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "num_syms": {
+          "offset": 224,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "num_trace_bprintk_fmt": {
+          "offset": 700,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "num_trace_evals": {
+          "offset": 736,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "num_trace_events": {
+          "offset": 720,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "num_tracepoints": {
+          "offset": 676,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "param_lock": {
+          "offset": 232,
+          "type_kind": "struct",
+          "type_name": "mutex",
+          "size": 32
+        },
+        "percpu": {
+          "offset": 664,
+          "type_kind": "pointer",
+          "type_name": "void",
+          "size": 8
+        },
+        "percpu_size": {
+          "offset": 672,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "refcnt": {
+          "offset": 808,
+          "type_kind": "struct",
+          "type_name": "atomic_t",
+          "size": 4
+        },
+        "sect_attrs": {
+          "offset": 640,
+          "type_kind": "pointer",
+          "type_name": "module_sect_attrs",
+          "size": 8
+        },
+        "sig_ok": {
+          "offset": 297,
+          "type_kind": "base",
+          "type_name": "_Bool",
+          "size": 1
+        },
+        "source_list": {
+          "offset": 768,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "srcversion": {
+          "offset": 192,
+          "type_kind": "pointer",
+          "type_name": "char",
+          "size": 8
+        },
+        "state": {
+          "offset": 0,
+          "type_kind": "enum",
+          "type_name": "module_state"
+        },
+        "syms": {
+          "offset": 208,
+          "type_kind": "pointer",
+          "type_name": "kernel_symbol",
+          "size": 8
+        },
+        "taints": {
+          "offset": 568,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "target_list": {
+          "offset": 784,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "trace_bprintk_fmt_start": {
+          "offset": 704,
+          "type_kind": "pointer",
+          "type_name": null,
+          "size": 8
+        },
+        "trace_evals": {
+          "offset": 728,
+          "type_kind": "pointer",
+          "type_name": null,
+          "size": 8
+        },
+        "trace_events": {
+          "offset": 712,
+          "type_kind": "pointer",
+          "type_name": null,
+          "size": 8
+        },
+        "tracepoints_ptrs": {
+          "offset": 680,
+          "type_kind": "pointer",
+          "type_name": "int",
+          "size": 8
+        },
+        "using_gplonly_symbols": {
+          "offset": 296,
+          "type_kind": "base",
+          "type_name": "_Bool",
+          "size": 1
+        },
+        "version": {
+          "offset": 184,
+          "type_kind": "pointer",
+          "type_name": "char",
+          "size": 8
+        }
+      }
+    },
+    "list_head": {
+      "size": 16,
+      "fields": {
+        "next": {
+          "offset": 0,
+          "type_kind": "pointer",
+          "type_name": "list_head",
+          "size": 8
+        },
+        "prev": {
+          "offset": 8,
+          "type_kind": "pointer",
+          "type_name": "list_head",
+          "size": 8
+        }
+      }
+    },
+    "dentry": {
+      "size": 192,
+      "fields": {
+        "d_child": {
+          "offset": 144,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "d_flags": {
+          "offset": 0,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "d_fsdata": {
+          "offset": 120,
+          "type_kind": "pointer",
+          "type_name": "void",
+          "size": 8
+        },
+        "d_hash": {
+          "offset": 8,
+          "type_kind": "struct",
+          "type_name": "hlist_bl_node",
+          "size": 16
+        },
+        "d_iname": {
+          "offset": 56,
+          "type_kind": "array",
+          "type_name": "unsigned char",
+          "size": 32
+        },
+        "d_inode": {
+          "offset": 48,
+          "type_kind": "pointer",
+          "type_name": "inode",
+          "size": 8
+        },
+        "d_lockref": {
+          "offset": 88,
+          "type_kind": "struct",
+          "type_name": "lockref",
+          "size": 8
+        },
+        "d_name": {
+          "offset": 32,
+          "type_kind": "struct",
+          "type_name": "qstr",
+          "size": 16
+        },
+        "d_op": {
+          "offset": 96,
+          "type_kind": "pointer",
+          "type_name": "dentry_operations",
+          "size": 8
+        },
+        "d_parent": {
+          "offset": 24,
+          "type_kind": "pointer",
+          "type_name": "dentry",
+          "size": 8
+        },
+        "d_sb": {
+          "offset": 104,
+          "type_kind": "pointer",
+          "type_name": "super_block",
+          "size": 8
+        },
+        "d_seq": {
+          "offset": 4,
+          "type_kind": "struct",
+          "type_name": "seqcount_t",
+          "size": 4
+        },
+        "d_subdirs": {
+          "offset": 160,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "d_time": {
+          "offset": 112,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "d_u": {
+          "offset": 176,
+          "type_kind": "union",
+          "type_name": "unnamed_e4fa32869acd35d2"
+        },
+        "unnamed_field_0": {
+          "offset": 128,
+          "type_kind": "union",
+          "type_name": "unnamed_687f80f9f7864967"
+        }
+      }
+    },
+    "inode": {
+      "size": 600,
+      "fields": {
+        "dirtied_time_when": {
+          "offset": 208,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "dirtied_when": {
+          "offset": 200,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "i_acl": {
+          "offset": 16,
+          "type_kind": "pointer",
+          "type_name": "posix_acl",
+          "size": 8
+        },
+        "i_atime": {
+          "offset": 88,
+          "type_kind": "struct",
+          "type_name": "timespec64",
+          "size": 16
+        },
+        "i_blkbits": {
+          "offset": 142,
+          "type_kind": "base",
+          "type_name": "unsigned char",
+          "size": 1
+        },
+        "i_blocks": {
+          "offset": 144,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "i_bytes": {
+          "offset": 140,
+          "type_kind": "base",
+          "type_name": "short unsigned int",
+          "size": 2
+        },
+        "i_count": {
+          "offset": 344,
+          "type_kind": "struct",
+          "type_name": "atomic_t",
+          "size": 4
+        },
+        "i_crypt_info": {
+          "offset": 584,
+          "type_kind": "pointer",
+          "type_name": "fscrypt_info",
+          "size": 8
+        },
+        "i_ctime": {
+          "offset": 120,
+          "type_kind": "struct",
+          "type_name": "timespec64",
+          "size": 16
+        },
+        "i_data": {
+          "offset": 376,
+          "type_kind": "struct",
+          "type_name": "address_space",
+          "size": 168
+        },
+        "i_default_acl": {
+          "offset": 24,
+          "type_kind": "pointer",
+          "type_name": "posix_acl",
+          "size": 8
+        },
+        "i_devices": {
+          "offset": 544,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "i_dio_count": {
+          "offset": 348,
+          "type_kind": "struct",
+          "type_name": "atomic_t",
+          "size": 4
+        },
+        "i_flags": {
+          "offset": 12,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "i_flctx": {
+          "offset": 368,
+          "type_kind": "pointer",
+          "type_name": "file_lock_context",
+          "size": 8
+        },
+        "i_fop": {
+          "offset": 360,
+          "type_kind": "pointer",
+          "type_name": "file_operations",
+          "size": 8
+        },
+        "i_fsnotify_marks": {
+          "offset": 576,
+          "type_kind": "pointer",
+          "type_name": "fsnotify_mark_connector",
+          "size": 8
+        },
+        "i_fsnotify_mask": {
+          "offset": 572,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "i_generation": {
+          "offset": 568,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "i_gid": {
+          "offset": 8,
+          "type_kind": "struct",
+          "type_name": "kgid_t",
+          "size": 4
+        },
+        "i_hash": {
+          "offset": 216,
+          "type_kind": "struct",
+          "type_name": "hlist_node",
+          "size": 16
+        },
+        "i_ino": {
+          "offset": 64,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "i_io_list": {
+          "offset": 232,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "i_lock": {
+          "offset": 136,
+          "type_kind": "struct",
+          "type_name": "spinlock_t",
+          "size": 4
+        },
+        "i_lru": {
+          "offset": 264,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "i_mapping": {
+          "offset": 48,
+          "type_kind": "pointer",
+          "type_name": "address_space",
+          "size": 8
+        },
+        "i_mode": {
+          "offset": 0,
+          "type_kind": "base",
+          "type_name": "short unsigned int",
+          "size": 2
+        },
+        "i_mtime": {
+          "offset": 104,
+          "type_kind": "struct",
+          "type_name": "timespec64",
+          "size": 16
+        },
+        "i_op": {
+          "offset": 32,
+          "type_kind": "pointer",
+          "type_name": "inode_operations",
+          "size": 8
+        },
+        "i_opflags": {
+          "offset": 2,
+          "type_kind": "base",
+          "type_name": "short unsigned int",
+          "size": 2
+        },
+        "i_private": {
+          "offset": 592,
+          "type_kind": "pointer",
+          "type_name": "void",
+          "size": 8
+        },
+        "i_rdev": {
+          "offset": 76,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "i_rwsem": {
+          "offset": 160,
+          "type_kind": "struct",
+          "type_name": "rw_semaphore",
+          "size": 40
+        },
+        "i_sb": {
+          "offset": 40,
+          "type_kind": "pointer",
+          "type_name": "super_block",
+          "size": 8
+        },
+        "i_sb_list": {
+          "offset": 280,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "i_security": {
+          "offset": 56,
+          "type_kind": "pointer",
+          "type_name": "void",
+          "size": 8
+        },
+        "i_sequence": {
+          "offset": 336,
+          "type_kind": "struct",
+          "type_name": "atomic64_t",
+          "size": 8
+        },
+        "i_size": {
+          "offset": 80,
+          "type_kind": "base",
+          "type_name": "long long int",
+          "size": 8
+        },
+        "i_state": {
+          "offset": 152,
+          "type_kind": "base",
+          "type_name": "long unsigned int",
+          "size": 8
+        },
+        "i_uid": {
+          "offset": 4,
+          "type_kind": "struct",
+          "type_name": "kuid_t",
+          "size": 4
+        },
+        "i_version": {
+          "offset": 328,
+          "type_kind": "struct",
+          "type_name": "atomic64_t",
+          "size": 8
+        },
+        "i_wb": {
+          "offset": 248,
+          "type_kind": "pointer",
+          "type_name": "bdi_writeback",
+          "size": 8
+        },
+        "i_wb_frn_avg_time": {
+          "offset": 260,
+          "type_kind": "base",
+          "type_name": "short unsigned int",
+          "size": 2
+        },
+        "i_wb_frn_history": {
+          "offset": 262,
+          "type_kind": "base",
+          "type_name": "short unsigned int",
+          "size": 2
+        },
+        "i_wb_frn_winner": {
+          "offset": 256,
+          "type_kind": "base",
+          "type_name": "int",
+          "size": 4
+        },
+        "i_wb_list": {
+          "offset": 296,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "i_write_hint": {
+          "offset": 143,
+          "type_kind": "base",
+          "type_name": "unsigned char",
+          "size": 1
+        },
+        "i_writecount": {
+          "offset": 352,
+          "type_kind": "struct",
+          "type_name": "atomic_t",
+          "size": 4
+        },
+        "unnamed_field_0": {
+          "offset": 72,
+          "type_kind": "union",
+          "type_name": "unnamed_059e2e4078490697"
+        },
+        "unnamed_field_1": {
+          "offset": 312,
+          "type_kind": "union",
+          "type_name": "unnamed_e855163a1e4313d3"
+        },
+        "unnamed_field_2": {
+          "offset": 560,
+          "type_kind": "union",
+          "type_name": "unnamed_6b4ecaba0aca5906"
+        }
+      }
+    },
+    "file": {
+      "size": 256,
+      "fields": {
+        "f_count": {
+          "offset": 56,
+          "type_kind": "struct",
+          "type_name": "atomic64_t",
+          "size": 8
+        },
+        "f_cred": {
+          "offset": 144,
+          "type_kind": "pointer",
+          "type_name": "cred",
+          "size": 8
+        },
+        "f_ep_links": {
+          "offset": 208,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "f_flags": {
+          "offset": 64,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "f_inode": {
+          "offset": 32,
+          "type_kind": "pointer",
+          "type_name": "inode",
+          "size": 8
+        },
+        "f_lock": {
+          "offset": 48,
+          "type_kind": "struct",
+          "type_name": "spinlock_t",
+          "size": 4
+        },
+        "f_mapping": {
+          "offset": 240,
+          "type_kind": "pointer",
+          "type_name": "address_space",
+          "size": 8
+        },
+        "f_mode": {
+          "offset": 68,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "f_op": {
+          "offset": 40,
+          "type_kind": "pointer",
+          "type_name": "file_operations",
+          "size": 8
+        },
+        "f_owner": {
+          "offset": 112,
+          "type_kind": "struct",
+          "type_name": "fown_struct",
+          "size": 32
+        },
+        "f_path": {
+          "offset": 16,
+          "type_kind": "struct",
+          "type_name": "path",
+          "size": 16
+        },
+        "f_pos": {
+          "offset": 104,
+          "type_kind": "base",
+          "type_name": "long long int",
+          "size": 8
+        },
+        "f_pos_lock": {
+          "offset": 72,
+          "type_kind": "struct",
+          "type_name": "mutex",
+          "size": 32
+        },
+        "f_ra": {
+          "offset": 152,
+          "type_kind": "struct",
+          "type_name": "file_ra_state",
+          "size": 32
+        },
+        "f_security": {
+          "offset": 192,
+          "type_kind": "pointer",
+          "type_name": "void",
+          "size": 8
+        },
+        "f_tfile_llink": {
+          "offset": 224,
+          "type_kind": "struct",
+          "type_name": "list_head",
+          "size": 16
+        },
+        "f_u": {
+          "offset": 0,
+          "type_kind": "union",
+          "type_name": "unnamed_ffeb8657d0d287cf"
+        },
+        "f_version": {
+          "offset": 184,
+          "type_kind": "base",
+          "type_name": "long long unsigned int",
+          "size": 8
+        },
+        "f_wb_err": {
+          "offset": 248,
+          "type_kind": "base",
+          "type_name": "unsigned int",
+          "size": 4
+        },
+        "f_write_hint": {
+          "offset": 52,
+          "type_kind": "enum",
+          "type_name": "rw_hint"
+        },
+        "private_data": {
+          "offset": 200,
+          "type_kind": "pointer",
+          "type_name": "void",
+          "size": 8
+        }
+      }
+    }
+  },
+  "symbols": {
+    "init_task": "0xffffffff82013740",
+    "modules": "0xffffffff8205d830",
+    "linux_banner": "0xffffffff81c00180",
+    "init_mm": "0xffffffff8207a180",
+    "page_offset_base": "0xffffffff81e45608"
+  },
+  "expected_process_count": 65,
+  "task_instances": []
+}

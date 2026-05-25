@@ -97,8 +97,11 @@ class ProfileHMM(ResearchAlgorithmBase):
     # Maximum number of hits to report per struct type.
     _MAX_HITS_PER_TYPE: int = 100
 
+    # Default models directory: data/hmm_profiles/ at repo root.
+    _DEFAULT_MODELS_DIR: Path = Path(__file__).resolve().parents[4] / "data" / "hmm_profiles"
+
     def __init__(self, models_dir: Path | None = None) -> None:
-        self._models_dir = models_dir
+        self._models_dir = models_dir or self._DEFAULT_MODELS_DIR
         self._models: list[ProfileHMMModel] | None = None
 
     # ------------------------------------------------------------------ #
@@ -202,9 +205,12 @@ class ProfileHMM(ResearchAlgorithmBase):
             )
             return regions
 
-        # Fallback: scan the entire dump.
-        dump_size = len(context.dump)
-        return [(0, dump_size)]
+        # Fallback: scan the dump's physical address ranges.
+        try:
+            return list(context.dump.format.physical_ranges())
+        except (AttributeError, AssertionError):
+            dump_size = len(context.dump)
+            return [(0, dump_size)]
 
     # ------------------------------------------------------------------ #
     # Region scanning
