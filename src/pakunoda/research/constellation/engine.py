@@ -1,8 +1,9 @@
-"""3-constellation MVE with clustered Bayesian cross-validation.
+"""Constellation engine with clustered Bayesian cross-validation.
 
-D5 minimum viable example: constellations A (Kernel Image Footprint),
-B (Process List Ring), and J (Credentials).  Uses clustered Bayesian
-aggregation to combine signals within and across constellations.
+WS5 Phase 0 + Wave 1 expansion: all architecture-applicable
+constellations are scored (filtered by arch_requirement).  Uses
+clustered Bayesian aggregation to combine signals within and across
+constellations.
 
 The clustered approach (per Wave 2 Agent 1 fix) computes the max
 confidence within each causal cluster, then combines across clusters:
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchMode, ResearchResult
 from pakunoda.research.constellation.patterns.definitions import (
+    ALL_CONSTELLATIONS,
     CREDENTIALS,
     KERNEL_IMAGE_FOOTPRINT,
     PROCESS_LIST_RING,
@@ -32,12 +34,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# D5 MVE uses constellations A, B, J only.
-_MVE_CONSTELLATIONS: tuple[ConstellationPattern, ...] = (
-    KERNEL_IMAGE_FOOTPRINT,
-    PROCESS_LIST_RING,
-    CREDENTIALS,
-)
+def _active_constellations(arch_name: str) -> tuple[ConstellationPattern, ...]:
+    """Return constellations applicable to the given architecture."""
+    return tuple(
+        c for c in ALL_CONSTELLATIONS
+        if c.arch_requirement is None or c.arch_requirement == arch_name
+    )
 
 # Map signal scanner names to scan_result artifact_types / scanner_names.
 _SIGNAL_MATCHERS: dict[str, list[str]] = {
@@ -54,7 +56,7 @@ _SIGNAL_MATCHERS: dict[str, list[str]] = {
 
 
 class ConstellationEngine(ResearchAlgorithmBase):
-    """3-constellation MVE with clustered Bayesian cross-validation."""
+    """Constellation engine with arch-filtered clustered Bayesian cross-validation."""
 
     @property
     def name(self) -> str:
@@ -66,7 +68,7 @@ class ConstellationEngine(ResearchAlgorithmBase):
 
     @property
     def description(self) -> str:
-        return "3-constellation MVE (A+B+J) with clustered Bayesian scoring"
+        return "All-constellation engine with arch-filtered clustered Bayesian scoring"
 
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
         t0 = time.monotonic()
@@ -74,8 +76,9 @@ class ConstellationEngine(ResearchAlgorithmBase):
         per_constellation: dict[str, float] = {}
         evidence_items: list[str] = []
         all_signal_scores: dict[str, float] = {}
+        active = _active_constellations(context.arch.name)
 
-        for pattern in _MVE_CONSTELLATIONS:
+        for pattern in active:
             signal_scores = _detect_signals(pattern, context)
             all_signal_scores.update(
                 {f"{pattern.id}.{k}": v for k, v in signal_scores.items()}
@@ -93,7 +96,7 @@ class ConstellationEngine(ResearchAlgorithmBase):
                 pattern.id, pattern.name, fired, total, conf,
             )
 
-        combined = _combine_constellations(per_constellation)
+        combined = _combine_constellations(per_constellation, active)
         tier = _compute_tier(per_constellation)
 
         elapsed = time.monotonic() - t0
@@ -160,6 +163,76 @@ def _score_signal(signal: ConstellationSignal, context: ResearchContext) -> floa
     elif signal.name == "tasks_pointer_pair" and "init_task" in context.symbols:
         best_conf = max(best_conf, 0.80)
 
+    # Wave 1 constellation C (Module Chain) implicit signals
+    elif signal.name == "module_names":
+        ssl_results = context.prior_research.get("ssl_signatures", [])
+        for r in ssl_results:
+            if r.confidence > 0.3:
+                best_conf = max(best_conf, min(r.confidence, 0.80))
+    elif signal.name == "module_list_head":
+        chain_results = context.prior_research.get("chain_classifier", [])
+        for r in chain_results:
+            best_conf = max(best_conf, r.confidence * 0.8)
+
+    # Wave 1 constellation F (Slab Allocator) implicit signals
+    elif signal.name == "cache_names":
+        slab_results = context.prior_research.get("slab_validator", [])
+        for r in slab_results:
+            best_conf = max(best_conf, r.confidence)
+    elif signal.name == "object_sizes":
+        slab_results = context.prior_research.get("slab_validator", [])
+        for r in slab_results:
+            best_conf = max(best_conf, r.confidence * 0.9)
+
+    # Wave 1 constellation K (Printk Ring) implicit signals
+    elif signal.name == "dmesg_strings" and context.banner_bytes is not None:
+        best_conf = max(best_conf, 0.60)
+    elif signal.name == "log_levels":
+        prober_results = context.prior_research.get("field_prober", [])
+        for r in prober_results:
+            best_conf = max(best_conf, r.confidence * 0.7)
+
+    # Wave 2 constellation D (Network Namespace) implicit signals
+    elif signal.name == "loopback_name":
+        ssl_results = context.prior_research.get("ssl_signatures", [])
+        for r in ssl_results:
+            if r.confidence > 0.3:
+                best_conf = max(best_conf, min(r.confidence, 0.85))
+    elif signal.name == "mtu_values":
+        fp_results = context.prior_research.get("field_prober", [])
+        for r in fp_results:
+            best_conf = max(best_conf, r.confidence * 0.7)
+
+    # Wave 2 constellation G (Filesystem Mount) implicit signals
+    elif signal.name == "fs_type_names":
+        ssl_results = context.prior_research.get("ssl_signatures", [])
+        for r in ssl_results:
+            if r.confidence > 0.3:
+                best_conf = max(best_conf, min(r.confidence, 0.80))
+    elif signal.name == "superblock_magic":
+        fp_results = context.prior_research.get("field_prober", [])
+        for r in fp_results:
+            best_conf = max(best_conf, r.confidence * 0.65)
+
+    # Wave 2 constellation H (Timer/Jiffies) implicit signals
+    elif signal.name == "jiffies_counter":
+        fp_results = context.prior_research.get("field_prober", [])
+        for r in fp_results:
+            best_conf = max(best_conf, r.confidence * 0.6)
+    elif signal.name == "hz_constant":
+        fp_results = context.prior_research.get("field_prober", [])
+        for r in fp_results:
+            best_conf = max(best_conf, r.confidence * 0.5)
+
+    # Wave 2 constellation L (CPU State) implicit signals
+    elif signal.name == "percpu_offsets":
+        po_results = context.prior_research.get("pointer_oracle", [])
+        for r in po_results:
+            best_conf = max(best_conf, r.confidence * 0.7)
+    elif signal.name == "current_task_ptrs":
+        if "init_task" in context.symbols:
+            best_conf = max(best_conf, 0.70)
+
     # Check prior research results
     for algo_name, results in context.prior_research.items():
         if scanner in algo_name or any(t in algo_name for t in matcher_types):
@@ -207,15 +280,18 @@ def _clustered_bayesian(signal_scores: dict[str, float]) -> float:
 
 def _combine_constellations(
     per_constellation: dict[str, float],
+    active: tuple[ConstellationPattern, ...] | None = None,
 ) -> float:
     """Combine constellation confidences into overall confidence.
 
     Uses weighted combination where weights come from pattern definitions.
+    If *active* is not provided, falls back to ALL_CONSTELLATIONS.
     """
     if not per_constellation:
         return 0.0
 
-    weight_map = {p.id: p.weight for p in _MVE_CONSTELLATIONS}
+    source = active if active is not None else ALL_CONSTELLATIONS
+    weight_map = {p.id: p.weight for p in source}
     weighted_sum = 0.0
     weight_total = 0.0
 

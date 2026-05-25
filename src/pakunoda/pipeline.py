@@ -210,8 +210,17 @@ class Pipeline:
                     result.isf_json = isf_json
                     result.success = True
                     return
+                # WS8: structural recovery as last resort
+                if config.research_enabled and arch is not None:
+                    isf_json = self._ws8_structural_recovery(
+                        dump, arch, config, result,
+                    )
+                    if isf_json is not None:
+                        result.isf_json = isf_json
+                        result.success = True
+                        return
                 result.errors.append(
-                    "No BTF blob found and no-BTF fallback failed. "
+                    "No BTF blob found and all fallbacks failed. "
                     "The kernel may not have CONFIG_DEBUG_INFO_BTF=y."
                 )
                 return
@@ -297,7 +306,18 @@ class Pipeline:
                             break
 
                 if btf_table is None:
-                    result.errors.append("All BTF candidates failed to parse")
+                    # WS8: try structural recovery before giving up
+                    if config.research_enabled and arch is not None:
+                        isf_json = self._ws8_structural_recovery(
+                            dump, arch, config, result,
+                        )
+                        if isf_json is not None:
+                            result.isf_json = isf_json
+                            result.success = True
+                            return
+                    result.errors.append(
+                        "All BTF candidates failed to parse and recovery failed"
+                    )
                     return
 
             # Step 5: Scan for kallsyms
@@ -649,6 +669,109 @@ class Pipeline:
             f"A10: banner re-selected from {current_best.offset:#x} "
             f"to {closest.offset:#x} (closer to .rodata anchors)"
         )
+
+    # ------------------------------------------------------------------
+    # WS8: Structural type recovery (last-resort fallback)
+    # ------------------------------------------------------------------
+
+    def _ws8_structural_recovery(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        result: PipelineResult,
+    ) -> dict[str, Any] | None:
+        """Reconstruct types structurally when both BTF and profile fail.
+
+        Runs the full structural pipeline (PointerOracle -> ChainClassifier
+        -> FieldProber) combined with ProfileHMM in COMPLEMENT mode, then
+        uses TypeLabeler and FieldMapper to name recovered types.
+
+        Returns ISF JSON dict, or None on failure.
+        """
+        from pakunoda.research.research_type_table import ResearchTypeTable
+        from pakunoda.research.runner import run_research
+        from pakunoda.research.structural.field_mapper import FieldMapper
+        from pakunoda.research.structural.type_labeler import TypeLabeler
+
+        logger.info("WS8: attempting structural recovery (no BTF, no profile)")
+        t0 = time.monotonic()
+
+        ws8_context = ResearchContext(
+            dump=dump,
+            arch=arch,
+            config=config,
+            scan_results=list(result.scan_results),
+            banner_bytes=result.banner_bytes,
+            kernel_version=result.kernel_version,
+        )
+        # Carry forward prior research results.
+        for r in result.research_results:
+            ws8_context.prior_research.setdefault(r.algorithm_name, []).append(r)
+
+        ws8_results = run_research(ws8_context)
+        result.research_results.extend(ws8_results)
+
+        # Collect FieldProber and ProfileHMM discovered types.
+        fp_types: dict[str, dict[str, Any]] = {}
+        hmm_types: dict[str, dict[str, Any]] = {}
+        for r in ws8_results:
+            if r.algorithm_name == "field_prober" and r.discovered_types:
+                fp_types.update(r.discovered_types)
+            elif r.algorithm_name == "profile_hmm" and r.discovered_types:
+                hmm_types.update(r.discovered_types)
+
+        if not fp_types and not hmm_types:
+            logger.warning("WS8: no types recovered from structural analysis or HMM")
+            result.warnings.append("WS8 structural recovery found no types")
+            result.timings["ws8_structural_recovery"] = time.monotonic() - t0
+            return None
+
+        # TypeLabeler: match anonymous chains to HMM names.
+        labeled = TypeLabeler().label(fp_types, hmm_types)
+
+        # FieldMapper: assign real field names from conservation data.
+        mapped, field_overrides = FieldMapper().map_fields(labeled)
+
+        rtt = ResearchTypeTable(mapped, field_name_overrides=field_overrides)
+        if not rtt.structs:
+            logger.warning("WS8: ResearchTypeTable produced no structs")
+            result.timings["ws8_structural_recovery"] = time.monotonic() - t0
+            return None
+
+        # Extract kallsyms if available from earlier scan results.
+        symbols: dict[str, int] | None = None
+        for sr in result.scan_results:
+            if sr.scanner_name == "kallsyms_scanner":
+                syms = sr.metadata.get("symbols", {})
+                if isinstance(syms, dict) and syms:
+                    symbols = syms
+                    if arch is not None:
+                        kaslr_shift = arch.compute_kaslr_shift(symbols)
+                        if kaslr_shift > 0:
+                            symbols = {k: v - kaslr_shift for k, v in symbols.items()}
+                    break
+
+        generator = ISFGenerator(
+            btf_table=rtt,
+            arch=arch,
+            symbols=symbols,
+            banner_bytes=result.banner_bytes,
+        )
+        type_store = generator.generate()
+        isf_dict = type_store.to_isf_dict()
+
+        result.timings["ws8_structural_recovery"] = time.monotonic() - t0
+        result.metadata["ws8_recovery"] = True
+        result.warnings.append(
+            f"WS8: Structural recovery produced {len(rtt.structs)} types. "
+            "Layouts are approximate."
+        )
+        logger.info(
+            "WS8: structural recovery produced %d types in %.1fs",
+            len(rtt.structs), time.monotonic() - t0,
+        )
+        return isf_dict
 
     # ------------------------------------------------------------------
     # No-BTF fallback: version-based profile selection

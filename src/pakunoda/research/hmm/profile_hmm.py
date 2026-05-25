@@ -26,6 +26,7 @@ from pakunoda.research.hmm.ssv_filter import (
     ssv_threshold_for_model,
 )
 from pakunoda.research.hmm.viterbi import (
+    StateType,
     ViterbiResult,
     compute_evalue,
     evalue_to_confidence,
@@ -36,6 +37,32 @@ if TYPE_CHECKING:
     from pakunoda.research.base import ResearchContext
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Symbol-to-field-type mapping (for complement mode)
+# ---------------------------------------------------------------------------
+
+_SYMBOL_TO_FIELD_TYPE: dict[FieldTypeSymbol, str] = {
+    FieldTypeSymbol.PTR: "pointer",
+    FieldTypeSymbol.INT8: "u8",
+    FieldTypeSymbol.INT16: "u16",
+    FieldTypeSymbol.INT32: "u32",
+    FieldTypeSymbol.INT64: "u64",
+    FieldTypeSymbol.LIST_HEAD: "list_head",
+    FieldTypeSymbol.CHAR_ARRAY: "string",
+    FieldTypeSymbol.PADDING: "zero",
+    FieldTypeSymbol.UNKNOWN: "unknown",
+    FieldTypeSymbol.HLIST_HEAD: "unknown",
+    FieldTypeSymbol.HLIST_NODE: "unknown",
+    FieldTypeSymbol.CALLBACK: "unknown",
+    FieldTypeSymbol.ATOMIC: "unknown",
+    FieldTypeSymbol.BOOL: "unknown",
+    FieldTypeSymbol.ENUM: "unknown",
+    FieldTypeSymbol.BITFIELD: "unknown",
+    FieldTypeSymbol.EMBEDDED_STRUCT: "unknown",
+    FieldTypeSymbol.UNION: "unknown",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -134,6 +161,8 @@ class ProfileHMM(ResearchAlgorithmBase):
                 ],
             )]
 
+        complement = context.btf_table is None
+
         classifier = self._build_classifier(context)
         scan_regions = self._get_scan_regions(context)
         total_scanned = sum(end - start for start, end in scan_regions)
@@ -148,7 +177,7 @@ class ProfileHMM(ResearchAlgorithmBase):
                 )
                 all_hits.extend(hits)
 
-        return [self._build_result(all_hits, models)]
+        return [self._build_result(all_hits, models, complement_mode=complement)]
 
     # ------------------------------------------------------------------ #
     # Model loading
@@ -343,6 +372,36 @@ class ProfileHMM(ResearchAlgorithmBase):
         return matches >= self._MIN_ANCHOR_MATCHES
 
     # ------------------------------------------------------------------ #
+    # Complement-mode helpers
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _estimate_size(hit: _HMMHit) -> int:
+        """Estimate struct size in bytes from the Viterbi alignment span."""
+        return (hit.viterbi_result.query_end - hit.viterbi_result.query_start + 1) * 8
+
+    @staticmethod
+    def _extract_fields(hit: _HMMHit) -> dict[int, str]:
+        """Extract field offset-to-type mapping from the Viterbi state path.
+
+        Walks the state path and collects MATCH states with a non-None
+        symbol, mapping each to a field type string via _SYMBOL_TO_FIELD_TYPE.
+        Entries that resolve to "unknown" are skipped.
+        """
+        fields: dict[int, str] = {}
+        for step in hit.viterbi_result.state_path:
+            if step.state_type != StateType.MATCH:
+                continue
+            if step.symbol is None:
+                continue
+            field_type = _SYMBOL_TO_FIELD_TYPE.get(step.symbol, "unknown")
+            if field_type == "unknown":
+                continue
+            byte_offset = step.query_pos * 8
+            fields[byte_offset] = field_type
+        return fields
+
+    # ------------------------------------------------------------------ #
     # Result construction
     # ------------------------------------------------------------------ #
 
@@ -350,6 +409,8 @@ class ProfileHMM(ResearchAlgorithmBase):
         self,
         hits: list[_HMMHit],
         models: list[ProfileHMMModel],
+        *,
+        complement_mode: bool = False,
     ) -> ResearchResult:
         """Construct a ResearchResult from accumulated hits."""
         if not hits:
@@ -369,7 +430,7 @@ class ProfileHMM(ResearchAlgorithmBase):
         discovered_types: dict[str, dict[str, Any]] = {}
         for hit in hits[:50]:  # Cap at 50 for result size
             key = f"{hit.struct_type}@{hit.phys_offset:#x}"
-            discovered_types[key] = {
+            entry: dict[str, Any] = {
                 "kind": "struct",
                 "name": hit.struct_type,
                 "phys_offset": hit.phys_offset,
@@ -377,6 +438,10 @@ class ProfileHMM(ResearchAlgorithmBase):
                 "evalue": hit.evalue,
                 "match_fraction": hit.viterbi_result.match_fraction,
             }
+            if complement_mode:
+                entry["size"] = self._estimate_size(hit)
+                entry["fields"] = self._extract_fields(hit)
+            discovered_types[key] = entry
 
         evidence = (
             f"detected {len(hits)} struct instances via profile HMM",

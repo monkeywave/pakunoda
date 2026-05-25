@@ -39,6 +39,7 @@ class ConstellationPattern:
     weight: float
     signals: tuple[ConstellationSignal, ...]
     description: str
+    arch_requirement: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -152,6 +153,7 @@ IDT_X86_64 = ConstellationPattern(
         ConstellationSignal("gate_entries", "256 gate_struct entries at regular stride", "pointer_oracle"),
         ConstellationSignal("handler_addrs", "Interrupt handler addresses in kernel text range", "pointer_oracle"),
     ),
+    arch_requirement="x86_64",
 )
 
 CREDENTIALS = ConstellationPattern(

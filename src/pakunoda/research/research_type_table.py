@@ -26,6 +26,7 @@ _FIELD_TYPE_MAP: dict[str, int] = {
     "nullable_pointer": _BASE_PTR_ID,
     "u32": _BASE_UINT_ID,
     "u16": _BASE_USHORT_ID,
+    "u64": _BASE_ULONG_ID,
     "u8": _BASE_UCHAR_ID,
     "zero": _BASE_ULONG_ID,
     "string": _BASE_UCHAR_ID,
@@ -39,6 +40,7 @@ _FIELD_BIT_SIZE: dict[str, int] = {
     "nullable_pointer": 64,
     "u32": 32,
     "u16": 16,
+    "u64": 64,
     "u8": 8,
     "string": 8,
     "zero": 64,
@@ -51,6 +53,7 @@ _FIELD_NAME_PREFIX: dict[str, str] = {
     "nullable_pointer": "ptr",
     "u32": "val",
     "u16": "val",
+    "u64": "val",
     "u8": "byte",
     "zero": "reserved",
     "string": "str",
@@ -73,13 +76,18 @@ class ResearchTypeTable(BTFTypeTable):
     properties, and indexing — all inherited from BTFTypeTable.
     """
 
-    def __init__(self, discovered_types: dict[str, dict[str, Any]]) -> None:
-        types = self._build_type_list(discovered_types)
+    def __init__(
+        self,
+        discovered_types: dict[str, dict[str, Any]],
+        field_name_overrides: dict[str, dict[int, str]] | None = None,
+    ) -> None:
+        types = self._build_type_list(discovered_types, field_name_overrides)
         super().__init__(types)
 
     @staticmethod
     def _build_type_list(
         discovered_types: dict[str, dict[str, Any]],
+        field_name_overrides: dict[str, dict[int, str]] | None = None,
     ) -> list[BTFType]:
         """Convert discovered_types dict to BTFType list with type inference."""
         types: list[BTFType] = []
@@ -107,6 +115,8 @@ class ResearchTypeTable(BTFTypeTable):
             size=8, encoding=0, bits=64,
         ))
 
+        overrides = field_name_overrides or {}
+
         next_type_id = _FIRST_USER_TYPE_ID
         for name, type_dict in discovered_types.items():
             kind_str = type_dict.get("kind", "struct")
@@ -128,7 +138,10 @@ class ResearchTypeTable(BTFTypeTable):
 
                 type_id = _FIELD_TYPE_MAP.get(str(field_type), _BASE_VOID_ID)
                 bit_size = _FIELD_BIT_SIZE.get(str(field_type), 0)
-                member_name = _infer_field_name(offset, str(field_type))
+                type_overrides = overrides.get(name, {})
+                member_name = type_overrides.get(
+                    offset, _infer_field_name(offset, str(field_type)),
+                )
 
                 members.append(BTFMember(
                     name=member_name,
