@@ -10,9 +10,10 @@ from __future__ import annotations
 import logging
 import mmap
 import struct
+from collections.abc import Sequence
 from io import BufferedReader
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, Sequence
+from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from typing_extensions import Self
@@ -83,6 +84,8 @@ class LiMEFormat:
             if magic != LIME_MAGIC:
                 break
             _, _, phys_start, phys_end = struct.unpack_from("<IIQQ", data, pos)
+            if phys_end < phys_start:
+                break
             data_offset = pos + LIME_HEADER_SIZE
             segment_size = phys_end - phys_start + 1
             self._segments.append((phys_start, phys_end, data_offset))
@@ -149,6 +152,8 @@ class ELFCoreFormat:
             e_phnum = struct.unpack_from(f"{endian}H", data, 44)[0]
             min_phdr_size = 32
 
+        _MAX_PHNUM = 4096
+        e_phnum = min(e_phnum, _MAX_PHNUM)
         for i in range(e_phnum):
             off = e_phoff + i * e_phentsize
             if off + min_phdr_size > size:

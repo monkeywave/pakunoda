@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchContext, ResearchResult
-from pakunoda.research.registry import ResearchAlgorithm, _CLI_NAME_TO_ALGO
+from pakunoda.research.registry import _CLI_NAME_TO_ALGO, ResearchAlgorithm
 
 logger = logging.getLogger(__name__)
 

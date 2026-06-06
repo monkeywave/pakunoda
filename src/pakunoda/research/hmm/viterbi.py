@@ -14,7 +14,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
 
 from pakunoda.research.hmm.alphabet import FieldTypeSymbol
 from pakunoda.research.hmm.model import ProfileHMMModel

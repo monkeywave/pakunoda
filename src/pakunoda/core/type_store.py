@@ -38,7 +38,7 @@ class TypeStore:
             "format": ISF_FORMAT_VERSION,
             "producer": {
                 "name": "pakunoda",
-                "version": "0.1.0",
+                "version": "0.3.0",
             },
         }
         meta.update(self.metadata)

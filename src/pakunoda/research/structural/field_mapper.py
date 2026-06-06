@@ -36,16 +36,23 @@ class FieldMapper:
 
     def __init__(self, conservation_dir: Path | None = None) -> None:
         self._conservation_dir = conservation_dir or _DEFAULT_CONSERVATION_DIR
+        self._cache: dict[str, list[dict[str, Any]]] = {}
 
     def _load_conservation(self, struct_name: str) -> list[dict[str, Any]]:
+        if struct_name in self._cache:
+            return self._cache[struct_name]
         path = self._conservation_dir / f"{struct_name}_conservation.json"
         if not path.exists():
             logger.warning("Conservation file not found: %s", path)
+            self._cache[struct_name] = []
             return []
         try:
-            return json.loads(path.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self._cache[struct_name] = data
+            return data  # type: ignore[no-any-return]
         except (json.JSONDecodeError, OSError) as exc:
             logger.warning("Failed to load %s: %s", path, exc)
+            self._cache[struct_name] = []
             return []
 
     def map_fields(

@@ -367,7 +367,7 @@ def info(isf_path: Path, json_output: bool) -> None:
         import base64
         try:
             banner = base64.b64decode(banner_sym["constant_data"]).rstrip(b"\x00").decode("ascii", errors="replace")
-        except Exception:
+        except (ValueError, UnicodeDecodeError):
             pass
 
     if json_output:

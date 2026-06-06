@@ -11,7 +11,6 @@ Phase R4 of the pakunoda research roadmap.
 from __future__ import annotations
 
 import logging
-import struct as _struct
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -52,16 +51,6 @@ _SYMBOL_TO_FIELD_TYPE: dict[FieldTypeSymbol, str] = {
     FieldTypeSymbol.LIST_HEAD: "list_head",
     FieldTypeSymbol.CHAR_ARRAY: "string",
     FieldTypeSymbol.PADDING: "zero",
-    FieldTypeSymbol.UNKNOWN: "unknown",
-    FieldTypeSymbol.HLIST_HEAD: "unknown",
-    FieldTypeSymbol.HLIST_NODE: "unknown",
-    FieldTypeSymbol.CALLBACK: "unknown",
-    FieldTypeSymbol.ATOMIC: "unknown",
-    FieldTypeSymbol.BOOL: "unknown",
-    FieldTypeSymbol.ENUM: "unknown",
-    FieldTypeSymbol.BITFIELD: "unknown",
-    FieldTypeSymbol.EMBEDDED_STRUCT: "unknown",
-    FieldTypeSymbol.UNION: "unknown",
 }
 
 

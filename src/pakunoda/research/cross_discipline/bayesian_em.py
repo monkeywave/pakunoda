@@ -407,7 +407,7 @@ def _check_convergence(
 ) -> bool:
     """Check if posteriors have converged (max change < threshold)."""
     max_change = 0.0
-    for candidate, prev in zip(candidates, prev_posteriors):
+    for candidate, prev in zip(candidates, prev_posteriors, strict=False):
         for type_name, posterior in candidate.posteriors.items():
             prev_val = prev.get(type_name, 0.0)
             max_change = max(max_change, abs(posterior - prev_val))

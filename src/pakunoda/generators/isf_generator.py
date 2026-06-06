@@ -77,7 +77,7 @@ class ISFGenerator:
         # 5. Metadata
         store.metadata = {
             "format": ISF_FORMAT_VERSION,
-            "producer": {"name": "pakunoda", "version": "0.1.0"},
+            "producer": {"name": "pakunoda", "version": "0.3.0"},
             "linux": {
                 "symbols": [{"kind": "system-map", "name": "kallsyms"}],
                 "types": [{"kind": "dwarf", "name": "vmlinux_btf"}],

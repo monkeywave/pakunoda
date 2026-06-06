@@ -23,10 +23,9 @@ import dataclasses
 import logging
 import math
 import random
-import struct as _struct
 from dataclasses import dataclass
 
-from pakunoda.research.hmm.alphabet import ALPHABET_SIZE, FieldTypeClassifier, FieldTypeSymbol
+from pakunoda.research.hmm.alphabet import FieldTypeClassifier, FieldTypeSymbol
 from pakunoda.research.hmm.model import ProfileHMMModel
 from pakunoda.research.hmm.viterbi import viterbi
 

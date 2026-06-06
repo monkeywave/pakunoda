@@ -10,7 +10,7 @@ from __future__ import annotations
 import gzip
 import logging
 
-from pakunoda.arch.base import ArchDefinition, ScanRegion, ScannerWave
+from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
@@ -116,7 +116,7 @@ class KernelConfigScanner(Scanner):
             elif config_opts.get("CONFIG_ARM64") == "y":
                 metadata["config_arch"] = "aarch64"
 
-        except Exception:
+        except (OSError, gzip.BadGzipFile, UnicodeDecodeError):
             # Decompression failed — might be corrupt
             return None
 

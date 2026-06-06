@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import re
 
-from pakunoda.arch.base import ArchDefinition, ScanRegion, ScannerWave
+from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult

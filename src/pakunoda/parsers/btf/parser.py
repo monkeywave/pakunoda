@@ -21,13 +21,8 @@ from dataclasses import dataclass, field
 from pakunoda.arch.base import Endianness
 from pakunoda.errors import CorruptedDataError, TruncatedDataError
 from pakunoda.parsers.btf.kinds import (
-    BTF_INT_BOOL,
-    BTF_INT_CHAR,
-    BTF_INT_SIGNED,
-    BTFKind,
     QUALIFIER_KINDS,
-    TRAILING_FIXED,
-    TRAILING_PER_VLEN,
+    BTFKind,
 )
 
 logger = logging.getLogger(__name__)
@@ -351,10 +346,7 @@ class BTFParser:
                 t.type_id = size_or_type
 
             elif kind in (BTFKind.TYPEDEF, BTFKind.VOLATILE, BTFKind.CONST,
-                          BTFKind.RESTRICT, BTFKind.TYPE_TAG):
-                t.type_id = size_or_type
-
-            elif kind == BTFKind.FUNC:
+                          BTFKind.RESTRICT, BTFKind.TYPE_TAG) or kind == BTFKind.FUNC:
                 t.type_id = size_or_type
 
             elif kind == BTFKind.FUNC_PROTO:

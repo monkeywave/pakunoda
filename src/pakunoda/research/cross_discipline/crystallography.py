@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchMode, ResearchResult
 
 if TYPE_CHECKING:
-    from pakunoda.arch.base import ArchDefinition
     from pakunoda.parsers.btf.parser import BTFTypeTable
     from pakunoda.research.base import ResearchContext
 

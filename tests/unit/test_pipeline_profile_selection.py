@@ -1,4 +1,4 @@
-"""W3.3 tests for Pipeline._select_profile_from_manifest and helpers.
+"""W3.3 tests for select_profile_from_manifest and helpers.
 
 Version-based profile selection from the manifest when BTF is absent.
 """
@@ -13,7 +13,12 @@ from unittest.mock import patch
 
 import pytest
 
-from pakunoda.pipeline import Pipeline
+import pakunoda.profile_selector as _ps
+from pakunoda.profile_selector import (
+    load_profile_isf,
+    select_profile_from_manifest,
+    stamp_banner_constant_data,
+)
 
 
 def _mock_manifest(profiles: list[dict]) -> dict:
@@ -39,9 +44,8 @@ class TestSelectProfileFromManifest:
         manifest_path = tmp_path / "manifest.json"
         manifest_path.write_text(json.dumps(manifest))
 
-        pipeline = Pipeline()
-        pipeline._PROFILE_MANIFEST_PATH = manifest_path
-        result = pipeline._select_profile_from_manifest("3.10.0-1160.el7")
+        with patch.object(_ps, "PROFILE_MANIFEST_PATH", manifest_path):
+            result = select_profile_from_manifest("3.10.0-1160.el7")
         assert result is not None
         assert result["kernel_version"] == "3.10.0-1160.el7"
 
@@ -54,9 +58,8 @@ class TestSelectProfileFromManifest:
         manifest_path = tmp_path / "manifest.json"
         manifest_path.write_text(json.dumps(manifest))
 
-        pipeline = Pipeline()
-        pipeline._PROFILE_MANIFEST_PATH = manifest_path
-        result = pipeline._select_profile_from_manifest("5.4.0-100-lowlatency")
+        with patch.object(_ps, "PROFILE_MANIFEST_PATH", manifest_path):
+            result = select_profile_from_manifest("5.4.0-100-lowlatency")
         assert result is not None
         assert result["kernel_version"] == "5.4.0-42-lowlatency"
 
@@ -68,9 +71,8 @@ class TestSelectProfileFromManifest:
         manifest_path = tmp_path / "manifest.json"
         manifest_path.write_text(json.dumps(manifest))
 
-        pipeline = Pipeline()
-        pipeline._PROFILE_MANIFEST_PATH = manifest_path
-        result = pipeline._select_profile_from_manifest("5.10.0-999-generic")
+        with patch.object(_ps, "PROFILE_MANIFEST_PATH", manifest_path):
+            result = select_profile_from_manifest("5.10.0-999-generic")
         assert result is not None
         assert result["kernel_version"] == "5.10.0-100-generic"
 
@@ -79,23 +81,20 @@ class TestSelectProfileFromManifest:
         manifest_path = tmp_path / "manifest.json"
         manifest_path.write_text(json.dumps(manifest))
 
-        pipeline = Pipeline()
-        pipeline._PROFILE_MANIFEST_PATH = manifest_path
-        result = pipeline._select_profile_from_manifest("3.10.0-1160.el7")
+        with patch.object(_ps, "PROFILE_MANIFEST_PATH", manifest_path):
+            result = select_profile_from_manifest("3.10.0-1160.el7")
         assert result is None
 
     def test_missing_manifest_returns_none(self, tmp_path: Path) -> None:
-        pipeline = Pipeline()
-        pipeline._PROFILE_MANIFEST_PATH = tmp_path / "nonexistent.json"
-        assert pipeline._select_profile_from_manifest("5.4.0") is None
+        with patch.object(_ps, "PROFILE_MANIFEST_PATH", tmp_path / "nonexistent.json"):
+            assert select_profile_from_manifest("5.4.0") is None
 
     def test_empty_profiles_returns_none(self, tmp_path: Path) -> None:
         manifest_path = tmp_path / "manifest.json"
         manifest_path.write_text(json.dumps({"profiles": []}))
 
-        pipeline = Pipeline()
-        pipeline._PROFILE_MANIFEST_PATH = manifest_path
-        assert pipeline._select_profile_from_manifest("5.4.0") is None
+        with patch.object(_ps, "PROFILE_MANIFEST_PATH", manifest_path):
+            assert select_profile_from_manifest("5.4.0") is None
 
 
 class TestLoadProfileIsf:
@@ -104,9 +103,8 @@ class TestLoadProfileIsf:
         isf_path = tmp_path / "test.json"
         isf_path.write_text(json.dumps(isf))
 
-        pipeline = Pipeline()
-        pipeline._ISF_CACHE_DIR = tmp_path
-        result = pipeline._load_profile_isf({"filename": "test.json"})
+        with patch.object(_ps, "ISF_CACHE_DIR", tmp_path):
+            result = load_profile_isf({"filename": "test.json"})
         assert result is not None
         assert "task_struct" in result["user_types"]
 
@@ -118,29 +116,27 @@ class TestLoadProfileIsf:
         with lzma.open(isf_path, "wt", encoding="utf-8") as f:
             json.dump(isf, f)
 
-        pipeline = Pipeline()
-        pipeline._ISF_CACHE_DIR = tmp_path
-        result = pipeline._load_profile_isf({"filename": "test.json.xz"})
+        with patch.object(_ps, "ISF_CACHE_DIR", tmp_path):
+            result = load_profile_isf({"filename": "test.json.xz"})
         assert result is not None
         assert "mm_struct" in result["user_types"]
 
     def test_missing_file_returns_none(self, tmp_path: Path) -> None:
-        pipeline = Pipeline()
-        pipeline._ISF_CACHE_DIR = tmp_path
-        assert pipeline._load_profile_isf({"filename": "nope.json"}) is None
+        with patch.object(_ps, "ISF_CACHE_DIR", tmp_path):
+            assert load_profile_isf({"filename": "nope.json"}) is None
 
 
 class TestStampBannerConstantData:
     def test_stamps_base64_encoded_banner(self) -> None:
         isf = {"symbols": {"linux_banner": {"address": 42}}}
         banner = b"Linux version 3.10.0 test\n\x00"
-        Pipeline._stamp_banner_constant_data(isf, banner)
+        stamp_banner_constant_data(isf, banner)
 
         expected = base64.b64encode(banner).decode("ascii")
         assert isf["symbols"]["linux_banner"]["constant_data"] == expected
 
     def test_no_linux_banner_symbol_is_noop(self) -> None:
         isf = {"symbols": {"init_task": {"address": 1}}}
-        Pipeline._stamp_banner_constant_data(isf, b"test")
+        stamp_banner_constant_data(isf, b"test")
         assert "linux_banner" not in isf["symbols"] or \
                "constant_data" not in isf["symbols"].get("linux_banner", {})

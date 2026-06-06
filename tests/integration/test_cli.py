@@ -67,7 +67,7 @@ def _minimal_isf_dict() -> dict:
     return {
         "metadata": {
             "format": "6.2.0",
-            "producer": {"name": "pakunoda", "version": "0.1.0"},
+            "producer": {"name": "pakunoda", "version": "0.3.0"},
         },
         "base_types": {
             "pointer": {
@@ -125,7 +125,7 @@ class TestGlobalFlags:
         result = runner.invoke(main, ["--version"])
         assert result.exit_code == 0
         assert "pakunoda" in result.output
-        assert "0.1.0" in result.output
+        assert "0.3.0" in result.output
 
     def test_help_flag(self, runner: CliRunner) -> None:
         result = runner.invoke(main, ["--help"])

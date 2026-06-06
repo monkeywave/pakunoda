@@ -9,14 +9,16 @@ from typing import Any
 
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
-
-_BASE_VOID_ID = 0
-_BASE_PTR_ID = 1
-_BASE_UINT_ID = 2
-_BASE_USHORT_ID = 3
-_BASE_UCHAR_ID = 4
-_BASE_ULONG_ID = 5
-_FIRST_USER_TYPE_ID = 6
+from pakunoda.research.synthetic_bases import (
+    _BASE_PTR_ID,
+    _BASE_UCHAR_ID,
+    _BASE_UINT_ID,
+    _BASE_ULONG_ID,
+    _BASE_USHORT_ID,
+    _BASE_VOID_ID,
+    _FIRST_USER_TYPE_ID,
+    build_synthetic_bases,
+)
 
 _BASE_NAME_MAP: dict[str, int] = {
     "int": _BASE_UINT_ID,
@@ -51,7 +53,7 @@ class ISFTypeTable(BTFTypeTable):
         user_types: dict[str, dict[str, Any]],
         base_types: dict[str, dict[str, Any]] | None = None,
     ) -> None:
-        types = _build_synthetic_bases()
+        types = build_synthetic_bases()
         type_id = _FIRST_USER_TYPE_ID
         for name, entry in user_types.items():
             entry_kind = entry.get("kind", "")
@@ -70,15 +72,3 @@ class ISFTypeTable(BTFTypeTable):
                                  size=entry.get("size", 0), members=members))
             type_id += 1
         super().__init__(types)
-
-
-def _build_synthetic_bases() -> list[BTFType]:
-    """Create the fixed synthetic base types at IDs 0-5."""
-    return [
-        BTFType(id=_BASE_VOID_ID, kind=BTFKind.VOID, name="void", size=0),
-        BTFType(id=_BASE_PTR_ID, kind=BTFKind.PTR, name="", size=8),
-        BTFType(id=_BASE_UINT_ID, kind=BTFKind.INT, name="unsigned int", size=4),
-        BTFType(id=_BASE_USHORT_ID, kind=BTFKind.INT, name="unsigned short", size=2),
-        BTFType(id=_BASE_UCHAR_ID, kind=BTFKind.INT, name="unsigned char", size=1),
-        BTFType(id=_BASE_ULONG_ID, kind=BTFKind.INT, name="unsigned long", size=8),
-    ]

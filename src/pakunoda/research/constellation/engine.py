@@ -15,24 +15,94 @@ from __future__ import annotations
 
 import logging
 import time
+import typing
 from typing import TYPE_CHECKING
 
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchMode, ResearchResult
 from pakunoda.research.constellation.patterns.definitions import (
     ALL_CONSTELLATIONS,
-    CREDENTIALS,
-    KERNEL_IMAGE_FOOTPRINT,
-    PROCESS_LIST_RING,
+    ISF_TIER_REQUIREMENTS,
     ConstellationPattern,
     ConstellationSignal,
-    ISF_TIER_REQUIREMENTS,
 )
 
 if TYPE_CHECKING:
-    from pakunoda.core.scan_result import ScanResult
     from pakunoda.research.base import ResearchContext
 
 logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Signal scoring tables — replace the long elif chain in _score_signal().
+#
+# _PRIOR_RESEARCH_SCORERS: signals scored from context.prior_research.
+#   Maps signal_name -> (research_key, scale_factor, threshold).
+#   For each matching ResearchResult whose confidence exceeds *threshold*,
+#   best_conf is updated to min(result.confidence * scale_factor, scale_factor).
+#
+# _CONTEXT_SCORERS: signals scored from context attributes.
+#   Maps signal_name -> callable(context) -> confidence float.
+# ---------------------------------------------------------------------------
+
+_PRIOR_RESEARCH_SCORERS: dict[str, tuple[str, float, float]] = {
+    "module_names":     ("ssl_signatures",   0.80, 0.3),
+    "module_list_head": ("chain_classifier",  0.8,  0.0),
+    "cache_names":      ("slab_validator",    1.0,  0.0),
+    "object_sizes":     ("slab_validator",    0.9,  0.0),
+    "log_levels":       ("field_prober",      0.7,  0.0),
+    "loopback_name":    ("ssl_signatures",    0.85, 0.3),
+    "mtu_values":       ("field_prober",      0.7,  0.0),
+    "fs_type_names":    ("ssl_signatures",    0.80, 0.3),
+    "superblock_magic": ("field_prober",      0.65, 0.0),
+    "jiffies_counter":  ("field_prober",      0.6,  0.0),
+    "hz_constant":      ("field_prober",      0.5,  0.0),
+    "percpu_offsets":   ("pointer_oracle",    0.7,  0.0),
+}
+
+
+def _context_btf_magic(ctx: ResearchContext) -> float:
+    return 0.95 if ctx.btf_table is not None else 0.0
+
+
+def _context_linux_banner(ctx: ResearchContext) -> float:
+    return 0.90 if ctx.banner_bytes is not None else 0.0
+
+
+def _context_kallsyms_markers(ctx: ResearchContext) -> float:
+    return 0.85 if any(
+        sr.artifact_type == "kallsyms" for sr in ctx.scan_results
+    ) else 0.0
+
+
+def _context_swapper_comm(ctx: ResearchContext) -> float:
+    return 0.90 if "init_task" in ctx.symbols else 0.0
+
+
+def _context_pid_zero(ctx: ResearchContext) -> float:
+    return 0.85 if "init_task" in ctx.symbols else 0.0
+
+
+def _context_tasks_pointer_pair(ctx: ResearchContext) -> float:
+    return 0.80 if "init_task" in ctx.symbols else 0.0
+
+
+def _context_dmesg_strings(ctx: ResearchContext) -> float:
+    return 0.60 if ctx.banner_bytes is not None else 0.0
+
+
+def _context_current_task_ptrs(ctx: ResearchContext) -> float:
+    return 0.70 if "init_task" in ctx.symbols else 0.0
+
+
+_CONTEXT_SCORERS: dict[str, typing.Callable[[ResearchContext], float]] = {
+    "btf_magic":           _context_btf_magic,
+    "linux_banner":        _context_linux_banner,
+    "kallsyms_markers":    _context_kallsyms_markers,
+    "swapper_comm":        _context_swapper_comm,
+    "pid_zero":            _context_pid_zero,
+    "tasks_pointer_pair":  _context_tasks_pointer_pair,
+    "dmesg_strings":       _context_dmesg_strings,
+    "current_task_ptrs":   _context_current_task_ptrs,
+}
 
 def _active_constellations(arch_name: str) -> tuple[ConstellationPattern, ...]:
     """Return constellations applicable to the given architecture."""
@@ -147,93 +217,23 @@ def _score_signal(signal: ConstellationSignal, context: ResearchContext) -> floa
         if sr.scanner_name == scanner or sr.artifact_type in matcher_types:
             best_conf = max(best_conf, sr.confidence)
 
-    # Also check context state for implicit signals
-    if signal.name == "btf_magic" and context.btf_table is not None:
-        best_conf = max(best_conf, 0.95)
-    elif signal.name == "linux_banner" and context.banner_bytes is not None:
-        best_conf = max(best_conf, 0.90)
-    elif signal.name == "kallsyms_markers" and any(
-        sr.artifact_type == "kallsyms" for sr in context.scan_results
-    ):
-        best_conf = max(best_conf, 0.85)
-    elif signal.name == "swapper_comm" and "init_task" in context.symbols:
-        best_conf = max(best_conf, 0.90)
-    elif signal.name == "pid_zero" and "init_task" in context.symbols:
-        best_conf = max(best_conf, 0.85)
-    elif signal.name == "tasks_pointer_pair" and "init_task" in context.symbols:
-        best_conf = max(best_conf, 0.80)
+    # Context-attribute scorers (btf_magic, linux_banner, etc.)
+    ctx_scorer = _CONTEXT_SCORERS.get(signal.name)
+    if ctx_scorer is not None:
+        best_conf = max(best_conf, ctx_scorer(context))
 
-    # Wave 1 constellation C (Module Chain) implicit signals
-    elif signal.name == "module_names":
-        ssl_results = context.prior_research.get("ssl_signatures", [])
-        for r in ssl_results:
-            if r.confidence > 0.3:
-                best_conf = max(best_conf, min(r.confidence, 0.80))
-    elif signal.name == "module_list_head":
-        chain_results = context.prior_research.get("chain_classifier", [])
-        for r in chain_results:
-            best_conf = max(best_conf, r.confidence * 0.8)
+    # Prior-research scorers (module_names, cache_names, etc.)
+    pr_entry = _PRIOR_RESEARCH_SCORERS.get(signal.name)
+    if pr_entry is not None:
+        research_key, scale_factor, threshold = pr_entry
+        for r in context.prior_research.get(research_key, []):
+            if r.confidence > threshold:
+                # Threshold > 0: cap at scale_factor (no scaling).
+                # Threshold == 0: scale by scale_factor.
+                scored = min(r.confidence, scale_factor) if threshold > 0 else r.confidence * scale_factor
+                best_conf = max(best_conf, scored)
 
-    # Wave 1 constellation F (Slab Allocator) implicit signals
-    elif signal.name == "cache_names":
-        slab_results = context.prior_research.get("slab_validator", [])
-        for r in slab_results:
-            best_conf = max(best_conf, r.confidence)
-    elif signal.name == "object_sizes":
-        slab_results = context.prior_research.get("slab_validator", [])
-        for r in slab_results:
-            best_conf = max(best_conf, r.confidence * 0.9)
-
-    # Wave 1 constellation K (Printk Ring) implicit signals
-    elif signal.name == "dmesg_strings" and context.banner_bytes is not None:
-        best_conf = max(best_conf, 0.60)
-    elif signal.name == "log_levels":
-        prober_results = context.prior_research.get("field_prober", [])
-        for r in prober_results:
-            best_conf = max(best_conf, r.confidence * 0.7)
-
-    # Wave 2 constellation D (Network Namespace) implicit signals
-    elif signal.name == "loopback_name":
-        ssl_results = context.prior_research.get("ssl_signatures", [])
-        for r in ssl_results:
-            if r.confidence > 0.3:
-                best_conf = max(best_conf, min(r.confidence, 0.85))
-    elif signal.name == "mtu_values":
-        fp_results = context.prior_research.get("field_prober", [])
-        for r in fp_results:
-            best_conf = max(best_conf, r.confidence * 0.7)
-
-    # Wave 2 constellation G (Filesystem Mount) implicit signals
-    elif signal.name == "fs_type_names":
-        ssl_results = context.prior_research.get("ssl_signatures", [])
-        for r in ssl_results:
-            if r.confidence > 0.3:
-                best_conf = max(best_conf, min(r.confidence, 0.80))
-    elif signal.name == "superblock_magic":
-        fp_results = context.prior_research.get("field_prober", [])
-        for r in fp_results:
-            best_conf = max(best_conf, r.confidence * 0.65)
-
-    # Wave 2 constellation H (Timer/Jiffies) implicit signals
-    elif signal.name == "jiffies_counter":
-        fp_results = context.prior_research.get("field_prober", [])
-        for r in fp_results:
-            best_conf = max(best_conf, r.confidence * 0.6)
-    elif signal.name == "hz_constant":
-        fp_results = context.prior_research.get("field_prober", [])
-        for r in fp_results:
-            best_conf = max(best_conf, r.confidence * 0.5)
-
-    # Wave 2 constellation L (CPU State) implicit signals
-    elif signal.name == "percpu_offsets":
-        po_results = context.prior_research.get("pointer_oracle", [])
-        for r in po_results:
-            best_conf = max(best_conf, r.confidence * 0.7)
-    elif signal.name == "current_task_ptrs":
-        if "init_task" in context.symbols:
-            best_conf = max(best_conf, 0.70)
-
-    # Check prior research results
+    # Generic prior-research fallback
     for algo_name, results in context.prior_research.items():
         if scanner in algo_name or any(t in algo_name for t in matcher_types):
             for r in results:

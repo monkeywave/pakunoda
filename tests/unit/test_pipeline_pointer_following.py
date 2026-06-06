@@ -1,4 +1,4 @@
-"""Tests for Pipeline._synthesize_data_symbols (pointer-following).
+"""Tests for synthesize_data_symbols (pointer-following).
 
 Verifies that init_files, init_mm, and swapper_pg_dir are correctly
 synthesized by following pointers from init_task when CONFIG_KALLSYMS_ALL=n.
@@ -15,7 +15,8 @@ from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
-from pakunoda.pipeline import InitTaskResult, Pipeline, _btf_member_offset
+from pakunoda.data_symbols import synthesize_data_symbols
+from pakunoda.init_task import InitTaskResult, btf_member_offset
 
 
 # ---------------------------------------------------------------------------
@@ -65,12 +66,12 @@ def _build_btf_table(types: list[BTFType]) -> BTFTypeTable:
 
 
 # ---------------------------------------------------------------------------
-# _btf_member_offset helper
+# btf_member_offset helper
 # ---------------------------------------------------------------------------
 
 
 class TestBtfMemberOffset:
-    """Tests for the _btf_member_offset helper."""
+    """Tests for the btf_member_offset helper."""
 
     def test_returns_byte_offset(self) -> None:
         members = [
@@ -82,8 +83,8 @@ class TestBtfMemberOffset:
             id=1, name="task_struct", kind=BTFKind.STRUCT, members=members,
         )
         table = _build_btf_table([ts])
-        assert _btf_member_offset(table, "task_struct", "files") == 360
-        assert _btf_member_offset(table, "task_struct", "mm") == 400
+        assert btf_member_offset(table, "task_struct", "files") == 360
+        assert btf_member_offset(table, "task_struct", "mm") == 400
 
     def test_returns_none_for_missing_field(self) -> None:
         members = [BTFMember(name="pid", type_id=1, bit_offset=0)]
@@ -91,11 +92,11 @@ class TestBtfMemberOffset:
             id=1, name="task_struct", kind=BTFKind.STRUCT, members=members,
         )
         table = _build_btf_table([ts])
-        assert _btf_member_offset(table, "task_struct", "files") is None
+        assert btf_member_offset(table, "task_struct", "files") is None
 
     def test_returns_none_for_missing_struct(self) -> None:
         table = _build_btf_table([])
-        assert _btf_member_offset(table, "task_struct", "files") is None
+        assert btf_member_offset(table, "task_struct", "files") is None
 
     def test_skips_bitfields(self) -> None:
         members = [
@@ -105,11 +106,11 @@ class TestBtfMemberOffset:
             id=1, name="task_struct", kind=BTFKind.STRUCT, members=members,
         )
         table = _build_btf_table([ts])
-        assert _btf_member_offset(table, "task_struct", "flags") is None
+        assert btf_member_offset(table, "task_struct", "flags") is None
 
 
 # ---------------------------------------------------------------------------
-# _synthesize_data_symbols
+# synthesize_data_symbols
 # ---------------------------------------------------------------------------
 
 # Layout constants for synthetic dumps.
@@ -184,7 +185,7 @@ def _build_pointer_following_dump(
 
 
 class TestSynthesizeDataSymbols:
-    """Tests for Pipeline._synthesize_data_symbols."""
+    """Tests for synthesize_data_symbols."""
 
     def test_synthesizes_all_three_symbols_x86_64(self) -> None:
         """Full chain: init_files + init_mm + swapper_pg_dir on x86_64."""
@@ -212,8 +213,7 @@ class TestSynthesizeDataSymbols:
             va_to_pa_delta=delta,
         )
 
-        pipeline = Pipeline()
-        syms = pipeline._synthesize_data_symbols(
+        syms = synthesize_data_symbols(
             dump, arch, init_result, kaslr_shift, btf,
         )
 
@@ -250,8 +250,7 @@ class TestSynthesizeDataSymbols:
             va_to_pa_delta=delta,
         )
 
-        pipeline = Pipeline()
-        syms = pipeline._synthesize_data_symbols(
+        syms = synthesize_data_symbols(
             dump, arch, init_result, kaslr_shift, btf,
         )
 
@@ -312,8 +311,7 @@ class TestSynthesizeDataSymbols:
             va_to_pa_delta=delta,
         )
 
-        pipeline = Pipeline()
-        syms = pipeline._synthesize_data_symbols(
+        syms = synthesize_data_symbols(
             dump, arch, init_result, kaslr_shift, btf,
         )
 
@@ -347,8 +345,7 @@ class TestSynthesizeDataSymbols:
             va_to_pa_delta=delta,
         )
 
-        pipeline = Pipeline()
-        syms = pipeline._synthesize_data_symbols(
+        syms = synthesize_data_symbols(
             dump, arch, init_result, kaslr_shift, btf,
         )
 
@@ -368,8 +365,7 @@ class TestSynthesizeDataSymbols:
             va_to_pa_delta=0xFFFF_8880_0000_0000,
         )
 
-        pipeline = Pipeline()
-        syms = pipeline._synthesize_data_symbols(
+        syms = synthesize_data_symbols(
             _StubDump(data=b"\x00" * 0x200_0000),
             arch, init_result, 0, table,
         )
@@ -392,8 +388,7 @@ class TestSynthesizeDataSymbols:
             va_to_pa_delta=delta,
         )
 
-        pipeline = Pipeline()
-        syms = pipeline._synthesize_data_symbols(
+        syms = synthesize_data_symbols(
             dump, arch, init_result, 0, btf,
         )
         assert "init_files" not in syms
@@ -424,8 +419,7 @@ class TestSynthesizeDataSymbols:
             va_to_pa_delta=delta,
         )
 
-        pipeline = Pipeline()
-        syms = pipeline._synthesize_data_symbols(
+        syms = synthesize_data_symbols(
             dump, arch, init_result, kaslr_shift, btf,
         )
 

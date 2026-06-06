@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import struct
 
-from pakunoda.arch.base import ArchDefinition, ScanRegion, ScannerWave
+from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import DTB_MAGIC, DTB_VERSION
 from pakunoda.core.memory_dump import MemoryDump
@@ -152,7 +152,7 @@ class DTBScanner(Scanner):
             if memory_ranges:
                 metadata["dram_ranges"] = memory_ranges
                 evidence.append("memory_ranges_found")
-        except Exception:
+        except (OSError, struct.error):
             pass
 
         confidence = 0.3 + 0.15 * len(evidence)

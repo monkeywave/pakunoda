@@ -49,8 +49,6 @@ if HAS_VOLATILITY:
             logger.info("PakunodaAutomagic: attempting ISF extraction")
 
             try:
-                from pakunoda.config import PakunodaConfig
-                from pakunoda.pipeline import Pipeline
 
                 # Find the physical layer
                 layer_reqs = self.find_requirements(
@@ -102,7 +100,7 @@ if HAS_VOLATILITY:
             cache_dir.mkdir(parents=True, exist_ok=True)
 
             banner_hash = hashlib.sha256(
-                (result.banner_bytes or b"unknown")
+                result.banner_bytes or b"unknown"
             ).hexdigest()[:16]
             arch_name = result.architecture.name if result.architecture else "unknown"
             cache_path = cache_dir / f"{banner_hash}-{arch_name}.json"

@@ -27,10 +27,9 @@ from __future__ import annotations
 import logging
 import re as _re
 import struct
-
 from collections.abc import Callable, Sequence
 
-from pakunoda.arch.base import ArchDefinition, ScanRegion, ScannerWave
+from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import (
     KALLSYMS_TOKEN_COUNT,
@@ -1044,7 +1043,7 @@ class KallsymsScanner(Scanner):
                         addresses = self._read_address_table(
                             addr_data, len(addr_data), num_syms, arch
                         )
-                    except Exception:
+                    except (OSError, struct.error):
                         pass
 
                 if addresses is not None:

@@ -10,15 +10,16 @@ from typing import Any
 
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
-
-# Base type IDs for synthetic types created by ResearchTypeTable.
-_BASE_VOID_ID = 0
-_BASE_PTR_ID = 1
-_BASE_UINT_ID = 2
-_BASE_USHORT_ID = 3
-_BASE_UCHAR_ID = 4
-_BASE_ULONG_ID = 5
-_FIRST_USER_TYPE_ID = 6
+from pakunoda.research.synthetic_bases import (
+    _BASE_PTR_ID,
+    _BASE_UCHAR_ID,
+    _BASE_UINT_ID,
+    _BASE_ULONG_ID,
+    _BASE_USHORT_ID,
+    _BASE_VOID_ID,
+    _FIRST_USER_TYPE_ID,
+    build_synthetic_bases,
+)
 
 # Map FieldProber classifications to base type IDs.
 _FIELD_TYPE_MAP: dict[str, int] = {
@@ -90,30 +91,8 @@ class ResearchTypeTable(BTFTypeTable):
         field_name_overrides: dict[str, dict[int, str]] | None = None,
     ) -> list[BTFType]:
         """Convert discovered_types dict to BTFType list with type inference."""
-        types: list[BTFType] = []
-
         # Synthetic base types (IDs 0-5) that field members reference.
-        types.append(BTFType(id=_BASE_VOID_ID, kind=BTFKind.VOID, name=""))
-        types.append(BTFType(
-            id=_BASE_PTR_ID, kind=BTFKind.PTR, name="",
-            type_id=_BASE_VOID_ID,
-        ))
-        types.append(BTFType(
-            id=_BASE_UINT_ID, kind=BTFKind.INT, name="unsigned int",
-            size=4, encoding=0, bits=32,
-        ))
-        types.append(BTFType(
-            id=_BASE_USHORT_ID, kind=BTFKind.INT, name="unsigned short",
-            size=2, encoding=0, bits=16,
-        ))
-        types.append(BTFType(
-            id=_BASE_UCHAR_ID, kind=BTFKind.INT, name="unsigned char",
-            size=1, encoding=0, bits=8,
-        ))
-        types.append(BTFType(
-            id=_BASE_ULONG_ID, kind=BTFKind.INT, name="unsigned long",
-            size=8, encoding=0, bits=64,
-        ))
+        types = build_synthetic_bases()
 
         overrides = field_name_overrides or {}
 

@@ -11,14 +11,12 @@ import logging
 import struct
 from collections.abc import Sequence
 
-from pakunoda.arch.base import ArchDefinition, ScanRegion, ScannerWave
+from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import (
     BTF_HDR_MAX_SIZE,
     BTF_HDR_MIN_SIZE,
     BTF_MAGIC,
-    BTF_MAX_SIZE,
-    BTF_MIN_SIZE,
     BTF_VERSION,
     KERNEL_BTF_FINGERPRINTS,
     KERNEL_BTF_MIN_TOTAL_SIZE,
@@ -240,14 +238,14 @@ class BTFScanner(Scanner):
                 if type_id_off != 0:
                     logger.debug("BTF at %#x: split BTF (module), skipping", offset)
                     return None
-            except Exception:
+            except (OSError, struct.error):
                 pass
 
         # Stage 3: String section probe
         str_section_start = offset + hdr_len + str_off
         try:
             str_sample = dump.read(str_section_start, min(4096, str_len))
-        except Exception:
+        except (OSError, struct.error):
             return None
 
         if len(str_sample) == 0 or str_sample[0] != 0:

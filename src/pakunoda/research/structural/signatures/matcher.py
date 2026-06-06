@@ -124,7 +124,6 @@ def _find_brute_force(
     arch: object,
 ) -> list[int]:
     """Scan dump with constraint-based filtering for signatures without anchors."""
-    import struct as struct_mod
 
     matches: list[int] = []
     dump_len: int = len(dump)  # type: ignore[arg-type]

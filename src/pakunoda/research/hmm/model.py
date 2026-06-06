@@ -14,7 +14,7 @@ import json
 import logging
 import math
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -275,7 +275,7 @@ class HMMTrainer:
 
         Returns tuple indexed ``[0..M]`` (index 0 is dummy).
         """
-        dummy: dict[str, float] = {sym: NEG_INF for sym in _ALL_SYMBOL_VALUES}
+        dummy: dict[str, float] = dict.fromkeys(_ALL_SYMBOL_VALUES, NEG_INF)
         result: list[dict[str, float]] = [dummy]
 
         for col in msa.columns:
@@ -350,7 +350,7 @@ class HMMTrainer:
         State j corresponds to MSA column j-1.
         So we check MSA columns (j-1) and j.
         """
-        counts: dict[str, float] = {k: self.PSEUDOCOUNT for k in _TRANSITION_KEYS}
+        counts: dict[str, float] = dict.fromkeys(_TRANSITION_KEYS, self.PSEUDOCOUNT)
 
         # Columns j-1 and j must both exist in the MSA.
         msa_col = j - 1

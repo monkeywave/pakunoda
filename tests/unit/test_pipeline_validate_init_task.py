@@ -1,4 +1,4 @@
-"""A6 regression tests for Pipeline._validate_init_task_at.
+"""A6 regression tests for validate_init_task_at.
 
 The previous implementation used a hardcoded ``pid_deltas`` tuple that
 "happened to work" on a handful of kernel versions. These tests build
@@ -14,7 +14,10 @@ from dataclasses import dataclass
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.pipeline import Pipeline
+from pakunoda.init_task import (
+    disambiguate_init_task_candidates,
+    validate_init_task_at,
+)
 
 
 # Kernel canonical pointers we use as plausible tasks.next/prev values.
@@ -89,7 +92,6 @@ class TestValidateInitTaskAtAcrossKernels:
     """A6: no hardcoded pid_deltas — works on every layout in _LAYOUTS."""
 
     def test_all_kernel_versions_x86_64(self) -> None:
-        pipeline = Pipeline()
         arch = X86_64Arch()
         for label, (pid_off, tasks_off, comm_off) in _LAYOUTS.items():
             data, comm_phys = _build_task_struct_window(
@@ -100,7 +102,7 @@ class TestValidateInitTaskAtAcrossKernels:
                 tasks_prev=_KVA_X86_2,
             )
             dump = _StubDump(data)
-            pid_phys = pipeline._validate_init_task_at(
+            pid_phys = validate_init_task_at(
                 dump, comm_phys, arch  # type: ignore[arg-type]
             )
             assert pid_phys is not None, f"failed on layout {label}"
@@ -111,7 +113,6 @@ class TestValidateInitTaskAtAcrossKernels:
             )
 
     def test_arm64_canonical_pointers(self) -> None:
-        pipeline = Pipeline()
         arch = AArch64Arch()
         pid_off, tasks_off, comm_off = _LAYOUTS["6.8"]
         data, comm_phys = _build_task_struct_window(
@@ -121,14 +122,13 @@ class TestValidateInitTaskAtAcrossKernels:
             tasks_next=_KVA_ARM64,
             tasks_prev=_KVA_ARM64 + 0x1000,
         )
-        pid_phys = pipeline._validate_init_task_at(
+        pid_phys = validate_init_task_at(
             _StubDump(data), comm_phys, arch  # type: ignore[arg-type]
         )
         assert pid_phys == comm_phys - (comm_off - pid_off)
 
     def test_arm64_kasan_tagged_pointers(self) -> None:
         """A7 + A6: tagged tasks pointers must validate via arch.is_kernel_va."""
-        pipeline = Pipeline()
         arch = AArch64Arch()
         pid_off, tasks_off, comm_off = _LAYOUTS["6.8"]
         data, comm_phys = _build_task_struct_window(
@@ -138,7 +138,7 @@ class TestValidateInitTaskAtAcrossKernels:
             tasks_next=_KVA_ARM64_TAGGED,
             tasks_prev=_KVA_ARM64_TAGGED + 0x1000,
         )
-        pid_phys = pipeline._validate_init_task_at(
+        pid_phys = validate_init_task_at(
             _StubDump(data), comm_phys, arch  # type: ignore[arg-type]
         )
         assert pid_phys is not None, (
@@ -147,7 +147,6 @@ class TestValidateInitTaskAtAcrossKernels:
 
     def test_no_pid_zero_in_window_returns_none(self) -> None:
         """Window has no zero u32 → no PID candidate → None."""
-        pipeline = Pipeline()
         arch = X86_64Arch()
         # Build a window with all-0xCC bytes (unpacks to large nonzero u32s),
         # then plant comm at a fixed address. PID=0 is absent.
@@ -160,7 +159,7 @@ class TestValidateInitTaskAtAcrossKernels:
         buf[comm_phys : comm_phys + 10] = b"swapper/0\x00"
         # Sanity: ensure there's no accidental u32==0 in the window.
         # 0xCC fill guarantees this.
-        pid_phys = pipeline._validate_init_task_at(
+        pid_phys = validate_init_task_at(
             _StubDump(bytes(buf)), comm_phys, arch  # type: ignore[arg-type]
         )
         assert pid_phys is None
@@ -171,7 +170,6 @@ class TestValidateInitTaskAtAcrossKernels:
         Prevents false positives from random zero-valued u32s scattered
         in memory (which would have fooled the old hardcoded delta loop).
         """
-        pipeline = Pipeline()
         arch = X86_64Arch()
         pad = 1024
         comm_off = 1500
@@ -183,7 +181,7 @@ class TestValidateInitTaskAtAcrossKernels:
             struct.pack_into("<I", buf, base + off, 0)
         comm_phys = base + comm_off
         buf[comm_phys : comm_phys + 10] = b"swapper/0\x00"
-        pid_phys = pipeline._validate_init_task_at(
+        pid_phys = validate_init_task_at(
             _StubDump(bytes(buf)), comm_phys, arch  # type: ignore[arg-type]
         )
         assert pid_phys is None, (
@@ -192,20 +190,18 @@ class TestValidateInitTaskAtAcrossKernels:
 
     def test_window_too_small_returns_none(self) -> None:
         """comm_phys < 56 bytes from start → not enough room → None."""
-        pipeline = Pipeline()
         arch = X86_64Arch()
         data = b"\x00" * 60 + b"swapper/0\x00\x00\x00\x00\x00\x00\x00"
         dump = _StubDump(data)
         # comm_phys = 60, window_size = min(2400, 60) = 60 — too tight
         # for the >=56 minimum, but exact boundary; explicitly test 30
-        pid_phys = pipeline._validate_init_task_at(
+        pid_phys = validate_init_task_at(
             dump, 30, arch  # type: ignore[arg-type]
         )
         assert pid_phys is None
 
     def test_arch_none_uses_default_x86_64_kernel_va(self) -> None:
         """A6 fallback: arch=None must still work for x86_64 dumps."""
-        pipeline = Pipeline()
         pid_off, tasks_off, comm_off = _LAYOUTS["5.15"]
         data, comm_phys = _build_task_struct_window(
             pid_offset=pid_off,
@@ -214,7 +210,7 @@ class TestValidateInitTaskAtAcrossKernels:
             tasks_next=_KVA_X86,
             tasks_prev=_KVA_X86_2,
         )
-        pid_phys = pipeline._validate_init_task_at(
+        pid_phys = validate_init_task_at(
             _StubDump(data), comm_phys, None  # type: ignore[arg-type]
         )
         assert pid_phys == comm_phys - (comm_off - pid_off)
@@ -240,15 +236,13 @@ class TestDisambiguateInitTaskCandidates:
         return PipelineResult(success=False)
 
     def test_empty_candidates_returns_none(self) -> None:
-        pipeline = Pipeline()
         assert (
-            pipeline._disambiguate_init_task_candidates([], None, None, None) is None
+            disambiguate_init_task_candidates([], None, None, None) is None
         )
 
     def test_single_candidate_short_circuits(self) -> None:
-        pipeline = Pipeline()
         result = self._make_result()
-        chosen = pipeline._disambiguate_init_task_candidates(
+        chosen = disambiguate_init_task_candidates(
             [0x1_0000_0000], None, None, result,  # type: ignore[arg-type]
         )
         assert chosen == 0x1_0000_0000
@@ -258,14 +252,13 @@ class TestDisambiguateInitTaskCandidates:
     def test_kallsyms_match_wins_over_lowest_va(self) -> None:
         """Candidate whose page offset matches kallsyms init_task must win
         even if a different candidate sits lower in memory."""
-        pipeline = Pipeline()
         result = self._make_result()
         # Kallsyms says init_task is at 0xffffffff82613940 (low bits 0x940).
         symbols = {"init_task": 0xFFFF_FFFF_8261_3940}
         # Two candidates: 0x82000000 sits lower but low bits don't match.
         # 0x82700940 sits higher but page offset matches.
         candidates = [0x8200_0000, 0x8270_0940]
-        chosen = pipeline._disambiguate_init_task_candidates(
+        chosen = disambiguate_init_task_candidates(
             candidates, symbols, None, result,  # type: ignore[arg-type]
         )
         assert chosen == 0x8270_0940
@@ -273,10 +266,9 @@ class TestDisambiguateInitTaskCandidates:
         assert "container_host" not in result.metadata  # type: ignore[attr-defined]
 
     def test_lowest_va_wins_without_kallsyms(self) -> None:
-        pipeline = Pipeline()
         result = self._make_result()
         candidates = [0x8270_0000, 0x8200_0000, 0x82FF_0000]
-        chosen = pipeline._disambiguate_init_task_candidates(
+        chosen = disambiguate_init_task_candidates(
             candidates, None, None, result,  # type: ignore[arg-type]
         )
         assert chosen == 0x8200_0000
@@ -290,12 +282,11 @@ class TestDisambiguateInitTaskCandidates:
     def test_kallsyms_miss_falls_through_to_lowest_va(self) -> None:
         """Kallsyms present but none of the candidates match → lowest VA
         + container_host flag (same as no-kallsyms path)."""
-        pipeline = Pipeline()
         result = self._make_result()
         symbols = {"init_task": 0xFFFF_FFFF_8261_3940}
         # None of these have low bits 0x940.
         candidates = [0x8270_0000, 0x8200_0100, 0x82FF_0000]
-        chosen = pipeline._disambiguate_init_task_candidates(
+        chosen = disambiguate_init_task_candidates(
             candidates, symbols, None, result,  # type: ignore[arg-type]
         )
         assert chosen == 0x8200_0100  # lowest

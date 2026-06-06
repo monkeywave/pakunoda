@@ -14,8 +14,7 @@ from __future__ import annotations
 import logging
 import statistics
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass
 
 from pakunoda.research.hmm.alphabet import FieldRecord, FieldTypeSymbol
 from pakunoda.research.hmm.training.extractor import StructLayout
