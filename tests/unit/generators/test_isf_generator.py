@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import struct
 
 from pakunoda.arch.x86_64 import X86_64Arch
@@ -22,6 +23,15 @@ def _make_btf_blob(types_data: bytes, strings_data: bytes) -> bytes:
 def _make_btf_type(name_off: int, kind: int, vlen: int, size_or_type: int, kflag: int = 0) -> bytes:
     info = (vlen & 0xFFFF) | ((kind & 0x1F) << 24) | ((kflag & 1) << 31)
     return struct.pack("<III", name_off, info, size_or_type)
+
+
+def _minimal_table():
+    """Return a BTFTypeTable with just type 0 (void) and type 1 (INT 'int')."""
+    strings = b"\x00int\x00"
+    type_data = _make_btf_type(1, 1, 0, 4)
+    type_data += struct.pack("<I", (0x01 << 24) | 32)
+    blob = _make_btf_blob(type_data, strings)
+    return BTFParser().parse(blob)
 
 
 class TestISFGenerator:
@@ -79,7 +89,6 @@ class TestISFGenerator:
 
     def test_banner_constant_data(self) -> None:
         """linux_banner should have base64 constant_data."""
-        import base64
         strings = b"\x00int\x00"
         type_data = _make_btf_type(1, 1, 0, 4)
         type_data += struct.pack("<I", (0x01 << 24) | 32)
@@ -118,3 +127,1082 @@ class TestISFGenerator:
         result = validate_isf(isf)
         assert result.is_valid
         assert "pointer" in isf["base_types"]
+
+
+# ---------------------------------------------------------------------------
+# Coverage-targeted tests below
+# ---------------------------------------------------------------------------
+
+
+class TestEmitBtfBaseTypes:
+    """Tests for _emit_btf_base_types — lines 130-148."""
+
+    def test_novel_int_type_emitted(self) -> None:
+        """A BTF INT with a name not in the required set gets emitted."""
+        # "my_custom_int" is not in the required base types table
+        strings = b"\x00my_custom_int\x00"
+        type_data = _make_btf_type(1, 1, 0, 2)  # INT, size=2
+        # encoding: signed (0x01), 16 bits
+        type_data += struct.pack("<I", (0x01 << 24) | 16)
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert "my_custom_int" in store.base_types
+        bt = store.base_types["my_custom_int"]
+        assert bt["size"] == 2
+        assert bt["signed"] is True
+        assert bt["kind"] == "int"
+        assert bt["endian"] == "little"
+
+    def test_bool_encoding_kind(self) -> None:
+        """A BTF INT with BTF_INT_BOOL encoding should produce kind='bool'."""
+        strings = b"\x00my_bool\x00"
+        type_data = _make_btf_type(1, 1, 0, 1)  # INT, size=1
+        # encoding: bool (0x04), 8 bits
+        type_data += struct.pack("<I", (0x04 << 24) | 8)
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert "my_bool" in store.base_types
+        assert store.base_types["my_bool"]["kind"] == "bool"
+
+    def test_char_encoding_kind(self) -> None:
+        """A BTF INT with BTF_INT_CHAR encoding should produce kind='char'."""
+        strings = b"\x00my_char\x00"
+        type_data = _make_btf_type(1, 1, 0, 1)  # INT, size=1
+        # encoding: char+signed (0x02|0x01 = 0x03), 8 bits
+        type_data += struct.pack("<I", (0x03 << 24) | 8)
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert "my_char" in store.base_types
+        assert store.base_types["my_char"]["kind"] == "char"
+        assert store.base_types["my_char"]["signed"] is True
+
+    def test_duplicate_int_not_overwritten(self) -> None:
+        """A BTF INT named 'int' should not overwrite the required 'int'."""
+        strings = b"\x00int\x00"
+        type_data = _make_btf_type(1, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+
+        store = ISFGenerator(table, X86_64Arch()).generate()
+        # The required base type 'int' has size=4, signed=True
+        assert store.base_types["int"]["size"] == 4
+        assert store.base_types["int"]["signed"] is True
+
+    def test_float_btf_type_emitted(self) -> None:
+        """A BTF FLOAT type with a novel name gets emitted as a base type."""
+        strings = b"\x00__fp16\x00"
+        type_data = _make_btf_type(1, 16, 0, 2)  # FLOAT kind=16, size=2
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert "__fp16" in store.base_types
+        bt = store.base_types["__fp16"]
+        assert bt["size"] == 2
+        assert bt["signed"] is False
+        assert bt["kind"] == "float"
+        assert bt["endian"] == "little"
+
+    def test_float_duplicate_not_overwritten(self) -> None:
+        """A BTF FLOAT named 'float' should not overwrite the required one."""
+        strings = b"\x00float\x00"
+        type_data = _make_btf_type(1, 16, 0, 4)  # FLOAT kind=16, size=4
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+
+        store = ISFGenerator(table, X86_64Arch()).generate()
+        # Required 'float' has size=4
+        assert store.base_types["float"]["size"] == 4
+        assert store.base_types["float"]["kind"] == "float"
+
+
+class TestEmitUserTypes:
+    """Tests for _emit_user_types — lines 155-210, bitfields, unions, FWD, anon."""
+
+    def test_struct_with_bitfield_members(self) -> None:
+        """Struct with kflag=1 should emit bitfield type descriptors."""
+        strings = b"\x00bf_struct\x00flags\x00mode\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(27, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "bf_struct" kflag=1, 2 members
+        type_data += _make_btf_type(1, 4, 2, 4, kflag=1)
+        # member "flags": bit_size=3, bit_offset=0
+        type_data += struct.pack("<III", 11, 1, (3 << 24) | 0)
+        # member "mode": bit_size=5, bit_offset=3
+        type_data += struct.pack("<III", 17, 1, (5 << 24) | 3)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        bf = store.user_types["bf_struct"]
+        assert bf["kind"] == "struct"
+        assert bf["size"] == 4
+
+        flags_field = bf["fields"]["flags"]
+        assert flags_field["type"]["kind"] == "bitfield"
+        assert flags_field["type"]["bit_length"] == 3
+        assert flags_field["type"]["bit_position"] == 0
+        assert flags_field["offset"] == 0
+
+        mode_field = bf["fields"]["mode"]
+        assert mode_field["type"]["kind"] == "bitfield"
+        assert mode_field["type"]["bit_length"] == 5
+        assert mode_field["type"]["bit_position"] == 3
+        assert mode_field["offset"] == 0
+
+    def test_union_type(self) -> None:
+        """Union types should be emitted with kind='union'."""
+        strings = b"\x00my_union\x00a\x00b\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(14, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: UNION "my_union" with 2 members, size=4
+        type_data += _make_btf_type(1, 5, 2, 4)  # kind=5 is UNION
+        type_data += struct.pack("<III", 10, 1, 0)  # member "a", type=int, offset=0
+        type_data += struct.pack("<III", 12, 1, 0)  # member "b", type=int, offset=0
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        u = store.user_types["my_union"]
+        assert u["kind"] == "union"
+        assert u["size"] == 4
+        assert "a" in u["fields"]
+        assert "b" in u["fields"]
+
+    def test_anonymous_struct_member(self) -> None:
+        """Anonymous (unnamed) members should have 'anonymous': True."""
+        # String table: \0outer\0int\0
+        # The unnamed member will get a synthetic name from the parser.
+        strings = b"\x00outer\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(7, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "outer" with 1 unnamed member (name_off=0 -> "")
+        type_data += _make_btf_type(1, 4, 1, 4)
+        type_data += struct.pack("<III", 0, 1, 0)  # name_off=0 -> empty name -> anonymous
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        outer = store.user_types["outer"]
+        # The parser names it "unnamed_field_0"
+        assert "unnamed_field_0" in outer["fields"]
+        assert outer["fields"]["unnamed_field_0"]["anonymous"] is True
+
+    def test_fwd_declaration_tombstone(self) -> None:
+        """FWD declarations should be emitted as size-0 tombstones."""
+        strings = b"\x00fwd_struct\x00int\x00"
+        type_data = b""
+        # type 1: INT "int" (so we have a named type)
+        type_data += _make_btf_type(12, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: FWD "fwd_struct", kflag=0 -> struct
+        type_data += _make_btf_type(1, 7, 0, 0)  # kind=7 is FWD
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert "fwd_struct" in store.user_types
+        fwd = store.user_types["fwd_struct"]
+        assert fwd["kind"] == "struct"
+        assert fwd["size"] == 0
+        assert fwd["fields"] == {}
+
+    def test_fwd_union_tombstone(self) -> None:
+        """FWD with kflag=1 should produce a union tombstone."""
+        strings = b"\x00fwd_union\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(11, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: FWD "fwd_union", kflag=1 -> union
+        type_data += _make_btf_type(1, 7, 0, 0, kflag=1)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        fwd = store.user_types["fwd_union"]
+        assert fwd["kind"] == "union"
+        assert fwd["size"] == 0
+
+    def test_fwd_not_emitted_if_definition_exists(self) -> None:
+        """FWD tombstone is skipped when a full definition already exists."""
+        strings = b"\x00my_struct\x00field_a\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(18, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "my_struct" with 1 member
+        type_data += _make_btf_type(1, 4, 1, 8)
+        type_data += struct.pack("<III", 11, 1, 0)  # "field_a", type=int, offset=0
+        # type 3: FWD "my_struct" (should be skipped because type 2 defines it)
+        type_data += _make_btf_type(1, 7, 0, 0)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        # The full definition should win
+        s = store.user_types["my_struct"]
+        assert s["size"] == 8
+        assert "field_a" in s["fields"]
+
+    def test_deduplication_prefers_larger_definition(self) -> None:
+        """When duplicate struct names exist, the one with more members wins."""
+        strings = b"\x00dup\x00a\x00b\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(10, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "dup" with 1 member, size=4
+        type_data += _make_btf_type(1, 4, 1, 4)
+        type_data += struct.pack("<III", 5, 1, 0)  # "a"
+        # type 3: STRUCT "dup" with 2 members, size=8
+        type_data += _make_btf_type(1, 4, 2, 8)
+        type_data += struct.pack("<III", 5, 1, 0)  # "a"
+        type_data += struct.pack("<III", 7, 1, 32)  # "b"
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        s = store.user_types["dup"]
+        assert s["size"] == 8
+        assert "a" in s["fields"]
+        assert "b" in s["fields"]
+
+    def test_anonymous_struct_gets_synthetic_name(self) -> None:
+        """A struct with no name gets a deterministic unnamed_* name."""
+        strings = b"\x00field_x\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(9, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT with name_off=0 (anonymous), 1 member
+        type_data += _make_btf_type(0, 4, 1, 4)
+        type_data += struct.pack("<III", 1, 1, 0)  # "field_x"
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        # Should have an unnamed_* entry
+        anon_names = [n for n in store.user_types if n.startswith("unnamed_")]
+        assert len(anon_names) == 1
+        assert store.user_types[anon_names[0]]["size"] == 4
+
+    def test_nested_struct_via_pointer(self) -> None:
+        """A struct member that is a pointer to another struct."""
+        strings = b"\x00parent\x00child\x00ptr_field\x00val\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(30, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "child" with 1 member
+        type_data += _make_btf_type(8, 4, 1, 4)
+        type_data += struct.pack("<III", 24, 1, 0)  # "val": int @ 0
+        # type 3: PTR to child (type 2)
+        type_data += _make_btf_type(0, 2, 0, 2)
+        # type 4: STRUCT "parent" with 1 member: ptr to child
+        type_data += _make_btf_type(1, 4, 1, 8)
+        type_data += struct.pack("<III", 14, 3, 0)  # "ptr_field": ptr @ 0
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        parent = store.user_types["parent"]
+        ptr_desc = parent["fields"]["ptr_field"]["type"]
+        assert ptr_desc["kind"] == "pointer"
+        assert ptr_desc["subtype"]["kind"] == "struct"
+        assert ptr_desc["subtype"]["name"] == "child"
+
+
+class TestEmitEnums:
+    """Tests for _emit_enums — lines 254-276."""
+
+    def test_standard_enum_emission(self) -> None:
+        """Standard ENUM with unsigned constants."""
+        strings = b"\x00color\x00RED\x00GREEN\x00BLUE\x00"
+        type_data = b""
+        # type 1: ENUM "color" with 3 values, size=4, kflag=0 (unsigned)
+        type_data += _make_btf_type(1, 6, 3, 4, kflag=0)
+        type_data += struct.pack("<II", 7, 0)    # RED=0
+        type_data += struct.pack("<II", 11, 1)   # GREEN=1
+        type_data += struct.pack("<II", 17, 2)   # BLUE=2
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert "color" in store.enums
+        e = store.enums["color"]
+        assert e["size"] == 4
+        assert e["base"] == "unsigned int"
+        assert e["constants"]["RED"] == 0
+        assert e["constants"]["GREEN"] == 1
+        assert e["constants"]["BLUE"] == 2
+
+    def test_signed_enum(self) -> None:
+        """ENUM with kflag=1 should use signed base type."""
+        strings = b"\x00result\x00ERR\x00OK\x00"
+        type_data = b""
+        # type 1: ENUM "result" with 2 values, size=4, kflag=1 (signed)
+        type_data += _make_btf_type(1, 6, 2, 4, kflag=1)
+        type_data += struct.pack("<Ii", 8, -1)   # ERR=-1
+        type_data += struct.pack("<Ii", 12, 0)   # OK=0
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        e = store.enums["result"]
+        assert e["base"] == "int"
+        assert e["constants"]["ERR"] == -1
+        assert e["constants"]["OK"] == 0
+
+    def test_enum64_emission(self) -> None:
+        """ENUM64 should use 'long long' base type."""
+        strings = b"\x00big_enum\x00LARGE\x00ZERO\x00"
+        type_data = b""
+        # type 1: ENUM64 "big_enum" with 2 values, size=8, kflag=0 (unsigned)
+        type_data += _make_btf_type(1, 19, 2, 8, kflag=0)
+        # LARGE = 0x1_00000001 (lo=1, hi=1)
+        type_data += struct.pack("<III", 10, 1, 1)
+        # ZERO = 0
+        type_data += struct.pack("<III", 16, 0, 0)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert "big_enum" in store.enums
+        e = store.enums["big_enum"]
+        assert e["size"] == 8
+        assert e["base"] == "long long unsigned int"
+        assert e["constants"]["LARGE"] == 0x1_00000001
+        assert e["constants"]["ZERO"] == 0
+
+    def test_enum64_signed(self) -> None:
+        """ENUM64 with kflag=1 should use signed long long base type."""
+        strings = b"\x00s_enum64\x00NEG\x00"
+        type_data = b""
+        # type 1: ENUM64 "s_enum64", 1 value, size=8, kflag=1 (signed)
+        type_data += _make_btf_type(1, 19, 1, 8, kflag=1)
+        # NEG = -1 (lo=0xFFFFFFFF, hi=0xFFFFFFFF -> 0xFFFFFFFFFFFFFFFF -> -1 signed)
+        # "NEG" is at offset 10 in the string table
+        type_data += struct.pack("<III", 10, 0xFFFFFFFF, 0xFFFFFFFF)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        e = store.enums["s_enum64"]
+        assert e["base"] == "long long int"
+        assert e["constants"]["NEG"] == -1
+
+    def test_anonymous_enum_gets_synthetic_name(self) -> None:
+        """An enum with no name gets a deterministic unnamed_* name."""
+        strings = b"\x00VAL_A\x00"
+        type_data = b""
+        # type 1: ENUM with name_off=0 (anonymous), 1 value, size=4
+        type_data += _make_btf_type(0, 6, 1, 4)
+        type_data += struct.pack("<II", 1, 42)  # VAL_A=42
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        anon_names = [n for n in store.enums if n.startswith("unnamed_")]
+        assert len(anon_names) == 1
+        assert store.enums[anon_names[0]]["constants"]["VAL_A"] == 42
+
+
+class TestEmitSymbols:
+    """Tests for _emit_symbols — lines 293-311."""
+
+    def test_known_symbol_type_resolution(self) -> None:
+        """Symbols in known_symbols.py should get their known type."""
+        table = _minimal_table()
+        symbols = {"init_task": 0xDEAD0000, "modules": 0xDEAD1000}
+        store = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
+
+        assert store.symbols["init_task"]["address"] == 0xDEAD0000
+        assert store.symbols["init_task"]["type"]["kind"] == "struct"
+        assert store.symbols["init_task"]["type"]["name"] == "task_struct"
+        assert store.symbols["modules"]["type"]["kind"] == "struct"
+        assert store.symbols["modules"]["type"]["name"] == "list_head"
+
+    def test_unknown_symbol_gets_void(self) -> None:
+        """Symbols not in known_symbols should get void type."""
+        table = _minimal_table()
+        symbols = {"some_random_symbol": 0x1234}
+        store = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
+
+        assert store.symbols["some_random_symbol"]["type"]["kind"] == "base"
+        assert store.symbols["some_random_symbol"]["type"]["name"] == "void"
+
+    def test_banner_without_bytes_no_constant_data(self) -> None:
+        """linux_banner without banner_bytes should not have constant_data."""
+        table = _minimal_table()
+        symbols = {"linux_banner": 0xBEEF}
+        store = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
+
+        assert "constant_data" not in store.symbols["linux_banner"]
+
+    def test_banner_with_bytes_has_constant_data(self) -> None:
+        """linux_banner with banner_bytes should have base64 constant_data."""
+        table = _minimal_table()
+        banner = b"Linux version 5.4.0"
+        symbols = {"linux_banner": 0xBEEF}
+        store = ISFGenerator(
+            table, X86_64Arch(), symbols=symbols, banner_bytes=banner
+        ).generate()
+
+        cd = store.symbols["linux_banner"]["constant_data"]
+        decoded = base64.b64decode(cd)
+        assert decoded == banner + b"\n\x00"
+
+    def test_symbol_type_from_btf_var(self) -> None:
+        """Symbol matching a BTF VAR entry should use the VAR's type, not void."""
+        # Build: type1=INT, type2=VAR "my_global" -> type1
+        strings = b"\x00int\x00my_global\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(1, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: VAR "my_global", type_id=1
+        type_data += _make_btf_type(5, 14, 0, 1)  # kind=14=VAR, type_id=1
+        type_data += struct.pack("<I", 1)  # linkage (global)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+
+        symbols = {"my_global": 0x5000}
+        store = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
+
+        sym_type = store.symbols["my_global"]["type"]
+        assert sym_type["kind"] == "base"
+        assert sym_type["name"] == "int"
+
+    def test_symbol_func_stays_void(self) -> None:
+        """Symbol matching a BTF FUNC (not VAR) should remain void."""
+        strings = b"\x00int\x00my_func\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(1, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: FUNC_PROTO returning int, 0 params
+        type_data += _make_btf_type(0, 13, 0, 1)  # kind=13=FUNC_PROTO, ret type=1
+        # type 3: FUNC "my_func" -> FUNC_PROTO type 2
+        type_data += _make_btf_type(5, 12, 0, 2)  # kind=12=FUNC
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+
+        symbols = {"my_func": 0x6000}
+        store = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
+
+        sym_type = store.symbols["my_func"]["type"]
+        assert sym_type["kind"] == "base"
+        assert sym_type["name"] == "void"
+
+
+class TestAnonTypeName:
+    """Tests for _anon_type_name — lines 313-328."""
+
+    def test_deterministic_name(self) -> None:
+        """Same anonymous type should always produce the same name."""
+        strings = b"\x00field_a\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(9, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: anonymous struct with 1 member
+        type_data += _make_btf_type(0, 4, 1, 4)
+        type_data += struct.pack("<III", 1, 1, 0)  # "field_a", int, offset 0
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        name1 = gen._anon_type_name(2)
+        name2 = gen._anon_type_name(2)
+        assert name1 == name2
+        assert name1.startswith("unnamed_")
+        assert len(name1) == len("unnamed_") + 16  # 16 hex chars
+
+    def test_different_structs_different_names(self) -> None:
+        """Different anonymous types should produce different names."""
+        strings = b"\x00fa\x00fb\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(7, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: anonymous struct with member "fa"
+        type_data += _make_btf_type(0, 4, 1, 4)
+        type_data += struct.pack("<III", 1, 1, 0)
+        # type 3: anonymous struct with member "fb"
+        type_data += _make_btf_type(0, 4, 1, 4)
+        type_data += struct.pack("<III", 4, 1, 0)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        name_a = gen._anon_type_name(2)
+        name_b = gen._anon_type_name(3)
+        assert name_a != name_b
+
+    def test_anon_enum_name(self) -> None:
+        """Anonymous enum should also get a deterministic name using values."""
+        strings = b"\x00AA\x00"
+        type_data = b""
+        # type 1: anonymous ENUM with 1 value
+        type_data += _make_btf_type(0, 6, 1, 4)
+        type_data += struct.pack("<II", 1, 99)  # AA=99
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        name = gen._anon_type_name(1)
+        assert name.startswith("unnamed_")
+
+
+class TestMakeTypeDescriptor:
+    """Tests for _make_type_descriptor — lines 330-377."""
+
+    def test_pointer_descriptor(self) -> None:
+        """PTR type should produce a pointer descriptor with subtype."""
+        strings = b"\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(1, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: PTR to type 1
+        type_data += _make_btf_type(0, 2, 0, 1)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(2)
+        assert desc["kind"] == "pointer"
+        assert desc["subtype"]["kind"] == "base"
+        assert desc["subtype"]["name"] == "int"
+
+    def test_array_descriptor(self) -> None:
+        """ARRAY type should produce an array descriptor."""
+        strings = b"\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(1, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: ARRAY of int[10]
+        type_data += _make_btf_type(0, 3, 0, 0)
+        type_data += struct.pack("<III", 1, 1, 10)  # elem=1, idx=1, nelems=10
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(2)
+        assert desc["kind"] == "array"
+        assert desc["count"] == 10
+        assert desc["subtype"]["kind"] == "base"
+        assert desc["subtype"]["name"] == "int"
+
+    def test_struct_ref_descriptor(self) -> None:
+        """STRUCT type in a descriptor should produce a struct ref."""
+        strings = b"\x00my_s\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(6, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "my_s" with 0 members
+        type_data += _make_btf_type(1, 4, 0, 0)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(2)
+        assert desc["kind"] == "struct"
+        assert desc["name"] == "my_s"
+
+    def test_union_ref_descriptor(self) -> None:
+        """UNION type in a descriptor should produce a union ref."""
+        strings = b"\x00my_u\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(6, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: UNION "my_u" with 0 members
+        type_data += _make_btf_type(1, 5, 0, 0)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(2)
+        assert desc["kind"] == "union"
+        assert desc["name"] == "my_u"
+
+    def test_enum_ref_descriptor(self) -> None:
+        """ENUM type in a descriptor should produce an enum ref."""
+        strings = b"\x00my_e\x00VA\x00"
+        type_data = b""
+        # type 1: ENUM "my_e" with 1 value
+        type_data += _make_btf_type(1, 6, 1, 4)
+        type_data += struct.pack("<II", 6, 0)  # VA=0
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(1)
+        assert desc["kind"] == "enum"
+        assert desc["name"] == "my_e"
+
+    def test_enum64_ref_descriptor(self) -> None:
+        """ENUM64 type in a descriptor should produce an enum ref."""
+        strings = b"\x00my_e64\x00XY\x00"
+        type_data = b""
+        # type 1: ENUM64 "my_e64" with 1 value
+        type_data += _make_btf_type(1, 19, 1, 8)
+        type_data += struct.pack("<III", 8, 1, 0)  # XY = 1
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(1)
+        assert desc["kind"] == "enum"
+        assert desc["name"] == "my_e64"
+
+    def test_typedef_resolves_through(self) -> None:
+        """TYPEDEF should resolve through to the underlying type."""
+        strings = b"\x00int\x00myint\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(1, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: TYPEDEF "myint" -> type 1
+        type_data += _make_btf_type(5, 8, 0, 1)  # kind=8=TYPEDEF
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(2)
+        assert desc["kind"] == "base"
+        assert desc["name"] == "int"
+
+    def test_const_volatile_restrict_resolve_through(self) -> None:
+        """CONST/VOLATILE/RESTRICT qualifiers should resolve through."""
+        strings = b"\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(1, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: CONST -> type 1
+        type_data += _make_btf_type(0, 10, 0, 1)  # kind=10=CONST
+        # type 3: VOLATILE -> type 2
+        type_data += _make_btf_type(0, 9, 0, 2)   # kind=9=VOLATILE
+        # type 4: RESTRICT -> type 3
+        type_data += _make_btf_type(0, 11, 0, 3)  # kind=11=RESTRICT
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(4)
+        assert desc["kind"] == "base"
+        assert desc["name"] == "int"
+
+    def test_type_tag_resolves_through(self) -> None:
+        """TYPE_TAG should resolve through to the underlying type."""
+        strings = b"\x00int\x00my_tag\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(1, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: TYPE_TAG "my_tag" -> type 1
+        type_data += _make_btf_type(5, 18, 0, 1)  # kind=18=TYPE_TAG
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(2)
+        assert desc["kind"] == "base"
+        assert desc["name"] == "int"
+
+    def test_fwd_descriptor(self) -> None:
+        """FWD type should produce a struct or union descriptor."""
+        strings = b"\x00fwd_s\x00"
+        type_data = b""
+        # type 1: FWD "fwd_s", kflag=0 -> struct
+        type_data += _make_btf_type(1, 7, 0, 0, kflag=0)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(1)
+        assert desc["kind"] == "struct"
+        assert desc["name"] == "fwd_s"
+
+    def test_fwd_union_descriptor(self) -> None:
+        """FWD type with kflag=1 should produce a union descriptor."""
+        strings = b"\x00fwd_u\x00"
+        type_data = b""
+        # type 1: FWD "fwd_u", kflag=1 -> union
+        type_data += _make_btf_type(1, 7, 0, 0, kflag=1)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(1)
+        assert desc["kind"] == "union"
+        assert desc["name"] == "fwd_u"
+
+    def test_func_proto_descriptor(self) -> None:
+        """FUNC_PROTO should produce a function descriptor."""
+        strings = b"\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(1, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: FUNC_PROTO, return type=int, 0 params
+        type_data += _make_btf_type(0, 13, 0, 1)  # kind=13
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(2)
+        assert desc["kind"] == "function"
+
+    def test_void_for_invalid_type_id(self) -> None:
+        """Out-of-range type_id should return void descriptor."""
+        table = _minimal_table()
+        gen = ISFGenerator(table, X86_64Arch())
+
+        # type_id 0 (void)
+        desc0 = gen._make_type_descriptor(0)
+        assert desc0 == {"kind": "base", "name": "void"}
+
+        # type_id beyond table size
+        desc_big = gen._make_type_descriptor(9999)
+        assert desc_big == {"kind": "base", "name": "void"}
+
+        # negative type_id
+        desc_neg = gen._make_type_descriptor(-1)
+        assert desc_neg == {"kind": "base", "name": "void"}
+
+    def test_descriptor_caching(self) -> None:
+        """Descriptor results should be cached for repeated lookups."""
+        strings = b"\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(1, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc1 = gen._make_type_descriptor(1)
+        desc2 = gen._make_type_descriptor(1)
+        assert desc1 is desc2  # same object from cache
+
+    def test_float_descriptor(self) -> None:
+        """FLOAT type in a descriptor should produce a base type ref."""
+        strings = b"\x00my_float\x00"
+        type_data = b""
+        # type 1: FLOAT "my_float", size=4
+        type_data += _make_btf_type(1, 16, 0, 4)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(1)
+        assert desc["kind"] == "base"
+        assert desc["name"] == "my_float"
+
+    def test_anonymous_struct_descriptor(self) -> None:
+        """Anonymous struct descriptor uses _anon_type_name."""
+        strings = b"\x00fa\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(4, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT with name_off=0 (anonymous), 1 member
+        type_data += _make_btf_type(0, 4, 1, 4)
+        type_data += struct.pack("<III", 1, 1, 0)  # "fa"
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(2)
+        assert desc["kind"] == "struct"
+        assert desc["name"].startswith("unnamed_")
+
+    def test_anonymous_union_descriptor(self) -> None:
+        """Anonymous union descriptor uses _anon_type_name."""
+        strings = b"\x00xa\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(4, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: UNION with name_off=0 (anonymous), 1 member
+        type_data += _make_btf_type(0, 5, 1, 4)
+        type_data += struct.pack("<III", 1, 1, 0)  # "xa"
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(2)
+        assert desc["kind"] == "union"
+        assert desc["name"].startswith("unnamed_")
+
+    def test_anonymous_fwd_descriptor(self) -> None:
+        """Anonymous FWD descriptor uses __fwd_{type_id} fallback name."""
+        strings = b"\x00"
+        type_data = b""
+        # type 1: FWD with name_off=0 (anonymous)
+        type_data += _make_btf_type(0, 7, 0, 0, kflag=0)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        desc = gen._make_type_descriptor(1)
+        assert desc["kind"] == "struct"
+        assert desc["name"] == "__fwd_1"
+
+
+class TestEmitTypedefUserTypes:
+    """Tests for _emit_typedef_user_types — lines 218-246."""
+
+    def test_typedef_struct_alias(self) -> None:
+        """TYPEDEF pointing to a STRUCT creates a user_types alias."""
+        strings = b"\x00atomic_t\x00atomic\x00counter\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(26, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "atomic" with 1 member
+        type_data += _make_btf_type(10, 4, 1, 4)
+        type_data += struct.pack("<III", 17, 1, 0)  # "counter": int @ 0
+        # type 3: TYPEDEF "atomic_t" -> type 2
+        type_data += _make_btf_type(1, 8, 0, 2)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        # Both "atomic" and "atomic_t" should exist in user_types
+        assert "atomic" in store.user_types
+        assert "atomic_t" in store.user_types
+        assert store.user_types["atomic_t"]["size"] == 4
+
+    def test_typedef_enum_alias(self) -> None:
+        """TYPEDEF pointing to an ENUM creates an enums alias.
+
+        Because generate() calls _emit_enums after _emit_typedef_user_types,
+        we call _emit_enums first to populate the store, then call
+        _emit_typedef_user_types to exercise the enum alias branch.
+        """
+        from pakunoda.core.type_store import TypeStore
+
+        strings = b"\x00color_t\x00color\x00RED\x00"
+        type_data = b""
+        # type 1: ENUM "color" with 1 value
+        type_data += _make_btf_type(9, 6, 1, 4)
+        type_data += struct.pack("<II", 15, 0)  # RED=0
+        # type 2: TYPEDEF "color_t" -> type 1
+        type_data += _make_btf_type(1, 8, 0, 1)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        store = TypeStore()
+        # Emit enums first so that the typedef can find the source
+        gen._emit_enums(store)
+        assert "color" in store.enums
+
+        # Now emit typedef user types -- this should create the alias
+        gen._emit_typedef_user_types(store)
+        assert "color_t" in store.enums
+        assert store.enums["color_t"]["constants"]["RED"] == 0
+
+    def test_typedef_through_const_to_struct(self) -> None:
+        """TYPEDEF -> CONST -> STRUCT should still resolve to the struct."""
+        strings = b"\x00alias_t\x00real_s\x00f\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(16, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "real_s" with 1 member
+        type_data += _make_btf_type(9, 4, 1, 4)
+        type_data += struct.pack("<III", 15, 1, 0)  # "f"
+        # type 3: CONST -> type 2
+        type_data += _make_btf_type(0, 10, 0, 2)
+        # type 4: TYPEDEF "alias_t" -> type 3 (CONST -> STRUCT)
+        type_data += _make_btf_type(1, 8, 0, 3)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert "alias_t" in store.user_types
+        assert store.user_types["alias_t"]["kind"] == "struct"
+
+
+class TestEmitVol3TypeAliases:
+    """Tests for _emit_vol3_type_aliases — line 252."""
+
+    def test_module_sect_attr_alias(self) -> None:
+        """module_sect_attrs should get aliased as module_sect_attr."""
+        strings = b"\x00module_sect_attrs\x00attr\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(23, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "module_sect_attrs" with 1 member
+        type_data += _make_btf_type(1, 4, 1, 8)
+        type_data += struct.pack("<III", 19, 1, 0)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        # The alias should be created
+        assert "module_sect_attr" in store.user_types
+        assert "module_sect_attrs" in store.user_types
+        assert store.user_types["module_sect_attr"] is store.user_types["module_sect_attrs"]
+
+
+class TestEdgeCases:
+    """Tests for remaining edge-case guard clauses."""
+
+    def test_deduplication_skips_smaller_redefinition(self) -> None:
+        """When a second struct has fewer members and smaller size, skip it."""
+        strings = b"\x00dup\x00a\x00b\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(10, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "dup" with 2 members, size=8 (the bigger one first)
+        type_data += _make_btf_type(1, 4, 2, 8)
+        type_data += struct.pack("<III", 5, 1, 0)   # "a"
+        type_data += struct.pack("<III", 7, 1, 32)   # "b"
+        # type 3: STRUCT "dup" with 1 member, size=4 (smaller -> should be skipped)
+        type_data += _make_btf_type(1, 4, 1, 4)
+        type_data += struct.pack("<III", 5, 1, 0)   # "a"
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        # The first definition (2 members, size=8) should win
+        s = store.user_types["dup"]
+        assert s["size"] == 8
+        assert len(s["fields"]) == 2
+
+    def test_typedef_struct_duplicate_skipped(self) -> None:
+        """TYPEDEF alias is skipped when the name is already in user_types."""
+        # Build: STRUCT "alias_name", then STRUCT "src", TYPEDEF "alias_name" -> "src"
+        # The typedef should be skipped because "alias_name" already exists.
+        strings = b"\x00alias_name\x00src\x00f\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(19, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "alias_name" with 1 member
+        type_data += _make_btf_type(1, 4, 1, 4)
+        type_data += struct.pack("<III", 16, 1, 0)  # "f"
+        # type 3: STRUCT "src" with 1 member
+        type_data += _make_btf_type(12, 4, 1, 8)
+        type_data += struct.pack("<III", 16, 1, 0)  # "f"
+        # type 4: TYPEDEF "alias_name" -> type 3 ("src")
+        type_data += _make_btf_type(1, 8, 0, 3)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        # "alias_name" should retain the original STRUCT definition (size=4)
+        assert store.user_types["alias_name"]["size"] == 4
+
+    def test_typedef_enum_duplicate_skipped(self) -> None:
+        """TYPEDEF enum alias is skipped when the name already in enums."""
+        from pakunoda.core.type_store import TypeStore
+
+        strings = b"\x00dup_e\x00src_e\x00VA\x00"
+        type_data = b""
+        # type 1: ENUM "src_e" with 1 value
+        type_data += _make_btf_type(7, 6, 1, 4)
+        type_data += struct.pack("<II", 13, 10)  # VA=10
+        # type 2: TYPEDEF "dup_e" -> type 1
+        type_data += _make_btf_type(1, 8, 0, 1)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        store = TypeStore()
+        gen._emit_enums(store)
+        # Pre-populate "dup_e" so the typedef alias branch hits the skip
+        store.enums["dup_e"] = {"size": 4, "base": "int", "constants": {"EXISTING": 99}}
+        gen._emit_typedef_user_types(store)
+
+        # The existing entry should NOT be overwritten
+        assert store.enums["dup_e"]["constants"]["EXISTING"] == 99
+
+    def test_max_resolve_depth_returns_void(self) -> None:
+        """Exceeding MAX_RESOLVE_DEPTH should return void."""
+        from pakunoda.generators.isf_generator import MAX_RESOLVE_DEPTH
+
+        strings = b"\x00int\x00"
+        type_data = b""
+        # type 1: INT "int"
+        type_data += _make_btf_type(1, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+
+        blob = _make_btf_blob(type_data, strings)
+        table = BTFParser().parse(blob)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        # Call with depth exceeding MAX_RESOLVE_DEPTH
+        desc = gen._make_type_descriptor(1, depth=MAX_RESOLVE_DEPTH + 1)
+        assert desc == {"kind": "base", "name": "void"}

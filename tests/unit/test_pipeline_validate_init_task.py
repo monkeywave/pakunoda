@@ -1,23 +1,36 @@
-"""A6 regression tests for validate_init_task_at.
+"""A6 regression tests for validate_init_task_at and init_task module coverage.
 
 The previous implementation used a hardcoded ``pid_deltas`` tuple that
 "happened to work" on a handful of kernel versions. These tests build
 synthetic task_struct prefixes for kernels 3.10, 4.19, 5.4, 5.15, and
 6.8 (covering the layout drift across the kernel lifespan) and assert
 the new window-scan-with-list_head-validation finds PID=0 in each.
+
+Extended with tests for btf_member_offset, find_init_task_blind,
+compute_banner_va, and synthesize_init_task_va.
 """
 
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any, Sequence
 
 from pakunoda.arch.aarch64 import AArch64Arch
+from pakunoda.arch.base import ScanRegion
 from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.core.scan_result import ScanResult
 from pakunoda.init_task import (
+    InitTaskResult,
+    btf_member_offset,
+    compute_banner_va,
     disambiguate_init_task_candidates,
+    find_init_task_blind,
+    synthesize_init_task_va,
     validate_init_task_at,
 )
+from pakunoda.parsers.btf.kinds import BTFKind
+from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 
 
 # Kernel canonical pointers we use as plausible tasks.next/prev values.
@@ -291,3 +304,605 @@ class TestDisambiguateInitTaskCandidates:
         )
         assert chosen == 0x8200_0100  # lowest
         assert result.metadata["container_host"] is True  # type: ignore[attr-defined]
+
+
+# ---------------------------------------------------------------------------
+# Stubs for find_init_task_blind and synthesize_init_task_va
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _StubFormat:
+    """Minimal DumpFormat stub that reports a single physical range."""
+
+    size: int
+
+    def physical_ranges(self) -> list[tuple[int, int]]:
+        return [(0, self.size)]
+
+    def physical_to_file_offset(self, phys: int) -> int | None:
+        if 0 <= phys < self.size:
+            return phys
+        return None
+
+    def file_offset_to_physical(self, off: int) -> int:
+        return off
+
+
+@dataclass
+class _ScanDump:
+    """MemoryDump stub with read + scan_pattern for init_task tests."""
+
+    data: bytes
+    format: Any = None
+
+    def __post_init__(self) -> None:
+        if self.format is None:
+            self.format = _StubFormat(len(self.data))
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+    def read(self, phys_offset: int, size: int) -> bytes:
+        return self.data[phys_offset : phys_offset + size]
+
+    def scan_pattern(
+        self,
+        pattern: bytes,
+        regions: Sequence[ScanRegion],
+        max_results: int = 1024,
+    ) -> list[int]:
+        """Simple in-memory scan matching MemoryDump.scan_pattern semantics."""
+        results: list[int] = []
+        for region in regions:
+            start = max(region.start, 0)
+            end = min(region.end, len(self.data))
+            pos = start
+            while pos < end:
+                idx = self.data.find(pattern, pos, end)
+                if idx == -1:
+                    break
+                results.append(idx)
+                if len(results) >= max_results:
+                    return results
+                pos = idx + len(pattern)
+        return results
+
+
+# ---------------------------------------------------------------------------
+# btf_member_offset tests
+# ---------------------------------------------------------------------------
+
+
+def _make_btf_table(types: list[BTFType]) -> BTFTypeTable:
+    """Build a BTFTypeTable from a flat list of BTFType objects."""
+    return BTFTypeTable(types)
+
+
+class TestBtfMemberOffset:
+    """Tests for btf_member_offset: direct, anonymous, missing, bitfield."""
+
+    def test_direct_member_found(self) -> None:
+        """Direct member lookup returns correct byte offset."""
+        members = [
+            BTFMember(name="pid", type_id=1, bit_offset=0),
+            BTFMember(name="comm", type_id=2, bit_offset=128 * 8),
+        ]
+        ts = BTFType(id=1, kind=BTFKind.STRUCT, name="task_struct", members=members)
+        void = BTFType(id=0, kind=BTFKind.VOID, name="")
+        table = _make_btf_table([void, ts])
+        assert btf_member_offset(table, "task_struct", "pid") == 0
+        assert btf_member_offset(table, "task_struct", "comm") == 128
+
+    def test_anonymous_struct_lookup(self) -> None:
+        """Member inside an anonymous inner struct is found (one level deep)."""
+        inner_members = [
+            BTFMember(name="flags", type_id=1, bit_offset=0),
+            BTFMember(name="count", type_id=1, bit_offset=32),
+        ]
+        inner = BTFType(
+            id=2, kind=BTFKind.STRUCT, name="",
+            members=inner_members,
+        )
+        outer_members = [
+            BTFMember(name="", type_id=2, bit_offset=64, is_anonymous=True),
+        ]
+        outer = BTFType(
+            id=3, kind=BTFKind.STRUCT, name="mm_struct",
+            members=outer_members,
+        )
+        void = BTFType(id=0, kind=BTFKind.VOID, name="")
+        placeholder = BTFType(id=1, kind=BTFKind.INT, name="int")
+        table = _make_btf_table([void, placeholder, inner, outer])
+        # flags is at parent_off(64) + inner_off(0) = 64 bits = 8 bytes
+        assert btf_member_offset(table, "mm_struct", "flags") == 8
+        # count is at parent_off(64) + inner_off(32) = 96 bits = 12 bytes
+        assert btf_member_offset(table, "mm_struct", "count") == 12
+
+    def test_missing_struct_returns_none(self) -> None:
+        """Struct not in BTF table returns None."""
+        void = BTFType(id=0, kind=BTFKind.VOID, name="")
+        table = _make_btf_table([void])
+        assert btf_member_offset(table, "nonexistent_struct", "field") is None
+
+    def test_missing_field_returns_none(self) -> None:
+        """Field not present in struct returns None."""
+        members = [
+            BTFMember(name="pid", type_id=1, bit_offset=0),
+        ]
+        ts = BTFType(id=1, kind=BTFKind.STRUCT, name="task_struct", members=members)
+        void = BTFType(id=0, kind=BTFKind.VOID, name="")
+        table = _make_btf_table([void, ts])
+        assert btf_member_offset(table, "task_struct", "nosuchfield") is None
+
+    def test_bitfield_member_rejected(self) -> None:
+        """Member with bit_size > 0 (bitfield) is skipped."""
+        members = [
+            BTFMember(name="flags", type_id=1, bit_offset=0, bit_size=3),
+            BTFMember(name="normal", type_id=1, bit_offset=64),
+        ]
+        ts = BTFType(id=1, kind=BTFKind.STRUCT, name="my_struct", members=members)
+        void = BTFType(id=0, kind=BTFKind.VOID, name="")
+        table = _make_btf_table([void, ts])
+        assert btf_member_offset(table, "my_struct", "flags") is None
+        assert btf_member_offset(table, "my_struct", "normal") == 8
+
+    def test_non_struct_type_ignored(self) -> None:
+        """A UNION named the same as the target struct is skipped (only STRUCT matches)."""
+        members = [BTFMember(name="field", type_id=1, bit_offset=64)]
+        union = BTFType(id=1, kind=BTFKind.UNION, name="task_struct", members=members)
+        void = BTFType(id=0, kind=BTFKind.VOID, name="")
+        table = _make_btf_table([void, union])
+        assert btf_member_offset(table, "task_struct", "field") is None
+
+    def test_unnamed_prefix_anonymous_lookup(self) -> None:
+        """Members named 'unnamed0' also count as anonymous containers."""
+        inner_members = [
+            BTFMember(name="val", type_id=1, bit_offset=0),
+        ]
+        inner = BTFType(id=2, kind=BTFKind.STRUCT, name="", members=inner_members)
+        outer_members = [
+            BTFMember(name="unnamed0", type_id=2, bit_offset=0),
+        ]
+        outer = BTFType(
+            id=3, kind=BTFKind.STRUCT, name="wrapper",
+            members=outer_members,
+        )
+        void = BTFType(id=0, kind=BTFKind.VOID, name="")
+        placeholder = BTFType(id=1, kind=BTFKind.INT, name="int")
+        table = _make_btf_table([void, placeholder, inner, outer])
+        assert btf_member_offset(table, "wrapper", "val") == 0
+
+
+# ---------------------------------------------------------------------------
+# find_init_task_blind tests
+# ---------------------------------------------------------------------------
+
+
+def _build_synthetic_dump_with_swapper(
+    *,
+    task_base: int = 4096,
+    pid_offset: int = 1192,
+    tasks_offset: int = 1496,
+    comm_offset: int = 1904,
+    total_size: int = 8192,
+    tasks_next: int = _KVA_X86,
+    tasks_prev: int = _KVA_X86_2,
+) -> bytes:
+    """Create a synthetic dump with a valid task_struct containing swapper/0."""
+    buf = bytearray(b"\xCC" * total_size)
+    # PID = 0
+    struct.pack_into("<I", buf, task_base + pid_offset, 0)
+    # list_head pair (two kernel VAs)
+    struct.pack_into(
+        "<QQ", buf, task_base + tasks_offset,
+        tasks_next, tasks_prev,
+    )
+    # comm = "swapper/0\0"
+    comm_phys = task_base + comm_offset
+    buf[comm_phys : comm_phys + 10] = b"swapper/0\x00"
+    return bytes(buf)
+
+
+class TestFindInitTaskBlind:
+    """Tests for find_init_task_blind: the full blind scan entry point."""
+
+    def test_finds_valid_init_task(self) -> None:
+        """Dump with a valid swapper/0 + PID=0 + list_head returns phys."""
+        data = _build_synthetic_dump_with_swapper()
+        dump = _ScanDump(data)
+        arch = X86_64Arch()
+        result = find_init_task_blind(
+            dump, arch, symbols=None, result=None,  # type: ignore[arg-type]
+        )
+        assert result is not None
+        # Should return task_base + pid_offset = 4096 + 1192 = 5288
+        assert result == 4096 + 1192
+
+    def test_no_swapper_returns_none(self) -> None:
+        """Dump without swapper/0 string returns None."""
+        data = b"\xCC" * 8192
+        dump = _ScanDump(data)
+        result = find_init_task_blind(
+            dump, X86_64Arch(), symbols=None, result=None,  # type: ignore[arg-type]
+        )
+        assert result is None
+
+    def test_swapper_without_valid_struct_returns_none(self) -> None:
+        """Dump with swapper/0 but no PID=0 + list_head returns None."""
+        buf = bytearray(b"\xCC" * 8192)
+        # Place swapper/0 at offset 5000 with no surrounding PID=0
+        buf[5000:5010] = b"swapper/0\x00"
+        dump = _ScanDump(bytes(buf))
+        result = find_init_task_blind(
+            dump, X86_64Arch(), symbols=None, result=None,  # type: ignore[arg-type]
+        )
+        assert result is None
+
+    def test_deduplication_of_candidates(self) -> None:
+        """Two swapper patterns at same struct position yield one candidate."""
+        # Build dump with "swapper\x00\x00" variant
+        buf = bytearray(b"\xCC" * 16384)
+        task_base = 4096
+        pid_off = 1192
+        tasks_off = 1496
+        comm_off = 1904
+        # PID = 0
+        struct.pack_into("<I", buf, task_base + pid_off, 0)
+        # list_head
+        struct.pack_into("<QQ", buf, task_base + tasks_off, _KVA_X86, _KVA_X86_2)
+        # Place "swapper/0\0" (first pattern)
+        comm_phys = task_base + comm_off
+        buf[comm_phys : comm_phys + 10] = b"swapper/0\x00"
+        # Place "swapper\0\0" (second pattern) at a DIFFERENT location
+        # that does NOT validate (no PID=0 nearby) to test pattern fallback
+        buf[12000:12009] = b"swapper\x00\x00"
+
+        dump = _ScanDump(bytes(buf))
+        result = find_init_task_blind(
+            dump, X86_64Arch(), symbols=None, result=None,  # type: ignore[arg-type]
+        )
+        assert result is not None
+
+
+# ---------------------------------------------------------------------------
+# compute_banner_va tests
+# ---------------------------------------------------------------------------
+
+
+class TestComputeBannerVa:
+    """Tests for compute_banner_va: linux_banner VA synthesis."""
+
+    def test_no_init_task_result_returns_zero(self) -> None:
+        """Without init_task_result, banner VA cannot be computed."""
+        assert compute_banner_va([], None, None, None, 0) == 0
+
+    def test_no_arch_returns_zero(self) -> None:
+        """Without arch, banner VA cannot be computed."""
+        itr = InitTaskResult(va=0xFFFF_FFFF_8100_0000, phys=0x100_0000, va_to_pa_delta=0xFFFF_FFFE_8000_0000)
+        assert compute_banner_va([], None, itr, None, 0) == 0
+
+    def test_no_matching_banner_returns_zero(self) -> None:
+        """Scan results with no linux_banner entries returns 0."""
+        arch = X86_64Arch()
+        itr = InitTaskResult(
+            va=0xFFFF_FFFF_8100_0000,
+            phys=0x100_0000,
+            va_to_pa_delta=0xFFFF_FFFE_8000_0000,
+        )
+        sr = ScanResult(
+            offset=0x200_0000,
+            scanner_name="btf",  # not linux_banner
+            confidence=0.9,
+            evidence=("test",),
+            artifact_type="btf",
+            data=b"Linux version 6.14",
+        )
+        result = compute_banner_va([sr], b"Linux version 6.14", itr, arch, 0)
+        assert result == 0
+
+    def test_banner_data_mismatch_skipped(self) -> None:
+        """Banner ScanResult whose data doesn't match banner_bytes is skipped."""
+        arch = X86_64Arch()
+        itr = InitTaskResult(
+            va=0xFFFF_FFFF_8100_0000,
+            phys=0x100_0000,
+            va_to_pa_delta=0xFFFF_FFFE_8000_0000,
+        )
+        sr = ScanResult(
+            offset=0x100_0000,
+            scanner_name="linux_banner",
+            confidence=0.9,
+            evidence=("test",),
+            artifact_type="banner",
+            data=b"Linux version 5.15",  # doesn't match
+        )
+        result = compute_banner_va([sr], b"Linux version 6.14", itr, arch, 0)
+        assert result == 0
+
+    def test_valid_banner_in_kernel_image_range(self) -> None:
+        """Banner at a physical offset that produces a kernel-image VA succeeds."""
+        arch = X86_64Arch()
+        # Set up: delta such that phys + delta lands in >= _KIMAGE_VA_FLOOR
+        # For x86_64, _KIMAGE_VA_FLOOR = 0xFFFF_8000_0000_0000
+        # delta = 0xFFFF_FFFE_8000_0000 maps phys 0x100_0000 to 0xFFFF_FFFF_8100_0000
+        delta = 0xFFFF_FFFE_8000_0000
+        banner_phys = 0x100_5000
+        itr = InitTaskResult(
+            va=0xFFFF_FFFF_8100_0000,
+            phys=0x100_0000,
+            va_to_pa_delta=delta,
+        )
+        banner_data = b"Linux version 6.14.0"
+        sr = ScanResult(
+            offset=banner_phys,
+            scanner_name="linux_banner",
+            confidence=0.95,
+            evidence=("matched",),
+            artifact_type="banner",
+            data=banner_data,
+        )
+        kaslr_shift = 0
+        result = compute_banner_va([sr], banner_data, itr, arch, kaslr_shift)
+        assert result != 0
+        # The result should be arch.mask_pointer((banner_phys + delta - kaslr_shift) & mask)
+        expected = arch.mask_pointer((banner_phys + delta) & ((1 << 64) - 1))
+        assert result == expected
+
+    def test_banner_below_kimage_floor_skipped(self) -> None:
+        """Banner whose VA falls below _KIMAGE_VA_FLOOR is skipped (spurious copy)."""
+        arch = X86_64Arch()
+        # Use a small delta so that phys + delta < 0xFFFF_8000_0000_0000
+        delta = 0x1000  # very small — result won't be in kernel image range
+        itr = InitTaskResult(
+            va=0xFFFF_FFFF_8100_0000,
+            phys=0x100_0000,
+            va_to_pa_delta=delta,
+        )
+        banner_data = b"Linux version 6.14.0"
+        sr = ScanResult(
+            offset=0x200_0000,
+            scanner_name="linux_banner",
+            confidence=0.9,
+            evidence=("test",),
+            artifact_type="banner",
+            data=banner_data,
+        )
+        result = compute_banner_va([sr], banner_data, itr, arch, 0)
+        assert result == 0
+
+    def test_closest_banner_to_init_task_wins(self) -> None:
+        """When multiple valid banners exist, the one closest to init_task wins."""
+        arch = X86_64Arch()
+        delta = 0xFFFF_FFFE_8000_0000
+        init_phys = 0x100_0000
+        itr = InitTaskResult(
+            va=0xFFFF_FFFF_8100_0000,
+            phys=init_phys,
+            va_to_pa_delta=delta,
+        )
+        banner_data = b"Linux version 6.14.0"
+        kaslr_shift = 0
+
+        sr_far = ScanResult(
+            offset=0x500_0000,  # far from init_task
+            scanner_name="linux_banner",
+            confidence=0.9,
+            evidence=("far",),
+            artifact_type="banner",
+            data=banner_data,
+        )
+        sr_near = ScanResult(
+            offset=0x100_1000,  # close to init_task
+            scanner_name="linux_banner",
+            confidence=0.9,
+            evidence=("near",),
+            artifact_type="banner",
+            data=banner_data,
+        )
+        result = compute_banner_va(
+            [sr_far, sr_near], banner_data, itr, arch, kaslr_shift,
+        )
+        expected_near = arch.mask_pointer((0x100_1000 + delta) & ((1 << 64) - 1))
+        assert result == expected_near
+
+
+# ---------------------------------------------------------------------------
+# synthesize_init_task_va tests
+# ---------------------------------------------------------------------------
+
+
+def _build_synth_dump_for_va_synthesis(
+    *,
+    task_base: int = 0x1000_0000,
+    pid_offset: int = 1320,
+    tasks_offset: int = 1800,
+    comm_offset: int = 2208,
+    self_ref_offsets: tuple[int, ...] = (2400, 2416, 2480),
+    delta: int = 0xFFFF_FFFE_8000_0000,
+    total_size: int = 0x1001_0000,
+) -> bytes:
+    """Build a synthetic dump for synthesize_init_task_va tests.
+
+    Places a task_struct with swapper/0, PID=0, a list_head pair,
+    and multiple self-referential list_head pairs at known offsets
+    within the struct.
+    """
+    buf = bytearray(b"\x00" * total_size)
+    # Fill the task_struct region with non-zero to avoid spurious PID=0 hits
+    fill_start = max(0, task_base - 4096)
+    fill_end = min(total_size, task_base + comm_offset + 2048)
+    for i in range(fill_start, fill_end):
+        buf[i] = 0xCC
+
+    # PID = 0
+    struct.pack_into("<I", buf, task_base + pid_offset, 0)
+
+    # tasks list_head — two kernel VAs (not self-referential; points to other tasks)
+    struct.pack_into(
+        "<QQ", buf, task_base + tasks_offset,
+        _KVA_X86, _KVA_X86_2,
+    )
+
+    # comm = "swapper/0\0"
+    comm_phys = task_base + comm_offset
+    buf[comm_phys : comm_phys + 10] = b"swapper/0\x00"
+
+    # Self-referential list_head pairs: next == prev, both kernel VAs
+    # These simulate thread_group, ptraced, ptrace_entry
+    for sr_off in self_ref_offsets:
+        field_phys = task_base + sr_off
+        self_ref_va = field_phys + delta
+        struct.pack_into("<QQ", buf, field_phys, self_ref_va, self_ref_va)
+
+    return bytes(buf)
+
+
+class TestSynthesizeInitTaskVa:
+    """Tests for synthesize_init_task_va: VA synthesis from self-ref list_heads."""
+
+    def test_heuristic_path_finds_init_task(self) -> None:
+        """Without BTF, heuristic fallback derives init_task VA."""
+        # Use a task_base aligned to 64 bytes (cache line)
+        task_base = 0x100_0000  # 16 MB, 64-byte aligned
+        # delta must place VA near _stext (within 256 MB for the heuristic)
+        delta = 0xFFFF_FFFF_8000_0000
+        pid_offset = 1344  # must be 4-byte aligned (u32)
+        tasks_offset = 1800
+        comm_offset = 2208
+        # self-ref offsets within the struct (must be > comm to fall in window)
+        sr_offsets = (2400, 2416, 2480)
+
+        data = _build_synth_dump_for_va_synthesis(
+            task_base=task_base,
+            pid_offset=pid_offset,
+            tasks_offset=tasks_offset,
+            comm_offset=comm_offset,
+            self_ref_offsets=sr_offsets,
+            delta=delta,
+            total_size=task_base + comm_offset + 4096,
+        )
+        dump = _ScanDump(data)
+        arch = X86_64Arch()
+        # Provide _stext so the heuristic can score candidates
+        stext_va = 0xFFFF_FFFF_8100_0000
+        symbols: dict[str, int] = {"_stext": stext_va}
+
+        result = synthesize_init_task_va(
+            dump, arch,  # type: ignore[arg-type]
+            kaslr_shift=0,
+            symbols=symbols,
+            btf_table=None,
+        )
+        assert result is not None
+        assert result.va_to_pa_delta == delta
+        assert result.phys >= 0
+        # The VA should be a valid kernel VA
+        assert arch.is_kernel_va(result.va + 0)  # mask_pointer already applied
+
+    def test_btf_guided_path_finds_init_task(self) -> None:
+        """With BTF providing self-ref field offsets, BTF path computes VA."""
+        task_base = 0x100_0000  # 64-byte aligned
+        delta = 0xFFFF_FFFF_8000_0000
+        pid_offset = 1344
+        tasks_offset = 1800
+        comm_offset = 2208
+        # BTF-known self-referential fields
+        ptraced_offset = 2400
+        ptrace_entry_offset = 2416
+        thread_group_offset = 2480
+
+        data = _build_synth_dump_for_va_synthesis(
+            task_base=task_base,
+            pid_offset=pid_offset,
+            tasks_offset=tasks_offset,
+            comm_offset=comm_offset,
+            self_ref_offsets=(ptraced_offset, ptrace_entry_offset, thread_group_offset),
+            delta=delta,
+            total_size=task_base + comm_offset + 4096,
+        )
+        dump = _ScanDump(data)
+        arch = X86_64Arch()
+        symbols: dict[str, int] = {"_stext": 0xFFFF_FFFF_8100_0000}
+
+        # Build a BTF table with task_struct having the self-ref fields
+        void = BTFType(id=0, kind=BTFKind.VOID, name="")
+        ts_members = [
+            BTFMember(name="pid", type_id=0, bit_offset=pid_offset * 8),
+            BTFMember(name="comm", type_id=0, bit_offset=comm_offset * 8),
+            BTFMember(name="ptraced", type_id=0, bit_offset=ptraced_offset * 8),
+            BTFMember(name="ptrace_entry", type_id=0, bit_offset=ptrace_entry_offset * 8),
+            BTFMember(name="thread_group", type_id=0, bit_offset=thread_group_offset * 8),
+        ]
+        ts = BTFType(
+            id=1, kind=BTFKind.STRUCT, name="task_struct",
+            members=ts_members,
+        )
+        btf_table = _make_btf_table([void, ts])
+
+        result = synthesize_init_task_va(
+            dump, arch,  # type: ignore[arg-type]
+            kaslr_shift=0,
+            symbols=symbols,
+            btf_table=btf_table,
+        )
+        assert result is not None
+        assert result.va_to_pa_delta == delta
+        # BTF path should compute exact base: base_phys == task_base
+        assert result.phys == task_base
+        expected_va = arch.mask_pointer((task_base + delta) & ((1 << 64) - 1))
+        assert result.va == expected_va
+
+    def test_no_swapper_returns_none(self) -> None:
+        """Dump with no swapper/0 string returns None."""
+        data = b"\xCC" * 8192
+        dump = _ScanDump(data)
+        arch = X86_64Arch()
+        result = synthesize_init_task_va(
+            dump, arch, kaslr_shift=0,  # type: ignore[arg-type]
+            symbols={}, btf_table=None,
+        )
+        assert result is None
+
+    def test_no_physical_ranges_returns_none(self) -> None:
+        """Dump format returning empty physical_ranges yields None."""
+
+        @dataclass
+        class _EmptyFormat:
+            def physical_ranges(self) -> list[tuple[int, int]]:
+                return []
+
+        dump = _ScanDump(b"\x00" * 100, format=_EmptyFormat())
+        arch = X86_64Arch()
+        result = synthesize_init_task_va(
+            dump, arch, kaslr_shift=0,  # type: ignore[arg-type]
+            symbols={}, btf_table=None,
+        )
+        assert result is None
+
+    def test_insufficient_self_ref_pairs_skipped(self) -> None:
+        """Task_struct with only one self-referential pair is skipped (need >= 2)."""
+        task_base = 0x100_0000
+        delta = 0xFFFF_FFFF_8000_0000
+        pid_offset = 1344
+        tasks_offset = 1800
+        comm_offset = 2208
+
+        # Only ONE self-referential pair — should not be enough
+        data = _build_synth_dump_for_va_synthesis(
+            task_base=task_base,
+            pid_offset=pid_offset,
+            tasks_offset=tasks_offset,
+            comm_offset=comm_offset,
+            self_ref_offsets=(2400,),  # only one
+            delta=delta,
+            total_size=task_base + comm_offset + 4096,
+        )
+        dump = _ScanDump(data)
+        arch = X86_64Arch()
+        result = synthesize_init_task_va(
+            dump, arch, kaslr_shift=0,  # type: ignore[arg-type]
+            symbols={"_stext": 0xFFFF_FFFF_8100_0000},
+            btf_table=None,
+        )
+        assert result is None

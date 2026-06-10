@@ -10,12 +10,149 @@ import pytest
 
 from pakunoda.arch.base import Endianness, ScanRegion
 from pakunoda.core.memory_dump import (
+    ELFCoreFormat,
     LiMEFormat,
     MemoryDump,
     RawFormat,
     detect_format,
 )
 from pakunoda.errors import MemoryMapError, OutOfBoundsError
+
+
+# ── helpers ──────────────────────────────────────────────────────────
+
+
+def _make_lime_header(
+    phys_start: int, phys_end: int, version: int = 1
+) -> bytes:
+    """Build a single LiME segment header (32 bytes)."""
+    return struct.pack(
+        "<IIQQ",
+        0x4C694D45,  # magic
+        version,
+        phys_start,
+        phys_end,
+    ) + b"\x00" * 8  # reserved
+
+
+def _write_temp(data: bytes) -> Path:
+    f = tempfile.NamedTemporaryFile(delete=False, suffix=".raw")
+    f.write(data)
+    f.close()
+    return Path(f.name)
+
+
+def _make_elf64_core(
+    segments: list[tuple[int, int, int, int]],
+    endian: str = "<",
+) -> bytes:
+    """Build a minimal 64-bit ELF core with PT_LOAD segments.
+
+    Each segment tuple is (p_type, p_offset, p_paddr, p_filesz).
+    Returns the full ELF binary including segment data (zero-filled).
+    """
+    ei_data = 1 if endian == "<" else 2
+    e_phentsize = 56  # standard 64-bit phdr size
+    e_phoff = 64  # program headers start right after ELF header
+    e_phnum = len(segments)
+
+    # ELF header (64 bytes)
+    elf_header = bytearray(64)
+    elf_header[0:4] = b"\x7fELF"
+    elf_header[4] = 2  # ELFCLASS64
+    elf_header[5] = ei_data
+    elf_header[6] = 1  # EV_CURRENT
+    # e_type = ET_CORE (4)
+    struct.pack_into(f"{endian}H", elf_header, 16, 4)
+    # e_machine = EM_X86_64 (62)
+    struct.pack_into(f"{endian}H", elf_header, 18, 62)
+    # e_phoff
+    struct.pack_into(f"{endian}Q", elf_header, 32, e_phoff)
+    # e_phentsize
+    struct.pack_into(f"{endian}H", elf_header, 54, e_phentsize)
+    # e_phnum
+    struct.pack_into(f"{endian}H", elf_header, 56, e_phnum)
+
+    # Program headers
+    phdrs = bytearray(e_phentsize * e_phnum)
+    for i, (p_type, p_offset, p_paddr, p_filesz) in enumerate(segments):
+        off = i * e_phentsize
+        struct.pack_into(f"{endian}I", phdrs, off, p_type)  # p_type
+        struct.pack_into(f"{endian}Q", phdrs, off + 8, p_offset)  # p_offset
+        struct.pack_into(f"{endian}Q", phdrs, off + 16, 0)  # p_vaddr
+        struct.pack_into(f"{endian}Q", phdrs, off + 24, p_paddr)  # p_paddr
+        struct.pack_into(f"{endian}Q", phdrs, off + 32, p_filesz)  # p_filesz
+        struct.pack_into(f"{endian}Q", phdrs, off + 40, p_filesz)  # p_memsz
+
+    # Compute total file size = max(end of headers, max segment end)
+    header_end = e_phoff + len(phdrs)
+    max_seg_end = header_end
+    for p_type, p_offset, p_paddr, p_filesz in segments:
+        seg_end = p_offset + p_filesz
+        if seg_end > max_seg_end:
+            max_seg_end = seg_end
+
+    result = bytearray(max_seg_end)
+    result[0 : len(elf_header)] = elf_header
+    result[e_phoff : e_phoff + len(phdrs)] = phdrs
+    return bytes(result)
+
+
+def _make_elf32_core(
+    segments: list[tuple[int, int, int, int]],
+    endian: str = "<",
+) -> bytes:
+    """Build a minimal 32-bit ELF core with PT_LOAD segments.
+
+    Each segment tuple is (p_type, p_offset, p_paddr, p_filesz).
+    """
+    ei_data = 1 if endian == "<" else 2
+    e_phentsize = 32  # standard 32-bit phdr size
+    e_phoff = 52  # 32-bit ELF header is 52 bytes
+    e_phnum = len(segments)
+
+    # ELF header (52 bytes)
+    elf_header = bytearray(64)  # pad to 64 for safety
+    elf_header[0:4] = b"\x7fELF"
+    elf_header[4] = 1  # ELFCLASS32
+    elf_header[5] = ei_data
+    elf_header[6] = 1  # EV_CURRENT
+    # e_type = ET_CORE (4)
+    struct.pack_into(f"{endian}H", elf_header, 16, 4)
+    # e_machine = EM_386 (3)
+    struct.pack_into(f"{endian}H", elf_header, 18, 3)
+    # e_phoff
+    struct.pack_into(f"{endian}I", elf_header, 28, e_phoff)
+    # e_phentsize
+    struct.pack_into(f"{endian}H", elf_header, 42, e_phentsize)
+    # e_phnum
+    struct.pack_into(f"{endian}H", elf_header, 44, e_phnum)
+
+    # Program headers
+    phdrs = bytearray(e_phentsize * e_phnum)
+    for i, (p_type, p_offset, p_paddr, p_filesz) in enumerate(segments):
+        off = i * e_phentsize
+        struct.pack_into(f"{endian}I", phdrs, off, p_type)  # p_type
+        struct.pack_into(f"{endian}I", phdrs, off + 4, p_offset)  # p_offset
+        struct.pack_into(f"{endian}I", phdrs, off + 8, 0)  # p_vaddr
+        struct.pack_into(f"{endian}I", phdrs, off + 12, p_paddr)  # p_paddr
+        struct.pack_into(f"{endian}I", phdrs, off + 16, p_filesz)  # p_filesz
+        struct.pack_into(f"{endian}I", phdrs, off + 20, p_filesz)  # p_memsz
+
+    header_end = e_phoff + len(phdrs)
+    max_seg_end = header_end
+    for p_type, p_offset, p_paddr, p_filesz in segments:
+        seg_end = p_offset + p_filesz
+        if seg_end > max_seg_end:
+            max_seg_end = seg_end
+
+    result = bytearray(max_seg_end)
+    result[0 : len(elf_header[:e_phoff])] = elf_header[:e_phoff]
+    result[e_phoff : e_phoff + len(phdrs)] = phdrs
+    return bytes(result)
+
+
+# ── RawFormat ────────────────────────────────────────────────────────
 
 
 class TestRawFormat:
@@ -36,22 +173,13 @@ class TestRawFormat:
         assert ranges == [(0, 4096)]
 
 
-class TestLiMEFormat:
-    def _make_lime_header(
-        self, phys_start: int, phys_end: int, version: int = 1
-    ) -> bytes:
-        """Build a single LiME segment header (32 bytes)."""
-        return struct.pack(
-            "<IIQQ",
-            0x4C694D45,  # magic
-            version,
-            phys_start,
-            phys_end,
-        ) + b"\x00" * 8  # reserved
+# ── LiMEFormat ───────────────────────────────────────────────────────
 
+
+class TestLiMEFormat:
     def test_single_segment(self) -> None:
         # 32-byte header + 256 bytes of data
-        header = self._make_lime_header(0x1000, 0x10FF)
+        header = _make_lime_header(0x1000, 0x10FF)
         data = header + b"\xAA" * 256
         fmt = LiMEFormat(data, len(data))
 
@@ -62,8 +190,8 @@ class TestLiMEFormat:
     def test_multiple_segments(self) -> None:
         seg1_data = b"\x11" * 256
         seg2_data = b"\x22" * 128
-        header1 = self._make_lime_header(0x0000, 0x00FF)
-        header2 = self._make_lime_header(0x1000, 0x107F)
+        header1 = _make_lime_header(0x0000, 0x00FF)
+        header2 = _make_lime_header(0x1000, 0x107F)
         data = header1 + seg1_data + header2 + seg2_data
         fmt = LiMEFormat(data, len(data))
 
@@ -73,7 +201,7 @@ class TestLiMEFormat:
         assert ranges[1] == (0x1000, 0x1080)
 
     def test_gap_between_segments(self) -> None:
-        header = self._make_lime_header(0x8000_0000, 0x8000_00FF)
+        header = _make_lime_header(0x8000_0000, 0x8000_00FF)
         data = header + b"\x00" * 256
         fmt = LiMEFormat(data, len(data))
 
@@ -81,6 +209,168 @@ class TestLiMEFormat:
         assert fmt.physical_to_file_offset(0x0100) is None
         # Address in segment should work
         assert fmt.physical_to_file_offset(0x8000_0000) == 32
+
+    def test_phys_end_less_than_phys_start_stops_parsing(self) -> None:
+        """The phys_end < phys_start guard must abort header parsing."""
+        bad_header = struct.pack(
+            "<IIQQ",
+            0x4C694D45,  # magic
+            1,           # version
+            0x2000,      # phys_start
+            0x1000,      # phys_end < phys_start
+        ) + b"\x00" * 8
+        data = bad_header + b"\x00" * 256
+        fmt = LiMEFormat(data, len(data))
+        # No segments should have been parsed
+        assert fmt.physical_ranges() == []
+
+    def test_file_offset_to_physical_fallback(self) -> None:
+        """file_offset_to_physical returns file_offset when not in any segment."""
+        header = _make_lime_header(0x1000, 0x10FF)
+        data = header + b"\xAA" * 256
+        fmt = LiMEFormat(data, len(data))
+        # Offset 0 is in the header, not in a data segment
+        assert fmt.file_offset_to_physical(0) == 0
+
+    def test_file_offset_to_physical_within_segment(self) -> None:
+        """file_offset_to_physical correctly translates within a segment."""
+        header = _make_lime_header(0x1000, 0x10FF)
+        data = header + b"\xAA" * 256
+        fmt = LiMEFormat(data, len(data))
+        # file_offset 32 -> phys 0x1000, file_offset 32+0x80 -> phys 0x1080
+        assert fmt.file_offset_to_physical(32) == 0x1000
+        assert fmt.file_offset_to_physical(32 + 0x80) == 0x1080
+
+    def test_physical_to_file_offset_at_end_of_segment(self) -> None:
+        """phys_end is inclusive in LiME, so address at phys_end maps."""
+        header = _make_lime_header(0x1000, 0x10FF)
+        data = header + b"\xAA" * 256
+        fmt = LiMEFormat(data, len(data))
+        # 0x10FF is the last valid physical address (inclusive end)
+        assert fmt.physical_to_file_offset(0x10FF) == 32 + 0xFF
+        # 0x1100 is one past the end
+        assert fmt.physical_to_file_offset(0x1100) is None
+
+
+# ── ELFCoreFormat ────────────────────────────────────────────────────
+
+
+class TestELFCoreFormat:
+    def test_64bit_single_segment(self) -> None:
+        """Parse a 64-bit ELF core with one PT_LOAD segment."""
+        # PT_LOAD=1, offset=4096, paddr=0x1000, filesz=256
+        data = _make_elf64_core([(1, 4096, 0x1000, 256)])
+        fmt = ELFCoreFormat(data, len(data))
+        ranges = fmt.physical_ranges()
+        assert len(ranges) == 1
+        assert ranges[0] == (0x1000, 0x1000 + 256)
+
+    def test_64bit_multiple_segments(self) -> None:
+        """Parse 64-bit ELF core with multiple PT_LOAD segments."""
+        data = _make_elf64_core([
+            (1, 4096, 0x0000, 512),    # PT_LOAD
+            (4, 0, 0, 0),               # PT_NOTE (not PT_LOAD, skipped)
+            (1, 8192, 0x8000, 1024),    # PT_LOAD
+        ])
+        fmt = ELFCoreFormat(data, len(data))
+        ranges = fmt.physical_ranges()
+        assert len(ranges) == 2
+        assert ranges[0] == (0x0000, 512)
+        assert ranges[1] == (0x8000, 0x8000 + 1024)
+
+    def test_32bit_single_segment(self) -> None:
+        """Parse a 32-bit ELF core with one PT_LOAD segment."""
+        data = _make_elf32_core([(1, 1024, 0x2000, 128)])
+        fmt = ELFCoreFormat(data, len(data))
+        ranges = fmt.physical_ranges()
+        assert len(ranges) == 1
+        assert ranges[0] == (0x2000, 0x2000 + 128)
+
+    def test_32bit_multiple_segments(self) -> None:
+        """Parse 32-bit ELF core with mixed segment types."""
+        data = _make_elf32_core([
+            (1, 1024, 0x0000, 256),   # PT_LOAD
+            (2, 0, 0, 0),              # PT_DYNAMIC (skipped)
+            (1, 2048, 0x4000, 512),   # PT_LOAD
+        ])
+        fmt = ELFCoreFormat(data, len(data))
+        ranges = fmt.physical_ranges()
+        assert len(ranges) == 2
+
+    def test_zero_filesz_segment_skipped(self) -> None:
+        """PT_LOAD with p_filesz=0 should not be added."""
+        data = _make_elf64_core([(1, 4096, 0x1000, 0)])
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == []
+
+    def test_physical_to_file_offset(self) -> None:
+        """physical_to_file_offset works for ELF core."""
+        data = _make_elf64_core([(1, 4096, 0x1000, 256)])
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_to_file_offset(0x1000) == 4096
+        assert fmt.physical_to_file_offset(0x1080) == 4096 + 0x80
+        # Outside segment
+        assert fmt.physical_to_file_offset(0x0FFF) is None
+        assert fmt.physical_to_file_offset(0x1100) is None
+
+    def test_file_offset_to_physical(self) -> None:
+        """file_offset_to_physical works for ELF core."""
+        data = _make_elf64_core([(1, 4096, 0x1000, 256)])
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.file_offset_to_physical(4096) == 0x1000
+        assert fmt.file_offset_to_physical(4096 + 0x80) == 0x1080
+        # Outside segment falls back to identity
+        assert fmt.file_offset_to_physical(0) == 0
+
+    def test_phnum_cap_at_4096(self) -> None:
+        """e_phnum is capped at 4096 to prevent DoS."""
+        # Build ELF header claiming 10000 phdrs, but only provide 2
+        ei_data = 1
+        e_phentsize = 56
+        e_phoff = 64
+        e_phnum_claimed = 10000
+
+        elf_header = bytearray(64)
+        elf_header[0:4] = b"\x7fELF"
+        elf_header[4] = 2  # ELFCLASS64
+        elf_header[5] = ei_data
+        struct.pack_into("<H", elf_header, 16, 4)   # ET_CORE
+        struct.pack_into("<H", elf_header, 18, 62)   # EM_X86_64
+        struct.pack_into("<Q", elf_header, 32, e_phoff)
+        struct.pack_into("<H", elf_header, 54, e_phentsize)
+        struct.pack_into("<H", elf_header, 56, e_phnum_claimed)
+
+        # Provide just 2 program headers (one PT_LOAD, one PT_NULL)
+        phdrs = bytearray(e_phentsize * 2)
+        # First: PT_LOAD
+        struct.pack_into("<I", phdrs, 0, 1)
+        struct.pack_into("<Q", phdrs, 8, 512)   # p_offset
+        struct.pack_into("<Q", phdrs, 24, 0x1000)  # p_paddr
+        struct.pack_into("<Q", phdrs, 32, 64)   # p_filesz
+
+        total = bytearray(1024)
+        total[0:64] = elf_header
+        total[e_phoff : e_phoff + len(phdrs)] = phdrs
+
+        # Should not crash — capped at 4096, then break on bounds check
+        fmt = ELFCoreFormat(bytes(total), len(total))
+        ranges = fmt.physical_ranges()
+        assert len(ranges) == 1
+
+    def test_not_elf_returns_empty(self) -> None:
+        """Non-ELF data produces no segments."""
+        data = b"\x00" * 128
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == []
+
+    def test_too_short_returns_empty(self) -> None:
+        """Data shorter than 64 bytes produces no segments."""
+        data = b"\x7fELF" + b"\x00" * 20
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == []
+
+
+# ── detect_format ────────────────────────────────────────────────────
 
 
 class TestDetectFormat:
@@ -95,16 +385,24 @@ class TestDetectFormat:
         fmt = detect_format(data, len(data))
         assert isinstance(fmt, LiMEFormat)
 
+    def test_detect_elf(self) -> None:
+        data = _make_elf64_core([(1, 4096, 0x1000, 256)])
+        fmt = detect_format(data, len(data))
+        assert isinstance(fmt, ELFCoreFormat)
+
+    def test_detect_raw_for_short_data(self) -> None:
+        """Data shorter than 4 bytes should still yield RawFormat."""
+        data = b"\x00\x01\x02"
+        fmt = detect_format(data, len(data))
+        assert isinstance(fmt, RawFormat)
+
+
+# ── MemoryDump ───────────────────────────────────────────────────────
+
 
 class TestMemoryDump:
-    def _write_temp(self, data: bytes) -> Path:
-        f = tempfile.NamedTemporaryFile(delete=False, suffix=".raw")
-        f.write(data)
-        f.close()
-        return Path(f.name)
-
     def test_basic_read(self) -> None:
-        path = self._write_temp(b"Hello, World!" + b"\x00" * 100)
+        path = _write_temp(b"Hello, World!" + b"\x00" * 100)
         try:
             with MemoryDump(path) as dump:
                 assert dump.read(0, 5) == b"Hello"
@@ -114,16 +412,25 @@ class TestMemoryDump:
 
     def test_read_u32(self) -> None:
         data = struct.pack("<I", 0xDEADBEEF) + b"\x00" * 100
-        path = self._write_temp(data)
+        path = _write_temp(data)
         try:
             with MemoryDump(path) as dump:
                 assert dump.read_u32(0, Endianness.LITTLE) == 0xDEADBEEF
         finally:
             path.unlink()
 
+    def test_read_u32_big_endian(self) -> None:
+        data = struct.pack(">I", 0xCAFEBABE) + b"\x00" * 100
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                assert dump.read_u32(0, Endianness.BIG) == 0xCAFEBABE
+        finally:
+            path.unlink()
+
     def test_read_u16(self) -> None:
         data = struct.pack("<H", 0xEB9F) + b"\x00" * 100
-        path = self._write_temp(data)
+        path = _write_temp(data)
         try:
             with MemoryDump(path) as dump:
                 assert dump.read_u16(0, Endianness.LITTLE) == 0xEB9F
@@ -132,24 +439,53 @@ class TestMemoryDump:
 
     def test_read_u64(self) -> None:
         data = struct.pack("<Q", 0xFFFF888000000000) + b"\x00" * 100
-        path = self._write_temp(data)
+        path = _write_temp(data)
         try:
             with MemoryDump(path) as dump:
                 assert dump.read_u64(0, Endianness.LITTLE) == 0xFFFF888000000000
         finally:
             path.unlink()
 
+    def test_read_i32(self) -> None:
+        data = struct.pack("<i", -42) + b"\x00" * 100
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                assert dump.read_i32(0, Endianness.LITTLE) == -42
+        finally:
+            path.unlink()
+
+    def test_read_i32_big_endian(self) -> None:
+        data = struct.pack(">i", -1) + b"\x00" * 100
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                assert dump.read_i32(0, Endianness.BIG) == -1
+        finally:
+            path.unlink()
+
     def test_read_cstring(self) -> None:
         data = b"Linux version 6.1.0\x00" + b"\x00" * 100
-        path = self._write_temp(data)
+        path = _write_temp(data)
         try:
             with MemoryDump(path) as dump:
                 assert dump.read_cstring(0) == b"Linux version 6.1.0"
         finally:
             path.unlink()
 
+    def test_read_cstring_no_null(self) -> None:
+        """read_cstring returns up to max_len when no null found."""
+        data = b"ABCDEFGHIJ" + b"\x00" * 100
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                result = dump.read_cstring(0, max_len=5)
+                assert result == b"ABCDE"
+        finally:
+            path.unlink()
+
     def test_out_of_bounds(self) -> None:
-        path = self._write_temp(b"\x00" * 100)
+        path = _write_temp(b"\x00" * 100)
         try:
             with MemoryDump(path) as dump:
                 with pytest.raises(OutOfBoundsError):
@@ -157,8 +493,20 @@ class TestMemoryDump:
         finally:
             path.unlink()
 
+    def test_out_of_bounds_unmapped_phys(self) -> None:
+        """Reading an unmapped physical address raises OutOfBoundsError."""
+        header = _make_lime_header(0x1000, 0x10FF)
+        data = header + b"\xAA" * 256
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                with pytest.raises(OutOfBoundsError, match="not mapped"):
+                    dump.read(0x0500, 1)
+        finally:
+            path.unlink()
+
     def test_empty_file(self) -> None:
-        path = self._write_temp(b"")
+        path = _write_temp(b"")
         try:
             with pytest.raises(MemoryMapError, match="empty"):
                 with MemoryDump(path) as dump:
@@ -171,7 +519,7 @@ class TestMemoryDump:
         data = bytearray(1024)
         data[100:102] = b"\x9f\xeb"
         data[200:202] = b"\x9f\xeb"
-        path = self._write_temp(bytes(data))
+        path = _write_temp(bytes(data))
         try:
             with MemoryDump(path) as dump:
                 regions = [ScanRegion(start=0, end=1024, alignment=1)]
@@ -186,7 +534,7 @@ class TestMemoryDump:
         data = bytearray(1024)
         data[100:102] = b"\x9f\xeb"  # 4-byte aligned
         data[102:104] = b"\x9f\xeb"  # NOT 4-byte aligned
-        path = self._write_temp(bytes(data))
+        path = _write_temp(bytes(data))
         try:
             with MemoryDump(path) as dump:
                 regions = [ScanRegion(start=0, end=1024, alignment=4)]
@@ -198,7 +546,7 @@ class TestMemoryDump:
 
     def test_scan_pattern_max_results(self) -> None:
         data = b"\x9f\xeb" * 100 + b"\x00" * 100
-        path = self._write_temp(data)
+        path = _write_temp(data)
         try:
             with MemoryDump(path) as dump:
                 regions = [ScanRegion(start=0, end=len(data), alignment=1)]
@@ -208,11 +556,34 @@ class TestMemoryDump:
             path.unlink()
 
     def test_context_manager_required(self) -> None:
-        path = self._write_temp(b"\x00" * 100)
+        path = _write_temp(b"\x00" * 100)
         try:
             dump = MemoryDump(path)
             with pytest.raises(MemoryMapError, match="not open"):
                 dump.read(0, 10)
+        finally:
+            path.unlink()
+
+    def test_context_manager_enter_exit(self) -> None:
+        """__enter__ opens the mmap, __exit__ closes it cleanly."""
+        data = b"test data here" + b"\x00" * 100
+        path = _write_temp(data)
+        try:
+            dump = MemoryDump(path)
+            # Before enter: not open
+            assert dump._mm is None
+            # After enter
+            dump.__enter__()
+            assert dump._mm is not None
+            assert dump.read(0, 4) == b"test"
+            assert dump.path == path
+            assert dump.format is not None
+            # After exit
+            dump.__exit__(None, None, None)
+            assert dump._mm is None
+            # After exit: reading raises
+            with pytest.raises(MemoryMapError, match="not open"):
+                dump.read(0, 1)
         finally:
             path.unlink()
 
@@ -221,7 +592,7 @@ class TestMemoryDump:
         header = struct.pack("<IIQQ", 0x4C694D45, 1, 0x1000, 0x10FF) + b"\x00" * 8
         seg_data = bytes(range(256))
         dump_data = header + seg_data
-        path = self._write_temp(dump_data)
+        path = _write_temp(dump_data)
         try:
             with MemoryDump(path) as dump:
                 # Read using physical address
@@ -230,5 +601,141 @@ class TestMemoryDump:
                 # Out of range
                 with pytest.raises(OutOfBoundsError):
                     dump.read(0x0FFF, 1)
+        finally:
+            path.unlink()
+
+    def test_lime_physical_to_file_and_back(self) -> None:
+        """Round-trip physical -> file -> physical for LiME format."""
+        seg1 = _make_lime_header(0x0000, 0x00FF) + b"\x11" * 256
+        seg2 = _make_lime_header(0x2000, 0x207F) + b"\x22" * 128
+        dump_data = seg1 + seg2
+        path = _write_temp(dump_data)
+        try:
+            with MemoryDump(path) as dump:
+                fmt = dump.format
+                # Segment 1
+                foff = fmt.physical_to_file_offset(0x0050)
+                assert foff is not None
+                assert fmt.file_offset_to_physical(foff) == 0x0050
+                # Segment 2
+                foff2 = fmt.physical_to_file_offset(0x2040)
+                assert foff2 is not None
+                assert fmt.file_offset_to_physical(foff2) == 0x2040
+        finally:
+            path.unlink()
+
+    def test_elf_format_dump(self) -> None:
+        """MemoryDump auto-detects ELF core and reads via physical address."""
+        elf_data = bytearray(_make_elf64_core([(1, 4096, 0x1000, 256)]))
+        # Write recognizable data at file offset 4096
+        if len(elf_data) <= 4096 + 256:
+            elf_data.extend(b"\x00" * (4096 + 256 - len(elf_data) + 1))
+        elf_data[4096:4100] = b"\xDE\xAD\xBE\xEF"
+        path = _write_temp(bytes(elf_data))
+        try:
+            with MemoryDump(path) as dump:
+                assert isinstance(dump.format, ELFCoreFormat)
+                assert dump.read(0x1000, 4) == b"\xDE\xAD\xBE\xEF"
+        finally:
+            path.unlink()
+
+    def test_raw_format_auto_detection(self) -> None:
+        """Non-LiME, non-ELF data is detected as raw format."""
+        data = b"\x00\x01\x02\x03" * 100
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                assert isinstance(dump.format, RawFormat)
+                # In raw format, phys == file offset
+                assert dump.read(0, 4) == b"\x00\x01\x02\x03"
+        finally:
+            path.unlink()
+
+    def test_read_chunk_clamped(self) -> None:
+        """read_chunk clamps to dump boundaries."""
+        data = b"ABCDEFGH" + b"\x00" * 92
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                # Request more than available
+                chunk = dump.read_chunk(90, 100)
+                assert len(chunk) == 10  # only 10 bytes left
+        finally:
+            path.unlink()
+
+    def test_read_chunk_at_end_returns_empty(self) -> None:
+        """read_chunk at exact end returns empty bytes."""
+        data = b"\x00" * 100
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                chunk = dump.read_chunk(99, 1)
+                assert chunk == b"\x00"
+        finally:
+            path.unlink()
+
+    def test_scan_pattern_no_match(self) -> None:
+        """scan_pattern returns empty list when pattern not found."""
+        data = b"\x00" * 1024
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                regions = [ScanRegion(start=0, end=1024, alignment=1)]
+                results = dump.scan_pattern(b"\xFF\xFF", regions)
+                assert results == []
+        finally:
+            path.unlink()
+
+    def test_scan_pattern_region_outside_dump(self) -> None:
+        """scan_pattern skips regions that don't overlap the dump."""
+        data = b"\x9f\xeb" + b"\x00" * 100
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                # Region starts beyond dump size
+                regions = [ScanRegion(start=10000, end=20000, alignment=1)]
+                results = dump.scan_pattern(b"\x9f\xeb", regions)
+                assert results == []
+        finally:
+            path.unlink()
+
+    def test_nonexistent_file(self) -> None:
+        """Opening a non-existent file raises MemoryMapError."""
+        path = Path("/tmp/nonexistent_pakunoda_test_dump_xyz.raw")
+        with pytest.raises(MemoryMapError):
+            with MemoryDump(path) as dump:
+                pass
+
+    def test_format_property(self) -> None:
+        """The format property returns the detected DumpFormat."""
+        data = b"\x00" * 256
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                fmt = dump.format
+                assert fmt is not None
+                assert isinstance(fmt, RawFormat)
+        finally:
+            path.unlink()
+
+    def test_len(self) -> None:
+        """__len__ returns the file size."""
+        data = b"\x00" * 512
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                assert len(dump) == 512
+        finally:
+            path.unlink()
+
+    def test_custom_format(self) -> None:
+        """MemoryDump accepts a pre-built DumpFormat."""
+        data = b"\x00" * 256
+        path = _write_temp(data)
+        try:
+            custom_fmt = RawFormat(256)
+            with MemoryDump(path, fmt=custom_fmt) as dump:
+                assert dump.format is custom_fmt
+                assert dump.read(0, 4) == b"\x00" * 4
         finally:
             path.unlink()

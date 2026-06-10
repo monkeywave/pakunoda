@@ -1,0 +1,2006 @@
+"""Unit tests for Pipeline orchestrator (pipeline.py).
+
+Tests the Pipeline class methods using mocks for all scanners,
+parsers, and generators. No real dump files are used.
+
+Coverage targets: Pipeline.run(), _discovery_wave(), _revalidate_banner_proximity(),
+_try_ws8_recovery(), and the _execute wiring (happy path, no-BTF, failed-BTF, kallsyms failure).
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
+from pakunoda.arch.registry import AARCH64, X86_64
+from pakunoda.config import PakunodaConfig
+from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.type_store import TypeStore
+from pakunoda.errors import (
+    ArchDetectionError,
+    MemoryAccessError,
+    PakunodaError,
+    ParseError,
+)
+from pakunoda.generators.isf_validator import ValidationResult
+from pakunoda.pipeline import Pipeline, PipelineResult
+
+
+# ---------------------------------------------------------------------------
+# Test helpers
+# ---------------------------------------------------------------------------
+
+
+def _banner_result(
+    offset: int = 0x1000,
+    confidence: float = 0.9,
+    version: str = "6.1.0",
+    arch_hint: str = "x86_64",
+) -> ScanResult:
+    """Create a minimal banner ScanResult."""
+    banner_text = (
+        f"Linux version {version} (gcc (test) 12.0, {arch_hint}-linux-gnu) #1"
+    )
+    return ScanResult(
+        offset=offset,
+        scanner_name="linux_banner",
+        confidence=confidence,
+        evidence=("has_build_number", "has_timestamp", "clean_termination"),
+        artifact_type="banner",
+        data=banner_text.encode(),
+        metadata={
+            "banner_text": banner_text,
+            "kernel_version": version,
+        },
+    )
+
+
+def _btf_result(offset: int = 0x100_0000, confidence: float = 0.85) -> ScanResult:
+    """Create a minimal BTF ScanResult with some fake data."""
+    return ScanResult(
+        offset=offset,
+        scanner_name="btf",
+        confidence=confidence,
+        evidence=("magic_match", "header_valid"),
+        artifact_type="btf",
+        data=b"\x9f\xeb" + b"\x00" * 100,
+        metadata={},
+    )
+
+
+def _kallsyms_result(
+    offset: int = 0x200_0000,
+    symbols: dict[str, int] | None = None,
+) -> ScanResult:
+    """Create a minimal kallsyms ScanResult."""
+    if symbols is None:
+        symbols = {
+            "_stext": 0xFFFF_FFFF_8100_0000,
+            "init_task": 0xFFFF_FFFF_8200_0000,
+            "modules": 0xFFFF_FFFF_8300_0000,
+            "linux_banner": 0xFFFF_FFFF_8400_0000,
+        }
+    return ScanResult(
+        offset=offset,
+        scanner_name="kallsyms",
+        confidence=0.9,
+        evidence=("token_table_valid",),
+        artifact_type="kallsyms",
+        data=None,
+        metadata={"symbols": symbols},
+    )
+
+
+def _dtb_result(offset: int = 0x4_0000) -> ScanResult:
+    """Create a minimal DTB ScanResult."""
+    return ScanResult(
+        offset=offset,
+        scanner_name="dtb",
+        confidence=0.7,
+        evidence=("magic_match",),
+        artifact_type="dtb",
+        data=None,
+        metadata={"dram_base": 0x4000_0000, "soc_vendor": "qemu"},
+    )
+
+
+def _mock_type_table() -> MagicMock:
+    """Create a mock BTFTypeTable with structs and unions."""
+    table = MagicMock()
+    table.structs = {"task_struct": MagicMock(), "mm_struct": MagicMock()}
+    table.unions = {"some_union": MagicMock()}
+    table.__len__ = lambda self: 10
+    return table
+
+
+def _mock_type_store() -> TypeStore:
+    """Create a minimal TypeStore that can produce an ISF dict."""
+    ts = TypeStore()
+    ts.base_types = {"pointer": {"size": 8, "signed": False, "kind": "int", "endian": "little"}}
+    ts.user_types = {"task_struct": {"size": 4, "fields": {}}}
+    return ts
+
+
+def _mock_dump_context() -> MagicMock:
+    """Create a mock MemoryDump context manager."""
+    mock_dump = MagicMock()
+    mock_dump.__len__ = lambda self: 0x1000_0000  # 256 MB
+    mock_dump.__enter__ = lambda self: self
+    mock_dump.__exit__ = lambda self, *a: None
+    return mock_dump
+
+
+# ===================================================================
+# 1. Pipeline.run() — error handling and timing
+# ===================================================================
+
+
+class TestPipelineRun:
+    """Test Pipeline.run() error handling and timing."""
+
+    def test_run_records_total_timing(self) -> None:
+        """Pipeline.run() always records total wall-clock time."""
+        pipeline = Pipeline()
+        with patch.object(pipeline, "_execute"):
+            result = pipeline.run(Path("/fake/dump.raw"))
+        assert "total" in result.timings
+        assert result.timings["total"] >= 0.0
+
+    def test_run_catches_memory_access_error(self) -> None:
+        """MemoryAccessError is caught and recorded as fatal."""
+        pipeline = Pipeline()
+        with patch.object(
+            pipeline, "_execute", side_effect=MemoryAccessError("mmap failed")
+        ):
+            result = pipeline.run(Path("/fake/dump.raw"))
+        assert not result.success
+        assert any("Fatal" in e for e in result.errors)
+        assert "total" in result.timings
+
+    def test_run_catches_pakunoda_error(self) -> None:
+        """PakunodaError is caught and recorded."""
+        pipeline = Pipeline()
+        with patch.object(
+            pipeline, "_execute", side_effect=PakunodaError("parse failed")
+        ):
+            result = pipeline.run(Path("/fake/dump.raw"))
+        assert not result.success
+        assert any("parse failed" in e for e in result.errors)
+        assert "total" in result.timings
+
+    def test_run_catches_unexpected_exception(self) -> None:
+        """Unexpected exceptions are caught and recorded."""
+        pipeline = Pipeline()
+        with patch.object(
+            pipeline, "_execute", side_effect=RuntimeError("segfault")
+        ):
+            result = pipeline.run(Path("/fake/dump.raw"))
+        assert not result.success
+        assert any("Unexpected error" in e for e in result.errors)
+        assert "total" in result.timings
+
+    def test_run_uses_default_config(self) -> None:
+        """Pipeline.run() creates default config when none provided."""
+        pipeline = Pipeline()
+        captured_config = []
+
+        def capture_execute(
+            dump_path: Path, config: PakunodaConfig, result: PipelineResult
+        ) -> None:
+            captured_config.append(config)
+
+        with patch.object(pipeline, "_execute", side_effect=capture_execute):
+            pipeline.run(Path("/fake/dump.raw"))
+
+        assert len(captured_config) == 1
+        assert captured_config[0].arch == "auto"
+
+    def test_run_passes_custom_config(self) -> None:
+        """Pipeline.run() forwards the user-supplied config."""
+        pipeline = Pipeline()
+        captured_config = []
+
+        def capture_execute(
+            dump_path: Path, config: PakunodaConfig, result: PipelineResult
+        ) -> None:
+            captured_config.append(config)
+
+        custom = PakunodaConfig(arch="x86_64")
+        with patch.object(pipeline, "_execute", side_effect=capture_execute):
+            pipeline.run(Path("/fake/dump.raw"), config=custom)
+
+        assert captured_config[0].arch == "x86_64"
+
+    def test_run_success_when_execute_succeeds(self) -> None:
+        """Pipeline.run() returns result from _execute when no error."""
+        pipeline = Pipeline()
+
+        def mock_execute(
+            dump_path: Path, config: PakunodaConfig, result: PipelineResult
+        ) -> None:
+            result.success = True
+            result.isf_json = {"base_types": {}}
+
+        with patch.object(pipeline, "_execute", side_effect=mock_execute):
+            result = pipeline.run(Path("/fake/dump.raw"))
+
+        assert result.success
+        assert result.isf_json is not None
+
+
+# ===================================================================
+# 2. Pipeline._discovery_wave()
+# ===================================================================
+
+
+class TestDiscoveryWave:
+    """Test Pipeline._discovery_wave() architecture detection paths."""
+
+    def test_explicit_arch_config(self) -> None:
+        """When config.arch='x86_64', returns X86_64 directly."""
+        pipeline = Pipeline()
+        config = PakunodaConfig(arch="x86_64")
+        result = PipelineResult()
+        mock_dump = _mock_dump_context()
+
+        with patch(
+            "pakunoda.pipeline.LinuxBannerScanner"
+        ) as MockBanner, patch(
+            "pakunoda.pipeline.DTBScanner"
+        ) as MockDTB:
+            MockBanner.return_value.scan.return_value = []
+            MockDTB.return_value.can_run.return_value = False
+
+            arch = pipeline._discovery_wave(mock_dump, config, result)
+
+        assert arch is not None
+        assert arch.name == "x86_64"
+
+    def test_explicit_unknown_arch_raises(self) -> None:
+        """Unknown architecture string raises ArchDetectionError."""
+        pipeline = Pipeline()
+        config = PakunodaConfig(arch="sparc128")
+        result = PipelineResult()
+        mock_dump = _mock_dump_context()
+
+        with pytest.raises(ArchDetectionError, match="sparc128"):
+            pipeline._discovery_wave(mock_dump, config, result)
+
+    def test_banner_based_arch_detection_x86(self) -> None:
+        """Arch auto-detected from banner containing 'x86_64'."""
+        pipeline = Pipeline()
+        config = PakunodaConfig(arch="auto")
+        result = PipelineResult()
+        mock_dump = _mock_dump_context()
+        banner = _banner_result(arch_hint="x86_64")
+
+        with patch(
+            "pakunoda.pipeline.LinuxBannerScanner"
+        ) as MockBanner, patch(
+            "pakunoda.pipeline.DTBScanner"
+        ) as MockDTB:
+            MockBanner.return_value.scan.return_value = [banner]
+            MockDTB.return_value.can_run.return_value = False
+
+            arch = pipeline._discovery_wave(mock_dump, config, result)
+
+        assert arch is not None
+        assert arch.name == "x86_64"
+        assert result.kernel_version == "6.1.0"
+        assert result.banner_bytes == banner.data
+
+    def test_banner_based_arch_detection_arm64(self) -> None:
+        """Arch auto-detected from banner containing 'aarch64'."""
+        pipeline = Pipeline()
+        config = PakunodaConfig(arch="auto")
+        result = PipelineResult()
+        mock_dump = _mock_dump_context()
+        banner = _banner_result(arch_hint="aarch64")
+
+        with patch(
+            "pakunoda.pipeline.LinuxBannerScanner"
+        ) as MockBanner, patch(
+            "pakunoda.pipeline.DTBScanner"
+        ) as MockDTB:
+            MockBanner.return_value.scan.return_value = [banner]
+            MockDTB.return_value.can_run.return_value = False
+
+            arch = pipeline._discovery_wave(mock_dump, config, result)
+
+        assert arch is not None
+        assert arch.name == "aarch64"
+
+    def test_dtb_scanning_when_available(self) -> None:
+        """DTB scanner runs and results are added when can_run returns True."""
+        pipeline = Pipeline()
+        config = PakunodaConfig(arch="aarch64")
+        result = PipelineResult()
+        mock_dump = _mock_dump_context()
+        dtb = _dtb_result()
+
+        with patch(
+            "pakunoda.pipeline.LinuxBannerScanner"
+        ) as MockBanner, patch(
+            "pakunoda.pipeline.DTBScanner"
+        ) as MockDTB:
+            MockBanner.return_value.scan.return_value = []
+            MockDTB.return_value.can_run.return_value = True
+            MockDTB.return_value.scan.return_value = [dtb]
+
+            arch = pipeline._discovery_wave(mock_dump, config, result)
+
+        assert arch is not None
+        assert any(sr.scanner_name == "dtb" for sr in result.scan_results)
+
+    def test_default_to_x86_64_when_nothing_detected(self) -> None:
+        """Falls back to x86_64 when no banner or explicit arch."""
+        pipeline = Pipeline()
+        config = PakunodaConfig(arch="auto")
+        result = PipelineResult()
+        mock_dump = _mock_dump_context()
+
+        with patch(
+            "pakunoda.pipeline.LinuxBannerScanner"
+        ) as MockBanner, patch(
+            "pakunoda.pipeline.DTBScanner"
+        ) as MockDTB:
+            MockBanner.return_value.scan.return_value = []
+            MockDTB.return_value.can_run.return_value = False
+
+            arch = pipeline._discovery_wave(mock_dump, config, result)
+
+        assert arch is not None
+        assert arch.name == "x86_64"
+        assert any("defaulting to x86_64" in w for w in result.warnings)
+
+    def test_banner_selects_highest_confidence(self) -> None:
+        """With multiple banners, the highest-confidence one wins."""
+        pipeline = Pipeline()
+        config = PakunodaConfig(arch="auto")
+        result = PipelineResult()
+        mock_dump = _mock_dump_context()
+        low = _banner_result(offset=0x1000, confidence=0.5, version="5.10.0")
+        high = _banner_result(offset=0x2000, confidence=0.95, version="6.1.0")
+
+        with patch(
+            "pakunoda.pipeline.LinuxBannerScanner"
+        ) as MockBanner, patch(
+            "pakunoda.pipeline.DTBScanner"
+        ) as MockDTB:
+            MockBanner.return_value.scan.return_value = [low, high]
+            MockDTB.return_value.can_run.return_value = False
+
+            pipeline._discovery_wave(mock_dump, config, result)
+
+        assert result.kernel_version == "6.1.0"
+
+    def test_explicit_arch_skips_banner_detection(self) -> None:
+        """With explicit arch, banner is still scanned but arch is not overridden."""
+        pipeline = Pipeline()
+        config = PakunodaConfig(arch="aarch64")
+        result = PipelineResult()
+        mock_dump = _mock_dump_context()
+        # Banner says x86_64 but config says aarch64
+        banner = _banner_result(arch_hint="x86_64")
+
+        with patch(
+            "pakunoda.pipeline.LinuxBannerScanner"
+        ) as MockBanner, patch(
+            "pakunoda.pipeline.DTBScanner"
+        ) as MockDTB:
+            MockBanner.return_value.scan.return_value = [banner]
+            MockDTB.return_value.can_run.return_value = False
+
+            arch = pipeline._discovery_wave(mock_dump, config, result)
+
+        # Config arch wins over banner detection
+        assert arch is not None
+        assert arch.name == "aarch64"
+        # But banner data is still captured
+        assert result.banner_bytes is not None
+
+
+# ===================================================================
+# 3. Pipeline._revalidate_banner_proximity()
+# ===================================================================
+
+
+class TestRevalidateBannerProximity:
+    """Test banner proximity revalidation (A10)."""
+
+    def test_close_banner_no_change(self) -> None:
+        """Banner within 128 MB of anchor is not replaced."""
+        pipeline = Pipeline()
+        result = PipelineResult()
+        close = _banner_result(offset=0x100_0000, confidence=0.95)
+        far = _banner_result(offset=0x2000_0000, confidence=0.5)
+        result.scan_results.extend([close, far])
+        result.banner_bytes = close.data
+
+        anchor = _btf_result(offset=0x110_0000)  # 16 MB away
+
+        pipeline._revalidate_banner_proximity(result, [anchor], [])
+        assert result.banner_bytes == close.data
+
+    def test_isolated_banner_switches_to_closer(self) -> None:
+        """Banner >128 MB from anchors switches to a closer candidate."""
+        pipeline = Pipeline()
+        result = PipelineResult()
+        far = _banner_result(offset=0x3_0000_0000, confidence=0.99)
+        close = _banner_result(offset=0x100_0000, confidence=0.5)
+        result.scan_results.extend([far, close])
+        result.banner_bytes = far.data
+
+        anchor = _btf_result(offset=0x110_0000)
+
+        pipeline._revalidate_banner_proximity(result, [anchor], [])
+        assert result.banner_bytes == close.data
+        assert any("A10" in w for w in result.warnings)
+
+    def test_only_one_banner_noop(self) -> None:
+        """With only one banner candidate, revalidation is a no-op."""
+        pipeline = Pipeline()
+        result = PipelineResult()
+        single = _banner_result(offset=0x3_0000_0000)
+        result.scan_results.append(single)
+        result.banner_bytes = single.data
+
+        anchor = _btf_result(offset=0x100_0000)
+
+        pipeline._revalidate_banner_proximity(result, [anchor], [])
+        assert result.banner_bytes == single.data
+
+    def test_no_anchors_noop(self) -> None:
+        """Without anchors, revalidation is a no-op."""
+        pipeline = Pipeline()
+        result = PipelineResult()
+        b1 = _banner_result(offset=0x1000)
+        b2 = _banner_result(offset=0x2_0000_0000)
+        result.scan_results.extend([b1, b2])
+        result.banner_bytes = b1.data
+
+        pipeline._revalidate_banner_proximity(result, [], [])
+        assert result.banner_bytes == b1.data
+
+    def test_kallsyms_anchors_used(self) -> None:
+        """Kallsyms results also serve as proximity anchors."""
+        pipeline = Pipeline()
+        result = PipelineResult()
+        far = _banner_result(offset=0x3_0000_0000, confidence=0.99)
+        close = _banner_result(offset=0x200_0000, confidence=0.5)
+        result.scan_results.extend([far, close])
+        result.banner_bytes = far.data
+
+        ks = _kallsyms_result(offset=0x210_0000)
+
+        pipeline._revalidate_banner_proximity(result, [], [ks])
+        assert result.banner_bytes == close.data
+
+
+# ===================================================================
+# 4. Pipeline._try_ws8_recovery()
+# ===================================================================
+
+
+class TestTryWs8Recovery:
+    """Test the WS8 structural recovery fallback gate."""
+
+    def test_returns_false_when_research_disabled(self) -> None:
+        """Returns False when research mode is disabled."""
+        pipeline = Pipeline()
+        config = PakunodaConfig(research_algorithms=frozenset())
+        result = PipelineResult()
+        mock_dump = _mock_dump_context()
+
+        assert not pipeline._try_ws8_recovery(mock_dump, X86_64, config, result)
+
+    def test_returns_false_when_arch_is_none(self) -> None:
+        """Returns False when arch is None."""
+        pipeline = Pipeline()
+        config = PakunodaConfig(research_algorithms=frozenset({"field_prober"}))
+        result = PipelineResult()
+        mock_dump = _mock_dump_context()
+
+        assert not pipeline._try_ws8_recovery(mock_dump, None, config, result)
+
+    def test_returns_false_when_ws8_fails(self) -> None:
+        """Returns False when _ws8_structural_recovery returns None."""
+        pipeline = Pipeline()
+        config = PakunodaConfig(research_algorithms=frozenset({"field_prober"}))
+        result = PipelineResult()
+        mock_dump = _mock_dump_context()
+
+        with patch.object(pipeline, "_ws8_structural_recovery", return_value=None):
+            assert not pipeline._try_ws8_recovery(mock_dump, X86_64, config, result)
+
+    def test_returns_true_on_ws8_success(self) -> None:
+        """Returns True and sets result on success."""
+        pipeline = Pipeline()
+        config = PakunodaConfig(research_algorithms=frozenset({"field_prober"}))
+        result = PipelineResult()
+        mock_dump = _mock_dump_context()
+        fake_isf = {"base_types": {}, "user_types": {}}
+
+        with patch.object(
+            pipeline, "_ws8_structural_recovery", return_value=fake_isf
+        ):
+            success = pipeline._try_ws8_recovery(mock_dump, X86_64, config, result)
+
+        assert success
+        assert result.success
+        assert result.isf_json == fake_isf
+
+
+# ===================================================================
+# 5. _execute wiring — full orchestration tests
+# ===================================================================
+
+
+class TestExecuteWiring:
+    """Test _execute orchestration with fully mocked components."""
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_happy_path_banner_btf_kallsyms_generate_validate(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """Happy path: banner -> BTF -> kallsyms -> generate -> validate."""
+        # Arrange: MemoryDump context manager
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        # Banner scanner finds a banner
+        banner = _banner_result(arch_hint="x86_64")
+        MockBannerScanner.return_value.scan.return_value = [banner]
+
+        # DTB scanner skipped on x86_64
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        # BTF scanner finds a candidate
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+
+        # BTF parser produces a type table
+        type_table = _mock_type_table()
+        MockBTFParser.return_value.parse.return_value = type_table
+
+        # Kallsyms scanner finds symbols
+        ks = _kallsyms_result()
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [ks]
+
+        # ISF generator produces a TypeStore
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+
+        # Validator produces clean result
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        # Act
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        # Assert
+        assert result.success
+        assert result.isf_json is not None
+        assert result.architecture is not None
+        assert result.architecture.name == "x86_64"
+        assert result.kernel_version == "6.1.0"
+        assert "total" in result.timings
+        assert "discovery_wave" in result.timings
+        assert "btf_scan" in result.timings
+        assert "btf_parse" in result.timings
+        assert "kallsyms" in result.timings
+        assert "isf_generate" in result.timings
+
+    @patch("pakunoda.pipeline.no_btf_fallback")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_no_btf_path_uses_fallback(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockNoBtfFallback: MagicMock,
+    ) -> None:
+        """When BTF scan returns no results, falls through to no_btf_fallback."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        banner = _banner_result()
+        MockBannerScanner.return_value.scan.return_value = [banner]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        # BTF scanner returns empty
+        MockBTFScanner.return_value.scan.return_value = []
+
+        # no_btf_fallback returns an ISF
+        fake_isf: dict[str, Any] = {"base_types": {}, "user_types": {}}
+        MockNoBtfFallback.return_value = fake_isf
+
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.success
+        assert result.isf_json == fake_isf
+        MockNoBtfFallback.assert_called_once()
+
+    @patch("pakunoda.pipeline.no_btf_fallback")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_no_btf_no_fallback_errors(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockNoBtfFallback: MagicMock,
+    ) -> None:
+        """When BTF scan and fallback both fail, result has errors."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = []
+        MockNoBtfFallback.return_value = None
+
+        pipeline = Pipeline()
+        result = pipeline.run(
+            Path("/fake/dump.raw"),
+            PakunodaConfig(arch="x86_64"),
+        )
+
+        assert not result.success
+        assert any("BTF" in e for e in result.errors)
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_btf_parse_failure_records_warning(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """When one BTF candidate fails to parse, it is skipped with a warning.
+
+        A second candidate succeeds, so the pipeline continues.
+        """
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        # Two BTF candidates: first fails, second succeeds
+        bad_btf = _btf_result(offset=0x100_0000)
+        good_btf = _btf_result(offset=0x200_0000)
+        MockBTFScanner.return_value.scan.return_value = [bad_btf, good_btf]
+
+        type_table = _mock_type_table()
+        # First call raises ParseError, second succeeds
+        MockBTFParser.return_value.parse.side_effect = [
+            ParseError("corrupted header"),
+            type_table,
+        ]
+
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [_kallsyms_result()]
+
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.success
+        assert any("corrupted" in w for w in result.warnings)
+
+    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_FFFF_8100_0000)
+    @patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None)
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_kallsyms_failure_degrades_gracefully(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+        MockSynthInitTask: MagicMock,
+        MockComputeBannerVA: MagicMock,
+    ) -> None:
+        """Kallsyms scan failure degrades gracefully with a warning."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+
+        type_table = _mock_type_table()
+        MockBTFParser.return_value.parse.return_value = type_table
+
+        # Kallsyms throws a PakunodaError
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.side_effect = PakunodaError(
+            "token table corrupt"
+        )
+
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.success
+        assert any("Kallsyms" in w or "kallsyms" in w.lower() for w in result.warnings)
+
+    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_FFFF_8100_0000)
+    @patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None)
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_kallsyms_not_found_warns(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+        MockSynthInitTask: MagicMock,
+        MockComputeBannerVA: MagicMock,
+    ) -> None:
+        """Kallsyms scan returns empty results => warning about missing symbols."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+
+        type_table = _mock_type_table()
+        MockBTFParser.return_value.parse.return_value = type_table
+
+        # Kallsyms returns empty
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = []
+
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.success
+        assert any("symbol" in w.lower() for w in result.warnings)
+
+    @patch("pakunoda.pipeline.no_btf_fallback")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_all_btf_parse_failures_no_research_errors(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockNoBtfFallback: MagicMock,
+    ) -> None:
+        """When all BTF candidates fail parsing and research is off, pipeline errors."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf1 = _btf_result(offset=0x100_0000)
+        btf2 = _btf_result(offset=0x200_0000)
+        MockBTFScanner.return_value.scan.return_value = [btf1, btf2]
+
+        # Both fail
+        MockBTFParser.return_value.parse.side_effect = ParseError("bad data")
+        # Needed because no_btf_fallback is not called (BTF candidates exist but fail)
+        # The pipeline flow: BTF found -> parse fails -> check research -> ws8 -> error
+        # no_btf_fallback is only called when btf_results is empty
+
+        pipeline = Pipeline()
+        result = pipeline.run(
+            Path("/fake/dump.raw"),
+            # Research disabled, so ws8 won't run
+            PakunodaConfig(arch="x86_64"),
+        )
+
+        assert not result.success
+        assert any("failed to parse" in e.lower() or "recovery failed" in e.lower() for e in result.errors)
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_skip_btf_mode(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """When skip_btf=True, BTF scanner is not called."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        with patch("pakunoda.pipeline.no_btf_fallback") as MockFallback:
+            MockFallback.return_value = {"base_types": {}, "user_types": {}}
+            pipeline = Pipeline()
+            result = pipeline.run(
+                Path("/fake/dump.raw"),
+                PakunodaConfig(arch="x86_64", skip_btf=True),
+            )
+
+        # BTF scanner should not be called
+        MockBTFScanner.return_value.scan.assert_not_called()
+        assert result.success
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_validation_warnings_propagated(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """Validation warnings are propagated to the pipeline result."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+
+        type_table = _mock_type_table()
+        MockBTFParser.return_value.parse.return_value = type_table
+
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [_kallsyms_result()]
+
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+
+        MockValidateISF.return_value = ValidationResult(
+            is_valid=True,
+            warnings=["missing mm_struct"],
+            errors=["schema violation"],
+        )
+
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.success
+        assert any("mm_struct" in w for w in result.warnings)
+        assert any("schema violation" in e for e in result.errors)
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_btf_null_data_skipped(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """BTF results with data=None are skipped during parsing."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        # One result with None data, one with real data
+        null_btf = ScanResult(
+            offset=0x100_0000,
+            scanner_name="btf",
+            confidence=0.95,
+            evidence=(),
+            artifact_type="btf",
+            data=None,
+            metadata={},
+        )
+        good_btf = _btf_result(offset=0x200_0000)
+        MockBTFScanner.return_value.scan.return_value = [null_btf, good_btf]
+
+        type_table = _mock_type_table()
+        MockBTFParser.return_value.parse.return_value = type_table
+
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [_kallsyms_result()]
+
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.success
+        # Parser should only be called once (for the non-None data)
+        MockBTFParser.return_value.parse.assert_called_once()
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_best_btf_candidate_selected_by_named_count(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """When multiple BTF candidates parse successfully, the one
+        with the most named structs/unions wins."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf1 = _btf_result(offset=0x100_0000)
+        btf2 = _btf_result(offset=0x200_0000)
+        MockBTFScanner.return_value.scan.return_value = [btf1, btf2]
+
+        # First candidate: 2 named types
+        table_small = MagicMock()
+        table_small.structs = {"a": MagicMock()}
+        table_small.unions = {"b": MagicMock()}
+        table_small.__len__ = lambda self: 5
+
+        # Second candidate: 10 named types
+        table_big = MagicMock()
+        table_big.structs = {f"s{i}": MagicMock() for i in range(8)}
+        table_big.unions = {"u1": MagicMock(), "u2": MagicMock()}
+        table_big.__len__ = lambda self: 20
+
+        MockBTFParser.return_value.parse.side_effect = [table_small, table_big]
+
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [_kallsyms_result()]
+
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.success
+        # ISFGenerator should receive the bigger table
+        call_kwargs = MockISFGenerator.call_args
+        assert call_kwargs.kwargs["btf_table"] is table_big
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_zero_named_types_warning(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """BTF candidate with 0 named types emits a warning."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+
+        # Zero named types
+        table_empty = MagicMock()
+        table_empty.structs = {}
+        table_empty.unions = {}
+        table_empty.__len__ = lambda self: 3
+        MockBTFParser.return_value.parse.return_value = table_empty
+
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [_kallsyms_result()]
+
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.success
+        assert any("0 named" in w for w in result.warnings)
+
+    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_FFFF_8100_0000)
+    @patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None)
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_kaslr_deshifting(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+        MockSynthInitTask: MagicMock,
+        MockComputeBannerVA: MagicMock,
+    ) -> None:
+        """Symbols are KASLR-deshifted when the arch detects a shift."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+
+        type_table = _mock_type_table()
+        MockBTFParser.return_value.parse.return_value = type_table
+
+        # Symbols with KASLR shift of 2MB (0x200000)
+        # X86_64 default _stext is 0xFFFF_FFFF_8100_0000
+        shifted_stext = 0xFFFF_FFFF_8120_0000  # shifted by 0x200000
+        shifted_symbols = {
+            "_stext": shifted_stext,
+            "init_task": shifted_stext + 0x100_0000,
+            "linux_banner": shifted_stext + 0x200_0000,
+        }
+        ks = _kallsyms_result(symbols=shifted_symbols)
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [ks]
+
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.success
+        # ISFGenerator should receive de-shifted symbols
+        call_kwargs = MockISFGenerator.call_args
+        gen_symbols = call_kwargs.kwargs.get("symbols")
+        if gen_symbols is not None:
+            # _stext should be de-shifted to default
+            assert gen_symbols.get("_stext") == 0xFFFF_FFFF_8100_0000
+
+    @patch("pakunoda.research.runner.run_research")
+    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_0000_0000_0000)
+    @patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None)
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_research_mode_runs_after_btf(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+        MockSynthInitTask: MagicMock,
+        MockComputeBannerVA: MagicMock,
+        MockRunResearch: MagicMock,
+    ) -> None:
+        """Research algorithms run after BTF+kallsyms when research_enabled."""
+        from pakunoda.research.base import ResearchResult
+
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+
+        type_table = _mock_type_table()
+        MockBTFParser.return_value.parse.return_value = type_table
+
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = []
+
+        # Research returns a result with discovered symbols
+        research_result = ResearchResult(
+            algorithm_name="test_algo",
+            confidence=0.8,
+            evidence=("test",),
+            discovered_symbols={"new_sym": 0xDEAD},
+        )
+        MockRunResearch.return_value = [research_result]
+
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        pipeline = Pipeline()
+        config = PakunodaConfig(
+            arch="x86_64",
+            research_algorithms=frozenset({"test_algo"}),
+        )
+        result = pipeline.run(Path("/fake/dump.raw"), config)
+
+        assert result.success
+        assert "research" in result.timings
+        MockRunResearch.assert_called_once()
+        assert len(result.research_results) == 1
+
+    @patch("pakunoda.pipeline.synthesize_data_symbols")
+    @patch("pakunoda.pipeline.synthesize_init_task_va")
+    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_FFFF_8100_0000)
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_init_task_synthesis_when_missing(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+        MockComputeBannerVA: MagicMock,
+        MockSynthInitTask: MagicMock,
+        MockSynthDataSymbols: MagicMock,
+    ) -> None:
+        """init_task VA synthesis runs when init_task is missing from kallsyms."""
+        from pakunoda.init_task import InitTaskResult
+
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+
+        type_table = _mock_type_table()
+        MockBTFParser.return_value.parse.return_value = type_table
+
+        # Symbols WITHOUT init_task
+        symbols_no_init = {
+            "_stext": 0xFFFF_FFFF_8100_0000,
+            "modules": 0xFFFF_FFFF_8300_0000,
+        }
+        ks = _kallsyms_result(symbols=symbols_no_init)
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [ks]
+
+        # Synthesize init_task returns a result
+        init_task_result = InitTaskResult(
+            va=0xFFFF_FFFF_8200_0000,
+            phys=0x200_0000,
+            va_to_pa_delta=0xFFFF_FFFF_8000_0000,
+        )
+        MockSynthInitTask.return_value = init_task_result
+        MockSynthDataSymbols.return_value = {"init_files": 0xFFFF_FFFF_8400_0000}
+
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.success
+        MockSynthInitTask.assert_called_once()
+        MockSynthDataSymbols.assert_called_once()
+        assert "init_task_synthesis" in result.timings
+
+    @patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None)
+    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_FFFF_8100_0000)
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_init_task_synthesis_failure_warns(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+        MockComputeBannerVA: MagicMock,
+        MockSynthInitTask: MagicMock,
+    ) -> None:
+        """init_task synthesis failure produces a warning."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+
+        type_table = _mock_type_table()
+        MockBTFParser.return_value.parse.return_value = type_table
+
+        # Symbols WITHOUT init_task
+        symbols_no_init = {
+            "_stext": 0xFFFF_FFFF_8100_0000,
+            "modules": 0xFFFF_FFFF_8300_0000,
+        }
+        ks = _kallsyms_result(symbols=symbols_no_init)
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [ks]
+
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.success
+        assert any("init_task" in w for w in result.warnings)
+
+    @patch("pakunoda.research.runner.run_research")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_mode_c_research_fallback_on_btf_fail(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockRunResearch: MagicMock,
+    ) -> None:
+        """Mode C structural analysis runs when all BTF parsing fails."""
+        from pakunoda.research.base import ResearchResult
+
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+        MockBTFParser.return_value.parse.side_effect = ParseError("corrupt")
+
+        # Mode C research discovers types
+        mode_c_result = ResearchResult(
+            algorithm_name="chain_classifier",
+            confidence=0.7,
+            evidence=("structural",),
+            discovered_types={
+                "task_struct": {"size": 4096, "fields": {}},
+            },
+        )
+        MockRunResearch.return_value = [mode_c_result]
+
+        # We need to mock the rest of the pipeline after Mode C succeeds.
+        # After Mode C produces a ResearchTypeTable, the pipeline continues
+        # to kallsyms -> generate -> validate
+        with patch("pakunoda.pipeline.KallsymsScanner") as MockKS, \
+             patch("pakunoda.pipeline.ISFGenerator") as MockGen, \
+             patch("pakunoda.pipeline.validate_isf") as MockVal, \
+             patch("pakunoda.pipeline.compute_banner_va", return_value=0xDEAD), \
+             patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None):
+            MockKS.return_value.can_run.return_value = True
+            MockKS.return_value.scan.return_value = []
+
+            ts = _mock_type_store()
+            MockGen.return_value.generate.return_value = ts
+            MockVal.return_value = ValidationResult(is_valid=True)
+
+            pipeline = Pipeline()
+            config = PakunodaConfig(
+                arch="x86_64",
+                research_algorithms=frozenset({"chain_classifier"}),
+            )
+            result = pipeline.run(Path("/fake/dump.raw"), config)
+
+        assert result.success
+        assert "research_mode_c" in result.timings
+        assert any("research-discovered" in w.lower() or "no btf" in w.lower() for w in result.warnings)
+
+    @patch("pakunoda.research.runner.run_research")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_mode_c_no_types_falls_to_ws8(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockRunResearch: MagicMock,
+    ) -> None:
+        """When Mode C discovers no types, the pipeline attempts WS8 recovery."""
+        from pakunoda.research.base import ResearchResult
+
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+        MockBTFParser.return_value.parse.side_effect = ParseError("corrupt")
+
+        # Mode C research returns no types
+        mode_c_result = ResearchResult(
+            algorithm_name="chain_classifier",
+            confidence=0.3,
+            evidence=(),
+            discovered_types={},
+        )
+        MockRunResearch.return_value = [mode_c_result]
+
+        pipeline = Pipeline()
+        config = PakunodaConfig(
+            arch="x86_64",
+            research_algorithms=frozenset({"chain_classifier"}),
+        )
+        # WS8 will also fail since we mock run_research returning empty
+        with patch.object(pipeline, "_try_ws8_recovery", return_value=False):
+            result = pipeline.run(Path("/fake/dump.raw"), config)
+
+        assert not result.success
+        assert any("failed to parse" in e.lower() or "recovery failed" in e.lower() for e in result.errors)
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_pointer_oracle_mode_a_acceleration(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """Mode A (ACCELERATE): PointerOracle narrows scan regions when enabled."""
+        from pakunoda.research.base import ResearchResult
+
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+
+        type_table = _mock_type_table()
+        MockBTFParser.return_value.parse.return_value = type_table
+
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [_kallsyms_result()]
+
+        ts = _mock_type_store()
+        MockISFGenerator.return_value.generate.return_value = ts
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        # PointerOracle returns narrowed regions
+        accel_result = ResearchResult(
+            algorithm_name="pointer_oracle",
+            confidence=0.7,
+            evidence=("kernel_pointer_density",),
+            narrowed_regions=((0x100_0000, 0x200_0000),),
+        )
+
+        with patch(
+            "pakunoda.research.structural.pointer_oracle.PointerOracle"
+        ) as MockOracle:
+            MockOracle.return_value.execute.return_value = [accel_result]
+
+            pipeline = Pipeline()
+            config = PakunodaConfig(
+                arch="x86_64",
+                research_algorithms=frozenset({"pointer_oracle"}),
+            )
+            result = pipeline.run(Path("/fake/dump.raw"), config)
+
+        assert result.success
+        assert "research_accelerate" in result.timings
+        assert len(result.research_results) >= 1
+        # BTFScanner should be called with narrowed regions
+        btf_scanner_call = MockBTFScanner.call_args
+        assert btf_scanner_call.kwargs.get("narrowed_scan_regions") is not None
+
+    @patch("pakunoda.pipeline.no_btf_fallback")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_no_btf_ws8_recovery_path(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockNoBtfFallback: MagicMock,
+    ) -> None:
+        """When BTF scan returns empty and no_btf_fallback fails,
+        WS8 recovery is attempted (line 178)."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = []
+        MockNoBtfFallback.return_value = None
+
+        pipeline = Pipeline()
+        fake_isf: dict[str, Any] = {"base_types": {}, "user_types": {}}
+        with patch.object(pipeline, "_try_ws8_recovery", return_value=True) as mock_ws8:
+            # Make ws8 set the result fields
+            def ws8_side_effect(
+                dump: Any, arch: Any, config: Any, result: PipelineResult
+            ) -> bool:
+                result.isf_json = fake_isf
+                result.success = True
+                return True
+
+            mock_ws8.side_effect = ws8_side_effect
+            config = PakunodaConfig(
+                arch="x86_64",
+                research_algorithms=frozenset({"field_prober"}),
+            )
+            result = pipeline.run(Path("/fake/dump.raw"), config)
+
+        assert result.success
+        assert result.isf_json == fake_isf
+        mock_ws8.assert_called_once()
+
+    @patch("pakunoda.research.runner.run_research")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_mode_c_prior_research_prepopulated(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockRunResearch: MagicMock,
+    ) -> None:
+        """Mode C pre-populates prior research from Mode A results (lines 244-246)."""
+        from pakunoda.research.base import ResearchResult
+
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+        MockBTFParser.return_value.parse.side_effect = ParseError("corrupt")
+
+        # Simulate prior Mode A result already in result.research_results
+        mode_a_result = ResearchResult(
+            algorithm_name="pointer_oracle",
+            confidence=0.6,
+            evidence=("density_scan",),
+            narrowed_regions=((0x100_0000, 0x200_0000),),
+        )
+
+        # Mode C returns types
+        mode_c_result = ResearchResult(
+            algorithm_name="chain_classifier",
+            confidence=0.7,
+            evidence=("structural",),
+            discovered_types={"task_struct": {"size": 4096, "fields": {}}},
+        )
+
+        captured_contexts: list[Any] = []
+
+        def capture_run_research(ctx: Any) -> list[ResearchResult]:
+            captured_contexts.append(ctx)
+            return [mode_c_result]
+
+        MockRunResearch.side_effect = capture_run_research
+
+        with patch("pakunoda.pipeline.KallsymsScanner") as MockKS, \
+             patch("pakunoda.pipeline.ISFGenerator") as MockGen, \
+             patch("pakunoda.pipeline.validate_isf") as MockVal, \
+             patch("pakunoda.pipeline.compute_banner_va", return_value=0xDEAD), \
+             patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None):
+            MockKS.return_value.can_run.return_value = True
+            MockKS.return_value.scan.return_value = []
+
+            ts = _mock_type_store()
+            MockGen.return_value.generate.return_value = ts
+            MockVal.return_value = ValidationResult(is_valid=True)
+
+            pipeline = Pipeline()
+            config = PakunodaConfig(
+                arch="x86_64",
+                research_algorithms=frozenset({"chain_classifier", "pointer_oracle"}),
+            )
+            # Inject prior Mode A result
+            result_obj = PipelineResult()
+            result_obj.research_results.append(mode_a_result)
+
+            # We need to call _execute directly to inject prior results
+            # Instead, let's simulate with the run method by patching PointerOracle
+            with patch(
+                "pakunoda.research.structural.pointer_oracle.PointerOracle"
+            ) as MockOracle:
+                MockOracle.return_value.execute.return_value = [mode_a_result]
+                result = pipeline.run(Path("/fake/dump.raw"), config)
+
+        assert result.success
+        # Verify Mode C context had prior research pre-populated
+        assert len(captured_contexts) >= 1
+        mode_c_ctx = captured_contexts[0]
+        assert "pointer_oracle" in mode_c_ctx.prior_research
+
+    @patch("pakunoda.research.runner.run_research")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_btf_fail_ws8_recovery_via_try_ws8(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockRunResearch: MagicMock,
+    ) -> None:
+        """When Mode C fails and btf_table is None, WS8 recovery is attempted (line 267)."""
+        from pakunoda.research.base import ResearchResult
+
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+        MockBTFParser.return_value.parse.side_effect = ParseError("corrupt")
+
+        # Mode C returns no types
+        MockRunResearch.return_value = [
+            ResearchResult(
+                algorithm_name="chain_classifier",
+                confidence=0.3,
+                evidence=(),
+                discovered_types={},
+            )
+        ]
+
+        pipeline = Pipeline()
+        config = PakunodaConfig(
+            arch="x86_64",
+            research_algorithms=frozenset({"chain_classifier"}),
+        )
+
+        fake_isf: dict[str, Any] = {"base_types": {}, "user_types": {}}
+
+        def ws8_side_effect(
+            dump: Any, arch: Any, cfg: Any, res: PipelineResult
+        ) -> bool:
+            res.isf_json = fake_isf
+            res.success = True
+            return True
+
+        with patch.object(pipeline, "_try_ws8_recovery", side_effect=ws8_side_effect):
+            result = pipeline.run(Path("/fake/dump.raw"), config)
+
+        assert result.success
+        assert result.isf_json == fake_isf
+
+
+# ===================================================================
+# 6. _ws8_structural_recovery — full method tests
+# ===================================================================
+
+
+class TestWs8StructuralRecovery:
+    """Test Pipeline._ws8_structural_recovery() method."""
+
+    @patch("pakunoda.research.runner.run_research")
+    def test_ws8_returns_none_when_no_types_found(
+        self,
+        MockRunResearch: MagicMock,
+    ) -> None:
+        """Returns None when structural analysis finds no types."""
+        from pakunoda.research.base import ResearchResult
+
+        MockRunResearch.return_value = [
+            ResearchResult(
+                algorithm_name="field_prober",
+                confidence=0.2,
+                evidence=(),
+                discovered_types={},
+            )
+        ]
+
+        pipeline = Pipeline()
+        mock_dump = _mock_dump_context()
+        config = PakunodaConfig(
+            arch="x86_64",
+            research_algorithms=frozenset({"field_prober"}),
+        )
+        result = PipelineResult()
+
+        isf = pipeline._ws8_structural_recovery(mock_dump, X86_64, config, result)
+
+        assert isf is None
+        assert "ws8_structural_recovery" in result.timings
+        assert any("no types" in w.lower() for w in result.warnings)
+
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.research.structural.field_mapper.FieldMapper")
+    @patch("pakunoda.research.structural.type_labeler.TypeLabeler")
+    @patch("pakunoda.research.research_type_table.ResearchTypeTable")
+    @patch("pakunoda.research.runner.run_research")
+    def test_ws8_success_returns_isf(
+        self,
+        MockRunResearch: MagicMock,
+        MockRTT: MagicMock,
+        MockLabeler: MagicMock,
+        MockMapper: MagicMock,
+        MockISFGen: MagicMock,
+    ) -> None:
+        """Returns ISF dict when structural recovery finds types."""
+        from pakunoda.research.base import ResearchResult
+
+        # Research discovers types from field_prober
+        MockRunResearch.return_value = [
+            ResearchResult(
+                algorithm_name="field_prober",
+                confidence=0.7,
+                evidence=("structural",),
+                discovered_types={
+                    "task_struct": {"size": 4096, "fields": {"pid": {"offset": 0}}},
+                },
+            )
+        ]
+
+        # TypeLabeler and FieldMapper transform the types
+        MockLabeler.return_value.label.return_value = {
+            "task_struct": {"size": 4096, "fields": {"pid": {"offset": 0}}},
+        }
+        MockMapper.return_value.map_fields.return_value = (
+            {"task_struct": {"size": 4096, "fields": {"pid": {"offset": 0}}}},
+            {},
+        )
+
+        # ResearchTypeTable mock
+        rtt = MagicMock()
+        rtt.structs = {"task_struct": MagicMock()}
+        MockRTT.return_value = rtt
+
+        # ISFGenerator mock
+        ts = _mock_type_store()
+        MockISFGen.return_value.generate.return_value = ts
+
+        pipeline = Pipeline()
+        mock_dump = _mock_dump_context()
+        config = PakunodaConfig(
+            arch="x86_64",
+            research_algorithms=frozenset({"field_prober"}),
+        )
+        result = PipelineResult()
+
+        isf = pipeline._ws8_structural_recovery(mock_dump, X86_64, config, result)
+
+        assert isf is not None
+        assert "ws8_structural_recovery" in result.timings
+        assert result.metadata.get("ws8_recovery") is True
+        assert any("WS8" in w for w in result.warnings)
+
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.research.structural.field_mapper.FieldMapper")
+    @patch("pakunoda.research.structural.type_labeler.TypeLabeler")
+    @patch("pakunoda.research.research_type_table.ResearchTypeTable")
+    @patch("pakunoda.research.runner.run_research")
+    def test_ws8_empty_rtt_returns_none(
+        self,
+        MockRunResearch: MagicMock,
+        MockRTT: MagicMock,
+        MockLabeler: MagicMock,
+        MockMapper: MagicMock,
+        MockISFGen: MagicMock,
+    ) -> None:
+        """Returns None when ResearchTypeTable has no structs."""
+        from pakunoda.research.base import ResearchResult
+
+        MockRunResearch.return_value = [
+            ResearchResult(
+                algorithm_name="field_prober",
+                confidence=0.6,
+                evidence=(),
+                discovered_types={"anon_0": {"size": 64, "fields": {}}},
+            )
+        ]
+
+        MockLabeler.return_value.label.return_value = {}
+        MockMapper.return_value.map_fields.return_value = ({}, {})
+
+        rtt = MagicMock()
+        rtt.structs = {}  # Empty - no named structs
+        MockRTT.return_value = rtt
+
+        pipeline = Pipeline()
+        mock_dump = _mock_dump_context()
+        config = PakunodaConfig(
+            arch="x86_64",
+            research_algorithms=frozenset({"field_prober"}),
+        )
+        result = PipelineResult()
+
+        isf = pipeline._ws8_structural_recovery(mock_dump, X86_64, config, result)
+
+        assert isf is None
+        assert "ws8_structural_recovery" in result.timings
+
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.research.structural.field_mapper.FieldMapper")
+    @patch("pakunoda.research.structural.type_labeler.TypeLabeler")
+    @patch("pakunoda.research.research_type_table.ResearchTypeTable")
+    @patch("pakunoda.research.runner.run_research")
+    def test_ws8_with_kallsyms_in_scan_results(
+        self,
+        MockRunResearch: MagicMock,
+        MockRTT: MagicMock,
+        MockLabeler: MagicMock,
+        MockMapper: MagicMock,
+        MockISFGen: MagicMock,
+    ) -> None:
+        """WS8 extracts kallsyms from prior scan results and de-shifts KASLR."""
+        from pakunoda.research.base import ResearchResult
+
+        MockRunResearch.return_value = [
+            ResearchResult(
+                algorithm_name="field_prober",
+                confidence=0.7,
+                evidence=(),
+                discovered_types={"task_struct": {"size": 4096, "fields": {}}},
+            )
+        ]
+
+        MockLabeler.return_value.label.return_value = {
+            "task_struct": {"size": 4096, "fields": {}},
+        }
+        MockMapper.return_value.map_fields.return_value = (
+            {"task_struct": {"size": 4096, "fields": {}}},
+            {},
+        )
+
+        rtt = MagicMock()
+        rtt.structs = {"task_struct": MagicMock()}
+        MockRTT.return_value = rtt
+
+        ts = _mock_type_store()
+        MockISFGen.return_value.generate.return_value = ts
+
+        pipeline = Pipeline()
+        mock_dump = _mock_dump_context()
+        config = PakunodaConfig(
+            arch="x86_64",
+            research_algorithms=frozenset({"field_prober"}),
+        )
+        result = PipelineResult()
+
+        # Add a kallsyms scan result to prior results
+        ks = _kallsyms_result(symbols={
+            "_stext": 0xFFFF_FFFF_8100_0000,
+            "init_task": 0xFFFF_FFFF_8200_0000,
+        })
+        result.scan_results.append(ks)
+
+        isf = pipeline._ws8_structural_recovery(mock_dump, X86_64, config, result)
+
+        assert isf is not None
+        # Verify ISFGenerator was called with symbols
+        call_kwargs = MockISFGen.call_args.kwargs
+        assert call_kwargs.get("symbols") is not None
+
+    @patch("pakunoda.research.runner.run_research")
+    def test_ws8_prior_research_prepopulated(
+        self,
+        MockRunResearch: MagicMock,
+    ) -> None:
+        """WS8 carries forward prior research results into its context."""
+        from pakunoda.research.base import ResearchResult
+
+        captured_contexts: list[Any] = []
+
+        def capture_context(ctx: Any) -> list[ResearchResult]:
+            captured_contexts.append(ctx)
+            return []
+
+        MockRunResearch.side_effect = capture_context
+
+        pipeline = Pipeline()
+        mock_dump = _mock_dump_context()
+        config = PakunodaConfig(
+            arch="x86_64",
+            research_algorithms=frozenset({"field_prober"}),
+        )
+        result = PipelineResult()
+
+        # Add prior research result
+        prior = ResearchResult(
+            algorithm_name="pointer_oracle",
+            confidence=0.6,
+            evidence=("test",),
+        )
+        result.research_results.append(prior)
+
+        pipeline._ws8_structural_recovery(mock_dump, X86_64, config, result)
+
+        assert len(captured_contexts) == 1
+        ctx = captured_contexts[0]
+        assert "pointer_oracle" in ctx.prior_research

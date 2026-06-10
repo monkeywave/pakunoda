@@ -15,7 +15,12 @@ from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
-from pakunoda.data_symbols import synthesize_data_symbols
+from pakunoda.data_symbols import (
+    _follow_nsproxy_to_init_net,
+    _scan_for_kernel_pgd,
+    _scan_for_modules_list,
+    synthesize_data_symbols,
+)
 from pakunoda.init_task import InitTaskResult, btf_member_offset
 
 
@@ -441,3 +446,434 @@ class TestInitTaskResult:
         assert r.va == 0xFF
         assert r.phys == 0x100
         assert r.va_to_pa_delta == 0x200
+
+
+# ---------------------------------------------------------------------------
+# _follow_nsproxy_to_init_net
+# ---------------------------------------------------------------------------
+
+# Field offsets for nsproxy pointer chain tests.
+_TASK_NSPROXY_OFF = 500   # task_struct.nsproxy byte offset
+_NSPROXY_NET_NS_OFF = 40  # nsproxy.net_ns byte offset
+
+
+def _make_nsproxy_btf_table() -> BTFTypeTable:
+    """BTF table with task_struct (nsproxy) and nsproxy (net_ns)."""
+    task_members = [
+        BTFMember(name="pid", type_id=1, bit_offset=0),
+        BTFMember(name="nsproxy", type_id=2, bit_offset=_TASK_NSPROXY_OFF * 8),
+    ]
+    nsproxy_members = [
+        BTFMember(name="count", type_id=1, bit_offset=0),
+        BTFMember(name="net_ns", type_id=3, bit_offset=_NSPROXY_NET_NS_OFF * 8),
+    ]
+    ts = _make_btf_type(
+        id=1, name="task_struct", kind=BTFKind.STRUCT, members=task_members,
+    )
+    ns = _make_btf_type(
+        id=2, name="nsproxy", kind=BTFKind.STRUCT, members=nsproxy_members,
+    )
+    return _build_btf_table([ts, ns])
+
+
+class TestFollowNsproxyToInitNet:
+    """Tests for _follow_nsproxy_to_init_net."""
+
+    def test_follows_full_chain_x86_64(self) -> None:
+        """nsproxy pointer chain: init_task.nsproxy->nsproxy.net_ns."""
+        arch = X86_64Arch()
+        delta = 0xFFFF_8880_0000_0000
+        init_task_phys = 0x200_0000
+
+        nsproxy_va = 0xFFFF_8880_0300_0000
+        nsproxy_phys = nsproxy_va - delta
+        init_net_va = 0xFFFF_8880_0400_0000
+
+        # Build a dump with the pointer chain
+        size = max(init_task_phys, nsproxy_phys) + 8192
+        buf = bytearray(b"\x00" * size)
+        # init_task.nsproxy = nsproxy_va
+        struct.pack_into("<Q", buf, init_task_phys + _TASK_NSPROXY_OFF, nsproxy_va)
+        # nsproxy.net_ns = init_net_va
+        struct.pack_into("<Q", buf, nsproxy_phys + _NSPROXY_NET_NS_OFF, init_net_va)
+
+        dump = _StubDump(data=bytes(buf))
+        btf = _make_nsproxy_btf_table()
+
+        def _read_ptr(phys: int) -> int | None:
+            try:
+                raw = struct.unpack("<Q", dump.read(phys, 8))[0]
+            except Exception:
+                return None
+            if raw == 0:
+                return None
+            masked = arch.mask_pointer(raw)
+            return masked if arch.is_kernel_va(masked) else None
+
+        def _va_to_phys(va: int) -> int | None:
+            phys = va - delta
+            return phys if phys >= 0 else None
+
+        result = _follow_nsproxy_to_init_net(
+            btf, init_task_phys, btf_member_offset, _read_ptr, _va_to_phys,
+        )
+        assert result == init_net_va
+
+    def test_returns_none_when_nsproxy_is_null(self) -> None:
+        """Returns None when nsproxy pointer is NULL."""
+        arch = X86_64Arch()
+        init_task_phys = 0x200_0000
+        size = init_task_phys + 8192
+        buf = bytearray(b"\x00" * size)
+        # nsproxy field is zero (NULL)
+        dump = _StubDump(data=bytes(buf))
+        btf = _make_nsproxy_btf_table()
+
+        def _read_ptr(phys: int) -> int | None:
+            try:
+                raw = struct.unpack("<Q", dump.read(phys, 8))[0]
+            except Exception:
+                return None
+            if raw == 0:
+                return None
+            masked = arch.mask_pointer(raw)
+            return masked if arch.is_kernel_va(masked) else None
+
+        def _va_to_phys(va: int) -> int | None:
+            return va - 0xFFFF_8880_0000_0000
+
+        result = _follow_nsproxy_to_init_net(
+            btf, init_task_phys, btf_member_offset, _read_ptr, _va_to_phys,
+        )
+        assert result is None
+
+    def test_returns_none_when_btf_lacks_nsproxy_struct(self) -> None:
+        """Returns None when BTF has no nsproxy struct."""
+        btf = _build_btf_table([])  # empty BTF
+
+        result = _follow_nsproxy_to_init_net(
+            btf, 0x200_0000, btf_member_offset,
+            lambda p: None, lambda v: None,
+        )
+        assert result is None
+
+
+# ---------------------------------------------------------------------------
+# _scan_for_kernel_pgd
+# ---------------------------------------------------------------------------
+
+
+class TestScanForKernelPgd:
+    """Tests for _scan_for_kernel_pgd (.data scan for init_mm)."""
+
+    def test_finds_kernel_pgd_near_init_task(self) -> None:
+        """Finds swapper_pg_dir via kernel-image pgd in mm_struct."""
+        arch = X86_64Arch()
+        init_task_phys = 0x200_0000
+        pgd_byte_offset = 48  # mm_struct.pgd at offset 48
+        mm_count_off = 80
+        mm_users_off = 84
+
+        # Place a synthetic init_mm 100 KB after init_task.
+        init_mm_phys = init_task_phys + 0x1_9000  # ~100 KB
+        swapper_pgd_va = 0xFFFF_8880_0100_0000  # kernel-image range, page-aligned
+
+        # Build the dump
+        size = init_task_phys + 5 * 1024 * 1024  # 5 MB past init_task
+        buf = bytearray(b"\x00" * size)
+        # Write pgd = swapper_pg_dir_va at init_mm_phys + pgd_offset
+        struct.pack_into("<Q", buf, init_mm_phys + pgd_byte_offset, swapper_pgd_va)
+        # Write mm_count = 1
+        struct.pack_into("<i", buf, init_mm_phys + mm_count_off, 1)
+        # Write mm_users = 2
+        struct.pack_into("<i", buf, init_mm_phys + mm_users_off, 2)
+
+        dump = _StubDump(data=bytes(buf))
+        result = _scan_for_kernel_pgd(
+            dump, arch, init_task_phys, pgd_byte_offset,
+            mm_count_off=mm_count_off,
+            mm_users_off=mm_users_off,
+        )
+        assert result == swapper_pgd_va
+
+    def test_rejects_linear_map_pgd(self) -> None:
+        """Rejects mm_struct whose pgd is in the linear map (not kernel-image)."""
+        arch = X86_64Arch()
+        init_task_phys = 0x200_0000
+        pgd_byte_offset = 48
+
+        # Place a user mm with pgd in linear-map range (below _KIMAGE_VA_FLOOR)
+        user_mm_phys = init_task_phys + 0x1_0000
+        user_pgd_va = 0xFFFF_0000_C4A0_1000  # linear-map VA
+
+        size = init_task_phys + 5 * 1024 * 1024
+        buf = bytearray(b"\x00" * size)
+        struct.pack_into("<Q", buf, user_mm_phys + pgd_byte_offset, user_pgd_va)
+
+        dump = _StubDump(data=bytes(buf))
+        result = _scan_for_kernel_pgd(
+            dump, arch, init_task_phys, pgd_byte_offset,
+        )
+        assert result is None
+
+    def test_rejects_non_page_aligned_pgd(self) -> None:
+        """Rejects pgd that isn't page-aligned (lower 12 bits not zero)."""
+        arch = X86_64Arch()
+        init_task_phys = 0x200_0000
+        pgd_byte_offset = 48
+
+        mm_phys = init_task_phys + 0x1_0000
+        # kernel-image VA but NOT page-aligned (low bits set)
+        bad_pgd_va = 0xFFFF_8880_0100_0123
+
+        size = init_task_phys + 5 * 1024 * 1024
+        buf = bytearray(b"\x00" * size)
+        struct.pack_into("<Q", buf, mm_phys + pgd_byte_offset, bad_pgd_va)
+
+        dump = _StubDump(data=bytes(buf))
+        result = _scan_for_kernel_pgd(
+            dump, arch, init_task_phys, pgd_byte_offset,
+        )
+        assert result is None
+
+    def test_rejects_invalid_mm_count(self) -> None:
+        """Rejects candidate when mm_count is out of range."""
+        arch = X86_64Arch()
+        init_task_phys = 0x200_0000
+        pgd_byte_offset = 48
+        mm_count_off = 80
+
+        mm_phys = init_task_phys + 0x1_0000
+        swapper_pgd_va = 0xFFFF_8880_0100_0000
+
+        size = init_task_phys + 5 * 1024 * 1024
+        buf = bytearray(b"\x00" * size)
+        struct.pack_into("<Q", buf, mm_phys + pgd_byte_offset, swapper_pgd_va)
+        # mm_count = 0 (invalid — must be >= 1)
+        struct.pack_into("<i", buf, mm_phys + mm_count_off, 0)
+
+        dump = _StubDump(data=bytes(buf))
+        result = _scan_for_kernel_pgd(
+            dump, arch, init_task_phys, pgd_byte_offset,
+            mm_count_off=mm_count_off,
+        )
+        assert result is None
+
+    def test_picks_closest_candidate(self) -> None:
+        """When multiple candidates exist, picks the one closest to init_task."""
+        arch = X86_64Arch()
+        init_task_phys = 0x200_0000
+        pgd_byte_offset = 48
+
+        # Two valid candidates — one close, one far
+        close_phys = init_task_phys + 0x1_0000  # 64 KB away
+        far_phys = init_task_phys + 0x30_0000   # 3 MB away
+        close_pgd_va = 0xFFFF_8880_0100_0000
+        far_pgd_va = 0xFFFF_8880_0200_0000
+
+        size = init_task_phys + 5 * 1024 * 1024
+        buf = bytearray(b"\x00" * size)
+        struct.pack_into("<Q", buf, close_phys + pgd_byte_offset, close_pgd_va)
+        struct.pack_into("<Q", buf, far_phys + pgd_byte_offset, far_pgd_va)
+
+        dump = _StubDump(data=bytes(buf))
+        result = _scan_for_kernel_pgd(
+            dump, arch, init_task_phys, pgd_byte_offset,
+        )
+        assert result == close_pgd_va
+
+    def test_returns_none_for_empty_dump(self) -> None:
+        """Returns None when the dump has insufficient data."""
+        arch = X86_64Arch()
+        dump = _StubDump(data=b"\x00" * 16)
+        result = _scan_for_kernel_pgd(
+            dump, arch, init_task_phys=0x200_0000, pgd_byte_offset=48,
+        )
+        assert result is None
+
+
+# ---------------------------------------------------------------------------
+# _scan_for_modules_list
+# ---------------------------------------------------------------------------
+
+
+class TestScanForModulesList:
+    """Tests for _scan_for_modules_list (.data scan for modules sentinel)."""
+
+    def test_finds_valid_modules_list_head(self) -> None:
+        """Finds modules list_head with valid doubly-linked module entry."""
+        arch = X86_64Arch()
+        delta = 0xFFFF_8880_0000_0000
+        init_task_phys = 0x200_0000
+
+        mod_list_off = 16   # module.list byte offset within struct module
+        mod_name_off = 48   # module.name byte offset (must not overlap list_head)
+
+        # Place sentinel 200 KB after init_task
+        sentinel_phys = init_task_phys + 0x3_2000
+        sentinel_va = sentinel_phys + delta
+
+        # Place module struct 500 KB after init_task (in .data / kernel image)
+        mod_base_phys = init_task_phys + 0x8_0000
+        # module.list is at mod_base_phys + mod_list_off
+        mod_list_phys = mod_base_phys + mod_list_off
+        mod_list_va = mod_list_phys + delta
+
+        size = init_task_phys + 5 * 1024 * 1024
+        buf = bytearray(b"\x00" * size)
+
+        # Sentinel: next = mod_list_va, prev = mod_list_va (single-module list)
+        struct.pack_into("<Q", buf, sentinel_phys, mod_list_va)       # next
+        struct.pack_into("<Q", buf, sentinel_phys + 8, mod_list_va)   # prev
+
+        # Module's list_head: next = sentinel_va, prev = sentinel_va
+        struct.pack_into("<Q", buf, mod_list_phys, sentinel_va)       # next
+        struct.pack_into("<Q", buf, mod_list_phys + 8, sentinel_va)   # prev
+
+        # Module name: "nf_tables\x00"
+        name = b"nf_tables\x00"
+        buf[mod_base_phys + mod_name_off:mod_base_phys + mod_name_off + len(name)] = name
+
+        dump = _StubDump(data=bytes(buf))
+
+        def va_to_phys(va: int) -> int | None:
+            phys = va - delta
+            return phys if phys >= 0 else None
+
+        result = _scan_for_modules_list(
+            dump, arch, init_task_phys,
+            mod_list_off, mod_name_off,
+            va_to_phys=va_to_phys,
+            va_pa_delta=delta,
+        )
+        assert result == sentinel_va
+
+    def test_rejects_empty_list(self) -> None:
+        """Rejects list_head where next == prev == self (no modules)."""
+        arch = X86_64Arch()
+        delta = 0xFFFF_8880_0000_0000
+        init_task_phys = 0x200_0000
+
+        sentinel_phys = init_task_phys + 0x1_0000
+        sentinel_va = sentinel_phys + delta
+
+        size = init_task_phys + 5 * 1024 * 1024
+        buf = bytearray(b"\x00" * size)
+        # Self-referential = empty list
+        struct.pack_into("<Q", buf, sentinel_phys, sentinel_va)
+        struct.pack_into("<Q", buf, sentinel_phys + 8, sentinel_va)
+
+        dump = _StubDump(data=bytes(buf))
+
+        def va_to_phys(va: int) -> int | None:
+            phys = va - delta
+            return phys if phys >= 0 else None
+
+        result = _scan_for_modules_list(
+            dump, arch, init_task_phys,
+            mod_list_off=16, mod_name_off=24,
+            va_to_phys=va_to_phys,
+            va_pa_delta=delta,
+        )
+        assert result is None
+
+    def test_rejects_non_printable_module_name(self) -> None:
+        """Rejects candidate when module name contains non-printable bytes."""
+        arch = X86_64Arch()
+        delta = 0xFFFF_8880_0000_0000
+        init_task_phys = 0x200_0000
+
+        mod_list_off = 16
+        mod_name_off = 48
+
+        sentinel_phys = init_task_phys + 0x3_2000
+        sentinel_va = sentinel_phys + delta
+
+        mod_base_phys = init_task_phys + 0x8_0000
+        mod_list_phys = mod_base_phys + mod_list_off
+        mod_list_va = mod_list_phys + delta
+
+        size = init_task_phys + 5 * 1024 * 1024
+        buf = bytearray(b"\x00" * size)
+
+        # Set up valid list_head pointers
+        struct.pack_into("<Q", buf, sentinel_phys, mod_list_va)
+        struct.pack_into("<Q", buf, sentinel_phys + 8, mod_list_va)
+        struct.pack_into("<Q", buf, mod_list_phys, sentinel_va)
+        struct.pack_into("<Q", buf, mod_list_phys + 8, sentinel_va)
+
+        # Non-printable module name
+        bad_name = b"\x01\x02\x03\x00"
+        buf[mod_base_phys + mod_name_off:mod_base_phys + mod_name_off + len(bad_name)] = bad_name
+
+        dump = _StubDump(data=bytes(buf))
+
+        def va_to_phys(va: int) -> int | None:
+            phys = va - delta
+            return phys if phys >= 0 else None
+
+        result = _scan_for_modules_list(
+            dump, arch, init_task_phys,
+            mod_list_off, mod_name_off,
+            va_to_phys=va_to_phys,
+            va_pa_delta=delta,
+        )
+        assert result is None
+
+    def test_rejects_broken_back_pointer(self) -> None:
+        """Rejects candidate when module.list.prev doesn't point back."""
+        arch = X86_64Arch()
+        delta = 0xFFFF_8880_0000_0000
+        init_task_phys = 0x200_0000
+
+        mod_list_off = 16
+        mod_name_off = 48
+
+        sentinel_phys = init_task_phys + 0x3_2000
+        sentinel_va = sentinel_phys + delta
+
+        mod_base_phys = init_task_phys + 0x8_0000
+        mod_list_phys = mod_base_phys + mod_list_off
+        mod_list_va = mod_list_phys + delta
+
+        size = init_task_phys + 5 * 1024 * 1024
+        buf = bytearray(b"\x00" * size)
+
+        # Sentinel: next -> module
+        struct.pack_into("<Q", buf, sentinel_phys, mod_list_va)
+        struct.pack_into("<Q", buf, sentinel_phys + 8, mod_list_va)
+
+        # Module's prev does NOT point back to sentinel (broken)
+        struct.pack_into("<Q", buf, mod_list_phys, sentinel_va)
+        struct.pack_into("<Q", buf, mod_list_phys + 8, 0xFFFF_8880_DEAD_BEEF)
+
+        # Valid name
+        name = b"ext4\x00"
+        buf[mod_base_phys + mod_name_off:mod_base_phys + mod_name_off + len(name)] = name
+
+        dump = _StubDump(data=bytes(buf))
+
+        def va_to_phys(va: int) -> int | None:
+            phys = va - delta
+            return phys if phys >= 0 else None
+
+        result = _scan_for_modules_list(
+            dump, arch, init_task_phys,
+            mod_list_off, mod_name_off,
+            va_to_phys=va_to_phys,
+            va_pa_delta=delta,
+        )
+        assert result is None
+
+    def test_returns_none_for_empty_dump(self) -> None:
+        """Returns None when the dump is too small."""
+        arch = X86_64Arch()
+        dump = _StubDump(data=b"\x00" * 16)
+
+        result = _scan_for_modules_list(
+            dump, arch, init_task_phys=0x200_0000,
+            mod_list_off=16, mod_name_off=24,
+            va_to_phys=lambda va: va - 0xFFFF_8880_0000_0000,
+            va_pa_delta=0xFFFF_8880_0000_0000,
+        )
+        assert result is None
