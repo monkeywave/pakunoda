@@ -38,6 +38,7 @@ from pakunoda.core.constants import (
 )
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.base import Scanner, has_min_metadata_value
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,17 @@ _MAX_RELATIVE_OFFSET = 0x1000_0000  # 256 MB
 # well above config.token_max_length (12) — that config value is used
 # for other validation paths where tighter limits make sense.
 _MAX_TOKEN_BYTE_LEN: int = 31
+
+# Slow-path chunking for _search_region.  The advance STEP is a positive
+# constant, deliberately independent of the region span, so progress is
+# guaranteed for any span (deriving it from the span makes it non-positive
+# for small regions — see TestSearchRegionSlowPathTermination).  Each chunk
+# over-reads by _SLOW_PATH_OVERLAP_BYTES so a token_table (256 tokens,
+# <= 12 bytes each) plus its 512-byte token_index is never split at a
+# chunk boundary.
+_SLOW_PATH_CHUNK_BYTES: int = 4 * 1024 * 1024
+_SLOW_PATH_OVERLAP_BYTES: int = 8192
+_SLOW_PATH_STEP_BYTES: int = _SLOW_PATH_CHUNK_BYTES - _SLOW_PATH_OVERLAP_BYTES
 
 # Kernel-sized num_symbols sanity gate (analogue of KERNEL_BTF_MIN_TOTAL_SIZE).
 # Production Linux kernels export 80k–300k symbols via kallsyms; anything
@@ -257,13 +269,12 @@ class KallsymsScanner(Scanner):
 
         Fast path: scan for token_index (fixed 512-byte structure) via
         mmap.find() at C speed, then reconstruct token_table backward.
-        Slow path: byte-by-byte chunk scanning (original approach).
+        Slow path: overlapping chunk scanning.
 
         When fast_only is True, skip the slow path.  Used for banner-hint
         regions where the fast path is reliable enough and the slow path
         would waste seconds scanning unrelated memory.
         """
-        # --- Fast path: token-index-first search ---
         result = self._search_token_index_fast(
             dump, start, end, arch, config
         )
@@ -273,16 +284,31 @@ class KallsymsScanner(Scanner):
         if fast_only:
             return None
 
-        # --- Slow path: byte-by-byte chunk scanning (fallback) ---
-        chunk_size = min(end - start, 4 * 1024 * 1024)
+        return self._search_region_slow(dump, start, end, arch, config)
 
-        offset = start
-        while offset < end:
-            read_size = min(chunk_size, end - offset)
+    def _search_region_slow(
+        self,
+        dump: MemoryDump,
+        start: int,
+        end: int,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+    ) -> ScanResult | None:
+        """Fallback: overlapping fixed-step chunk scan over [start, end).
+
+        Advances by the constant _SLOW_PATH_STEP_BYTES and over-reads up to
+        _SLOW_PATH_CHUNK_BYTES (clamped to the region end), so progress is
+        guaranteed for any region span, including spans below the overlap.
+        """
+        for offset in range(start, end, _SLOW_PATH_STEP_BYTES):
+            read_size = min(_SLOW_PATH_CHUNK_BYTES, end - offset)
             try:
                 data = dump.read_chunk(offset, read_size)
-            except Exception:
-                offset += chunk_size
+            except OutOfBoundsError:
+                logger.debug(
+                    "kallsyms slow path: chunk at %#x (+%d) unmapped, skipping",
+                    offset, read_size,
+                )
                 continue
 
             result = self._find_token_table_in_chunk(
@@ -290,8 +316,6 @@ class KallsymsScanner(Scanner):
             )
             if result is not None:
                 return result
-
-            offset += chunk_size - 8192  # overlap (must exceed token table size)
 
         return None
 

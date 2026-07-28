@@ -1,0 +1,1509 @@
+{
+  "timestamp": "2026-05-11T13:24:55.631008+00:00",
+  "gt_source": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/plugin_coverage_results/gt_v2/plugin_coverage.json",
+  "pak_source": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/plugin_coverage_results/pakunoda_final10/plugin_coverage.json",
+  "summary": {
+    "total_cells": 168,
+    "both_ok": 141,
+    "both_fail": 25,
+    "pak_only_fail": 2,
+    "gt_only_fail": 0,
+    "gt_ok_rate": 0.8512,
+    "pak_ok_rate": 0.8393,
+    "vol3_bug_count": 25,
+    "isf_defect_count": 2
+  },
+  "comparisons": [
+    {
+      "dump_id": "alma-8_4.18.0-553.16.1.el8_10",
+      "architecture": "x86_64",
+      "kernel_version": "4.18.0-553.16.1.el8_10",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 116,
+          "pak_status": "ok",
+          "pak_rows": 116,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 116,
+          "pak_status": "ok",
+          "pak_rows": 116,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 45,
+          "pak_status": "ok",
+          "pak_rows": 45,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 270,
+          "pak_status": "ok",
+          "pak_rows": 270,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 484,
+          "pak_status": "ok",
+          "pak_rows": 484,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 584,
+          "pak_status": "ok",
+          "pak_rows": 584,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "alma-9_5.14.0-427.el9",
+      "architecture": "x86_64",
+      "kernel_version": "5.14.0-427.el9",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        }
+      ]
+    },
+    {
+      "dump_id": "android-api36_6.6.66-android15",
+      "architecture": "arm64",
+      "kernel_version": "6.6.66-android15-8-gb66429556fb8-ab13070261-4k",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        }
+      ]
+    },
+    {
+      "dump_id": "arch_6.19.10-arch1-1",
+      "architecture": "x86_64",
+      "kernel_version": "unknown",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        }
+      ]
+    },
+    {
+      "dump_id": "centos-7_3.10.0-1160.el7",
+      "architecture": "x86_64",
+      "kernel_version": "3.10.0-1160.el7",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 102,
+          "pak_status": "ok",
+          "pak_rows": 102,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 102,
+          "pak_status": "ok",
+          "pak_rows": 102,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 43,
+          "pak_status": "ok",
+          "pak_rows": 43,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 275,
+          "pak_status": "ok",
+          "pak_rows": 275,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 72,
+          "pak_status": "ok",
+          "pak_rows": 72,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 591,
+          "pak_status": "ok",
+          "pak_rows": 591,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "debian-10_4.19.0-27-amd64",
+      "architecture": "x86_64",
+      "kernel_version": "4.19.0-27-amd64",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 64,
+          "pak_status": "ok",
+          "pak_rows": 65,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 64,
+          "pak_status": "ok",
+          "pak_rows": 4,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 40,
+          "pak_status": "ok",
+          "pak_rows": 40,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 112,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 166,
+          "pak_status": "ok",
+          "pak_rows": 166,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 286,
+          "pak_status": "ok",
+          "pak_rows": 286,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "debian-11_5.10.0-36-amd64",
+      "architecture": "x86_64",
+      "kernel_version": "5.10.0-36-amd64",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 72,
+          "pak_status": "ok",
+          "pak_rows": 72,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 72,
+          "pak_status": "ok",
+          "pak_rows": 72,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 28,
+          "pak_status": "ok",
+          "pak_rows": 28,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 137,
+          "pak_status": "ok",
+          "pak_rows": 137,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 194,
+          "pak_status": "ok",
+          "pak_rows": 194,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 360,
+          "pak_status": "ok",
+          "pak_rows": 360,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "debian-12_6.1.0-28-amd64",
+      "architecture": "x86_64",
+      "kernel_version": "6.1.0-28-amd64",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        }
+      ]
+    },
+    {
+      "dump_id": "debian-12_6.1.0-28-arm64",
+      "architecture": "arm64",
+      "kernel_version": "6.1.0-28-arm64",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 81,
+          "pak_status": "ok",
+          "pak_rows": 81,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 81,
+          "pak_status": "ok",
+          "pak_rows": 81,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 46,
+          "pak_status": "ok",
+          "pak_rows": 1293,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 141,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "pak_only"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 349,
+          "pak_status": "ok",
+          "pak_rows": 349,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 282,
+          "pak_status": "ok",
+          "pak_rows": 282,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "pak_only"
+        }
+      ]
+    },
+    {
+      "dump_id": "fedora-40_6.8.5-301.fc40.aarch64",
+      "architecture": "arm64",
+      "kernel_version": "6.8.5-301.fc40.aarch64",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        }
+      ]
+    },
+    {
+      "dump_id": "fedora-40_6.8.5-301.fc40.x86_64",
+      "architecture": "x86_64",
+      "kernel_version": "6.8.5-301.fc40.x86_64",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        }
+      ]
+    },
+    {
+      "dump_id": "fedora-41_6.11.4-301.fc41.x86_64",
+      "architecture": "x86_64",
+      "kernel_version": "6.11.4-301.fc41.x86_64",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 139,
+          "pak_status": "ok",
+          "pak_rows": 139,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 139,
+          "pak_status": "ok",
+          "pak_rows": 139,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 34,
+          "pak_status": "ok",
+          "pak_rows": 34,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 261,
+          "pak_status": "ok",
+          "pak_rows": 261,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 478,
+          "pak_status": "ok",
+          "pak_rows": 478,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 608,
+          "pak_status": "ok",
+          "pak_rows": 608,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "ok",
+          "gt_rows": 3,
+          "pak_status": "ok",
+          "pak_rows": 3,
+          "verdict": "both_ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "opensuse-leap-15.6_6.4.0-150600.23-default",
+      "architecture": "x86_64",
+      "kernel_version": "6.4.0-150600.23-default",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        }
+      ]
+    },
+    {
+      "dump_id": "opensuse-tumbleweed_6.14.0-1-default",
+      "architecture": "x86_64",
+      "kernel_version": "6.14.0-1-default",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        }
+      ]
+    },
+    {
+      "dump_id": "rocky-9_5.14.0-427.el9",
+      "architecture": "x86_64",
+      "kernel_version": "5.14.0-427.el9",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        }
+      ]
+    },
+    {
+      "dump_id": "ubuntu-18.04_4.15.0-213-generic",
+      "architecture": "x86_64",
+      "kernel_version": "4.15.0-213-generic",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 102,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 102,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 55,
+          "pak_status": "ok",
+          "pak_rows": 55,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 209,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 321,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 509,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "ubuntu-20.04_5.4.0-216-generic",
+      "architecture": "x86_64",
+      "kernel_version": "5.4.0-216-generic",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 110,
+          "pak_status": "ok",
+          "pak_rows": 110,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 110,
+          "pak_status": "ok",
+          "pak_rows": 110,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 55,
+          "pak_status": "ok",
+          "pak_rows": 55,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 367,
+          "pak_status": "ok",
+          "pak_rows": 367,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 675,
+          "pak_status": "ok",
+          "pak_rows": 675,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 782,
+          "pak_status": "ok",
+          "pak_rows": 782,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "ubuntu-22.04-x86_5.15.0-173-generic",
+      "architecture": "x86_64",
+      "kernel_version": "5.15.0-173-generic",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 102,
+          "pak_status": "ok",
+          "pak_rows": 102,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 102,
+          "pak_status": "ok",
+          "pak_rows": 102,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 46,
+          "pak_status": "ok",
+          "pak_rows": 46,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 294,
+          "pak_status": "ok",
+          "pak_rows": 294,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 426,
+          "pak_status": "ok",
+          "pak_rows": 426,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 608,
+          "pak_status": "ok",
+          "pak_rows": 608,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        }
+      ]
+    },
+    {
+      "dump_id": "ubuntu-22.04_5.15.0-131-generic",
+      "architecture": "arm64",
+      "kernel_version": "5.15.0-131-generic",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 102,
+          "pak_status": "ok",
+          "pak_rows": 102,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 102,
+          "pak_status": "ok",
+          "pak_rows": 102,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 53,
+          "pak_status": "ok",
+          "pak_rows": 53,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 199,
+          "pak_status": "ok",
+          "pak_rows": 199,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 437,
+          "pak_status": "ok",
+          "pak_rows": 437,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 393,
+          "pak_status": "ok",
+          "pak_rows": 393,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "ubuntu-24.04-arm64_6.8.0-106-generic",
+      "architecture": "arm64",
+      "kernel_version": "6.8.0-106-generic",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 103,
+          "pak_status": "ok",
+          "pak_rows": 103,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 103,
+          "pak_status": "ok",
+          "pak_rows": 103,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 45,
+          "pak_status": "ok",
+          "pak_rows": 45,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 202,
+          "pak_status": "ok",
+          "pak_rows": 202,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "crash",
+          "gt_rows": 0,
+          "pak_status": "crash",
+          "pak_rows": 0,
+          "verdict": "both_fail"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 448,
+          "pak_status": "ok",
+          "pak_rows": 448,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        }
+      ]
+    },
+    {
+      "dump_id": "ubuntu-24.04_6.8.0-52-generic",
+      "architecture": "x86_64",
+      "kernel_version": "6.8.0-52-generic",
+      "cells": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "gt_status": "ok",
+          "gt_rows": 113,
+          "pak_status": "ok",
+          "pak_rows": 113,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "gt_status": "ok",
+          "gt_rows": 113,
+          "pak_status": "ok",
+          "pak_rows": 113,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "gt_status": "ok",
+          "gt_rows": 45,
+          "pak_status": "ok",
+          "pak_rows": 45,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "gt_status": "ok",
+          "gt_rows": 305,
+          "pak_status": "ok",
+          "pak_rows": 305,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "gt_status": "ok",
+          "gt_rows": 309,
+          "pak_status": "ok",
+          "pak_rows": 309,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "gt_status": "ok",
+          "gt_rows": 752,
+          "pak_status": "ok",
+          "pak_rows": 752,
+          "verdict": "both_ok"
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "gt_status": "ok",
+          "gt_rows": 2,
+          "pak_status": "ok",
+          "pak_rows": 2,
+          "verdict": "both_ok"
+        }
+      ]
+    }
+  ]
+}

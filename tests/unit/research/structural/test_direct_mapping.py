@@ -1,12 +1,21 @@
 """Tests for DirectMappingCalibrator and VA-to-PA translation."""
 from __future__ import annotations
 
-from pakunoda.research.base import ResearchMode
+import struct
+from typing import TYPE_CHECKING
+
+from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.config import PakunodaConfig
+from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.research.base import ResearchContext, ResearchMode, ResearchResult
 from pakunoda.research.structural.direct_mapping import (
-    DirectMappingCalibrator,
     _X86_64_DIRECT_MAP_LO,
+    DirectMappingCalibrator,
     translate_va_to_pa,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class TestDirectMappingCalibrator:
@@ -102,3 +111,44 @@ class TestTranslateVaToPa:
         va = centos7_pob + 0x4000  # 16 KB into direct map
         pa = translate_va_to_pa(va, centos7_pob, "x86_64")
         assert pa == 0x4000
+
+
+class TestSmallDumpSampleStep:
+    """Regression: the sampler clamped its step BEFORE 8-aligning it, so any
+    dump under 1 MiB produced a step of 0 and `range()` raised ValueError.
+    """
+
+    POB = 0xFFFF_8880_0000_0000
+
+    def _run_on_dump(
+        self, data: bytes, tmp_path: Path
+    ) -> list[ResearchResult]:
+        path = tmp_path / "small.raw"
+        path.write_bytes(data)
+        with MemoryDump(path) as dump:
+            context = ResearchContext(
+                dump=dump,
+                arch=X86_64Arch(),
+                config=PakunodaConfig(arch="x86_64"),
+            )
+            return DirectMappingCalibrator().execute(context)
+
+    def test_sub_1mib_dump_does_not_raise(self, tmp_path: Path) -> None:
+        results = self._run_on_dump(bytes(64 * 1024), tmp_path)
+        assert len(results) == 1
+        assert results[0].confidence == 0.0
+
+    def test_sub_1mib_dump_still_samples_planted_pointers(
+        self, tmp_path: Path
+    ) -> None:
+        """An 8-byte step must actually visit the planted direct-map pointers."""
+        data = bytearray(64 * 1024)
+        for i in range(20):
+            phys = 0x1000 + i * 8
+            struct.pack_into("<Q", data, phys, self.POB + phys)
+
+        results = self._run_on_dump(bytes(data), tmp_path)
+
+        assert len(results) == 1
+        assert results[0].metadata.get("page_offset_base") == self.POB
+        assert results[0].confidence > 0.0

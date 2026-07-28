@@ -59,8 +59,10 @@ class DirectMappingCalibrator(ResearchAlgorithmBase):
         candidates: list[tuple[int, int]] = []  # (page_offset_base, physical_addr)
 
         # Sample the dump for direct-map pointers
-        sample_step = max(1, dump_size // (1024 * 128))  # ~128K samples
-        sample_step = (sample_step // 8) * 8  # Align to 8
+        # ~128K samples, 8-aligned.  Clamp AFTER the alignment, not before:
+        # a dump under 1 MiB gives a raw step of 1..7, which `(x // 8) * 8`
+        # floors to 0 and makes range() raise ValueError.
+        sample_step = max(8, (dump_size // (1024 * 128) // 8) * 8)
 
         for phys_addr in range(0, dump_size - 7, sample_step):
             try:

@@ -43,6 +43,7 @@ dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
     "pytest-benchmark>=4.0",
+    "pytest-timeout>=2.1",
     "mypy>=1.0",
     "ruff>=0.1",
     "hypothesis>=6.0",
@@ -60,6 +61,10 @@ packages = ["src/pakunoda"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Bound every test at 5 minutes so a runaway scan loop fails one test loudly
+# instead of blocking the whole suite.  Override with @pytest.mark.timeout(N);
+# disable with @pytest.mark.timeout(0).
+timeout = 300
 markers = [
     "real_dump: requires PAKUNODA_TEST_DUMP env var pointing to a real memory dump",
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",

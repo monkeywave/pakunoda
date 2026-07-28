@@ -13,11 +13,17 @@ from pathlib import Path
 
 import pytest
 
+from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.constants import KALLSYMS_TOKEN_INDEX_SIZE
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.kallsyms_scanner import (
     _MIN_KERNEL_NUM_SYMBOLS,
+    _SLOW_PATH_CHUNK_BYTES,
+    _SLOW_PATH_OVERLAP_BYTES,
+    _SLOW_PATH_STEP_BYTES,
     KallsymsScanner,
     _has_kernel_sized_kallsyms,
 )
@@ -337,8 +343,6 @@ class TestReadAddressTableRelativeBase:
 
     def test_resolves_simple_unsigned_offsets(self) -> None:
         """Non-percpu arch path: addr = relative_base + (u32)offset."""
-        from pakunoda.arch.x86_64 import X86_64Arch
-
         relative_base = 0xFFFF_FFFF_8100_0000
         # All positive offsets (forces fall-through past percpu detection
         # since has_small_positive && has_negative both need to be true).
@@ -361,8 +365,6 @@ class TestReadAddressTableRelativeBase:
     def test_resolves_absolute_percpu_mixed_signs(self) -> None:
         """x86_64 ABSOLUTE_PERCPU path: positive = absolute percpu,
         negative = relative_base - 1 - offset."""
-        from pakunoda.arch.x86_64 import X86_64Arch
-
         relative_base = 0xFFFF_FFFF_8100_0000
         # Real kernels put percpu symbols at the FRONT of kallsyms and
         # text symbols in the middle/tail (sort order).  The validator
@@ -387,8 +389,6 @@ class TestReadAddressTableRelativeBase:
     def test_returns_none_when_relative_base_is_not_kernel_va(self) -> None:
         """If the slot before num_syms doesn't contain a plausible kernel VA,
         the relative branch must fall through (to absolute u64 / u32)."""
-        from pakunoda.arch.x86_64 import X86_64Arch
-
         # Garbage relative_base (below kernel VA threshold) forces fallthrough.
         bad_rb = 0x1234_5678
         offsets = [0x1000] * 32
@@ -405,8 +405,6 @@ class TestReadAddressTableRelativeBase:
         """Documentation test: confirm that resolved addresses are NOT the
         raw int32 offsets.  Pre-fix, this is exactly what shipped to the ISF
         and caused Vol3 pslist to return zero rows (init_task unreachable)."""
-        from pakunoda.arch.x86_64 import X86_64Arch
-
         relative_base = 0xFFFF_FFFF_8260_0000
         offsets = [0x13940, 0x14000, 0x15000] + [0x16000] * 29
         buf, nso = self._build_table(offsets, relative_base, num_syms=len(offsets))
@@ -419,3 +417,127 @@ class TestReadAddressTableRelativeBase:
         assert resolved[0] == 0xFFFF_FFFF_8261_3940
         # And crucially NOT equal to the raw offset it was pre-fix:
         assert resolved[0] != 0x13940
+
+
+class _StubDump:
+    """Minimal MemoryDump stand-in for slow-path chunking tests.
+
+    Only read_chunk is exercised: the caller stubs out the fast path and
+    replaces _find_token_table_in_chunk with a recorder, so the test
+    observes the chunking loop and nothing else.
+    """
+
+    def __init__(self, size: int, unmapped_below: int = 0) -> None:
+        self.size = size
+        self._unmapped_below = unmapped_below
+        self.reads: list[tuple[int, int]] = []
+
+    def read_chunk(self, phys_offset: int, size: int) -> bytes:
+        self.reads.append((phys_offset, size))
+        if phys_offset < self._unmapped_below or phys_offset >= self.size:
+            raise OutOfBoundsError(f"unmapped {phys_offset:#x}")
+        return b"\x00" * size
+
+
+def _run_slow_path(start: int, end: int, dump: _StubDump) -> list[int]:
+    """Drive _search_region's slow path; return the chunk base offsets scanned.
+
+    Stubs the fast path away and swaps the chunk scanner for a recorder, so
+    only the chunking loop is under test.  The scanner is a throwaway
+    instance, so plain attribute assignment needs no monkeypatch cleanup.
+    """
+    scanner = KallsymsScanner()
+    scanned: list[int] = []
+
+    scanner._search_token_index_fast = lambda *_a, **_kw: None  # type: ignore[method-assign]
+    scanner._find_token_table_in_chunk = (  # type: ignore[method-assign]
+        lambda data, base_offset, *_a: scanned.append(base_offset)
+    )
+
+    result = scanner._search_region(
+        dump, start, end, X86_64Arch(), PakunodaConfig(arch="x86_64")
+    )
+    assert result is None
+    return scanned
+
+
+class TestSearchRegionSlowPathTermination:
+    """Regression: the slow path advanced by `min(span, 4 MiB) - 8192`, a step
+    that is zero or negative for any region span <= 8192, so `offset` walked
+    backwards and `offset < end` stayed true forever.
+
+    Such spans are routine — _scan Phase 2 clips each arch scan region against
+    dump.format.physical_ranges() with only an `if scan_start >= scan_end`
+    guard — and one of them hung the whole pytest suite (see
+    TestScanTerminatesOnTruncatedArchRegion).
+    """
+
+    START = 0x0100_0000
+
+    @pytest.mark.parametrize("span", [1, 4452, 8191, 8192, 8193])
+    def test_small_span_terminates_after_one_chunk(self, span: int) -> None:
+        dump = _StubDump(size=self.START + span)
+        scanned = _run_slow_path(self.START, self.START + span, dump)
+
+        assert scanned == [self.START]
+        assert dump.reads == [(self.START, span)]
+
+    def test_large_span_covers_every_byte_with_overlap(self) -> None:
+        # Overlap must exceed token_table (256 tokens) + token_index so a
+        # table straddling a chunk boundary is still seen whole.
+        assert _SLOW_PATH_OVERLAP_BYTES > KALLSYMS_TOKEN_INDEX_SIZE
+
+        span = 10 * 1024 * 1024
+        dump = _StubDump(size=self.START + span)
+        scanned = _run_slow_path(self.START, self.START + span, dump)
+
+        # Three chunks: contiguous, each junction overlapping by exactly
+        # _SLOW_PATH_OVERLAP_BYTES, tail clamped to the region end.
+        assert dump.reads == [
+            (self.START, _SLOW_PATH_CHUNK_BYTES),
+            (self.START + _SLOW_PATH_STEP_BYTES, _SLOW_PATH_CHUNK_BYTES),
+            (
+                self.START + 2 * _SLOW_PATH_STEP_BYTES,
+                span - 2 * _SLOW_PATH_STEP_BYTES,
+            ),
+        ]
+        assert scanned == [off for off, _ in dump.reads]
+
+    def test_unreadable_chunk_still_advances(self) -> None:
+        """An OutOfBoundsError must skip forward, never stall or rewind."""
+        span = 10 * 1024 * 1024
+        dump = _StubDump(size=self.START + span, unmapped_below=self.START + 1)
+        scanned = _run_slow_path(self.START, self.START + span, dump)
+
+        assert [off for off, _ in dump.reads] == [
+            self.START,
+            self.START + _SLOW_PATH_STEP_BYTES,
+            self.START + 2 * _SLOW_PATH_STEP_BYTES,
+        ]
+        # The first chunk raised, so it was never handed to the scanner.
+        assert self.START not in scanned
+
+
+class TestScanTerminatesOnTruncatedArchRegion:
+    """End-to-end regression over a real MemoryDump, no stubbing.
+
+    Reproduces the geometry that hung tests/integration/test_pipeline.py: its
+    16,781,668-byte RAW dump overlaps x86_64 kallsyms region[0] by only 4452
+    bytes.  Uses a sparse file, so it costs milliseconds.
+    """
+
+    def test_scan_returns_on_4452_byte_region(self, tmp_path: Path) -> None:
+        arch = X86_64Arch()
+        region = arch.kallsyms_scan_regions[0]
+        dump_size = region.start + 4452  # == the pipeline fixture's size
+
+        path = tmp_path / "truncated.raw"
+        with path.open("wb") as f:
+            f.truncate(dump_size)
+
+        with MemoryDump(path) as dump:
+            assert len(dump) == dump_size
+            results = KallsymsScanner().scan(
+                dump, arch, PakunodaConfig(arch="x86_64")
+            )
+        assert results == []

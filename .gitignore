@@ -248,3 +248,22 @@ tools/
 paper/
 
 .DS_Store
+
+
+# Ad-hoc post-paper audit scripts and their outputs
+/an*.py
+/mkfig.py
+/agree_table.json
+/audit_isf_metrics.csv
+/fig_metric_audit.png
+/handoff_metric.json
+/timing_table*.json
+/vol3_resolved_*.json
+
+# Superseded plugin-coverage runs; keep only what the paper and
+# run_gt_ablation.py depend on
+experiments/plugin_coverage_results/*/
+!experiments/plugin_coverage_results/gt_v2/
+!experiments/plugin_coverage_results/pakunoda_final10/
+!experiments/plugin_coverage_results/pakunoda_final11/
+!experiments/plugin_coverage_results/gt_ablation/
