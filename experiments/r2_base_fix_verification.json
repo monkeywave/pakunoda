@@ -1,0 +1,171 @@
+{
+  "generated": "2026-07-28",
+  "note": "Before/after symbol agreement for the R2 ARM64 base fixes. The \"after\" ISFs were re-extracted into a session scratchpad and are not retained; this file is the persisted record so the numbers are not orphaned as the review 148/160 was.",
+  "dumps": {
+    "ubuntu-22.04_5.15.0-131-generic": {
+      "arch": "arm64",
+      "status": "fixed",
+      "after_isf_sha256": "349bbc7ec18719e4edd1c129196c7e10981cc53643e1659b32550de0f368ff7b",
+      "before": {
+        "shared": 140923,
+        "gt_total": 201243,
+        "raw_agreement": 0.0,
+        "normalised_agreement": 0.999092,
+        "modal_delta": 1572864,
+        "modal_delta_hex": "0x180000"
+      },
+      "after": {
+        "shared": 140923,
+        "gt_total": 201243,
+        "raw_agreement": 0.999092,
+        "normalised_agreement": 0.999092,
+        "modal_delta": 0,
+        "modal_delta_hex": "0x0"
+      },
+      "key_symbols_after_vs_gt": {
+        "_text": "match",
+        "_stext": "match",
+        "_etext": "match",
+        "init_task": "match",
+        "swapper_pg_dir": "match",
+        "init_mm": "match",
+        "modules": "match",
+        "linux_banner": "match",
+        "init_net": "match",
+        "init_files": "match"
+      }
+    },
+    "debian-12_6.1.0-28-arm64": {
+      "arch": "arm64",
+      "status": "fixed",
+      "after_isf_sha256": "2b71fc1f24363871d30aa8fc2b1fbf386b290f98246668a0cc5fdba53b5a3de5",
+      "before": {
+        "shared": 43831,
+        "gt_total": 147376,
+        "raw_agreement": 0.0,
+        "normalised_agreement": 0.999316,
+        "modal_delta": -65536,
+        "modal_delta_hex": "-0x10000"
+      },
+      "after": {
+        "shared": 43831,
+        "gt_total": 147376,
+        "raw_agreement": 0.99943,
+        "normalised_agreement": 0.99943,
+        "modal_delta": 0,
+        "modal_delta_hex": "0x0"
+      },
+      "key_symbols_after_vs_gt": {
+        "_text": "absent_in_pakunoda",
+        "_stext": "match",
+        "_etext": "match",
+        "init_task": "match",
+        "swapper_pg_dir": "match",
+        "init_mm": "-0x7fff44ce5388",
+        "modules": "-0x93df8",
+        "linux_banner": "match",
+        "init_net": "match",
+        "init_files": "match"
+      }
+    },
+    "ubuntu-24.04-arm64_6.8.0-106-generic": {
+      "arch": "arm64",
+      "status": "fixed",
+      "after_isf_sha256": "8573ef707eeca14de243147627cba81ac41838f9f191a9a598c6a8871a77d6b8",
+      "before": {
+        "shared": 133178,
+        "gt_total": 231787,
+        "raw_agreement": 0.0,
+        "normalised_agreement": 0.999242,
+        "modal_delta": -2013265920,
+        "modal_delta_hex": "-0x78000000"
+      },
+      "after": {
+        "shared": 133178,
+        "gt_total": 231787,
+        "raw_agreement": 0.999242,
+        "normalised_agreement": 0.999242,
+        "modal_delta": 0,
+        "modal_delta_hex": "0x0"
+      },
+      "key_symbols_after_vs_gt": {
+        "_text": "match",
+        "_stext": "match",
+        "_etext": "match",
+        "init_task": "match",
+        "swapper_pg_dir": "match",
+        "init_mm": "match",
+        "modules": "match",
+        "linux_banner": "match",
+        "init_net": "match",
+        "init_files": "match"
+      }
+    },
+    "fedora-40_6.8.5-301.fc40.aarch64": {
+      "arch": "arm64",
+      "status": "open-needs-fix-b",
+      "after_isf_sha256": "d0b93ac64c6f054fb6f7f66e980531c87d365ff5a61183823ef18c67820f7168",
+      "before": {
+        "shared": 132310,
+        "gt_total": 214172,
+        "raw_agreement": 0.0,
+        "normalised_agreement": 0.99941,
+        "modal_delta": -2013265920,
+        "modal_delta_hex": "-0x78000000"
+      },
+      "after": {
+        "shared": 132310,
+        "gt_total": 214172,
+        "raw_agreement": 0.0,
+        "normalised_agreement": 0.99941,
+        "modal_delta": -2013265920,
+        "modal_delta_hex": "-0x78000000"
+      },
+      "key_symbols_after_vs_gt": {
+        "_text": "-0x78000000",
+        "_stext": "-0x78000000",
+        "_etext": "-0x78000000",
+        "init_task": "-0x78000000",
+        "swapper_pg_dir": "-0x78000000",
+        "init_mm": "-0x78000000",
+        "modules": "-0x78000000",
+        "linux_banner": "-0x78000000",
+        "init_net": "-0x78000000",
+        "init_files": "-0x78000000"
+      }
+    },
+    "debian-11_5.10.0-36-amd64": {
+      "arch": "x86_64",
+      "status": "control",
+      "after_isf_sha256": "245fda14d00ec6eb75689c2e1cef6b3cb602dc3289ee8b8ceb8a43e8dc06fe6a",
+      "before": {
+        "shared": 91665,
+        "gt_total": 133917,
+        "raw_agreement": 0.995964,
+        "normalised_agreement": 0.995964,
+        "modal_delta": 0,
+        "modal_delta_hex": "0x0"
+      },
+      "after": {
+        "shared": 91665,
+        "gt_total": 133917,
+        "raw_agreement": 0.995964,
+        "normalised_agreement": 0.995964,
+        "modal_delta": 0,
+        "modal_delta_hex": "0x0"
+      },
+      "key_symbols_after_vs_gt": {
+        "_text": "match",
+        "_stext": "match",
+        "_etext": "match",
+        "init_task": "match",
+        "swapper_pg_dir": "absent_in_pakunoda",
+        "init_mm": "match",
+        "modules": "match",
+        "linux_banner": "match",
+        "init_net": "match",
+        "init_files": "match"
+      }
+    }
+  }
+}

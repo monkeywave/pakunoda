@@ -132,6 +132,21 @@ class ArchDefinition(ABC):
         return self.kernel_text_vaddr_range[0]
 
     @property
+    def kernel_image_va_floor(self) -> int:
+        """Lowest virtual address a statically-linked kernel symbol can occupy.
+
+        Distinct from `kernel_va_range`, which spans every kernel mapping
+        including the linear map and vmalloc. A static kernel symbol lives in
+        the image, so an address below this floor identifies a recovery failure
+        rather than an unusual layout.
+
+        Defaults to the start of the kernel text range, which is correct wherever
+        that range describes the image; architectures whose text range is drawn
+        wider must override.
+        """
+        return self.kernel_text_vaddr_range[0]
+
+    @property
     def default_stext(self) -> int:
         """Default _stext virtual address without KASLR.
 

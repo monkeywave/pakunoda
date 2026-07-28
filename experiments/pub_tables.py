@@ -618,19 +618,19 @@ def _check_coverage_provenance(raw: dict[str, Any], raw_path: Path | None) -> No
 def _aggregate_plugin_coverage(raw: dict[str, Any]) -> dict[str, Any]:
     """Compute plugin-coverage summary statistics from raw per-dump results.
 
-    Excludes the dumps listed in :data:`UNTESTABLE_DUMPS`, and reports which
-    ones and why in ``excluded_dumps`` so a shrunken denominator is visible in
-    the summary instead of having to be inferred from the count.
+    Excludes the dumps listed in :data:`UNTESTABLE_DUMPS` and names them in
+    ``excluded_dumps``, so a shrunken denominator is visible in the summary
+    instead of having to be inferred from the count. Only the ids appear here;
+    the reasons live in :data:`UNTESTABLE_DUMPS` because this summary is a
+    comparison baseline and prose that gets reworded would break it.
     """
     plugin_names: list[str] = raw.get("plugins", [])
     per_dump_results: list[dict[str, Any]] = raw.get("results", [])
 
     testable_dumps = [d for d in per_dump_results if not _is_untestable_dump(d)]
-    excluded_dumps = {
-        d["dump_id"]: UNTESTABLE_DUMPS[d["dump_id"]]
-        for d in per_dump_results
-        if _is_untestable_dump(d)
-    }
+    excluded_dumps = sorted(
+        d["dump_id"] for d in per_dump_results if _is_untestable_dump(d)
+    )
     num_dumps = len(testable_dumps)
 
     # Aggregate per-plugin stats

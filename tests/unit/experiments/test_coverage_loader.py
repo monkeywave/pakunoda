@@ -77,8 +77,14 @@ def test_excluded_dump_is_reported_not_just_dropped() -> None:
         _raw(_dump("alma-8", "ok"), _dump(ANDROID_ID, "crash"))
     )
     assert summary["num_dumps"] == 1
-    assert list(summary["excluded_dumps"]) == [ANDROID_ID]
-    assert summary["excluded_dumps"][ANDROID_ID] == UNTESTABLE_DUMPS[ANDROID_ID]
+    assert summary["excluded_dumps"] == [ANDROID_ID]
+
+
+def test_summary_carries_ids_not_prose() -> None:
+    """The summary is a comparison baseline; reworded prose must not break it."""
+    summary = _aggregate_plugin_coverage(_raw(_dump(ANDROID_ID, "crash")))
+    assert summary["excluded_dumps"] == [ANDROID_ID]
+    assert UNTESTABLE_DUMPS[ANDROID_ID] not in json.dumps(summary)
 
 
 def test_excluded_dump_contributes_no_failures() -> None:

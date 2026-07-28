@@ -63,12 +63,49 @@ class AArch64Arch(ArchDefinition):
 
     @property
     def kallsyms_scan_regions(self) -> tuple[ScanRegion, ...]:
-        return self.btf_scan_regions
+        """All mapped physical memory, bounded by the dump's own ranges.
+
+        This used to reuse `btf_scan_regions`, three 256 MB windows anchored at
+        the DRAM bases various SoCs use. That is adequate for BTF, which is
+        found via those anchors, but it is wrong as a last-resort fallback for
+        kallsyms: measured on `ubuntu-24.04-arm64`, whose DRAM is
+        [0x40000000, 0xbc560000), the live kernel image sits at physical
+        ~0xb10ede38, so the three windows covered 512 MB of a 1989 MB range and
+        missed the top 1.5 GB where the table actually was. The search then fell
+        through to inventing a base.
+
+        The scan loop intersects each region with
+        `dump.format.physical_ranges()`, so declaring one very wide region means
+        "search everything that is actually mapped" and costs nothing on a small
+        dump. This is only reached when the hint-guided Phase 1 has already
+        failed.
+        """
+        return (
+            ScanRegion(
+                start=0x0,
+                end=1 << 40,
+                alignment=4,
+                description="all mapped physical memory",
+            ),
+        )
 
     @property
     def kernel_text_vaddr_range(self) -> tuple[int, int]:
         # VA_BITS=48 layout
         return (0xFFFF_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
+
+    @property
+    def kernel_image_va_floor(self) -> int:
+        """Floor of module and kernel-image space for VA_BITS=48.
+
+        The inherited default would be `kernel_text_vaddr_range[0]`, but that
+        range is deliberately drawn wide enough to include the linear map
+        (PAGE_OFFSET = 0xFFFF_0000_0000_0000) so that pointer-following accepts
+        heap pointers. A *statically linked* symbol cannot be there: it lives at
+        or above MODULES_VADDR = _PAGE_END(48) = 0xFFFF_8000_0000_0000. Using the
+        wide floor let a slab-allocated `mm_struct` be emitted as `init_mm`.
+        """
+        return 0xFFFF_8000_0000_0000
 
     # Known KIMAGE_VADDR values (link-time _text address, no KASLR)
     _KIMAGE_VADDR_CANDIDATES = (
@@ -82,36 +119,55 @@ class AArch64Arch(ArchDefinition):
         """Default _stext for VA_BITS=48, post-6.6 kernel (most common)."""
         return 0xFFFF_8000_8001_0000
 
-    def compute_kaslr_shift(self, symbols: dict[str, int]) -> int:
-        """Compute KASLR shift for ARM64.
+    @property
+    def kaslr_alignment(self) -> int:
+        """ARM64 randomizes the kernel VA at SEGMENT_ALIGN granularity, 64 KiB.
 
-        Tries multiple KIMAGE_VADDR candidates and accepts the first
-        that gives a positive, alignment-valid offset.
+        Not the base class's 2 MiB. ``SEGMENT_ALIGN`` is ``SZ_64K`` on arm64 for
+        4 KiB and 16 KiB page kernels (arch/arm64/include/asm/memory.h), and the
+        real offsets measured in the corpus -- 0x40000 on Debian 12 arm64 and
+        0x180000 on Ubuntu 22.04 arm64 -- are 64 KiB- but not 2 MiB-aligned. A
+        2 MiB test rejects the true shift, and because a rejected shift falls
+        through to zero, the profile is then emitted at its runtime addresses
+        with no indication anything went wrong.
         """
-        alignment = self.kaslr_alignment
+        return 0x1_0000
 
-        # Prefer _text: sits at exactly KIMAGE_VADDR + kaslr_offset
+    def compute_kaslr_shift(self, symbols: dict[str, int]) -> int:
+        """Compute the KASLR shift for ARM64.
+
+        ``_text`` sits at exactly ``KIMAGE_VADDR + kaslr_offset``, but
+        ``KIMAGE_VADDR`` moved between kernel releases, so the link base has to
+        be inferred alongside the offset. Both candidates can yield an
+        arithmetically valid shift for the same address -- they are 0x78000000
+        apart -- which makes the candidate *order* decide the answer. Accepting
+        the first plausible one read a post-6.6 kernel with no KASLR as a
+        pre-6.6 kernel displaced by 0x78000000, and shifted every symbol in the
+        profile down by that amount.
+
+        Resolved by preferring the smallest non-negative shift: the true offset
+        is the least displacement consistent with a known link base. Measured
+        ARM64 offsets are three orders of magnitude below the candidate gap, so
+        the smaller reading is also by far the likelier one.
+        """
         text = symbols.get("_text")
-        if text is not None:
-            for kimage_vaddr in self._KIMAGE_VADDR_CANDIDATES:
-                shift = text - kimage_vaddr
-                if shift == 0:
-                    return 0  # No KASLR
-                if shift > 0 and shift % alignment == 0:
-                    return shift
+        if text is None:
+            # Under CONFIG_KALLSYMS_ALL=n, `_text` is a data symbol and absent
+            # from the table, but `_stext` is the first text symbol and present.
+            stext = symbols.get("_stext")
+            if stext is None:
+                return 0
+            text = stext - self._TEXT_OFFSET
+        return self._smallest_plausible_shift(text)
 
-        # Fallback: use _stext with TEXT_OFFSET correction
-        stext = symbols.get("_stext")
-        if stext is not None:
-            inferred_text = stext - self._TEXT_OFFSET
-            for kimage_vaddr in self._KIMAGE_VADDR_CANDIDATES:
-                shift = inferred_text - kimage_vaddr
-                if shift == 0:
-                    return 0
-                if shift > 0 and shift % alignment == 0:
-                    return shift
-
-        return 0
+    def _smallest_plausible_shift(self, text: int) -> int:
+        """Least non-negative aligned shift across the KIMAGE_VADDR candidates."""
+        shifts = (text - kimage_vaddr for kimage_vaddr in self._KIMAGE_VADDR_CANDIDATES)
+        alignment = self.kaslr_alignment
+        return min(
+            (s for s in shifts if s >= 0 and s % alignment == 0),
+            default=0,
+        )
 
     def mask_pointer(self, value: int) -> int:
         """Canonicalize an ARM64 kernel pointer by reapplying the kernel sign extension.
@@ -152,6 +208,7 @@ class _AArch64WithDRAM(AArch64Arch):
     """AArch64 with DTB-derived DRAM regions overriding defaults."""
 
     def __init__(self, dram_ranges: list[tuple[int, int]]) -> None:
+        self._dram_ranges = tuple(dram_ranges)
         self._dram_regions = tuple(
             ScanRegion(
                 start=start,
@@ -168,4 +225,21 @@ class _AArch64WithDRAM(AArch64Arch):
 
     @property
     def kallsyms_scan_regions(self) -> tuple[ScanRegion, ...]:
-        return self._dram_regions
+        """The full DTB-derived DRAM ranges, not just the first 256 MB of each.
+
+        The truncated windows are the right anchors for BTF, but truncating the
+        kallsyms fallback reintroduces exactly the miss the base class override
+        exists to fix: the live kernel image can sit anywhere in DRAM, measured
+        at physical ~0xb10ede38 on `ubuntu-24.04-arm64`, 1.8 GB into a range
+        ending at 0xbc560000. Using the DTB extents in full is better than the
+        base class's blanket region, because here the true bounds are known.
+        """
+        return tuple(
+            ScanRegion(
+                start=start,
+                end=end,
+                alignment=4,
+                description=f"DTB-derived DRAM {start:#x}-{end:#x} (full)",
+            )
+            for start, end in self._dram_ranges
+        )

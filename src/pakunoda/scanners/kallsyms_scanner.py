@@ -165,6 +165,11 @@ class KallsymsScanner(Scanner):
     ) -> None:
         self._banner_hints = banner_phys_hints or []
         self._btf_hints = btf_phys_hints or []
+        #: Scan-loop state, toggled by `_scan` between its strict and
+        #: last-resort passes. When False, a table whose stored
+        #: `kallsyms_relative_base` is absent or zero is rejected instead of
+        #: being rebased on a guess -- see `_scan` for why that matters.
+        self._allow_inferred_base = True
 
     @property
     def name(self) -> str:
@@ -180,9 +185,43 @@ class KallsymsScanner(Scanner):
         arch: ArchDefinition | None,
         config: PakunodaConfig,
     ) -> list[ScanResult]:
+        """Locate the kallsyms table, preferring a copy that carries its own base.
+
+        A dump routinely contains more than one copy of the kernel image: the
+        live relocated one, and the un-relocated boot image left behind at a
+        lower physical address. They are byte-identical in the offsets, names and
+        num_syms, and differ only in `kallsyms_relative_base` -- zero in the copy
+        that was never relocated. Because hints are visited in ascending physical
+        order, the stale copy is reached first, and rebasing it on a guessed
+        KIMAGE_VADDR produced a whole symbol table shifted off the truth with no
+        diagnostic.
+
+        So make two passes. The first refuses to invent a base, which rejects
+        un-relocated copies and lets the search reach the live image. Only if
+        that finds nothing does the second pass allow the old guessing
+        behaviour, so a dump whose live copy genuinely cannot be found still
+        yields the profile it did before.
+        """
         if arch is None:
             return []
 
+        self._allow_inferred_base = False
+        results = self._scan_for_table(dump, arch, config)
+        if _has_kernel_sized_kallsyms(results):
+            return results
+
+        logger.debug(
+            "No table with a stored relative_base; retrying with inferred bases"
+        )
+        self._allow_inferred_base = True
+        return self._scan_for_table(dump, arch, config)
+
+    def _scan_for_table(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+    ) -> list[ScanResult]:
         # Per-scan cache: _try_decode_symbols is expensive (~3 s per call)
         # and gets invoked repeatedly for the same token_table_phys when
         # multiple banner/BTF hints resolve into the same .rodata region.
@@ -229,6 +268,10 @@ class KallsymsScanner(Scanner):
                         # the broader fallback from finding the real table.
                         if (result.confidence >= 0.6
                                 and _has_kernel_sized_kallsyms([result])):
+                            # Sort as Phase 2 does: callers take results[0], so
+                            # returning hint order here would let a weaker
+                            # earlier hit outrank the one that triggered exit.
+                            results.sort(key=lambda r: r.confidence, reverse=True)
                             return results[:3]
             if _has_kernel_sized_kallsyms(results):
                 break  # kernel-sized table found at this radius — done
@@ -1328,7 +1371,12 @@ class KallsymsScanner(Scanner):
             # On ARM64 with KASLR, relative_base may be 0 (boot relocation
             # not persisted).  Infer it from arch defaults if the offsets
             # look like valid relative values.
-            if candidate_rb == 0 and self._check_address_format(
+            # A stored base of zero is the signature of an *un-relocated* copy
+            # of the kernel image: the boot-time relocation that writes the
+            # runtime `_text` into this slot never ran on it. Guessing a base
+            # here silently adopts that copy, so on the strict pass reject it
+            # and let the hint loop reach the live image instead.
+            if candidate_rb == 0 and self._allow_inferred_base and self._check_address_format(
                 data, rel_table_start, sample_count, endian,
                 "i", 4,
                 lambda v: -_MAX_RELATIVE_OFFSET <= v <= _MAX_RELATIVE_OFFSET,
@@ -1517,7 +1565,10 @@ class KallsymsScanner(Scanner):
         # because boot-time relocations don't persist to .rodata.  If the
         # offsets look valid (monotonically increasing i32), use the arch's
         # default _text address as relative_base.
-        if relative_base is None and num_syms > 0:
+        # Same reasoning as the backward reader: strategies 1-3 failing to find
+        # a stored kernel VA here usually means this copy of the image was never
+        # relocated, not that the base has to be invented.
+        if relative_base is None and num_syms > 0 and self._allow_inferred_base:
             # Check if data contains plausible relative offsets
             sample_n = min(32, num_syms)
             mid_off = (num_syms // 2) * 4

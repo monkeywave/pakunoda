@@ -26,6 +26,11 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.type_store import TypeStore
+from pakunoda.core.constants import MAX_BANNER_HINTS_PER_VERSION
+from pakunoda.core.symbol_invariants import (
+    find_base_disagreements,
+    find_layout_anomalies,
+)
 from pakunoda.data_symbols import synthesize_data_symbols
 from pakunoda.errors import (
     ArchDetectionError,
@@ -277,17 +282,25 @@ class Pipeline:
                     return
 
             # Step 5: Scan for kallsyms
-            # Pass one banner location per unique kernel version so the
-            # scanner searches near the actual kernel load address,
-            # which may be outside the default [16MB, 1GB] region.
-            # Dedup by version to avoid scanning the same region for
-            # duplicate banners of the same kernel.
-            version_hints: dict[str, int] = {}
+            # Pass banner locations per unique kernel version so the scanner
+            # searches near the actual kernel load address, which may be
+            # outside the default [16MB, 1GB] region.
+            #
+            # Keep several offsets per version rather than only the first.
+            # A dump holds many copies of the banner string, and the scan
+            # results arrive in ascending physical order, so keeping just one
+            # systematically anchored on the *lowest* copy -- which is
+            # typically the un-relocated boot image, whose
+            # kallsyms_relative_base is still zero. That bias is what led the
+            # kallsyms scanner to adopt a stale copy and invent a base for it.
+            # Bounded because each hint multiplies the graduated-radius search.
+            version_hints: dict[str, list[int]] = {}
             for sr in result.scan_results:
                 if sr.scanner_name == "linux_banner":
                     ver = str(sr.metadata.get("kernel_version", ""))
-                    if ver not in version_hints:
-                        version_hints[ver] = sr.offset
+                    offsets = version_hints.setdefault(ver, [])
+                    if len(offsets) < MAX_BANNER_HINTS_PER_VERSION:
+                        offsets.append(sr.offset)
             # Use BTF candidate offsets as additional search anchors.
             # On ARM64 with full physical KASLR the canonical .rodata can
             # sit hundreds of MB away from any non-canonical banner copy,
@@ -301,7 +314,9 @@ class Pipeline:
             t0 = time.monotonic()
             try:
                 kallsyms_scanner = KallsymsScanner(
-                    banner_phys_hints=list(version_hints.values()),
+                    banner_phys_hints=[
+                        off for offsets in version_hints.values() for off in offsets
+                    ],
                     btf_phys_hints=btf_phys_hints,
                 )
                 if kallsyms_scanner.can_run(dump, arch):
@@ -424,6 +439,26 @@ class Pipeline:
                     data_syms = synthesize_data_symbols(
                         dump, arch, init_task_result, kaslr_shift, btf_table,
                     )
+                    # The two halves are based independently: kallsyms symbols
+                    # come from `relative_base`, these from a runtime VA less the
+                    # KASLR shift. Where they overlap they must agree, or the
+                    # profile carries two bases and Volatility reads garbage
+                    # through one of them. kallsyms wins the merge below, so a
+                    # disagreement is otherwise resolved silently.
+                    #
+                    # KNOWN GAP: this cannot fire on the case that needs it most.
+                    # It sits behind `if needed:` and behind the `init_task not
+                    # in symbols` guard above, so when kallsyms already supplied
+                    # all five symbols -- at a wrong base, which is precisely the
+                    # defect being hunted -- `needed` is empty, no pointer-
+                    # following runs, and there is nothing to compare against.
+                    # Closing it requires computing the init_task anchor
+                    # unconditionally rather than only as a fallback; that is the
+                    # pipeline reordering tracked as Fix (b) in
+                    # SESSION_HANDOFF_2026-07-28.md.
+                    for anomaly in find_base_disagreements(symbols, data_syms):
+                        result.warnings.append(f"Symbol base disagreement: {anomaly}")
+                        logger.warning("Symbol base disagreement: %s", anomaly)
                     for sym_name, sym_addr in data_syms.items():
                         if sym_name not in symbols:
                             symbols[sym_name] = sym_addr
@@ -455,9 +490,17 @@ class Pipeline:
                 )
                 symbols["linux_banner"] = banner_va
 
+            # Step 5.9: Check the assembled table against the architecture's
+            # memory layout. A uniform base error is invisible from inside the
+            # profile, but an address in the linear map is not: it means a
+            # recovery path returned a heap object instead of a static symbol.
+            assert arch is not None
+            for anomaly in find_layout_anomalies(symbols, arch):
+                result.warnings.append(f"Symbol layout anomaly: {anomaly}")
+                logger.warning("Symbol layout anomaly: %s", anomaly)
+
             # Step 6: Generate ISF (arch guaranteed non-None by _discovery_wave)
             t0 = time.monotonic()
-            assert arch is not None
             assert btf_table is not None
             generator = ISFGenerator(
                 btf_table=btf_table,

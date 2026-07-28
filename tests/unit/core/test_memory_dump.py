@@ -210,6 +210,47 @@ class TestLiMEFormat:
         # Address in segment should work
         assert fmt.physical_to_file_offset(0x8000_0000) == 32
 
+    def test_truncated_capture_is_clamped_to_what_the_file_holds(self) -> None:
+        """A short capture must not advertise memory it does not contain.
+
+        Three dumps in the corpus are truncated by ~4.1 GB each. Reporting the
+        header-declared extent made every scanner believe it had covered memory
+        that was never written, so a search "completed" over a range it never
+        read -- and on fedora-40 aarch64 the live kernel image is in the lost
+        part, which looked like a reconstruction failure rather than a broken
+        acquisition.
+        """
+        header = _make_lime_header(0x4000_0000, 0x4000_0FFF)  # declares 4096 B
+        data = header + b"\xAA" * 256                         # only 256 present
+        fmt = LiMEFormat(data, len(data))
+
+        assert fmt.physical_ranges() == [(0x4000_0000, 0x4000_0100)]
+        assert fmt.physical_to_file_offset(0x4000_00FF) == 32 + 255
+        # Beyond what the file holds must be unmapped, not silently in range.
+        assert fmt.physical_to_file_offset(0x4000_0100) is None
+        assert fmt.physical_to_file_offset(0x4000_0FFF) is None
+
+    def test_untruncated_capture_is_unaffected(self) -> None:
+        header = _make_lime_header(0x1000, 0x10FF)
+        data = header + b"\xAA" * 256
+        assert LiMEFormat(data, len(data)).physical_ranges() == [(0x1000, 0x1100)]
+
+    def test_truncation_stops_parsing_further_segments(self) -> None:
+        """A clamped segment is the last one: there is no data after it."""
+        header1 = _make_lime_header(0x0000, 0x0FFF)   # declares 4096 B
+        header2 = _make_lime_header(0x8000, 0x80FF)
+        data = header1 + b"\x11" * 128 + header2 + b"\x22" * 256
+        fmt = LiMEFormat(data, len(data))
+
+        ranges = fmt.physical_ranges()
+        assert len(ranges) == 1
+        assert ranges[0][0] == 0x0000
+
+    def test_header_with_no_payload_yields_no_segment(self) -> None:
+        header = _make_lime_header(0x1000, 0x1FFF)
+        fmt = LiMEFormat(header, len(header))
+        assert fmt.physical_ranges() == []
+
     def test_phys_end_less_than_phys_start_stops_parsing(self) -> None:
         """The phys_end < phys_start guard must abort header parsing."""
         bad_header = struct.pack(

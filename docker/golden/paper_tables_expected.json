@@ -514,20 +514,60 @@
     }
   },
   "table_plugin_coverage": {
-    "timestamp": "2026-04-29T20:20:13.842395+00:00",
+    "excluded_dumps": [
+      "android-api36_6.6.66-android15"
+    ],
+    "failure_counts_by_class": {
+      "crash": 10,
+      "stack_fail": 8,
+      "symbol_fail": 1
+    },
     "num_dumps": 20,
-    "overall_pass_rate": 0.79375,
-    "total_ok": 127,
-    "total_runs": 160,
+    "overall_pass_rate": 0.88125,
     "per_plugin": {
-      "linux.pslist.PsList": {"ok": 18, "total": 20, "rate": 0.9},
-      "linux.pstree.PsTree": {"ok": 18, "total": 20, "rate": 0.9},
-      "linux.lsmod.Lsmod": {"ok": 18, "total": 20, "rate": 0.9},
-      "linux.bash.Bash": {"ok": 17, "total": 20, "rate": 0.85},
-      "linux.sockstat.Sockstat": {"ok": 14, "total": 20, "rate": 0.7},
-      "linux.mountinfo.MountInfo": {"ok": 16, "total": 20, "rate": 0.8},
-      "linux.lsof.Lsof": {"ok": 16, "total": 20, "rate": 0.8},
-      "linux.check_modules.Check_modules": {"ok": 10, "total": 20, "rate": 0.5}
-    }
+      "linux.bash.Bash": {
+        "ok": 19,
+        "rate": 0.95,
+        "total": 20
+      },
+      "linux.check_modules.Check_modules": {
+        "ok": 10,
+        "rate": 0.5,
+        "total": 20
+      },
+      "linux.lsmod.Lsmod": {
+        "ok": 19,
+        "rate": 0.95,
+        "total": 20
+      },
+      "linux.lsof.Lsof": {
+        "ok": 19,
+        "rate": 0.95,
+        "total": 20
+      },
+      "linux.mountinfo.MountInfo": {
+        "ok": 18,
+        "rate": 0.9,
+        "total": 20
+      },
+      "linux.pslist.PsList": {
+        "ok": 19,
+        "rate": 0.95,
+        "total": 20
+      },
+      "linux.pstree.PsTree": {
+        "ok": 19,
+        "rate": 0.95,
+        "total": 20
+      },
+      "linux.sockstat.Sockstat": {
+        "ok": 18,
+        "rate": 0.9,
+        "total": 20
+      }
+    },
+    "timestamp": "2026-05-18T16:43:49.447604+00:00",
+    "total_ok": 141,
+    "total_runs": 160
   }
 }

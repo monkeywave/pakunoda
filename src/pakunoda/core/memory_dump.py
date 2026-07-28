@@ -88,6 +88,31 @@ class LiMEFormat:
                 break
             data_offset = pos + LIME_HEADER_SIZE
             segment_size = phys_end - phys_start + 1
+
+            # A truncated capture declares more than the file holds. Reporting
+            # the declared extent makes every scanner believe it has covered
+            # memory that is simply not present -- the search then "completes"
+            # over a range it never read, and a missing kernel image looks like
+            # a reconstruction failure. Clamp to what is actually backed, and
+            # say so loudly: this is a property of the acquisition, and callers
+            # need to know their coverage is partial.
+            available = size - data_offset
+            if available < segment_size:
+                logger.warning(
+                    "LiME segment declares phys %#x-%#x (%d bytes) but only %d "
+                    "bytes are present: capture truncated by %d bytes (%.2f GB). "
+                    "Clamping coverage to phys %#x-%#x.",
+                    phys_start, phys_end, segment_size, max(available, 0),
+                    segment_size - available,
+                    (segment_size - available) / 1024**3,
+                    phys_start, phys_start + max(available, 0) - 1,
+                )
+                if available <= 0:
+                    break
+                phys_end = phys_start + available - 1
+                self._segments.append((phys_start, phys_end, data_offset))
+                break
+
             self._segments.append((phys_start, phys_end, data_offset))
             pos = data_offset + segment_size
             logger.debug(

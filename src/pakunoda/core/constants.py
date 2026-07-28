@@ -104,3 +104,13 @@ ISF_FORMAT_VERSION: str = "6.2.0"
 PAGE_SIZE_4K: int = 4096
 PAGE_SIZE_16K: int = 16384
 PAGE_SIZE_64K: int = 65536
+
+#: Banner locations passed to the kallsyms scanner per unique kernel version.
+#:
+#: A dump holds many copies of the banner string (the boot image, the live
+#: image, the printk ring buffer, page-cached /proc/version). Scan results
+#: arrive in ascending physical order, so keeping only the first anchored the
+#: kallsyms search on the lowest copy -- typically the un-relocated boot image,
+#: whose kallsyms_relative_base is still zero. Bounded because each hint
+#: multiplies the graduated-radius search.
+MAX_BANNER_HINTS_PER_VERSION: int = 4
