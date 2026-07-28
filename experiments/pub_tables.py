@@ -16,6 +16,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from run_plugin_coverage import classify_failure
+
 
 _json_cache: dict[Path, dict[str, Any] | None] = {}
 
@@ -465,6 +467,12 @@ def table_baselines(results_dir: Path) -> str:
 #: which previously let a stale summary from an earlier corpus be published.
 EXPECTED_COVERAGE_DUMPS = 20
 
+#: Coverage run the paper's tables are built from. Named explicitly because the
+#: results directory accumulates one subdirectory per run, while the top-level
+#: ``plugin_coverage.json`` is a stale 2026-04-30 artifact from an older corpus
+#: (86/160) that the candidate search would otherwise silently prefer.
+CANONICAL_COVERAGE_RUN = "pakunoda_final11"
+
 
 def _load_plugin_coverage_summary(
     results_dir: Path,
@@ -488,9 +496,16 @@ def _load_plugin_coverage_summary(
     Raises:
         ValueError: on any of the strict conditions above.
     """
+    # An explicitly-passed directory wins; otherwise only the canonical run is
+    # accepted. The top-level plugin_coverage.json is deliberately NOT a
+    # fallback: it is a stale 2026-04-30 artifact reporting 86/160, and it
+    # passes every strict gate below (num_dumps is 20 and its provenance is
+    # uniform), so treating it as a fallback meant a renamed or missing
+    # canonical run would silently publish 86/160 instead of raising.
+    coverage_root = results_dir.parent / "plugin_coverage_results"
     raw_candidates = [
         results_dir / "plugin_coverage.json",
-        results_dir.parent / "plugin_coverage_results" / "plugin_coverage.json",
+        coverage_root / CANONICAL_COVERAGE_RUN / "plugin_coverage.json",
     ]
     raw: dict[str, Any] | None = None
     raw_path: Path | None = None
@@ -502,7 +517,7 @@ def _load_plugin_coverage_summary(
 
     summary_candidates = [
         results_dir / "plugin_coverage_summary.json",
-        results_dir.parent / "plugin_coverage_results" / "plugin_coverage_summary.json",
+        coverage_root / CANONICAL_COVERAGE_RUN / "plugin_coverage_summary.json",
     ]
     frozen: dict[str, Any] | None = None
     frozen_path: Path | None = None
@@ -603,18 +618,19 @@ def _check_coverage_provenance(raw: dict[str, Any], raw_path: Path | None) -> No
 def _aggregate_plugin_coverage(raw: dict[str, Any]) -> dict[str, Any]:
     """Compute plugin-coverage summary statistics from raw per-dump results.
 
-    Excludes dumps where the format prevents Vol3 from running at all
-    (e.g., raw-format Android dumps that require ``--single-location``).
+    Excludes the dumps listed in :data:`UNTESTABLE_DUMPS`, and reports which
+    ones and why in ``excluded_dumps`` so a shrunken denominator is visible in
+    the summary instead of having to be inferred from the count.
     """
     plugin_names: list[str] = raw.get("plugins", [])
     per_dump_results: list[dict[str, Any]] = raw.get("results", [])
 
-    # Exclude dumps where Vol3 cannot run regardless of ISF quality
-    # (raw-format dumps that need --single-location, known Vol3 crashes)
-    testable_dumps = [
-        d for d in per_dump_results
-        if not _is_untestable_dump(d)
-    ]
+    testable_dumps = [d for d in per_dump_results if not _is_untestable_dump(d)]
+    excluded_dumps = {
+        d["dump_id"]: UNTESTABLE_DUMPS[d["dump_id"]]
+        for d in per_dump_results
+        if _is_untestable_dump(d)
+    }
     num_dumps = len(testable_dumps)
 
     # Aggregate per-plugin stats
@@ -640,6 +656,17 @@ def _aggregate_plugin_coverage(raw: dict[str, Any]) -> dict[str, Any]:
 
     overall_pass_rate = total_ok / total_runs if total_runs > 0 else 0.0
 
+    # Failures grouped by class. ``stack_fail`` cells fail identically under
+    # dwarf2json ground truth, so keeping them separate from ``symbol_fail``
+    # (the class attributable to reconstruction) is what lets the paper state
+    # which shortfalls are its own.
+    failure_counts: dict[str, int] = {}
+    for dump in testable_dumps:
+        for run in dump.get("plugin_runs", []):
+            status = _run_failure_class(run)
+            if status:
+                failure_counts[status] = failure_counts.get(status, 0) + 1
+
     return {
         "timestamp": raw.get("timestamp", ""),
         "num_dumps": num_dumps,
@@ -647,17 +674,57 @@ def _aggregate_plugin_coverage(raw: dict[str, Any]) -> dict[str, Any]:
         "total_ok": total_ok,
         "total_runs": total_runs,
         "per_plugin": per_plugin,
+        "excluded_dumps": excluded_dumps,
+        # Named distinctly from the raw report's ``failures_by_class``, which
+        # maps a class to the list of failing cells rather than to a count.
+        "failure_counts_by_class": dict(sorted(failure_counts.items())),
     }
 
 
-def _is_untestable_dump(dump: dict[str, Any]) -> bool:
-    """Return True if a dump cannot be tested by Vol3 regardless of ISF.
+def _run_failure_class(run: dict[str, Any]) -> str:
+    """Return the failure class of one plugin run, or "" if it succeeded.
 
-    Android raw-format dumps require --single-location and Vol3 crashes
-    on them regardless of ISF quality.
+    Reports whose rows predate the ``stack_fail``/``symbol_fail`` taxonomy carry
+    a bare ``crash`` for every failure. Because ``classify_failure`` is a pure
+    function of the recorded stderr, it can be re-applied here to recover the
+    split for the already-committed runs, instead of the paper having to wait on
+    a full re-run of the corpus to obtain it.
     """
-    dump_id = dump.get("dump_id", "")
-    return "android" in dump_id.lower()
+    status = run.get("status", "")
+    if not status or status == "ok":
+        return ""
+    if status != "crash":
+        return status
+    refined, _cause = classify_failure(run.get("stderr", ""))
+    return refined
+
+
+#: Dumps excluded from the coverage denominator, each with the reason stated so
+#: the exclusion is auditable rather than inferred.
+#:
+#: This was previously a substring test for "android", which was silent (no
+#: record of what it dropped), wrong about the reason (the stated cause was
+#: raw-format incompatibility, but ``run_plugin_coverage`` does pass
+#: ``--single-location`` for ``.raw``), and would have swallowed a *working*
+#: future Android dump along with the broken one.
+UNTESTABLE_DUMPS: dict[str, str] = {
+    "android-api36_6.6.66-android15": (
+        "Not a physical memory image: the file is an Android emulator (QEMU "
+        "savevm) compressed snapshot with a trailing RAMBlock index, carrying "
+        "no linux_banner and no swapper/0. Its committed ISF was produced by "
+        "an external btf2json run against a live /proc/kallsyms, not by this "
+        "pipeline, so no row for it can be described as a reconstruction."
+    ),
+}
+
+
+def _is_untestable_dump(dump: dict[str, Any]) -> bool:
+    """Return True if a dump is excluded from the coverage denominator.
+
+    Matches ``dump_id`` exactly against :data:`UNTESTABLE_DUMPS` so that adding
+    a dump whose id merely resembles an excluded one cannot silently drop it.
+    """
+    return dump.get("dump_id", "") in UNTESTABLE_DUMPS
 
 
 def generate_paper_tables_json(results_dir: Path) -> dict[str, Any]:

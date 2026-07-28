@@ -56,10 +56,43 @@ _ARM64_VOL3_AVAILABLE: bool = ARM64_VOL3_PATH.exists()
 
 DEFAULT_TIMEOUT = 300
 
+#: Characters of stderr kept inline in the JSON report. The untruncated text
+#: always goes to a sidecar file, so this is only the excerpt a reader sees in
+#: the row. Kept from the *tail*: a Vol3 traceback names the failing symbol and
+#: the exception class on its last lines.
+STDERR_EXCERPT_CHARS = 1000
+
+#: Substrings identifying a failure during automagic / layer stacking, i.e.
+#: before the plugin was ever invoked. Vol3 reports these as an ordinary
+#: non-zero exit, indistinguishable from a plugin crash without this check.
+_STACK_FAIL_MARKERS = (
+    "framework.automagic",
+    "automagic/linux.py",
+    "No suitable Linux banner",
+    "kernel.layer_name",
+    "kernel.symbol_table_name",
+)
+
+#: Vol3's wording when a plugin asks the symbol table for a name the ISF does
+#: not define. This is the one failure class attributable to the profile.
+_SYMBOL_FAIL_MARKER = "Unknown symbol:"
+
 
 # ---------------------------------------------------------------------------
 # Data structures
 # ---------------------------------------------------------------------------
+
+
+#: Vol3 invocation outcomes. ``crash`` is reserved for a plugin that ran and
+#: then failed. ``stack_fail`` and ``symbol_fail`` name the two failure classes
+#: that belong to different owners -- an address-layer/automagic defect no
+#: profile can fix, and a missing symbol that is a profile defect -- so a report
+#: can attribute them separately. Without that split, one stacker bug on one
+#: dump contributed eight indistinguishable "plugin failures", 42% of the
+#: headline failure count.
+PluginStatus = Literal[
+    "ok", "crash", "empty", "timeout", "n_a", "stack_fail", "symbol_fail"
+]
 
 
 @dataclass(frozen=True)
@@ -71,7 +104,14 @@ class PluginRun:
     returncode: int
     stderr: str
     elapsed_s: float
-    status: Literal["ok", "crash", "empty", "timeout", "n_a"]
+    status: PluginStatus
+    #: Short machine-readable cause when the run failed: the unresolved symbol
+    #: name for ``symbol_fail``, the exception class otherwise. Empty on success.
+    failure_detail: str = ""
+    #: Sidecar holding untruncated stderr, relative to the report directory.
+    #: The inline ``stderr`` excerpt is capped, and capping it from the front
+    #: previously discarded the exception class of 17 of 19 failures.
+    stderr_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -150,7 +190,9 @@ def _make_run(
     returncode: int,
     stderr: str,
     elapsed_s: float,
-    status: Literal["ok", "crash", "empty", "timeout", "n_a"],
+    status: PluginStatus,
+    failure_detail: str = "",
+    stderr_path: str = "",
 ) -> PluginRun:
     """Construct a PluginRun with a consistent interface."""
     return PluginRun(
@@ -160,7 +202,91 @@ def _make_run(
         stderr=stderr,
         elapsed_s=elapsed_s,
         status=status,
+        failure_detail=failure_detail,
+        stderr_path=stderr_path,
     )
+
+
+def _unresolved_symbol(stderr: str) -> str:
+    """Return the symbol name Vol3 could not resolve, or an empty string."""
+    for line in stderr.splitlines():
+        _, marker, tail = line.partition(_SYMBOL_FAIL_MARKER)
+        if marker:
+            return tail.strip()
+    return ""
+
+
+def _exception_class(stderr: str) -> str:
+    """Return the exception class named on the last traceback line, if any.
+
+    Scans from the end because that is where Python names the exception, and
+    because the CLI's friendly wrappers print prose above the traceback.
+
+    Warning categories are skipped so that ``check_modules``, which emits a
+    ``FutureWarning`` about its own rename on every invocation, is not reported
+    as having failed because of the deprecation shim. Note the default
+    ``warnings`` format is ``<file>:<lineno>: <Category>: <message>``, whose head
+    is a path and is already rejected as such; the explicit check covers the
+    bare ``<Category>: <message>`` form produced when a warning is logged rather
+    than formatted by that default.
+    """
+    for line in reversed(stderr.splitlines()):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(('File "', "Traceback")):
+            continue
+        head, marker, _ = stripped.partition(":")
+        if not marker or not head or " " in head or not head[0].isupper():
+            continue
+        if head.endswith("Warning"):
+            continue
+        return head
+    return ""
+
+
+#: Vol3's CLI catches several exception families and prints prose instead of a
+#: traceback, so for those the prose is the only diagnostic available. Prefixes
+#: are kept short enough to also match the head-truncated stderr stored in
+#: pre-2026-07-28 reports, where "...unable to read a requested page" was cut
+#: after "read".
+_CLI_MESSAGE_CAUSES: tuple[tuple[str, str], ...] = (
+    ("Volatility was unable to read", "unreadable page"),
+    ("Volatility experienced a layer-related issue", "layer error"),
+    ("Volatility experienced a symbol-related issue", "symbol error"),
+    ("Unable to validate the plugin requirements", "unsatisfied requirements"),
+)
+
+
+def _failure_cause(stderr: str) -> str:
+    """Return a short cause: the exception class, else Vol3's CLI wording."""
+    exception_class = _exception_class(stderr)
+    if exception_class:
+        return exception_class
+    for prefix, cause in _CLI_MESSAGE_CAUSES:
+        if prefix in stderr:
+            return cause
+    return ""
+
+
+def classify_failure(stderr: str) -> tuple[PluginStatus, str]:
+    """Attribute a non-zero Vol3 exit to a failure class and a short cause.
+
+    Ordered most-specific first: an unresolved symbol is a profile defect and
+    names itself, so it wins over the automagic markers that a symbol error
+    raised inside the stacker would also match.
+    """
+    symbol = _unresolved_symbol(stderr)
+    if symbol:
+        return "symbol_fail", symbol
+    if any(marker in stderr for marker in _STACK_FAIL_MARKERS):
+        return "stack_fail", _failure_cause(stderr)
+    return "crash", _failure_cause(stderr)
+
+
+def _write_stderr_sidecar(sink: Path, stderr: str) -> str:
+    """Persist untruncated *stderr* and return its report-relative path."""
+    sink.parent.mkdir(parents=True, exist_ok=True)
+    sink.write_text(stderr, encoding="utf-8")
+    return f"{sink.parent.name}/{sink.name}"
 
 
 def run_vol3_plugin(
@@ -169,8 +295,15 @@ def run_vol3_plugin(
     plugin: str,
     arch: str,
     timeout: int = DEFAULT_TIMEOUT,
+    stderr_sink: Path | None = None,
 ) -> PluginRun:
-    """Run a single Vol3 plugin and return the structured result."""
+    """Run a single Vol3 plugin and return the structured result.
+
+    Args:
+        stderr_sink: When given, untruncated stderr is written here and its
+            path recorded on the result. The inline excerpt is capped, so
+            without a sink a long traceback is not fully recoverable.
+    """
     cmd = _build_vol3_command(isf_dir, dump_path, plugin, arch)
 
     t0 = time.monotonic()
@@ -187,28 +320,42 @@ def run_vol3_plugin(
         stderr_filtered = "\n".join(
             line for line in result.stderr.splitlines()
             if not line.strip().startswith("Progress:")
-        ).strip()[:1000]
+        ).strip()
+        # Keep the tail: the exception class and the failing symbol are on the
+        # last lines, and a head-anchored cap discarded both.
+        stderr_excerpt = stderr_filtered[-STDERR_EXCERPT_CHARS:]
 
         if result.returncode != 0:
+            status, failure_detail = classify_failure(stderr_filtered)
+            # Sidecar only on failure: a successful run's stderr is warnings
+            # (check_modules warns about its own rename on every invocation),
+            # and recording a stderr_path on an ok row advertises an error
+            # artifact for a run that succeeded.
+            stderr_path = (
+                _write_stderr_sidecar(stderr_sink, stderr_filtered)
+                if stderr_sink and stderr_filtered
+                else ""
+            )
             return _make_run(
                 plugin,
                 row_count=0,
                 returncode=result.returncode,
-                stderr=stderr_filtered,
+                stderr=stderr_excerpt,
                 elapsed_s=elapsed,
-                status="crash",
+                status=status,
+                failure_detail=failure_detail,
+                stderr_path=stderr_path,
             )
 
         row_count = _count_output_rows(result.stdout)
-        status: Literal["ok", "empty"] = "ok" if row_count > 0 else "empty"
 
         return _make_run(
             plugin,
             row_count=row_count,
             returncode=0,
-            stderr=stderr_filtered,
+            stderr=stderr_excerpt,
             elapsed_s=elapsed,
-            status=status,
+            status="ok" if row_count > 0 else "empty",
         )
 
     except subprocess.TimeoutExpired:
@@ -342,8 +489,14 @@ def evaluate_dump(
     plugins: list[str],
     timeout: int,
     isf_suffix: str = ".isf.json",
+    stderr_dir: Path | None = None,
 ) -> DumpResult:
-    """Run all plugins against one dump, returning aggregated results."""
+    """Run all plugins against one dump, returning aggregated results.
+
+    Args:
+        stderr_dir: Directory for per-run untruncated stderr sidecars. Omit to
+            keep only the capped inline excerpt.
+    """
     # Vol3 expects ISFs under a <symbols_dir>/linux/ directory.
     tmp_dir = Path(tempfile.mkdtemp(prefix="vol3_symbols_"))
     linux_dir = tmp_dir / "linux"
@@ -356,12 +509,19 @@ def evaluate_dump(
         # Parallel execution caused non-deterministic "database is locked"
         # crashes that masked real ISF issues.
         for plugin in plugins:
+            sink = (
+                stderr_dir / f"{entry.dump_id}__{plugin}.stderr.txt"
+                if stderr_dir is not None
+                else None
+            )
             run = run_vol3_plugin(
                 tmp_dir, entry.dump_path, plugin, entry.architecture, timeout,
+                stderr_sink=sink,
             )
+            cause = f" [{run.failure_detail}]" if run.failure_detail else ""
             print(
                 f"  {entry.dump_id} | {run.plugin} ... "
-                f"{run.status} ({run.row_count} rows, {run.elapsed_s:.1f}s)",
+                f"{run.status}{cause} ({run.row_count} rows, {run.elapsed_s:.1f}s)",
                 file=sys.stderr,
             )
             runs.append(run)
@@ -385,17 +545,25 @@ def evaluate_dump(
 # ---------------------------------------------------------------------------
 
 
+#: LaTeX rendering per failure class. Distinguishing ``stack_fail`` in the table
+#: is the whole point of the class: those cells fail identically under
+#: dwarf2json ground truth, so rendering them as an ordinary crash overstates
+#: what the reconstructed profile got wrong.
+_STATUS_CELLS: dict[str, str] = {
+    "empty": r"\textcolor{orange}{0}",
+    "crash": r"\ding{55}",
+    "symbol_fail": r"\ding{55}",
+    "stack_fail": r"\textit{stack}",
+    "timeout": r"\textit{T/O}",
+    "n_a": r"\textit{n/a}",
+}
+
+
 def _status_cell(run: PluginRun) -> str:
     """Render a table cell for a plugin run."""
     if run.status == "ok":
         return str(run.row_count)
-    if run.status == "empty":
-        return r"\textcolor{orange}{0}"
-    if run.status == "crash":
-        return r"\ding{55}"
-    if run.status == "timeout":
-        return r"\textit{T/O}"
-    return r"\textit{n/a}"
+    return _STATUS_CELLS.get(run.status, r"\textit{n/a}")
 
 
 def _short_plugin_name(plugin: str) -> str:
@@ -443,7 +611,8 @@ def emit_latex_table(results: list[DumpResult], plugins: list[str]) -> str:
         "\\centering\n"
         "\\caption{Volatility~3 plugin coverage using Pakunoda-generated ISFs. "
         "Cells show output row count; "
-        "\\ding{55} = plugin crash; \\textit{T/O} = timeout.}\n"
+        "\\ding{55} = plugin failure; \\textit{stack} = address-layer stacking "
+        "failed before the plugin ran; \\textit{T/O} = timeout.}\n"
         "\\label{tab:plugin-coverage}\n"
         f"\\begin{{tabular}}{{{col_spec}}}\n"
         "\\toprule\n"
@@ -463,6 +632,52 @@ def emit_latex_table(results: list[DumpResult], plugins: list[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def summarise_failures(results: list[DumpResult]) -> dict[str, list[str]]:
+    """Group every non-ok run by failure class, for attribution.
+
+    Returns ``status -> ["<dump> | <plugin> | <cause>", ...]``, so a report
+    states *why* each cell failed rather than only how many did.
+    """
+    grouped: dict[str, list[str]] = {}
+    for dr in results:
+        for run in dr.plugin_runs:
+            if run.status == "ok":
+                continue
+            cause = run.failure_detail or "cause not extracted"
+            grouped.setdefault(run.status, []).append(
+                f"{dr.dump_id} | {_short_plugin_name(run.plugin)} | {cause}"
+            )
+    return {status: sorted(lines) for status, lines in sorted(grouped.items())}
+
+
+def emit_failure_inventory(results: list[DumpResult]) -> str:
+    """Render the failure inventory as Markdown, grouped by failure class."""
+    grouped = summarise_failures(results)
+    total = sum(len(dr.plugin_runs) for dr in results)
+    failed = sum(len(lines) for lines in grouped.values())
+
+    lines = [
+        "# Plugin-coverage failure inventory",
+        "",
+        f"Generated {utc_timestamp()} from {len(results)} dump(s); "
+        f"{failed} of {total} run(s) did not return rows.",
+        "",
+        "`stack_fail` = automagic/layer stacking failed before the plugin ran, "
+        "so no profile can fix it. `symbol_fail` = the ISF lacks a symbol the "
+        "plugin requires, the one class attributable to reconstruction. "
+        "`crash` = the plugin ran and then failed.",
+        "",
+    ]
+    for status, entries in grouped.items():
+        lines.append(f"## {status} ({len(entries)})")
+        lines.append("")
+        lines.append("| dump | plugin | cause |")
+        lines.append("|---|---|---|")
+        lines.extend(f"| {entry} |" for entry in entries)
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
 def results_to_dict(results: list[DumpResult]) -> dict[str, Any]:
     """Serialise results to a JSON-friendly dict."""
     return {
@@ -470,6 +685,7 @@ def results_to_dict(results: list[DumpResult]) -> dict[str, Any]:
         "num_dumps": len(results),
         "plugins": PLUGINS,
         "results": [asdict(dr) for dr in results],
+        "failures_by_class": summarise_failures(results),
     }
 
 
@@ -576,10 +792,13 @@ def main() -> None:
             file=sys.stderr,
         )
 
+    stderr_dir = output_dir / "stderr"
     results: list[DumpResult] = []
     for entry in entries:
         print(f"\nEvaluating {entry.dump_id} ...", file=sys.stderr)
-        dr = evaluate_dump(entry, plugins, args.timeout, args.isf_suffix)
+        dr = evaluate_dump(
+            entry, plugins, args.timeout, args.isf_suffix, stderr_dir=stderr_dir,
+        )
         results.append(dr)
 
     # Write JSON report
@@ -598,13 +817,26 @@ def main() -> None:
     )
     print(f"LaTeX table: {latex_path}", file=sys.stderr)
 
+    # Write the failure inventory, so every non-ok cell is named alongside the
+    # pass rate rather than left as an anonymous count.
+    inventory_path = output_dir / "failure_inventory.md"
+    inventory_path.write_text(emit_failure_inventory(results), encoding="utf-8")
+    print(f"Failure inventory: {inventory_path}", file=sys.stderr)
+
     # Print summary to stdout
     total_runs = sum(len(dr.plugin_runs) for dr in results)
     ok_runs = sum(
         1 for dr in results for r in dr.plugin_runs if r.status == "ok"
     )
-    print(f"\nPlugin coverage: {ok_runs}/{total_runs} ok "
-          f"({ok_runs / total_runs * 100:.1f}%)" if total_runs > 0 else "")
+    if total_runs == 0:
+        print("\nPlugin coverage: no runs executed.")
+        return
+    print(
+        f"\nPlugin coverage: {ok_runs}/{total_runs} ok "
+        f"({ok_runs / total_runs * 100:.1f}%)"
+    )
+    for status, entries in summarise_failures(results).items():
+        print(f"  {status}: {len(entries)}")
 
 
 if __name__ == "__main__":

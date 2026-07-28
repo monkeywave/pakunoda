@@ -117,7 +117,12 @@ if [[ ! -f "${RESULTS_DIR}/cv.json" ]]; then
     exit 1
 fi
 
-PLUGIN_COV="${SCRIPT_DIR}/experiments/plugin_coverage_results/plugin_coverage.json"
+# Canonical coverage run, read from pub_tables so the name lives in exactly one
+# place. The top-level plugin_coverage.json beside it is a stale 2026-04-30
+# artifact from an older corpus and is deliberately not a fallback.
+COVERAGE_RUN="$(cd "${SCRIPT_DIR}/experiments" && python3 -c \
+    'import pub_tables; print(pub_tables.CANONICAL_COVERAGE_RUN)')"
+PLUGIN_COV="${SCRIPT_DIR}/experiments/plugin_coverage_results/${COVERAGE_RUN}/plugin_coverage.json"
 if [[ -f "${PLUGIN_COV}" ]]; then
     echo "  Plugin coverage data found: ${PLUGIN_COV}"
 else
