@@ -1,0 +1,99 @@
+"""Anonymous-aggregate flattening for ISF type definitions.
+
+Volatility 3 hoists members marked ``"anonymous": true`` into their parent's
+namespace at absolute offsets when it loads a profile, recursively and to any
+depth (``Version8Format._reduce_fields``). Any code that reasons about a
+profile's layout outside Volatility has to do the same, or a legitimately
+nested profile appears to have no ``task_struct.comm`` at all -- which is how a
+mis-selected donor profile can score well on a field-agreement metric while
+being useless for process enumeration.
+
+Kernels built with randstruct-style layout randomisation wrap most of
+``task_struct`` in exactly such an anonymous member, so this is the common case
+for pre-BTF distribution profiles rather than an exotic one.
+
+This mirrors Volatility's semantics deliberately. The evaluation harness reads
+its offsets from Volatility itself (see ``experiments/isf_flatten.py``); this
+module exists because ``volatility3`` is an optional dependency and the
+fallback-profile probe runs in the production path. A unit test pins the two
+implementations against each other on a real nested profile so they cannot
+drift apart.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping
+from typing import Any
+
+# Depth cap guarding against a malformed or cyclic profile. Volatility itself
+# recurses unbounded and trusts the ISF; real nesting is one or two levels.
+DEFAULT_MAX_DEPTH = 8
+
+
+def flatten_isf_fields(
+    user_types: Mapping[str, Any],
+    struct_name: str,
+    *,
+    max_depth: int = DEFAULT_MAX_DEPTH,
+) -> dict[str, dict[str, Any]]:
+    """Return a struct's members keyed by name, at offsets relative to it.
+
+    Anonymous aggregate members are replaced by their own members, whose
+    offsets are rebased onto the outer struct. Named members are returned
+    unchanged apart from that rebasing.
+
+    Returns an empty dict when the struct is absent or malformed, so callers
+    can treat "no such field" and "no such struct" alike -- both mean the
+    profile cannot describe the layout being asked about.
+    """
+    struct = user_types.get(struct_name)
+    if not isinstance(struct, dict):
+        return {}
+    fields = struct.get("fields")
+    if not isinstance(fields, dict):
+        return {}
+    return dict(_reduce_fields(user_types, fields, 0, max_depth))
+
+
+def _reduce_fields(
+    user_types: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    parent_offset: int,
+    depth: int,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Yield (name, member) pairs with anonymous aggregates hoisted."""
+    for name, member in fields.items():
+        if not isinstance(member, dict):
+            continue
+        offset = parent_offset + _member_offset(member)
+        inner = _anonymous_members(user_types, member) if depth > 0 else None
+        if inner is None:
+            yield name, {**member, "offset": offset}
+        else:
+            yield from _reduce_fields(user_types, inner, offset, depth - 1)
+
+
+def _member_offset(member: Mapping[str, Any]) -> int:
+    """A member's own offset, defaulting to 0 exactly as Volatility does."""
+    offset = member.get("offset", 0)
+    return offset if isinstance(offset, int) else 0
+
+
+def _anonymous_members(
+    user_types: Mapping[str, Any], member: Mapping[str, Any]
+) -> Mapping[str, Any] | None:
+    """Members of an anonymous aggregate, or None if this is not one."""
+    if not member.get("anonymous", False):
+        return None
+    descriptor = member.get("type")
+    if not isinstance(descriptor, dict):
+        return None
+    type_name = descriptor.get("name")
+    if not isinstance(type_name, str):
+        return None
+    subtype = user_types.get(type_name)
+    if not isinstance(subtype, dict):
+        return None
+    fields = subtype.get("fields")
+    return fields if isinstance(fields, dict) else None
+

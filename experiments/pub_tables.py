@@ -460,41 +460,144 @@ def table_baselines(results_dir: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _load_plugin_coverage_summary(results_dir: Path) -> dict[str, Any] | None:
+#: Number of dumps the paper's plugin-coverage table is expected to report on.
+#: A mismatch means the results directory is not the corpus the text describes,
+#: which previously let a stale summary from an earlier corpus be published.
+EXPECTED_COVERAGE_DUMPS = 20
+
+
+def _load_plugin_coverage_summary(
+    results_dir: Path,
+    *,
+    strict: bool = True,
+) -> dict[str, Any] | None:
     """Load plugin-coverage summary for the golden-diff pipeline.
 
-    Prefers a pre-aggregated ``plugin_coverage_summary.json`` (frozen at
-    paper-submission time) over recomputing from raw per-dump results.
-    Search order:
+    Recomputes from the raw per-dump ``plugin_coverage.json`` whenever that
+    file is present, and uses a pre-aggregated
+    ``plugin_coverage_summary.json`` only as a fallback. The preference used
+    to run the other way, which meant a summary frozen against an earlier
+    corpus kept being published after the underlying results had been
+    regenerated.
 
-    1. ``<results_dir>/plugin_coverage_summary.json``
-    2. ``<results_dir>/../plugin_coverage_results/plugin_coverage_summary.json``
-    3. Fallback: aggregate from raw ``plugin_coverage.json``
+    With *strict* (the default) a summary is rejected rather than returned
+    when it disagrees with the raw results, when the raw results contain
+    mixed ISF provenance, or when the dump count is not
+    ``EXPECTED_COVERAGE_DUMPS``.
+
+    Raises:
+        ValueError: on any of the strict conditions above.
     """
-    # Prefer pre-aggregated summary (matches golden reference exactly)
-    summary_candidates = [
-        results_dir / "plugin_coverage_summary.json",
-        results_dir.parent / "plugin_coverage_results" / "plugin_coverage_summary.json",
-    ]
-    for candidate in summary_candidates:
-        summary = load_json(candidate)
-        if summary is not None:
-            return summary
-
-    # Fallback: compute from raw per-dump results
     raw_candidates = [
         results_dir / "plugin_coverage.json",
         results_dir.parent / "plugin_coverage_results" / "plugin_coverage.json",
     ]
     raw: dict[str, Any] | None = None
+    raw_path: Path | None = None
     for candidate in raw_candidates:
         raw = load_json(candidate)
         if raw is not None:
+            raw_path = candidate
             break
-    if raw is None:
-        return None
 
-    return _aggregate_plugin_coverage(raw)
+    summary_candidates = [
+        results_dir / "plugin_coverage_summary.json",
+        results_dir.parent / "plugin_coverage_results" / "plugin_coverage_summary.json",
+    ]
+    frozen: dict[str, Any] | None = None
+    frozen_path: Path | None = None
+    for candidate in summary_candidates:
+        frozen = load_json(candidate)
+        if frozen is not None:
+            frozen_path = candidate
+            break
+
+    if raw is None:
+        if frozen is None:
+            return None
+        if strict:
+            raise ValueError(
+                f"{frozen_path} exists but the raw plugin_coverage.json it was "
+                f"derived from does not. A frozen summary cannot be validated "
+                f"on its own; regenerate the raw results or pass strict=False."
+            )
+        return frozen
+
+    summary = _aggregate_plugin_coverage(raw)
+
+    if strict:
+        _check_coverage_provenance(raw, raw_path)
+
+        if summary["num_dumps"] != EXPECTED_COVERAGE_DUMPS:
+            raise ValueError(
+                f"{raw_path}: plugin coverage reports "
+                f"{summary['num_dumps']} testable dump(s), expected "
+                f"{EXPECTED_COVERAGE_DUMPS}. Either the corpus changed (update "
+                f"EXPECTED_COVERAGE_DUMPS and the paper text together) or the "
+                f"results are incomplete."
+            )
+
+        if frozen is not None:
+            drift = {
+                key: (frozen.get(key), summary.get(key))
+                for key in ("num_dumps", "total_ok", "total_runs")
+                if frozen.get(key) != summary.get(key)
+            }
+            if drift:
+                raise ValueError(
+                    f"{frozen_path} is stale relative to {raw_path}: "
+                    + ", ".join(
+                        f"{k} frozen={f!r} recomputed={r!r}"
+                        for k, (f, r) in drift.items()
+                    )
+                    + ". Delete the frozen summary so tables are built from the "
+                      "raw results, or regenerate it."
+                )
+
+    return summary
+
+
+def _check_coverage_provenance(raw: dict[str, Any], raw_path: Path | None) -> None:
+    """Reject a coverage report whose rows do not share one ISF provenance.
+
+    ``run_plugin_coverage.py`` records ``suffix_matched=False`` when a dump
+    lacked the requested ISF and a differently-sourced one was substituted.
+    A report mixing both cannot be labelled as either class.
+    """
+    mixed = [
+        d.get("dump_id", "?")
+        for d in raw.get("results", [])
+        if d.get("suffix_matched") is False
+    ]
+    if mixed:
+        raise ValueError(
+            f"{raw_path}: {len(mixed)} dump(s) used a substituted ISF and are "
+            f"flagged suffix_matched=false: {', '.join(sorted(mixed))}. This "
+            f"report mixes ISF provenance and must not be published as a "
+            f"single class. Re-run run_plugin_coverage.py without "
+            f"--allow-suffix-fallback."
+        )
+
+    # Reports produced before provenance tracking existed carry no flag at
+    # all. Infer provenance from the recorded ISF paths so those older
+    # reports are still checked rather than silently trusted.
+    suffixes = {
+        ".gt.isf.json" if str(d.get("isf_path", "")).endswith(".gt.isf.json")
+        else ".isf.json"
+        for d in raw.get("results", [])
+    }
+    if len(suffixes) > 1:
+        offenders = [
+            f"{d.get('dump_id','?')} -> {Path(str(d.get('isf_path',''))).name}"
+            for d in raw.get("results", [])
+            if not str(d.get("isf_path", "")).endswith(".gt.isf.json")
+        ]
+        raise ValueError(
+            f"{raw_path}: ISF paths mix ground-truth (.gt.isf.json) and "
+            f"reconstructed (.isf.json) profiles within one report. "
+            f"Non-ground-truth rows: {', '.join(sorted(offenders))}. "
+            f"Split the run per provenance."
+        )
 
 
 def _aggregate_plugin_coverage(raw: dict[str, Any]) -> dict[str, Any]:

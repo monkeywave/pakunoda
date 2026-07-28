@@ -8,18 +8,28 @@ the profile's static symbols with live kallsyms extracted from the dump.
 from __future__ import annotations
 
 import base64
+import difflib
 import json
 import logging
 import lzma
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from pakunoda.arch.base import ArchDefinition
+from pakunoda.arch.registry import canonical_arch_name
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.version_utils import (
+    abi_distance,
+    extract_abi_build,
+    extract_patch_variant,
+    strip_arch_suffix,
+)
 from pakunoda.generators.known_symbols import get_symbol_type
 from pakunoda.init_task import find_init_task_blind
+from pakunoda.profile_probe import probe_profile
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 
 logger = logging.getLogger(__name__)
@@ -76,102 +86,329 @@ def extract_and_deshift_kallsyms(
 # ------------------------------------------------------------------
 
 
-def select_profile_from_manifest(
-    dump_version: str,
-) -> dict[str, Any] | None:
-    """Find the closest-version profile entry from the manifest.
+# Distro labels used by the profile corpus, matched against banner text.
+# Order matters: Kali banners also say "Debian", and the enterprise rebuilds
+# all mention ".el<N>", so the most specific needle has to win.
+# AlmaLinux is built on CloudLinux infrastructure; that needle is unambiguous
+# in the shipped corpus (17/17 hits are AlmaLinux). Enterprise rebuilds that
+# name no distributor at all stay unattributed on purpose -- returning None
+# only forgoes a scoring bonus, whereas guessing would actively mis-rank.
+_DISTRO_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("kali", "KaliLinux"),
+    ("almalinux", "AlmaLinux"),
+    ("cloudlinux", "AlmaLinux"),
+    ("rocky", "RockyLinux"),
+    ("centos", "CentOS"),
+    ("ubuntu", "Ubuntu"),
+    ("debian", "Debian"),
+)
 
-    Scoring (A11-aware):
-    - Exact kernel_version match: 100 points
-    - Same X.Y.Z prefix: 50 points
-    - Same X.Y major.minor: 30 points
-    - Matching patch_variant (generic/rt/cloud/...): +20 points
-    - Same base version (X.Y.Z-ABI): +15 points
 
-    Returns the highest-scoring profile dict, or None if the manifest
-    is missing or no profile scores above 0.
-    """
-    from pakunoda.core.version_utils import extract_patch_variant
-
+def _load_manifest_profiles() -> list[dict[str, Any]]:
+    """Read the profile manifest, returning an empty list on any failure."""
     if not PROFILE_MANIFEST_PATH.exists():
-        logger.warning(
-            "Profile manifest not found at %s", PROFILE_MANIFEST_PATH
-        )
-        return None
+        logger.warning("Profile manifest not found at %s", PROFILE_MANIFEST_PATH)
+        return []
 
     try:
         with PROFILE_MANIFEST_PATH.open(encoding="utf-8") as f:
             manifest = json.load(f)
     except (json.JSONDecodeError, OSError) as e:
         logger.warning("Failed to load profile manifest: %s", e)
-        return None
+        return []
 
     profiles: list[dict[str, Any]] = manifest.get("profiles", [])
-    if not profiles:
+    return profiles
+
+
+def normalise_banner(banner: str | bytes) -> str:
+    """Canonical form for banner comparison: decoded, NUL- and space-trimmed."""
+    if isinstance(banner, bytes):
+        banner = banner.decode("ascii", errors="replace")
+    return banner.replace("\x00", "").strip()
+
+
+def distro_from_banner(banner: str | bytes | None) -> str | None:
+    """Map a kernel banner to the profile corpus' distro label."""
+    if not banner:
+        return None
+    text = normalise_banner(banner).lower()
+    for needle, distro in _DISTRO_PATTERNS:
+        if needle in text:
+            return distro
+    return None
+
+
+def _profile_arch(profile: dict[str, Any]) -> str | None:
+    """Architecture a corpus profile was built for.
+
+    Prefers the manifest's own ``arch`` field, and otherwise sniffs the path for
+    a component naming a known architecture. The path is scanned in full rather
+    than at a fixed position: a manifest written with absolute paths puts the
+    distro and architecture at unpredictable depths, and reading a fixed
+    component would silently yield None and disable the compatibility check.
+    """
+    declared = profile.get("arch")
+    if isinstance(declared, str) and (canonical := canonical_arch_name(declared)):
+        return canonical
+    for part in str(profile.get("path", "")).split("/"):
+        if canonical := canonical_arch_name(part):
+            return canonical
+    return None
+
+
+def _arch_compatible(dump_arch: str | None, profile: dict[str, Any]) -> bool:
+    """Whether a profile may be used for a dump of this architecture.
+
+    Permissive when either side is unknown, strict on a known mismatch: a
+    silently wrong answer is worse than a refusal.
+    """
+    if dump_arch is None:
+        return True
+    prof_arch = _profile_arch(profile)
+    if prof_arch is None:
+        return True
+    return canonical_arch_name(dump_arch) == prof_arch
+
+
+def _banner_similarity(dump_banner: str | None, other: str) -> float:
+    """Similarity of two normalised banners, in [0.0, 1.0].
+
+    Distinguishes package builds that share a release token, because the banner
+    carries the upstream package version that the token omits.
+    """
+    if not dump_banner or not other:
+        return 0.0
+    return difflib.SequenceMatcher(None, dump_banner, other).ratio()
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    """A manifest entry with its comparison keys derived once.
+
+    Deriving these per comparison instead would re-run the same regex
+    substitutions and version splits thousands of times per selection.
+    """
+
+    profile: dict[str, Any]
+    release: str
+    normalised_release: str
+    mmp: str
+    mm: str
+    variant: str | None
+    abi: tuple[int, ...]
+    distro: str | None
+    banner: str
+    filename: str
+
+
+def _to_candidate(profile: dict[str, Any]) -> _Candidate:
+    release = str(profile.get("kernel_version", ""))
+    mmp = release.split("-")[0]
+    return _Candidate(
+        profile=profile,
+        release=release,
+        normalised_release=strip_arch_suffix(release),
+        mmp=mmp,
+        mm=".".join(mmp.split(".")[:2]),
+        variant=extract_patch_variant(release),
+        abi=extract_abi_build(release),
+        distro=profile.get("distro"),
+        banner=normalise_banner(profile.get("banner", "")),
+        filename=str(profile.get("filename", "")),
+    )
+
+
+@dataclass(frozen=True)
+class _Target:
+    """The dump's own identity, against which candidates are compared."""
+
+    release: str
+    normalised_release: str
+    mmp: str
+    mm: str
+    variant: str | None
+    abi: tuple[int, ...]
+    distro: str | None
+    banner: str | None
+
+
+def _to_target(dump_version: str, dump_banner: str | bytes | None) -> _Target:
+    banner = normalise_banner(dump_banner) if dump_banner else None
+    mmp = dump_version.split("-")[0]
+    return _Target(
+        release=dump_version,
+        normalised_release=strip_arch_suffix(dump_version),
+        mmp=mmp,
+        mm=".".join(mmp.split(".")[:2]),
+        variant=extract_patch_variant(dump_version),
+        abi=extract_abi_build(dump_version),
+        distro=distro_from_banner(banner),
+        banner=banner,
+    )
+
+
+def _score_candidate(candidate: _Candidate, target: _Target) -> float:
+    """Proximity score for a candidate, or 0.0 for a different kernel line."""
+    if candidate.mmp == target.mmp:
+        score = 50.0
+    elif candidate.mm == target.mm:
+        score = 30.0
+    else:
+        return 0.0
+
+    if target.distro is not None and candidate.distro == target.distro:
+        score += 25.0
+    # Variant equality is scored, not required: when no exact build exists the
+    # point of this path is still to offer the nearest one, and A3's structural
+    # gate is what catches a pick that is merely close.
+    if candidate.variant == target.variant:
+        score += 20.0
+    if target.abi and candidate.abi == target.abi:
+        score += 15.0
+    return score
+
+
+def _nearest(candidates: list[_Candidate], target: _Target) -> _Candidate:
+    """Best of an equally-scored group: nearest ABI, then most similar banner.
+
+    Staged deliberately. Banner similarity is an O(n*m) diff over ~200-character
+    strings, and usually exactly one candidate is nearest on ABI, so computing
+    it for the whole group would do hundreds of comparisons to break a tie that
+    is already broken. Falls back to filename so the result never depends on
+    manifest ordering.
+    """
+    distances = {id(c): abi_distance(target.abi, c.abi) for c in candidates}
+    nearest = min(distances.values())
+    tied = [c for c in candidates if distances[id(c)] == nearest]
+    if len(tied) == 1:
+        return tied[0]
+    return min(
+        tied,
+        key=lambda c: (-_banner_similarity(target.banner, c.banner), c.filename),
+    )
+
+
+def _select_exact_banner(
+    candidates: list[_Candidate], target: _Target
+) -> _Candidate | None:
+    """T0: the banner names one build uniquely across the whole corpus."""
+    if not target.banner:
+        return None
+    return next((c for c in candidates if c.banner == target.banner), None)
+
+
+def _select_exact_release(
+    candidates: list[_Candidate], target: _Target
+) -> _Candidate | None:
+    """T1: exact release token, preferring the dump's own distribution.
+
+    Release tokens are not unique -- one can name dozens of package builds of
+    the same kernel -- so survivors still have to be ranked.
+    """
+    exact = [
+        c for c in candidates
+        if c.release == target.release
+        or c.normalised_release == target.normalised_release
+    ]
+    if not exact:
+        return None
+    same_distro = [c for c in exact if c.distro == target.distro]
+    return _nearest(same_distro or exact, target)
+
+
+def _select_by_score(
+    candidates: list[_Candidate], target: _Target
+) -> _Candidate | None:
+    """T2/T3: scored proximity, ties broken deterministically."""
+    scored = [(score, c) for c in candidates if (score := _score_candidate(c, target))]
+    if not scored:
+        return None
+    best_score = max(score for score, _c in scored)
+    return _nearest([c for score, c in scored if score == best_score], target)
+
+
+def select_profile_from_manifest(
+    dump_version: str,
+    dump_banner: str | bytes | None = None,
+    dump_arch: str | None = None,
+) -> dict[str, Any] | None:
+    """Select the closest pre-built profile for a dump's kernel release.
+
+    ``dump_version`` is the full release token recovered from the banner
+    (``4.15.0-212-generic``), not just its ``X.Y.Z`` prefix: the ABI number and
+    patch variant are exactly what distinguish one build of a kernel line from
+    another, and without them every build of that line scores identically.
+
+    Selection is tiered, most certain first:
+
+    T0  Exact banner match. Every entry in the shipped corpus has a distinct
+        banner, so this is the only tier that identifies a build uniquely.
+    T1  Exact release token, tolerating architecture-suffix conventions
+        (``3.10.0-1160.el7.x86_64`` against ``3.10.0-1160.el7``). Release
+        tokens are *not* unique -- one can name dozens of package builds -- so
+        survivors are ranked by distro match and banner similarity.
+    T2  Scored proximity: ``X.Y.Z`` 50 or ``X.Y`` 30, plus distro match 25,
+        matching patch variant 20, identical ABI 15.
+    T3  Ties break on ABI distance, then banner similarity, then filename, so
+        the result never depends on manifest ordering.
+
+    Returns the best profile, or ``None`` when no profile shares the dump's
+    major.minor version or the corpus has none for the dump's architecture.
+    """
+    candidates = _compatible_candidates(dump_arch)
+    if not candidates:
         return None
 
-    dump_mmp = dump_version.split("-")[0]  # "3.10.0"
-    dump_mm = ".".join(dump_mmp.split(".")[:2])  # "3.10"
-    dump_variant = extract_patch_variant(dump_version)
+    target = _to_target(dump_version, dump_banner)
+    for tier, select in (
+        ("exact banner", _select_exact_banner),
+        ("exact release", _select_exact_release),
+        ("nearest build", _select_by_score),
+    ):
+        if (hit := select(candidates, target)) is not None:
+            logger.info(
+                "Profile selection: %s match for '%s' -> '%s'",
+                tier, dump_version, hit.filename or hit.release,
+            )
+            return hit.profile
+    return None
 
-    best_score = 0.0
-    best_profile: dict[str, Any] | None = None
 
-    for profile in profiles:
-        kv = profile.get("kernel_version", "")
-        if not kv:
+def _compatible_candidates(dump_arch: str | None) -> list[_Candidate]:
+    """Manifest entries usable for this architecture, keys pre-derived."""
+    usable = 0
+    candidates: list[_Candidate] = []
+    for profile in _load_manifest_profiles():
+        if not profile.get("kernel_version"):
             continue
+        usable += 1
+        if _arch_compatible(dump_arch, profile):
+            candidates.append(_to_candidate(profile))
 
-        if kv == dump_version:
-            return profile  # exact match, short-circuit
-
-        score = 0.0
-        prof_mmp = kv.split("-")[0]
-        prof_mm = ".".join(prof_mmp.split(".")[:2])
-
-        if dump_mmp == prof_mmp:
-            score += 50.0
-        elif dump_mm == prof_mm:
-            score += 30.0
-        else:
-            continue  # completely different version family
-
-        prof_variant = extract_patch_variant(kv)
-        if dump_variant == prof_variant:
-            score += 20.0
-        elif dump_variant is None or prof_variant is None:
-            score += 10.0
-
-        if score > best_score:
-            best_score = score
-            best_profile = profile
-
-    if best_profile is not None:
-        logger.info(
-            "Profile selection: best match score %.1f for '%s'",
-            best_score, best_profile.get("kernel_version", "?"),
+    if usable and not candidates:
+        logger.warning(
+            "Profile manifest has no %s profiles (%d entries, none matching); "
+            "refusing to select a profile for a different architecture",
+            dump_arch, usable,
         )
-    return best_profile
+    return candidates
 
 
 def select_closest_profile(
     dump_version: str,
+    dump_arch: str | None = None,
 ) -> dict[str, Any] | None:
     """Find the closest profile even without major.minor match.
 
     Relaxes select_profile_from_manifest by scoring ALL profiles
-    based on version distance rather than requiring same X.Y.
+    based on version distance rather than requiring same X.Y. The architecture
+    filter still applies: relaxing the version requirement is the point, but a
+    profile for another machine is never closer, only wronger.
     """
-    if not PROFILE_MANIFEST_PATH.exists():
-        return None
-
-    try:
-        with PROFILE_MANIFEST_PATH.open(encoding="utf-8") as f:
-            manifest = json.load(f)
-    except (json.JSONDecodeError, OSError):
-        return None
-
-    profiles: list[dict[str, Any]] = manifest.get("profiles", [])
+    profiles = [
+        p for p in _load_manifest_profiles() if _arch_compatible(dump_arch, p)
+    ]
     if not profiles:
         return None
 
@@ -247,6 +484,120 @@ def stamp_banner_constant_data(
         ).decode("ascii")
 
 
+def _inject_live_kallsyms(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: Any,
+    isf_dict: dict[str, Any],
+) -> tuple[dict[str, int], int]:
+    """Replace a donor profile's static symbols with the dump's own.
+
+    Profile symbols carry addresses from the reference vmlinux they were built
+    from, which differ from the running kernel under KASLR or a different patch
+    level. Returns ``({}, 0)`` when extraction fails, leaving the donor's
+    symbols in place.
+    """
+    banner_hints = [
+        sr.offset for sr in result.scan_results
+        if sr.scanner_name == "linux_banner"
+    ]
+    try:
+        syms, kaslr_shift = extract_and_deshift_kallsyms(
+            dump, arch, config, banner_hints,
+        )
+    except Exception as exc:
+        logger.warning("Kallsyms extraction in profile path failed: %s", exc)
+        return {}, 0
+
+    if syms:
+        isf_dict["symbols"] = {
+            name: {"address": addr, "type": get_symbol_type(name)}
+            for name, addr in syms.items()
+        }
+        logger.info(
+            "No-BTF profile: %d live kallsyms symbols injected "
+            "(replacing profile addresses)",
+            len(syms),
+        )
+    return syms, kaslr_shift
+
+
+def _banner_phys(result: Any) -> int | None:
+    """Physical address of the banner the pipeline settled on.
+
+    Requires the scan result's bytes to match the chosen banner, so the
+    ``linux_banner`` copy in .rodata is used rather than ``linux_proc_banner``
+    or a dmesg copy. Returns None rather than guessing when nothing matches:
+    the whole probe is anchored on this address, so an unverified one would turn
+    a good profile into a spurious refusal. Falls back to the sole candidate
+    only when there is exactly one and hence nothing to confuse it with.
+    """
+    candidates = [
+        sr for sr in result.scan_results if sr.scanner_name == "linux_banner"
+    ]
+    if not candidates:
+        return None
+    if result.banner_bytes:
+        matching = [sr for sr in candidates if sr.data == result.banner_bytes]
+        return int(matching[0].offset) if matching else None
+    return int(candidates[0].offset) if len(candidates) == 1 else None
+
+
+def _gate_selected_profile(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: Any,
+    isf_dict: dict[str, Any],
+    profile_name: str,
+    symbols: dict[str, int],
+    kaslr_shift: int,
+) -> bool:
+    """Structurally validate a donor profile against the dump.
+
+    A near-miss profile resolves every field name and yields wrong offsets, so
+    version matching alone cannot tell a correct profile from a broken one. The
+    verdict is recorded either way, so a run can be audited after the fact.
+
+    Returns False when the profile should be refused, which lets the caller fall
+    through to structural recovery rather than emit a silently wrong answer.
+    """
+    verdict = probe_profile(
+        dump, arch, isf_dict, _banner_phys(result), symbols, kaslr_shift,
+    )
+    result.metadata["profile_probe"] = verdict.to_metadata()
+
+    if verdict.accepted:
+        logger.info(
+            "Profile '%s' passed the init_task probe: %s",
+            profile_name, verdict.summary(),
+        )
+        return True
+
+    message = (
+        f"Profile '{profile_name}' contradicts the dump at init_task "
+        f"({verdict.init_task_phys:#x}): {verdict.summary()}"
+        if verdict.init_task_phys is not None
+        else f"Profile '{profile_name}' contradicts the dump: {verdict.summary()}"
+    )
+    if config.allow_unvalidated_profile:
+        result.warnings.append(
+            f"{message}. Accepted anyway because "
+            f"--allow-unvalidated-profile was given; offsets are unreliable."
+        )
+        logger.warning("%s (accepted under override)", message)
+        return True
+
+    result.warnings.append(
+        f"{message}. Profile refused — a wrong profile yields plausible but "
+        f"incorrect offsets. Re-run with --allow-unvalidated-profile to "
+        f"inspect it anyway."
+    )
+    logger.warning("%s — refusing it", message)
+    return False
+
+
 # ------------------------------------------------------------------
 # Top-level no-BTF fallback entry points
 # ------------------------------------------------------------------
@@ -295,7 +646,11 @@ def no_btf_fallback(
         return None
 
     t0 = time.monotonic()
-    profile = select_profile_from_manifest(dump_version)
+    profile = select_profile_from_manifest(
+        dump_version,
+        dump_banner=result.banner_bytes,
+        dump_arch=arch.name if arch is not None else None,
+    )
     if profile is None:
         # Secondary fallback: try closest profile + live kallsyms
         return no_btf_best_effort_fallback(
@@ -319,29 +674,7 @@ def no_btf_fallback(
 
     result.timings["no_btf_profile_select"] = time.monotonic() - t0
 
-    # Try extracting live kallsyms to replace profile's static symbols.
-    # Profile symbols have addresses from a reference vmlinux which may
-    # differ from the running kernel (different patch version, KASLR).
-    try:
-        banner_hints = [
-            sr.offset for sr in result.scan_results
-            if sr.scanner_name == "linux_banner"
-        ]
-        syms, _kaslr_shift = extract_and_deshift_kallsyms(
-            dump, arch, config, banner_hints,
-        )
-        if syms:
-            isf_dict["symbols"] = {
-                name: {"address": addr, "type": get_symbol_type(name)}
-                for name, addr in syms.items()
-            }
-            logger.info(
-                "No-BTF profile: %d live kallsyms symbols injected "
-                "(replacing profile addresses)",
-                len(syms),
-            )
-    except Exception as exc:
-        logger.warning("Kallsyms extraction in profile path failed: %s", exc)
+    syms, kaslr_shift = _inject_live_kallsyms(dump, arch, config, result, isf_dict)
 
     # Stamp the dump's actual banner as constant_data so Vol3 can
     # match this ISF to the dump via linux_banner.
@@ -350,6 +683,13 @@ def no_btf_fallback(
 
     result.metadata["profile_selected"] = profile.get("filename", "?")
     result.metadata["profile_version"] = profile.get("kernel_version", "?")
+
+    if not _gate_selected_profile(
+        dump, arch, config, result, isf_dict,
+        profile.get("filename", "?"), syms, kaslr_shift,
+    ):
+        return None
+
     result.warnings.append(
         f"No BTF available. Using version-matched profile "
         f"'{profile.get('filename', '?')}' (version "
@@ -379,7 +719,9 @@ def no_btf_best_effort_fallback(
     )
 
     # Find closest profile (relax major.minor requirement)
-    closest = select_closest_profile(dump_version)
+    closest = select_closest_profile(
+        dump_version, dump_arch=arch.name if arch is not None else None,
+    )
     if closest is None:
         result.warnings.append(
             f"No-BTF fallback: no profile found matching version "
@@ -391,30 +733,7 @@ def no_btf_best_effort_fallback(
     if isf_dict is None:
         return None
 
-    # Try extracting kallsyms from the dump for live symbols.
-    # Pass banner offsets as hints so the scanner searches near the
-    # actual kernel .rodata (which may be outside the default scan
-    # region, e.g. kernel at physical >1GB on large-RAM VMs).
-    try:
-        banner_hints = [
-            sr.offset for sr in result.scan_results
-            if sr.scanner_name == "linux_banner"
-        ]
-        syms, _kaslr_shift = extract_and_deshift_kallsyms(
-            dump, arch, config, banner_hints,
-        )
-        if syms:
-            # Replace profile symbols with live kallsyms
-            isf_dict["symbols"] = {
-                name: {"address": addr, "type": get_symbol_type(name)}
-                for name, addr in syms.items()
-            }
-            logger.info(
-                "Best-effort ISF: %d live kallsyms symbols injected",
-                len(syms),
-            )
-    except Exception as exc:
-        logger.warning("Kallsyms extraction failed in best-effort: %s", exc)
+    syms, kaslr_shift = _inject_live_kallsyms(dump, arch, config, result, isf_dict)
 
     # Stamp banner
     if result.banner_bytes and "symbols" in isf_dict:
@@ -423,6 +742,14 @@ def no_btf_best_effort_fallback(
     result.metadata["profile_selected"] = closest.get("filename", "?")
     result.metadata["profile_version"] = closest.get("kernel_version", "?")
     result.metadata["best_effort"] = True
+
+    # A best-effort profile is by definition a near miss, so the structural
+    # gate matters more here than on the version-matched path.
+    if not _gate_selected_profile(
+        dump, arch, config, result, isf_dict,
+        closest.get("filename", "?"), syms, kaslr_shift,
+    ):
+        return None
     result.warnings.append(
         f"Best-effort ISF: types from approximate profile "
         f"'{closest.get('kernel_version', '?')}', symbols from "

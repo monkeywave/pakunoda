@@ -247,3 +247,4 @@ tools/
 .lock
 paper/
 
+.DS_Store

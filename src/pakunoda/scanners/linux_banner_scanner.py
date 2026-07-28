@@ -19,8 +19,19 @@ from pakunoda.scanners.base import Scanner
 _BANNER_PATTERN = rb"Linux version (\d+\.\d+\.\d+[^\x00\n]{0,496})"
 _BANNER_RE = re.compile(_BANNER_PATTERN)
 
-# Kernel version extraction
-_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
+# Kernel release extraction.
+#
+# Captures the whole release token, not just the X.Y.Z prefix: the ABI/build
+# number and the patch variant are what distinguish one build of a kernel line
+# from another, and the fallback profile selector cannot pick the right donor
+# profile without them. The separator class is "[-+]" rather than "-" because
+# Debian backports banners read "6.10.11+bpo-amd64".
+#
+#     "4.15.0-212-generic (buildd@...)"   -> "4.15.0-212-generic"
+#     "4.19.0-27-cloud-amd64 (deb...)"    -> "4.19.0-27-cloud-amd64"
+#     "3.10.0-1160.el7.x86_64 (mock...)"  -> "3.10.0-1160.el7.x86_64"
+#     "6.10.11+bpo-amd64 (deb...)"        -> "6.10.11+bpo-amd64"
+_VERSION_RE = re.compile(r"^(\d+\.\d+\.\d+(?:[-+][\w.+~-]+)?)")
 
 
 class LinuxBannerScanner(Scanner):
@@ -110,7 +121,7 @@ class LinuxBannerScanner(Scanner):
             match.group(1).decode("ascii", errors="replace")
         )
         if version_match:
-            metadata["kernel_version"] = version_match.group(0)
+            metadata["kernel_version"] = version_match.group(1)
             evidence.append("version_parsed")
 
         detected_arch = detect_arch_from_banner(banner_text)

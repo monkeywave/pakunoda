@@ -171,6 +171,12 @@ class Pipeline:
                 # No-BTF fallback: try profile selection via struct detection
                 isf_json = no_btf_fallback(dump, arch, config, result)
                 if isf_json is not None:
+                    # Validate borrowed profiles too: they are the ones most
+                    # likely to be missing something Vol3 needs. Structural
+                    # checks only — a donor profile's schema conformance is
+                    # already established by whoever published it, and
+                    # re-checking it costs seconds per run for no new signal.
+                    self._record_validation(result, isf_json, check_schema=False)
                     result.isf_json = isf_json
                     result.success = True
                     return
@@ -465,15 +471,24 @@ class Pipeline:
 
             # Step 7: Validate
             isf_dict = type_store.to_isf_dict()
-            validation = validate_isf(isf_dict)
-            for w in validation.warnings:
-                result.warnings.append(f"Validation: {w}")
-            if validation.errors:
-                for err in validation.errors:
-                    result.errors.append(f"Validation: {err}")
+            self._record_validation(result, isf_dict)
 
             result.isf_json = isf_dict
             result.success = True
+
+    @staticmethod
+    def _record_validation(
+        result: PipelineResult,
+        isf: dict[str, Any],
+        *,
+        check_schema: bool = True,
+    ) -> None:
+        """Run ISF validation and surface both warnings and errors."""
+        validation = validate_isf(isf, check_schema=check_schema)
+        for warning in validation.warnings:
+            result.warnings.append(f"Validation: {warning}")
+        for error in validation.errors:
+            result.errors.append(f"Validation: {error}")
 
     def _discovery_wave(
         self,

@@ -96,6 +96,6 @@ class TestPipeline:
         try:
             pipeline = Pipeline()
             result = pipeline.run(path, PakunodaConfig(arch="x86_64", min_btf_size_bytes=32))
-            assert result.kernel_version == "6.1.0"
+            assert result.kernel_version == "6.1.0-test"
         finally:
             path.unlink()

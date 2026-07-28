@@ -6,6 +6,22 @@ coverage, and symbol agreement metrics.  Classifies discrepancies into
 categories (bitfield encoding, anonymous naming, forward-declaration
 tombstones, padding, typedef resolution) for targeted debugging.
 
+Two field metrics are reported, and the difference between them matters:
+
+* ``offset_agreement`` ranges over field names present in *both* profiles.
+  It answers "of the fields we emitted, how many are right?" and cannot see a
+  field that was omitted.
+* ``strict_recall`` ranges over *all* ground-truth fields, counting only those
+  present and at the correct offset. It answers "how much of the kernel can
+  this profile actually describe?" and is the acceptance criterion.
+
+The gap between them is diagnostic: a profile borrowed from the wrong kernel
+build scores well on the first and badly on the second.
+
+Comparison happens on layouts as Volatility resolves them, with anonymous
+aggregate members hoisted into their parent, because that is what determines
+whether the profile works in practice.
+
 Outputs a structured JSON report and a publication-ready LaTeX table.
 
 Usage:
@@ -18,14 +34,25 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
+import re
 import sys
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from _shared import tex_escape, utc_timestamp
+
+# The in-tree flattener mirrors Volatility's anonymous-member hoisting; it is
+# used for field payloads and as a stand-in when the Volatility fork is absent.
+# These imports must follow the path insert, so they cannot be sorted with the
+# block above.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from pakunoda.core.isf_flatten import flatten_isf_fields  # noqa: E402,I001
+from pakunoda.core.version_utils import strip_arch_suffix  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -90,12 +117,44 @@ class ISFComparison:
     offset_total: int
     offset_agreement: float
 
+    # Strict recall: ground-truth fields present AND at the correct offset,
+    # over ALL ground-truth fields -- that is, ``offset_matches`` over
+    # ``total_gt_fields``, both above. Unlike offset_agreement it cannot be
+    # inflated by omitting fields, which is the failure mode that let a profile
+    # unusable for process enumeration score 93.9 %. Only the ratio is stored:
+    # carrying the numerator and denominator again under new names invites them
+    # to drift out of step with the accumulators they come from.
+    strict_recall: float
+
+    # The same, restricted to the forensically load-bearing structs. This is
+    # the number that decides whether a profile is fit for purpose.
+    critical_strict_matches: int
+    critical_strict_total: int
+    critical_strict_recall: float
+
+    # Ground-truth fields the reconstructed profile omits entirely.
+    total_gt_only_fields: int
+    total_pak_only_fields: int
+
     # Symbol metrics
     pak_symbol_count: int
     gt_symbol_count: int
     shared_symbols: int
     symbol_address_matches: int
     symbol_agreement: float
+
+    # Symbol agreement after removing a constant virtual-address base offset.
+    # A profile built for a different load address disagrees on every symbol
+    # while describing the same kernel, which reads as 0 % without this.
+    symbol_modal_delta: int
+    symbol_normalised_matches: int
+    symbol_agreement_normalised: float
+    symbol_recall: float  # normalised matches / gt_symbol_count
+
+    # Whether the profile's provenance matches the dump's own banner. Only
+    # meaningful for the fallback path, where a donor profile is borrowed.
+    selected_build: str | None
+    build_matches_banner: bool | None
 
     # Detailed struct-level breakdown
     struct_agreements: tuple[StructAgreement, ...]
@@ -122,15 +181,67 @@ def _get_isf_section(isf: dict[str, Any], key: str) -> dict[str, Any]:
     return {}
 
 
-def _extract_fields(struct_def: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Extract field-name -> field-info mapping from a struct definition.
+# Structs Volatility's Linux plugins dereference while enumerating processes,
+# files, mounts and sockets. Membership rule: a type whose field offsets a
+# plugin must get right for its output to be correct.
+#
+# Deliberately NOT the same list as isf_validator.VOL3_REQUIRED_STRUCTS, which
+# is a presence gate for types Volatility needs to build a symbol table at all.
+# That list includes structural primitives (list_head, rb_node) whose two-field
+# agreement would dilute a recall denominator, and omits plugin-traversed types
+# (net_device, files_struct) that are not needed to load a profile.
+FORENSICALLY_TRAVERSED_STRUCTS: tuple[str, ...] = (
+    "task_struct", "mm_struct", "cred", "module", "files_struct", "fs_struct",
+    "dentry", "vfsmount", "mount", "inode", "super_block", "sock",
+    "net_device", "vm_area_struct",
+)
 
-    Handles both Pakunoda and dwarf2json ISF field formats.
+
+class _FlatteningSource:
+    """Supplies struct layouts the way Volatility resolves them.
+
+    Volatility hoists members marked ``anonymous`` into their parent at load
+    time, so a raw JSON comparison of a nested profile sees a handful of fields
+    where Volatility sees hundreds. Offsets are taken from Volatility itself
+    when the fork is importable, which is what keeps this harness from drifting
+    if the ISF format's semantics change; the in-tree flattener supplies the
+    type payloads either way, and stands in for offsets when Volatility is not
+    available (a unit test pins the two together).
     """
-    fields = struct_def.get("fields", {})
-    if isinstance(fields, dict):
-        return fields
-    return {}
+
+    def __init__(self, path: Path) -> None:
+        self._vol3 = _load_vol3_profile(path)
+
+    def fields(
+        self, user_types: dict[str, Any], struct_name: str
+    ) -> dict[str, dict[str, Any]]:
+        """Flattened members of one struct, keyed by name."""
+        members = flatten_isf_fields(user_types, struct_name)
+        if self._vol3 is None:
+            return members
+        authoritative = self._vol3.flat_offsets(struct_name)
+        if authoritative is None:
+            return members
+        return {
+            name: {**member, "offset": authoritative.get(name, member.get("offset", -1))}
+            for name, member in members.items()
+        }
+
+
+def _load_vol3_profile(path: Path) -> Any | None:
+    """Volatility's view of a profile, or None when the fork is unavailable."""
+    try:
+        from isf_flatten import Vol3ProfileUnavailableError, load_profile
+    except ImportError:
+        return None
+    try:
+        return load_profile(str(path.resolve()))
+    except Vol3ProfileUnavailableError as exc:
+        print(f"  ! Volatility unavailable, using in-tree flattener: {exc}", file=sys.stderr)
+        return None
+    except Exception as exc:  # a malformed profile should not abort the run
+        print(f"  ! Could not load {path.name} via Volatility: {exc}", file=sys.stderr)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -240,13 +351,17 @@ def _is_anonymous_naming_issue(
 
 def compare_structs(
     struct_name: str,
-    pak_def: dict[str, Any],
-    gt_def: dict[str, Any],
+    pak_fields: dict[str, dict[str, Any]],
+    gt_fields: dict[str, dict[str, Any]],
+    pak_size: int,
+    gt_size: int,
 ) -> tuple[StructAgreement, list[FieldDiscrepancy]]:
-    """Compare one struct between Pakunoda and ground-truth ISFs."""
-    pak_fields = _extract_fields(pak_def)
-    gt_fields = _extract_fields(gt_def)
+    """Compare one struct between Pakunoda and ground-truth ISFs.
 
+    Takes already-flattened field maps, deliberately: accepting raw struct
+    definitions would let a caller compare nested layouts by accident, which is
+    the exact defect this comparison exists to detect.
+    """
     pak_keys = set(pak_fields)
     gt_keys = set(gt_fields)
     shared_names = pak_keys & gt_keys
@@ -278,8 +393,6 @@ def compare_structs(
     discrepancies.extend(anon_discs)
 
     # Check for fwd tombstone issues (size-0 structs in Pakunoda)
-    pak_size = pak_def.get("size", -1)
-    gt_size = gt_def.get("size", -1)
     if pak_size == 0 and gt_size > 0:
         discrepancies.append(FieldDiscrepancy(
             struct_name=struct_name,
@@ -299,21 +412,96 @@ def compare_structs(
     return agreement, discrepancies
 
 
+@dataclass(frozen=True)
+class SymbolAgreement:
+    """Symbol-table comparison, before and after base normalisation."""
+
+    shared: int
+    gt_total: int
+    address_matches: int
+    modal_delta: int
+    normalised_matches: int
+
+
 def compare_symbols(
     pak_symbols: dict[str, Any],
     gt_symbols: dict[str, Any],
-) -> tuple[int, int, int]:
-    """Compare symbol tables, returning (shared, address_matches, gt_total)."""
+) -> SymbolAgreement:
+    """Compare symbol tables, reporting raw and base-normalised agreement.
+
+    Raw equality of absolute virtual addresses conflates two different things:
+    a profile that describes the wrong kernel, and one that describes the right
+    kernel at a different load address. The second shows up as a single constant
+    offset shared by nearly every symbol, so the modal difference is subtracted
+    before the normalised count is taken. A correct, correctly-based profile has
+    a modal delta of zero and identical raw and normalised counts.
+    """
     shared = set(pak_symbols) & set(gt_symbols)
-    address_matches = 0
+    deltas: Counter[int] = Counter()
 
     for sym_name in shared:
         pak_addr = pak_symbols[sym_name].get("address", -1)
         gt_addr = gt_symbols[sym_name].get("address", -1)
-        if pak_addr == gt_addr:
-            address_matches += 1
+        if isinstance(pak_addr, int) and isinstance(gt_addr, int):
+            deltas[pak_addr - gt_addr] += 1
 
-    return len(shared), address_matches, len(gt_symbols)
+    modal_delta = deltas.most_common(1)[0][0] if deltas else 0
+    return SymbolAgreement(
+        shared=len(shared),
+        gt_total=len(gt_symbols),
+        address_matches=deltas.get(0, 0),
+        modal_delta=modal_delta,
+        normalised_matches=deltas.get(modal_delta, 0),
+    )
+
+
+def _ratio(numerator: int, denominator: int) -> float:
+    return numerator / denominator if denominator > 0 else 0.0
+
+
+def _selected_build(pak_isf: dict[str, Any]) -> str | None:
+    """Name of the binary a profile was built from, per its own provenance."""
+    linux_meta = pak_isf.get("metadata", {}).get("linux", {})
+    sources = linux_meta.get("symbols") or linux_meta.get("types") or []
+    if isinstance(sources, list) and sources and isinstance(sources[0], dict):
+        name = sources[0].get("name")
+        return name if isinstance(name, str) else None
+    return None
+
+
+def _build_matches_banner(
+    selected_build: str | None, gt_isf: dict[str, Any]
+) -> bool | None:
+    """Whether the profile's own provenance agrees with the kernel's banner.
+
+    The single check that distinguishes "reconstructed this kernel" from
+    "borrowed a profile for a different build of the same kernel line".
+
+    None when the question cannot be answered: either side missing, or a build
+    name that carries no version at all (a bare ``vmlinux``, as emitted when
+    the profile was generated from a local kernel image). Undecidable is not
+    the same as mismatched.
+    """
+    if selected_build is None or not re.search(r"\d+\.\d+\.\d+", selected_build):
+        return None
+    release = _banner_release(gt_isf)
+    if release is None:
+        return None
+    return strip_arch_suffix(release) in selected_build or release in selected_build
+
+
+def _banner_release(isf: dict[str, Any]) -> str | None:
+    """Kernel release token from a profile's linux_banner constant_data."""
+    banner = _get_isf_section(isf, "symbols").get("linux_banner", {})
+    encoded = banner.get("constant_data")
+    if not isinstance(encoded, str):
+        return None
+    try:
+        text = base64.b64decode(encoded).decode("ascii", errors="replace")
+    except (ValueError, binascii.Error):
+        return None
+    match = re.search(r"Linux version (\S+)", text)
+    return match.group(1) if match else None
 
 
 def compare_isfs(pak_path: Path, gt_path: Path) -> ISFComparison:
@@ -327,6 +515,9 @@ def compare_isfs(pak_path: Path, gt_path: Path) -> ISFComparison:
     pak_symbols = _get_isf_section(pak_isf, "symbols")
     gt_symbols = _get_isf_section(gt_isf, "symbols")
 
+    pak_layout = _FlatteningSource(pak_path)
+    gt_layout = _FlatteningSource(gt_path)
+
     shared_type_names = set(pak_types) & set(gt_types)
 
     struct_agreements: list[StructAgreement] = []
@@ -335,10 +526,27 @@ def compare_isfs(pak_path: Path, gt_path: Path) -> ISFComparison:
     total_shared_fields = 0
     offset_matches = 0
     offset_total = 0
+    total_gt_only = 0
+    total_pak_only = 0
+    critical_matches = 0
+    critical_total = 0
 
-    for type_name in sorted(shared_type_names):
+    # Strict recall counts every ground-truth field, including those in structs
+    # the reconstructed profile omits entirely, so denominators come from GT.
+    for type_name in sorted(gt_types):
+        gt_fields = gt_layout.fields(gt_types, type_name)
+        if type_name not in pak_types:
+            total_gt_fields += len(gt_fields)
+            total_gt_only += len(gt_fields)
+            if type_name in FORENSICALLY_TRAVERSED_STRUCTS:
+                critical_total += len(gt_fields)
+            continue
+
+        pak_fields = pak_layout.fields(pak_types, type_name)
         agreement, discrepancies = compare_structs(
-            type_name, pak_types[type_name], gt_types[type_name],
+            type_name, pak_fields, gt_fields,
+            pak_size=pak_types[type_name].get("size", -1),
+            gt_size=gt_types[type_name].get("size", -1),
         )
         struct_agreements.append(agreement)
         all_discrepancies.extend(discrepancies)
@@ -347,44 +555,48 @@ def compare_isfs(pak_path: Path, gt_path: Path) -> ISFComparison:
         total_shared_fields += agreement.matched + agreement.mismatched
         offset_matches += agreement.matched
         offset_total += agreement.matched + agreement.mismatched
+        total_gt_only += agreement.gt_only_fields
+        total_pak_only += agreement.pak_only_fields
+        if type_name in FORENSICALLY_TRAVERSED_STRUCTS:
+            critical_matches += agreement.matched
+            critical_total += agreement.total_fields
 
-    # Symbol comparison
-    shared_syms, sym_addr_matches, gt_sym_total = compare_symbols(
-        pak_symbols, gt_symbols,
-    )
+    symbols = compare_symbols(pak_symbols, gt_symbols)
+    selected_build = _selected_build(pak_isf)
 
     gt_type_count = len(gt_types)
-    type_coverage = (
-        len(shared_type_names) / gt_type_count if gt_type_count > 0 else 0.0
-    )
-    field_coverage = (
-        total_shared_fields / total_gt_fields if total_gt_fields > 0 else 0.0
-    )
-    offset_agreement = (
-        offset_matches / offset_total if offset_total > 0 else 0.0
-    )
-    symbol_agreement = (
-        sym_addr_matches / shared_syms if shared_syms > 0 else 0.0
-    )
-
     return ISFComparison(
         pak_path=str(pak_path),
         gt_path=str(gt_path),
         pak_type_count=len(pak_types),
         gt_type_count=gt_type_count,
         shared_structs=len(shared_type_names),
-        type_coverage=round(type_coverage, 4),
+        type_coverage=round(_ratio(len(shared_type_names), gt_type_count), 4),
         total_gt_fields=total_gt_fields,
         total_shared_fields=total_shared_fields,
-        field_coverage=round(field_coverage, 4),
+        field_coverage=round(_ratio(total_shared_fields, total_gt_fields), 4),
         offset_matches=offset_matches,
         offset_total=offset_total,
-        offset_agreement=round(offset_agreement, 4),
+        offset_agreement=round(_ratio(offset_matches, offset_total), 4),
+        strict_recall=round(_ratio(offset_matches, total_gt_fields), 4),
+        critical_strict_matches=critical_matches,
+        critical_strict_total=critical_total,
+        critical_strict_recall=round(_ratio(critical_matches, critical_total), 4),
+        total_gt_only_fields=total_gt_only,
+        total_pak_only_fields=total_pak_only,
         pak_symbol_count=len(pak_symbols),
-        gt_symbol_count=len(gt_symbols),
-        shared_symbols=shared_syms,
-        symbol_address_matches=sym_addr_matches,
-        symbol_agreement=round(symbol_agreement, 4),
+        gt_symbol_count=symbols.gt_total,
+        shared_symbols=symbols.shared,
+        symbol_address_matches=symbols.address_matches,
+        symbol_agreement=round(_ratio(symbols.address_matches, symbols.shared), 4),
+        symbol_modal_delta=symbols.modal_delta,
+        symbol_normalised_matches=symbols.normalised_matches,
+        symbol_agreement_normalised=round(
+            _ratio(symbols.normalised_matches, symbols.shared), 4
+        ),
+        symbol_recall=round(_ratio(symbols.normalised_matches, symbols.gt_total), 4),
+        selected_build=selected_build,
+        build_matches_banner=_build_matches_banner(selected_build, gt_isf),
         struct_agreements=tuple(struct_agreements),
         discrepancies=tuple(all_discrepancies),
     )
@@ -455,8 +667,12 @@ def discover_pairs(dumps_dir: Path) -> list[tuple[Path, Path]]:
 
 
 def _pct(val: float) -> str:
-    """Format a fraction as a percentage string."""
-    return f"{val * 100:.1f}\\%"
+    """Format a fraction as a percentage string.
+
+    Two decimals, deliberately: at one decimal a profile with 28 mismatched
+    fields prints as ``100.0\\%``, which is not a claim the data supports.
+    """
+    return f"{val * 100:.2f}\\%"
 
 
 def emit_latex_table(comparisons: list[ISFComparison]) -> str:
@@ -467,27 +683,32 @@ def emit_latex_table(comparisons: list[ISFComparison]) -> str:
         rows.append(
             f"  {tex_escape(pak_name)} "
             f"& {cmp.gt_type_count} "
-            f"& {cmp.shared_structs} "
             f"& {_pct(cmp.type_coverage)} "
             f"& {cmp.total_gt_fields} "
-            f"& {_pct(cmp.field_coverage)} "
             f"& {_pct(cmp.offset_agreement)} "
+            f"& {_pct(cmp.strict_recall)} "
+            f"& {_pct(cmp.critical_strict_recall)} "
+            f"& {cmp.total_gt_only_fields} "
             f"& {cmp.gt_symbol_count} "
-            f"& {_pct(cmp.symbol_agreement)} \\\\"
+            f"& {_pct(cmp.symbol_agreement_normalised)} \\\\"
         )
 
     return (
         "\\begin{table}[t]\n"
         "\\centering\n"
         "\\caption{ISF agreement: Pakunoda vs.\\ dwarf2json ground truth. "
-        "Type coverage = fraction of GT structs present in Pakunoda ISF; "
-        "field coverage = fraction of GT fields present in shared structs; "
-        "offset agreement = fraction of shared fields with identical offsets.}\n"
+        "Offset agreement ranges over field names present in both profiles; "
+        "strict recall ranges over all ground-truth fields, counting only "
+        "those present at the correct offset. Critical restricts strict recall "
+        "to the 14 structs Volatility's Linux plugins traverse. GT-only counts "
+        "ground-truth fields the reconstructed profile omits. Symbol agreement "
+        "is measured after removing a constant virtual-address base.}\n"
         "\\label{tab:isf-agreement}\n"
-        "\\begin{tabular}{lrrrrrrrr}\n"
+        "\\begin{tabular}{lrrrrrrrrr}\n"
         "\\toprule\n"
-        r"\textbf{Dump} & \textbf{GT Types} & \textbf{Shared} & \textbf{Type Cov.} "
-        r"& \textbf{GT Fields} & \textbf{Field Cov.} & \textbf{Offset Agr.} "
+        r"\textbf{Dump} & \textbf{GT Types} & \textbf{Type Cov.} "
+        r"& \textbf{GT Fields} & \textbf{Offset Agr.} & \textbf{Strict} "
+        r"& \textbf{Critical} & \textbf{GT-only} "
         r"& \textbf{GT Syms} & \textbf{Sym Agr.} \\" + "\n"
         "\\midrule\n"
         + "\n".join(rows) + "\n"
@@ -623,16 +844,29 @@ def main() -> None:
         cmp = compare_isfs(pak_path, gt_path)
         comparisons.append(cmp)
 
-        # Print per-pair summary to stderr
+        # Print per-pair summary to stderr. Strict recall is shown next to
+        # offset agreement because the gap between them is the finding.
         print(
             f"    types: {cmp.shared_structs}/{cmp.gt_type_count} "
-            f"({cmp.type_coverage:.1%}), "
-            f"fields: {cmp.total_shared_fields}/{cmp.total_gt_fields} "
-            f"({cmp.field_coverage:.1%}), "
-            f"offset agreement: {cmp.offset_agreement:.1%}, "
-            f"symbol agreement: {cmp.symbol_agreement:.1%}",
+            f"({cmp.type_coverage:.2%}), "
+            f"offset agreement: {cmp.offset_agreement:.2%}, "
+            f"strict recall: {cmp.strict_recall:.2%} "
+            f"(critical {cmp.critical_strict_recall:.2%}), "
+            f"GT-only fields: {cmp.total_gt_only_fields}",
             file=sys.stderr,
         )
+        print(
+            f"    symbols: {cmp.symbol_agreement:.2%} raw, "
+            f"{cmp.symbol_agreement_normalised:.2%} after removing base "
+            f"{cmp.symbol_modal_delta:+#x}, recall {cmp.symbol_recall:.2%}",
+            file=sys.stderr,
+        )
+        if cmp.build_matches_banner is False:
+            print(
+                f"    ! profile provenance '{cmp.selected_build}' does not match "
+                f"the kernel's own banner — a borrowed profile for another build",
+                file=sys.stderr,
+            )
 
     # Write JSON report
     json_path = output_dir / "isf_agreement.json"

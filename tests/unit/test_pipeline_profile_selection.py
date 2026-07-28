@@ -556,3 +556,289 @@ class TestNoBtfBestEffortFallback:
         # Should still succeed — kallsyms failure is non-fatal
         assert isf is not None
         assert result.metadata["best_effort"] is True
+
+
+# ------------------------------------------------------------------
+# Tiered selection (A2)
+# ------------------------------------------------------------------
+
+
+def _banner(release: str, extra: str = "") -> str:
+    return f"Linux version {release} (buildd@host){extra}"
+
+
+def _rich_profile(kv: str, distro: str, banner: str, arch: str = "amd64") -> dict:
+    """Manifest entry with the fields the tiered selector consults."""
+    return {
+        "kernel_version": kv,
+        "distro": distro,
+        "filename": f"{distro}_{kv}_{arch}.json.xz",
+        "path": f"{distro}/{arch}/{kv}",
+        "banner": banner,
+    }
+
+
+def _with_manifest(tmp_path: Path, profiles: list[dict]) -> Any:
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(_mock_manifest(profiles)))
+    return patch.object(_ps, "PROFILE_MANIFEST_PATH", manifest_path)
+
+
+class TestTieredSelection:
+    """The two shipped failures both selected build -1 of the right line."""
+
+    def test_abi_distance_beats_manifest_order(self, tmp_path: Path) -> None:
+        """The regression itself: -1 must not win over -212 for a -213 dump."""
+        profiles = [
+            _rich_profile("4.15.0-1-amd64", "Debian", _banner("4.15.0-1-amd64")),
+            _rich_profile("4.15.0-212-generic", "Ubuntu", _banner("4.15.0-212-generic")),
+        ]
+        with _with_manifest(tmp_path, profiles):
+            result = select_profile_from_manifest("4.15.0-213-generic")
+
+        assert result is not None
+        assert result["kernel_version"] == "4.15.0-212-generic"
+
+    def test_exact_banner_match_wins(self, tmp_path: Path) -> None:
+        """Release tokens can name many builds; the banner names exactly one."""
+        wanted = _banner("4.19.0-27-cloud-amd64", " #1 SMP Debian 4.19.316-1")
+        profiles = [
+            _rich_profile("4.19.0-27-cloud-amd64", "Debian",
+                          _banner("4.19.0-27-cloud-amd64", " #1 SMP Debian 4.19.304-1")),
+            _rich_profile("4.19.0-27-cloud-amd64", "Debian", wanted),
+        ]
+        with _with_manifest(tmp_path, profiles):
+            result = select_profile_from_manifest(
+                "4.19.0-27-cloud-amd64", dump_banner=wanted,
+            )
+
+        assert result is not None
+        assert result["banner"] == wanted
+
+    def test_exact_banner_match_accepts_bytes(self, tmp_path: Path) -> None:
+        """The pipeline holds the banner as NUL-terminated bytes."""
+        wanted = _banner("5.4.0-42-generic")
+        profiles = [_rich_profile("5.4.0-42-generic", "Ubuntu", wanted)]
+        with _with_manifest(tmp_path, profiles):
+            result = select_profile_from_manifest(
+                "5.4.0-42-generic", dump_banner=wanted.encode() + b"\n\x00",
+            )
+        assert result is not None
+
+    def test_arch_suffix_conventions_still_match(self, tmp_path: Path) -> None:
+        """CentOS banners carry .x86_64; the corpus keys omit it."""
+        profiles = [_rich_profile("3.10.0-1160.el7", "CentOS", _banner("3.10.0-1160.el7"),
+                                  arch="x86_64")]
+        with _with_manifest(tmp_path, profiles):
+            result = select_profile_from_manifest("3.10.0-1160.el7.x86_64")
+
+        assert result is not None
+        assert result["kernel_version"] == "3.10.0-1160.el7"
+
+    def test_distro_breaks_ties_between_identical_releases(self, tmp_path: Path) -> None:
+        profiles = [
+            _rich_profile("5.4.0-42-generic", "Debian", _banner("5.4.0-42-generic")),
+            _rich_profile("5.4.0-42-generic", "Ubuntu", _banner("5.4.0-42-generic")),
+        ]
+        banner = _banner("5.4.0-42-generic", " #47-Ubuntu SMP")
+        with _with_manifest(tmp_path, profiles):
+            result = select_profile_from_manifest("5.4.0-42-generic", dump_banner=banner)
+
+        assert result is not None
+        assert result["distro"] == "Ubuntu"
+
+    def test_selection_is_independent_of_manifest_order(self, tmp_path: Path) -> None:
+        profiles = [
+            _rich_profile("4.15.0-1-amd64", "Debian", _banner("4.15.0-1-amd64")),
+            _rich_profile("4.15.0-211-generic", "Ubuntu", _banner("4.15.0-211-generic")),
+            _rich_profile("4.15.0-212-generic", "Ubuntu", _banner("4.15.0-212-generic")),
+        ]
+        with _with_manifest(tmp_path, profiles):
+            forward = select_profile_from_manifest("4.15.0-213-generic")
+        with _with_manifest(tmp_path, list(reversed(profiles))):
+            backward = select_profile_from_manifest("4.15.0-213-generic")
+
+        assert forward is not None and backward is not None
+        assert forward["kernel_version"] == backward["kernel_version"] == "4.15.0-212-generic"
+
+    def test_variant_is_preferred_but_not_required(self, tmp_path: Path) -> None:
+        """No generic build available: still offer the nearest, for A3 to judge."""
+        profiles = [_rich_profile("5.4.0-42-lowlatency", "Ubuntu",
+                                  _banner("5.4.0-42-lowlatency"))]
+        with _with_manifest(tmp_path, profiles):
+            result = select_profile_from_manifest("5.4.0-42-generic")
+
+        assert result is not None
+        assert result["kernel_version"] == "5.4.0-42-lowlatency"
+
+    def test_refuses_a_foreign_architecture(self, tmp_path: Path) -> None:
+        """An x86_64-only corpus must not answer an ARM64 dump."""
+        profiles = [_rich_profile("6.8.0-31-generic", "Ubuntu", _banner("6.8.0-31-generic"))]
+        with _with_manifest(tmp_path, profiles):
+            assert select_profile_from_manifest(
+                "6.8.0-106-generic", dump_arch="aarch64",
+            ) is None
+
+    def test_matching_architecture_is_accepted(self, tmp_path: Path) -> None:
+        profiles = [_rich_profile("6.8.0-31-generic", "Ubuntu", _banner("6.8.0-31-generic"))]
+        with _with_manifest(tmp_path, profiles):
+            assert select_profile_from_manifest(
+                "6.8.0-31-generic", dump_arch="x86_64",
+            ) is not None
+
+
+class TestDistroFromBanner:
+    @pytest.mark.parametrize(
+        "banner, expected",
+        [
+            ("Linux version 5.4.0-42-generic (b@h) #47-Ubuntu SMP", "Ubuntu"),
+            ("Linux version 4.19.0-27-amd64 (d@l) #1 SMP Debian 4.19.316-1", "Debian"),
+            # Kali is Debian-derived and its banner says so, so the more
+            # specific needle has to win.
+            ("Linux version 4.15.0-kali2-amd64 (devel@kali.org) #1 SMP Debian 4.15.11-1kali1",
+             "KaliLinux"),
+            ("Linux version 3.10.0-1160.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org)",
+             "CentOS"),
+            ("Linux version 4.18.0-513.el8.x86_64 (mockbuild@koji.corp.cloudlinux.com)",
+             "AlmaLinux"),
+            ("Linux version 5.14.0-362.el9.x86_64 (mockbuild@rocky-build)", "RockyLinux"),
+        ],
+    )
+    def test_recognises_corpus_distros(self, banner: str, expected: str) -> None:
+        assert _ps.distro_from_banner(banner) == expected
+
+    @pytest.mark.parametrize("banner", [None, "", "Linux version 6.1.0 (nobody@nowhere)"])
+    def test_unattributable_banners_yield_none(self, banner: str | None) -> None:
+        """None forgoes a scoring bonus; guessing would actively mis-rank."""
+        assert _ps.distro_from_banner(banner) is None
+
+
+# ------------------------------------------------------------------
+# Structural gate on fallback profiles (A3)
+# ------------------------------------------------------------------
+
+
+class TestProfileGate:
+    """A near-miss profile must be refused, not silently returned."""
+
+    @staticmethod
+    def _run(config: PakunodaConfig, verdict: Any) -> tuple[Any, _StubResult]:
+        result = _StubResult(
+            kernel_version="4.19.0-27-cloud-amd64",
+            banner_bytes=b"Linux version 4.19.0-27-cloud-amd64\n\x00",
+            scan_results=[],
+        )
+        profile = _profile("4.19.0-27-cloud-amd64")
+        fake_isf = {"symbols": {"linux_banner": {"address": 1}}, "user_types": {}}
+
+        with (
+            patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
+            patch("pakunoda.profile_selector.select_profile_from_manifest", return_value=profile),
+            patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
+            patch("pakunoda.profile_selector.extract_and_deshift_kallsyms", return_value=({}, 0)),
+            patch("pakunoda.profile_selector.probe_profile", return_value=verdict),
+        ):
+            isf = no_btf_fallback(MagicMock(), MagicMock(), config, result)
+        return isf, result
+
+    def test_rejected_profile_is_not_returned(self) -> None:
+        from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
+
+        verdict = ProbeVerdict(
+            accepted=False,
+            checks=(ProbeCheck("comm", CheckOutcome.FAILED, "reads b'r/0\\x00\\x00'"),),
+            init_task_phys=0x201000,
+        )
+        isf, result = self._run(PakunodaConfig(), verdict)
+
+        assert isf is None
+        assert any("refused" in w for w in result.warnings)
+        assert result.metadata["profile_probe"]["accepted"] is False
+
+    def test_override_keeps_a_rejected_profile(self) -> None:
+        from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
+
+        verdict = ProbeVerdict(
+            accepted=False,
+            checks=(ProbeCheck("comm", CheckOutcome.FAILED, "mismatch"),),
+        )
+        isf, result = self._run(
+            PakunodaConfig(allow_unvalidated_profile=True), verdict,
+        )
+
+        assert isf is not None
+        assert any("allow-unvalidated-profile" in w for w in result.warnings)
+
+    def test_accepted_profile_records_the_verdict(self) -> None:
+        from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
+
+        verdict = ProbeVerdict(
+            accepted=True,
+            checks=(ProbeCheck("comm", CheckOutcome.PASSED, "swapper/0"),),
+            init_task_phys=0x201000,
+        )
+        isf, result = self._run(PakunodaConfig(), verdict)
+
+        assert isf is not None
+        assert result.metadata["profile_probe"]["accepted"] is True
+        assert result.metadata["profile_probe"]["init_task_phys"] == 0x201000
+
+    def test_best_effort_path_is_gated_too(self) -> None:
+        from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
+
+        verdict = ProbeVerdict(
+            accepted=False,
+            checks=(ProbeCheck("comm", CheckOutcome.FAILED, "mismatch"),),
+        )
+        result = _StubResult(kernel_version="5.4.0-42-generic", scan_results=[])
+        closest = _profile("5.4.0-99-generic")
+
+        with (
+            patch("pakunoda.profile_selector.select_closest_profile", return_value=closest),
+            patch("pakunoda.profile_selector.load_profile_isf",
+                  return_value={"symbols": {}, "user_types": {}}),
+            patch("pakunoda.profile_selector.extract_and_deshift_kallsyms", return_value=({}, 0)),
+            patch("pakunoda.profile_selector.probe_profile", return_value=verdict),
+        ):
+            isf = no_btf_best_effort_fallback(
+                MagicMock(), MagicMock(), PakunodaConfig(), result, "5.4.0-42-generic",
+            )
+
+        assert isf is None
+        assert any("refused" in w for w in result.warnings)
+
+
+class TestBannerPhys:
+    """The probe must anchor on the .rodata banner, not linux_proc_banner."""
+
+    @staticmethod
+    def _banner_result(offset: int, data: bytes) -> ScanResult:
+        return ScanResult(
+            offset=offset,
+            scanner_name="linux_banner",
+            confidence=0.9,
+            evidence=("pattern_match",),
+            artifact_type="banner",
+            data=data,
+        )
+
+    def test_prefers_the_scan_result_matching_the_chosen_banner(self) -> None:
+        chosen = b"Linux version 6.1.0-21-amd64\n\x00"
+        result = _StubResult(
+            banner_bytes=chosen,
+            scan_results=[
+                self._banner_result(0x1000, b"Linux version 6.1.0 other\n\x00"),
+                self._banner_result(0x2000, chosen),
+            ],
+        )
+        assert _ps._banner_phys(result) == 0x2000
+
+    def test_falls_back_to_the_first_banner_result(self) -> None:
+        result = _StubResult(
+            banner_bytes=None,
+            scan_results=[self._banner_result(0x3000, b"x")],
+        )
+        assert _ps._banner_phys(result) == 0x3000
+
+    def test_returns_none_without_any_banner(self) -> None:
+        assert _ps._banner_phys(_StubResult(scan_results=[])) is None

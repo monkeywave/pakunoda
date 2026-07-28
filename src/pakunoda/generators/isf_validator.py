@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from pakunoda.core.constants import DTB_SYMBOLS
+from pakunoda.core.isf_flatten import flatten_isf_fields
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +43,39 @@ def _load_isf_schema() -> dict[str, Any] | None:
 
     return None
 
+
+@lru_cache(maxsize=1)
+def _compiled_schema_validator() -> Callable[[dict[str, Any]], Any] | None:
+    """Return a compiled schema validator, or ``None`` if unavailable.
+
+    ``jsonschema`` interprets the ISF schema at run time, re-resolving its
+    recursive ``oneOf``/``$ref`` graph for every one of the ~90k symbols and
+    ~9k types in a typical profile.  That costs tens of seconds and dominates
+    total pipeline runtime.  ``fastjsonschema`` compiles the same schema once
+    into Python source, giving an order-of-magnitude speed-up with identical
+    accept/reject behaviour (verified across the evaluation corpus).
+
+    The compiled validator is cached process-wide: compilation costs ~20 ms and
+    the schema is fixed.  Returns ``None`` when ``fastjsonschema`` is not
+    installed or the schema cannot be compiled, in which case the caller falls
+    back to ``jsonschema``.
+    """
+    schema = _load_isf_schema()
+    if schema is None:
+        return None
+    try:
+        import fastjsonschema  # noqa: PLC0415
+
+        # compile() may mutate the schema dict in place; give it a private copy
+        # so the jsonschema fallback path keeps an unmodified schema.
+        return fastjsonschema.compile(copy.deepcopy(schema))  # type: ignore[no-any-return]
+    except ImportError:
+        logger.debug("fastjsonschema not installed — using jsonschema")
+    except Exception as exc:  # noqa: BLE001 — never fail extraction on this
+        logger.debug("Schema compilation failed (%s) — using jsonschema", exc)
+    return None
+
+
 # Critical types that Volatility 3 Linux plugins need
 CRITICAL_STRUCTS: tuple[str, ...] = (
     "task_struct", "mm_struct", "vm_area_struct", "file", "dentry",
@@ -51,8 +88,18 @@ CRITICAL_SYMBOLS: tuple[str, ...] = (
     "init_task", "modules", "init_net", "linux_banner",
 )
 
+# Fields without which process enumeration cannot work at all: the structural
+# probe treats their absence as disqualifying.
+TASK_STRUCT_REQUIRED_FIELDS: tuple[str, ...] = (
+    "comm", "pid", "tasks", "mm",
+)
+
+# Everything a well-formed profile should carry. tgid is checked but not
+# required, so the two lists are defined in terms of each other rather than
+# maintained separately -- otherwise a profile can satisfy the probe while the
+# validator warns about the same struct in the same run.
 TASK_STRUCT_ESSENTIAL_FIELDS: tuple[str, ...] = (
-    "pid", "tgid", "comm", "tasks", "mm",
+    *TASK_STRUCT_REQUIRED_FIELDS, "tgid",
 )
 
 
@@ -65,33 +112,61 @@ class ValidationResult:
     warnings: list[str] = field(default_factory=list)
 
 
-def validate_isf(isf: dict[str, Any]) -> ValidationResult:
+def validate_isf(isf: dict[str, Any], *, check_schema: bool = True) -> ValidationResult:
     """Validate an ISF dict for Volatility 3 compatibility.
 
     Checks:
-    1. Required top-level sections exist
-    2. Pointer base type exists (critical for arch detection)
-    3. Critical structs and symbols are present
-    4. task_struct has essential fields
+    1. JSON schema conformance (skippable, and by far the most expensive)
+    2. Required top-level sections exist
+    3. Pointer base type exists (critical for arch detection)
+    4. Critical structs and symbols are present
+    5. task_struct has essential fields
+
+    Pass ``check_schema=False`` for profiles whose schema conformance is already
+    established -- a borrowed dwarf2json profile, say -- where only the
+    structural checks carry information. Schema validation costs seconds on a
+    full profile (tens of seconds without ``fastjsonschema``) while the
+    structural checks cost milliseconds.
     """
     result = ValidationResult(is_valid=True)
 
-    # JSON Schema validation (best-effort — degrades gracefully)
-    schema = _load_isf_schema()
-    if schema is not None:
+    if not check_schema:
+        return _validate_isf_structure(isf, result)
+
+    # JSON Schema validation (best-effort — degrades gracefully).
+    # Prefer the compiled validator: identical verdicts, ~10x faster, and
+    # schema validation otherwise dominates total pipeline runtime.
+    compiled = _compiled_schema_validator()
+    if compiled is not None:
         try:
-            import jsonschema  # noqa: PLC0415
-
-            jsonschema.validate(instance=isf, schema=schema)
-            logger.debug("ISF passed JSON schema validation")
-        except jsonschema.ValidationError as exc:
-            result.errors.append(f"JSON schema violation: {exc.message}")
+            compiled(isf)
+            logger.debug("ISF passed JSON schema validation (compiled)")
+        except Exception as exc:  # noqa: BLE001 — fastjsonschema raises its own type
+            result.errors.append(f"JSON schema violation: {exc}")
             result.is_valid = False
-        except ImportError:
-            logger.debug("jsonschema not installed — skipping schema validation")
     else:
-        logger.debug("ISF schema not available — skipping schema validation")
+        schema = _load_isf_schema()
+        if schema is not None:
+            try:
+                import jsonschema  # noqa: PLC0415
 
+                jsonschema.validate(instance=isf, schema=schema)
+                logger.debug("ISF passed JSON schema validation")
+            except jsonschema.ValidationError as exc:
+                result.errors.append(f"JSON schema violation: {exc.message}")
+                result.is_valid = False
+            except ImportError:
+                logger.debug("jsonschema not installed — skipping schema validation")
+        else:
+            logger.debug("ISF schema not available — skipping schema validation")
+
+    return _validate_isf_structure(isf, result)
+
+
+def _validate_isf_structure(
+    isf: dict[str, Any], result: ValidationResult
+) -> ValidationResult:
+    """Structural checks: sections, pointer type, critical types and symbols."""
     # Check required sections
     for section in ("metadata", "base_types", "user_types", "enums", "symbols"):
         if section not in isf:
@@ -124,9 +199,10 @@ def validate_isf(isf: dict[str, Any]) -> ValidationResult:
         if sym_name not in symbols:
             result.warnings.append(f"Missing critical symbol: {sym_name}")
 
-    # Check task_struct fields
-    task_struct = user_types.get("task_struct", {})
-    task_fields = task_struct.get("fields", {})
+    # Check task_struct fields. Flattened first: a randstruct-style kernel
+    # wraps most of task_struct in an anonymous member, and Volatility hoists
+    # those at load time, so the raw field list would report false absences.
+    task_fields = flatten_isf_fields(user_types, "task_struct")
     for field_name in TASK_STRUCT_ESSENTIAL_FIELDS:
         if field_name not in task_fields:
             result.warnings.append(f"task_struct missing field: {field_name}")

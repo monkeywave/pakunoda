@@ -36,6 +36,7 @@ _REGISTRY: dict[str, ArchDefinition] = {
     "arm64": AARCH64,
     "arm32": ARM32,
     "arm": ARM32,
+    "armhf": ARM32,
     "armv7": ARM32,
     "armv7l": ARM32,
     "arm32be": ARM32BE,
@@ -58,6 +59,18 @@ def get_arch(name: str) -> ArchDefinition | None:
     Returns None if the name is not recognized.
     """
     return _REGISTRY.get(name.lower())
+
+
+def canonical_arch_name(name: str) -> str | None:
+    """Canonical name for any recognised architecture spelling.
+
+    ``"amd64"`` and ``"x86_64"`` both give ``"x86_64"``. Returns None for an
+    unrecognised name, so callers can distinguish "another architecture" from
+    "not an architecture at all" -- which matters when sniffing a path
+    component that may be anything.
+    """
+    arch = get_arch(name)
+    return None if arch is None else arch.name
 
 
 def list_archs() -> list[str]:

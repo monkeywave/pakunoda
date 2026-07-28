@@ -30,6 +30,10 @@ classifiers = [
 dependencies = [
     "click>=8.1",
     "jsonschema>=4.0",
+    # Compiled schema validation. Optional at run time (the validator falls
+    # back to jsonschema when absent) but ~10x faster on ISF-sized instances,
+    # where interpreted validation otherwise dominates pipeline runtime.
+    "fastjsonschema>=2.18",
 ]
 
 [project.optional-dependencies]
@@ -73,6 +77,13 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "jsonschema.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Bare module name, not "fastjsonschema.*": only the top level is imported, and
+# a "pkg.*" pattern does not cover it. fastjsonschema is an optional schema
+# accelerator that need not be installed.
+module = "fastjsonschema"
 ignore_missing_imports = true
 
 [tool.ruff]

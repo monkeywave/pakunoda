@@ -108,6 +108,17 @@ def main() -> None:
         "For testing the no-BTF path or for pre-5.2 kernels."
     ),
 )
+@click.option(
+    "--allow-unvalidated-profile",
+    "allow_unvalidated_profile",
+    is_flag=True,
+    default=False,
+    help=(
+        "Keep a fallback profile even when it contradicts the dump's own "
+        "init_task. Offsets from such a profile are unreliable; use only to "
+        "inspect a near-miss match."
+    ),
+)
 def extract(
     dump: Path,
     output: Path | None,
@@ -119,6 +130,7 @@ def extract(
     research_algorithms: frozenset[str],
     research_list: bool,
     skip_btf: bool,
+    allow_unvalidated_profile: bool,
 ) -> None:
     """Generate Volatility 3 ISF JSON from a raw memory dump."""
     _setup_logging(verbose, debug=debug)
@@ -141,6 +153,7 @@ def extract(
 
     config = PakunodaConfig(
         arch=arch, research_algorithms=research_algorithms, skip_btf=skip_btf,
+        allow_unvalidated_profile=allow_unvalidated_profile,
     )
     pipeline = Pipeline()
 
@@ -172,8 +185,13 @@ def extract(
                 "symbol_count": result.type_store.symbol_count if result.type_store else 0,
                 "warnings": result.warnings,
                 "timings": {k: round(v, 3) for k, v in result.timings.items()},
+                # Which reconstruction path ran, and -- on the fallback path --
+                # which donor profile was selected and what the structural gate
+                # concluded. Consumers previously had to infer the path by
+                # string-matching warning prose.
+                "metadata": result.metadata,
             }
-            click.echo(json.dumps(info, indent=2))
+            click.echo(json.dumps(info, indent=2, default=str))
         elif not quiet:
             ts = result.type_store
             click.echo(f"\nISF generated: {output}", err=True)

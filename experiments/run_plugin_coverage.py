@@ -84,6 +84,10 @@ class DumpResult:
     kernel_version: str
     isf_path: str
     plugin_runs: tuple[PluginRun, ...]
+    #: Suffix of the ISF actually used, so a report can be audited for mixed
+    #: provenance after the fact rather than trusting the run's label.
+    isf_suffix_requested: str = ".isf.json"
+    suffix_matched: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -233,17 +237,27 @@ class DumpEntry:
     isf_path: Path
     architecture: str
     kernel_version: str
+    #: True when *isf_path* carries the suffix the caller asked for. False
+    #: means the requested ISF was absent and a differently-sourced one was
+    #: substituted, so this row must not be reported as the requested class.
+    suffix_matched: bool = True
 
 
 def discover_dumps(
     dumps_dir: Path,
     isf_suffix: str = ".isf.json",
+    *,
+    allow_suffix_fallback: bool = False,
 ) -> list[DumpEntry]:
     """Scan *dumps_dir* for ``*.lime``/``*.raw`` files with sibling ISFs.
 
     Args:
         isf_suffix: ISF filename suffix to look for. Use ``.isf.json`` for
             dwarf2json ground truth or ``.pakunoda.isf.json`` for Pakunoda-generated.
+        allow_suffix_fallback: When True, a dump whose requested ISF is missing
+            falls back to ``.isf.json`` and is flagged ``suffix_matched=False``.
+            Off by default: silently mixing ISF provenance within one run
+            produced a "ground truth" table containing non-ground-truth rows.
     """
     entries: list[DumpEntry] = []
 
@@ -263,16 +277,27 @@ def discover_dumps(
             lime.parent / f"{base_stem}{isf_suffix}",
             lime.parent / f"{stem}{isf_suffix}",
         ]
-        # Fallback to default .isf.json if custom suffix not found
-        if isf_suffix != ".isf.json":
-            isf_candidates += [
+        isf_path = next((p for p in isf_candidates if p.exists()), None)
+        suffix_matched = isf_path is not None
+
+        # Fallback to default .isf.json only when explicitly permitted, and
+        # record that it happened so the report can flag or drop the row.
+        if isf_path is None and isf_suffix != ".isf.json" and allow_suffix_fallback:
+            fallbacks = [
                 lime.parent / f"{base_stem}.isf.json",
                 lime.parent / f"{stem}.isf.json",
             ]
-        isf_path = next((p for p in isf_candidates if p.exists()), None)
+            isf_path = next((p for p in fallbacks if p.exists()), None)
+            if isf_path is not None:
+                print(
+                    f"  NOTE {lime.name}: no {isf_suffix}; substituting "
+                    f"{isf_path.name} (flagged, not {isf_suffix} provenance)",
+                    file=sys.stderr,
+                )
+
         if isf_path is None:
             print(
-                f"  SKIP {lime.name}: no sibling ISF found",
+                f"  SKIP {lime.name}: no sibling ISF with suffix {isf_suffix}",
                 file=sys.stderr,
             )
             continue
@@ -301,6 +326,7 @@ def discover_dumps(
             isf_path=isf_path,
             architecture=arch,
             kernel_version=kernel,
+            suffix_matched=suffix_matched,
         ))
 
     return entries
@@ -315,6 +341,7 @@ def evaluate_dump(
     entry: DumpEntry,
     plugins: list[str],
     timeout: int,
+    isf_suffix: str = ".isf.json",
 ) -> DumpResult:
     """Run all plugins against one dump, returning aggregated results."""
     # Vol3 expects ISFs under a <symbols_dir>/linux/ directory.
@@ -348,6 +375,8 @@ def evaluate_dump(
         kernel_version=entry.kernel_version,
         isf_path=str(entry.isf_path),
         plugin_runs=tuple(runs),
+        isf_suffix_requested=isf_suffix,
+        suffix_matched=entry.suffix_matched,
     )
 
 
@@ -483,6 +512,15 @@ def parse_args() -> argparse.Namespace:
         help="ISF file suffix to search for (default: .isf.json). "
         "Use .pakunoda.isf.json for Pakunoda-generated profiles.",
     )
+    parser.add_argument(
+        "--allow-suffix-fallback",
+        action="store_true",
+        help="Permit dumps lacking the requested ISF suffix to fall back to "
+             "'.isf.json'. Off by default: such rows are flagged "
+             "suffix_matched=false and mixing provenance within one report "
+             "previously produced a ground-truth table containing "
+             "non-ground-truth rows.",
+    )
     return parser.parse_args()
 
 
@@ -510,19 +548,38 @@ def main() -> None:
     _clear_vol3_cache()
 
     print(f"Discovering dumps in {dumps_dir} (ISF suffix: {args.isf_suffix}) ...", file=sys.stderr)
-    entries = discover_dumps(dumps_dir, isf_suffix=args.isf_suffix)
+    entries = discover_dumps(
+        dumps_dir,
+        isf_suffix=args.isf_suffix,
+        allow_suffix_fallback=args.allow_suffix_fallback,
+    )
     if not entries:
         print("No dumps with ISFs found. Exiting.", file=sys.stderr)
         sys.exit(1)
 
     print(f"Found {len(entries)} dump(s) with ISFs.", file=sys.stderr)
     for e in entries:
-        print(f"  {e.dump_id} ({e.architecture}, {e.kernel_version})", file=sys.stderr)
+        flag = "" if e.suffix_matched else "  [SUBSTITUTED ISF - mixed provenance]"
+        print(
+            f"  {e.dump_id} ({e.architecture}, {e.kernel_version}){flag}",
+            file=sys.stderr,
+        )
+    mixed = [e.dump_id for e in entries if not e.suffix_matched]
+    if mixed:
+        print(
+            f"\nWARNING: {len(mixed)} of {len(entries)} dump(s) do not have a "
+            f"'{args.isf_suffix}' ISF and fell back to '.isf.json':\n  "
+            + "\n  ".join(mixed)
+            + "\nThese rows are flagged suffix_matched=false in the JSON report "
+              "and must not be presented as '"
+            + args.isf_suffix + "' results.",
+            file=sys.stderr,
+        )
 
     results: list[DumpResult] = []
     for entry in entries:
         print(f"\nEvaluating {entry.dump_id} ...", file=sys.stderr)
-        dr = evaluate_dump(entry, plugins, args.timeout)
+        dr = evaluate_dump(entry, plugins, args.timeout, args.isf_suffix)
         results.append(dr)
 
     # Write JSON report

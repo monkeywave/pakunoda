@@ -39,6 +39,12 @@ class PakunodaConfig:
     # dumps from pre-5.2 kernels without embedded BTF.
     skip_btf: bool = False
 
+    # Keep a fallback profile even when it contradicts the dump's own
+    # init_task. Off by default: a profile for a near-miss build resolves
+    # every field name while reporting wrong offsets, which is worse than
+    # no profile at all because nothing downstream can detect it.
+    allow_unvalidated_profile: bool = False
+
     # Research mode: frozenset of enabled algorithm CLI names.
     # Empty frozenset = research mode disabled.
     research_algorithms: frozenset[str] = frozenset()
