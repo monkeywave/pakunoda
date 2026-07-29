@@ -426,16 +426,18 @@
       "isf_path": "experiments/dumps/acquired/fedora-40_6.8.5-301.fc40.aarch64.isf.json",
       "meta_path": "experiments/dumps/acquired/fedora-40_6.8.5-301.fc40.aarch64.meta.json",
       "ps_at_dump_path": "experiments/dumps/acquired/fedora-40_6.8.5-301.fc40.aarch64.ps_at_dump.txt",
-      "dump_sha256": "79d6ef98590ba003f5fd01fea1a28c5742af3d4d63409d072495e138f516bb6c",
-      "isf_sha256": "f9cea0ab87a157c26aa73e3d1f03cfe3ab37431179dc6203928f490de3b7e2d0",
-      "ps_at_dump_sha256": "8b9e153c3e6c20a3381e81dcacc9a49ec8a74944a8695ba51ae5efa9e5541f03",
+      "dump_sha256": "6be10f698884c4b115258aab64f02f9589ffa5c61b575f5b0af93762e859ec5b",
+      "dump_size_bytes": 8584036544,
+      "dump_complete": true,
+      "isf_sha256": "c50bd672f3151d475ab7e380502a420696a673be761006af1f4157a5654e5194",
+      "ps_at_dump_sha256": "d30c0ba5131f6f89707a6cff3dfcfe708a47485130d31c037f1ea5fbc66d4647",
       "btf_available": null,
       "ebpf_available": null,
       "randstruct": null,
       "kaslr": null,
       "la57": null,
       "vol3_pslist_validated": null,
-      "notes": "Acquired via lime (mode=full) from fedora-40 (arm64) under QEMU."
+      "notes": "Acquired via lime (mode=full) from fedora-40 (arm64) under QEMU. RE-ACQUIRED 2026-07-28: the 2026-04-29 capture was truncated to 48.65% of its declared LiME extents (4149051392 of 8528461856 B) because the dump was staged in the guest's /tmp, a size=50% tmpfs on Fedora, and LiME swallowed ENOSPC. It contained no booted kernel (zero occurrences of swapper/0). Re-acquired with disk-backed staging; this capture holds 100% of its declared extents and dwarf2json against the guest vmlinux reproduces the committed .gt.isf.json byte-for-byte (sha256 f9cea0ab87a157c26aa73e3d1f03cfe3ab37431179dc6203928f490de3b7e2d0)."
     },
     {
       "id": "arch_6.19.10-arch1-1",

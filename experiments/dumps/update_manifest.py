@@ -52,6 +52,11 @@ def meta_to_pair(meta: dict, stream_c_row: str) -> dict:
             if meta.get("dump_path") else None,
         "ps_at_dump_path": meta.get("ps_at_dump_path"),
         "dump_sha256": meta.get("dump_sha256"),
+        # Carried so a truncated capture can never again be described as a
+        # dump. `dump_size_bytes` was previously dropped here entirely, which
+        # is part of why three short captures went unnoticed for months.
+        "dump_size_bytes": meta.get("dump_size_bytes"),
+        "dump_complete": meta.get("dump_complete"),
         "isf_sha256": meta.get("isf_sha256"),
         "ps_at_dump_sha256": meta.get("ps_at_dump_sha256"),
         "btf_available": meta.get("btf_available"),

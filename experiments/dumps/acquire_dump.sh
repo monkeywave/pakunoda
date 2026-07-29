@@ -37,8 +37,13 @@
 #   --vm-name NAME       Override VM name (default: <distro>_<kernel>).
 #   --ssh-user USER      Guest SSH user (default: derived from distro).
 #   --ssh-port PORT      Host port forwarded to guest 22 (default: 2222).
-#   --qemu-memory MB     Guest RAM (default: 4096).
+#   --qemu-memory MB     Guest RAM (default: 8192).
 #   --qemu-cpus N        Guest vCPUs (default: 2).
+#
+# Environment:
+#   GUEST_STAGE_DIR      Guest directory the dump is written to before it is
+#                        copied back (default: /var/tmp). Must be disk-backed —
+#                        a tmpfs here truncates the capture at the tmpfs size.
 #   --stream-c-row SLUG  e.g. C1a. If set, script calls update_manifest.py
 #                        automatically on success.
 #   --dry-run            Print stages without booting QEMU or touching guest.
@@ -95,9 +100,18 @@ QEMU_CPUS="2"
 STREAM_C_ROW=""
 DRY_RUN=0
 KEEP_RUNNING=0
+# Guest-side staging directory for the dump. MUST be disk-backed: Fedora and
+# openSUSE Tumbleweed mount /tmp as a `size=50%` tmpfs, which silently capped
+# three captures at half of --qemu-memory (see do_dump).
+GUEST_STAGE_DIR="${GUEST_STAGE_DIR:-/var/tmp}"
+DUMP_COMPLETE=""
 
 usage() {
-    sed -n 's/^# \{0,1\}//p' "$0" | awk '/^$/{exit}{print}'
+    # Print the leading comment block: skip the shebang, strip the "# " prefix,
+    # stop at the first non-comment line. Deliberately free of hardcoded line
+    # numbers -- the previous form bounded the block at line 80 and started at
+    # 4, so it silently truncated when the header grew and dropped the title.
+    awk 'NR==1{next} !/^#/{exit} {sub(/^# ?/, ""); print}' "$0"
     exit 1
 }
 
@@ -904,6 +918,90 @@ capture_ps_snapshot() {
 # Stage 5e: memory dump
 # ---------------------------------------------------------------------------
 
+# Assert the guest staging filesystem can hold a full-RAM dump. Neither LiME
+# nor LEMON propagates ENOSPC — both log per-chunk write failures and still
+# exit 0 — so `set -e` cannot catch a short write. Checking beforehand is the
+# only cheap way to fail loudly.
+assert_guest_stage_capacity() {
+    local stage_dir="$1"
+    local avail_kb need_kb fs_desc df_line
+    # One round-trip: the description and the free-space figure come from the
+    # same `df` so they cannot disagree, and a slow link is not paid twice.
+    df_line="$(guest_ssh "df -Pk '${stage_dir}' | awk 'NR==2{print \$4\" \"\$1\" on \"\$6}'" || true)"
+    avail_kb="${df_line%% *}"
+    fs_desc="${df_line#* }"
+    need_kb=$(( QEMU_MEMORY_MB * 1024 + 524288 ))
+    log "  staging in guest ${stage_dir}: ${fs_desc:-unknown}, ${avail_kb:-0} KiB free (need ${need_kb} KiB)"
+    if [[ -z "${avail_kb}" ]] || ! [[ "${avail_kb}" =~ ^[0-9]+$ ]]; then
+        die "could not determine free space on guest ${stage_dir}"
+    fi
+    if (( avail_kb < need_kb )); then
+        die "guest ${stage_dir} has ${avail_kb} KiB free but a ${QEMU_MEMORY_MB} MB dump needs ${need_kb} KiB. Is it a tmpfs? Set GUEST_STAGE_DIR to a disk-backed path."
+    fi
+}
+
+# A LiME image declares its own extents, so a short file is self-evident.
+# Returns non-zero (with a reason on stderr) when the file does not hold
+# everything its headers promise.
+verify_dump_integrity() {
+    PYTHONPATH="${REPO_ROOT}/src" python3 - "$1" <<'PY'
+import os
+import struct
+import sys
+
+# Share the format constants with the runtime reader
+# (src/pakunoda/core/memory_dump.py LiMEFormat._parse_headers applies the same
+# rule at analysis time). Falling back to literals keeps acquisition working on
+# a host where the package is not importable -- the gate must never be the
+# reason a capture cannot be taken.
+try:
+    from pakunoda.core.constants import LIME_HEADER_SIZE, LIME_MAGIC
+except ImportError:  # pragma: no cover - acquisition host without the package
+    LIME_MAGIC = 0x4C694D45
+    LIME_HEADER_SIZE = 32
+
+path = sys.argv[1]
+size = os.path.getsize(path)
+offset = declared = ranges = 0
+
+with open(path, "rb") as fh:
+    while offset < size:
+        fh.seek(offset)
+        header = fh.read(LIME_HEADER_SIZE)
+        if len(header) < LIME_HEADER_SIZE:
+            sys.exit(f"TRUNCATED: short LiME header at byte {offset}")
+        magic, _version, start, end, _reserved = struct.unpack("<IIQQQ", header)
+        if magic != LIME_MAGIC:
+            # LEMON appends a short ASCII trailer after the final range.
+            break
+        if end < start:
+            # A reversed range would move `offset` backwards and spin forever.
+            # Commit 1b123a7 fixed an infinite loop of exactly this shape in the
+            # kallsyms chunk scan; refuse rather than hang the acquisition.
+            sys.exit(
+                f"CORRUPT: range {ranges + 1} at byte {offset} declares "
+                f"end {end:#x} < start {start:#x}"
+            )
+        declared += end - start + 1
+        ranges += 1
+        offset += LIME_HEADER_SIZE + (end - start + 1)
+
+if ranges == 0:
+    sys.exit("NOT A LiME IMAGE: no range header at byte 0")
+
+expected = declared + LIME_HEADER_SIZE * ranges
+if size < expected:
+    sys.exit(
+        f"TRUNCATED: {ranges} range(s) declare {expected} B, file holds {size} B "
+        f"({100 * size / expected:.2f}%), missing {expected - size} B"
+    )
+print(
+    f"  integrity OK: {ranges} range(s), {declared} B declared, {size} B on disk",
+    file=sys.stderr,
+)
+PY
+}
+
 do_dump() {
     if [[ "${MODE}" == "isf-only" ]]; then
         step "Stage 5e: SKIPPED (--mode isf-only)"
@@ -919,31 +1017,90 @@ do_dump() {
     # AVML can't use /dev/stdout as output (path canonicalization ELOOP on
     # /proc/self/fd/1 over SSH). LEMON can't stream reliably when the guest
     # redirects its stdout to a pipe either. Write to a guest scratch file,
-    # scp back, delete. Safe now that the working qcow2 is 30 GB.
+    # scp back, delete.
+    #
+    # The staging path must be DISK-backed. It used to be /tmp, which is a
+    # `size=50%` tmpfs on Fedora and openSUSE Tumbleweed: fedora-40 (both
+    # arches) and opensuse-tumbleweed were each capped at ~4 GiB of an 8 GiB
+    # guest, and on fedora-40-aarch64 the live kernel image was in the lost
+    # half. clone_image() already grows the working qcow2 to 30 GB, so
+    # /var/tmp on the root filesystem has room.
+    local stage="${GUEST_STAGE_DIR%/}/dump.lime"
+    assert_guest_stage_capacity "${GUEST_STAGE_DIR%/}"
     case "${TOOL}" in
         avml)
-            guest_ssh 'sudo ~/avml /tmp/dump.lime'
+            guest_ssh "sudo ~/avml '${stage}'"
             ;;
         lemon)
-            guest_ssh 'sudo ~/lemon -d /tmp/dump.lime'
+            guest_ssh "sudo ~/lemon -d '${stage}'"
             ;;
         lime)
-            guest_ssh 'sudo insmod ~/LiME/src/lime-$(uname -r).ko "path=/tmp/dump.lime format=lime" && sleep 2 && sudo rmmod lime'
+            guest_ssh "sudo insmod ~/LiME/src/lime-\$(uname -r).ko \"path=${stage} format=lime\" && sleep 2 && sudo rmmod lime"
             ;;
     esac
     # Sudo creates the dump file owned by root; chown to the SSH user so scp
     # (running as the unprivileged user) can read it.
-    guest_ssh 'sudo chmod 644 /tmp/dump.lime'
-    guest_scp_from '/tmp/dump.lime' "${dump_file}"
-    guest_ssh 'sudo rm -f /tmp/dump.lime'
+    guest_ssh "sudo chmod 644 '${stage}'"
+    guest_scp_from "${stage}" "${dump_file}"
     DUMP_FILE="${dump_file}"
     local size; size="$(stat -f%z "${dump_file}" 2>/dev/null || stat -c%s "${dump_file}")"
+
+    # Two independent completeness gates, run BEFORE the guest copy is deleted.
+    # The capture itself is the expensive step: if the scp or host disk pressure
+    # truncated the transfer, the staged file is still there to re-copy, and
+    # deleting it first would force a full re-capture instead.
+    #
+    # The extent check is authoritative and tool-agnostic. The RAM ratio is not
+    # redundant with it: a complete-but-tiny image (a guest that ballooned, a
+    # tool that dumped one range) satisfies its own headers while being useless.
+    local min_bytes=$(( QEMU_MEMORY_MB * 1024 * 1024 * 85 / 100 ))
+    if ! verify_dump_integrity "${dump_file}"; then
+        die "dump integrity check FAILED for ${dump_file} — not promoting a partial capture. The guest copy is still at ${stage}; re-copy it rather than re-capturing."
+    fi
+    if (( size < min_bytes )); then
+        die "dump is ${size} B, under 85% of the ${QEMU_MEMORY_MB} MB guest RAM (${min_bytes} B). The guest copy is still at ${stage}."
+    fi
+    DUMP_COMPLETE=1
+    guest_ssh "sudo rm -f '${stage}'"
+
     log "  wrote ${dump_file} ($((size / 1024 / 1024)) MB)"
 }
 
 # ---------------------------------------------------------------------------
 # Stage 5f: dwarf2json ISF profile
 # ---------------------------------------------------------------------------
+
+# Echo the guest's vmlinux path, or NOT_FOUND.
+#
+# This MUST use the quoted heredoc that guest_exec provides rather than
+# `guest_ssh '<multi-line string>'`. In that form bash mis-parses the block and
+# expands `${VMLINUX}` host-side, so under `set -u` the whole run aborts with
+# "VMLINUX: unbound variable" and Stages 6 and 7 never execute — observed on the
+# 2026-07-28 fedora-40-aarch64 re-acquisition, which produced a valid dump but
+# no .meta.json and no Vol3 validation. A `<<'REMOTE'` heredoc reaches the guest
+# verbatim. The heredoc lives in its own function because bash 3.2 (the macOS
+# system bash) cannot parse a heredoc nested inside `$( )`.
+find_guest_vmlinux() {
+    guest_exec <<'REMOTE'
+for p in \
+    /usr/lib/debug/lib/modules/$(uname -r)/vmlinux \
+    /usr/lib/debug/boot/vmlinux-$(uname -r) \
+    /usr/lib/debug/boot/vmlinux-$(uname -r).debug \
+    /boot/vmlinux-$(uname -r) \
+    /usr/src/kernels/$(uname -r)/vmlinux; do
+    [[ -f "$p" ]] && { echo "$p"; exit 0; }
+done
+# Fallback: broad search if fixed paths miss (e.g., openSUSE naming quirks
+# where uname -r version doesn't match debuginfo package version exactly)
+found=$(find /usr/lib/debug -name "vmlinux*" -type f 2>/dev/null | head -1)
+if [[ -n "${found}" ]]; then
+    echo "  found via fallback search: ${found}" >&2
+    echo "${found}"
+    exit 0
+fi
+echo NOT_FOUND
+REMOTE
+}
 
 do_dwarf2json() {
     if [[ "${MODE}" == "dump-only" ]]; then
@@ -959,23 +1116,7 @@ do_dwarf2json() {
         return 0
     fi
     local vmlinux
-    vmlinux="$(guest_ssh 'for p in \
-        /usr/lib/debug/lib/modules/$(uname -r)/vmlinux \
-        /usr/lib/debug/boot/vmlinux-$(uname -r) \
-        /usr/lib/debug/boot/vmlinux-$(uname -r).debug \
-        /boot/vmlinux-$(uname -r) \
-        /usr/src/kernels/$(uname -r)/vmlinux; do
-      [[ -f "$p" ]] && { echo "$p"; exit 0; }
-    done
-    # Fallback: broad search if fixed paths miss (e.g., openSUSE naming quirks
-    # where uname -r version doesn't match debuginfo package version exactly)
-    VMLINUX=$(find /usr/lib/debug -name "vmlinux*" -type f 2>/dev/null | head -1)
-    if [[ -n "${VMLINUX}" ]]; then
-        echo "  found via fallback search: ${VMLINUX}" >&2
-        echo "${VMLINUX}"
-        exit 0
-    fi
-    echo NOT_FOUND')"
+    vmlinux="$(find_guest_vmlinux)"
     if [[ "${vmlinux}" == "NOT_FOUND" ]]; then
         log "  WARN: no vmlinux in guest — skipping dwarf2json (ISF will be absent)"
         ISF_FILE=""
@@ -1028,6 +1169,7 @@ write_meta_json() {
     PS_PATH="${PS_SNAPSHOT#${REPO_ROOT}/}" \
     DUMP_SHA256="${dump_sha}" ISF_SHA256="${isf_sha}" PS_SHA256="${ps_sha}" \
     DUMP_SIZE="${dump_size}" QEMU_MB="${QEMU_MEMORY_MB}" QEMU_CPUS="${QEMU_CPUS}" \
+    DUMP_COMPLETE="${DUMP_COMPLETE}" \
     python3 - "${meta}" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
@@ -1045,6 +1187,9 @@ out = {
     "dump_path": nn(os.environ.get("DUMP_PATH")),
     "dump_sha256": nn(os.environ.get("DUMP_SHA256")),
     "dump_size_bytes": int(os.environ.get("DUMP_SIZE", "0") or 0),
+    # True only when the retrieved file holds every byte its LiME headers
+    # declare. None for isf-only/dry runs, where no dump was taken.
+    "dump_complete": True if os.environ.get("DUMP_COMPLETE") else None,
     "isf_path": nn(os.environ.get("ISF_PATH")),
     "isf_sha256": nn(os.environ.get("ISF_SHA256")),
     "ps_at_dump_path": nn(os.environ.get("PS_PATH")),
