@@ -11,6 +11,7 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.symbol_invariants import (
     find_base_disagreements,
     find_layout_anomalies,
+    is_plausible_relative_base,
 )
 
 # --- debian-12_6.1.0-28-arm64, as actually emitted -------------------------
@@ -133,3 +134,56 @@ class TestBaseDisagreements:
             {"z": 1, "a": 1, "m": 1}, {"z": 2, "a": 2, "m": 2}
         )
         assert [a.symbol for a in anomalies] == ["a", "m", "z"]
+
+
+class TestIsPlausibleRelativeBase:
+    """The acceptance gate that the kernel-VA floor alone could not provide.
+
+    On ARM64 the floor sits at the linear map, 2 GB below the lower of the two
+    link bases, so every candidate and a good deal of nonsense cleared it. The
+    gate adds the two facts that do discriminate: the base is at or above a
+    known link base, and their difference is a whole KASLR granule.
+    """
+
+    PRE_6_6_BASE = 0xFFFF_8000_0800_0000
+    POST_6_6_BASE = 0xFFFF_8000_8000_0000
+
+    def test_accepts_a_measured_arm64_base(self) -> None:
+        """ubuntu-24.04 arm64: `_text` is exactly the post-6.6 link base."""
+        assert is_plausible_relative_base(self.POST_6_6_BASE, AArch64Arch())
+
+    def test_accepts_a_measured_kaslr_shifted_base(self) -> None:
+        """ubuntu-22.04 5.15 arm64, offset 0x180000: 64 KiB- but not 2 MiB-aligned."""
+        assert is_plausible_relative_base(0xFFFF_8000_0818_0000, AArch64Arch())
+
+    def test_rejects_a_base_below_every_candidate(self) -> None:
+        """The ARM64 linear-map floor clears every kernel-VA test and is wrong."""
+        assert not is_plausible_relative_base(0xFFFF_0000_0000_0000, AArch64Arch())
+
+    def test_rejects_a_misaligned_base(self) -> None:
+        assert not is_plausible_relative_base(
+            self.POST_6_6_BASE + 0x1234, AArch64Arch()
+        )
+
+    def test_rejects_a_base_just_under_the_lower_candidate(self) -> None:
+        assert not is_plausible_relative_base(
+            self.PRE_6_6_BASE - 0x1_0000, AArch64Arch()
+        )
+
+    def test_a_shift_off_the_high_candidate_is_accepted_via_the_low_one(self) -> None:
+        """Candidates are 0x78000000 apart, itself a whole granule.
+
+        Anything aligned above the high base is also aligned above the low one,
+        so the gate cannot separate the two -- that is the release gate's job,
+        not this one's. Pinned so the division of labour stays explicit.
+        """
+        assert is_plausible_relative_base(
+            self.POST_6_6_BASE + 0x4_0000, AArch64Arch()
+        )
+
+    def test_is_a_no_op_on_x86_64(self) -> None:
+        """x86_64 models no candidates; an empty tuple means no opinion."""
+        arch = X86_64Arch()
+        assert arch.kimage_vaddr_candidates == ()
+        for base in (0x0, 0xFFFF_FFFF_8100_0000, 0xDEAD_BEEF_DEAD_BEEF):
+            assert is_plausible_relative_base(base, arch)

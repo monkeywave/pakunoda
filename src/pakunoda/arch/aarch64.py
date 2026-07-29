@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
+from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
 
 
 class AArch64Arch(ArchDefinition):
@@ -114,6 +115,42 @@ class AArch64Arch(ArchDefinition):
     )
     _TEXT_OFFSET = 0x10000  # Offset from _text to _stext
 
+    #: Releases bracketing the `MODULES_VSIZE` growth from SZ_128M to SZ_2G.
+    #: `KIMAGE_VADDR == MODULES_END`, so that change is what moves the link
+    #: base by the 0x78000000 separating the two candidates. The corpus dates
+    #: it only to the 6.5-6.6 era -- kernel 6.1 links at the low base, 6.8 at
+    #: the high one -- so the window is deliberately wider than the true
+    #: boundary. Inside it the release carries no information and the caller
+    #: must fail closed rather than pick.
+    _MODULES_VSIZE_GROWTH_WINDOW = ((6, 2), (6, 7))
+
+    @property
+    def kimage_vaddr_candidates(self) -> tuple[int, ...]:
+        return self._KIMAGE_VADDR_CANDIDATES
+
+    def select_kimage_vaddr_candidates(
+        self, kernel_version: str
+    ) -> tuple[int, ...]:
+        """Pick the link base the kernel release implies, or nothing.
+
+        The two candidates are 0x78000000 apart and both are valid kernel
+        virtual addresses, so no test over the address bits alone can separate
+        them; before this gate the declaration order decided, and every
+        post-6.6 kernel read as a pre-6.6 one displaced by exactly that gap.
+        The release is the only signal available from the dump that correlates
+        with the layout, and outside the ambiguous window it is decisive.
+        """
+        pre_6_6, post_6_6 = self._KIMAGE_VADDR_CANDIDATES
+        version = parse_kernel_version(kernel_version)
+        if version == VERSION_UNAVAILABLE:
+            return ()
+        oldest_ambiguous, newest_ambiguous = self._MODULES_VSIZE_GROWTH_WINDOW
+        if version < oldest_ambiguous:
+            return (pre_6_6,)
+        if version > newest_ambiguous:
+            return (post_6_6,)
+        return ()
+
     @property
     def default_stext(self) -> int:
         """Default _stext for VA_BITS=48, post-6.6 kernel (most common)."""
@@ -133,8 +170,8 @@ class AArch64Arch(ArchDefinition):
         """
         return 0x1_0000
 
-    def compute_kaslr_shift(self, symbols: dict[str, int]) -> int:
-        """Compute the KASLR shift for ARM64.
+    def resolve_kaslr(self, symbols: dict[str, int]) -> tuple[int, int] | None:
+        """Compute the KASLR shift and link base for ARM64.
 
         ``_text`` sits at exactly ``KIMAGE_VADDR + kaslr_offset``, but
         ``KIMAGE_VADDR`` moved between kernel releases, so the link base has to
@@ -149,6 +186,10 @@ class AArch64Arch(ArchDefinition):
         is the least displacement consistent with a known link base. Measured
         ARM64 offsets are three orders of magnitude below the candidate gap, so
         the smaller reading is also by far the likelier one.
+
+        Returns None when neither `_text` nor `_stext` is available and when no
+        candidate yields an aligned non-negative shift, so that "the shift is
+        zero" and "there is no readable shift" stay distinguishable.
         """
         text = symbols.get("_text")
         if text is None:
@@ -156,18 +197,25 @@ class AArch64Arch(ArchDefinition):
             # from the table, but `_stext` is the first text symbol and present.
             stext = symbols.get("_stext")
             if stext is None:
-                return 0
+                return None
             text = stext - self._TEXT_OFFSET
         return self._smallest_plausible_shift(text)
 
-    def _smallest_plausible_shift(self, text: int) -> int:
-        """Least non-negative aligned shift across the KIMAGE_VADDR candidates."""
-        shifts = (text - kimage_vaddr for kimage_vaddr in self._KIMAGE_VADDR_CANDIDATES)
+    def _smallest_plausible_shift(self, text: int) -> tuple[int, int] | None:
+        """(kaslr_shift, kimage_vaddr) for the least plausible reading, or None.
+
+        Returning the base alongside the shift makes the link-base decision an
+        inspectable output instead of an implicit consequence of candidate
+        ordering, and the None distinguishes "below every candidate" and "not
+        64 KiB-aligned" from a genuine zero shift.
+        """
         alignment = self.kaslr_alignment
-        return min(
-            (s for s in shifts if s >= 0 and s % alignment == 0),
-            default=0,
-        )
+        readings = [
+            (text - kimage_vaddr, kimage_vaddr)
+            for kimage_vaddr in self._KIMAGE_VADDR_CANDIDATES
+            if text >= kimage_vaddr and (text - kimage_vaddr) % alignment == 0
+        ]
+        return min(readings) if readings else None
 
     def mask_pointer(self, value: int) -> int:
         """Canonicalize an ARM64 kernel pointer by reapplying the kernel sign extension.

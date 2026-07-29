@@ -72,6 +72,30 @@ def find_layout_anomalies(
     return tuple(anomalies)
 
 
+def is_plausible_relative_base(base: int, arch: ArchDefinition) -> bool:
+    """Return True if *base* could be a kallsyms ``relative_base`` on *arch*.
+
+    A relative base is ``_text`` as the running kernel saw it, so it is one of
+    the architecture's link bases displaced by an aligned KASLR shift. Both
+    halves of that statement are cheap to check and together they reject bases
+    that every range test in the scanner accepts: the linear-map floor, a
+    candidate the kernel could not have been linked below, and any value whose
+    displacement is not a multiple of the randomisation granule.
+
+    Architectures that do not model their link bases -- x86_64, whose base is
+    single-valued -- return an empty candidate tuple, and this is a no-op for
+    them. An empty tuple means "no opinion", never "reject".
+    """
+    candidates = arch.kimage_vaddr_candidates
+    if not candidates:
+        return True
+    alignment = arch.kaslr_alignment
+    return any(
+        base >= candidate and (base - candidate) % alignment == 0
+        for candidate in candidates
+    )
+
+
 def find_base_disagreements(
     primary: dict[str, int],
     secondary: dict[str, int],

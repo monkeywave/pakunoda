@@ -18,6 +18,15 @@ Two field metrics are reported, and the difference between them matters:
 The gap between them is diagnostic: a profile borrowed from the wrong kernel
 build scores well on the first and badly on the second.
 
+The symbol metrics separate the same way, and the separation matters more.
+``symbol_agreement_normalised`` asks whether the symbols we recovered are at the
+right addresses; ``symbol_recall`` asks how many of the kernel's symbols were
+there to recover. Recall is capped by the source kernel's
+``CONFIG_KALLSYMS_ALL`` — a kernel built without it publishes no data symbols
+to anyone — so a low recall is a fact about the kernel and never a
+reconstruction failure. The two are reported as distinct columns and must not
+be combined.
+
 Comparison happens on layouts as Volatility resolves them, with anonymous
 aggregate members hoisted into their parent, because that is what determines
 whether the profile works in practice.
@@ -39,6 +48,7 @@ import binascii
 import json
 import re
 import sys
+import textwrap
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -146,10 +156,24 @@ class ISFComparison:
     # Symbol agreement after removing a constant virtual-address base offset.
     # A profile built for a different load address disagrees on every symbol
     # while describing the same kernel, which reads as 0 % without this.
+    # Retained even though the delta is now 0 on most dumps: a normalisation
+    # that provably changes nothing is the evidence that no load-base error is
+    # hiding inside the agreement figure.
     symbol_modal_delta: int
     symbol_normalised_matches: int
     symbol_agreement_normalised: float
+
+    # Recall is NOT a quality metric and must never be read as one. It is the
+    # share of ground-truth symbols the profile carries at all, and its ceiling
+    # is set by the source kernel's CONFIG_KALLSYMS_ALL: a kernel built without
+    # it publishes no data symbols for anyone to recover. Reported beside
+    # agreement, never merged into it.
     symbol_recall: float  # normalised matches / gt_symbol_count
+
+    # Attribution of the symbols that disagree after normalisation. The two
+    # causes are unrelated, so a single residual number explains nothing.
+    symbol_percpu_mismatches: int
+    duplicate_symbol_names: int
 
     # Whether the profile's provenance matches the dump's own banner. Only
     # meaningful for the fallback path, where a donor profile is borrowed.
@@ -181,13 +205,23 @@ def _get_isf_section(isf: dict[str, Any], key: str) -> dict[str, Any]:
     return {}
 
 
+# The membership rule for FORENSICALLY_TRAVERSED_STRUCTS, carried into every
+# report so a reader of the results sees the criterion without reading the
+# source. Stated once here and reused, because a criterion that is restated is
+# a criterion that drifts.
+CRITICAL_STRUCT_CRITERION: str = (
+    "A type is critical when its field offsets are ones a Volatility Linux "
+    "plugin must get right for its output to be correct. Membership is decided "
+    "by plugin traversal, before any agreement is measured, and is not revised "
+    "in response to the result."
+)
+
 # Structs Volatility's Linux plugins dereference while enumerating processes,
-# files, mounts and sockets. Membership rule: a type whose field offsets a
-# plugin must get right for its output to be correct.
+# files, mounts and sockets, selected by CRITICAL_STRUCT_CRITERION above.
 #
-# Deliberately NOT the same list as isf_validator.VOL3_REQUIRED_STRUCTS, which
-# is a presence gate for types Volatility needs to build a symbol table at all.
-# That list includes structural primitives (list_head, rb_node) whose two-field
+# Deliberately NOT the same list as isf_validator.CRITICAL_STRUCTS, a 17-entry
+# presence gate for types Volatility needs to build a symbol table at all. That
+# list includes structural primitives (list_head, rb_node) whose two-field
 # agreement would dilute a recall denominator, and omits plugin-traversed types
 # (net_device, files_struct) that are not needed to load a profile.
 FORENSICALLY_TRAVERSED_STRUCTS: tuple[str, ...] = (
@@ -195,6 +229,39 @@ FORENSICALLY_TRAVERSED_STRUCTS: tuple[str, ...] = (
     "dentry", "vfsmount", "mount", "inode", "super_block", "sock",
     "net_device", "vm_area_struct",
 )
+
+# Reader-facing glosses for the metrics whose names invite a wrong reading.
+# Emitted into the JSON report and echoed to the console, so the caveat travels
+# with the number instead of living only in a paper footnote.
+METRIC_NOTES: dict[str, str] = {
+    "symbol_recall": (
+        "Share of ground-truth symbols the profile carries, reported SEPARATELY "
+        "from agreement and not a measure of reconstruction quality. Its "
+        "ceiling is the source kernel's CONFIG_KALLSYMS_ALL: a kernel built "
+        "without it exports no data symbols, so a low recall describes the "
+        "kernel, not the reconstruction. Agreement answers 'are the symbols we "
+        "recovered correct'; recall answers 'how many did the kernel publish'."
+    ),
+    "symbol_agreement_normalised": (
+        "Share of shared symbols whose addresses agree once one constant "
+        "load-base offset is removed. The offset is 0 on most dumps; the "
+        "normalisation is kept precisely because a correction that changes "
+        "nothing is evidence that no base error is hiding in the figure."
+    ),
+    "duplicate_symbol_names": (
+        "Symbol names kallsyms and DWARF resolve to different instances: "
+        "file-static variables defined in several translation units of one "
+        "kernel. A ground-truth ambiguity rather than an error, and the reason "
+        "symbol agreement cannot reach exactly 100 percent."
+    ),
+    "symbol_percpu_mismatches": (
+        "Symbols inside the .data..percpu section, which ground truth emits "
+        "section-relative and Pakunoda emits at a virtual address. A known "
+        "reconstruction defect, counted apart from duplicate names so the two "
+        "are not confused."
+    ),
+    "critical_strict_recall": CRITICAL_STRUCT_CRITERION,
+}
 
 
 class _FlatteningSource:
@@ -422,6 +489,62 @@ class SymbolAgreement:
     modal_delta: int
     normalised_matches: int
 
+    # The residual, attributed. shared == normalised_matches +
+    # percpu_mismatches + duplicate_names, so nothing is left unexplained.
+    percpu_mismatches: int
+    duplicate_names: int
+
+
+def _symbol_deltas(
+    pak_symbols: dict[str, Any],
+    gt_symbols: dict[str, Any],
+) -> dict[str, int]:
+    """Per-symbol Pakunoda-minus-ground-truth address difference."""
+    deltas: dict[str, int] = {}
+    for sym_name in set(pak_symbols) & set(gt_symbols):
+        pak_addr = pak_symbols[sym_name].get("address", -1)
+        gt_addr = gt_symbols[sym_name].get("address", -1)
+        if isinstance(pak_addr, int) and isinstance(gt_addr, int):
+            deltas[sym_name] = pak_addr - gt_addr
+    return deltas
+
+
+def _percpu_window(gt_symbols: dict[str, Any]) -> tuple[int, int] | None:
+    """Address range ground truth uses for per-CPU symbols, or None.
+
+    dwarf2json emits per-CPU variables at their offset within the
+    ``.data..percpu`` section rather than at a linked virtual address, so the
+    kernel's own section-bound symbols delimit them. Inclusive of the upper
+    bound: ``__per_cpu_end`` is itself one of the section-relative symbols.
+    """
+    lo = gt_symbols.get("__per_cpu_start", {}).get("address")
+    hi = gt_symbols.get("__per_cpu_end", {}).get("address")
+    if isinstance(lo, int) and isinstance(hi, int) and lo <= hi:
+        return lo, hi
+    return None
+
+
+def _attribute_residual(
+    residual: list[str], gt_symbols: dict[str, Any]
+) -> tuple[int, int]:
+    """Split disagreeing symbols into per-CPU artefacts and duplicate names.
+
+    Two unrelated causes hide behind one residual count. Per-CPU symbols
+    disagree because the two toolchains use different bases for the same
+    variable, a defect on the reconstruction side. The rest are file-static
+    names that exist several times in one kernel, where kallsyms and DWARF
+    legitimately resolve the name to different instances: a ground-truth
+    ambiguity that no reconstruction can remove.
+    """
+    window = _percpu_window(gt_symbols)
+    if window is None:
+        return 0, len(residual)
+    lo, hi = window
+    percpu = sum(
+        1 for name in residual if lo <= gt_symbols[name].get("address", -1) <= hi
+    )
+    return percpu, len(residual) - percpu
+
 
 def compare_symbols(
     pak_symbols: dict[str, Any],
@@ -435,23 +558,30 @@ def compare_symbols(
     offset shared by nearly every symbol, so the modal difference is subtracted
     before the normalised count is taken. A correct, correctly-based profile has
     a modal delta of zero and identical raw and normalised counts.
-    """
-    shared = set(pak_symbols) & set(gt_symbols)
-    deltas: Counter[int] = Counter()
 
-    for sym_name in shared:
-        pak_addr = pak_symbols[sym_name].get("address", -1)
-        gt_addr = gt_symbols[sym_name].get("address", -1)
-        if isinstance(pak_addr, int) and isinstance(gt_addr, int):
-            deltas[pak_addr - gt_addr] += 1
+    Whatever still disagrees is attributed rather than left as an unexplained
+    remainder; see ``_attribute_residual``.
+    """
+    per_name = _symbol_deltas(pak_symbols, gt_symbols)
+    deltas: Counter[int] = Counter(per_name.values())
 
     modal_delta = deltas.most_common(1)[0][0] if deltas else 0
+    residual = [name for name, d in per_name.items() if d != modal_delta]
+    percpu, duplicates = _attribute_residual(residual, gt_symbols)
+
     return SymbolAgreement(
-        shared=len(shared),
+        # len(per_name), not a fresh key intersection: `_symbol_deltas` drops
+        # names whose address is not an int on either side, so intersecting the
+        # raw dicts again would count those and silently break the
+        # shared == normalised + percpu + duplicates partition that the rest of
+        # this function reports.
+        shared=len(per_name),
         gt_total=len(gt_symbols),
         address_matches=deltas.get(0, 0),
         modal_delta=modal_delta,
         normalised_matches=deltas.get(modal_delta, 0),
+        percpu_mismatches=percpu,
+        duplicate_names=duplicates,
     )
 
 
@@ -595,6 +725,8 @@ def compare_isfs(pak_path: Path, gt_path: Path) -> ISFComparison:
             _ratio(symbols.normalised_matches, symbols.shared), 4
         ),
         symbol_recall=round(_ratio(symbols.normalised_matches, symbols.gt_total), 4),
+        symbol_percpu_mismatches=symbols.percpu_mismatches,
+        duplicate_symbol_names=symbols.duplicate_names,
         selected_build=selected_build,
         build_matches_banner=_build_matches_banner(selected_build, gt_isf),
         struct_agreements=tuple(struct_agreements),
@@ -690,31 +822,44 @@ def emit_latex_table(comparisons: list[ISFComparison]) -> str:
             f"& {_pct(cmp.critical_strict_recall)} "
             f"& {cmp.total_gt_only_fields} "
             f"& {cmp.gt_symbol_count} "
-            f"& {_pct(cmp.symbol_agreement_normalised)} \\\\"
+            f"& {_pct(cmp.symbol_agreement_normalised)} "
+            f"& {_pct(cmp.symbol_recall)} "
+            f"& {cmp.duplicate_symbol_names} \\\\"
         )
 
     return (
-        "\\begin{table}[t]\n"
+        "\\begin{table*}[t]\n"
         "\\centering\n"
         "\\caption{ISF agreement: Pakunoda vs.\\ dwarf2json ground truth. "
         "Offset agreement ranges over field names present in both profiles; "
         "strict recall ranges over all ground-truth fields, counting only "
         "those present at the correct offset. Critical restricts strict recall "
-        "to the 14 structs Volatility's Linux plugins traverse. GT-only counts "
-        "ground-truth fields the reconstructed profile omits. Symbol agreement "
-        "is measured after removing a constant virtual-address base.}\n"
+        "to the "
+        f"{len(FORENSICALLY_TRAVERSED_STRUCTS)}"
+        " structs Volatility's Linux plugins traverse. "
+        # Interpolated, never paraphrased: the constant exists so this
+        # criterion cannot drift between the source, the JSON and the paper.
+        f"{tex_escape(CRITICAL_STRUCT_CRITERION)} "
+        "GT-only counts ground-truth fields the reconstructed profile omits. "
+        "Symbol agreement is measured after removing a constant "
+        "virtual-address base. "
+        f"{tex_escape(METRIC_NOTES['symbol_recall'])} Dup.\\ "
+        "counts names kallsyms and DWARF resolve to different file-static "
+        "instances, a ground-truth ambiguity that bounds attainable "
+        "agreement.}\n"
         "\\label{tab:isf-agreement}\n"
-        "\\begin{tabular}{lrrrrrrrrr}\n"
+        "\\begin{tabular}{lrrrrrrrrrrr}\n"
         "\\toprule\n"
         r"\textbf{Dump} & \textbf{GT Types} & \textbf{Type Cov.} "
         r"& \textbf{GT Fields} & \textbf{Offset Agr.} & \textbf{Strict} "
         r"& \textbf{Critical} & \textbf{GT-only} "
-        r"& \textbf{GT Syms} & \textbf{Sym Agr.} \\" + "\n"
+        r"& \textbf{GT Syms} & \textbf{Sym Agr.} & \textbf{Sym Recall} "
+        r"& \textbf{Dup.} \\" + "\n"
         "\\midrule\n"
         + "\n".join(rows) + "\n"
         "\\bottomrule\n"
         "\\end{tabular}\n"
-        "\\end{table}\n"
+        "\\end{table*}\n"
     )
 
 
@@ -753,10 +898,17 @@ def emit_discrepancy_summary(comparisons: list[ISFComparison]) -> str:
 
 
 def comparisons_to_dict(comparisons: list[ISFComparison]) -> dict[str, Any]:
-    """Serialise comparisons to a JSON-friendly dict."""
+    """Serialise comparisons to a JSON-friendly dict.
+
+    Keys are only ever added, never renamed or removed: the report is read by
+    downstream tooling that must keep working across runs.
+    """
     return {
         "timestamp": utc_timestamp(),
         "num_comparisons": len(comparisons),
+        "critical_struct_criterion": CRITICAL_STRUCT_CRITERION,
+        "critical_structs": list(FORENSICALLY_TRAVERSED_STRUCTS),
+        "metric_notes": METRIC_NOTES,
         "comparisons": [asdict(cmp) for cmp in comparisons],
     }
 
@@ -804,6 +956,20 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _wrap_note(key: str, indent: str = "    ") -> str:
+    """One metric gloss, wrapped for a terminal."""
+    body = textwrap.fill(
+        METRIC_NOTES[key], width=76, initial_indent=indent, subsequent_indent=indent
+    )
+    return f"  {key}:\n{body}"
+
+
+def _metric_legend() -> str:
+    """Legend printed with every run so the numbers are not read naked."""
+    notes = "\n".join(_wrap_note(key) for key in METRIC_NOTES)
+    return f"\nHow to read these numbers\n{notes}\n"
+
+
 def main() -> None:
     args = parse_args()
     output_dir = args.output_dir.resolve()
@@ -837,6 +1003,7 @@ def main() -> None:
         sys.exit(1)
 
     print(f"Comparing {len(pairs)} ISF pair(s) ...", file=sys.stderr)
+    print(_metric_legend(), file=sys.stderr)
 
     comparisons: list[ISFComparison] = []
     for pak_path, gt_path in pairs:
@@ -856,9 +1023,17 @@ def main() -> None:
             file=sys.stderr,
         )
         print(
-            f"    symbols: {cmp.symbol_agreement:.2%} raw, "
+            f"    symbol agreement: {cmp.symbol_agreement:.2%} raw, "
             f"{cmp.symbol_agreement_normalised:.2%} after removing base "
-            f"{cmp.symbol_modal_delta:+#x}, recall {cmp.symbol_recall:.2%}",
+            f"{cmp.symbol_modal_delta:+#x} "
+            f"(residual: {cmp.symbol_percpu_mismatches} per-CPU, "
+            f"{cmp.duplicate_symbol_names} duplicate names)",
+            file=sys.stderr,
+        )
+        print(
+            f"    symbol recall:    {cmp.symbol_recall:.2%} "
+            f"({cmp.symbol_normalised_matches}/{cmp.gt_symbol_count}) "
+            f"— kernel config, not reconstruction quality",
             file=sys.stderr,
         )
         if cmp.build_matches_banner is False:

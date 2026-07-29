@@ -49,15 +49,20 @@ def extract_and_deshift_kallsyms(
     config: PakunodaConfig,
     banner_hints: list[int],
     btf_hints: list[int] | None = None,
+    kernel_version: str = "",
 ) -> tuple[dict[str, int], int]:
     """Extract kallsyms from dump and de-shift KASLR.
 
     Returns (de_shifted_symbols, kaslr_shift).
     Returns ({}, 0) if kallsyms extraction fails.
+
+    `kernel_version` is forwarded to the scanner, where it decides between
+    architecture link bases that the address bits alone cannot separate.
     """
     ks = KallsymsScanner(
         banner_phys_hints=banner_hints,
         btf_phys_hints=btf_hints if btf_hints is not None else [],
+        kernel_version=kernel_version,
     )
     if not ks.can_run(dump, arch):
         return {}, 0
@@ -71,7 +76,10 @@ def extract_and_deshift_kallsyms(
         return {}, 0
 
     kaslr_shift = 0
-    # De-shift KASLR: Vol3 expects base addresses
+    # De-shift KASLR: Vol3 expects base addresses. Third of three de-shift
+    # sites (the others are both in `pipeline._execute`). A base taken from a
+    # link-time constant makes this a no-op by construction; the scan result's
+    # `base_frame` metadata says which case applies.
     if arch is not None:
         kaslr_shift = arch.compute_kaslr_shift(syms)
         if kaslr_shift > 0:
@@ -505,6 +513,7 @@ def _inject_live_kallsyms(
     try:
         syms, kaslr_shift = extract_and_deshift_kallsyms(
             dump, arch, config, banner_hints,
+            kernel_version=getattr(result, "kernel_version", "") or "",
         )
     except Exception as exc:
         logger.warning("Kallsyms extraction in profile path failed: %s", exc)

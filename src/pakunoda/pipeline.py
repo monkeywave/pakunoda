@@ -318,6 +318,14 @@ class Pipeline:
                         off for offsets in version_hints.values() for off in offsets
                     ],
                     btf_phys_hints=btf_phys_hints,
+                    # The release decides between ARM64 link bases that are
+                    # 2 GB apart and otherwise indistinguishable. It is set by
+                    # `_discovery_wave` above, long before this scan; note that
+                    # `_revalidate_banner_proximity` below may later replace it,
+                    # so the scan result records the version the decision used
+                    # in `base_kernel_version` rather than leaving it to be
+                    # re-derived from `result.kernel_version` afterwards.
+                    kernel_version=result.kernel_version,
                 )
                 if kallsyms_scanner.can_run(dump, arch):
                     kallsyms_results = kallsyms_scanner.scan(dump, arch, config)
@@ -339,6 +347,13 @@ class Pipeline:
                             # De-shift KASLR: Vol3 expects un-randomized addresses
                             if arch is not None:
                                 kaslr_shift = arch.compute_kaslr_shift(symbols)
+                                self._report_base_frame(result, best, kaslr_shift)
+                                if kaslr_shift == 0 and arch.resolve_kaslr(symbols) is None:
+                                    result.warnings.append(
+                                        "KASLR shift is undeterminable from these "
+                                        "symbols; reported as 0, which is not the "
+                                        "same as a kernel loaded at its link address"
+                                    )
                                 if kaslr_shift > 0:
                                     symbols = {k: v - kaslr_shift for k, v in symbols.items()}
                                     logger.info("De-shifted KASLR offset: 0x%x", kaslr_shift)
@@ -608,6 +623,32 @@ class Pipeline:
 
         return arch
 
+    @staticmethod
+    def _report_base_frame(
+        result: PipelineResult,
+        kallsyms_result: ScanResult,
+        kaslr_shift: int,
+    ) -> None:
+        """Record the frame the kallsyms addresses are expressed in.
+
+        Symbols based on a stored `relative_base` are runtime addresses, and
+        the de-shift that follows turns them into the link addresses Volatility
+        expects. Symbols based on a link-time constant are already in the link
+        frame, so the de-shift correctly does nothing -- but the KASLR shift
+        then reads as zero for a kernel that may well have been randomised, and
+        that number must not be presented as a measurement.
+        """
+        frame = kallsyms_result.metadata.get("base_frame", "unknown")
+        result.metadata["kallsyms_base_frame"] = frame
+        result.metadata["kallsyms_base_strategy"] = kallsyms_result.metadata.get(
+            "base_strategy", "unknown"
+        )
+        if frame == "link" and kaslr_shift == 0:
+            result.warnings.append(
+                "Symbol addresses come from a link-time base, so the reported "
+                "KASLR shift of 0 is an assumption, not a measurement"
+            )
+
     # ------------------------------------------------------------------
     # A10: Banner proximity revalidation
     # ------------------------------------------------------------------
@@ -773,6 +814,11 @@ class Pipeline:
                 if isinstance(syms, dict) and syms:
                     symbols = syms
                     if arch is not None:
+                        # Second of three de-shift sites (the others are in
+                        # `_execute` and `profile_selector`). A base taken from
+                        # a link-time constant makes this a no-op by
+                        # construction; `sr.metadata["base_frame"]` says which
+                        # case this is.
                         kaslr_shift = arch.compute_kaslr_shift(symbols)
                         if kaslr_shift > 0:
                             symbols = {k: v - kaslr_shift for k, v in symbols.items()}

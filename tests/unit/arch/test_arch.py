@@ -207,6 +207,131 @@ class TestAArch64KaslrShift:
             assert arch.compute_kaslr_shift({"_text": text}) >= 0
 
 
+class TestAArch64KaslrReading:
+    """`resolve_kaslr` must separate the four outcomes a bare 0 conflated.
+
+    `_smallest_plausible_shift` used to return 0 for a genuine no-KASLR kernel,
+    for an address below both candidates, and for a misaligned address, while
+    `compute_kaslr_shift` returned 0 for a fourth reason -- neither `_text` nor
+    `_stext` present. Nothing downstream could tell "no shift" from "no answer".
+    """
+
+    PRE_6_6_BASE = 0xFFFF_8000_0800_0000
+    POST_6_6_BASE = 0xFFFF_8000_8000_0000
+
+    def test_no_kaslr_reports_zero_shift_and_its_base(self) -> None:
+        arch = AArch64Arch()
+        assert arch._smallest_plausible_shift(self.POST_6_6_BASE) == (
+            0, self.POST_6_6_BASE
+        )
+
+    def test_real_shift_reports_shift_and_base(self) -> None:
+        """ubuntu-22.04 5.15 arm64, measured offset 0x180000."""
+        arch = AArch64Arch()
+        assert arch._smallest_plausible_shift(0xFFFF_8000_0818_0000) == (
+            0x18_0000, self.PRE_6_6_BASE
+        )
+
+    def test_address_below_every_candidate_is_no_answer_not_zero(self) -> None:
+        arch = AArch64Arch()
+        assert arch._smallest_plausible_shift(0xFFFF_8000_0000_0000) is None
+
+    def test_misaligned_address_is_no_answer_not_zero(self) -> None:
+        arch = AArch64Arch()
+        assert arch._smallest_plausible_shift(0xFFFF_8000_0800_1234) is None
+
+    def test_missing_text_symbols_is_no_answer(self) -> None:
+        arch = AArch64Arch()
+        assert arch.resolve_kaslr({"init_task": 0xFFFF_8000_8100_0000}) is None
+
+    def test_compute_kaslr_shift_still_returns_an_int(self) -> None:
+        """Callers and test doubles depend on the int contract."""
+        arch = AArch64Arch()
+        for symbols in (
+            {"_text": self.POST_6_6_BASE},
+            {"_text": 0xFFFF_8000_0000_0000},
+            {"init_task": 0xFFFF_8000_8100_0000},
+        ):
+            assert isinstance(arch.compute_kaslr_shift(symbols), int)
+
+    def test_x86_64_no_kaslr_is_distinguishable_from_no_answer(self) -> None:
+        arch = X86_64Arch()
+        assert arch.resolve_kaslr({"_stext": arch.default_stext}) == (
+            0, arch.default_stext
+        )
+        assert arch.resolve_kaslr({"init_task": 0xFFFF_FFFF_8100_0000}) is None
+
+
+class TestAArch64KimageVaddrSelection:
+    """The release, not declaration order, must pick the ARM64 link base.
+
+    Both candidates are valid kernel VAs 0x78000000 apart, so every test over
+    the address bits accepts both and the first-declared one always won. The
+    corpus dates the `MODULES_VSIZE` growth that moves the base only to the
+    6.5-6.6 era, so the gate is deliberately undecided across [6.2, 6.7].
+    """
+
+    PRE_6_6_BASE = 0xFFFF_8000_0800_0000
+    POST_6_6_BASE = 0xFFFF_8000_8000_0000
+
+    def test_debian_12_kernel_6_1_selects_the_low_base(self) -> None:
+        """Measured GT `_text` on debian-12 arm64 is 0xffff800008000000."""
+        arch = AArch64Arch()
+        assert arch.select_kimage_vaddr_candidates("6.1.0-28-arm64") == (
+            self.PRE_6_6_BASE,
+        )
+
+    def test_ubuntu_24_04_kernel_6_8_selects_the_high_base(self) -> None:
+        """Measured GT `_text` on ubuntu-24.04 arm64 is 0xffff800080000000."""
+        arch = AArch64Arch()
+        assert arch.select_kimage_vaddr_candidates("6.8.0-106-generic") == (
+            self.POST_6_6_BASE,
+        )
+
+    def test_fedora_40_kernel_6_8_5_selects_the_high_base(self) -> None:
+        arch = AArch64Arch()
+        assert arch.select_kimage_vaddr_candidates("6.8.5-301.fc40.aarch64") == (
+            self.POST_6_6_BASE,
+        )
+
+    @pytest.mark.parametrize("version", ["6.2", "6.4.1", "6.7", "6.7.12-generic"])
+    def test_ambiguous_window_fails_closed(self, version: str) -> None:
+        arch = AArch64Arch()
+        assert arch.select_kimage_vaddr_candidates(version) == ()
+
+    def test_last_version_before_the_window_is_decided(self) -> None:
+        arch = AArch64Arch()
+        assert arch.select_kimage_vaddr_candidates("6.1.99") == (self.PRE_6_6_BASE,)
+
+    def test_first_version_after_the_window_is_decided(self) -> None:
+        arch = AArch64Arch()
+        assert arch.select_kimage_vaddr_candidates("6.8") == (self.POST_6_6_BASE,)
+
+    def test_empty_version_fails_closed(self) -> None:
+        """The banner scanner writes "" -- not None -- when it finds no version."""
+        arch = AArch64Arch()
+        assert arch.select_kimage_vaddr_candidates("") == ()
+
+    def test_unparseable_version_fails_closed(self) -> None:
+        arch = AArch64Arch()
+        assert arch.select_kimage_vaddr_candidates("not-a-version") == ()
+
+    def test_much_older_kernel_selects_the_low_base(self) -> None:
+        arch = AArch64Arch()
+        assert arch.select_kimage_vaddr_candidates("5.15.0-173-generic") == (
+            self.PRE_6_6_BASE,
+        )
+
+    def test_x86_64_models_no_candidates_and_selects_none(self) -> None:
+        arch = X86_64Arch()
+        assert arch.kimage_vaddr_candidates == ()
+        assert arch.select_kimage_vaddr_candidates("6.8.0-106-generic") == ()
+
+    def test_public_candidates_match_the_private_tuple(self) -> None:
+        arch = AArch64Arch()
+        assert arch.kimage_vaddr_candidates == AArch64Arch._KIMAGE_VADDR_CANDIDATES
+
+
 class TestArchRegistry:
     def test_get_x86_64(self) -> None:
         arch = get_arch("x86_64")

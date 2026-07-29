@@ -28,6 +28,8 @@ import logging
 import re as _re
 import struct
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Literal
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
 from pakunoda.config import PakunodaConfig
@@ -38,10 +40,32 @@ from pakunoda.core.constants import (
 )
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.symbol_invariants import is_plausible_relative_base
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.base import Scanner, has_min_metadata_value
 
 logger = logging.getLogger(__name__)
+
+#: Which of the two address frames a decoded symbol table is expressed in.
+#: A base read out of memory was written by the boot-time relocation, so its
+#: addresses are where the kernel actually ran. A base taken from a link-time
+#: constant yields addresses that are already de-shifted. Volatility wants the
+#: link frame either way, so both are usable -- but only the runtime frame lets
+#: a KASLR shift be measured, and reporting one for the other is a lie.
+BaseFrame = Literal["runtime", "link"]
+
+
+@dataclass(frozen=True)
+class ResolvedBase:
+    """How a kallsyms address table's base was obtained, and in which frame.
+
+    `value` is None for absolute address tables, which carry no separate base.
+    """
+
+    value: int | None
+    strategy: str
+    frame: BaseFrame
+
 
 # Known kernel symbol names for validation
 _KNOWN_KERNEL_SYMBOLS = frozenset({
@@ -162,14 +186,25 @@ class KallsymsScanner(Scanner):
         self,
         banner_phys_hints: Sequence[int] | None = None,
         btf_phys_hints: Sequence[int] | None = None,
+        kernel_version: str | None = None,
     ) -> None:
         self._banner_hints = banner_phys_hints or []
         self._btf_hints = btf_phys_hints or []
+        #: Kernel release from the banner, used to choose between link bases
+        #: that no test over the address bits can separate. Empty when the
+        #: banner carried no version -- the banner scanner writes "" rather
+        #: than None -- which the candidate gate treats as "unavailable".
+        self._kernel_version = kernel_version or ""
         #: Scan-loop state, toggled by `_scan` between its strict and
         #: last-resort passes. When False, a table whose stored
         #: `kallsyms_relative_base` is absent or zero is rejected instead of
         #: being rebased on a guess -- see `_scan` for why that matters.
         self._allow_inferred_base = True
+        #: Provenance of the base each decoded table was resolved against,
+        #: keyed by the table's physical address so a memoised decode still
+        #: reports its own base rather than the most recent one.
+        self._base_by_table: dict[int, ResolvedBase] = {}
+        self._last_resolved_base: ResolvedBase | None = None
 
     @property
     def name(self) -> str:
@@ -228,6 +263,10 @@ class KallsymsScanner(Scanner):
         # Memoising by token_table_phys cuts the ARM64 scan from ~50 s to
         # under 15 s without changing semantics.
         self._decoded_symbols_cache: dict[int, dict[str, int] | None] = {}
+        # Reset alongside the cache: the two passes of `_scan` differ in
+        # whether a base may be inferred, so a table's provenance from the
+        # strict pass does not describe the same table on the second one.
+        self._base_by_table = {}
 
         # --- Phase 1: graduated-radius search around hints ---
         # Both banner and BTF offsets anchor into .rodata.  BTF is the
@@ -470,6 +509,46 @@ class KallsymsScanner(Scanner):
 
         return None
 
+    def _inferred_base_candidates(self, arch: ArchDefinition) -> tuple[int, ...]:
+        """Link bases admissible as an *inferred* `relative_base`, best first.
+
+        An architecture that models `KIMAGE_VADDR` gets the release-gated
+        subset, which is empty -- deliberately -- when the release cannot
+        decide between candidates 0x78000000 apart. Failing closed there leaves
+        the base unknown, which the caller reports, instead of resolving it by
+        declaration order and shifting the whole table by that gap.
+
+        An architecture that models no candidates keeps the single generic
+        guess it used before.
+        """
+        if not arch.kimage_vaddr_candidates:
+            return (arch.default_kernel_base,)
+        return arch.select_kimage_vaddr_candidates(self._kernel_version)
+
+    @staticmethod
+    def _is_acceptable_base(base: int, arch: ArchDefinition) -> bool:
+        """Return True if *base* can be this architecture's `relative_base`.
+
+        The kernel-VA floor alone is far too weak on ARM64, where it sits at
+        the linear map and every link-base candidate clears it trivially.
+        `is_plausible_relative_base` adds the two structural facts that do
+        discriminate: the base is at or above a known link base, and their
+        difference is a whole number of KASLR granules.
+        """
+        if base < _kernel_va_min(arch) or base == _all_ones(arch.pointer_size):
+            return False
+        return is_plausible_relative_base(base, arch)
+
+    def _record_base(self, token_table_phys: int) -> None:
+        """Attribute the base the address readers just used to *token_table_phys*.
+
+        The readers cannot key the record themselves -- they are handed a byte
+        buffer, not a table address -- so the decoder attributes it at the
+        point where the accepted addresses are known to belong to this table.
+        """
+        if self._last_resolved_base is not None:
+            self._base_by_table[token_table_phys] = self._last_resolved_base
+
     def _build_kallsyms_result(
         self,
         offset: int,
@@ -485,6 +564,7 @@ class KallsymsScanner(Scanner):
         if vol3_found >= 2:
             evidence.append("vol3_symbols_found")
         confidence = min(0.5 + min(vol3_found * 0.05, 0.4), 0.95)
+        base = self._base_by_table.get(offset)
         return ScanResult(
             offset=offset,
             scanner_name=self.name,
@@ -495,6 +575,17 @@ class KallsymsScanner(Scanner):
                 "num_symbols": len(symbols),
                 "vol3_symbols_found": vol3_found,
                 "symbols": symbols,
+                # Provenance of the addresses above. `base_frame` tells the
+                # pipeline whether a KASLR shift computed from these symbols
+                # is a measurement ("runtime") or an artefact of having
+                # started from a link-time constant ("link").
+                "relative_base": base.value if base is not None else None,
+                "base_strategy": base.strategy if base is not None else "unknown",
+                "base_frame": base.frame if base is not None else "unknown",
+                # The release the candidate gate actually saw. The pipeline can
+                # re-select the banner after this scan, so the version reported
+                # at the end is not necessarily the one that chose the base.
+                "base_kernel_version": self._kernel_version,
             },
         )
 
@@ -1021,6 +1112,7 @@ class KallsymsScanner(Scanner):
         if cache is not None and token_table_phys in cache:
             return cache[token_table_phys]
 
+        self._last_resolved_base = None
         endian = arch.endianness.value
 
         # Count markers to estimate num_syms (robust cross-validation)
@@ -1120,6 +1212,7 @@ class KallsymsScanner(Scanner):
                             if _should_emit_symbol(sym_type, sym_name):
                                 fast_symbols[sym_name] = addresses[idx]
                     if fast_symbols:
+                        self._record_base(token_table_phys)
                         return fast_symbols
 
         # Walk backward up to 8 MB looking for num_syms (fallback)
@@ -1193,8 +1286,10 @@ class KallsymsScanner(Scanner):
 
                 # Pre-filter (fast): on kernels with CONFIG_KALLSYMS_BASE_RELATIVE
                 # (4.6+), relative_base sits 8 bytes before num_syms and must be
-                # a kernel VA.  On ARM64 with KASLR, relative_base may be 0
-                # (boot relocation not persisted to .rodata), so also accept 0.
+                # a kernel VA.  Zero is accepted too: on AArch64 the slot is a
+                # RELA relocation, so an image that never booted still has the
+                # literal 0 the linker emitted, and rejecting it here would skip
+                # un-relocated copies before the readers can classify them.
                 if try_offset >= arch.pointer_size:
                     rb_fmt = f"{endian}Q" if arch.pointer_size == 8 else f"{endian}I"
                     pre_val = struct.unpack_from(rb_fmt, backward_data, try_offset - arch.pointer_size)[0]
@@ -1314,6 +1409,7 @@ class KallsymsScanner(Scanner):
 
                     if cache is not None:
                         cache[token_table_phys] = symbols
+                    self._record_base(token_table_phys)
                     return symbols
 
         if cache is not None:
@@ -1347,7 +1443,8 @@ class KallsymsScanner(Scanner):
         pointer_size = arch.pointer_size
         sample_count = min(32, num_syms)
         va_min = _kernel_va_min(arch)
-        all_ones = _all_ones(pointer_size)
+        # The all-ones and kernel-VA-floor tests that used to live here moved
+        # into `_is_acceptable_base`, which also applies the link-base gate.
         rb_fmt = f"{endian}Q" if pointer_size == 8 else f"{endian}I"
 
         # Try relative i32 with relative_base (CONFIG_KALLSYMS_BASE_RELATIVE,
@@ -1368,40 +1465,38 @@ class KallsymsScanner(Scanner):
         if rel_table_start >= 0 and rb_offset + pointer_size <= len(data):
             candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
 
-            # On ARM64 with KASLR, relative_base may be 0 (boot relocation
-            # not persisted).  Infer it from arch defaults if the offsets
-            # look like valid relative values.
             # A stored base of zero is the signature of an *un-relocated* copy
-            # of the kernel image: the boot-time relocation that writes the
-            # runtime `_text` into this slot never ran on it. Guessing a base
-            # here silently adopts that copy, so on the strict pass reject it
-            # and let the hint loop reach the live image instead.
+            # of the kernel image. On AArch64 the in-image word really is zero:
+            # the address is a RELA relocation whose addend `__relocate_kernel`
+            # writes into this slot at boot. So a zero here means the copy never
+            # booted -- not, as an earlier comment claimed, that a boot-time
+            # relocation failed to persist to .rodata. Guessing a base silently
+            # adopts that dead copy, so on the strict pass reject it and let the
+            # hint loop reach the live image instead.
             if candidate_rb == 0 and self._allow_inferred_base and self._check_address_format(
                 data, rel_table_start, sample_count, endian,
                 "i", 4,
                 lambda v: -_MAX_RELATIVE_OFFSET <= v <= _MAX_RELATIVE_OFFSET,
             ):
-                # Try each KIMAGE_VADDR candidate (ARM64) or default_kernel_base
-                for inferred_rb in getattr(arch, '_KIMAGE_VADDR_CANDIDATES', (arch.default_kernel_base,)):
+                for inferred_rb in self._inferred_base_candidates(arch):
+                    if not self._is_acceptable_base(inferred_rb, arch):
+                        continue
                     offsets = self._read_typed_array(
                         data, rel_table_start, num_syms, endian, "i", 4
                     )
                     resolved = self._resolve_offsets(offsets, inferred_rb, arch)
-                    if resolved:
-                        mid = len(resolved) // 2
-                        sample_n = min(32, len(resolved))
-                        sample_start = max(0, mid - sample_n // 2)
-                        sample = resolved[sample_start:sample_start + sample_n]
-                        in_kernel = sum(1 for a in sample if a >= va_min)
-                        if in_kernel >= sample_n * 3 // 4:
-                            logger.info(
-                                "Backward table: inferred relative_base=%#x "
-                                "(stored as 0), num_syms=%d",
-                                inferred_rb, num_syms,
-                            )
-                            return resolved
+                    if resolved and self._mostly_in_kernel(resolved, va_min):
+                        logger.info(
+                            "Backward table: inferred relative_base=%#x "
+                            "(stored as 0), num_syms=%d",
+                            inferred_rb, num_syms,
+                        )
+                        self._last_resolved_base = ResolvedBase(
+                            inferred_rb, "backward_inferred_kimage_vaddr", "link"
+                        )
+                        return resolved
 
-            if candidate_rb >= va_min and candidate_rb != all_ones:
+            if self._is_acceptable_base(candidate_rb, arch):
                 if self._check_address_format(
                     data, rel_table_start, sample_count, endian,
                     "i", 4,
@@ -1411,14 +1506,11 @@ class KallsymsScanner(Scanner):
                         data, rel_table_start, num_syms, endian, "i", 4
                     )
                     resolved = self._resolve_offsets(offsets, candidate_rb, arch)
-                    if resolved:
-                        mid = len(resolved) // 2
-                        sample_n = min(32, len(resolved))
-                        sample_start = max(0, mid - sample_n // 2)
-                        sample = resolved[sample_start:sample_start + sample_n]
-                        in_kernel = sum(1 for a in sample if a >= va_min)
-                        if in_kernel >= sample_n * 3 // 4:
-                            return resolved
+                    if resolved and self._mostly_in_kernel(resolved, va_min):
+                        self._last_resolved_base = ResolvedBase(
+                            candidate_rb, "backward_stored_relative_base", "runtime"
+                        )
+                        return resolved
 
         # Try absolute u64 format (pre-4.6 kernels, no BASE_RELATIVE)
         if pointer_size == 8:
@@ -1429,6 +1521,9 @@ class KallsymsScanner(Scanner):
                     data, abs64_table_start, sample_count, endian,
                     "Q", 8, lambda v: v >= va_min,
                 ):
+                    self._last_resolved_base = ResolvedBase(
+                        None, "backward_absolute_u64", "runtime"
+                    )
                     return self._read_typed_array(
                         data, abs64_table_start, num_syms, endian, "Q", 8
                     )
@@ -1442,6 +1537,9 @@ class KallsymsScanner(Scanner):
                 data, abs32_table_start, sample_count, endian,
                 "I", 4, lambda v: v >= va_min_32,
             ):
+                self._last_resolved_base = ResolvedBase(
+                    None, "backward_absolute_u32", "runtime"
+                )
                 return self._read_typed_array(
                     data, abs32_table_start, num_syms, endian, "I", 4
                 )
@@ -1486,6 +1584,8 @@ class KallsymsScanner(Scanner):
 
         relative_base: int | None = None
         actual_num_syms: int = 0
+        base_strategy = "unknown"
+        base_frame: BaseFrame = "runtime"
 
         # --- Strategy 1: Direct lookup using markers-estimated num_syms ---
         # This is the most robust approach (mquire uses this).
@@ -1505,8 +1605,9 @@ class KallsymsScanner(Scanner):
                 if rb_offset + pointer_size > len(data):
                     continue
                 candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
-                if candidate_rb >= kernel_va_min and candidate_rb != all_ones:
+                if self._is_acceptable_base(candidate_rb, arch):
                     relative_base = candidate_rb
+                    base_strategy = "forward_markers_num_syms"
                     # Use candidate_n directly, NOT rb_offset // 4.
                     # rb_offset includes pointer-alignment padding, so
                     # rb_offset // 4 can be larger than the real symbol
@@ -1527,8 +1628,9 @@ class KallsymsScanner(Scanner):
             ) * pointer_size
             if rb_offset + pointer_size <= len(data):
                 candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
-                if candidate_rb >= kernel_va_min and candidate_rb != all_ones:
+                if self._is_acceptable_base(candidate_rb, arch):
                     relative_base = candidate_rb
+                    base_strategy = "forward_backward_walk_num_syms"
                     actual_num_syms = num_syms
                     logger.info(
                         "Forward table: direct lookup via num_syms, "
@@ -1540,7 +1642,7 @@ class KallsymsScanner(Scanner):
         if relative_base is None:
             for off in range(0, len(data) - pointer_size, 4):
                 val = struct.unpack_from(rb_fmt, data, off)[0]
-                if val < kernel_va_min or val == all_ones:
+                if not self._is_acceptable_base(val, arch):
                     continue
                 candidate_num = off // 4
                 # Real kernels have at least 10k symbols
@@ -1552,6 +1654,7 @@ class KallsymsScanner(Scanner):
                     if not (-_MAX_RELATIVE_OFFSET <= prev <= _MAX_RELATIVE_OFFSET):
                         continue
                 relative_base = val
+                base_strategy = "forward_scan_fallback"
                 actual_num_syms = candidate_num
                 logger.info(
                     "Forward table: scan fallback, "
@@ -1560,14 +1663,24 @@ class KallsymsScanner(Scanner):
                 )
                 break
 
-        # --- Strategy 4: Infer relative_base from arch defaults ---
-        # On ARM64 with KASLR, relative_base may be stored as 0 in memory
-        # because boot-time relocations don't persist to .rodata.  If the
-        # offsets look valid (monotonically increasing i32), use the arch's
-        # default _text address as relative_base.
-        # Same reasoning as the backward reader: strategies 1-3 failing to find
-        # a stored kernel VA here usually means this copy of the image was never
-        # relocated, not that the base has to be invented.
+        # --- Strategy 4: Infer relative_base from a link-time constant ---
+        # A relative_base stored as 0 means this copy of the image never
+        # booted. On AArch64 the slot holds a RELA relocation: the in-image
+        # word is 0 by construction and `__relocate_kernel` writes the addend
+        # at boot, so zero is proof of a pre-boot image rather than, as an
+        # earlier comment here claimed, evidence that boot relocations do not
+        # persist to .rodata. Strategies 1-3 failing therefore usually means
+        # the wrong copy was found, not that the base must be invented.
+        #
+        # When a base is invented anyway, the candidate must come from the
+        # release-gated list. Every candidate is a kernel VA, so no test over
+        # the resolved addresses can choose between them: before the gate the
+        # first-declared one always won and every post-6.6 ARM64 kernel came
+        # out 0x78000000 low. The old unconditional `default_kernel_base`
+        # last resort is gone for architectures that model candidates -- on
+        # ARM64 it is the linear-map floor, below every link base, so
+        # `_is_acceptable_base` rejects it regardless; architectures that model
+        # none still get it, as the sole entry of the candidate list.
         if relative_base is None and num_syms > 0 and self._allow_inferred_base:
             # Check if data contains plausible relative offsets
             sample_n = min(32, num_syms)
@@ -1582,34 +1695,30 @@ class KallsymsScanner(Scanner):
                 )
                 all_positive = all(0 <= s < _MAX_RELATIVE_OFFSET for s in sample)
                 if mono_increasing and all_positive:
-                    # Try each KIMAGE_VADDR candidate if ARM64, else default_stext
-                    candidates = getattr(arch, '_KIMAGE_VADDR_CANDIDATES', None)
-                    if candidates:
-                        for kimage in candidates:
-                            test_resolved = [(kimage + (o & 0xFFFF_FFFF)) & _all_ones(pointer_size) for o in sample]
-                            in_kernel = sum(1 for a in test_resolved if a >= kernel_va_min)
-                            if in_kernel >= sample_n * 3 // 4:
-                                relative_base = kimage
-                                actual_num_syms = num_syms
-                                logger.info(
-                                    "Forward table: inferred relative_base=%#x from arch "
-                                    "defaults (stored value was 0), num_syms=%d",
-                                    relative_base, actual_num_syms,
-                                )
-                                break
-                    if relative_base is None:
-                        # Generic fallback: try arch.default_kernel_base
-                        test_base = arch.default_kernel_base
-                        test_resolved = [(test_base + (o & 0xFFFF_FFFF)) & _all_ones(pointer_size) for o in sample]
-                        in_kernel = sum(1 for a in test_resolved if a >= kernel_va_min)
-                        if in_kernel >= sample_n * 3 // 4:
-                            relative_base = test_base
+                    for kimage in self._inferred_base_candidates(arch):
+                        if not self._is_acceptable_base(kimage, arch):
+                            continue
+                        test_resolved = [
+                            (kimage + (o & 0xFFFF_FFFF)) & all_ones for o in sample
+                        ]
+                        if self._mostly_in_kernel(test_resolved, kernel_va_min):
+                            relative_base = kimage
+                            base_strategy = "forward_inferred_kimage_vaddr"
+                            base_frame = "link"
                             actual_num_syms = num_syms
                             logger.info(
-                                "Forward table: inferred relative_base=%#x from "
-                                "default_kernel_base, num_syms=%d",
+                                "Forward table: inferred relative_base=%#x from a "
+                                "link-time constant (stored value was 0), num_syms=%d",
                                 relative_base, actual_num_syms,
                             )
+                            break
+                    else:
+                        logger.info(
+                            "Forward table: relative_base stored as 0 and no "
+                            "link base was accepted for kernel version %r "
+                            "— leaving the base unknown",
+                            self._kernel_version,
+                        )
 
         if relative_base is None or actual_num_syms == 0:
             return None
@@ -1642,23 +1751,20 @@ class KallsymsScanner(Scanner):
         # Resolve offsets → virtual addresses (arch-aware)
         resolved = self._resolve_offsets(offsets, relative_base, arch)
 
-        # Validate: sample resolved addresses from the MIDDLE of the array,
-        # not the beginning.  On x86_64 with ABSOLUTE_PERCPU, the first
-        # ~420 entries are percpu symbols with small positive addresses.
-        # Sampling from the middle ensures we hit kernel text symbols.
-        mid = len(resolved) // 2
-        sample_n = min(32, len(resolved))
-        sample_start = max(0, mid - sample_n // 2)
-        sample = resolved[sample_start:sample_start + sample_n]
-        in_kernel = sum(1 for a in sample if a >= kernel_va_min)
-        if in_kernel < sample_n * 3 // 4:
+        # Validate the offsets. The base itself was already gated by
+        # `_is_acceptable_base` in whichever strategy resolved it; this only
+        # confirms that adding the offsets to it keeps landing in kernel space.
+        if not self._mostly_in_kernel(resolved, kernel_va_min):
             logger.debug(
-                "Forward table validation failed: %d/%d in kernel VA range "
-                "(sample from offset %d)",
-                in_kernel, sample_n, sample_start,
+                "Forward table validation failed: mid-array sample of %d "
+                "addresses left the kernel VA range (relative_base=%#x)",
+                len(resolved), relative_base,
             )
             return None
 
+        self._last_resolved_base = ResolvedBase(
+            relative_base, base_strategy, base_frame
+        )
         return resolved
 
     def _resolve_offsets(
@@ -1696,6 +1802,24 @@ class KallsymsScanner(Scanner):
     # ------------------------------------------------------------------
     # Address format detection helpers
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _mostly_in_kernel(resolved: list[int], va_min: int) -> bool:
+        """Return True if a mid-array sample of *resolved* lands in kernel VA space.
+
+        Samples the middle rather than the head because on x86_64 with
+        ABSOLUTE_PERCPU the first few hundred entries are percpu symbols with
+        small positive addresses that would fail the test spuriously.
+
+        This is a sanity check on the *offsets*, not on the base: on ARM64
+        every link-base candidate is itself a kernel VA, so any of them passes.
+        Discriminating between bases is `_is_acceptable_base`'s job.
+        """
+        mid = len(resolved) // 2
+        sample_n = min(32, len(resolved))
+        sample_start = max(0, mid - sample_n // 2)
+        sample = resolved[sample_start:sample_start + sample_n]
+        return sum(1 for a in sample if a >= va_min) >= sample_n * 3 // 4
 
     @staticmethod
     def _check_address_format(

@@ -165,19 +165,54 @@ class ArchDefinition(ABC):
         """KASLR randomization alignment in bytes (default 2 MB)."""
         return 2 * 1024 * 1024
 
+    @property
+    def kimage_vaddr_candidates(self) -> tuple[int, ...]:
+        """Known link-time kernel image bases, i.e. `_text` without KASLR.
+
+        Empty when the architecture pins a single base and therefore has no
+        candidate ambiguity to model. A non-empty tuple licenses callers to
+        treat "this address is a known base plus an aligned KASLR shift" as a
+        hard acceptance test; an empty one must be read as "no opinion", never
+        as "reject everything".
+        """
+        return ()
+
+    def select_kimage_vaddr_candidates(
+        self, kernel_version: str
+    ) -> tuple[int, ...]:
+        """Narrow `kimage_vaddr_candidates` using the kernel release.
+
+        Returning fewer candidates than the full set is how an architecture
+        expresses that the release decides between layouts. Returning an empty
+        tuple means *undecidable* and must fail the caller closed rather than
+        let it pick by declaration order.
+        """
+        return self.kimage_vaddr_candidates
+
+    def resolve_kaslr(self, symbols: dict[str, int]) -> tuple[int, int] | None:
+        """Return `(kaslr_shift, kimage_vaddr)`, or None when undeterminable.
+
+        Distinguishes the two outcomes that `compute_kaslr_shift` collapses
+        into a bare zero: a kernel genuinely loaded at its link address, and a
+        symbol table from which no shift can be read at all.
+        """
+        stext = symbols.get("_stext") or symbols.get("_text")
+        if stext is None:
+            return None
+        shift = stext - self.default_stext
+        if shift >= 0 and shift % self.kaslr_alignment == 0:
+            return (shift, self.default_stext)
+        return None
+
     def compute_kaslr_shift(self, symbols: dict[str, int]) -> int:
         """Compute the KASLR shift from runtime symbol addresses.
 
         Returns the KASLR offset (>= 0) if detectable, or 0 if no shift
-        is detected or the values are not plausible.
+        is detected or the values are not plausible. Callers that need to tell
+        "no shift" from "no answer" should use `resolve_kaslr` instead.
         """
-        stext = symbols.get("_stext") or symbols.get("_text")
-        if stext is None:
-            return 0
-        shift = stext - self.default_stext
-        if shift > 0 and shift % self.kaslr_alignment == 0:
-            return shift
-        return 0
+        reading = self.resolve_kaslr(symbols)
+        return 0 if reading is None else reading[0]
 
     def btf_magic_bytes(self) -> bytes:
         """BTF magic (0xEB9F) in this architecture's byte order."""

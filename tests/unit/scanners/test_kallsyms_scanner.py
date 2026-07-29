@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import KALLSYMS_TOKEN_INDEX_SIZE
@@ -25,6 +26,7 @@ from pakunoda.scanners.kallsyms_scanner import (
     _SLOW_PATH_OVERLAP_BYTES,
     _SLOW_PATH_STEP_BYTES,
     KallsymsScanner,
+    ResolvedBase,
     _has_kernel_sized_kallsyms,
 )
 
@@ -541,3 +543,242 @@ class TestScanTerminatesOnTruncatedArchRegion:
                 dump, arch, PakunodaConfig(arch="x86_64")
             )
         assert results == []
+
+
+# ---------------------------------------------------------------------------
+# Link-base resolution: the 0x78000000 class defect
+# ---------------------------------------------------------------------------
+
+
+PRE_6_6_BASE = 0xFFFF_8000_0800_0000
+POST_6_6_BASE = 0xFFFF_8000_8000_0000
+
+
+class TestInferredBaseCandidates:
+    """Which link bases the scanner is willing to invent, and when.
+
+    Before the release gate, both ARM64 candidates cleared every test the
+    scanner applied -- they are both kernel VAs -- so the first-declared one
+    won unconditionally and every post-6.6 kernel was based 0x78000000 low.
+    """
+
+    def test_pre_6_6_kernel_offers_only_the_low_base(self) -> None:
+        scanner = KallsymsScanner(kernel_version="6.1.0-28-arm64")
+        assert scanner._inferred_base_candidates(AArch64Arch()) == (PRE_6_6_BASE,)
+
+    def test_post_6_6_kernel_offers_only_the_high_base(self) -> None:
+        scanner = KallsymsScanner(kernel_version="6.8.0-106-generic")
+        assert scanner._inferred_base_candidates(AArch64Arch()) == (POST_6_6_BASE,)
+
+    def test_ambiguous_window_offers_nothing(self) -> None:
+        scanner = KallsymsScanner(kernel_version="6.5.0-generic")
+        assert scanner._inferred_base_candidates(AArch64Arch()) == ()
+
+    def test_empty_version_offers_nothing(self) -> None:
+        """`result.kernel_version` is "" -- not None -- when the banner has none."""
+        scanner = KallsymsScanner(kernel_version="")
+        assert scanner._inferred_base_candidates(AArch64Arch()) == ()
+
+    def test_absent_version_offers_nothing(self) -> None:
+        scanner = KallsymsScanner()
+        assert scanner._kernel_version == ""
+        assert scanner._inferred_base_candidates(AArch64Arch()) == ()
+
+    def test_x86_64_keeps_its_single_generic_guess(self) -> None:
+        """An arch that models no candidates must be unaffected by the gate."""
+        arch = X86_64Arch()
+        for version in ("", "6.5.0-generic", "6.8.0-106-generic"):
+            scanner = KallsymsScanner(kernel_version=version)
+            assert scanner._inferred_base_candidates(arch) == (
+                arch.default_kernel_base,
+            )
+
+
+class TestIsAcceptableBase:
+    """The universal gate applied wherever a `relative_base` is accepted."""
+
+    def test_accepts_a_measured_arm64_base(self) -> None:
+        assert KallsymsScanner._is_acceptable_base(POST_6_6_BASE, AArch64Arch())
+
+    def test_rejects_the_linear_map_floor(self) -> None:
+        """Clears the kernel-VA test that used to be the only gate."""
+        assert not KallsymsScanner._is_acceptable_base(
+            0xFFFF_0000_0000_0000, AArch64Arch()
+        )
+
+    def test_rejects_a_misaligned_base(self) -> None:
+        assert not KallsymsScanner._is_acceptable_base(
+            POST_6_6_BASE + 0x1234, AArch64Arch()
+        )
+
+    def test_rejects_all_ones(self) -> None:
+        assert not KallsymsScanner._is_acceptable_base(
+            0xFFFF_FFFF_FFFF_FFFF, AArch64Arch()
+        )
+
+    def test_rejects_a_non_kernel_address(self) -> None:
+        assert not KallsymsScanner._is_acceptable_base(0x1234_5678, X86_64Arch())
+
+    def test_is_a_no_op_on_x86_64_for_any_kernel_va(self) -> None:
+        assert KallsymsScanner._is_acceptable_base(
+            0xFFFF_FFFF_8100_0000, X86_64Arch()
+        )
+        assert KallsymsScanner._is_acceptable_base(
+            0xFFFF_FFFF_8100_1234, X86_64Arch()
+        )
+
+
+class TestForwardTableInferredBase:
+    """Strategy 4 end-to-end: `relative_base` stored as 0, base invented.
+
+    A zero in the slot means the copy never booted -- on AArch64 the word is a
+    RELA relocation whose addend `__relocate_kernel` writes at boot -- so the
+    base has to come from a link-time constant. Which constant is exactly the
+    question the release gate answers.
+    """
+
+    NUM_SYMS = 64
+
+    def _dump_path(self) -> Path:
+        """Forward layout: [offsets: i32 * N] [relative_base = 0] [slack]."""
+        offsets = [i * 0x1000 for i in range(self.NUM_SYMS)]
+        body = struct.pack(f"<{self.NUM_SYMS}i", *offsets)
+        body += struct.pack("<Q", 0)  # un-relocated: the linker's literal zero
+        body += b"\x00" * 4096
+        return _write_temp(body)
+
+    def _resolve(self, kernel_version: str) -> tuple[list[int] | None, object]:
+        path = self._dump_path()
+        try:
+            with MemoryDump(path) as dump:
+                scanner = KallsymsScanner(kernel_version=kernel_version)
+                resolved = scanner._read_forward_address_table(
+                    dump, 0, self.NUM_SYMS, AArch64Arch(),
+                )
+                return resolved, scanner._last_resolved_base
+        finally:
+            path.unlink()
+
+    def test_pre_6_6_kernel_resolves_against_the_low_base(self) -> None:
+        resolved, base = self._resolve("6.1.0-28-arm64")
+        assert resolved is not None
+        assert resolved[0] == PRE_6_6_BASE
+        assert base.value == PRE_6_6_BASE
+
+    def test_post_6_6_kernel_resolves_against_the_high_base(self) -> None:
+        """The regression: declaration order used to answer this one wrong."""
+        resolved, base = self._resolve("6.8.0-106-generic")
+        assert resolved is not None
+        assert resolved[0] == POST_6_6_BASE
+        assert base.value == POST_6_6_BASE
+
+    def test_the_two_readings_differ_by_exactly_the_candidate_gap(self) -> None:
+        """0x78000000 is the error the corpus actually exhibited."""
+        pre, _ = self._resolve("6.1.0-28-arm64")
+        post, _ = self._resolve("6.8.0-106-generic")
+        assert pre is not None and post is not None
+        assert post[0] - pre[0] == 0x7800_0000
+
+    @pytest.mark.parametrize("version", ["6.2", "6.5.0-generic", "6.7"])
+    def test_ambiguous_window_fails_closed(self, version: str) -> None:
+        resolved, base = self._resolve(version)
+        assert resolved is None
+        assert base is None
+
+    def test_unavailable_version_fails_closed(self) -> None:
+        resolved, base = self._resolve("")
+        assert resolved is None
+        assert base is None
+
+    def test_inferred_base_is_reported_as_the_link_frame(self) -> None:
+        _, base = self._resolve("6.8.0-106-generic")
+        assert base.frame == "link"
+        assert base.strategy == "forward_inferred_kimage_vaddr"
+
+
+class TestBaseProvenanceInMetadata:
+    """The base and its frame must reach the pipeline, not stay a local.
+
+    A link-frame base yields addresses that are already de-shifted, so the
+    pipeline's KASLR computation returns 0 and the de-shift correctly does
+    nothing -- but that 0 is an assumption, and only the frame says so.
+    """
+
+    def test_metadata_carries_base_value_strategy_and_frame(self) -> None:
+        scanner = KallsymsScanner(kernel_version="6.8.0-106-generic")
+        scanner._last_resolved_base = ResolvedBase(
+            POST_6_6_BASE, "forward_inferred_kimage_vaddr", "link"
+        )
+        scanner._record_base(0x1000)
+
+        result = scanner._build_kallsyms_result(0x1000, {"init_task": 1}, [])
+
+        assert result.metadata["relative_base"] == POST_6_6_BASE
+        assert result.metadata["base_strategy"] == "forward_inferred_kimage_vaddr"
+        assert result.metadata["base_frame"] == "link"
+        assert result.metadata["base_kernel_version"] == "6.8.0-106-generic"
+
+    def test_unknown_base_is_reported_as_unknown_not_omitted(self) -> None:
+        scanner = KallsymsScanner()
+        result = scanner._build_kallsyms_result(0x1000, {"init_task": 1}, [])
+        assert result.metadata["relative_base"] is None
+        assert result.metadata["base_frame"] == "unknown"
+
+    def test_provenance_is_keyed_by_table_so_a_later_decode_cannot_steal_it(
+        self,
+    ) -> None:
+        """Decoding is memoised per table; the record must be too."""
+        scanner = KallsymsScanner()
+        scanner._last_resolved_base = ResolvedBase(
+            POST_6_6_BASE, "forward_markers_num_syms", "runtime"
+        )
+        scanner._record_base(0x1000)
+        scanner._last_resolved_base = ResolvedBase(
+            PRE_6_6_BASE, "forward_inferred_kimage_vaddr", "link"
+        )
+        scanner._record_base(0x2000)
+
+        first = scanner._build_kallsyms_result(0x1000, {"a": 1}, [])
+        assert first.metadata["relative_base"] == POST_6_6_BASE
+        assert first.metadata["base_frame"] == "runtime"
+
+
+class TestBackwardTableBaseGate:
+    """The old-layout reader must apply the same gate as the forward one."""
+
+    @staticmethod
+    def _build_table(relative_base: int) -> tuple[bytes, int]:
+        offsets = [i * 0x1000 for i in range(32)]
+        packed_offsets = struct.pack(f"<{len(offsets)}i", *offsets)
+        pad = b"\x00" * 64
+        buf = pad + packed_offsets + struct.pack("<Q", relative_base)
+        buf += struct.pack("<Q", len(offsets))
+        return buf, len(pad) + len(packed_offsets) + 8
+
+    def test_accepts_a_stored_base_that_is_a_known_link_base(self) -> None:
+        buf, nso = self._build_table(POST_6_6_BASE)
+        scanner = KallsymsScanner()
+        resolved = scanner._read_address_table(buf, nso, 32, AArch64Arch())
+        assert resolved is not None
+        assert resolved[0] == POST_6_6_BASE
+        assert scanner._last_resolved_base.frame == "runtime"
+        assert scanner._last_resolved_base.value == POST_6_6_BASE
+
+    def test_rejects_a_stored_base_below_every_link_base(self) -> None:
+        """A linear-map address passes the kernel-VA test and is still wrong."""
+        buf, nso = self._build_table(0xFFFF_0000_C4C3_0000)
+        scanner = KallsymsScanner()
+        assert scanner._read_address_table(buf, nso, 32, AArch64Arch()) is None
+
+    def test_rejects_a_misaligned_stored_base(self) -> None:
+        buf, nso = self._build_table(POST_6_6_BASE + 0x1234)
+        scanner = KallsymsScanner()
+        assert scanner._read_address_table(buf, nso, 32, AArch64Arch()) is None
+
+    def test_x86_64_stored_base_is_unaffected_by_the_gate(self) -> None:
+        """Alignment that ARM64 would reject must still pass on x86_64."""
+        buf, nso = self._build_table(0xFFFF_FFFF_8100_1234)
+        scanner = KallsymsScanner()
+        resolved = scanner._read_address_table(buf, nso, 32, X86_64Arch())
+        assert resolved is not None
+        assert resolved[0] == 0xFFFF_FFFF_8100_1234

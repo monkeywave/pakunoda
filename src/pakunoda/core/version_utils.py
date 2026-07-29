@@ -95,8 +95,20 @@ def parse_kernel_version_full(version_str: str) -> tuple[int, int, int]:
     return (major, minor, patch)
 
 
+#: What :func:`parse_kernel_version` returns when it cannot parse its input --
+#: an absent banner and an unrecognisable one are deliberately indistinguishable.
+#: Lives here, next to the function that produces it, so callers testing for
+#: "version unknown" do not each re-encode the tuple.
+VERSION_UNAVAILABLE: tuple[int, int] = (0, 0)
+
+
 def parse_kernel_version(version_str: str) -> tuple[int, int]:
     """Extract (major, minor) from a kernel version string.
+
+    Returns :data:`VERSION_UNAVAILABLE` when the input carries no parseable
+    version. Callers that must fail closed should compare against that
+    constant *before* any ordering comparison, since ``(0, 0)`` sorts below
+    every real release.
 
     Examples::
 

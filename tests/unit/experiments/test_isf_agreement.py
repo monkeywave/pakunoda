@@ -18,14 +18,22 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "experiments"))
 
+from _shared import tex_escape  # noqa: E402
 from isf_agreement import (  # noqa: E402
+    CRITICAL_STRUCT_CRITERION,
     FORENSICALLY_TRAVERSED_STRUCTS,
+    METRIC_NOTES,
     _banner_release,
     _build_matches_banner,
+    _metric_legend,
     _pct,
+    _percpu_window,
     _selected_build,
+    _symbol_deltas,
+    _wrap_note,
     compare_isfs,
     compare_symbols,
+    comparisons_to_dict,
     emit_latex_table,
 )
 
@@ -223,6 +231,189 @@ class TestSymbolNormalisation:
         result = compare_symbols({}, {})
         assert result.shared == 0
         assert result.modal_delta == 0
+
+
+def _symbols(addresses: dict[str, int]) -> dict[str, Any]:
+    """Symbol table in ISF shape."""
+    return {name: {"address": addr} for name, addr in addresses.items()}
+
+
+class TestResidualAttribution:
+    """Every disagreeing symbol must be attributed to a named cause."""
+
+    def test_residual_is_fully_partitioned(self) -> None:
+        """shared == matches + per-CPU + duplicates, with nothing left over."""
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(40)}
+        pak = dict(gt)
+        pak["sym3"] = 0xFFFF_FFFF_8200_0000  # a name resolved elsewhere
+        result = compare_symbols(_symbols(pak), _symbols(gt))
+
+        assert result.shared == (
+            result.normalised_matches
+            + result.percpu_mismatches
+            + result.duplicate_names
+        )
+
+    def test_a_name_resolved_to_another_instance_is_counted(self) -> None:
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(40)}
+        pak = dict(gt) | {"sym3": 0xFFFF_FFFF_8200_0000}
+        result = compare_symbols(_symbols(pak), _symbols(gt))
+
+        assert result.duplicate_names == 1
+        assert result.percpu_mismatches == 0
+
+    def test_a_correct_profile_has_no_duplicates(self) -> None:
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(40)}
+        result = compare_symbols(_symbols(gt), _symbols(gt))
+
+        assert result.duplicate_names == 0
+        assert result.percpu_mismatches == 0
+
+    def test_percpu_symbols_are_not_charged_as_duplicates(self) -> None:
+        """Section-relative per-CPU addresses are a separate, known defect."""
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(40)}
+        gt |= {"__per_cpu_start": 0x0, "__per_cpu_end": 0x3_6000}
+        gt |= {f"pc{i}": 0x1000 + i * 8 for i in range(5)}
+        pak = dict(gt) | {
+            f"pc{i}": 0xFFFF_FFFF_9000_0000 + i * 8 for i in range(5)
+        }
+        result = compare_symbols(_symbols(pak), _symbols(gt))
+
+        assert result.percpu_mismatches == 5
+        assert result.duplicate_names == 0
+
+    def test_the_percpu_end_boundary_counts_as_percpu(self) -> None:
+        """__per_cpu_end is itself emitted section-relative, so include it."""
+        gt = _symbols({"__per_cpu_start": 0x0, "__per_cpu_end": 0x3_6000}) | _symbols(
+            {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(10)}
+        )
+        pak = dict(gt)
+        pak["__per_cpu_end"] = {"address": 0xFFFF_FFFF_9000_0000}
+        result = compare_symbols(pak, gt)
+
+        assert (result.percpu_mismatches, result.duplicate_names) == (1, 0)
+
+    def test_without_percpu_bounds_everything_is_a_duplicate(self) -> None:
+        """No window means no evidence, so the residual is not explained away."""
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(10)}
+        pak = dict(gt) | {"sym2": 0x1234}
+        result = compare_symbols(_symbols(pak), _symbols(gt))
+
+        assert result.duplicate_names == 1
+
+    def test_window_needs_both_bounds_as_integers(self) -> None:
+        assert _percpu_window({}) is None
+        assert _percpu_window({"__per_cpu_start": {"address": 0}}) is None
+        assert _percpu_window(
+            {"__per_cpu_start": {"address": 0}, "__per_cpu_end": {"address": "x"}}
+        ) is None
+        assert _percpu_window(
+            {"__per_cpu_start": {"address": 0}, "__per_cpu_end": {"address": 0x100}}
+        ) == (0, 0x100)
+
+    def test_inverted_bounds_are_rejected(self) -> None:
+        assert _percpu_window(
+            {"__per_cpu_start": {"address": 0x100}, "__per_cpu_end": {"address": 0}}
+        ) is None
+
+
+class TestRecallIsSeparateFromAgreement:
+    """A low recall is a kernel-config fact and must not read as a failure."""
+
+    def test_recall_and_agreement_are_independent_columns(
+        self, tmp_path: Path
+    ) -> None:
+        """Every recovered symbol correct, yet only a quarter recovered."""
+        gt = _isf({}, {f"sym{i}": 0x1000 + i * 8 for i in range(100)})
+        pak = _isf({}, {f"sym{i}": 0x1000 + i * 8 for i in range(25)})
+        result = compare_isfs(*_write_pair(tmp_path, pak, gt))
+
+        assert result.symbol_agreement_normalised == 1.0
+        assert result.symbol_recall == 0.25
+
+    def test_table_reports_recall_and_duplicates_as_columns(
+        self, tmp_path: Path
+    ) -> None:
+        gt = _isf({}, {f"sym{i}": 0x1000 + i * 8 for i in range(100)})
+        pak = _isf({}, {f"sym{i}": 0x1000 + i * 8 for i in range(25)})
+        table = emit_latex_table([compare_isfs(*_write_pair(tmp_path, pak, gt))])
+
+        assert r"\textbf{Sym Recall}" in table
+        assert r"\textbf{Dup.}" in table
+        assert "CONFIG\\_KALLSYMS\\_ALL" in table
+
+    def test_caption_states_the_critical_struct_criterion(
+        self, tmp_path: Path
+    ) -> None:
+        """A reader of the table must not have to read the source for it.
+
+        Asserts on the constant itself, not on a paraphrase of it. Pinning a
+        restatement is what lets the caption and the criterion drift apart --
+        the exact failure `CRITICAL_STRUCT_CRITERION` was introduced to
+        prevent.
+        """
+        pak = gt = _isf({"task_struct": _struct({"comm": 0})})
+        table = emit_latex_table([compare_isfs(*_write_pair(tmp_path, pak, gt))])
+
+        assert f"{len(FORENSICALLY_TRAVERSED_STRUCTS)} structs" in table
+        assert tex_escape(CRITICAL_STRUCT_CRITERION) in table
+        assert tex_escape(METRIC_NOTES["symbol_recall"]) in table
+
+
+class TestReportMetadata:
+    """The JSON report carries its own glossary."""
+
+    def test_criterion_and_struct_set_are_serialised(self, tmp_path: Path) -> None:
+        pak = gt = _isf({"task_struct": _struct({"comm": 0})})
+        report = comparisons_to_dict([compare_isfs(*_write_pair(tmp_path, pak, gt))])
+
+        assert report["critical_struct_criterion"] == CRITICAL_STRUCT_CRITERION
+        assert report["critical_structs"] == list(FORENSICALLY_TRAVERSED_STRUCTS)
+        assert "symbol_recall" in report["metric_notes"]
+
+    def test_existing_keys_are_preserved(self, tmp_path: Path) -> None:
+        """Consumers read these; new keys may only be added alongside."""
+        pak = gt = _isf({"task_struct": _struct({"comm": 0})}, {"init_task": 0x1000})
+        report = comparisons_to_dict([compare_isfs(*_write_pair(tmp_path, pak, gt))])
+
+        assert {"timestamp", "num_comparisons", "comparisons"} <= set(report)
+        assert report["comparisons"][0]["symbol_recall"] == 1.0
+        assert report["comparisons"][0]["duplicate_symbol_names"] == 0
+
+    def test_legend_warns_against_reading_recall_as_quality(self) -> None:
+        legend = _metric_legend()
+
+        assert "symbol_recall" in legend
+        assert "CONFIG_KALLSYMS_ALL" in legend
+
+    def test_every_note_names_its_metric_or_criterion(self) -> None:
+        for key, note in METRIC_NOTES.items():
+            assert note.strip(), key
+
+    def test_a_wrapped_note_stays_within_terminal_width(self) -> None:
+        lines = _wrap_note("symbol_recall").splitlines()
+
+        assert lines[0].strip() == "symbol_recall:"
+        assert all(len(line) <= 80 for line in lines)
+
+
+class TestSymbolDeltas:
+    """Address differences, keyed by name so the residual can be attributed."""
+
+    def test_deltas_are_pakunoda_minus_ground_truth(self) -> None:
+        deltas = _symbol_deltas(
+            _symbols({"a": 0x2000, "b": 0x1000}), _symbols({"a": 0x1000, "b": 0x1000})
+        )
+
+        assert deltas == {"a": 0x1000, "b": 0}
+
+    def test_unshared_and_non_integer_addresses_are_skipped(self) -> None:
+        deltas = _symbol_deltas(
+            {"a": {"address": 0x10}, "b": {"address": None}, "c": {"address": 0x10}},
+            {"a": {"address": 0x10}, "b": {"address": 0x10}},
+        )
+
+        assert deltas == {"a": 0}
 
 
 class TestProvenanceCheck:
