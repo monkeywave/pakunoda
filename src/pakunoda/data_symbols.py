@@ -115,10 +115,18 @@ def synthesize_data_symbols(
         return masked if arch.is_kernel_va(masked) else None
 
     def _de_shift(runtime_va: int) -> int:
-        """Convert runtime VA to de-shifted ISF base VA."""
-        return arch.mask_pointer(
-            (runtime_va - kaslr_shift) & ((1 << (ptr_size * 8)) - 1)
-        )
+        """Convert runtime VA to de-shifted ISF base VA.
+
+        Delegates so the de-shift arithmetic exists once in the codebase. The
+        outer `mask_pointer` is what makes the delegation behaviour-identical:
+        at shift 0 `deshift_va` returns the value untouched, where this used to
+        mask it, and masking is idempotent on every architecture that defines
+        one. `deshift_va` additionally leaves a non-kernel-VA alone, which is a
+        no-op on the four pointer-derived call sites here -- `_read_ptr`
+        already gates on `is_kernel_va` -- and on the two scanner-derived ones
+        it can only avoid pushing an already-suspect value further out of range.
+        """
+        return arch.mask_pointer(arch.deshift_va(runtime_va, kaslr_shift))
 
     # --- init_files: init_task.files -> files_struct ---
     files_off = btf_member_offset(btf_table, "task_struct", "files")

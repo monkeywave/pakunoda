@@ -27,6 +27,7 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.constants import MAX_BANNER_HINTS_PER_VERSION
+from pakunoda.core.deshift import apply_report, base_provenance, deshift_and_report
 from pakunoda.core.symbol_invariants import (
     find_base_disagreements,
     find_layout_anomalies,
@@ -344,19 +345,18 @@ class Pipeline:
                                     "%d Vol3-required symbols missing: %s",
                                     len(missing), ", ".join(missing[:10]),
                                 )
-                            # De-shift KASLR: Vol3 expects un-randomized addresses
+                            # De-shift KASLR: Vol3 expects un-randomized addresses.
+                            # Anomalies are not reported here: step 5.9 below
+                            # checks the merged table, a superset of these
+                            # symbols, so reporting at both points would emit
+                            # every anomaly twice.
                             if arch is not None:
-                                kaslr_shift = arch.compute_kaslr_shift(symbols)
-                                self._report_base_frame(result, best, kaslr_shift)
-                                if kaslr_shift == 0 and arch.resolve_kaslr(symbols) is None:
-                                    result.warnings.append(
-                                        "KASLR shift is undeterminable from these "
-                                        "symbols; reported as 0, which is not the "
-                                        "same as a kernel loaded at its link address"
-                                    )
-                                if kaslr_shift > 0:
-                                    symbols = {k: v - kaslr_shift for k, v in symbols.items()}
-                                    logger.info("De-shifted KASLR offset: 0x%x", kaslr_shift)
+                                report = deshift_and_report(
+                                    symbols, arch, best.metadata
+                                )
+                                apply_report(result, report)
+                                symbols = report.symbols
+                                kaslr_shift = report.kaslr_shift
                     else:
                         result.warnings.append(
                             "Kallsyms not found. ISF will lack symbol addresses."
@@ -637,17 +637,18 @@ class Pipeline:
         frame, so the de-shift correctly does nothing -- but the KASLR shift
         then reads as zero for a kernel that may well have been randomised, and
         that number must not be presented as a measurement.
+
+        Retained as the `Pipeline`-level seam for this rule, and as the home of
+        its regression tests, although `_execute` now reaches the same logic
+        through `deshift_and_report`. Both share `base_provenance`, so the two
+        cannot drift apart.
         """
-        frame = kallsyms_result.metadata.get("base_frame", "unknown")
-        result.metadata["kallsyms_base_frame"] = frame
-        result.metadata["kallsyms_base_strategy"] = kallsyms_result.metadata.get(
-            "base_strategy", "unknown"
+        frame, strategy, warnings = base_provenance(
+            kallsyms_result.metadata, kaslr_shift
         )
-        if frame == "link" and kaslr_shift == 0:
-            result.warnings.append(
-                "Symbol addresses come from a link-time base, so the reported "
-                "KASLR shift of 0 is an assumption, not a measurement"
-            )
+        result.metadata["kallsyms_base_frame"] = frame
+        result.metadata["kallsyms_base_strategy"] = strategy
+        result.warnings.extend(warnings)
 
     # ------------------------------------------------------------------
     # A10: Banner proximity revalidation
@@ -814,14 +815,12 @@ class Pipeline:
                 if isinstance(syms, dict) and syms:
                     symbols = syms
                     if arch is not None:
-                        # Second of three de-shift sites (the others are in
-                        # `_execute` and `profile_selector`). A base taken from
-                        # a link-time constant makes this a no-op by
-                        # construction; `sr.metadata["base_frame"]` says which
-                        # case this is.
-                        kaslr_shift = arch.compute_kaslr_shift(symbols)
-                        if kaslr_shift > 0:
-                            symbols = {k: v - kaslr_shift for k, v in symbols.items()}
+                        # Unlike `_execute`, this path feeds the generator
+                        # directly with no later layout check, so it reports its
+                        # own anomalies rather than relying on step 5.9.
+                        report = deshift_and_report(symbols, arch, sr.metadata)
+                        apply_report(result, report, report_anomalies=True)
+                        symbols = report.symbols
                     break
 
         generator = ISFGenerator(

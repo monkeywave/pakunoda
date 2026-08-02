@@ -1173,6 +1173,10 @@ class TestExecuteWiring:
             "_stext": shifted_stext,
             "init_task": shifted_stext + 0x100_0000,
             "linux_banner": shifted_stext + 0x200_0000,
+            # A CONFIG_ABSOLUTE_PERCPU symbol: a section-relative offset, not
+            # an address. Subtracting the shift from it used to produce a
+            # negative number that reached the ISF.
+            "pcpu_hot": 0x100,
         }
         ks = _kallsyms_result(symbols=shifted_symbols)
         MockKallsymsScanner.return_value.can_run.return_value = True
@@ -1187,11 +1191,12 @@ class TestExecuteWiring:
 
         assert result.success
         # ISFGenerator should receive de-shifted symbols
-        call_kwargs = MockISFGenerator.call_args
-        gen_symbols = call_kwargs.kwargs.get("symbols")
-        if gen_symbols is not None:
-            # _stext should be de-shifted to default
-            assert gen_symbols.get("_stext") == 0xFFFF_FFFF_8100_0000
+        gen_symbols = MockISFGenerator.call_args.kwargs.get("symbols")
+        assert gen_symbols is not None
+        assert gen_symbols["_stext"] == 0xFFFF_FFFF_8100_0000
+        assert gen_symbols["init_task"] == 0xFFFF_FFFF_8200_0000
+        assert gen_symbols["pcpu_hot"] == 0x100
+        assert all(value >= 0 for value in gen_symbols.values())
 
     @patch("pakunoda.research.runner.run_research")
     @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_0000_0000_0000)
@@ -1966,6 +1971,73 @@ class TestWs8StructuralRecovery:
         # Verify ISFGenerator was called with symbols
         call_kwargs = MockISFGen.call_args.kwargs
         assert call_kwargs.get("symbols") is not None
+
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.research.structural.field_mapper.FieldMapper")
+    @patch("pakunoda.research.structural.type_labeler.TypeLabeler")
+    @patch("pakunoda.parsers.btf.parser.BTFTypeTable")
+    @patch("pakunoda.research.runner.run_research")
+    def test_ws8_deshift_leaves_percpu_alone_and_reports_anomalies(
+        self,
+        MockRunResearch: MagicMock,
+        MockRTT: MagicMock,
+        MockLabeler: MagicMock,
+        MockMapper: MagicMock,
+        MockISFGen: MagicMock,
+    ) -> None:
+        """The R3 defect on the second de-shift site.
+
+        This path feeds the generator directly with no downstream layout check,
+        so it is also where the de-shift now reports its own anomalies -- the
+        gap that left two of the three sites emitting silently.
+        """
+        from pakunoda.research.base import ResearchResult
+
+        MockRunResearch.return_value = [
+            ResearchResult(
+                algorithm_name="field_prober",
+                confidence=0.7,
+                evidence=(),
+                discovered_types={"task_struct": {"size": 4096, "fields": {}}},
+            )
+        ]
+        MockLabeler.return_value.label.return_value = {
+            "task_struct": {"size": 4096, "fields": {}},
+        }
+        MockMapper.return_value.map_fields.return_value = (
+            {"task_struct": {"size": 4096, "fields": {}}},
+            {},
+        )
+        rtt = MagicMock()
+        rtt.structs = {"task_struct": MagicMock()}
+        MockRTT.return_value = rtt
+        MockISFGen.return_value.generate.return_value = _mock_type_store()
+
+        pipeline = Pipeline()
+        mock_dump = _mock_dump_context()
+        config = PakunodaConfig(
+            arch="x86_64",
+            research_algorithms=frozenset({"field_prober"}),
+        )
+        result = PipelineResult()
+
+        shift = 0x1A80_0000
+        result.scan_results.append(_kallsyms_result(symbols={
+            "_stext": 0xFFFF_FFFF_8100_0000 + shift,
+            "init_task": 0xFFFF_FFFF_8200_0000 + shift,
+            "pcpu_hot": 0x100,
+        }))
+
+        pipeline._ws8_structural_recovery(mock_dump, X86_64, config, result)
+
+        gen_symbols = MockISFGen.call_args.kwargs.get("symbols")
+        assert gen_symbols["_stext"] == 0xFFFF_FFFF_8100_0000
+        assert gen_symbols["init_task"] == 0xFFFF_FFFF_8200_0000
+        assert gen_symbols["pcpu_hot"] == 0x100
+        assert all(value >= 0 for value in gen_symbols.values())
+        # This site had no layout reporting at all before R3.
+        assert any("layout anomaly" in w for w in result.warnings)
+        assert result.metadata["kallsyms_base_frame"] is not None
 
     @patch("pakunoda.research.runner.run_research")
     def test_ws8_prior_research_prepopulated(

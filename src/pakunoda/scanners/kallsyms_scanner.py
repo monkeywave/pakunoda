@@ -67,6 +67,14 @@ class ResolvedBase:
     frame: BaseFrame
 
 
+#: One memoised `_try_decode_symbols` result: the symbols and the provenance of
+#: the base they were resolved against, or None for a table that did not decode.
+#: Caching the pair is what lets a cache hit report its own base -- the earlier
+#: attribute-based version returned before the reset that cleared it, so a hit
+#: carried whatever the previous table had left behind.
+_DecodeCache = dict[int, tuple[dict[str, int], ResolvedBase] | None]
+
+
 # Known kernel symbol names for validation
 _KNOWN_KERNEL_SYMBOLS = frozenset({
     "startup_64", "_start", "start_kernel", "__init_begin",
@@ -200,11 +208,9 @@ class KallsymsScanner(Scanner):
         #: `kallsyms_relative_base` is absent or zero is rejected instead of
         #: being rebased on a guess -- see `_scan` for why that matters.
         self._allow_inferred_base = True
-        #: Provenance of the base each decoded table was resolved against,
-        #: keyed by the table's physical address so a memoised decode still
-        #: reports its own base rather than the most recent one.
-        self._base_by_table: dict[int, ResolvedBase] = {}
-        self._last_resolved_base: ResolvedBase | None = None
+        #: Memoised `_try_decode_symbols` results, reset per scan in `_scan`.
+        #: Declared here so the decoder can index it unconditionally.
+        self._decoded_symbols_cache: _DecodeCache = {}
 
     @property
     def name(self) -> str:
@@ -261,12 +267,10 @@ class KallsymsScanner(Scanner):
         # and gets invoked repeatedly for the same token_table_phys when
         # multiple banner/BTF hints resolve into the same .rodata region.
         # Memoising by token_table_phys cuts the ARM64 scan from ~50 s to
-        # under 15 s without changing semantics.
-        self._decoded_symbols_cache: dict[int, dict[str, int] | None] = {}
-        # Reset alongside the cache: the two passes of `_scan` differ in
-        # whether a base may be inferred, so a table's provenance from the
-        # strict pass does not describe the same table on the second one.
-        self._base_by_table = {}
+        # under 15 s without changing semantics. Declared in `__init__`;
+        # cleared here so the two passes of `_scan`, which differ in whether a
+        # base may be inferred, do not reuse each other's decodes.
+        self._decoded_symbols_cache = {}
 
         # --- Phase 1: graduated-radius search around hints ---
         # Both banner and BTF offsets anchor into .rodata.  BTF is the
@@ -495,16 +499,18 @@ class KallsymsScanner(Scanner):
             # from values[0]=0 to values[1] can exceed len(token[0])+1.
 
             # Decode symbols using the existing method
-            symbols = self._try_decode_symbols(
+            decoded = self._try_decode_symbols(
                 dump, token_table_phys,
                 tokens, arch, config,
                 token_index_phys=token_index_phys,
             )
 
-            if symbols:
+            if decoded and decoded[0]:
+                symbols, resolved_base = decoded
                 return self._build_kallsyms_result(
                     token_table_phys, symbols,
                     ["token_index_first", "token_table_backward", "token_index_valid"],
+                    resolved_base,
                 )
 
         return None
@@ -539,23 +545,21 @@ class KallsymsScanner(Scanner):
             return False
         return is_plausible_relative_base(base, arch)
 
-    def _record_base(self, token_table_phys: int) -> None:
-        """Attribute the base the address readers just used to *token_table_phys*.
-
-        The readers cannot key the record themselves -- they are handed a byte
-        buffer, not a table address -- so the decoder attributes it at the
-        point where the accepted addresses are known to belong to this table.
-        """
-        if self._last_resolved_base is not None:
-            self._base_by_table[token_table_phys] = self._last_resolved_base
-
     def _build_kallsyms_result(
         self,
         offset: int,
         symbols: dict[str, int],
         base_evidence: list[str],
+        base: ResolvedBase | None,
     ) -> ScanResult:
-        """Build a ScanResult with standard confidence scoring."""
+        """Build a ScanResult with standard confidence scoring.
+
+        *base* is threaded in from the decode that produced *symbols*, so the
+        provenance reported here always describes this table. It used to be
+        looked up in a dict keyed by table address, which was correct only
+        because of an ordering invariant held by inspection rather than by
+        construction.
+        """
         vol3_found = sum(
             1 for s in symbols if s in VOL3_REQUIRED_SYMBOLS
         )
@@ -564,7 +568,6 @@ class KallsymsScanner(Scanner):
         if vol3_found >= 2:
             evidence.append("vol3_symbols_found")
         confidence = min(0.5 + min(vol3_found * 0.05, 0.4), 0.95)
-        base = self._base_by_table.get(offset)
         return ScanResult(
             offset=offset,
             scanner_name=self.name,
@@ -776,15 +779,16 @@ class KallsymsScanner(Scanner):
             token_index_phys = base_offset + token_index_pos
             evidence = ["token_table_found", "token_index_valid"]
 
-            symbols = self._try_decode_symbols(
+            decoded = self._try_decode_symbols(
                 dump, phys_offset,
                 tokens, arch, config,
                 token_index_phys=token_index_phys,
             )
 
-            if symbols:
+            if decoded and decoded[0]:
+                symbols, resolved_base = decoded
                 return self._build_kallsyms_result(
-                    phys_offset, symbols, evidence,
+                    phys_offset, symbols, evidence, resolved_base,
                 )
 
             pos += 1
@@ -1092,7 +1096,7 @@ class KallsymsScanner(Scanner):
         arch: ArchDefinition,
         config: PakunodaConfig,
         token_index_phys: int = 0,
-    ) -> dict[str, int] | None:
+    ) -> tuple[dict[str, int], ResolvedBase] | None:
         """Walk backward from token_table to find and decode symbols.
 
         Kernel memory layout varies by version:
@@ -1106,13 +1110,10 @@ class KallsymsScanner(Scanner):
         3. Read address table: try BEFORE num_syms (old layout),
            then AFTER token_index (new layout, kernel 6.2+)
         """
-        cache: dict[int, dict[str, int] | None] | None = getattr(
-            self, "_decoded_symbols_cache", None
-        )
-        if cache is not None and token_table_phys in cache:
+        cache = self._decoded_symbols_cache
+        if token_table_phys in cache:
             return cache[token_table_phys]
 
-        self._last_resolved_base = None
         endian = arch.endianness.value
 
         # Count markers to estimate num_syms (robust cross-validation)
@@ -1184,9 +1185,9 @@ class KallsymsScanner(Scanner):
                 all_decoded = decoded + remaining
 
                 # Try forward address table (kernel 6.4+)
-                addresses = None
+                reading = None
                 if token_index_phys > 0:
-                    addresses = self._read_forward_address_table(
+                    reading = self._read_forward_address_table(
                         dump,
                         token_index_phys + KALLSYMS_TOKEN_INDEX_SIZE,
                         num_syms, arch,
@@ -1194,26 +1195,26 @@ class KallsymsScanner(Scanner):
                     )
 
                 # Fallback: backward address table
-                if addresses is None:
+                if reading is None:
                     addr_size = num_syms * 4 + 64
                     try:
                         addr_start = max(0, num_syms_phys - addr_size)
                         addr_data = dump.read(addr_start, addr_size)
-                        addresses = self._read_address_table(
+                        reading = self._read_address_table(
                             addr_data, len(addr_data), num_syms, arch
                         )
                     except (OSError, struct.error):
                         pass
 
-                if addresses is not None:
+                if reading is not None:
+                    addresses, resolved_base = reading
                     fast_symbols: dict[str, int] = {}
                     for idx, (sym_type, sym_name) in enumerate(all_decoded):
                         if sym_name and idx < len(addresses) and addresses[idx] != 0:
                             if _should_emit_symbol(sym_type, sym_name):
                                 fast_symbols[sym_name] = addresses[idx]
                     if fast_symbols:
-                        self._record_base(token_table_phys)
-                        return fast_symbols
+                        return fast_symbols, resolved_base
 
         # Walk backward up to 8 MB looking for num_syms (fallback)
         search_range = min(8 * 1024 * 1024, token_table_phys)
@@ -1332,26 +1333,33 @@ class KallsymsScanner(Scanner):
                         continue
 
                     # Try new layout first (kernel 6.4+)
-                    addresses = None
+                    reading = None
                     if token_index_phys > 0:
-                        addresses = self._read_forward_address_table(
+                        reading = self._read_forward_address_table(
                             dump, token_index_phys + KALLSYMS_TOKEN_INDEX_SIZE,
                             num_syms, arch,
                             markers_estimated_num_syms=markers_estimated_num_syms,
                         )
 
                     # Fall back to old layout: addresses BEFORE num_syms
-                    if addresses is None:
-                        addresses = self._read_address_table(
+                    if reading is None:
+                        reading = self._read_address_table(
                             backward_data, try_offset, num_syms, arch
                         )
 
-                    if addresses is None:
+                    if reading is None:
                         logger.debug(
                             "num_syms=%d at offset %#x: address resolution failed",
                             num_syms, try_offset,
                         )
                         continue
+
+                    # Unpacked per candidate. Every `continue` below discards
+                    # this table *and* its provenance together, which is what
+                    # the attribute-based version could not do: it wrote the
+                    # base before the accept decision, so a table rejected by
+                    # one of the gates below left its base behind.
+                    addresses, resolved_base = reading
 
                     # Sanity gate: verify _stext address is in kernel VA range.
                     stext_idx = next(
@@ -1407,13 +1415,10 @@ class KallsymsScanner(Scanner):
                             len(symbols),
                         )
 
-                    if cache is not None:
-                        cache[token_table_phys] = symbols
-                    self._record_base(token_table_phys)
-                    return symbols
+                    cache[token_table_phys] = (symbols, resolved_base)
+                    return symbols, resolved_base
 
-        if cache is not None:
-            cache[token_table_phys] = None
+        cache[token_table_phys] = None
         return None
 
     def _read_address_table(
@@ -1422,7 +1427,7 @@ class KallsymsScanner(Scanner):
         num_syms_offset: int,
         num_syms: int,
         arch: ArchDefinition,
-    ) -> list[int] | None:
+    ) -> tuple[list[int], ResolvedBase] | None:
         """Read the address table located before num_syms.
 
         Auto-detects the address format by sampling values:
@@ -1437,7 +1442,11 @@ class KallsymsScanner(Scanner):
             arch: Architecture definition (for pointer size, endianness).
 
         Returns:
-            List of resolved absolute virtual addresses, or None on failure.
+            `(addresses, base)` where *base* records how the table's base was
+            obtained, or None on failure. The base rides on the return value
+            rather than on an attribute so it cannot outlive the call that
+            produced it, and so a table the caller goes on to reject cannot
+            leave its provenance behind for the next one to pick up.
         """
         endian = arch.endianness.value
         pointer_size = arch.pointer_size
@@ -1491,10 +1500,9 @@ class KallsymsScanner(Scanner):
                             "(stored as 0), num_syms=%d",
                             inferred_rb, num_syms,
                         )
-                        self._last_resolved_base = ResolvedBase(
+                        return resolved, ResolvedBase(
                             inferred_rb, "backward_inferred_kimage_vaddr", "link"
                         )
-                        return resolved
 
             if self._is_acceptable_base(candidate_rb, arch):
                 if self._check_address_format(
@@ -1507,10 +1515,9 @@ class KallsymsScanner(Scanner):
                     )
                     resolved = self._resolve_offsets(offsets, candidate_rb, arch)
                     if resolved and self._mostly_in_kernel(resolved, va_min):
-                        self._last_resolved_base = ResolvedBase(
+                        return resolved, ResolvedBase(
                             candidate_rb, "backward_stored_relative_base", "runtime"
                         )
-                        return resolved
 
         # Try absolute u64 format (pre-4.6 kernels, no BASE_RELATIVE)
         if pointer_size == 8:
@@ -1521,11 +1528,11 @@ class KallsymsScanner(Scanner):
                     data, abs64_table_start, sample_count, endian,
                     "Q", 8, lambda v: v >= va_min,
                 ):
-                    self._last_resolved_base = ResolvedBase(
-                        None, "backward_absolute_u64", "runtime"
-                    )
-                    return self._read_typed_array(
-                        data, abs64_table_start, num_syms, endian, "Q", 8
+                    return (
+                        self._read_typed_array(
+                            data, abs64_table_start, num_syms, endian, "Q", 8
+                        ),
+                        ResolvedBase(None, "backward_absolute_u64", "runtime"),
                     )
 
         # Try absolute u32 format (32-bit architectures)
@@ -1537,11 +1544,11 @@ class KallsymsScanner(Scanner):
                 data, abs32_table_start, sample_count, endian,
                 "I", 4, lambda v: v >= va_min_32,
             ):
-                self._last_resolved_base = ResolvedBase(
-                    None, "backward_absolute_u32", "runtime"
-                )
-                return self._read_typed_array(
-                    data, abs32_table_start, num_syms, endian, "I", 4
+                return (
+                    self._read_typed_array(
+                        data, abs32_table_start, num_syms, endian, "I", 4
+                    ),
+                    ResolvedBase(None, "backward_absolute_u32", "runtime"),
                 )
 
         return None
@@ -1553,7 +1560,7 @@ class KallsymsScanner(Scanner):
         num_syms: int,
         arch: ArchDefinition,
         markers_estimated_num_syms: int = 0,
-    ) -> list[int] | None:
+    ) -> tuple[list[int], ResolvedBase] | None:
         """Read the address table located AFTER token_index (kernel 6.4+).
 
         Layout after token_index:
@@ -1566,6 +1573,14 @@ class KallsymsScanner(Scanner):
         Address resolution is architecture-aware:
         - x86_64 SMP (kernel < 6.15): ABSOLUTE_PERCPU signed encoding
         - All other archs: simple unsigned offsets
+
+        Returns `(addresses, base)`, or None on failure. The base is built only
+        here, at the single point where the table has already passed every
+        validation gate. Building it earlier -- at any of the four strategy
+        sites, which set `base_frame` from a local defaulting to "runtime" --
+        would let a table that is subsequently rejected ship a claim that its
+        base was measured at runtime when it was inferred from a link-time
+        constant. That is precisely the misreport the frame exists to prevent.
         """
         endian = arch.endianness.value
         pointer_size = arch.pointer_size
@@ -1762,10 +1777,7 @@ class KallsymsScanner(Scanner):
             )
             return None
 
-        self._last_resolved_base = ResolvedBase(
-            relative_base, base_strategy, base_frame
-        )
-        return resolved
+        return resolved, ResolvedBase(relative_base, base_strategy, base_frame)
 
     def _resolve_offsets(
         self,

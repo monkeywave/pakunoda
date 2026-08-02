@@ -20,6 +20,7 @@ from typing import Any
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.registry import canonical_arch_name
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.deshift import DeshiftReport, apply_report, deshift_and_report
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.version_utils import (
     abi_distance,
@@ -50,6 +51,8 @@ def extract_and_deshift_kallsyms(
     banner_hints: list[int],
     btf_hints: list[int] | None = None,
     kernel_version: str = "",
+    *,
+    report_sink: list[DeshiftReport] | None = None,
 ) -> tuple[dict[str, int], int]:
     """Extract kallsyms from dump and de-shift KASLR.
 
@@ -58,6 +61,13 @@ def extract_and_deshift_kallsyms(
 
     `kernel_version` is forwarded to the scanner, where it decides between
     architecture link bases that the address bits alone cannot separate.
+
+    `report_sink`, when given, receives the `DeshiftReport` describing base
+    provenance and layout anomalies. It is an out-parameter rather than part of
+    the return value because this function has no `PipelineResult` to write
+    warnings into, and because the two-tuple return shape is depended on by
+    callers and tests alike. `_inject_live_kallsyms` supplies the sink and
+    applies what lands in it.
     """
     ks = KallsymsScanner(
         banner_phys_hints=banner_hints,
@@ -75,18 +85,16 @@ def extract_and_deshift_kallsyms(
     if not isinstance(syms, dict) or not syms:
         return {}, 0
 
-    kaslr_shift = 0
-    # De-shift KASLR: Vol3 expects base addresses. Third of three de-shift
-    # sites (the others are both in `pipeline._execute`). A base taken from a
-    # link-time constant makes this a no-op by construction; the scan result's
-    # `base_frame` metadata says which case applies.
-    if arch is not None:
-        kaslr_shift = arch.compute_kaslr_shift(syms)
-        if kaslr_shift > 0:
-            syms = {k: v - kaslr_shift for k, v in syms.items()}
-            logger.info("De-shifted KASLR offset: 0x%x", kaslr_shift)
+    # De-shift KASLR: Vol3 expects base addresses. Without an architecture
+    # there is no way to tell an address from a per-CPU offset, so the table is
+    # passed through untouched.
+    if arch is None:
+        return syms, 0
 
-    return syms, kaslr_shift
+    report = deshift_and_report(syms, arch, ks_results[0].metadata)
+    if report_sink is not None:
+        report_sink.append(report)
+    return report.symbols, report.kaslr_shift
 
 
 # ------------------------------------------------------------------
@@ -510,14 +518,21 @@ def _inject_live_kallsyms(
         sr.offset for sr in result.scan_results
         if sr.scanner_name == "linux_banner"
     ]
+    reports: list[DeshiftReport] = []
     try:
         syms, kaslr_shift = extract_and_deshift_kallsyms(
             dump, arch, config, banner_hints,
             kernel_version=getattr(result, "kernel_version", "") or "",
+            report_sink=reports,
         )
     except Exception as exc:
         logger.warning("Kallsyms extraction in profile path failed: %s", exc)
         return {}, 0
+
+    # This path has no later layout check of its own, so it reports the
+    # anomalies the de-shift found.
+    if reports:
+        apply_report(result, reports[0], report_anomalies=True)
 
     if syms:
         isf_dict["symbols"] = {

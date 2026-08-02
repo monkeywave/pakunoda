@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import struct
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 
@@ -189,7 +190,7 @@ class ArchDefinition(ABC):
         """
         return self.kimage_vaddr_candidates
 
-    def resolve_kaslr(self, symbols: dict[str, int]) -> tuple[int, int] | None:
+    def resolve_kaslr(self, symbols: Mapping[str, int]) -> tuple[int, int] | None:
         """Return `(kaslr_shift, kimage_vaddr)`, or None when undeterminable.
 
         Distinguishes the two outcomes that `compute_kaslr_shift` collapses
@@ -204,7 +205,7 @@ class ArchDefinition(ABC):
             return (shift, self.default_stext)
         return None
 
-    def compute_kaslr_shift(self, symbols: dict[str, int]) -> int:
+    def compute_kaslr_shift(self, symbols: Mapping[str, int]) -> int:
         """Compute the KASLR shift from runtime symbol addresses.
 
         Returns the KASLR offset (>= 0) if detectable, or 0 if no shift
@@ -213,6 +214,43 @@ class ArchDefinition(ABC):
         """
         reading = self.resolve_kaslr(symbols)
         return 0 if reading is None else reading[0]
+
+    def deshift_va(self, value: int, kaslr_shift: int) -> int:
+        """De-shift one runtime address into the link frame.
+
+        Returns *value* untouched when it is not a kernel virtual address.
+        kallsyms on a `CONFIG_ABSOLUTE_PERCPU` kernel stores per-CPU symbols as
+        small positive section-relative offsets rather than addresses, and
+        subtracting the KASLR shift from one of those produces a number that is
+        neither an offset nor an address. The link-frame value of a per-CPU
+        offset is the offset itself, so the identity is the correct answer --
+        confirmed against ground truth, which carries the raw offset.
+
+        Wraps to pointer width and re-canonicalises through `mask_pointer`, so a
+        tagged ARM64 pointer survives the subtraction. Both halves are load
+        bearing: the guard alone leaves the arithmetic partial for any future
+        architecture whose VA floor sits below the maximum shift, and the mask
+        alone is worse than the defect it fixes, because it turns a small
+        per-CPU offset into a plausible-looking kernel VA that passes every
+        downstream check in silence rather than failing loudly.
+
+        Postcondition: the result is either *value* unchanged or a
+        pointer-width canonical kernel VA. It is never negative.
+        """
+        if kaslr_shift <= 0 or not self.is_kernel_va(value):
+            return value
+        wrapped = (value - kaslr_shift) & ((1 << (self.pointer_size * 8)) - 1)
+        return self.mask_pointer(wrapped)
+
+    def deshift_symbols(
+        self, symbols: Mapping[str, int], kaslr_shift: int
+    ) -> dict[str, int]:
+        """De-shift a whole symbol table, each entry guarded by `deshift_va`."""
+        if kaslr_shift <= 0:
+            return dict(symbols)
+        return {
+            name: self.deshift_va(va, kaslr_shift) for name, va in symbols.items()
+        }
 
     def btf_magic_bytes(self) -> bytes:
         """BTF magic (0xEB9F) in this architecture's byte order."""

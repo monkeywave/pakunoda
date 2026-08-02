@@ -16,7 +16,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import pakunoda.profile_selector as _ps
+from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.deshift import DeshiftReport
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.profile_selector import (
     extract_and_deshift_kallsyms,
@@ -27,6 +29,9 @@ from pakunoda.profile_selector import (
     select_profile_from_manifest,
     stamp_banner_constant_data,
 )
+
+#: x86_64 link-time _stext, for de-shift tests that need a real architecture.
+X86_LINK_STEXT = 0xFFFF_FFFF_8100_0000
 
 
 def _mock_manifest(profiles: list[dict]) -> dict:
@@ -219,14 +224,22 @@ class TestExtractAndDeshiftKallsyms:
         assert shift == 0
 
     def test_returns_symbols_without_kaslr(self) -> None:
+        """A kernel at its link address: the de-shift is a genuine no-op.
+
+        Uses a real `X86_64Arch` and real link-base addresses. A `MagicMock`
+        arch with only `compute_kaslr_shift` stubbed used to pass here, but it
+        could not distinguish "shift is zero" from "no shift is readable" --
+        the exact distinction the de-shift path now reports on.
+        """
         dump = MagicMock()
-        arch = MagicMock()
-        arch.compute_kaslr_shift.return_value = 0
+        arch = X86_64Arch()
         config = PakunodaConfig()
-        fake_result = MagicMock()
-        fake_result.metadata = {
-            "symbols": {"_stext": 0xFFFF_0000_1000_0000, "init_task": 0xFFFF_0000_2000_0000},
+        link_syms = {
+            "_stext": X86_LINK_STEXT,
+            "init_task": X86_LINK_STEXT + 0x100_0000,
         }
+        fake_result = MagicMock()
+        fake_result.metadata = {"symbols": dict(link_syms)}
         with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
             instance = MockKS.return_value
             instance.can_run.return_value = True
@@ -234,16 +247,18 @@ class TestExtractAndDeshiftKallsyms:
             syms, shift = extract_and_deshift_kallsyms(
                 dump, arch, config, banner_hints=[0x1000],
             )
-        assert syms == {"_stext": 0xFFFF_0000_1000_0000, "init_task": 0xFFFF_0000_2000_0000}
+        assert syms == link_syms
         assert shift == 0
 
     def test_deshifts_kaslr(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = X86_64Arch()
         kaslr = 0x1000_0000
-        arch.compute_kaslr_shift.return_value = kaslr
         config = PakunodaConfig()
-        raw_syms = {"_stext": 0xFFFF_0000_2000_0000, "init_task": 0xFFFF_0000_3000_0000}
+        raw_syms = {
+            "_stext": X86_LINK_STEXT + kaslr,
+            "init_task": X86_LINK_STEXT + kaslr + 0x100_0000,
+        }
         fake_result = MagicMock()
         fake_result.metadata = {"symbols": dict(raw_syms)}
         with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
@@ -256,6 +271,75 @@ class TestExtractAndDeshiftKallsyms:
         assert shift == kaslr
         for name, orig_va in raw_syms.items():
             assert syms[name] == orig_va - kaslr
+
+    def test_percpu_offsets_survive_the_profile_path(self) -> None:
+        """The R3 defect, on the third de-shift site.
+
+        A per-CPU symbol is a section-relative offset, not an address, so
+        subtracting the KASLR shift from it produced a negative number.
+        """
+        dump = MagicMock()
+        arch = X86_64Arch()
+        kaslr = 0x1A80_0000
+        config = PakunodaConfig()
+        fake_result = MagicMock()
+        fake_result.metadata = {
+            "symbols": {"_stext": X86_LINK_STEXT + kaslr, "pcpu_hot": 0x100},
+        }
+        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
+            instance = MockKS.return_value
+            instance.can_run.return_value = True
+            instance.scan.return_value = [fake_result]
+            syms, shift = extract_and_deshift_kallsyms(
+                dump, arch, config, banner_hints=[0x1000],
+            )
+        assert shift == kaslr
+        assert syms["_stext"] == X86_LINK_STEXT
+        assert syms["pcpu_hot"] == 0x100
+        assert all(value >= 0 for value in syms.values())
+
+    def test_report_sink_receives_provenance_and_anomalies(self) -> None:
+        """The out-parameter that carries warnings out of a result-less path."""
+        dump = MagicMock()
+        arch = X86_64Arch()
+        config = PakunodaConfig()
+        reports: list[DeshiftReport] = []
+        fake_result = MagicMock()
+        fake_result.metadata = {
+            "symbols": {"_stext": X86_LINK_STEXT, "pcpu_hot": 0x100},
+            "base_frame": "link",
+            "base_strategy": "forward_inferred_kimage_vaddr",
+        }
+        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
+            instance = MockKS.return_value
+            instance.can_run.return_value = True
+            instance.scan.return_value = [fake_result]
+            extract_and_deshift_kallsyms(
+                dump, arch, config, banner_hints=[0x1000], report_sink=reports,
+            )
+
+        assert len(reports) == 1
+        assert reports[0].base_frame == "link"
+        assert reports[0].base_strategy == "forward_inferred_kimage_vaddr"
+        assert any("not a measurement" in w for w in reports[0].warnings)
+        assert [a.symbol for a in reports[0].anomalies] == ["pcpu_hot"]
+
+    def test_report_sink_is_optional(self) -> None:
+        """Callers that pass no sink still get the two-tuple they expect."""
+        dump = MagicMock()
+        arch = X86_64Arch()
+        config = PakunodaConfig()
+        fake_result = MagicMock()
+        fake_result.metadata = {"symbols": {"_stext": X86_LINK_STEXT}}
+        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
+            instance = MockKS.return_value
+            instance.can_run.return_value = True
+            instance.scan.return_value = [fake_result]
+            syms, shift = extract_and_deshift_kallsyms(
+                dump, arch, config, banner_hints=[0x1000],
+            )
+        assert syms == {"_stext": X86_LINK_STEXT}
+        assert shift == 0
 
     def test_no_arch_skips_kaslr(self) -> None:
         """When arch is None, no de-shifting occurs."""

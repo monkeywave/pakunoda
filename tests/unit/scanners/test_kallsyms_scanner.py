@@ -319,6 +319,18 @@ class TestBtfPhysHintsWiring:
         assert scanner._btf_hints == []
 
 
+def _addresses(
+    reading: tuple[list[int], ResolvedBase] | None,
+) -> list[int] | None:
+    """Unpack the `(addresses, base)` pair the address readers return.
+
+    The readers used to return a bare list and leave the base on a scanner
+    attribute. Tests that only care about the addresses go through this so the
+    unpacking lives in one place.
+    """
+    return None if reading is None else reading[0]
+
+
 class TestReadAddressTableRelativeBase:
     """Old-layout (pre-6.4) kernels with CONFIG_KALLSYMS_BASE_RELATIVE store
     the address table as [offsets:i32*N][relative_base:ulong][num_syms:ulong].
@@ -352,7 +364,9 @@ class TestReadAddressTableRelativeBase:
         buf, nso = self._build_table(offsets, relative_base, num_syms=len(offsets))
 
         scanner = KallsymsScanner()
-        resolved = scanner._read_address_table(buf, nso, len(offsets), X86_64Arch())
+        resolved = _addresses(
+            scanner._read_address_table(buf, nso, len(offsets), X86_64Arch())
+        )
 
         assert resolved is not None
         # First three resolved correctly; rest are duplicates at rb + 0x4000
@@ -378,7 +392,9 @@ class TestReadAddressTableRelativeBase:
         buf, nso = self._build_table(offsets, relative_base, num_syms=len(offsets))
 
         scanner = KallsymsScanner()
-        resolved = scanner._read_address_table(buf, nso, len(offsets), X86_64Arch())
+        resolved = _addresses(
+            scanner._read_address_table(buf, nso, len(offsets), X86_64Arch())
+        )
 
         assert resolved is not None
         # Percpu entries resolve as absolute (masked):
@@ -397,7 +413,7 @@ class TestReadAddressTableRelativeBase:
         buf, nso = self._build_table(offsets, bad_rb, num_syms=32)
 
         scanner = KallsymsScanner()
-        resolved = scanner._read_address_table(buf, nso, 32, X86_64Arch())
+        resolved = _addresses(scanner._read_address_table(buf, nso, 32, X86_64Arch()))
 
         # Relative branch should reject bad_rb, and no absolute table is
         # packed into `buf`, so result is None — NOT a list of raw offsets.
@@ -412,7 +428,9 @@ class TestReadAddressTableRelativeBase:
         buf, nso = self._build_table(offsets, relative_base, num_syms=len(offsets))
 
         scanner = KallsymsScanner()
-        resolved = scanner._read_address_table(buf, nso, len(offsets), X86_64Arch())
+        resolved = _addresses(
+            scanner._read_address_table(buf, nso, len(offsets), X86_64Arch())
+        )
 
         assert resolved is not None
         # The resolved init_task lookalike must be a proper kernel VA:
@@ -652,10 +670,12 @@ class TestForwardTableInferredBase:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner(kernel_version=kernel_version)
-                resolved = scanner._read_forward_address_table(
+                reading = scanner._read_forward_address_table(
                     dump, 0, self.NUM_SYMS, AArch64Arch(),
                 )
-                return resolved, scanner._last_resolved_base
+                # The base now rides on the return value. A failed read yields
+                # no base at all, rather than leaving the previous one behind.
+                return reading if reading is not None else (None, None)
         finally:
             path.unlink()
 
@@ -706,12 +726,13 @@ class TestBaseProvenanceInMetadata:
 
     def test_metadata_carries_base_value_strategy_and_frame(self) -> None:
         scanner = KallsymsScanner(kernel_version="6.8.0-106-generic")
-        scanner._last_resolved_base = ResolvedBase(
+        base = ResolvedBase(
             POST_6_6_BASE, "forward_inferred_kimage_vaddr", "link"
         )
-        scanner._record_base(0x1000)
 
-        result = scanner._build_kallsyms_result(0x1000, {"init_task": 1}, [])
+        result = scanner._build_kallsyms_result(
+            0x1000, {"init_task": 1}, [], base
+        )
 
         assert result.metadata["relative_base"] == POST_6_6_BASE
         assert result.metadata["base_strategy"] == "forward_inferred_kimage_vaddr"
@@ -719,28 +740,42 @@ class TestBaseProvenanceInMetadata:
         assert result.metadata["base_kernel_version"] == "6.8.0-106-generic"
 
     def test_unknown_base_is_reported_as_unknown_not_omitted(self) -> None:
+        """A decode that resolved no base must say so, not omit the keys."""
         scanner = KallsymsScanner()
-        result = scanner._build_kallsyms_result(0x1000, {"init_task": 1}, [])
+        result = scanner._build_kallsyms_result(0x1000, {"init_task": 1}, [], None)
         assert result.metadata["relative_base"] is None
         assert result.metadata["base_frame"] == "unknown"
 
-    def test_provenance_is_keyed_by_table_so_a_later_decode_cannot_steal_it(
+    def test_a_later_decode_cannot_steal_an_earlier_table_s_provenance(
         self,
     ) -> None:
-        """Decoding is memoised per table; the record must be too."""
+        """Each result reports the base of the table it was decoded from.
+
+        This property used to be maintained by keying a scanner-level dict on
+        the table's physical address, and it is what that dict existed for.
+        Threading the base through the return value makes it structural: there
+        is no shared slot for a second decode to overwrite, so the two results
+        below cannot influence each other even in principle.
+        """
         scanner = KallsymsScanner()
-        scanner._last_resolved_base = ResolvedBase(
+        runtime_base = ResolvedBase(
             POST_6_6_BASE, "forward_markers_num_syms", "runtime"
         )
-        scanner._record_base(0x1000)
-        scanner._last_resolved_base = ResolvedBase(
+        link_base = ResolvedBase(
             PRE_6_6_BASE, "forward_inferred_kimage_vaddr", "link"
         )
-        scanner._record_base(0x2000)
 
-        first = scanner._build_kallsyms_result(0x1000, {"a": 1}, [])
+        first = scanner._build_kallsyms_result(
+            0x1000, {"a": 1}, [], runtime_base
+        )
+        second = scanner._build_kallsyms_result(
+            0x2000, {"b": 2}, [], link_base
+        )
+
         assert first.metadata["relative_base"] == POST_6_6_BASE
         assert first.metadata["base_frame"] == "runtime"
+        assert second.metadata["relative_base"] == PRE_6_6_BASE
+        assert second.metadata["base_frame"] == "link"
 
 
 class TestBackwardTableBaseGate:
@@ -758,11 +793,13 @@ class TestBackwardTableBaseGate:
     def test_accepts_a_stored_base_that_is_a_known_link_base(self) -> None:
         buf, nso = self._build_table(POST_6_6_BASE)
         scanner = KallsymsScanner()
-        resolved = scanner._read_address_table(buf, nso, 32, AArch64Arch())
-        assert resolved is not None
+        reading = scanner._read_address_table(buf, nso, 32, AArch64Arch())
+        assert reading is not None
+        resolved, base = reading
         assert resolved[0] == POST_6_6_BASE
-        assert scanner._last_resolved_base.frame == "runtime"
-        assert scanner._last_resolved_base.value == POST_6_6_BASE
+        assert base is not None
+        assert base.frame == "runtime"
+        assert base.value == POST_6_6_BASE
 
     def test_rejects_a_stored_base_below_every_link_base(self) -> None:
         """A linear-map address passes the kernel-VA test and is still wrong."""
@@ -779,6 +816,6 @@ class TestBackwardTableBaseGate:
         """Alignment that ARM64 would reject must still pass on x86_64."""
         buf, nso = self._build_table(0xFFFF_FFFF_8100_1234)
         scanner = KallsymsScanner()
-        resolved = scanner._read_address_table(buf, nso, 32, X86_64Arch())
+        resolved = _addresses(scanner._read_address_table(buf, nso, 32, X86_64Arch()))
         assert resolved is not None
         assert resolved[0] == 0xFFFF_FFFF_8100_1234

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
 
@@ -170,7 +172,7 @@ class AArch64Arch(ArchDefinition):
         """
         return 0x1_0000
 
-    def resolve_kaslr(self, symbols: dict[str, int]) -> tuple[int, int] | None:
+    def resolve_kaslr(self, symbols: Mapping[str, int]) -> tuple[int, int] | None:
         """Compute the KASLR shift and link base for ARM64.
 
         ``_text`` sits at exactly ``KIMAGE_VADDR + kaslr_offset``, but
