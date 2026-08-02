@@ -468,10 +468,10 @@
       "kernel_version": "6.6.66-android15",
       "architecture": "arm64",
       "acquisition_tool": "emulator-snapshot",
-      "dump_path": "experiments/dumps/acquired/android-api36_6.6.66-android15.raw",
-      "isf_path": "experiments/dumps/acquired/android-api36_6.6.66-android15.isf.json",
-      "meta_path": "experiments/dumps/acquired/android-api36_6.6.66-android15.meta.json",
-      "ps_at_dump_path": "experiments/dumps/acquired/android-api36_6.6.66-android15.ps_at_dump.txt",
+      "dump_path": "experiments/dumps/acquired.bak/emulator_snapshot_2026-07-31/android-api36_6.6.66-android15.raw",
+      "isf_path": "experiments/dumps/acquired.bak/emulator_snapshot_2026-07-31/android-api36_6.6.66-android15.isf.json.external-btf2json",
+      "meta_path": "experiments/dumps/acquired.bak/emulator_snapshot_2026-07-31/android-api36_6.6.66-android15.meta.json",
+      "ps_at_dump_path": "experiments/dumps/acquired.bak/emulator_snapshot_2026-07-31/android-api36_6.6.66-android15.ps_at_dump.txt",
       "dump_sha256": null,
       "isf_sha256": null,
       "ps_at_dump_sha256": null,
@@ -481,7 +481,7 @@
       "kaslr": null,
       "la57": null,
       "vol3_pslist_validated": null,
-      "notes": "EXCLUDED from the coverage corpus; see UNTESTABLE_DUMPS in experiments/pub_tables.py. The .raw file is not a physical memory image: it is an Android emulator (QEMU savevm) compressed snapshot with a trailing RAMBlock index naming mach-virt.ram, carrying no linux_banner and no swapper/0 string and no zero pages, so extraction fails at head. Its ISF was produced by an external lemon-btf2json run against a live /proc/kallsyms (the android_System.map input is not archived) plus the offline BTF blob experiments/android_btf/android_btf_api36.btf, not by this pipeline; producer field reads btf2json. No row for this dump can be described as a reconstruction from the image. Earlier notes attributing the exclusion to raw-format/--single-location incompatibility were wrong."
+      "notes": "RETIRED 2026-07-31 (moved out of acquired/ to acquired.bak/emulator_snapshot_2026-07-31/, with all three ISF copies renamed .isf.json.external-btf2json so a restored .raw cannot silently re-pair; see that directory's README.md). EXCLUDED from the coverage corpus; see UNTESTABLE_DUMPS in experiments/pub_tables.py. The .raw file is not a physical memory image: it is an Android emulator (QEMU savevm) compressed snapshot with a trailing RAMBlock index naming mach-virt.ram, carrying no linux_banner and no swapper/0 string and no zero pages, so extraction fails at head. Its ISF was produced by an external lemon-btf2json run against a live /proc/kallsyms (the android_System.map input is not archived) plus the offline BTF blob experiments/android_btf/android_btf_api36.btf, not by this pipeline; producer field reads btf2json. No row for this dump can be described as a reconstruction from the image. Earlier notes attributing the exclusion to raw-format/--single-location incompatibility were wrong."
     }
   ]
 }

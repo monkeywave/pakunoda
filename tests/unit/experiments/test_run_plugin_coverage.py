@@ -11,6 +11,7 @@ classifier is pinned against what Volatility actually emits.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from run_plugin_coverage import (  # noqa: E402
     _status_cell,
     _write_stderr_sidecar,
     classify_failure,
+    discover_dumps,
     emit_failure_inventory,
     summarise_failures,
 )
@@ -244,3 +246,74 @@ def test_inventory_names_every_failing_cell() -> None:
     assert "socket_file_ops" in markdown
     assert "fedora-40-aarch64" in markdown
     assert "2 of 2 run(s) did not return rows" in markdown
+
+
+# --- discover_dumps ----------------------------------------------------------
+#
+# This function selects the entire evaluation corpus and had no test coverage of
+# any kind until 2026-07-31, which is how an emulator snapshot stayed in the
+# corpus for three months. These run against tmp_path, so they need no dumps.
+
+
+def _seed_dump(directory: Path, stem: str, *, ext: str = ".lime",
+               with_isf: bool = True, arch: str = "x86_64") -> Path:
+    """Write a minimal dump + sibling ISF + meta triple into *directory*.
+
+    ``acquisition_tool`` is a real one so seeded dumps do not trip the
+    discovery-time physical-acquisition warning.
+    """
+    dump = directory / f"{stem}{ext}"
+    dump.write_bytes(b"\0" * 16)
+    if with_isf:
+        (directory / f"{stem}.isf.json").write_text('{"symbols": {}}')
+    (directory / f"{stem}.meta.json").write_text(
+        json.dumps({
+            "architecture": arch,
+            "kernel_version": "6.1.0-test",
+            "acquisition_tool": "lime",
+        })
+    )
+    return dump
+
+
+def test_discover_dumps_finds_both_lime_and_raw(tmp_path: Path) -> None:
+    """The glob is format-based: a container and a headerless image both count.
+
+    The `.raw` branch exists for headerless images and must keep working -- R8's
+    physical Android capture is expected to be raw.
+    """
+    _seed_dump(tmp_path, "container-dump")
+    _seed_dump(tmp_path, "headerless-dump", ext=".raw", arch="arm64")
+
+    found = {e.dump_id: e for e in discover_dumps(tmp_path)}
+
+    assert set(found) == {"container-dump", "headerless-dump"}
+    assert found["headerless-dump"].dump_path.suffix == ".raw"
+    assert found["headerless-dump"].architecture == "arm64"
+
+
+def test_discover_dumps_skips_a_dump_with_no_sibling_isf(tmp_path: Path) -> None:
+    """No ISF means no comparison, so the dump must not enter the corpus."""
+    _seed_dump(tmp_path, "paired-dump")
+    _seed_dump(tmp_path, "unpaired-dump", with_isf=False)
+
+    assert [e.dump_id for e in discover_dumps(tmp_path)] == ["paired-dump"]
+
+
+def test_discover_dumps_strips_the_legacy_lime_stem_suffix(tmp_path: Path) -> None:
+    """`name_lime.lime` pairs with `name.isf.json`, not `name_lime.isf.json`.
+
+    Two corpus dumps use this legacy naming; the stem-stripping branch is what
+    lets them find their ISF.
+    """
+    # Seed on the base stem, then move only the dump to the legacy `_lime` name,
+    # which is exactly how the two real corpus dumps are laid out: ISF and meta
+    # on the base stem, dump on the `_lime` stem.
+    stem = "ubuntu-22.04-x86_5.15.0-173-generic"
+    _seed_dump(tmp_path, stem).rename(tmp_path / f"{stem}_lime.lime")
+
+    found = discover_dumps(tmp_path)
+
+    assert len(found) == 1
+    assert found[0].dump_id == "ubuntu-22.04-x86_5.15.0-173-generic"
+    assert found[0].isf_path.name == "ubuntu-22.04-x86_5.15.0-173-generic.isf.json"

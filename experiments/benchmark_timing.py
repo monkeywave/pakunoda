@@ -192,6 +192,9 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    # Format-based, matching `run_plugin_coverage.discover_dumps`: both container
+    # and headerless images are timed. Corpus membership is gated by what is
+    # present in the directory, not by a list here.
     dumps = sorted(
         list(args.dumps_dir.glob("*.lime")) + list(args.dumps_dir.glob("*.raw"))
     )

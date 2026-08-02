@@ -63,9 +63,14 @@ def _smallest_dump(
 ) -> DumpDescriptor | None:
     """Return the smallest dump, optionally filtered by architecture.
 
-    When *exclude_raw* is True, skip raw-format dumps (e.g. Android
-    pmemsave captures) whose physical memory layout may not match
-    standard Linux direct-mapping VA ranges.
+    When *exclude_raw* is True, skip headerless raw-format dumps, whose physical
+    memory layout may not match standard Linux direct-mapping VA ranges.
+
+    The flag is vacuous against the corpus as of 2026-07-31: the only raw dump
+    was the Android emulator snapshot, retired to
+    ``experiments/dumps/acquired.bak/emulator_snapshot_2026-07-31/``. It is kept
+    because a raw dump is expected back -- R8's physical Android capture -- and
+    because the filter is about dump *format*, not about that one file.
     """
     candidates = descriptors
     if arch_filter == "x86_64":
@@ -144,8 +149,8 @@ class TestDirectMappingRealDump:
             pytest.skip("No dumps available")
 
         # Test the smallest dump per architecture for speed.
-        # Exclude raw-format dumps (Android pmemsave) whose VA layout
-        # may not match standard Linux direct-mapping ranges.
+        # Exclude headerless raw-format dumps, whose VA layout may not match
+        # standard Linux direct-mapping ranges; see `_smallest_dump`.
         tested = 0
         for arch_filter in ("x86_64", "aarch64"):
             desc = _smallest_dump(dump_inventory, arch_filter, exclude_raw=True)
@@ -278,8 +283,8 @@ class TestInitTaskFinderRealDump:
         if not dump_inventory:
             pytest.skip("No dumps available")
 
-        # Exclude Android raw dumps — they use pmemsave which may not
-        # contain the "swapper/0" string at standard locations.
+        # Exclude headerless raw dumps: a pmemsave-style capture may not carry
+        # the "swapper/0" string at a standard location; see `_smallest_dump`.
         desc = _smallest_dump(dump_inventory, exclude_raw=True)
         if desc is None:
             pytest.skip("No non-raw dumps available")

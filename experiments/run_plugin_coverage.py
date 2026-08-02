@@ -151,6 +151,10 @@ def _build_vol3_command(
 
     cmd = [*vol_bin, "-s", str(isf_dir)]
 
+    # A headerless image carries no format metadata for Vol3 to sniff, so it has
+    # to be handed to the file layer directly. This is a dump-format branch, not
+    # a per-dump special case: `-f` drives automagic format detection, which
+    # needs a container (LiME, ELF) to detect.
     if dump_path.suffix == ".raw":
         cmd.extend(["--single-location", f"file://{dump_path}"])
     else:
@@ -374,6 +378,15 @@ def run_vol3_plugin(
 # Dump discovery
 # ---------------------------------------------------------------------------
 
+#: Tools that acquire a running kernel's physical memory. An emulator or
+#: hypervisor snapshot is a different artifact: it serialises device state, may
+#: be compressed, and offers no guarantee that a page's file offset corresponds
+#: to its physical address. Anything outside this set is warned about at
+#: discovery and rejected by tests/unit/experiments/test_corpus_integrity.py.
+PHYSICAL_ACQUISITION_TOOLS = frozenset(
+    {"avml", "lime", "lemon", "lime-dkms-builtfromsource"}
+)
+
 
 @dataclass(frozen=True)
 class DumpEntry:
@@ -388,6 +401,12 @@ class DumpEntry:
     #: means the requested ISF was absent and a differently-sourced one was
     #: substituted, so this row must not be reported as the requested class.
     suffix_matched: bool = True
+    #: ``acquisition_tool`` from the sidecar ``.meta.json``, or None when the
+    #: dump has no sidecar. Surfaced here rather than re-read by callers so the
+    #: sidecar pairing rules live in one place: a second copy of them had already
+    #: drifted to two candidates against this function's three, which silently
+    #: exempted the one corpus dump that has no ``.meta.json``.
+    acquisition_tool: str | None = None
 
 
 def discover_dumps(
@@ -398,9 +417,23 @@ def discover_dumps(
 ) -> list[DumpEntry]:
     """Scan *dumps_dir* for ``*.lime``/``*.raw`` files with sibling ISFs.
 
+    The glob is deliberately format-based rather than a declared corpus list, so
+    a newly captured dump is picked up without editing this file. Corpus
+    *membership* is therefore gated downstream, in two places: by
+    ``pub_tables.UNTESTABLE_DUMPS`` for the published denominator, and by
+    ``tests/unit/experiments/test_corpus_integrity.py``, which rejects a dump
+    acquired by emulator snapshot or paired with a foreign-producer ISF. A file
+    that should not be in the corpus is removed from *dumps_dir*, not filtered
+    here -- see ``experiments/dumps/acquired.bak/emulator_snapshot_2026-07-31/``.
+
     Args:
-        isf_suffix: ISF filename suffix to look for. Use ``.isf.json`` for
-            dwarf2json ground truth or ``.pakunoda.isf.json`` for Pakunoda-generated.
+        isf_suffix: ISF filename suffix to look for. ``.gt.isf.json`` is the
+            dwarf2json ground truth; ``.isf.json`` is the reconstruction arm,
+            which is how ``run_gt_ablation`` pairs the two. Do not read
+            ``.isf.json`` as "ground truth" -- an earlier version of this
+            docstring did, and three corpus dumps still carry a dwarf2json
+            product under that name (see ``pub_tables.FOREIGN_PRODUCER_DUMPS``),
+            so those rows compare dwarf2json against dwarf2json.
         allow_suffix_fallback: When True, a dump whose requested ISF is missing
             falls back to ``.isf.json`` and is flagged ``suffix_matched=False``.
             Off by default: silently mixing ISF provenance within one run
@@ -452,6 +485,7 @@ def discover_dumps(
         # Load metadata
         arch = "x86_64"
         kernel = "unknown"
+        acquisition_tool = None
         meta_candidates = [
             lime.parent / f"{base_stem}.meta.json",
             lime.parent / f"{stem}.meta.json",
@@ -463,9 +497,24 @@ def discover_dumps(
                     meta = json.loads(meta_path.read_text(encoding="utf-8"))
                     arch = meta.get("architecture", arch)
                     kernel = meta.get("kernel_version", kernel)
+                    acquisition_tool = meta.get("acquisition_tool")
                 except (json.JSONDecodeError, OSError):
                     pass
                 break
+
+        # Warn, never filter. A dump acquired by emulator or hypervisor snapshot
+        # is not a physical memory image, and one such file was reported as a
+        # covered corpus row for three months. Dropping the row here would move
+        # a published denominator invisibly, so this only warns; the hard gate is
+        # tests/unit/experiments/test_corpus_integrity.py.
+        if acquisition_tool not in PHYSICAL_ACQUISITION_TOOLS:
+            print(
+                f"  WARN {lime.name}: acquisition_tool={acquisition_tool!r} is "
+                f"not a physical-memory acquisition "
+                f"({sorted(PHYSICAL_ACQUISITION_TOOLS)}); this may not be a "
+                f"memory image",
+                file=sys.stderr,
+            )
 
         entries.append(DumpEntry(
             dump_id=base_stem,
@@ -474,6 +523,7 @@ def discover_dumps(
             architecture=arch,
             kernel_version=kernel,
             suffix_matched=suffix_matched,
+            acquisition_tool=acquisition_tool,
         ))
 
     return entries

@@ -707,6 +707,19 @@ def _run_failure_class(run: dict[str, Any]) -> str:
 #: raw-format incompatibility, but ``run_plugin_coverage`` does pass
 #: ``--single-location`` for ``.raw``), and would have swallowed a *working*
 #: future Android dump along with the broken one.
+#:
+#: An entry here outlives the data files it names, and deliberately so. The
+#: Android files were retired on 2026-07-31 to
+#: ``experiments/dumps/acquired.bak/emulator_snapshot_2026-07-31/``, so
+#: ``discover_dumps`` no longer finds them -- but the historical
+#: ``plugin_coverage.json`` result files still carry the row, because they record
+#: runs that actually happened and editing a measurement artifact is the same
+#: class of act as fabricating one. Keeping the entry is what lets the aggregate
+#: publish ``excluded_dumps`` in ``docker/golden/paper_tables_expected.json``,
+#: making the shrunken denominator visible rather than inferred. Task R7
+#: regenerates the corpus with those files already absent, at which point
+#: ``excluded_dumps`` legitimately becomes empty and the golden file is
+#: regenerated from a real run; ``EXPECTED_COVERAGE_DUMPS`` stays 20 either way.
 UNTESTABLE_DUMPS: dict[str, str] = {
     "android-api36_6.6.66-android15": (
         "Not a physical memory image: the file is an Android emulator (QEMU "
@@ -716,6 +729,37 @@ UNTESTABLE_DUMPS: dict[str, str] = {
         "pipeline, so no row for it can be described as a reconstruction."
     ),
 }
+
+
+#: Dumps whose ``.isf.json`` -- the file every evaluation reads as the
+#: *reconstruction* arm -- is a dwarf2json product rather than Pakunoda output,
+#: mapped to the producer actually found on disk.
+#:
+#: Discovered 2026-07-31. No Pakunoda-produced ISF for any of these three exists
+#: anywhere on disk, including ``acquired.bak/`` and ``isf_backup_pre_regen/``,
+#: so this is a corpus defect of long standing rather than a regression. All
+#: three are pre-BTF or early kernels, and they are exactly the three that
+#: ``SESSION_HANDOFF_2026-07-29.md`` §2 item 9 records as having *zero* missing
+#: ground-truth types -- which this explains as provenance rather than
+#: capability.
+#:
+#: This is **not** latent: ``run_gt_ablation`` pairs ``.gt.isf.json`` against
+#: ``.isf.json`` as ground truth versus reconstruction, so for these three dumps
+#: the published comparison is dwarf2json against dwarf2json under a Pakunoda
+#: label. Their agreement and missing-type figures are therefore tautological and
+#: must not be quoted. Unlike :data:`UNTESTABLE_DUMPS` these rows are still
+#: counted, because excluding them is a measurement decision that belongs with
+#: the R7 remeasurement -- where every ISF is regenerated anyway, which is also
+#: the fix. Tracked in ``dfrws_roadmap.md``.
+FOREIGN_PRODUCER_DUMPS: dict[str, str] = {
+    "centos-7_3.10.0-1160.el7": "dwarf2json",
+    "debian-10_4.19.0-27-amd64": "dwarf2json",
+    "ubuntu-18.04_4.15.0-213-generic": "dwarf2json",
+}
+
+#: The only ISF producer whose output may be reported as a Pakunoda
+#: reconstruction.
+PAKUNODA_ISF_PRODUCER = "pakunoda"
 
 
 def _is_untestable_dump(dump: dict[str, Any]) -> bool:
