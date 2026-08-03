@@ -20,6 +20,7 @@ of dumps (they ship via Zenodo, not git) still runs green in CI.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -43,11 +44,15 @@ from run_plugin_coverage import (  # noqa: E402
 
 ACQUIRED = REPO_ROOT / "experiments" / "dumps" / "acquired"
 MANIFEST = REPO_ROOT / "experiments" / "dumps" / "manifest.json"
+ACQUIRE_SCRIPT = REPO_ROOT / "experiments" / "dumps" / "acquire_dump.sh"
 
 #: Every file a retired dump would leave behind in the live corpus directory.
 RETIRED_SUFFIXES = (".raw", ".lime", ".isf.json", ".meta.json")
 
-pytestmark = pytest.mark.skipif(
+#: Applied per class rather than as a module-level ``pytestmark`` so that guards
+#: needing only tracked files -- :class:`TestDryRunIsolation` -- still run on a
+#: checkout without the ~169 GB of dumps, CI included.
+requires_corpus = pytest.mark.skipif(
     not ACQUIRED.is_dir(),
     reason="corpus absent (experiments/dumps/ ships via Zenodo, not git)",
 )
@@ -107,6 +112,7 @@ def _isf_producer(isf_path: Path) -> str | None:
             window = window[-len(needle):]
 
 
+@requires_corpus
 class TestCorpusDenominator:
     """The published denominator must match what discovery actually finds."""
 
@@ -154,6 +160,7 @@ class TestCorpusDenominator:
             )
 
 
+@requires_corpus
 class TestCorpusProvenance:
     """Every discovered dump must be a physical capture with its own ISF."""
 
@@ -207,3 +214,140 @@ class TestCorpusProvenance:
             f"Pakunoda label.\n  found:    {offenders}\n"
             f"  expected: {dict(FOREIGN_PRODUCER_DUMPS)}"
         )
+
+
+#: The ISF body ``acquire_dump.sh`` writes for a dry run's Stage 5f.
+DRY_RUN_ISF_STUB = '{"dry_run": true}\n'
+
+#: Suffixes a dry run stubs out under its artifact base, per stage.
+DRY_RUN_STUB_SUFFIXES = (
+    ".isf.json",
+    ".meta.json",
+    ".ps_at_dump.txt",
+    ".vol3_pslist.txt",
+)
+
+
+def _dry_run_artifact_base(sandbox: Path) -> Path:
+    """Report where ``acquire_dump.sh --dry-run`` would put its artifacts.
+
+    Runs the script's own prologue -- everything up to the first ``mkdir`` --
+    inside *sandbox* and echoes the resulting ``ARTIFACT_BASE``, rather than
+    reimplementing its path rules here. A copy of those rules in a test is a copy
+    that can agree with itself while the script drifts, which is how the
+    contaminating write got in: the stub name was correct for the artifact and
+    nobody asked which directory it landed in.
+
+    The prologue is copied to ``<sandbox>/experiments/dumps/`` because the script
+    derives ``REPO_ROOT`` from ``BASH_SOURCE``, so the returned path is under
+    *sandbox*, never under the real corpus. Nothing is booted: the cut point is
+    ahead of every stage function call.
+    """
+    text = ACQUIRE_SCRIPT.read_text(encoding="utf-8")
+    marker = '\nmkdir -p "${ACQUIRED_DIR}"'
+    assert marker in text, (
+        "acquire_dump.sh no longer has the mkdir that terminates its prologue; "
+        "this helper needs a new cut point"
+    )
+    probe = sandbox / "experiments" / "dumps" / "probe_prologue.sh"
+    probe.parent.mkdir(parents=True, exist_ok=True)
+    probe.write_text(
+        text[: text.index(marker)] + '\necho "${ARTIFACT_BASE}"\n', encoding="utf-8"
+    )
+    # The prologue validates that --image exists, so give it an empty file. It is
+    # never opened: image use starts in Stage 3, past the cut.
+    image = sandbox / "probe.img"
+    image.touch()
+    completed = subprocess.run(
+        [
+            "bash", str(probe),
+            "--distro", "probe", "--kernel", "1.2.3",
+            "--arch", "x86_64", "--image", str(image), "--dry-run",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return Path(completed.stdout.strip())
+
+
+def _seed_stubs(base: Path) -> None:
+    """Write the artifacts a dry run leaves behind, at *base*."""
+    base.parent.mkdir(parents=True, exist_ok=True)
+    for suffix in DRY_RUN_STUB_SUFFIXES:
+        body = DRY_RUN_ISF_STUB if suffix.endswith(".json") else "DRY RUN\n"
+        base.with_name(base.name + suffix).write_text(body, encoding="utf-8")
+
+
+class TestDryRunIsolation:
+    """``--dry-run`` must not be able to inject a profile into the corpus.
+
+    Stage 5f used to write ``{"dry_run": true}`` to
+    ``acquired/<vm_name>.isf.json`` -- the live evaluation corpus, under the
+    exact name :func:`discover_dumps` pairs with ``<vm_name>.lime``. So a dry run
+    either overwrote a real 20-60 MB profile with 19 bytes, or dropped a stub
+    that silently became a corpus row as soon as that dump was captured. This is
+    the same class of defect as the retired emulator snapshot: an artifact that
+    is not a reconstruction, read as one.
+
+    The property asserted is *undiscoverability*, not a filename, so renaming the
+    stub does not quietly satisfy it.
+    """
+
+    def test_dry_run_artifacts_land_outside_the_corpus_directory(
+        self, tmp_path: Path
+    ) -> None:
+        """The directory itself must differ -- a nested one would not be enough.
+
+        It happens to be enough today, since every scanner globs one level, but
+        both ``discover_dumps`` and ``benchmark_timing`` take the directory from
+        an argument and a future one may recurse.
+        """
+        base = _dry_run_artifact_base(tmp_path)
+        corpus = tmp_path / "experiments" / "dumps" / "acquired"
+        assert corpus not in base.parents and base.parent != corpus, (
+            f"a dry run would write {base}.* into the evaluation corpus at "
+            f"{corpus}"
+        )
+
+    def test_dry_run_stubs_are_not_discoverable_as_a_corpus_profile(
+        self, tmp_path: Path
+    ) -> None:
+        """The property: a real dump plus a dry run yields no discovered pair.
+
+        The dump is named after the dry run's own artifact base, which is the
+        worst case -- the same ``--vm-name`` on both -- and it carries the legacy
+        ``_lime`` stem too, because ``discover_dumps`` strips that suffix and
+        tries a second candidate name.
+        """
+        base = _dry_run_artifact_base(tmp_path)
+        corpus = tmp_path / "experiments" / "dumps" / "acquired"
+        corpus.mkdir(parents=True, exist_ok=True)
+        (corpus / f"{base.name}.lime").write_bytes(b"EMiL" + b"\0" * 128)
+        (corpus / f"{base.name}_lime.lime").write_bytes(b"EMiL" + b"\0" * 128)
+        _seed_stubs(base)
+
+        assert discover_dumps(corpus) == [], (
+            "a dry run produced something discover_dumps pairs with a dump"
+        )
+
+    @pytest.mark.parametrize("isf_stem", ["probe_1.2.3", "probe_1.2.3_lime"])
+    def test_seeded_stub_inside_the_corpus_is_detected(
+        self, tmp_path: Path, isf_stem: str
+    ) -> None:
+        """Positive control, so the test above cannot pass vacuously.
+
+        Both parametrisations are names ``discover_dumps`` pairs with
+        ``probe_1.2.3_lime.lime``: it tries ``<stem>`` and the ``_lime``-stripped
+        ``<base_stem>``. That is why the fix moves the directory instead of
+        renaming the stub -- a rename has two names to dodge, not one.
+        """
+        corpus = tmp_path / "acquired"
+        corpus.mkdir()
+        (corpus / "probe_1.2.3_lime.lime").write_bytes(b"EMiL" + b"\0" * 128)
+        _seed_stubs(corpus / isf_stem)
+
+        discovered = discover_dumps(corpus)
+        assert [entry.isf_path.name for entry in discovered] == [
+            f"{isf_stem}.isf.json"
+        ]

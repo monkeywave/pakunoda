@@ -1,0 +1,346 @@
+{
+  "commit": "0efb50c",
+  "measured_at": "2026-08-03T14:39:24.131210+00:00",
+  "dump_stem": "experiments/dumps/acquired/debian-12_6.1.0-28-arm64",
+  "pakunoda_isf": "experiments/dumps/acquired/debian-12_6.1.0-28-arm64.isf.json",
+  "gt_isf": "experiments/dumps/acquired/debian-12_6.1.0-28-arm64.gt.isf.json",
+  "split": {
+    "required_total": 35,
+    "missing_from_pakunoda": [
+      "__per_cpu_offset",
+      "_text",
+      "clear_idx",
+      "idt_table",
+      "init_level4_pgt",
+      "init_pid_ns",
+      "init_top_pgt",
+      "log_buf",
+      "log_buf_len",
+      "log_first_idx",
+      "log_next_idx",
+      "mount_hashtable",
+      "mountpoint_hashtable",
+      "net_namespace_list",
+      "page_offset_base",
+      "prb",
+      "socket_file_ops",
+      "super_blocks",
+      "sysctl_table_root",
+      "tcp4_seq_afinfo",
+      "tcp6_seq_afinfo",
+      "udp4_seq_afinfo",
+      "udp6_seq_afinfo",
+      "vmalloc_base",
+      "vmap_area_list",
+      "vmemmap_base"
+    ],
+    "absent_from_gt": [
+      "clear_idx",
+      "idt_table",
+      "init_level4_pgt",
+      "init_top_pgt",
+      "log_first_idx",
+      "log_next_idx",
+      "page_offset_base",
+      "vmalloc_base"
+    ],
+    "targets": [
+      {
+        "name": "__per_cpu_offset",
+        "gt_address": 18446603336380657512
+      },
+      {
+        "name": "_text",
+        "gt_address": 18446603336355414016
+      },
+      {
+        "name": "init_pid_ns",
+        "gt_address": 18446603336380776976
+      },
+      {
+        "name": "log_buf",
+        "gt_address": 18446603336380810312
+      },
+      {
+        "name": "log_buf_len",
+        "gt_address": 18446603336380810160
+      },
+      {
+        "name": "mount_hashtable",
+        "gt_address": 18446603336380652360
+      },
+      {
+        "name": "mountpoint_hashtable",
+        "gt_address": 18446603336380652328
+      },
+      {
+        "name": "net_namespace_list",
+        "gt_address": 18446603336382251064
+      },
+      {
+        "name": "prb",
+        "gt_address": 18446603336380810112
+      },
+      {
+        "name": "socket_file_ops",
+        "gt_address": 18446603336369053568
+      },
+      {
+        "name": "super_blocks",
+        "gt_address": 18446603336381531328
+      },
+      {
+        "name": "sysctl_table_root",
+        "gt_address": 18446603336381614312
+      },
+      {
+        "name": "tcp4_seq_afinfo",
+        "gt_address": 18446603336382304160
+      },
+      {
+        "name": "tcp6_seq_afinfo",
+        "gt_address": 18446603336382331968
+      },
+      {
+        "name": "udp4_seq_afinfo",
+        "gt_address": 18446603336382305944
+      },
+      {
+        "name": "udp6_seq_afinfo",
+        "gt_address": 18446603336382329320
+      },
+      {
+        "name": "vmap_area_list",
+        "gt_address": 18446603336381480880
+      },
+      {
+        "name": "vmemmap_base",
+        "gt_address": 18446603336382652840
+      }
+    ],
+    "caveat": "module_kset is NOT a member of VOL3_REQUIRED_SYMBOLS, so it cannot appear in a derivation from that constant. The real target count is 19, not 18, until the constant is fixed.",
+    "derived_target_count": 18
+  },
+  "fops": {
+    "struct_name": "file_operations",
+    "instances": 375,
+    "pointers": 3
+  },
+  "text": {
+    "stext": 18446603336355479552,
+    "etext": 18446603336367800320,
+    "raw_recovered": 41845,
+    "raw_total": 41856,
+    "dedup_recovered": 41773,
+    "dedup_total": 41773,
+    "exact_recovered": 41755,
+    "missed_names": [
+      "$x",
+      "_GLOBAL_OFFSET_TABLE_",
+      "__efistub_dcache_clean_poc",
+      "__efistub_memchr",
+      "__efistub_memcmp",
+      "__efistub_strcmp",
+      "__efistub_strlen",
+      "__efistub_strncmp",
+      "__efistub_strnlen",
+      "__efistub_strrchr",
+      "__kvm_nvhe_$x"
+    ],
+    "wrong_address_groups": [
+      {
+        "gt_address": 18446603336356266656,
+        "names": [
+          "set_permissions"
+        ],
+        "pakunoda_addresses": [
+          18446603336375886656
+        ]
+      },
+      {
+        "gt_address": 18446603336356709028,
+        "names": [
+          "bitmap_empty"
+        ],
+        "pakunoda_addresses": [
+          18446603336367558520
+        ]
+      },
+      {
+        "gt_address": 18446603336356926612,
+        "names": [
+          "bitmap_zero"
+        ],
+        "pakunoda_addresses": [
+          18446603336367558136
+        ]
+      },
+      {
+        "gt_address": 18446603336357320048,
+        "names": [
+          "bitmap_copy"
+        ],
+        "pakunoda_addresses": [
+          18446603336367556784
+        ]
+      },
+      {
+        "gt_address": 18446603336360806512,
+        "names": [
+          "user_read"
+        ],
+        "pakunoda_addresses": [
+          18446603336360972500
+        ]
+      },
+      {
+        "gt_address": 18446603336360806692,
+        "names": [
+          "user_destroy"
+        ],
+        "pakunoda_addresses": [
+          18446603336360964896
+        ]
+      },
+      {
+        "gt_address": 18446603336361855940,
+        "names": [
+          "arch_local_irq_disable"
+        ],
+        "pakunoda_addresses": [
+          18446603336367551420
+        ]
+      },
+      {
+        "gt_address": 18446603336364342032,
+        "names": [
+          "find_next_bit"
+        ],
+        "pakunoda_addresses": [
+          18446603336367556824
+        ]
+      },
+      {
+        "gt_address": 18446603336364817344,
+        "names": [
+          "readl_relaxed"
+        ],
+        "pakunoda_addresses": [
+          18446603336367593344
+        ]
+      },
+      {
+        "gt_address": 18446603336364926896,
+        "names": [
+          "__list_add"
+        ],
+        "pakunoda_addresses": [
+          18446603336367609412
+        ]
+      },
+      {
+        "gt_address": 18446603336365716800,
+        "names": [
+          "_copy_to_user"
+        ],
+        "pakunoda_addresses": [
+          18446603336367580796
+        ]
+      },
+      {
+        "gt_address": 18446603336365889600,
+        "names": [
+          "__nodes_weight.constprop.0"
+        ],
+        "pakunoda_addresses": [
+          18446603336367571572
+        ]
+      },
+      {
+        "gt_address": 18446603336366584368,
+        "names": [
+          "__percpu_add_case_64"
+        ],
+        "pakunoda_addresses": [
+          18446603336367587688
+        ]
+      },
+      {
+        "gt_address": 18446603336366618176,
+        "names": [
+          "__refcount_add.constprop.0"
+        ],
+        "pakunoda_addresses": [
+          18446603336367586344
+        ]
+      },
+      {
+        "gt_address": 18446603336366621904,
+        "names": [
+          "do_raw_spin_lock"
+        ],
+        "pakunoda_addresses": [
+          18446603336367587716
+        ]
+      },
+      {
+        "gt_address": 18446603336366878352,
+        "names": [
+          "__kern_my_cpu_offset"
+        ],
+        "pakunoda_addresses": [
+          18446603336367609308
+        ]
+      },
+      {
+        "gt_address": 18446603336366994816,
+        "names": [
+          "find_next_bit.constprop.0"
+        ],
+        "pakunoda_addresses": [
+          18446603336367574008
+        ]
+      },
+      {
+        "gt_address": 18446603336367414096,
+        "names": [
+          "arch_local_irq_save"
+        ],
+        "pakunoda_addresses": [
+          18446603336367571624
+        ]
+      }
+    ],
+    "wrong_address_total": 18,
+    "raw_rate": 0.999737,
+    "dedup_rate": 1.0,
+    "exact_rate": 0.999569,
+    "figures": {
+      "by_name": {
+        "rule": "a ground-truth symbol name in [_stext, _etext) counts as recovered when the Pakunoda ISF contains that name, at any address",
+        "recovered": 41845,
+        "total": 41856,
+        "rate": 0.999737,
+        "quotable": true,
+        "caveat": ""
+      },
+      "by_address_any_name": {
+        "rule": "ground-truth symbols are grouped by address; a group counts as recovered when the Pakunoda ISF contains any name from the group, at any address",
+        "recovered": 41773,
+        "total": 41773,
+        "rate": 1.0,
+        "quotable": false,
+        "caveat": "counts a group as recovered when the name exists in the Pakunoda ISF at a DIFFERENT address. For a memory-forensics profile the address is the entire deliverable, so a forgiven address is not a recovery. Quote by_address_exact instead, or by_name for the name-level view."
+      },
+      "by_address_exact": {
+        "rule": "ground-truth symbols are grouped by address; a group counts as recovered only when the Pakunoda ISF contains some name from the group AT that same address",
+        "recovered": 41755,
+        "total": 41773,
+        "rate": 0.999569,
+        "quotable": true,
+        "caveat": ""
+      }
+    },
+    "wrong_address_groups_capped_at": 50
+  }
+}

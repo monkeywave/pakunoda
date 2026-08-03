@@ -68,6 +68,9 @@
 #   <vm_name>.meta.json         schema v2 (extended with sha256 + ps_at_dump)
 #   <vm_name>.ps_at_dump.txt    captured pre-dump
 #
+# Under --dry-run the same layout is written to experiments/dumps/dry-run/
+# instead, because acquired/ is the live evaluation corpus. See ARTIFACT_BASE.
+#
 # After success, optionally runs:
 #   python3 experiments/dumps/update_manifest.py --meta <meta> --stream-c-row <row>
 
@@ -80,6 +83,9 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DUMPS_DIR="${REPO_ROOT}/experiments/dumps"
 ACQUIRED_DIR="${DUMPS_DIR}/acquired"
+# Where --dry-run puts its stage stubs. Deliberately a sibling of, not a child
+# of, ACQUIRED_DIR: the corpus scanners glob a single directory level.
+DRY_RUN_DIR="${DUMPS_DIR}/dry-run"
 TOOLS_DIR="${DUMPS_DIR}/tools"
 IMAGES_DIR="${DUMPS_DIR}/images"
 SSH_DIR="${DUMPS_DIR}/ssh"
@@ -163,7 +169,21 @@ esac
 
 VM_NAME="${VM_NAME:-${DISTRO}_${KERNEL}}"
 VM_NAME="${VM_NAME//\//_}"
-ARTIFACT_BASE="${ACQUIRED_DIR}/${VM_NAME}"
+# A dry run must not write anything into acquired/. Every stage that stubs its
+# output writes it under ARTIFACT_BASE with the real artifact's name: the ISF
+# stub is `{"dry_run": true}`, the ps snapshot is "DRY RUN PLACEHOLDER", the
+# Vol3 output is "DRY RUN". run_plugin_coverage.discover_dumps() pairs
+# <stem>.lime with a sibling <stem>.isf.json and has no way to tell a stub from
+# a reconstruction, so a dry run into acquired/ either clobbers a real profile
+# (same --vm-name as an existing row) or leaves a stub that pairs with a dump
+# captured later. Redirecting the whole base, rather than renaming individual
+# stubs, keeps every present and future stage covered by construction.
+if (( DRY_RUN )); then
+    ARTIFACT_BASE="${DRY_RUN_DIR}/${VM_NAME}"
+    mkdir -p "${DRY_RUN_DIR}"
+else
+    ARTIFACT_BASE="${ACQUIRED_DIR}/${VM_NAME}"
+fi
 
 # Default SSH user per distro.
 if [[ -z "${SSH_USER}" ]]; then

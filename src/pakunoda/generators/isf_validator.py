@@ -59,6 +59,15 @@ def _compiled_schema_validator() -> Callable[[dict[str, Any]], Any] | None:
     the schema is fixed.  Returns ``None`` when ``fastjsonschema`` is not
     installed or the schema cannot be compiled, in which case the caller falls
     back to ``jsonschema``.
+
+    ``use_formats=False`` is what makes the two backends agree.
+    ``fastjsonschema`` checks ``format`` keywords by default, whereas
+    ``jsonschema.validate`` ignores them unless a ``format_checker`` is passed --
+    and Volatility 3, the profile's actual consumer, calls ``jsonschema``
+    without one.  The ISF schema declares ``format: date-time`` on
+    ``metadata.producer.datetime``, so leaving format checking on would reject
+    profiles that both ``jsonschema`` and Volatility accept, making the verdict
+    depend on whether an accelerator happens to be installed.
     """
     schema = _load_isf_schema()
     if schema is None:
@@ -68,7 +77,9 @@ def _compiled_schema_validator() -> Callable[[dict[str, Any]], Any] | None:
 
         # compile() may mutate the schema dict in place; give it a private copy
         # so the jsonschema fallback path keeps an unmodified schema.
-        return fastjsonschema.compile(copy.deepcopy(schema))  # type: ignore[no-any-return]
+        return fastjsonschema.compile(  # type: ignore[no-any-return]
+            copy.deepcopy(schema), use_formats=False
+        )
     except ImportError:
         logger.debug("fastjsonschema not installed — using jsonschema")
     except Exception as exc:  # noqa: BLE001 — never fail extraction on this
