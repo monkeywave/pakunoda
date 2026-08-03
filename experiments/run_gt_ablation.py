@@ -33,7 +33,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from _shared import tex_escape, utc_timestamp
+from _shared import cause_annotation, tex_escape, utc_timestamp
+from coverage_staleness import (
+    StalenessReport,
+    audit_coverage_artifact,
+    audit_to_dict,
+    format_staleness_report,
+)
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -68,6 +74,13 @@ class CellComparison:
     pak_status: str
     pak_rows: int
     verdict: CellVerdict
+    #: ``failure_detail`` from the underlying coverage run: the unresolved symbol
+    #: name for ``symbol_fail``, else a short cause. Carried through because the
+    #: status alone says a cell failed but not *why*, and the recovery work is
+    #: scoped by the symbol name rather than by the class. Empty on success, and
+    #: on artifacts written before ``classify_failure`` recorded a cause.
+    gt_detail: str = ""
+    pak_detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -112,6 +125,16 @@ def _classify_cell(gt_status: str, pak_status: str) -> CellVerdict:
     if gt_ok and not pak_ok:
         return "pak_only"
     return "gt_only"
+
+
+def _failure_detail(run: dict[str, Any]) -> str:
+    """Return a plugin run's recorded failure cause, normalised to a string.
+
+    Coverage artifacts written before ``classify_failure`` split the failure
+    classes store ``failure_detail: null``, so a plain ``get`` default is not
+    enough: the key is present and its value is ``None``.
+    """
+    return run.get("failure_detail") or ""
 
 
 def _build_run_index(
@@ -182,6 +205,8 @@ def compare_results(
                 pak_status=pak_status,
                 pak_rows=pak_rows,
                 verdict=verdict,
+                gt_detail=_failure_detail(gt_run),
+                pak_detail=_failure_detail(pak_run),
             ))
 
         comparisons.append(DumpComparison(
@@ -409,18 +434,19 @@ def emit_failure_details(
             if cell.verdict == "both_fail":
                 vol3_bugs.append(
                     f"  {dc.dump_id:50s} | {short:16s} | "
-                    f"GT={cell.gt_status}, Pak={cell.pak_status}"
+                    f"GT={cell.gt_status}{cause_annotation(cell.gt_detail)}, "
+                    f"Pak={cell.pak_status}{cause_annotation(cell.pak_detail)}"
                 )
             elif cell.verdict == "pak_only":
                 isf_defects.append(
                     f"  {dc.dump_id:50s} | {short:16s} | "
                     f"GT={cell.gt_status} ({cell.gt_rows} rows), "
-                    f"Pak={cell.pak_status}"
+                    f"Pak={cell.pak_status}{cause_annotation(cell.pak_detail)}"
                 )
             elif cell.verdict == "gt_only":
                 gt_only_fails.append(
                     f"  {dc.dump_id:50s} | {short:16s} | "
-                    f"GT={cell.gt_status}, "
+                    f"GT={cell.gt_status}{cause_annotation(cell.gt_detail)}, "
                     f"Pak={cell.pak_status} ({cell.pak_rows} rows)"
                 )
 
@@ -452,15 +478,164 @@ def results_to_dict(
     summary: AblationSummary,
     gt_source: str,
     pak_source: str,
+    *,
+    audits: dict[str, StalenessReport] | None,
+    arm_asymmetry: str,
 ) -> dict[str, Any]:
-    """Serialise ablation results to a JSON-friendly dict."""
+    """Serialise ablation results to a JSON-friendly dict.
+
+    The audits and the asymmetry warning are recorded, not merely printed. A
+    report produced from superseded inputs would otherwise be indistinguishable
+    from a clean one -- the same defect the staleness guard exists to catch, one
+    level up in the artifact this script writes.
+    """
     return {
         "timestamp": utc_timestamp(),
         "gt_source": gt_source,
         "pak_source": pak_source,
+        #: None when the inputs were measured in this run; otherwise one audit
+        #: per cached arm. The distinction matters -- an empty object would read
+        #: as "audited, nothing wrong".
+        "input_staleness": (
+            None if audits is None
+            else {label: audit_to_dict(a) for label, a in audits.items()}
+        ),
+        "arm_asymmetry": arm_asymmetry,
         "summary": asdict(summary),
         "comparisons": [asdict(dc) for dc in comparisons],
     }
+
+
+# ---------------------------------------------------------------------------
+# Fresh-run driver
+# ---------------------------------------------------------------------------
+
+
+def run_coverage_arm(
+    label: str,
+    *,
+    isf_suffix: str,
+    dumps_dir: Path,
+    output_dir: Path,
+    timeout: int,
+) -> dict[str, Any]:
+    """Run one coverage arm from scratch, persisting everything it observed.
+
+    Both arms are evidence, not intermediate state. Without the per-run stderr
+    sidecars and the arm's own coverage JSON, a reproduced gate confirms *that* a
+    cell failed but not *which* symbol was missing -- and the symbol name is what
+    the recovery work is scoped by.
+
+    Args:
+        label: Arm name used in progress output and artifact filenames.
+        isf_suffix: ``.gt.isf.json`` for ground truth, ``.isf.json`` for the
+            reconstruction arm. Passed on to ``evaluate_dump`` so the arm records
+            the suffix it actually requested rather than that parameter's default.
+    """
+    from run_plugin_coverage import (
+        PLUGINS as _PLUGINS,
+        _clear_vol3_cache,
+        discover_dumps,
+        evaluate_dump,
+        results_to_dict as coverage_to_dict,
+    )
+
+    # A cache entry surviving from the previous arm resolves this banner to the
+    # other arm's profile. See run_plugin_coverage._VOL3_IDENTIFIER_CACHE.
+    print(f"Clearing Vol3 identifier cache before the {label} arm ...", file=sys.stderr)
+    _clear_vol3_cache()
+
+    print(f"Running {label} ISF evaluation ...", file=sys.stderr)
+    entries = discover_dumps(dumps_dir, isf_suffix=isf_suffix)
+    stderr_dir = output_dir / f"stderr_{label}"
+    results = []
+    for entry in entries:
+        print(f"\n[{label}] {entry.dump_id} ...", file=sys.stderr)
+        results.append(evaluate_dump(
+            entry,
+            _PLUGINS,
+            timeout,
+            isf_suffix,
+            stderr_dir=stderr_dir,
+        ))
+
+    data = coverage_to_dict(results)
+    arm_path = output_dir / f"plugin_coverage_{label}.json"
+    arm_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    print(f"\n{label} coverage report: {arm_path}", file=sys.stderr)
+    return data
+
+
+def _guard_cached_results(
+    audits: dict[str, StalenessReport],
+    *,
+    allow_stale: bool,
+) -> None:
+    """Refuse to compare cached artifacts that no longer describe the corpus.
+
+    The defaults for ``--gt-results`` and ``--pak-results`` name result
+    directories that were current when they were written and have been months old
+    ever since, with nothing in the run announcing it. Failing closed is the
+    point: a warning printed above a summary table is what let a superseded
+    measurement stand in as the project's success criterion.
+    """
+    reported = [
+        message for label, audit in audits.items()
+        if (message := format_staleness_report(audit, label))
+    ]
+    if not reported:
+        return
+
+    print("\n" + "\n".join(reported), file=sys.stderr)
+    if not any(audit.is_stale for audit in audits.values()):
+        return
+    if allow_stale:
+        print(
+            "\nProceeding anyway (--allow-stale-results). The numbers below "
+            "describe superseded profiles and must not be published as current.",
+            file=sys.stderr,
+        )
+        return
+    print(
+        "\nRefusing to report a stale comparison. Either re-measure with "
+        "--run-fresh, point --gt-results/--pak-results at a current coverage "
+        "run, or pass --allow-stale-results to reproduce a historical number "
+        "deliberately.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
+def describe_arm_asymmetry(
+    gt_data: dict[str, Any],
+    pak_data: dict[str, Any],
+) -> str:
+    """Name dumps that only one arm evaluated, or return an empty string.
+
+    ``compare_results`` takes the *union* of dump IDs, so a dump missing from one
+    arm still produces eight cells -- with the absent side scored ``n_a``, which
+    classifies as a failure. On the full corpus that asymmetry is expected and
+    benign: four dumps have no ground truth. On a staged one-dump corpus it means
+    the arm silently found nothing, which reads as eight defects rather than as a
+    staging error.
+    """
+    gt_ids = set(_build_run_index(gt_data))
+    pak_ids = set(_build_run_index(pak_data))
+    gt_only = sorted(gt_ids - pak_ids)
+    pak_only = sorted(pak_ids - gt_ids)
+    if not gt_only and not pak_only:
+        return ""
+
+    lines = [
+        "WARNING: the two arms did not evaluate the same dumps. Cells for a "
+        "dump only one arm saw are scored 'n_a' on the other side, which "
+        "counts as a failure there.",
+    ]
+    if gt_only:
+        lines.append(f"  GT arm only ({len(gt_only)}): " + ", ".join(gt_only))
+    if pak_only:
+        lines.append(f"  Pakunoda arm only ({len(pak_only)}): " + ", ".join(pak_only))
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -517,6 +692,15 @@ def parse_args() -> argparse.Namespace:
         default=300,
         help="Per-plugin timeout in seconds (only used with --run-fresh)",
     )
+    parser.add_argument(
+        "--allow-stale-results",
+        action="store_true",
+        help=(
+            "Compare cached artifacts even when an ISF they measured has since "
+            "been regenerated. Off by default; use it only to reproduce a "
+            "historical number deliberately."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -525,35 +709,24 @@ def main() -> None:
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    if args.run_fresh:
-        # Import and run the plugin coverage runner for both GT and Pakunoda
-        from run_plugin_coverage import (
-            PLUGINS as _PLUGINS,
-            discover_dumps,
-            evaluate_dump,
-            results_to_dict as coverage_to_dict,
-        )
+    # None, not {}: a fresh run has no cached inputs to audit, which is a
+    # different fact from "audited, all clean" and must not serialise the same.
+    audits: dict[str, StalenessReport] | None = None
 
+    if args.run_fresh:
         dumps_dir = args.dumps_dir.resolve()
 
-        print("Running GT ISF evaluation ...", file=sys.stderr)
-        gt_entries = discover_dumps(dumps_dir, isf_suffix=".gt.isf.json")
-        gt_results = []
-        for entry in gt_entries:
-            print(f"  GT: {entry.dump_id} ...", file=sys.stderr)
-            gt_results.append(evaluate_dump(entry, _PLUGINS, args.timeout))
-        gt_data = coverage_to_dict(gt_results)
+        gt_data = run_coverage_arm(
+            "gt", isf_suffix=".gt.isf.json", dumps_dir=dumps_dir,
+            output_dir=output_dir, timeout=args.timeout,
+        )
+        pak_data = run_coverage_arm(
+            "pak", isf_suffix=".isf.json", dumps_dir=dumps_dir,
+            output_dir=output_dir, timeout=args.timeout,
+        )
 
-        print("\nRunning Pakunoda ISF evaluation ...", file=sys.stderr)
-        pak_entries = discover_dumps(dumps_dir, isf_suffix=".isf.json")
-        pak_results = []
-        for entry in pak_entries:
-            print(f"  Pak: {entry.dump_id} ...", file=sys.stderr)
-            pak_results.append(evaluate_dump(entry, _PLUGINS, args.timeout))
-        pak_data = coverage_to_dict(pak_results)
-
-        gt_source = f"fresh run on {dumps_dir}"
-        pak_source = f"fresh run on {dumps_dir}"
+        gt_source = f"fresh run on {dumps_dir} (.gt.isf.json)"
+        pak_source = f"fresh run on {dumps_dir} (.isf.json)"
     else:
         gt_path = args.gt_results.resolve()
         pak_path = args.pak_results.resolve()
@@ -573,8 +746,21 @@ def main() -> None:
         print(f"Loading Pakunoda results: {pak_path}", file=sys.stderr)
         pak_data = json.loads(pak_path.read_text(encoding="utf-8"))
 
+        audits = {
+            "GT": audit_coverage_artifact(gt_path, gt_data),
+            "Pakunoda": audit_coverage_artifact(pak_path, pak_data),
+        }
+        _guard_cached_results(audits, allow_stale=args.allow_stale_results)
+
         gt_source = str(gt_path)
         pak_source = str(pak_path)
+
+    # Both paths can produce mismatched arms: a fresh run when one arm discovers
+    # nothing, a cached run when two independently chosen files cover different
+    # dumps. Checked here rather than per-branch so neither is exempt.
+    asymmetry = describe_arm_asymmetry(gt_data, pak_data)
+    if asymmetry:
+        print(f"\n{asymmetry}", file=sys.stderr)
 
     # Run comparison
     comparisons = compare_results(gt_data, pak_data)
@@ -624,7 +810,10 @@ def main() -> None:
     json_path = output_dir / "gt_ablation.json"
     json_path.write_text(
         json.dumps(
-            results_to_dict(comparisons, summary, gt_source, pak_source),
+            results_to_dict(
+                comparisons, summary, gt_source, pak_source,
+                audits=audits, arm_asymmetry=asymmetry,
+            ),
             indent=2,
         )
         + "\n",

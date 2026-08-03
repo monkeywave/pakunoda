@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -26,7 +27,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from _shared import tex_escape, utc_timestamp
+from _shared import cause_annotation, tex_escape, utc_timestamp
 
 
 # ---------------------------------------------------------------------------
@@ -568,10 +569,10 @@ def evaluate_dump(
                 tmp_dir, entry.dump_path, plugin, entry.architecture, timeout,
                 stderr_sink=sink,
             )
-            cause = f" [{run.failure_detail}]" if run.failure_detail else ""
             print(
                 f"  {entry.dump_id} | {run.plugin} ... "
-                f"{run.status}{cause} ({run.row_count} rows, {run.elapsed_s:.1f}s)",
+                f"{run.status}{cause_annotation(run.failure_detail)} "
+                f"({run.row_count} rows, {run.elapsed_s:.1f}s)",
                 file=sys.stderr,
             )
             runs.append(run)
@@ -790,16 +791,41 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+#: Volatility's banner -> symbol-file index, named after
+#: ``constants.IDENTIFIERS_FILENAME`` in both checkouts. It maps a kernel banner
+#: to the *path* of the ISF that satisfied it, and this harness stages every
+#: profile in a ``mkdtemp`` it then deletes, so a surviving entry points at a
+#: vanished directory -- or, across two arms of the same comparison, at the other
+#: arm's profile. It is the only Vol3 cache that can go stale incorrectly:
+#: ``valid_isf.hashcache`` is keyed by ISF content hash, so clearing it cannot
+#: change a result and costs a ~37 s schema revalidation per profile.
+_VOL3_IDENTIFIER_CACHE = "identifier.cache"
+
+
+def _vol3_cache_dirs() -> list[Path]:
+    """Return every directory Volatility might cache in, sorted for determinism.
+
+    The x86_64 checkout resolves its cache root from ``XDG_CACHE_HOME`` while the
+    ARM64 fork hardcodes ``~/.cache``, and this harness drives both -- one per
+    dump architecture -- so a single hardcoded path can silently miss one.
+    """
+    roots = {Path.home() / ".cache"}
+    if xdg := os.environ.get("XDG_CACHE_HOME"):
+        roots.add(Path(xdg))
+    return sorted(root / "volatility3" for root in roots)
+
+
 def _clear_vol3_cache() -> None:
-    """Remove Vol3 identifier cache to prevent stale ISF matching."""
-    cache_paths = [
-        Path.home() / ".cache" / "volatility3" / "identifier_cache.sqlite3",
-        Path.home() / ".cache" / "volatility3" / "identifier_cache.sqlite3-journal",
-    ]
-    for p in cache_paths:
-        if p.exists():
-            p.unlink()
-            print(f"  Cleared {p}", file=sys.stderr)
+    """Remove Vol3's identifier cache so a stale ISF path cannot be reused.
+
+    See ``_VOL3_IDENTIFIER_CACHE`` for why this cache and no other. The glob also
+    takes sqlite's ``-journal``/``-wal``/``-shm`` siblings, which an enumerated
+    filename list would miss.
+    """
+    for cache_dir in _vol3_cache_dirs():
+        for path in sorted(cache_dir.glob(f"{_VOL3_IDENTIFIER_CACHE}*")):
+            path.unlink()
+            print(f"  Cleared {path}", file=sys.stderr)
 
 
 def main() -> None:

@@ -15,6 +15,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "experiments"))
 
@@ -24,7 +26,9 @@ from run_plugin_coverage import (  # noqa: E402
     DumpResult,
     PluginRun,
     PluginStatus,
+    _clear_vol3_cache,
     _status_cell,
+    _vol3_cache_dirs,
     _write_stderr_sidecar,
     classify_failure,
     discover_dumps,
@@ -317,3 +321,91 @@ def test_discover_dumps_strips_the_legacy_lime_stem_suffix(tmp_path: Path) -> No
     assert len(found) == 1
     assert found[0].dump_id == "ubuntu-22.04-x86_5.15.0-173-generic"
     assert found[0].isf_path.name == "ubuntu-22.04-x86_5.15.0-173-generic.isf.json"
+
+
+# --- Vol3 identifier cache ---------------------------------------------------
+#
+# See `run_plugin_coverage._VOL3_IDENTIFIER_CACHE` for why only this cache is
+# cleared. Clearing the wrong filename is invisible -- the run still completes,
+# it just may resolve a banner to another arm's profile -- so these tests pin the
+# behaviour rather than the name.
+
+
+@pytest.fixture
+def vol3_cache_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> Path:
+    """Redirect Vol3's cache to a staged temp dir and return it."""
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    cache_dir = tmp_path / ".cache" / "volatility3"
+    cache_dir.mkdir(parents=True)
+    return cache_dir
+
+
+def test_cache_dir_is_the_home_cache_when_xdg_is_unset(
+    vol3_cache_dir: Path,
+) -> None:
+    assert _vol3_cache_dirs() == [vol3_cache_dir]
+
+
+def test_xdg_cache_home_adds_a_dir_without_dropping_the_arm64_forks_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vol3_cache_dir: Path,
+) -> None:
+    """The ARM64 fork hardcodes ~/.cache, so XDG must add rather than replace."""
+    xdg = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg))
+
+    assert _vol3_cache_dirs() == sorted([xdg / "volatility3", vol3_cache_dir])
+
+
+def test_duplicate_cache_roots_are_visited_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vol3_cache_dir: Path,
+) -> None:
+    """XDG_CACHE_HOME pointing at ~/.cache must not yield the same dir twice."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / ".cache"))
+
+    assert _vol3_cache_dirs() == [vol3_cache_dir]
+
+
+def test_clear_removes_the_identifier_cache_and_its_sqlite_siblings(
+    vol3_cache_dir: Path,
+) -> None:
+    """The name is `identifier.cache`, per `constants.IDENTIFIERS_FILENAME`.
+
+    The previous implementation unlinked `identifier_cache.sqlite3`, which
+    Volatility has never written, so it was a silent no-op on every run.
+    """
+    for name in ("identifier.cache", "identifier.cache-journal",
+                 "identifier.cache-wal"):
+        (vol3_cache_dir / name).write_bytes(b"x")
+
+    _clear_vol3_cache()
+
+    assert list(vol3_cache_dir.iterdir()) == []
+
+
+def test_clear_leaves_the_content_addressed_schema_cache_alone(
+    vol3_cache_dir: Path,
+) -> None:
+    """`valid_isf.hashcache` is keyed by ISF content hash, so it cannot go stale.
+
+    Removing it cannot change a result and costs a schema revalidation per
+    profile, so it is deliberately out of scope.
+    """
+    hashcache = vol3_cache_dir / "valid_isf.hashcache"
+    hashcache.write_text("{}", encoding="utf-8")
+
+    _clear_vol3_cache()
+
+    assert hashcache.exists()
+
+
+def test_clear_is_silent_when_no_cache_exists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """A first run has no cache directory at all; that must not raise."""
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+
+    _clear_vol3_cache()
