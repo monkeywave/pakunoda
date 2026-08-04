@@ -256,7 +256,8 @@ def git_commit(repo_root: Path = REPO_ROOT) -> str:
     try:
         completed = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
-            cwd=repo_root, capture_output=True, text=True, check=True,
+            cwd=repo_root, capture_output=True,
+            timeout=5, text=True, check=True,
         )
     except (OSError, subprocess.SubprocessError):
         return "unknown"

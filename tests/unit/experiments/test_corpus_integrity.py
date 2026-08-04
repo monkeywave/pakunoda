@@ -20,6 +20,7 @@ of dumps (they ship via Zenodo, not git) still runs green in CI.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -286,9 +287,16 @@ class TestDryRunIsolation:
     ``acquired/<vm_name>.isf.json`` -- the live evaluation corpus, under the
     exact name :func:`discover_dumps` pairs with ``<vm_name>.lime``. So a dry run
     either overwrote a real 20-60 MB profile with 19 bytes, or dropped a stub
-    that silently became a corpus row as soon as that dump was captured. This is
-    the same class of defect as the retired emulator snapshot: an artifact that
-    is not a reconstruction, read as one.
+    that silently became a corpus row as soon as that dump was captured.
+
+    Unlike the retired emulator snapshot, a stub was *not* invisible to every
+    gate: it carries no ``metadata`` key, so
+    :func:`test_foreign_isf_producers_are_exactly_the_known_set` would flag its
+    ``None`` producer. But that gate is ``requires_corpus``, hence skipped in CI
+    and on any checkout without the ~129 GB of dumps -- so it would have caught
+    this only on a developer machine, after the write had already happened.
+    Preventing the write is the stronger layer, and it is the one that holds
+    where the detecting gate does not run.
 
     The property asserted is *undiscoverability*, not a filename, so renaming the
     stub does not quietly satisfy it.
@@ -351,3 +359,37 @@ class TestDryRunIsolation:
         assert [entry.isf_path.name for entry in discovered] == [
             f"{isf_stem}.isf.json"
         ]
+
+
+@pytest.mark.parametrize(
+    ("name", "pattern", "expected"),
+    [
+        ("ARTIFACT_BASE assignments", r"^\s*ARTIFACT_BASE=", 2),
+        ("ACQUIRED_DIR uses", r"\$\{ACQUIRED_DIR\}", 2),
+    ],
+)
+def test_the_corpus_path_is_decided_in_exactly_one_place(
+    name: str, pattern: str, expected: int,
+) -> None:
+    """The dry-run redirect only holds if nothing re-derives the base later.
+
+    ``_dry_run_artifact_base`` evaluates the script's *prologue*, so a
+    reassignment of ``ARTIFACT_BASE`` further down -- a ``--resume`` mode, a stage
+    that recomputes it -- would sit past the cut and the helper would keep
+    reporting the safe path while the real script wrote into ``acquired/``. This
+    closes that specific blind spot structurally: two assignments (the dry and
+    non-dry branches) and two ``ACQUIRED_DIR`` uses (that branch plus the
+    ``mkdir``). A third of either is not necessarily a bug, but it is exactly the
+    change that can silently defeat the redirect, so it must be looked at.
+    """
+    script = (
+        Path(__file__).resolve().parents[3] / "experiments" / "dumps" / "acquire_dump.sh"
+    ).read_text(encoding="utf-8")
+
+    found = len(re.findall(pattern, script, flags=re.MULTILINE))
+
+    assert found == expected, (
+        f"{name}: found {found}, expected {expected}. If this is intentional, "
+        f"confirm the dry-run redirect still covers every artifact path and "
+        f"update this count."
+    )

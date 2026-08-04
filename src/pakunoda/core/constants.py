@@ -68,6 +68,12 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
     *DTB_SYMBOLS,
     "init_files",         # KASLR shift calculation
     "modules",
+    # linux.check_modules reads this and raises TypeError without it, so its
+    # absence is a plugin failure attributable to the profile. It was typed in
+    # generators/known_symbols.py but missing here, which meant it never reached
+    # the preflight "Vol3-required symbols missing" warning and was invisible to
+    # any target derivation over this tuple.
+    "module_kset",
     "init_net",
     "socket_file_ops",
     "mount_hashtable",

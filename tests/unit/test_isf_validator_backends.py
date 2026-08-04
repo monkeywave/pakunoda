@@ -280,3 +280,67 @@ class TestBackendAgreement:
         validate_isf(isf)
 
         assert isf == before
+
+
+class TestCrossBackendInvariants:
+    """The two things that make the backends agree, pinned structurally.
+
+    `TestBackendAgreement` samples 16 instances. Sampling can only catch a
+    divergence an instance happens to exercise, so the two mechanisms that make
+    agreement hold at all are asserted directly here.
+    """
+
+    @requires_compiled
+    def test_the_compiled_backend_does_not_enforce_format_keywords(self) -> None:
+        """`format` must be off, because the consumer does not check it either.
+
+        Volatility 3 builds its validator with no `format_checker`, so a profile
+        with an unparseable `metadata.producer.datetime` loads fine there. With
+        `use_formats=True` the compiled path would reject it and Pakunoda would
+        refuse profiles Volatility accepts.
+        """
+        isf = _minimal_isf()
+        isf["metadata"]["producer"] = {
+            "name": "pakunoda", "version": "0.1.0", "datetime": "not-a-date",
+        }
+
+        compiled_ok, _ = _schema_verdict(isf, compiled=True)
+        interpreted_ok, _ = _schema_verdict(isf, compiled=False)
+
+        assert compiled_ok is True
+        assert interpreted_ok is True
+
+    @requires_compiled
+    def test_each_backend_resolves_a_different_draft_and_that_is_recorded(self) -> None:
+        """Neither library is told which draft to use, so pin what they pick.
+
+        The vendored schema's `$schema` is the version-less
+        `http://json-schema.org/schema#`, which resolves to no known metaschema,
+        so each library falls back to its own newest generator -- and they land on
+        *different* drafts. That is invisible while the schema uses only
+        type/enum/oneOf/$ref/additionalProperties, all draft-stable. This is the
+        tripwire for the day that stops being true: if either side moves, the
+        agreement suite's 16 samples stop being sufficient evidence.
+        """
+        import fastjsonschema
+        import jsonschema
+
+        schema = isf_validator._load_isf_schema()
+        assert schema is not None
+
+        compiled_draft = fastjsonschema._get_code_generator_class(schema).__name__
+        interpreted_draft = jsonschema.validators.validator_for(schema).__name__
+
+        assert compiled_draft == "CodeGeneratorDraft2019", compiled_draft
+        assert interpreted_draft == "Draft202012Validator", interpreted_draft
+
+    def test_the_unresolvable_schema_keyword_is_still_unresolvable(self) -> None:
+        """Pins *why* the draft is unpinned, so the reason cannot silently lapse.
+
+        If upstream ever gives the vendored schema a concrete `$schema`, both
+        libraries stop guessing and the draft-divergence tripwire above becomes
+        obsolete rather than merely passing.
+        """
+        schema = isf_validator._load_isf_schema()
+        assert schema is not None
+        assert schema.get("$schema") == "http://json-schema.org/schema#"

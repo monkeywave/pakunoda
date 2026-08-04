@@ -37,8 +37,10 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "experiments"))
+sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from measure_r6_targets import (  # noqa: E402
+    CAVEAT_SYMBOL,
     MAX_WRONG_ADDRESS_GROUPS,
     MissingInputError,
     caveat_for_omitted_symbol,
@@ -58,6 +60,8 @@ from measure_r6_targets import (  # noqa: E402
     recall_figures,
     text_bounds,
 )
+
+from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS  # noqa: E402
 
 STRUCT_FOPS: dict[str, Any] = {"kind": "struct", "name": "file_operations"}
 PTR_FOPS: dict[str, Any] = {"kind": "pointer", "subtype": STRUCT_FOPS}
@@ -491,7 +495,14 @@ def test_the_report_leads_with_commit_and_shows_all_three_recall_figures(
     for key in ("by_name", "by_address_any_name", "by_address_exact"):
         assert key in report
     assert "prb" in report
-    assert "CAVEAT: module_kset is NOT" in report
+    # Asserted against the live constant in both directions rather than pinned to
+    # one snapshot. `module_kset` joined VOL3_REQUIRED_SYMBOLS on 2026-08-03, at
+    # which point the caveat correctly retired itself -- and a test that demanded
+    # the caveat unconditionally then failed for the one reason it must not: the
+    # code doing exactly what it was designed to do. The self-erasure itself is
+    # pinned directly on `caveat_for_omitted_symbol` above.
+    caveat_shown = f"CAVEAT: {CAVEAT_SYMBOL} is NOT" in report
+    assert caveat_shown is (CAVEAT_SYMBOL not in VOL3_REQUIRED_SYMBOLS)
 
 
 def test_the_report_disqualifies_the_any_name_figure_and_names_the_reason(

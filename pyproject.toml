@@ -72,6 +72,16 @@ markers = [
     "real_dump: requires PAKUNODA_TEST_DUMP env var pointing to a real memory dump",
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
 ]
+filterwarnings = [
+    # The vendored ISF schema is a byte-identical copy of Volatility's own, and
+    # its `$schema` is the version-less "http://json-schema.org/schema#", which
+    # resolves to no metaschema. jsonschema warns that it will make this an error.
+    # Deliberately not silenced by pinning a validator class: a pinned validator
+    # would keep accepting profiles after Volatility itself starts rejecting them,
+    # which is the wrong way round. When the error lands, Volatility breaks first
+    # and loudly -- watch upstream, not us. Tracked in dfrws_roadmap.md.
+    "ignore:The metaschema specified by \\$schema was not found:DeprecationWarning",
+]
 
 [tool.mypy]
 python_version = "3.10"
