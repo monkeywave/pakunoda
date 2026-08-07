@@ -20,10 +20,15 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
-from pakunoda.core.symbol_invariants import SymbolAnomaly, find_layout_anomalies
+from pakunoda.core.symbol_invariants import (
+    AddressClass,
+    SymbolAnomaly,
+    classify_kallsyms_symbols,
+    find_layout_anomalies,
+)
 
 if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
@@ -63,6 +68,12 @@ class DeshiftReport:
     base_strategy: str
     warnings: tuple[str, ...]
     anomalies: tuple[SymbolAnomaly, ...]
+    #: Address class per symbol, read off the kallsyms type letters. Carried on
+    #: the report rather than recomputed downstream so the table the pipeline
+    #: finally checks is judged by the same classification this de-shift used.
+    #: Empty means the scan reported no type letters, which every consumer reads
+    #: as the KERNEL_IMAGE default -- the behaviour before classes existed.
+    symbol_classes: dict[str, AddressClass] = field(default_factory=dict)
 
 
 class SymbolReportSink(Protocol):
@@ -121,6 +132,15 @@ def deshift_and_report(
     if shift > 0:
         logger.info("De-shifted KASLR offset: 0x%x", shift)
 
+    # The type letters ride along in the same metadata the base provenance came
+    # from, so the classes cost nothing extra here. Without them every per-CPU
+    # offset on an ABSOLUTE_PERCPU kernel reads as a kernel-image symbol that is
+    # not a kernel VA, which is the avalanche `_ANOMALY_WARNING_LIMIT` exists to
+    # contain rather than to fix.
+    raw_types = kallsyms_metadata.get("symbol_types")
+    symbol_types = raw_types if isinstance(raw_types, dict) else {}
+    symbol_classes = classify_kallsyms_symbols(symbol_types, deshifted, arch)
+
     return DeshiftReport(
         symbols=deshifted,
         kaslr_shift=shift,
@@ -128,20 +148,52 @@ def deshift_and_report(
         base_frame=frame,
         base_strategy=strategy,
         warnings=warnings,
-        anomalies=find_layout_anomalies(deshifted, arch),
+        anomalies=find_layout_anomalies(deshifted, arch, classes=symbol_classes),
+        symbol_classes=symbol_classes,
     )
+
+
+def _capped(messages: tuple[str, ...], noun: str, limit: int) -> tuple[str, ...]:
+    """Return *messages* truncated to *limit*, with a count of what was cut.
+
+    Silent truncation would read as "there were only ten", so the tail states
+    how many are missing and what they were.
+    """
+    if len(messages) <= limit:
+        return messages
+    return messages[:limit] + (f"... and {len(messages) - limit} more {noun}",)
 
 
 def format_anomaly_warnings(
     anomalies: Sequence[SymbolAnomaly], limit: int = _ANOMALY_WARNING_LIMIT
 ) -> tuple[str, ...]:
     """Render anomalies as warnings, capped so a per-CPU table cannot flood."""
-    head = tuple(f"Symbol layout anomaly: {anomaly}" for anomaly in anomalies[:limit])
-    if len(anomalies) > limit:
-        return head + (
-            f"... and {len(anomalies) - limit} more symbol layout anomalies",
-        )
-    return head
+    return _capped(
+        tuple(f"Symbol layout anomaly: {anomaly}" for anomaly in anomalies),
+        "symbol layout anomalies",
+        limit,
+    )
+
+
+def format_drop_warnings(
+    dropped: Sequence[SymbolAnomaly], limit: int = _ANOMALY_WARNING_LIMIT
+) -> tuple[str, ...]:
+    """Render omitted symbols as auditable warnings, capped the same way.
+
+    A dropped symbol is a hole in the profile, so the warning carries everything
+    needed to argue with the decision: the name, the class whose invariant
+    rejected it, the address that was rejected, and the range that was expected.
+    """
+    return _capped(
+        tuple(
+            f"symbol_dropped: {anomaly.symbol} "
+            f"[{anomaly.address_class.value}] {anomaly.address:#x} "
+            f"-- {anomaly.reason}"
+            for anomaly in dropped
+        ),
+        "dropped symbols",
+        limit,
+    )
 
 
 def apply_report(

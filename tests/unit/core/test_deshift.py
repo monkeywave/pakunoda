@@ -19,8 +19,9 @@ from pakunoda.core.deshift import (
     base_provenance,
     deshift_and_report,
     format_anomaly_warnings,
+    format_drop_warnings,
 )
-from pakunoda.core.symbol_invariants import SymbolAnomaly
+from pakunoda.core.symbol_invariants import AddressClass, SymbolAnomaly
 
 SHIFT = 0x1A80_0000
 LINK_STEXT = 0xFFFF_FFFF_8100_0000
@@ -135,6 +136,79 @@ class TestDeshiftAndReport:
     def test_a_clean_table_reports_no_anomalies(self) -> None:
         report = deshift_and_report({"_stext": RUNTIME_STEXT}, X86_64Arch(), {})
         assert report.anomalies == ()
+
+
+class TestSymbolClassesOnTheReport:
+    """The de-shift is where the type letters and the addresses meet.
+
+    Classifying here rather than downstream means the anomaly list this report
+    carries and the one the pipeline finally acts on are the same judgement.
+    """
+
+    def test_type_letters_in_the_metadata_reach_the_classes(self) -> None:
+        report = deshift_and_report(
+            {"_stext": RUNTIME_STEXT, "pcpu_hot": 0x100},
+            X86_64Arch(),
+            {"symbol_types": {"_stext": "T", "pcpu_hot": "A"}},
+        )
+
+        assert report.symbol_classes["pcpu_hot"] is AddressClass.PERCPU_OFFSET
+        assert report.symbol_classes["_stext"] is AddressClass.KERNEL_IMAGE
+
+    def test_a_classified_percpu_offset_is_no_longer_an_anomaly(self) -> None:
+        report = deshift_and_report(
+            {"_stext": RUNTIME_STEXT, "pcpu_hot": 0x100},
+            X86_64Arch(),
+            {"symbol_types": {"_stext": "T", "pcpu_hot": "A"}},
+        )
+
+        assert report.anomalies == ()
+
+    def test_a_scan_without_type_letters_behaves_as_before(self) -> None:
+        """Back-compat: no letters means no classes, so the old check stands."""
+        report = deshift_and_report(
+            {"_stext": RUNTIME_STEXT, "pcpu_hot": 0x100}, X86_64Arch(), {}
+        )
+
+        assert report.symbol_classes == {}
+        assert [a.symbol for a in report.anomalies] == ["pcpu_hot"]
+
+    def test_a_non_dict_symbol_types_entry_is_ignored(self) -> None:
+        report = deshift_and_report(
+            {"_stext": RUNTIME_STEXT}, X86_64Arch(), {"symbol_types": "nonsense"}
+        )
+        assert report.symbol_classes == {}
+
+
+class TestFormatDropWarnings:
+    def test_nothing_dropped_produces_no_warnings(self) -> None:
+        assert format_drop_warnings(()) == ()
+
+    def test_the_warning_carries_symbol_class_address_and_range(self) -> None:
+        dropped = (
+            SymbolAnomaly(
+                "init_mm",
+                0xFFFF_0000_C4C3_70C0,
+                "below the kernel-image floor 0xffff800000000000; a static "
+                "kernel symbol cannot be in the linear map",
+                AddressClass.KERNEL_IMAGE,
+            ),
+        )
+        (warning,) = format_drop_warnings(dropped)
+
+        assert warning.startswith("symbol_dropped: init_mm [kernel-image] ")
+        assert "0xffff0000c4c370c0" in warning
+        assert "0xffff800000000000" in warning
+
+    def test_drops_are_capped_with_a_count_like_anomalies(self) -> None:
+        dropped = tuple(
+            SymbolAnomaly(f"s{i}", i, "why", AddressClass.KERNEL_IMAGE)
+            for i in range(25)
+        )
+        out = format_drop_warnings(dropped)
+
+        assert len(out) == 11
+        assert out[-1] == "... and 15 more dropped symbols"
 
 
 class TestFormatAnomalyWarnings:

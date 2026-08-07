@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from pakunoda.core.constants import DTB_SYMBOLS
+from pakunoda.core.constants import DTB_SYMBOLS, VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.isf_flatten import flatten_isf_fields
 
 logger = logging.getLogger(__name__)
@@ -154,8 +154,49 @@ CRITICAL_STRUCTS: tuple[str, ...] = (
     "rb_node",
 )
 
-CRITICAL_SYMBOLS: tuple[str, ...] = (
-    "init_task", "modules", "init_net", "linux_banner",
+# Vol3-required symbols that cannot be asked for unconditionally. The validator
+# is handed an ISF, not an architecture and not a kernel release, so a symbol
+# whose presence depends on either would warn on profiles that are entirely
+# correct. Everything not excluded here is critical, which keeps the two lists
+# defined in terms of each other rather than maintained separately -- the same
+# arrangement TASK_STRUCT_ESSENTIAL_FIELDS uses above.
+
+#: Volatility needs one of these, not all three, and the check for that is
+#: already below.
+_DTB_ALTERNATIVES = frozenset(DTB_SYMBOLS)
+
+#: x86_64 memory-layout symbols. An ARM64 kernel has no such variables.
+_ARCH_SPECIFIC_SYMBOLS = frozenset({
+    "page_offset_base", "vmemmap_base", "vmalloc_base", "idt_table",
+})
+
+#: The printk ring buffer replaced the log_buf cursors in 5.10, so a kernel
+#: carries `prb` or the legacy five and never both.
+_PRINTK_ALTERNATIVES = frozenset({
+    "log_buf", "log_buf_len", "log_first_idx", "log_next_idx", "clear_idx",
+    "prb",
+})
+
+#: Gone from the kernels the corpus covers: the `*_seq_afinfo` tables were
+#: removed in 4.18 and `vmap_area_list` in 6.9.
+_REMOVED_UPSTREAM = frozenset({
+    "tcp4_seq_afinfo", "tcp6_seq_afinfo", "udp4_seq_afinfo", "udp6_seq_afinfo",
+    "vmap_area_list",
+})
+
+_NON_CRITICAL_SYMBOLS = (
+    _DTB_ALTERNATIVES
+    | _ARCH_SPECIFIC_SYMBOLS
+    | _PRINTK_ALTERNATIVES
+    | _REMOVED_UPSTREAM
+)
+
+#: Symbols whose absence is a plugin failure attributable to the profile. This
+#: held four names while `VOL3_REQUIRED_SYMBOLS` held thirty-six, so a profile
+#: could lose `init_mm` -- one of the symbols the "N of 36" figures are counted
+#: over -- and the validator would say nothing about it.
+CRITICAL_SYMBOLS: tuple[str, ...] = tuple(
+    name for name in VOL3_REQUIRED_SYMBOLS if name not in _NON_CRITICAL_SYMBOLS
 )
 
 # Fields without which process enumeration cannot work at all: the structural

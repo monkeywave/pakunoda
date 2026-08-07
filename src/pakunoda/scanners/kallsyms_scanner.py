@@ -67,12 +67,31 @@ class ResolvedBase:
     frame: BaseFrame
 
 
-#: One memoised `_try_decode_symbols` result: the symbols and the provenance of
-#: the base they were resolved against, or None for a table that did not decode.
-#: Caching the pair is what lets a cache hit report its own base -- the earlier
-#: attribute-based version returned before the reset that cleared it, so a hit
-#: carried whatever the previous table had left behind.
-_DecodeCache = dict[int, tuple[dict[str, int], ResolvedBase] | None]
+@dataclass(frozen=True)
+class DecodedTable:
+    """One decoded kallsyms table.
+
+    `symbol_types` carries each emitted symbol's kallsyms type letter. Both
+    decode paths always had the letter in hand and dropped it on the floor,
+    which is why every symbol reached `find_layout_anomalies` looking like an
+    image address -- including the per-CPU offsets that are not addresses at
+    all. Keeping it here is also what Phase 1.7's duplicate-name policy needs.
+    """
+
+    symbols: dict[str, int]
+    symbol_types: dict[str, str]
+    #: None when the decode resolved no base at all. Both production paths do
+    #: resolve one; the case is kept because `_build_kallsyms_result` reports it
+    #: as "unknown" rather than omitting the provenance keys, and silently
+    #: dropping the possibility would make that reporting untestable.
+    base: ResolvedBase | None
+
+
+#: One memoised `_try_decode_symbols` result, or None for a table that did not
+#: decode. Caching the whole result is what lets a cache hit report its own base
+#: -- the earlier attribute-based version returned before the reset that cleared
+#: it, so a hit carried whatever the previous table had left behind.
+_DecodeCache = dict[int, "DecodedTable | None"]
 
 
 # Known kernel symbol names for validation
@@ -185,6 +204,27 @@ def _should_emit_symbol(sym_type: str, sym_name: str) -> bool:
     if _JUNK_SYMBOL_RE.search(sym_name):
         return False
     return True
+
+
+def _emit_decoded_symbols(
+    all_decoded: Sequence[tuple[str, str]], addresses: Sequence[int]
+) -> tuple[dict[str, int], dict[str, str]]:
+    """Pair each emitted symbol with its address and its kallsyms type letter.
+
+    The two decode paths carried identical copies of this loop, each discarding
+    the type letter it had just tested. The letter is the kernel's own statement
+    about what the symbol is, and `core.symbol_invariants` needs it to tell an
+    image address from a per-CPU offset that only looks like a bad one.
+    """
+    symbols: dict[str, int] = {}
+    symbol_types: dict[str, str] = {}
+    for idx, (sym_type, sym_name) in enumerate(all_decoded):
+        if not sym_name or idx >= len(addresses) or addresses[idx] == 0:
+            continue
+        if _should_emit_symbol(sym_type, sym_name):
+            symbols[sym_name] = addresses[idx]
+            symbol_types[sym_name] = sym_type
+    return symbols, symbol_types
 
 
 class KallsymsScanner(Scanner):
@@ -505,12 +545,10 @@ class KallsymsScanner(Scanner):
                 token_index_phys=token_index_phys,
             )
 
-            if decoded and decoded[0]:
-                symbols, resolved_base = decoded
+            if decoded and decoded.symbols:
                 return self._build_kallsyms_result(
-                    token_table_phys, symbols,
+                    token_table_phys, decoded,
                     ["token_index_first", "token_table_backward", "token_index_valid"],
-                    resolved_base,
                 )
 
         return None
@@ -548,18 +586,19 @@ class KallsymsScanner(Scanner):
     def _build_kallsyms_result(
         self,
         offset: int,
-        symbols: dict[str, int],
+        decoded: DecodedTable,
         base_evidence: list[str],
-        base: ResolvedBase | None,
     ) -> ScanResult:
         """Build a ScanResult with standard confidence scoring.
 
-        *base* is threaded in from the decode that produced *symbols*, so the
-        provenance reported here always describes this table. It used to be
-        looked up in a dict keyed by table address, which was correct only
-        because of an ordering invariant held by inspection rather than by
-        construction.
+        The whole `DecodedTable` is threaded in from the decode that produced
+        it, so the provenance reported here always describes this table. The
+        base used to be looked up in a dict keyed by table address, which was
+        correct only because of an ordering invariant held by inspection rather
+        than by construction.
         """
+        symbols = decoded.symbols
+        base = decoded.base
         vol3_found = sum(
             1 for s in symbols if s in VOL3_REQUIRED_SYMBOLS
         )
@@ -578,6 +617,11 @@ class KallsymsScanner(Scanner):
                 "num_symbols": len(symbols),
                 "vol3_symbols_found": vol3_found,
                 "symbols": symbols,
+                # Each symbol's kallsyms type letter, keyed the same way as
+                # `symbols`. `core.symbol_invariants.classify_kallsyms_symbols`
+                # turns these into address classes, which is what stops a
+                # per-CPU offset being judged against the kernel-image floor.
+                "symbol_types": decoded.symbol_types,
                 # Provenance of the addresses above. `base_frame` tells the
                 # pipeline whether a KASLR shift computed from these symbols
                 # is a measurement ("runtime") or an artefact of having
@@ -785,10 +829,9 @@ class KallsymsScanner(Scanner):
                 token_index_phys=token_index_phys,
             )
 
-            if decoded and decoded[0]:
-                symbols, resolved_base = decoded
+            if decoded and decoded.symbols:
                 return self._build_kallsyms_result(
-                    phys_offset, symbols, evidence, resolved_base,
+                    phys_offset, decoded, evidence,
                 )
 
             pos += 1
@@ -1096,7 +1139,7 @@ class KallsymsScanner(Scanner):
         arch: ArchDefinition,
         config: PakunodaConfig,
         token_index_phys: int = 0,
-    ) -> tuple[dict[str, int], ResolvedBase] | None:
+    ) -> DecodedTable | None:
         """Walk backward from token_table to find and decode symbols.
 
         Kernel memory layout varies by version:
@@ -1208,13 +1251,13 @@ class KallsymsScanner(Scanner):
 
                 if reading is not None:
                     addresses, resolved_base = reading
-                    fast_symbols: dict[str, int] = {}
-                    for idx, (sym_type, sym_name) in enumerate(all_decoded):
-                        if sym_name and idx < len(addresses) and addresses[idx] != 0:
-                            if _should_emit_symbol(sym_type, sym_name):
-                                fast_symbols[sym_name] = addresses[idx]
+                    fast_symbols, fast_types = _emit_decoded_symbols(
+                        all_decoded, addresses
+                    )
                     if fast_symbols:
-                        return fast_symbols, resolved_base
+                        return DecodedTable(
+                            fast_symbols, fast_types, resolved_base
+                        )
 
         # Walk backward up to 8 MB looking for num_syms (fallback)
         search_range = min(8 * 1024 * 1024, token_table_phys)
@@ -1383,11 +1426,9 @@ class KallsymsScanner(Scanner):
                             len(all_decoded) - len(addresses),
                         )
 
-                    symbols: dict[str, int] = {}
-                    for idx, (sym_type, sym_name) in enumerate(all_decoded):
-                        if sym_name and idx < len(addresses) and addresses[idx] != 0:
-                            if _should_emit_symbol(sym_type, sym_name):
-                                symbols[sym_name] = addresses[idx]
+                    symbols, symbol_types = _emit_decoded_symbols(
+                        all_decoded, addresses
+                    )
 
                     if not symbols:
                         continue
@@ -1415,8 +1456,11 @@ class KallsymsScanner(Scanner):
                             len(symbols),
                         )
 
-                    cache[token_table_phys] = (symbols, resolved_base)
-                    return symbols, resolved_base
+                    decoded_table = DecodedTable(
+                        symbols, symbol_types, resolved_base
+                    )
+                    cache[token_table_phys] = decoded_table
+                    return decoded_table
 
         cache[token_table_phys] = None
         return None

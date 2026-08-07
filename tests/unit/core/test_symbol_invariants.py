@@ -9,9 +9,13 @@ from __future__ import annotations
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.symbol_invariants import (
+    AddressClass,
+    classify_kallsyms_symbols,
     find_base_disagreements,
     find_layout_anomalies,
     is_plausible_relative_base,
+    omit_anomalous_symbols,
+    percpu_offset_span,
 )
 
 # --- debian-12_6.1.0-28-arm64, as actually emitted -------------------------
@@ -96,6 +100,225 @@ class TestLayoutAnomalies:
             {"zzz": 0, "aaa": 0, "mmm": 0}, AArch64Arch()
         )
         assert [a.symbol for a in anomalies] == ["aaa", "mmm", "zzz"]
+
+
+#: Four of the 355 per-CPU symbols a live `debian-12_6.1.0-28-amd64` run
+#: flagged, with the section-relative offsets `CONFIG_ABSOLUTE_PERCPU` stores
+#: instead of addresses, as measured. Every one is correct and every one was
+#: reported as an anomaly, which is what buried the rest of the run's warnings.
+#: All 355 carry `A`, and nothing else in that run's 81,957 symbols does.
+X86_64_PERCPU = {
+    "x86_cpu_to_apicid": 0x1_9178,
+    "xen_vcpu": 0x1_E0E0,
+    "xfd_state": 0x1_FB20,
+    "xskmap_flush_list": 0x3_0DA0,
+}
+X86_64_PERCPU_TYPES = dict.fromkeys(X86_64_PERCPU, "A")
+
+#: The section end from the same run. It is `A` too, and it sits at exactly the
+#: width it defines.
+X86_64_PERCPU_END = 0x3_4000
+
+
+class TestClassifyKallsymsSymbols:
+    def test_text_and_data_letters_are_kernel_image(self) -> None:
+        symbols = {"a": 0xFFFF_FFFF_8100_0000, "b": 0xFFFF_FFFF_8200_0000}
+        classes = classify_kallsyms_symbols(
+            {"a": "T", "b": "d"}, symbols, X86_64Arch()
+        )
+        assert set(classes.values()) == {AddressClass.KERNEL_IMAGE}
+
+    def test_absolute_percpu_offsets_are_classified_by_letter_and_encoding(
+        self,
+    ) -> None:
+        classes = classify_kallsyms_symbols(
+            X86_64_PERCPU_TYPES, X86_64_PERCPU, X86_64Arch()
+        )
+        assert set(classes.values()) == {AddressClass.PERCPU_OFFSET}
+
+    def test_an_absolute_symbol_that_is_a_kernel_va_is_not_percpu(self) -> None:
+        """`A` says "not an address"; the encoding check is what says per-CPU."""
+        classes = classify_kallsyms_symbols(
+            {"odd": "A"}, {"odd": 0xFFFF_FFFF_8100_0000}, X86_64Arch()
+        )
+        assert classes["odd"] is AddressClass.UNKNOWN
+
+    def test_arm64_has_no_percpu_encoding_so_absolute_stays_unknown(self) -> None:
+        """ARM64 stores per-CPU symbols as real VAs, so `A` means something else."""
+        arch = AArch64Arch()
+        assert not arch.has_absolute_percpu
+        classes = classify_kallsyms_symbols(
+            {"a_sym": "A", "init_mm": "D"},
+            {"a_sym": 0x100, "init_mm": 0xFFFF_8000_098D_C448},
+            arch,
+        )
+        assert classes["a_sym"] is AddressClass.UNKNOWN
+        assert classes["init_mm"] is AddressClass.KERNEL_IMAGE
+
+    def test_a_data_symbol_holding_a_non_va_stays_kernel_image(self) -> None:
+        """The letter is read before the encoding, so a broken `d` stays broken.
+
+        Reading the encoding first would classify any data symbol whose recovery
+        went wrong as a per-CPU offset and excuse it, which is the opposite of
+        the point.
+        """
+        classes = classify_kallsyms_symbols(
+            {"init_mm": "D", "start_kernel": "T"},
+            {"init_mm": 0x100, "start_kernel": 0x100},
+            X86_64Arch(),
+        )
+        assert set(classes.values()) == {AddressClass.KERNEL_IMAGE}
+
+    def test_a_symbol_with_no_address_is_omitted(self) -> None:
+        assert classify_kallsyms_symbols({"gone": "T"}, {}, X86_64Arch()) == {}
+
+
+class TestPercpuOffsetSpan:
+    def test_both_bounds_give_the_section_width(self) -> None:
+        symbols = {"__per_cpu_start": 0, "__per_cpu_end": 0x3_F000}
+        assert percpu_offset_span(symbols) == 0x3_F000
+
+    def test_a_missing_bound_is_no_opinion(self) -> None:
+        """CONFIG_KALLSYMS_ALL=n, and the ARM64 dump in the corpus."""
+        assert percpu_offset_span({"__per_cpu_start": 0}) is None
+        assert percpu_offset_span({}) is None
+
+    def test_an_inverted_pair_is_no_opinion_rather_than_a_negative_width(
+        self,
+    ) -> None:
+        assert percpu_offset_span(
+            {"__per_cpu_start": 0x1000, "__per_cpu_end": 0}
+        ) is None
+
+
+class TestClassAwareLayoutAnomalies:
+    def test_percpu_offsets_are_not_flagged_against_the_image_floor(self) -> None:
+        """The avalanche, in one assertion."""
+        arch = X86_64Arch()
+        assert len(find_layout_anomalies(dict(X86_64_PERCPU), arch)) == 4
+        classes = classify_kallsyms_symbols(
+            X86_64_PERCPU_TYPES, X86_64_PERCPU, arch
+        )
+        assert find_layout_anomalies(
+            dict(X86_64_PERCPU), arch, classes=classes
+        ) == ()
+
+    def test_a_percpu_offset_past_the_section_end_is_flagged(self) -> None:
+        symbols = {
+            "__per_cpu_start": 0,
+            "__per_cpu_end": 0x1000,
+            "xen_vcpu": 0x2_A100,
+        }
+        classes = dict.fromkeys(symbols, AddressClass.PERCPU_OFFSET)
+        (anomaly,) = find_layout_anomalies(
+            symbols, X86_64Arch(), classes=classes
+        )
+        assert anomaly.symbol == "xen_vcpu"
+        assert "per-CPU section" in anomaly.reason
+
+    def test_the_section_end_marker_is_not_flagged_by_its_own_bound(self) -> None:
+        """`__per_cpu_end` sits at exactly the width it defines."""
+        symbols = {"__per_cpu_start": 0, "__per_cpu_end": X86_64_PERCPU_END}
+        classes = dict.fromkeys(symbols, AddressClass.PERCPU_OFFSET)
+        assert find_layout_anomalies(
+            symbols, X86_64Arch(), classes=classes
+        ) == ()
+
+    def test_unknown_never_flags_whatever_the_address(self) -> None:
+        classes = {"nonsense": AddressClass.UNKNOWN}
+        assert find_layout_anomalies(
+            {"nonsense": 0x1}, AArch64Arch(), classes=classes
+        ) == ()
+
+    def test_an_absent_name_defaults_to_kernel_image(self) -> None:
+        """Back-compat: supplying a partial map must not weaken the check."""
+        anomalies = find_layout_anomalies(
+            DEBIAN_12_ARM64, AArch64Arch(), classes={"_stext": AddressClass.KERNEL_IMAGE}
+        )
+        assert [a.symbol for a in anomalies] == ["init_mm"]
+
+    def test_a_physical_address_inside_the_dump_is_not_flagged(self) -> None:
+        """`init_task_comm`, as `init_task_finder` reports it on the ARM64 dump.
+
+        `init_task` is at phys `0x1d5458c80` and "swapper/0\\0" sits `0x778`
+        into the struct. The kernel-image floor is simply not a question that
+        can be asked of that number.
+        """
+        symbols = {"init_task_comm": 0x1D54_593F8}
+        classes = {"init_task_comm": AddressClass.PHYSICAL}
+        assert find_layout_anomalies(
+            symbols, AArch64Arch(), classes=classes,
+            physical_ranges=((0x4000_0000, 0x2_3FFF_FFFF),),
+        ) == ()
+
+    def test_a_physical_address_outside_every_segment_is_flagged(self) -> None:
+        anomalies = find_layout_anomalies(
+            {"init_task_comm": 0x10}, AArch64Arch(),
+            classes={"init_task_comm": AddressClass.PHYSICAL},
+            physical_ranges=((0x4000_0000, 0x2_3FFF_FFFF),),
+        )
+        assert anomalies[0].address_class is AddressClass.PHYSICAL
+        assert "physical range" in anomalies[0].reason
+
+    def test_physical_is_no_opinion_without_ranges(self) -> None:
+        assert find_layout_anomalies(
+            {"init_task_comm": 0x10}, AArch64Arch(),
+            classes={"init_task_comm": AddressClass.PHYSICAL},
+        ) == ()
+
+    def test_a_module_address_is_judged_by_the_same_floor_for_now(self) -> None:
+        """MODULE and KERNEL_IMAGE differ only in a ceiling nothing can supply.
+
+        `_end` is absent from every CONFIG_KALLSYMS_ALL=n kernel in the corpus,
+        so until Phase 1.4's walker the honest bound is the floor alone. Pinned
+        so that the day a ceiling arrives, this test is what has to change.
+        """
+        arch = AArch64Arch()
+        classes = {"a_mod_sym": AddressClass.MODULE}
+        assert find_layout_anomalies(
+            {"a_mod_sym": 0xFFFF_8000_2018_00C8}, arch, classes=classes
+        ) == ()
+        (anomaly,) = find_layout_anomalies(
+            {"a_mod_sym": 0xFFFF_0000_C4C3_70C0}, arch, classes=classes
+        )
+        assert "a module symbol" in anomaly.reason
+
+    def test_the_anomaly_carries_the_class_that_rejected_it(self) -> None:
+        (anomaly,) = find_layout_anomalies(DEBIAN_12_ARM64, AArch64Arch())
+        assert anomaly.address_class is AddressClass.KERNEL_IMAGE
+
+
+class TestOmitAnomalousSymbols:
+    def test_a_classified_violation_is_dropped(self) -> None:
+        symbols = dict(DEBIAN_12_ARM64)
+        anomalies = find_layout_anomalies(symbols, AArch64Arch())
+        kept, dropped = omit_anomalous_symbols(symbols, anomalies)
+        assert "init_mm" not in kept
+        assert len(kept) == len(symbols) - 1
+        assert [a.symbol for a in dropped] == ["init_mm"]
+
+    def test_an_unclassified_anomaly_reports_but_never_deletes(self) -> None:
+        """A two-source disagreement says one of them is wrong, not which."""
+        symbols = {"linux_banner": 0xFFFF_8000_08D6_29B8}
+        anomalies = find_base_disagreements(
+            {"linux_banner": 0xFFFF_8000_08D2_29B8}, symbols
+        )
+        kept, dropped = omit_anomalous_symbols(symbols, anomalies)
+        assert kept == symbols
+        assert dropped == ()
+
+    def test_a_symbol_a_recovery_replaced_is_kept(self) -> None:
+        """The anomaly must still describe the address actually in the table."""
+        stale = find_layout_anomalies(dict(DEBIAN_12_ARM64), AArch64Arch())
+        recovered = dict(DEBIAN_12_ARM64, init_mm=0xFFFF_8000_098D_C448)
+        kept, dropped = omit_anomalous_symbols(recovered, stale)
+        assert kept == recovered
+        assert dropped == ()
+
+    def test_a_clean_table_is_returned_unchanged(self) -> None:
+        kept, dropped = omit_anomalous_symbols(dict(FEDORA_40_AARCH64), ())
+        assert kept == FEDORA_40_AARCH64
+        assert dropped == ()
 
 
 class TestBaseDisagreements:

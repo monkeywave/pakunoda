@@ -1101,7 +1101,18 @@ class TestExecuteWiring:
             # negative number that reached the ISF.
             "pcpu_hot": 0x100,
         }
-        ks = _kallsyms_result(symbols=shifted_symbols)
+        # The letters a real kallsyms table carries. Without them `pcpu_hot`
+        # reads as a kernel-image symbol holding a non-VA, and the layout check
+        # now omits what it rejects -- so the fixture has to state the fact the
+        # kernel states. `A`, absolute, is the letter every one of the 355
+        # per-CPU symbols carries on the measured `debian-12-amd64` run.
+        shifted_types = {
+            "_stext": "T", "init_task": "D", "linux_banner": "R",
+            "pcpu_hot": "A",
+        }
+        ks = _kallsyms_result(
+            symbols=shifted_symbols, symbol_types=shifted_types
+        )
         MockKallsymsScanner.return_value.can_run.return_value = True
         MockKallsymsScanner.return_value.scan.return_value = [ks]
 
@@ -1120,6 +1131,74 @@ class TestExecuteWiring:
         assert gen_symbols["init_task"] == 0xFFFF_FFFF_8200_0000
         assert gen_symbols["pcpu_hot"] == 0x100
         assert all(value >= 0 for value in gen_symbols.values())
+        assert not any("symbol_dropped" in w for w in result.warnings)
+
+    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_FFFF_8100_0000)
+    @patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None)
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_a_symbol_violating_its_class_is_omitted_not_emitted(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+        MockSynthInitTask: MagicMock,
+        MockComputeBannerVA: MagicMock,
+    ) -> None:
+        """A data symbol in the direct map is a recovery failure, not a layout.
+
+        The same `d`/`D` letter that exempts a per-CPU offset convicts this one:
+        the address is a kernel VA, so the per-CPU encoding does not apply, and
+        it is below the image floor, where a statically linked symbol cannot be.
+        Emitting it would have Volatility read garbage through `init_mm`.
+        """
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = [_btf_result()]
+        MockBTFParser.return_value.parse.return_value = _mock_type_table()
+
+        symbols = {
+            "_stext": 0xFFFF_FFFF_8100_0000,
+            "init_task": 0xFFFF_FFFF_8200_0000,
+            # A direct-map slab address, well below the x86_64 image floor.
+            "init_mm": 0xFFFF_8881_0BC3_70C0,
+        }
+        types = {"_stext": "T", "init_task": "D", "init_mm": "D"}
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [
+            _kallsyms_result(symbols=symbols, symbol_types=types)
+        ]
+
+        MockISFGenerator.return_value.generate.return_value = _mock_type_store()
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        pipeline = Pipeline()
+        result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.success
+        gen_symbols = MockISFGenerator.call_args.kwargs.get("symbols")
+        assert "init_mm" not in gen_symbols
+        assert gen_symbols["init_task"] == 0xFFFF_FFFF_8200_0000
+
+        (drop,) = [w for w in result.warnings if w.startswith("symbol_dropped")]
+        assert "init_mm" in drop
+        assert "[kernel-image]" in drop
+        assert "0xffff88810bc370c0" in drop
+        assert "0xffffffff80000000" in drop
 
     @patch("pakunoda.research.runner.run_research")
     @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_0000_0000_0000)

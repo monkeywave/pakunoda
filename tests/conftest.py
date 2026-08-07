@@ -150,8 +150,17 @@ def btf_result(offset: int = 0x100_0000, confidence: float = 0.85) -> ScanResult
 def kallsyms_result(
     offset: int = 0x200_0000,
     symbols: dict[str, int] | None = None,
+    symbol_types: dict[str, str] | None = None,
 ) -> ScanResult:
-    """Create a minimal kallsyms ScanResult."""
+    """Create a minimal kallsyms ScanResult.
+
+    *symbol_types* carries the kallsyms type letters a real scan now reports.
+    Omitted by default, and then the key is absent rather than empty, so the
+    pipeline classifies every symbol as KERNEL_IMAGE -- the behaviour before
+    address classes existed. Tests that model a class other than that one, such
+    as a `CONFIG_ABSOLUTE_PERCPU` offset, must pass the letters explicitly,
+    because that is what the kernel's own table would have supplied.
+    """
     if symbols is None:
         symbols = {
             "_stext": 0xFFFF_FFFF_8100_0000,
@@ -159,6 +168,9 @@ def kallsyms_result(
             "modules": 0xFFFF_FFFF_8300_0000,
             "linux_banner": 0xFFFF_FFFF_8400_0000,
         }
+    metadata: dict[str, Any] = {"symbols": symbols}
+    if symbol_types is not None:
+        metadata["symbol_types"] = symbol_types
     return ScanResult(
         offset=offset,
         scanner_name="kallsyms",
@@ -166,7 +178,7 @@ def kallsyms_result(
         evidence=("token_table_valid",),
         artifact_type="kallsyms",
         data=None,
-        metadata={"symbols": symbols},
+        metadata=metadata,
     )
 
 

@@ -25,6 +25,7 @@ from pakunoda.scanners.kallsyms_scanner import (
     _SLOW_PATH_CHUNK_BYTES,
     _SLOW_PATH_OVERLAP_BYTES,
     _SLOW_PATH_STEP_BYTES,
+    DecodedTable,
     KallsymsScanner,
     ResolvedBase,
     _has_kernel_sized_kallsyms,
@@ -731,7 +732,7 @@ class TestBaseProvenanceInMetadata:
         )
 
         result = scanner._build_kallsyms_result(
-            0x1000, {"init_task": 1}, [], base
+            0x1000, DecodedTable({"init_task": 1}, {"init_task": "D"}, base), []
         )
 
         assert result.metadata["relative_base"] == POST_6_6_BASE
@@ -742,9 +743,29 @@ class TestBaseProvenanceInMetadata:
     def test_unknown_base_is_reported_as_unknown_not_omitted(self) -> None:
         """A decode that resolved no base must say so, not omit the keys."""
         scanner = KallsymsScanner()
-        result = scanner._build_kallsyms_result(0x1000, {"init_task": 1}, [], None)
+        result = scanner._build_kallsyms_result(
+            0x1000, DecodedTable({"init_task": 1}, {"init_task": "D"}, None), []
+        )
         assert result.metadata["relative_base"] is None
         assert result.metadata["base_frame"] == "unknown"
+
+    def test_metadata_carries_the_type_letters_beside_the_symbols(self) -> None:
+        """The classification source the two decode paths used to discard.
+
+        Without the letters every symbol reaches `find_layout_anomalies` looking
+        like a kernel-image address, including the per-CPU offsets that are not
+        addresses at all.
+        """
+        scanner = KallsymsScanner()
+        decoded = DecodedTable(
+            {"init_task": 1, "pcpu_hot": 0x100},
+            {"init_task": "D", "pcpu_hot": "d"},
+            None,
+        )
+        result = scanner._build_kallsyms_result(0x1000, decoded, [])
+        assert result.metadata["symbol_types"] == {
+            "init_task": "D", "pcpu_hot": "d",
+        }
 
     def test_a_later_decode_cannot_steal_an_earlier_table_s_provenance(
         self,
@@ -766,10 +787,10 @@ class TestBaseProvenanceInMetadata:
         )
 
         first = scanner._build_kallsyms_result(
-            0x1000, {"a": 1}, [], runtime_base
+            0x1000, DecodedTable({"a": 1}, {"a": "T"}, runtime_base), []
         )
         second = scanner._build_kallsyms_result(
-            0x2000, {"b": 2}, [], link_base
+            0x2000, DecodedTable({"b": 2}, {"b": "T"}, link_base), []
         )
 
         assert first.metadata["relative_base"] == POST_6_6_BASE

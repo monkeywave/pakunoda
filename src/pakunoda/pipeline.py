@@ -30,10 +30,18 @@ from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts, select_vmcoreinfo
 from pakunoda.core.constants import MAX_BANNER_HINTS_PER_VERSION, PRODUCER_NAME
-from pakunoda.core.deshift import apply_report, base_provenance, deshift_and_report
+from pakunoda.core.deshift import (
+    apply_report,
+    base_provenance,
+    deshift_and_report,
+    format_anomaly_warnings,
+    format_drop_warnings,
+)
 from pakunoda.core.symbol_invariants import (
+    AddressClass,
     find_base_disagreements,
     find_layout_anomalies,
+    omit_anomalous_symbols,
 )
 from pakunoda.data_symbols import synthesize_data_symbols
 from pakunoda.errors import (
@@ -64,6 +72,20 @@ from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
 from pakunoda.scanners.vmcoreinfo_scanner import VMCoreinfoScanner
 
 logger = logging.getLogger(__name__)
+
+#: Research-discovered symbols that name a physical address rather than a
+#: virtual one. `research.structural.init_task_finder` reports where in the dump
+#: it found "swapper/0", which is a file-frame location, so the kernel-image
+#: floor is not a question that can be asked of it. It is the only such producer,
+#: and one named entry here beats a field on `ResearchResult` for one case.
+_PHYSICAL_RESEARCH_SYMBOLS = frozenset({"init_task_comm"})
+
+
+def _research_symbol_class(name: str) -> AddressClass:
+    """Return the address class of a research-discovered symbol."""
+    if name in _PHYSICAL_RESEARCH_SYMBOLS:
+        return AddressClass.PHYSICAL
+    return AddressClass.KERNEL_IMAGE
 
 
 @dataclass
@@ -431,6 +453,14 @@ class Pipeline:
             # it's a much stronger anchor.
             btf_phys_hints = [sr.offset for sr in btf_results]
             symbols: dict[str, int] = {}
+            # What kind of address each symbol carries, accumulated alongside
+            # `symbols` by the producers that know something the default does
+            # not. An absent name reads as KERNEL_IMAGE, which is correct for
+            # every synthesis path below -- they all recover statically linked
+            # symbols -- so only kallsyms, which also carries per-CPU offsets and
+            # absolute symbols, and the research merge, which reports one
+            # physical address, need to write here.
+            symbol_classes: dict[str, AddressClass] = {}
             kaslr_shift = 0
             kallsyms_results: list[ScanResult] = []
             t0 = time.monotonic()
@@ -477,6 +507,7 @@ class Pipeline:
                                 )
                                 apply_report(result, report)
                                 symbols = report.symbols
+                                symbol_classes.update(report.symbol_classes)
                                 kaslr_shift = report.kaslr_shift
                     else:
                         result.warnings.append(
@@ -537,6 +568,9 @@ class Pipeline:
                         for sym_name, sym_addr in r.discovered_symbols.items():
                             if sym_name not in symbols:
                                 symbols[sym_name] = sym_addr
+                                symbol_classes[sym_name] = _research_symbol_class(
+                                    sym_name
+                                )
                                 logger.info(
                                     "Research discovered symbol: %s = %#x",
                                     sym_name, sym_addr,
@@ -658,14 +692,35 @@ class Pipeline:
                 )
                 symbols["linux_banner"] = banner_va
 
-            # Step 5.9: Check the assembled table against the architecture's
-            # memory layout. A uniform base error is invisible from inside the
-            # profile, but an address in the linear map is not: it means a
-            # recovery path returned a heap object instead of a static symbol.
+            # Step 5.9: Check the assembled table against the layout each
+            # symbol's own class implies. A uniform base error is invisible from
+            # inside the profile, but an address in the linear map is not: it
+            # means a recovery path returned a heap object instead of a static
+            # symbol. Asking that question of every symbol alike is what flagged
+            # a few hundred correct per-CPU offsets on x86_64; the classes
+            # accumulated above are what make the question specific enough to
+            # act on.
             assert arch is not None
-            for anomaly in find_layout_anomalies(symbols, arch):
-                result.warnings.append(f"Symbol layout anomaly: {anomaly}")
-                logger.warning("Symbol layout anomaly: %s", anomaly)
+            anomalies = find_layout_anomalies(
+                symbols,
+                arch,
+                classes=symbol_classes,
+                physical_ranges=tuple(dump.format.physical_ranges()),
+            )
+            for warning in format_anomaly_warnings(anomalies):
+                result.warnings.append(warning)
+                logger.warning("%s", warning)
+
+            # Omit rather than emit. This is the last point at which the whole
+            # symbol table and the architecture exist together, and every
+            # recovery has already had its turn, so a symbol still violating its
+            # class's range here is one that nothing replaced. Anomalies with no
+            # class are reported above and kept: "one of these two sources is
+            # wrong" does not say which, and is no grounds for deleting either.
+            symbols, dropped = omit_anomalous_symbols(symbols, anomalies)
+            for warning in format_drop_warnings(dropped):
+                result.warnings.append(warning)
+                logger.warning("%s", warning)
 
             # Step 6: Generate ISF (arch guaranteed non-None by _discovery_wave)
             t0 = time.monotonic()
