@@ -5,10 +5,23 @@ import logging
 import struct
 from typing import TYPE_CHECKING
 
+from pakunoda.core.translate import (
+    AARCH64_LINEAR_MAP_HI,
+    AARCH64_LINEAR_MAP_LO,
+    X86_64_DIRECT_MAP_HI,
+    X86_64_DIRECT_MAP_LO,
+    X86_64_START_KERNEL_MAP,
+    translate_va_to_pa,
+)
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchMode, ResearchResult
 
 if TYPE_CHECKING:
     from pakunoda.research.base import ResearchContext
+
+__all__ = [
+    "DirectMappingCalibrator",
+    "translate_va_to_pa",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -113,80 +126,29 @@ class DirectMappingCalibrator(ResearchAlgorithmBase):
         )]
 
 
-# Architecture-specific VA ranges (module-level constants to avoid duplication)
-# Pre-4.15 kernels used fixed PAGE_OFFSET = 0xFFFF_8800_0000_0000.
-# Post-4.15 with CONFIG_RANDOMIZE_MEMORY: page_offset_base can range from
-# 0xFFFF_8800... to 0xFFFF_C880... The low bound must include the pre-4.15
-# constant to support CentOS 7 / RHEL 7 (kernel 3.10).
-_X86_64_DIRECT_MAP_LO = 0xFFFF_8800_0000_0000
-_X86_64_DIRECT_MAP_HI = 0xFFFF_C87F_FFFF_FFFF
-_X86_64_START_KERNEL_MAP = 0xFFFF_FFFF_8000_0000
+# Architecture VA ranges and the translation itself now live in
+# `pakunoda.core.translate`, which serves this module, `data_symbols` and
+# `profile_probe` from one implementation instead of three that disagreed.
+# The names are re-exported rather than removed: they are the public surface
+# this module has had since the algorithm was written, and `_get_direct_map_range`
+# is what `_execute` above calls.
+_X86_64_DIRECT_MAP_LO = X86_64_DIRECT_MAP_LO
+_X86_64_DIRECT_MAP_HI = X86_64_DIRECT_MAP_HI
+_X86_64_START_KERNEL_MAP = X86_64_START_KERNEL_MAP
 _X86_64_TEXT_MAP_HI = 0xFFFF_FFFF_FFFF_FFFF
 
-_AARCH64_LINEAR_MAP_LO = 0xFFFF_0000_0000_0000
-_AARCH64_LINEAR_MAP_HI = 0xFFFF_7FFF_FFFF_FFFF
+_AARCH64_LINEAR_MAP_LO = AARCH64_LINEAR_MAP_LO
+_AARCH64_LINEAR_MAP_HI = AARCH64_LINEAR_MAP_HI
 
 
 def _get_direct_map_range(arch_name: str) -> tuple[int, int] | None:
-    """Return the direct-map VA range for the given architecture."""
-    if arch_name == "x86_64":
-        return (_X86_64_DIRECT_MAP_LO, _X86_64_DIRECT_MAP_HI)
-    elif arch_name == "aarch64":
-        return (_AARCH64_LINEAR_MAP_LO, _AARCH64_LINEAR_MAP_HI)
-    return None
+    """Return the direct-map VA range for the given architecture.
 
-
-def translate_va_to_pa(
-    va: int,
-    page_offset_base: int,
-    arch_name: str = "x86_64",
-    phys_base: int = 0,
-) -> int | None:
-    """Translate a kernel virtual address to a physical address.
-
-    Handles two distinct mapping regions on x86_64:
-    - Direct mapping: phys = va - page_offset_base
-    - Kernel text/data mapping: phys = va - __START_KERNEL_map + phys_base
-
-    init_task and other statically allocated kernel variables live in the
-    text mapping (.data section), NOT the direct mapping. Using
-    page_offset_base alone gives wrong results for these symbols.
-
-    Args:
-        va: Kernel virtual address to translate.
-        page_offset_base: Direct mapping base (from kallsyms or calibration).
-        arch_name: Architecture name ("x86_64" or "aarch64").
-        phys_base: Physical base for text mapping (x86_64 only, from
-            kallsyms ``phys_base`` symbol or KASLR de-shifting).
-
-    Returns:
-        Physical address, or None if the VA is outside known regions.
+    Reads the range off the `ArchDefinition` rather than branching on the
+    name, so a new architecture becomes a new `ArchDefinition` and this stays
+    untouched. None means the architecture does not model a linear map.
     """
-    if arch_name == "x86_64":
-        return _translate_x86_64(va, page_offset_base, phys_base)
-    elif arch_name == "aarch64":
-        return _translate_aarch64(va, page_offset_base)
-    return None
+    from pakunoda.arch.registry import get_arch
 
-
-def _translate_x86_64(
-    va: int, page_offset_base: int, phys_base: int
-) -> int | None:
-    """x86_64 VA-to-PA with dual mapping support."""
-    if _X86_64_START_KERNEL_MAP <= va <= _X86_64_TEXT_MAP_HI:
-        # Kernel text/data mapping (statically linked symbols)
-        pa = va - _X86_64_START_KERNEL_MAP + phys_base
-        return pa if pa >= 0 else None
-    if _X86_64_DIRECT_MAP_LO <= va <= _X86_64_DIRECT_MAP_HI:
-        # Direct mapping (slab allocations, most runtime data)
-        pa = va - page_offset_base
-        return pa if pa >= 0 else None
-    return None
-
-
-def _translate_aarch64(va: int, page_offset_base: int) -> int | None:
-    """aarch64 VA-to-PA via linear map."""
-    if va >= _AARCH64_LINEAR_MAP_LO:
-        pa = va - page_offset_base
-        return pa if pa >= 0 else None
-    return None
+    arch = get_arch(arch_name)
+    return None if arch is None else arch.linear_map_va_range

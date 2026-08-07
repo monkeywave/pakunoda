@@ -8,7 +8,7 @@ silently:
 
 * A symbol whose address contradicts the architecture's memory layout. On ARM64
   the static kernel symbols live at or above the kernel-image floor, well above
-  the linear map; ``init_mm`` was emitted as ``0xffff0000c4c370c0``, a linear-map
+  the linear map; ``init_mm`` was emitted as ``0xffff0000c4bf70c0``, a linear-map
   slab address, because a pointer-following fallback returned a user
   ``mm_struct``.
 * Two recovery paths disagreeing about the same symbol. Symbols decoded from

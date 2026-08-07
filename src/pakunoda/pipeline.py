@@ -28,6 +28,7 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.type_store import TypeStore
+from pakunoda.core.vmcoreinfo import VMCoreinfoFacts, select_vmcoreinfo
 from pakunoda.core.constants import MAX_BANNER_HINTS_PER_VERSION, PRODUCER_NAME
 from pakunoda.core.deshift import apply_report, base_provenance, deshift_and_report
 from pakunoda.core.symbol_invariants import (
@@ -60,6 +61,7 @@ from pakunoda.scanners.btf_scanner import BTFScanner
 from pakunoda.scanners.dtb_scanner import DTBScanner
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
+from pakunoda.scanners.vmcoreinfo_scanner import VMCoreinfoScanner
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +82,12 @@ class PipelineResult:
     errors: list[str] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: The accepted vmcoreinfo note, when one was found and cross-validated.
+    #: Carries the layout constants -- ``kimage_voffset``, ``PHYS_OFFSET``,
+    #: ``VA_BITS``, ``pgtable_l5_enabled``, the module and vmalloc bounds --
+    #: that the translation layer otherwise infers from init_task or guesses
+    #: from the dump's physical extents.
+    vmcoreinfo: VMCoreinfoFacts | None = None
 
 
 #: ``metadata.producer`` key naming how the emitted profile was obtained.
@@ -479,6 +487,17 @@ class Pipeline:
                 logger.warning("Kallsyms failed: %s", e)
             result.timings["kallsyms"] = time.monotonic() - t0
 
+            # Step 5.4b: consult the note the kernel wrote about itself.
+            #
+            # Runs only when kallsyms left required symbols missing. That is a
+            # cost decision, not a correctness one: the note's location is
+            # unbounded -- measured 3.2 GB into an 8.5 GB dump -- so finding it
+            # costs a full-dump scan at ~14 s, against a 2.7 s headline for the
+            # BTF fast path. A kernel whose kallsyms already answered
+            # everything has nothing to gain from paying that.
+            if arch is not None:
+                self._merge_vmcoreinfo(result, dump, arch, config, symbols)
+
             # Step 5.5 (A10): Revalidate banner against BTF/kallsyms anchors.
             # On ARM64 or when stale banners are in page cache, the
             # highest-confidence banner may be >128 MB from .rodata
@@ -574,9 +593,18 @@ class Pipeline:
                     synthesis_warnings: list[str] = []
                     data_syms = synthesize_data_symbols(
                         dump, arch, init_task_result, kaslr_shift, btf_table,
-                        warning_sink=(
-                            synthesis_warnings if "modules" in needed else None
-                        ),
+                        warning_sink=synthesis_warnings,
+                        # Which refusals are worth reporting depends on what the
+                        # caller was missing, and only the caller knows that.
+                        # Passing the set beats gating the sink itself, which
+                        # silenced every refusal to suppress one of them.
+                        needed=needed,
+                        # The kernel's own `kimage_voffset` and `PHYS_OFFSET`
+                        # beat the ones inferred from init_task and from the
+                        # dump's physical extents, and its module/vmalloc
+                        # bounds are what let the translator recognise an
+                        # address it must decline rather than mistranslate.
+                        vmcoreinfo=result.vmcoreinfo,
                     )
                     result.warnings.extend(synthesis_warnings)
                     # The two halves are based independently: kallsyms symbols
@@ -737,6 +765,80 @@ class Pipeline:
             )
 
         return arch
+
+    @staticmethod
+    def _merge_vmcoreinfo(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        symbols: dict[str, int],
+    ) -> None:
+        """Find, validate and merge the kernel's own vmcoreinfo note.
+
+        Mutates *symbols* in place, filling gaps only -- kallsyms outranks the
+        note wherever both speak, because kallsyms is the table Volatility's
+        own tooling is calibrated against and a silent override would make the
+        two halves of the profile disagree invisibly.
+
+        Records the note on *result* whether or not it contributed a symbol:
+        its ``NUMBER()`` constants are the point, and a note that adds nothing
+        to the symbol table can still be the only thing in the dump that states
+        ``VA_BITS``, ``PHYS_OFFSET`` or whether LA57 is on.
+        """
+        from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
+
+        missing = [name for name in VOL3_REQUIRED_SYMBOLS if name not in symbols]
+        if not missing:
+            return
+
+        t0 = time.monotonic()
+        try:
+            scanner = VMCoreinfoScanner()
+            if not scanner.can_run(dump, arch):
+                return
+            candidates = scanner.scan(dump, arch, config)
+        except PakunodaError as exc:
+            result.warnings.append(f"Vmcoreinfo scan failed: {exc}")
+            logger.warning("Vmcoreinfo scan failed: %s", exc)
+            return
+        finally:
+            result.timings["vmcoreinfo"] = time.monotonic() - t0
+
+        result.scan_results.extend(candidates)
+        facts, rejections = select_vmcoreinfo(
+            candidates,
+            arch=arch,
+            kernel_release=result.kernel_version or "",
+            kallsyms_symbols=symbols,
+        )
+        # Surfaced rather than logged away: a note that is plainly present in
+        # the dump and still unused is the kind of thing a reader will ask
+        # about, and the reason is always specific enough to state.
+        for rejection in rejections:
+            result.warnings.append(f"Vmcoreinfo rejected: {rejection}")
+            logger.info("Vmcoreinfo rejected: %s", rejection)
+
+        if facts is None:
+            return
+        result.vmcoreinfo = facts
+
+        if not facts.cross_validated:
+            result.warnings.append(
+                "Vmcoreinfo accepted on its OSRELEASE alone: it shares no "
+                "symbol with kallsyms, so its KASLR frame is unconfirmed."
+            )
+
+        adopted = [
+            name for name, address in facts.symbols.items() if name not in symbols
+        ]
+        for name in adopted:
+            symbols[name] = facts.symbols[name]
+        if adopted:
+            logger.info(
+                "Adopted %d symbols from vmcoreinfo: %s",
+                len(adopted), ", ".join(sorted(adopted)[:10]),
+            )
 
     @staticmethod
     def _report_base_frame(

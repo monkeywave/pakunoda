@@ -84,6 +84,26 @@ class X86_64Arch(ArchDefinition):
         return (0xFF00_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
     @property
+    def linear_map_va_range(self) -> tuple[int, int] | None:
+        """Direct map, wide enough for `CONFIG_RANDOMIZE_MEMORY` and pre-4.15.
+
+        The low bound is the pre-4.15 fixed `PAGE_OFFSET`, not the post-4.15
+        default, so CentOS 7 / RHEL 7 (kernel 3.10) is covered -- the pre-BTF
+        case the profile gate most needs to protect.
+        """
+        from pakunoda.core.translate import (
+            X86_64_DIRECT_MAP_HI,
+            X86_64_DIRECT_MAP_LO,
+        )
+
+        return (X86_64_DIRECT_MAP_LO, X86_64_DIRECT_MAP_HI)
+
+    @property
+    def default_linear_map_base(self) -> int | None:
+        """`page_offset_base` as linked. Randomised at 1 GiB granularity at boot."""
+        return 0xFFFF_8880_0000_0000
+
+    @property
     def default_stext(self) -> int:
         """Default _stext virtual address without KASLR.
 

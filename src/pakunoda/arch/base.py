@@ -148,6 +148,44 @@ class ArchDefinition(ABC):
         return self.kernel_text_vaddr_range[0]
 
     @property
+    def kernel_image_va_span(self) -> int:
+        """How far above `kernel_image_va_floor` the kernel image can reach.
+
+        Bounds the image so an address past it can be recognised as vmalloc
+        rather than translated with the image delta. `_end` would answer this
+        exactly, but it is a data symbol and `CONFIG_KALLSYMS_ALL=n` kernels do
+        not carry it -- on the one dump that needs this, the highest recovered
+        text symbol sits *below* both `modules` and `module_kset`, so it cannot
+        serve as a ceiling either.
+
+        Defaults to the width of the text range, which is exactly right
+        wherever that range describes the image and nothing else.
+        """
+        low, high = self.kernel_text_vaddr_range
+        return high - low
+
+    @property
+    def linear_map_va_range(self) -> tuple[int, int] | None:
+        """Inclusive VA bounds of the linear/direct map, or None if unmodelled.
+
+        None means "this architecture does not describe a separate linear map",
+        which makes translation decline rather than fall through to the image
+        delta -- the fall-through being the defect that let an x86_64
+        direct-map pointer take the kernel-image path.
+        """
+        return None
+
+    @property
+    def default_linear_map_base(self) -> int | None:
+        """Link-time VA the linear map starts at, before `CONFIG_RANDOMIZE_MEMORY`.
+
+        A default, not a measurement: on x86_64 `page_offset_base` is
+        randomised independently of the kernel text, so a caller that can read
+        the running value must prefer it.
+        """
+        return None
+
+    @property
     def default_stext(self) -> int:
         """Default _stext virtual address without KASLR.
 

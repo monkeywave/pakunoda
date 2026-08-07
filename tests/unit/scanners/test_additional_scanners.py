@@ -146,15 +146,27 @@ class TestVMCoreinfoScanner:
             path.unlink()
 
     def test_surfaces_phys_base_and_page_offset_base(self) -> None:
-        """A8: phys_base and page_offset_base SYMBOL() entries get dedicated fields.
+        """A8, corrected: phys_base comes from NUMBER(), page_offset_base is an address.
 
-        Both are KASLR-randomized independently (phys_base = text mapping,
-        page_offset_base = direct mapping). Consumers need a clean read path.
+        A8 read both out of the ``SYMBOL()`` dict. Measured against the corpus,
+        that was wrong in two different ways and the original form of this test
+        could only pass on input no kernel produces.
+
+        ``phys_base`` is emitted as ``VMCOREINFO_NUMBER(phys_base)`` -- decimal,
+        under ``NUMBER()``. The literal ``SYMBOL(phys_base)`` occurs in no dump
+        in the corpus, so the branch this test used to cover was unreachable.
+
+        ``page_offset_base`` really is a ``VMCOREINFO_SYMBOL``, which is exactly
+        why it must not be surfaced as a direct-map base: the value is the
+        address of the variable, and the base is what is stored there. It is
+        published under a name that says so, for a consumer holding the dump.
+
+        The values below are the ones measured on ``debian-12-amd64``.
         """
         vmcoreinfo = (
-            b"OSRELEASE=6.8.0-106-generic\n"
+            b"OSRELEASE=6.1.0-44-cloud-amd64\n"
             b"PAGESIZE=4096\n"
-            b"SYMBOL(phys_base)=1c000000\n"
+            b"NUMBER(phys_base)=9072279552\n"
             b"SYMBOL(page_offset_base)=ffff888000000000\n"
             b"SYMBOL(init_task)=ffffffff83c00000\n"
         )
@@ -166,13 +178,73 @@ class TestVMCoreinfoScanner:
                 results = scanner.scan(dump, None, PakunodaConfig())
                 assert len(results) >= 1
                 r = results[0]
-                assert r.metadata.get("phys_base") == 0x1C000000
+                assert r.metadata.get("phys_base") == 9072279552
+                assert "phys_base_found" in r.evidence
                 assert (
-                    r.metadata.get("page_offset_base")
+                    r.metadata.get("page_offset_base_symbol_va")
                     == 0xFFFF888000000000
                 )
-                assert "phys_base_found" in r.evidence
-                assert "page_offset_base_found" in r.evidence
+                assert "page_offset_base_symbol_found" in r.evidence
+                # The trap the rename exists to prevent: nothing may hand a
+                # consumer the variable's address under the base's name.
+                assert "page_offset_base" not in r.metadata
+        finally:
+            path.unlink()
+
+    def test_number_values_parse_in_every_radix_the_kernel_uses(self) -> None:
+        """NUMBER() is mixed-radix and signed; KERNELOFFSET is bare hex.
+
+        All five forms below appear together in a single real note. A parser
+        that assumes one radix silently mis-reads the others, and reading
+        ``KERNELOFFSET=40000`` as decimal would put the KASLR shift out by a
+        factor of six.
+        """
+        vmcoreinfo = (
+            b"OSRELEASE=6.1.0-44-cloud-arm64\n"
+            b"NUMBER(MODULES_VADDR)=0xffff800000000000\n"
+            b"NUMBER(VA_BITS)=48\n"
+            b"NUMBER(PAGE_BUDDY_MAPCOUNT_VALUE)=-129\n"
+            b"NUMBER(phys_base)=9072279552\n"
+            b"KERNELOFFSET=40000\n"
+        )
+        data = b"\x00" * 64 + vmcoreinfo + b"\x00" * 64
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                results = VMCoreinfoScanner().scan(dump, None, PakunodaConfig())
+                assert len(results) >= 1
+                numbers = results[0].metadata["numbers"]
+                assert numbers["MODULES_VADDR"] == 0xFFFF800000000000
+                assert numbers["VA_BITS"] == 48
+                assert numbers["PAGE_BUDDY_MAPCOUNT_VALUE"] == -129
+                assert numbers["phys_base"] == 9072279552
+                assert results[0].metadata["kernel_offset"] == 0x40000
+        finally:
+            path.unlink()
+
+    def test_a_neighbouring_buffer_cannot_contribute_symbols(self) -> None:
+        """The note stops at its NUL terminator, not at the end of the read.
+
+        Reads are generous (16 KB) because notes vary in length, so whatever
+        the page allocator placed after the terminator is inside the read. The
+        old code deleted every NUL from the buffer before parsing, which
+        spliced that neighbour into the note; here the neighbour carries a
+        ``SYMBOL()`` line from a different kernel and must not appear.
+        """
+        note = (
+            b"OSRELEASE=6.1.0-44-cloud-arm64\n"
+            b"SYMBOL(init_uts_ns)=ffff8000099f0180\n"
+        )
+        neighbour = b"SYMBOL(init_uts_ns)=dead000000000000\n"
+        data = b"\x00" * 64 + note + b"\x00" + neighbour + b"\x00" * 64
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                results = VMCoreinfoScanner().scan(dump, None, PakunodaConfig())
+                assert len(results) >= 1
+                assert results[0].metadata["symbols"] == {
+                    "init_uts_ns": 0xFFFF8000099F0180
+                }
         finally:
             path.unlink()
 

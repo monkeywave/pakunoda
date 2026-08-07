@@ -17,8 +17,11 @@ caller, and the one case where it must stay silent.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
@@ -154,10 +157,19 @@ class TestPipelineSurfacesTheDecision:
 
     @staticmethod
     def _decline(
-        *_args: Any, warning_sink: list[str] | None = None, **_kwargs: Any
+        *_args: Any,
+        warning_sink: list[str] | None = None,
+        needed: Collection[str] | None = None,
+        **_kwargs: Any,
     ) -> dict[str, int]:
-        """Stand in for a synthesis whose ``modules`` scan declined."""
-        if warning_sink is not None:
+        """Stand in for a synthesis whose ``modules`` scan declined.
+
+        Honours *needed* because the real function does. The decision moved
+        into the callee when `init_mm` gained a withdrawal warning of its own:
+        gating in `_execute` meant suppressing one refusal by passing no sink
+        at all, which suppressed every other refusal with it.
+        """
+        if warning_sink is not None and (needed is None or "modules" in needed):
             warning_sink.append(MODULES_WITHHELD_WARNING)
         return {"init_files": 0xFFFF_FFFF_8400_0000}
 

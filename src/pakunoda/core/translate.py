@@ -1,0 +1,277 @@
+"""One kernel virtual-to-physical translation, shared by everything that needs it.
+
+Four implementations of this existed. They disagreed, and two of them were
+wrong in mirror-image ways:
+
+* ``data_symbols._va_to_phys`` branched on ARM64 literals under a guard that
+  only tested ``pointer_size == 8``. On x86_64 every genuine kernel VA sits at
+  or above the ARM64 linear-map ceiling, so the linear branch never fired and a
+  direct-map pointer such as ``0xffff8880_00000000`` silently took the
+  kernel-image delta -- the wrong translation, reachable whenever
+  ``CONFIG_KALLSYMS_ALL=n`` sends the pipeline down the synthesis route.
+* ``research.structural.direct_mapping._translate_aarch64`` had the opposite
+  hole: no upper bound and no kernel-image regime, so any address above the
+  linear map was translated as though it were inside it.
+* ``profile_probe`` carried its own copy of the x86_64 direct-map bounds.
+* ``direct_mapping._translate_x86_64`` was the one that got its architecture
+  right, and it is the implementation this module generalises.
+
+The generalisation is the point. Those three keyed their behaviour on
+``arch.name`` string comparisons; :class:`VirtualTranslator` reads ranges off
+:class:`~pakunoda.arch.base.ArchDefinition` instead, so adding an architecture
+means adding an ``ArchDefinition``, not editing a translator.
+
+Three regimes are modelled, and the third matters as much as the first two.
+``VMALLOC`` is recognised and then declined: ``struct module`` lives in the
+module's own vmalloc allocation, and returning a plausible-looking wrong
+address for it is what previously made Volatility walk the ``ftrace_events``
+chain and report 1293 trace events as loaded modules. A caller that gets
+``None`` knows it cannot reach the object; a caller that gets a number believes
+it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pakunoda.arch.base import ArchDefinition
+
+#: Pre-4.15 x86_64 used a fixed ``PAGE_OFFSET``; post-4.15 with
+#: ``CONFIG_RANDOMIZE_MEMORY`` the base is randomised upward at 1 GiB
+#: granularity. The low bound is the pre-4.15 constant so that CentOS 7 /
+#: RHEL 7 (kernel 3.10) -- the pre-BTF case the profile gate most needs to
+#: protect -- is covered.
+X86_64_DIRECT_MAP_LO = 0xFFFF_8800_0000_0000
+X86_64_DIRECT_MAP_HI = 0xFFFF_C87F_FFFF_FFFF
+#: ``__START_KERNEL_map``: where the kernel text/data mapping begins.
+X86_64_START_KERNEL_MAP = 0xFFFF_FFFF_8000_0000
+
+#: AArch64 ``VA_BITS=48``: ``PAGE_OFFSET = -(1 << 48)``, and the linear map
+#: runs to ``_PAGE_END(48)``, which is also ``KIMAGE_VADDR`` and ``MODULES_END``.
+AARCH64_LINEAR_MAP_LO = 0xFFFF_0000_0000_0000
+AARCH64_LINEAR_MAP_HI = 0xFFFF_7FFF_FFFF_FFFF
+
+
+class MapRegime(Enum):
+    """Which kernel mapping a virtual address belongs to."""
+
+    #: Statically linked kernel image. ``phys = va - image_delta``.
+    IMAGE = "image"
+    #: Linear/direct map of all physical memory.
+    #: ``phys = (va - linear_map_base) + phys_offset``.
+    LINEAR = "linear"
+    #: Non-linear kernel mapping. No formula exists; only a page-table walk
+    #: resolves it, so translation declines rather than guesses.
+    VMALLOC = "vmalloc"
+
+
+@dataclass(frozen=True)
+class VirtualTranslator:
+    """Translate kernel VAs for one dump, one architecture, one boot.
+
+    Every field is a fact about the captured kernel rather than a constant, so
+    a translator built from vmcoreinfo and one built from inferred values are
+    the same object with different provenance.
+
+    *image_delta* satisfies ``phys = va - image_delta`` for the kernel image.
+    On AArch64 the kernel publishes it directly as ``kimage_voffset``; on
+    x86_64 it is ``__START_KERNEL_map - phys_base``; without vmcoreinfo it is
+    inferred from init_task's self-referential ``list_head``.
+
+    *phys_offset* is the physical address the linear map starts at -- AArch64
+    ``PHYS_OFFSET`` (``memstart_addr``), and zero on x86_64, where the direct
+    map begins at physical zero.
+
+    A ``None`` field means *unknown*, and every regime that depends on an
+    unknown declines. That is deliberate: a translator missing its linear-map
+    base must not fall back to the image delta, which is precisely the defect
+    this module replaces.
+    """
+
+    arch: ArchDefinition
+    image_delta: int | None = None
+    linear_map_base: int | None = None
+    phys_offset: int = 0
+    #: Explicit ``[start, end)`` for the kernel image, when something measured
+    #: it. Otherwise derived from the architecture.
+    image_va_range: tuple[int, int] | None = None
+    #: Explicit ``[start, end)`` for vmalloc, e.g. from vmcoreinfo's
+    #: ``VMALLOC_START``/``VMALLOC_END``. Only used to *name* the regime; the
+    #: answer is ``None`` either way until a page-table walk exists.
+    vmalloc_va_range: tuple[int, int] | None = None
+
+    @classmethod
+    def for_dump(
+        cls,
+        arch: ArchDefinition,
+        *,
+        image_delta: int | None = None,
+        phys_offset: int = 0,
+        vmcoreinfo: object | None = None,
+    ) -> VirtualTranslator:
+        """Build a translator, preferring what the kernel says about itself.
+
+        *vmcoreinfo* is a :class:`~pakunoda.core.vmcoreinfo.VMCoreinfoFacts` or
+        None; it is typed loosely to keep this module free of an import cycle
+        through the scanner package. Anything it supplies overrides the
+        inferred arguments, because a value the kernel printed beats one this
+        codebase reconstructed.
+        """
+        linear_base = arch.default_linear_map_base
+        vmalloc_range: tuple[int, int] | None = None
+        image_va_range: tuple[int, int] | None = None
+
+        if vmcoreinfo is not None:
+            published_delta = getattr(vmcoreinfo, "kimage_voffset", None)
+            if published_delta is None:
+                phys_base = getattr(vmcoreinfo, "phys_base", None)
+                if phys_base is not None:
+                    published_delta = X86_64_START_KERNEL_MAP - phys_base
+            if published_delta is not None:
+                image_delta = published_delta
+
+            published_offset = getattr(vmcoreinfo, "phys_offset", None)
+            if published_offset is not None:
+                phys_offset = published_offset
+
+            vmalloc_range = getattr(vmcoreinfo, "vmalloc_range", None)
+
+            # On AArch64 `KIMAGE_VADDR == MODULES_END`, so a published module
+            # region tells us exactly where the image starts -- tighter than
+            # `kernel_image_va_floor`, which is `MODULES_VADDR`, 128 MB lower.
+            # Narrowing the start also narrows the top, since the span is
+            # measured from it, so this can only make classification stricter.
+            modules_range = getattr(vmcoreinfo, "modules_range", None)
+            if modules_range is not None:
+                image_start = modules_range[1]
+                image_va_range = (
+                    image_start,
+                    image_start + arch.kernel_image_va_span,
+                )
+                # The module region is mapped by page tables just as vmalloc is,
+                # so it belongs to the same non-linear span. Keeping them
+                # separate would make a module-region address classify as "not a
+                # kernel address", when what is true of it is "needs a walk".
+                if vmalloc_range is not None:
+                    vmalloc_range = (modules_range[0], vmalloc_range[1])
+
+        return cls(
+            arch=arch,
+            image_delta=image_delta,
+            linear_map_base=linear_base,
+            phys_offset=phys_offset,
+            image_va_range=image_va_range,
+            vmalloc_va_range=vmalloc_range,
+        )
+
+    def with_image_delta(self, image_delta: int) -> VirtualTranslator:
+        """Return a copy carrying *image_delta*, leaving everything else alone."""
+        return VirtualTranslator(
+            arch=self.arch,
+            image_delta=image_delta,
+            linear_map_base=self.linear_map_base,
+            phys_offset=self.phys_offset,
+            image_va_range=self.image_va_range,
+            vmalloc_va_range=self.vmalloc_va_range,
+        )
+
+    @property
+    def _image_range(self) -> tuple[int, int]:
+        if self.image_va_range is not None:
+            return self.image_va_range
+        floor = self.arch.kernel_image_va_floor
+        return (floor, floor + self.arch.kernel_image_va_span)
+
+    def regime(self, va: int) -> MapRegime | None:
+        """Classify *va*, or None when it is not a kernel address at all.
+
+        The linear map is tested first because on AArch64 it sits *below* the
+        image, while on x86_64 it sits *above* the direct-map floor and below
+        the image -- ordering by range rather than by architecture is what lets
+        one implementation serve both.
+        """
+        masked = self.arch.mask_pointer(va)
+        if not self.arch.is_kernel_va(masked):
+            return None
+
+        linear = self.arch.linear_map_va_range
+        if linear is not None and linear[0] <= masked <= linear[1]:
+            return MapRegime.LINEAR
+
+        image_lo, image_hi = self._image_range
+        if image_lo <= masked < image_hi:
+            return MapRegime.IMAGE
+
+        vmalloc = self.vmalloc_va_range
+        if vmalloc is not None:
+            return MapRegime.VMALLOC if vmalloc[0] <= masked < vmalloc[1] else None
+        # No published vmalloc bounds: anything in kernel space that is neither
+        # linear nor image is non-linearly mapped by elimination. Naming it
+        # VMALLOC rather than None is what lets a caller distinguish "needs a
+        # page-table walk" from "not a kernel address", and both still decline.
+        return MapRegime.VMALLOC
+
+    def translate(self, va: int) -> int | None:
+        """Return the physical address for *va*, or None when unreachable.
+
+        None covers three distinct situations -- not a kernel address, a
+        regime whose constants are unknown, and vmalloc -- and callers that
+        need to tell them apart should ask :meth:`regime` first.
+        """
+        masked = self.arch.mask_pointer(va)
+        regime = self.regime(masked)
+
+        if regime is MapRegime.LINEAR:
+            if self.linear_map_base is None:
+                return None
+            phys = (masked - self.linear_map_base) + self.phys_offset
+        elif regime is MapRegime.IMAGE:
+            if self.image_delta is None:
+                return None
+            phys = masked - self.image_delta
+        else:
+            return None
+
+        return phys if phys >= 0 else None
+
+
+def translate_va_to_pa(
+    va: int,
+    page_offset_base: int,
+    arch_name: str = "x86_64",
+    phys_base: int = 0,
+) -> int | None:
+    """Translate a kernel VA, keyed by architecture name.
+
+    Kept for the callers that already have a ``page_offset_base`` and an
+    ``arch_name`` in hand rather than an ``ArchDefinition`` -- the research
+    algorithms and the ``experiments/`` scripts. New code should build a
+    :class:`VirtualTranslator` directly, which is arch-data-driven and models
+    the vmalloc regime this signature cannot express.
+
+    Behaviour is unchanged for x86_64. For AArch64 the linear map now has the
+    upper bound it always should have had: an address above
+    ``0xffff7fff_ffffffff`` is in the image or in vmalloc, and this signature
+    carries no ``kimage_voffset`` with which to translate either, so it
+    declines instead of subtracting the linear base from an image address.
+    """
+    from pakunoda.arch.registry import get_arch
+
+    arch = get_arch(arch_name)
+    # An architecture with no modelled linear map cannot answer this signature
+    # at all: `page_offset_base` would have nothing to be the base of.
+    if arch is None or arch.linear_map_va_range is None:
+        return None
+
+    translator = VirtualTranslator(
+        arch=arch,
+        image_delta=(
+            X86_64_START_KERNEL_MAP - phys_base if arch_name == "x86_64" else None
+        ),
+        linear_map_base=page_offset_base,
+        phys_offset=0,
+    )
+    return translator.translate(va)

@@ -1,0 +1,251 @@
+"""One VA-to-PA translation for every architecture.
+
+The case that matters most here is `test_x86_64_direct_map_does_not_take_the_image_delta`:
+it fails against the implementation this module replaces, and it is the reason
+the module exists. `data_symbols._va_to_phys` branched on
+`va < 0xFFFF_8000_0000_0000` under a `pointer_size == 8` guard. Every x86_64
+kernel VA is above that literal, so the linear branch never fired and a
+direct-map pointer silently took the kernel-image delta.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from pakunoda.arch.registry import AARCH64, MIPS32, X86_64
+from pakunoda.core.translate import (
+    X86_64_START_KERNEL_MAP,
+    MapRegime,
+    VirtualTranslator,
+    translate_va_to_pa,
+)
+
+#: Measured on `debian-12_6.1.0-28-arm64.lime`.
+ARM64_KIMAGE_VOFFSET = 0xFFFF_7FFE_3440_0000
+ARM64_PHYS_OFFSET = 0x4000_0000
+ARM64_INIT_TASK_VA = 0xFFFF_8000_0985_8C80
+ARM64_INIT_TASK_PHYS = 0x1D5458C80
+#: A real `struct module.list` entry from the same dump: vmalloc, unreachable
+#: without a page-table walk.
+ARM64_MODULE_ENTRY_VA = 0xFFFF_8000_2018_00C8
+
+
+def _arm64() -> VirtualTranslator:
+    return VirtualTranslator(
+        arch=AARCH64,
+        image_delta=ARM64_KIMAGE_VOFFSET,
+        linear_map_base=AARCH64.default_linear_map_base,
+        phys_offset=ARM64_PHYS_OFFSET,
+    )
+
+
+def _x86_64(phys_base: int = 0) -> VirtualTranslator:
+    return VirtualTranslator(
+        arch=X86_64,
+        image_delta=X86_64_START_KERNEL_MAP - phys_base,
+        linear_map_base=X86_64.default_linear_map_base,
+        phys_offset=0,
+    )
+
+
+class TestTheDefect:
+    def test_x86_64_direct_map_does_not_take_the_image_delta(self) -> None:
+        """The regression this module was written for.
+
+        `0xffff8880_00001000` is a direct-map address. Under the old branch it
+        took `va - image_delta`, giving a number ~120 TB out; the correct
+        answer is `va - page_offset_base`.
+        """
+        translator = _x86_64()
+        va = X86_64.default_linear_map_base + 0x1000
+
+        assert translator.regime(va) is MapRegime.LINEAR
+        assert translator.translate(va) == 0x1000
+
+    def test_x86_64_image_still_takes_the_image_delta(self) -> None:
+        translator = _x86_64(phys_base=0x0100_0000)
+        va = 0xFFFF_FFFF_8100_0000
+
+        assert translator.regime(va) is MapRegime.IMAGE
+        assert translator.translate(va) == 0x0100_0000 + 0x0100_0000
+
+
+class TestAArch64:
+    def test_image_address_uses_kimage_voffset(self) -> None:
+        """init_task, measured: VA and physical both from the real dump."""
+        assert _arm64().translate(ARM64_INIT_TASK_VA) == ARM64_INIT_TASK_PHYS
+
+    def test_linear_map_address_uses_page_offset_and_phys_offset(self) -> None:
+        """`phys = (va - PAGE_OFFSET) + PHYS_OFFSET`, and PHYS_OFFSET is not zero here."""
+        va = AARCH64.default_linear_map_base + 0x1234_5000
+        assert _arm64().translate(va) == 0x1234_5000 + ARM64_PHYS_OFFSET
+
+    def test_a_vmalloc_address_is_named_and_declined(self) -> None:
+        """Declining is the answer, not a fallback.
+
+        A plausible-looking wrong address for a `struct module` is what made
+        Volatility walk `ftrace_events` and report 1293 trace events as loaded
+        modules. The regime is still reported so a caller can tell "needs a
+        page-table walk" from "not a kernel address".
+        """
+        translator = _arm64()
+        assert translator.regime(ARM64_MODULE_ENTRY_VA) is MapRegime.VMALLOC
+        assert translator.translate(ARM64_MODULE_ENTRY_VA) is None
+
+    def test_published_vmalloc_bounds_narrow_the_verdict(self) -> None:
+        """With VMALLOC_START/END from vmcoreinfo, out-of-range is not vmalloc."""
+        translator = VirtualTranslator(
+            arch=AARCH64,
+            image_delta=ARM64_KIMAGE_VOFFSET,
+            linear_map_base=AARCH64.default_linear_map_base,
+            phys_offset=ARM64_PHYS_OFFSET,
+            vmalloc_va_range=(0xFFFF_8000_0800_0000, 0xFFFF_FBFF_F000_0000),
+        )
+        assert translator.regime(ARM64_MODULE_ENTRY_VA) is MapRegime.VMALLOC
+        assert translator.regime(0xFFFF_FE00_0000_0000) is None
+
+    def test_the_image_span_separates_image_from_vmalloc(self) -> None:
+        """KIMAGE_VADDR == MODULES_END == VMALLOC_START, so only the span divides them."""
+        translator = _arm64()
+        floor = AARCH64.kernel_image_va_floor
+        assert translator.regime(floor + 0x0100_0000) is MapRegime.IMAGE
+        assert translator.regime(floor + AARCH64.kernel_image_va_span) is MapRegime.VMALLOC
+
+    def test_the_span_brackets_the_measured_image_and_the_measured_module(self) -> None:
+        """The two numbers the span has to sit between, both from the real dump.
+
+        `_end` is 155 MB above the floor and the lowest real `struct module`
+        allocation is 538 MB above it. A span outside that window either stops
+        translating image addresses or hands a vmalloc address the image delta.
+        """
+        span = AARCH64.kernel_image_va_span
+        floor = AARCH64.kernel_image_va_floor
+        measured_end = 0xFFFF_8000_09AA_0000
+        assert measured_end - floor < span < ARM64_MODULE_ENTRY_VA - floor
+
+    def test_published_module_bounds_move_the_image_start_up(self) -> None:
+        """`MODULES_END` is `KIMAGE_VADDR`, which is 128 MB above the floor here.
+
+        Taking it narrows the window from both ends, so a note can only make
+        classification stricter -- never looser.
+        """
+        translator = VirtualTranslator.for_dump(
+            AARCH64,
+            image_delta=ARM64_KIMAGE_VOFFSET,
+            vmcoreinfo=TestFromVmcoreinfo._Facts(),
+        )
+        assert translator.image_va_range is not None
+        assert translator.image_va_range[0] == 0xFFFF_8000_0800_0000
+        assert translator.regime(0xFFFF_8000_0400_0000) is MapRegime.VMALLOC
+        assert translator.regime(0xFFFF_8000_0985_8C80) is MapRegime.IMAGE
+
+
+class TestDeclining:
+    def test_a_user_address_is_not_a_kernel_address(self) -> None:
+        assert _arm64().regime(0x4000_0000) is None
+        assert _arm64().translate(0x4000_0000) is None
+
+    def test_an_unknown_linear_base_declines_rather_than_guessing(self) -> None:
+        """The fall-through to the image delta is the defect, so there is none."""
+        translator = VirtualTranslator(
+            arch=X86_64, image_delta=X86_64_START_KERNEL_MAP, linear_map_base=None
+        )
+        va = X86_64.default_linear_map_base + 0x1000
+        assert translator.regime(va) is MapRegime.LINEAR
+        assert translator.translate(va) is None
+
+    def test_an_unknown_image_delta_declines(self) -> None:
+        translator = VirtualTranslator(arch=X86_64, image_delta=None)
+        assert translator.translate(0xFFFF_FFFF_8100_0000) is None
+
+    def test_a_negative_physical_address_is_not_an_answer(self) -> None:
+        translator = VirtualTranslator(
+            arch=X86_64,
+            image_delta=X86_64_START_KERNEL_MAP + 0x1_0000_0000,
+        )
+        assert translator.translate(0xFFFF_FFFF_8000_1000) is None
+
+    def test_an_architecture_without_a_linear_map_declines(self) -> None:
+        assert MIPS32.linear_map_va_range is None
+
+
+class TestTaggedPointers:
+    def test_a_kasan_tagged_arm64_pointer_translates(self) -> None:
+        """`mask_pointer` runs before classification, not after."""
+        translator = _arm64()
+        tagged = (ARM64_INIT_TASK_VA & ~(0xFF << 56)) | (0xAB << 56)
+        assert translator.translate(tagged) == ARM64_INIT_TASK_PHYS
+
+
+class TestFromVmcoreinfo:
+    class _Facts:
+        """The AArch64 note's constants, verbatim from the real dump."""
+
+        kimage_voffset = ARM64_KIMAGE_VOFFSET
+        phys_offset = ARM64_PHYS_OFFSET
+        phys_base = None
+        modules_range = (0xFFFF_8000_0000_0000, 0xFFFF_8000_0800_0000)
+        vmalloc_range = (0xFFFF_8000_0800_0000, 0xFFFF_FBFF_F000_0000)
+
+    def test_published_constants_beat_inferred_ones(self) -> None:
+        translator = VirtualTranslator.for_dump(
+            AARCH64,
+            image_delta=0xDEAD_0000_0000_0000,
+            phys_offset=0,
+            vmcoreinfo=self._Facts(),
+        )
+        assert translator.image_delta == ARM64_KIMAGE_VOFFSET
+        assert translator.phys_offset == ARM64_PHYS_OFFSET
+        assert translator.translate(ARM64_INIT_TASK_VA) == ARM64_INIT_TASK_PHYS
+
+    def test_x86_64_phys_base_becomes_the_image_delta(self) -> None:
+        class Facts:
+            kimage_voffset = None
+            phys_base = 0x1_0000_0000
+            phys_offset = None
+            vmalloc_range = None
+
+        translator = VirtualTranslator.for_dump(X86_64, vmcoreinfo=Facts())
+        assert translator.image_delta == X86_64_START_KERNEL_MAP - 0x1_0000_0000
+
+    def test_inferred_values_are_used_when_nothing_is_published(self) -> None:
+        translator = VirtualTranslator.for_dump(
+            AARCH64, image_delta=0x1234, phys_offset=0x5678, vmcoreinfo=None
+        )
+        assert translator.image_delta == 0x1234
+        assert translator.phys_offset == 0x5678
+
+
+class TestLegacyWrapper:
+    """`translate_va_to_pa` keeps its five callers working."""
+
+    POB = 0xFFFF_8880_0000_0000
+    PHYS_BASE = 0x100_0000
+
+    @pytest.mark.parametrize(
+        ("va", "expected"),
+        [
+            (POB + 0x1000, 0x1000),
+            (0xFFFF_FFFF_8100_0000, 0x0100_0000 + PHYS_BASE),
+            (0x0000_0000_0040_0000, None),
+        ],
+    )
+    def test_x86_64_behaviour_is_unchanged(self, va: int, expected: int | None) -> None:
+        assert translate_va_to_pa(va, self.POB, "x86_64", self.PHYS_BASE) == expected
+
+    def test_aarch64_linear_map_still_works(self) -> None:
+        pob = 0xFFFF_0000_0000_0000
+        assert translate_va_to_pa(pob + 0x8000_0000, pob, "aarch64") == 0x8000_0000
+
+    def test_aarch64_above_the_linear_map_now_declines(self) -> None:
+        """The mirror-image defect: no upper bound and no image regime.
+
+        An image address used to be translated by subtracting the *linear* base,
+        producing a number with no meaning. This signature carries no
+        `kimage_voffset`, so the honest answer is None.
+        """
+        pob = 0xFFFF_0000_0000_0000
+        assert translate_va_to_pa(0xFFFF_8000_0985_8C80, pob, "aarch64") is None
+
+    def test_an_unknown_architecture_declines(self) -> None:
+        assert translate_va_to_pa(0xFFFF_0000, 0xFFFF_0000, "vax") is None

@@ -42,6 +42,7 @@ from typing import Any
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.isf_flatten import flatten_isf_fields
 from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.translate import X86_64_DIRECT_MAP_HI, X86_64_DIRECT_MAP_LO
 from pakunoda.generators.isf_validator import TASK_STRUCT_REQUIRED_FIELDS
 
 logger = logging.getLogger(__name__)
@@ -59,13 +60,14 @@ MAX_TASK_WALK = 16384
 # 1 GiB, so the candidate set is small enough to enumerate. x86_64 only; see
 # _calibrate_direct_map.
 #
-# The low bound is the pre-4.15 fixed PAGE_OFFSET, not the post-4.15 randomised
-# base, so that CentOS 7 / RHEL 7 (kernel 3.10) is covered -- the pre-BTF case
-# this gate most needs to protect. Matches the bound documented in
-# research/structural/direct_mapping.py for the same reason. The search is
-# bounded by dump length before iterating, so widening the range is free.
-_X86_64_DIRECT_MAP_LO = 0xFFFF_8800_0000_0000
-_X86_64_DIRECT_MAP_HI = 0xFFFF_C880_0000_0000
+# The bounds come from `core.translate`, which is now the single place the
+# x86_64 direct map is described. This module used to carry its own copy whose
+# upper bound was written as 0xFFFF_C880_0000_0000 against the shared
+# 0xFFFF_C87F_FFFF_FFFF -- the same boundary expressed exclusively rather than
+# inclusively, so the two never actually disagreed in effect. `+ 1` below makes
+# that equivalence explicit instead of leaving it to be re-derived.
+_X86_64_DIRECT_MAP_LO = X86_64_DIRECT_MAP_LO
+_X86_64_DIRECT_MAP_SEARCH_END = X86_64_DIRECT_MAP_HI + 1
 _GIB = 1 << 30
 
 
@@ -428,7 +430,7 @@ def _calibrate_direct_map(
         _X86_64_DIRECT_MAP_LO,
         (first_va - _max_physical_address(probe.dump)) & ~(_GIB - 1),
     )
-    hi = min(_X86_64_DIRECT_MAP_HI, first_va + _GIB)
+    hi = min(_X86_64_DIRECT_MAP_SEARCH_END, first_va + _GIB)
 
     pointer_size = probe.arch.pointer_size
     for candidate in range(lo, hi, _GIB):

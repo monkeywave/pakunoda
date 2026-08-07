@@ -22,10 +22,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# ARM64 VA_BITS=48: boundary between the linear/direct map (below) and
-# the kernel image map (above).  Used to distinguish kernel-image VAs
-# from linear-map VAs when synthesizing data symbols.
-_KIMAGE_VA_FLOOR = 0xFFFF_8000_0000_0000
+# The linear-map/kernel-image boundary is `ArchDefinition.kernel_image_va_floor`,
+# which differs per architecture (0xFFFF_8000_0000_0000 on AArch64 VA_BITS=48,
+# 0xFFFF_FFFF_8000_0000 on x86_64). It used to be a literal here, named for
+# ARM64 and applied to everything.
 
 
 @dataclass(frozen=True)
@@ -531,7 +531,7 @@ def compute_banner_va(
             continue
         raw_va = sr.offset + delta
         masked = arch.mask_pointer(raw_va & ((1 << 64) - 1))
-        if masked < _KIMAGE_VA_FLOOR:
+        if masked < arch.kernel_image_va_floor:
             continue  # not in kernel image — spurious copy
         de_shifted = arch.mask_pointer(
             (masked - kaslr_shift) & ((1 << 64) - 1)

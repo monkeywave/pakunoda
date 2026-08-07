@@ -110,6 +110,46 @@ class AArch64Arch(ArchDefinition):
         """
         return 0xFFFF_8000_0000_0000
 
+    @property
+    def kernel_image_va_span(self) -> int:
+        """256 MB above the kernel-image floor.
+
+        The inherited default is the width of `kernel_text_vaddr_range`, which
+        on AArch64 is drawn to span every kernel mapping and would swallow the
+        whole 128 TB vmalloc region. A real bound is needed because
+        `KIMAGE_VADDR == MODULES_END == VMALLOC_START`: the image sits *inside*
+        what vmcoreinfo calls vmalloc, so no published constant separates them.
+
+        The value is bracketed by measurement rather than chosen for roundness.
+        On `debian-12_6.1.0-28-arm64`, `_end` is `0xffff8000_09aa0000`, which is
+        **155 MB** above this floor, while the lowest real `struct module`
+        allocation on the same kernel sits at `0xffff8000_201800c8` -- **538 MB**
+        above it. 256 MB clears the image with a 100 MB margin and still leaves
+        the module region unmistakably outside.
+
+        It is a stopgap, and being wrong in either direction is a real risk: too
+        low and image addresses stop translating, too high and a vmalloc address
+        gets the image delta and a confidently wrong answer. `_end` would settle
+        it exactly but is a data symbol, absent under `CONFIG_KALLSYMS_ALL=n`.
+        The page-table walker removes the need for the guess entirely, because
+        it answers correctly without having to classify first.
+        """
+        return 256 * 1024 * 1024
+
+    @property
+    def linear_map_va_range(self) -> tuple[int, int] | None:
+        """VA_BITS=48 linear map: `PAGE_OFFSET` to `_PAGE_END(48)` inclusive."""
+        return (0xFFFF_0000_0000_0000, 0xFFFF_7FFF_FFFF_FFFF)
+
+    @property
+    def default_linear_map_base(self) -> int | None:
+        """`PAGE_OFFSET = -(1 << VA_BITS)` for VA_BITS=48.
+
+        Unlike x86_64 this is not randomised, but it does move with `VA_BITS`,
+        so a dump whose vmcoreinfo publishes a different width must override it.
+        """
+        return 0xFFFF_0000_0000_0000
+
     # Known KIMAGE_VADDR values (link-time _text address, no KASLR)
     _KIMAGE_VADDR_CANDIDATES = (
         0xFFFF_8000_0800_0000,  # VA_BITS=48, pre-6.6 kernels

@@ -193,15 +193,30 @@ class TestSynthesizeDataSymbols:
     """Tests for synthesize_data_symbols."""
 
     def test_synthesizes_all_three_symbols_x86_64(self) -> None:
-        """Full chain: init_files + init_mm + swapper_pg_dir on x86_64."""
-        arch = X86_64Arch()
-        kaslr_shift = 0x1000_0000
-        delta = 0xFFFF_8880_0000_0000  # typical x86_64 direct-map delta
+        """Full chain: init_files + init_mm + swapper_pg_dir on x86_64.
 
-        init_task_phys = 0x200_0000
-        init_files_va = 0xFFFF_8880_0300_0000 + kaslr_shift
-        init_mm_va = 0xFFFF_8880_0280_0000 + kaslr_shift
-        swapper_pg_dir_va = 0xFFFF_8880_0100_0000 + kaslr_shift
+        The layout below is the real x86_64 one, and this fixture used to model
+        an ARM64 one wearing an `X86_64Arch`: `delta` was the direct-map base,
+        and `swapper_pg_dir` was placed at `0xFFFF_8880_0100_0000` under a
+        comment calling it kernel-image range. On x86_64 that address is the
+        *direct map*; the image begins at `__START_KERNEL_map`,
+        `0xFFFF_FFFF_8000_0000`. The old arrangement passed only because the
+        floor being compared against was an ARM64 literal applied to every
+        64-bit architecture -- the defect `core.translate` fixes.
+
+        Corrected: init_task and swapper_pg_dir are statically linked and live
+        in the image; init_files and init_mm are slab objects reached through
+        the direct map, which is why `mm_phys_override` is now needed.
+        """
+        arch = X86_64Arch()
+        kaslr_shift = 0x0200_0000
+        delta = 0xFFFF_FFFF_8000_0000  # __START_KERNEL_map, phys_base = 0
+
+        init_task_phys = 0x0100_0000
+        init_mm_phys = 0x0028_0000
+        init_files_va = 0xFFFF_8880_0030_0000
+        init_mm_va = 0xFFFF_8880_0000_0000 + init_mm_phys
+        swapper_pg_dir_va = 0xFFFF_FFFF_8140_0000
 
         dump = _build_pointer_following_dump(
             arch=arch,
@@ -210,6 +225,7 @@ class TestSynthesizeDataSymbols:
             init_files_va=init_files_va,
             init_mm_va=init_mm_va,
             swapper_pg_dir_va=swapper_pg_dir_va,
+            mm_phys_override=init_mm_phys,
         )
         btf = _make_standard_btf_table()
         init_result = InitTaskResult(
@@ -402,12 +418,13 @@ class TestSynthesizeDataSymbols:
         """Prefers active_mm (non-NULL) over mm (NULL) for kernel threads."""
         arch = X86_64Arch()
         kaslr_shift = 0
-        delta = 0xFFFF_8880_0000_0000
+        delta = 0xFFFF_FFFF_8000_0000  # __START_KERNEL_map, phys_base = 0
 
-        init_task_phys = 0x100_0000
-        init_files_va = 0xFFFF_8880_0200_0000
-        init_mm_va = 0xFFFF_8880_0300_0000
-        swapper_va = 0xFFFF_8880_0050_0000
+        init_task_phys = 0x0100_0000
+        init_mm_phys = 0x0030_0000
+        init_files_va = 0xFFFF_8880_0020_0000
+        init_mm_va = 0xFFFF_8880_0000_0000 + init_mm_phys
+        swapper_va = 0xFFFF_FFFF_8050_0000
 
         dump = _build_pointer_following_dump(
             arch=arch,
@@ -417,6 +434,7 @@ class TestSynthesizeDataSymbols:
             init_mm_va=init_mm_va,
             swapper_pg_dir_va=swapper_va,
             mm_is_null=True,  # mm=NULL, active_mm=init_mm_va
+            mm_phys_override=init_mm_phys,
         )
         btf = _make_standard_btf_table()
         init_result = InitTaskResult(
@@ -576,7 +594,10 @@ class TestScanForKernelPgd:
 
         # Place a synthetic init_mm 100 KB after init_task.
         init_mm_phys = init_task_phys + 0x1_9000  # ~100 KB
-        swapper_pgd_va = 0xFFFF_8880_0100_0000  # kernel-image range, page-aligned
+        # x86_64 kernel-image range is __START_KERNEL_map and above; the
+        # direct-map address this used to carry is not where a statically
+        # linked swapper_pg_dir can live.
+        swapper_pgd_va = 0xFFFF_FFFF_8100_0000  # kernel-image range, page-aligned
 
         # Build the dump
         size = init_task_phys + 5 * 1024 * 1024  # 5 MB past init_task
@@ -602,9 +623,9 @@ class TestScanForKernelPgd:
         init_task_phys = 0x200_0000
         pgd_byte_offset = 48
 
-        # Place a user mm with pgd in linear-map range (below _KIMAGE_VA_FLOOR)
+        # A user mm, whose pgd is a slab page below the kernel-image floor.
         user_mm_phys = init_task_phys + 0x1_0000
-        user_pgd_va = 0xFFFF_0000_C4A0_1000  # linear-map VA
+        user_pgd_va = 0xFFFF_8880_C4A0_1000  # x86_64 direct-map VA
 
         size = init_task_phys + 5 * 1024 * 1024
         buf = bytearray(b"\x00" * size)
@@ -623,8 +644,9 @@ class TestScanForKernelPgd:
         pgd_byte_offset = 48
 
         mm_phys = init_task_phys + 0x1_0000
-        # kernel-image VA but NOT page-aligned (low bits set)
-        bad_pgd_va = 0xFFFF_8880_0100_0123
+        # kernel-image VA but NOT page-aligned (low bits set), so alignment
+        # is the only reason this must be rejected.
+        bad_pgd_va = 0xFFFF_FFFF_8100_0123
 
         size = init_task_phys + 5 * 1024 * 1024
         buf = bytearray(b"\x00" * size)
@@ -668,8 +690,8 @@ class TestScanForKernelPgd:
         # Two valid candidates — one close, one far
         close_phys = init_task_phys + 0x1_0000  # 64 KB away
         far_phys = init_task_phys + 0x30_0000   # 3 MB away
-        close_pgd_va = 0xFFFF_8880_0100_0000
-        far_pgd_va = 0xFFFF_8880_0200_0000
+        close_pgd_va = 0xFFFF_FFFF_8100_0000
+        far_pgd_va = 0xFFFF_FFFF_8200_0000
 
         size = init_task_phys + 5 * 1024 * 1024
         buf = bytearray(b"\x00" * size)

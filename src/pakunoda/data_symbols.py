@@ -9,19 +9,24 @@ and de-shifts the runtime VAs to produce ISF symbol addresses.
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
+from dataclasses import dataclass
 from typing import Any
 
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.translate import VirtualTranslator
+from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.init_task import InitTaskResult, btf_member_offset
 from pakunoda.parsers.btf.parser import BTFTypeTable
 
 logger = logging.getLogger(__name__)
 
-# ARM64 VA_BITS=48: boundary between the linear/direct map (below) and
-# the kernel image map (above).  Used to distinguish kernel-image VAs
-# from linear-map VAs when synthesizing data symbols.
-_KIMAGE_VA_FLOOR = 0xFFFF_8000_0000_0000
+# The boundary between the linear map and the kernel image is a property of
+# the architecture, not of this module: `ArchDefinition.kernel_image_va_floor`
+# is 0xFFFF_8000_0000_0000 on AArch64 VA_BITS=48 and 0xFFFF_FFFF_8000_0000 on
+# x86_64. A module-level literal here read as ARM64-only but was applied to
+# every 64-bit architecture, which is the defect `core.translate` replaces.
 
 #: Appended to *warning_sink* when the ``modules`` scan ran and declined.
 #:
@@ -32,6 +37,21 @@ _KIMAGE_VA_FLOOR = 0xFFFF_8000_0000_0000
 #: translations available here cannot reach. Every candidate therefore fails to
 #: prove itself. Emitting the nearest one anyway is what made Volatility walk
 #: the ``ftrace_events`` chain and report 1293 trace events as loaded modules.
+#: Appended to *warning_sink* when a borrowed ``active_mm`` had to be withdrawn.
+#:
+#: The address is not merely unproven, it is known to be the wrong object: on
+#: swapper, ``active_mm`` points at whichever process ran last, so it is a slab
+#: ``mm_struct`` rather than the static ``init_mm``. Emitting it put a
+#: linear-map address in the profile under a static symbol's name, which is the
+#: R16 defect. Withdrawal makes the failure visible instead of plausible.
+INIT_MM_WITHDRAWN_WARNING = (
+    "'init_mm' was withdrawn, not merely absent: init_task.active_mm held "
+    "{:#x}, which is the mm_struct of the last process to run rather than the "
+    "static init_mm, and the .data scan near init_task could not identify the "
+    "real one. Emitting a slab address under a static symbol's name would make "
+    "Volatility read a live process's page tables as the kernel's."
+)
+
 MODULES_WITHHELD_WARNING = (
     "'modules' was withheld, not merely absent: the .data scan near init_task "
     "found no list_head it could prove heads the module list, because "
@@ -49,6 +69,8 @@ def synthesize_data_symbols(
     btf_table: BTFTypeTable,
     *,
     warning_sink: list[str] | None = None,
+    vmcoreinfo: VMCoreinfoFacts | None = None,
+    needed: Collection[str] | None = None,
 ) -> dict[str, int]:
     """Follow pointers from init_task to synthesize missing data symbols.
 
@@ -71,12 +93,22 @@ def synthesize_data_symbols(
     partial results are still useful (e.g. init_files alone unblocks
     Vol3 ASLR shift computation).
 
-    *warning_sink*, when given, receives :data:`MODULES_WITHHELD_WARNING` if the
-    ``modules`` scan ran and declined. It is an out-parameter for the same
+    *warning_sink*, when given, receives the refusals this function makes
+    deliberately -- :data:`MODULES_WITHHELD_WARNING` and
+    :data:`INIT_MM_WITHDRAWN_WARNING`. It is an out-parameter for the same
     reason ``extract_and_deshift_kallsyms`` takes one: this function has no
     ``PipelineResult`` to write warnings into, and its plain ``dict`` return is
     what callers and tests depend on. Without it a deliberate refusal is
     indistinguishable to the caller from a symbol that was never looked for.
+
+    *needed*, when given, names the symbols the caller was actually missing.
+    Refusals of anything else are not reported, because the ``modules`` scan
+    runs whether or not kallsyms already answered and a caller that has the
+    symbol must not be told it was withheld.
+
+    *vmcoreinfo*, when given, supplies the kernel's own layout constants to the
+    address translation, and its ``swapper_pg_dir`` is what turns the
+    ``init_mm`` scan from a nearest-neighbour guess into a unique match.
     """
     import struct as _struct
 
@@ -86,46 +118,43 @@ def synthesize_data_symbols(
     ptr_fmt = f"{endian.value}Q" if ptr_size == 8 else f"{endian.value}I"
     delta = init_task.va_to_pa_delta
 
-    # ARM64 VA_BITS=48 layout has TWO kernel mapping regions with
-    # different VA-to-PA mappings:
-    #   Linear/direct map:  0xFFFF_0000_0000_0000 .. 0xFFFF_7FFF_FFFF_FFFF
-    #     phys = (va - PAGE_OFFSET) + PHYS_OFFSET
-    #   Kernel image map:   0xFFFF_8000_0000_0000 .. 0xFFFF_FFFF_FFFF_FFFF
-    #     phys = va - delta  (delta from self-ref list_head pointers)
+    # A kernel has more than one mapping of itself, and which one an address
+    # belongs to decides the arithmetic:
     #
-    # init_task sits in the kernel image map (.data section), but
-    # active_mm may point to an mm_struct in the linear map region
-    # (kernel allocates via slab / the linear map at runtime).
-    # We must detect which region a VA is in to convert correctly.
+    #   Kernel image:  phys = va - image_delta
+    #   Linear map:    phys = (va - linear_map_base) + phys_offset
+    #   vmalloc:       no formula exists; only a page-table walk answers it
     #
-    # PHYS_OFFSET (memstart_addr) is the physical DRAM base — the
-    # start of the first LiME segment.  PAGE_OFFSET = -(1 << VA_BITS)
-    # maps the linear region starting at PHYS_OFFSET, so the
-    # conversion is: phys = (va - PAGE_OFFSET) + PHYS_OFFSET.
-    _LINEAR_MAP_CEILING = _KIMAGE_VA_FLOOR  # ARM64 VA_BITS=48
-    _PAGE_OFFSET = 0xFFFF_0000_0000_0000  # -(1 << 48)
-
-    # Derive PHYS_OFFSET from the dump's physical memory layout.
+    # init_task sits in the image (.data), but active_mm may point at an
+    # mm_struct the slab allocator placed in the linear map, and `struct
+    # module` lives in vmalloc. `VirtualTranslator` owns all three, reading its
+    # ranges off the ArchDefinition rather than from literals here -- which is
+    # what fixes the defect this used to carry: the old branch tested
+    # `va < 0xFFFF_8000_0000_0000` under a 64-bit guard, and since every x86_64
+    # kernel VA is above that literal, an x86_64 direct-map pointer silently
+    # took the kernel-image delta.
+    #
+    # PHYS_OFFSET (memstart_addr) is the physical address the linear map starts
+    # at -- the first LiME segment's base. vmcoreinfo publishes it outright
+    # where it is available; this is the inferred fallback.
     phys_ranges = dump.format.physical_ranges()
-    _PHYS_OFFSET = min(start for start, _ in phys_ranges) if phys_ranges else 0
+    inferred_phys_offset = min(start for start, _ in phys_ranges) if phys_ranges else 0
+    translator = VirtualTranslator.for_dump(
+        arch,
+        image_delta=delta,
+        phys_offset=inferred_phys_offset,
+        vmcoreinfo=vmcoreinfo,
+    ).with_image_delta(delta)
 
     def _va_to_phys(va: int) -> int | None:
-        """Convert a kernel VA to physical address.
+        """Convert a kernel VA to a physical address, or None if unreachable.
 
-        Detects linear-map vs kernel-image-map on ARM64 and uses the
-        appropriate conversion.  Returns None if the result is
-        negative or outside the dump's physical range.
+        None means one of three things -- not a kernel address, a regime whose
+        constants are unknown, or vmalloc -- and declining beats guessing for
+        all three. Callers needing to tell them apart ask
+        ``translator.regime``.
         """
-        if ptr_size == 8 and va < _LINEAR_MAP_CEILING:
-            # Linear/direct mapping (ARM64):
-            #   phys = (va - PAGE_OFFSET) + PHYS_OFFSET
-            phys = (va - _PAGE_OFFSET) + _PHYS_OFFSET
-        else:
-            # Kernel image mapping: use the delta from init_task.
-            phys = va - delta
-        if phys < 0:
-            return None
-        return phys
+        return translator.translate(va)
 
     def _read_ptr(phys: int) -> int | None:
         """Read a pointer at *phys*, mask tags, validate as kernel VA."""
@@ -198,7 +227,7 @@ def synthesize_data_symbols(
             if pgd_va is not None:
                 # Check: is pgd in kernel-image range?  If yes this
                 # is the real init_mm and pgd == swapper_pg_dir.
-                if pgd_va >= _KIMAGE_VA_FLOOR:
+                if pgd_va >= arch.kernel_image_va_floor:
                     swapper_pgd_va = pgd_va
                     logger.debug(
                         "Pointer-following: init_mm.pgd=%#x "
@@ -214,18 +243,61 @@ def synthesize_data_symbols(
                     )
 
     # Fallback: scan .data near init_task for init_mm.
-    # init_mm is the ONLY mm_struct whose pgd points to the
-    # kernel-image range (swapper_pg_dir is a static linker symbol
-    # at 0xffff8000…).  Empirical distance from init_task to
-    # init_mm is 800 KB – 1.6 MB, so a ±4 MB window covers it.
+    #
+    # Reaching here means `active_mm` was a *user* mm_struct -- swapper borrows
+    # the last running process's mm -- so `synthesized["init_mm"]` currently
+    # holds a slab address, which is the R16 defect: Pakunoda emitted
+    # `0xffff0000c4bf70c0` where ground truth has `0xffff8000098dc448`. The scan
+    # below finds the real init_mm, and what it finds must *overwrite* the
+    # borrowed one rather than fill a gap.
+    #
+    # Empirical distance from init_task to init_mm is 800 KB - 1.6 MB, so a
+    # ±4 MB window covers it.
     if swapper_pgd_va is None and pgd_off is not None:
         mm_count_off = btf_member_offset(btf_table, "mm_struct", "mm_count")
         mm_users_off = btf_member_offset(btf_table, "mm_struct", "mm_users")
-        swapper_pgd_va = _scan_for_kernel_pgd(
+        # An independently-known swapper_pg_dir turns the scan from a
+        # nearest-neighbour guess into a unique match. vmcoreinfo publishes it
+        # on both architectures; its symbols are in the link frame, so
+        # re-shifting puts it in the frame the scan reads.
+        expected_pgd_va: int | None = None
+        if vmcoreinfo is not None:
+            published = vmcoreinfo.symbols.get("swapper_pg_dir")
+            if published is not None:
+                expected_pgd_va = arch.mask_pointer(published + kaslr_shift)
+
+        candidate = _scan_for_init_mm(
             dump, arch, init_task.phys, pgd_off,
+            image_delta=delta,
             mm_count_off=mm_count_off,
             mm_users_off=mm_users_off,
+            expected_pgd_va=expected_pgd_va,
         )
+        if candidate is not None:
+            swapper_pgd_va = candidate.pgd_va
+            synthesized["init_mm"] = _de_shift(candidate.mm_va)
+            logger.info(
+                "init_mm from .data scan: %#x (%s)",
+                synthesized["init_mm"],
+                "confirmed against swapper_pg_dir"
+                if candidate.confirmed
+                else "nearest candidate, unconfirmed",
+            )
+        elif "init_mm" in synthesized:
+            # The scan ran because active_mm was a user mm, and it could not
+            # identify init_mm either. Keeping the borrowed slab address would
+            # publish a linear-map value as a static kernel symbol, which is
+            # what `find_layout_anomalies` exists to catch. Withdraw it: absent
+            # is a clean failure, wrong is Volatility reading garbage.
+            withdrawn = synthesized.pop("init_mm")
+            logger.warning(
+                "Withdrawing init_mm=%#x: it is init_task.active_mm, a "
+                "borrowed user mm_struct, and the .data scan could not "
+                "identify the real init_mm",
+                withdrawn,
+            )
+            if warning_sink is not None:
+                warning_sink.append(INIT_MM_WITHDRAWN_WARNING.format(withdrawn))
 
     if swapper_pgd_va is not None:
         synthesized["swapper_pg_dir"] = _de_shift(swapper_pgd_va)
@@ -268,14 +340,14 @@ def synthesize_data_symbols(
                 "modules list_head=%#x (runtime VA %#x)",
                 synthesized["modules"], modules_va,
             )
-        elif warning_sink is not None:
+        elif warning_sink is not None and (needed is None or "modules" in needed):
             # One warning for the decision, not one per rejected candidate: the
-            # scan rejects every candidate in the window (109 of them on the
-            # dump that needs this path) for the same single reason.
+            # scan rejects every candidate in the window for the same single
+            # reason.
             #
-            # Reported only to a caller that asked for the verdict. The scan
-            # runs even when `modules` is already known from kallsyms, and
-            # nothing is withheld from a caller that already has the symbol.
+            # Reported only to a caller that actually wanted `modules`. The scan
+            # runs even when kallsyms already supplied it, and nothing is
+            # withheld from a caller that already has the symbol.
             logger.warning(MODULES_WITHHELD_WARNING)
             warning_sink.append(MODULES_WITHHELD_WARNING)
 
@@ -319,27 +391,61 @@ def _follow_nsproxy_to_init_net(
 # ------------------------------------------------------------------
 
 
-def _scan_for_kernel_pgd(
+@dataclass(frozen=True)
+class InitMmCandidate:
+    """One ``mm_struct`` in the scan window that could be ``init_mm``.
+
+    Both addresses are runtime VAs. ``mm_va`` is the thing the scan used to
+    compute and then discard: `init_mm` itself, which the caller needs and
+    which nothing else in the pipeline can supply on a
+    ``CONFIG_KALLSYMS_ALL=n`` kernel.
+    """
+
+    mm_va: int
+    pgd_va: int
+    distance: int
+    #: True when the candidate's ``pgd`` matched an independently-known
+    #: ``swapper_pg_dir``, which is a proof rather than a preference.
+    confirmed: bool = False
+
+
+def _scan_for_init_mm(
     dump: MemoryDump,
     arch: ArchDefinition,
     init_task_phys: int,
     pgd_byte_offset: int,
     *,
+    image_delta: int,
     mm_count_off: int | None = None,
     mm_users_off: int | None = None,
-) -> int | None:
-    """Find swapper_pg_dir by scanning for init_mm near init_task.
+    expected_pgd_va: int | None = None,
+) -> InitMmCandidate | None:
+    """Find ``init_mm`` by scanning ``.data`` near ``init_task``.
 
-    init_mm is the only ``mm_struct`` whose ``pgd`` field points to
-    the kernel-image mapping (0xffff8000… on ARM64 VA_BITS=48).
-    All user-space mm_structs have ``pgd`` in the linear/direct map
-    (0xffff0000…).  We exploit this unique discriminator, plus
-    validate ``mm_count`` (should be 1) and ``mm_users`` (≥ 1).
+    Every candidate is an ``mm_struct`` whose ``pgd`` points into the kernel
+    image and is page-aligned, with plausible ``mm_count`` and ``mm_users``.
+    That is a filter, not an identification: measured on
+    ``debian-12_6.1.0-28-arm64``, **1132** slots in the 8 MB window pass it.
+    The predecessor of this function narrowed those to one by taking whichever
+    was physically closest to ``init_task``, while its docstring claimed to
+    have found "the unique ``mm_struct``" -- a nearest-neighbour guess
+    presented as a proof.
 
-    Scans ±4 MB of physical memory around *init_task_phys* at
-    8-byte (pointer-aligned) granularity.
+    *expected_pgd_va* turns it back into a proof. ``swapper_pg_dir`` is known
+    independently -- vmcoreinfo publishes it, and the ``active_mm`` chain
+    supplies it whenever that chain lands on the real ``init_mm`` -- and on the
+    same dump **exactly one** slot in the whole window holds a ``pgd`` equal to
+    it. Requiring a unique match makes the answer verifiable; more than one
+    match, or none, means the window does not settle it and the caller is told
+    so rather than handed a neighbour.
 
-    Returns the runtime VA of swapper_pg_dir, or None.
+    Without *expected_pgd_va* the old closest-wins rule still applies, because
+    a guess beats nothing when ``swapper_pg_dir`` is genuinely unknown, but the
+    result is marked ``confirmed=False`` so a caller can tell the two apart.
+
+    Scans ±4 MB around *init_task_phys* at pointer alignment. *image_delta*
+    converts a physical slot back to its runtime VA; ``init_mm`` is a static
+    ``.data`` symbol, so the kernel-image regime is the right one.
     """
     import struct as _struct
 
@@ -368,8 +474,9 @@ def _scan_for_kernel_pgd(
     if len(window) < max_field:
         return None
 
-    best_va: int | None = None
-    best_dist = scan_size  # pick candidate closest to init_task
+    confirmed: list[InitMmCandidate] = []
+    nearest: InitMmCandidate | None = None
+    passing = 0
 
     for off in range(0, len(window) - max_field, STEP):
         pgd_val = _struct.unpack_from(ptr_fmt, window, off + pgd_byte_offset)[0]
@@ -377,7 +484,7 @@ def _scan_for_kernel_pgd(
             continue
         masked = arch.mask_pointer(pgd_val)
         # Must be in kernel-image range AND page-aligned (≥4 KB).
-        if masked < _KIMAGE_VA_FLOOR or (masked & 0xFFF) != 0:
+        if masked < arch.kernel_image_va_floor or (masked & 0xFFF) != 0:
             continue
 
         # Validate mm_count: init_mm has mm_count ≥ 1 (always
@@ -398,26 +505,66 @@ def _scan_for_kernel_pgd(
             if mm_users < 1 or mm_users > 1000:
                 continue
 
-        # Pick the candidate closest to init_task.
-        dist = abs((scan_start + off) - init_task_phys)
-        if dist < best_dist:
-            best_dist = dist
-            best_va = masked
-            logger.debug(
-                "init_mm candidate at phys %#x "
-                "(pgd=%#x, mm_count=%s, dist=%d)",
-                scan_start + off, masked,
-                mm_count if mm_count_off is not None else "?",
-                dist,
-            )
-
-    if best_va is not None:
-        logger.info(
-            "Found init_mm via .data scan: pgd (swapper_pg_dir) "
-            "= %#x (%d bytes from init_task)",
-            best_va, best_dist,
+        passing += 1
+        candidate_phys = scan_start + off
+        candidate = InitMmCandidate(
+            mm_va=arch.mask_pointer(candidate_phys + image_delta),
+            pgd_va=masked,
+            distance=abs(candidate_phys - init_task_phys),
+            confirmed=expected_pgd_va is not None and masked == expected_pgd_va,
         )
-    return best_va
+        if candidate.confirmed:
+            confirmed.append(candidate)
+        if nearest is None or candidate.distance < nearest.distance:
+            nearest = candidate
+
+    if expected_pgd_va is not None:
+        if len(confirmed) == 1:
+            logger.info(
+                "init_mm confirmed at %#x: its pgd is swapper_pg_dir %#x, "
+                "uniquely among %d candidates in the window",
+                confirmed[0].mm_va, expected_pgd_va, passing,
+            )
+            return confirmed[0]
+        logger.warning(
+            "init_mm not confirmed: %d of %d candidates carry pgd %#x, "
+            "so the window does not identify it",
+            len(confirmed), passing, expected_pgd_va,
+        )
+        return None
+
+    if nearest is not None:
+        logger.info(
+            "init_mm guessed at %#x (pgd %#x, %d bytes from init_task, "
+            "nearest of %d candidates -- no swapper_pg_dir to confirm against)",
+            nearest.mm_va, nearest.pgd_va, nearest.distance, passing,
+        )
+    return nearest
+
+
+def _scan_for_kernel_pgd(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    init_task_phys: int,
+    pgd_byte_offset: int,
+    *,
+    mm_count_off: int | None = None,
+    mm_users_off: int | None = None,
+) -> int | None:
+    """Return just the ``swapper_pg_dir`` VA from :func:`_scan_for_init_mm`.
+
+    The original entry point, kept because the pgd is all several callers want.
+    It cannot confirm anything -- confirmation needs an ``expected_pgd_va``,
+    and a caller asking for the pgd is by definition the one that does not have
+    it -- so this is always the nearest-candidate guess.
+    """
+    candidate = _scan_for_init_mm(
+        dump, arch, init_task_phys, pgd_byte_offset,
+        image_delta=0,
+        mm_count_off=mm_count_off,
+        mm_users_off=mm_users_off,
+    )
+    return None if candidate is None else candidate.pgd_va
 
 
 # ------------------------------------------------------------------

@@ -623,10 +623,17 @@ class TestComputeBannerVa:
     def test_valid_banner_in_kernel_image_range(self) -> None:
         """Banner at a physical offset that produces a kernel-image VA succeeds."""
         arch = X86_64Arch()
-        # Set up: delta such that phys + delta lands in >= _KIMAGE_VA_FLOOR
-        # For x86_64, _KIMAGE_VA_FLOOR = 0xFFFF_8000_0000_0000
-        # delta = 0xFFFF_FFFE_8000_0000 maps phys 0x100_0000 to 0xFFFF_FFFF_8100_0000
-        delta = 0xFFFF_FFFE_8000_0000
+        # delta = __START_KERNEL_map with phys_base = 0, so phys 0x100_0000 maps
+        # to 0xFFFF_FFFF_8100_0000 -- which is what `itr.va` below already
+        # claims, and what the comment here always said it wanted.
+        #
+        # The delta used to be 0xFFFF_FFFE_8000_0000, one 4 GiB step too low, so
+        # `itr.phys + delta` did not equal `itr.va` and the banner VA landed
+        # below x86_64's real image floor. It passed anyway because the floor
+        # being compared against was the ARM64 literal 0xFFFF_8000_0000_0000,
+        # applied to every architecture. With `arch.kernel_image_va_floor` the
+        # fixture has to be internally consistent.
+        delta = 0xFFFF_FFFF_8000_0000
         banner_phys = 0x100_5000
         itr = InitTaskResult(
             va=0xFFFF_FFFF_8100_0000,
@@ -650,7 +657,7 @@ class TestComputeBannerVa:
         assert result == expected
 
     def test_banner_below_kimage_floor_skipped(self) -> None:
-        """Banner whose VA falls below _KIMAGE_VA_FLOOR is skipped (spurious copy)."""
+        """Banner whose VA falls below the kernel-image floor is skipped (spurious copy)."""
         arch = X86_64Arch()
         # Use a small delta so that phys + delta < 0xFFFF_8000_0000_0000
         delta = 0x1000  # very small — result won't be in kernel image range
@@ -674,7 +681,9 @@ class TestComputeBannerVa:
     def test_closest_banner_to_init_task_wins(self) -> None:
         """When multiple valid banners exist, the one closest to init_task wins."""
         arch = X86_64Arch()
-        delta = 0xFFFF_FFFE_8000_0000
+        # __START_KERNEL_map with phys_base = 0; see the note on the previous
+        # test for why the old 0xFFFF_FFFE_8000_0000 was inconsistent.
+        delta = 0xFFFF_FFFF_8000_0000
         init_phys = 0x100_0000
         itr = InitTaskResult(
             va=0xFFFF_FFFF_8100_0000,

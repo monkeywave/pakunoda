@@ -1,0 +1,304 @@
+"""Selection and cross-validation of vmcoreinfo notes.
+
+Numbers here are the ones measured on `debian-12_6.1.0-28-arm64.lime`, whose
+filename says 6.1.0-28 while the kernel it captured is 6.1.0-44-cloud-arm64.
+The note sits at file offset 3224363064 with 15 SYMBOL() entries, states
+KERNELOFFSET=40000, and every one of its symbols is exactly +0x40000 from the
+ground-truth link frame -- except mem_section, which is a pointer value rather
+than a symbol address and is the reason the range filter exists.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from pakunoda.arch.registry import AARCH64, X86_64
+from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.vmcoreinfo import (
+    VMCOREINFO_ARTIFACT,
+    VMCoreinfoFacts,
+    select_vmcoreinfo,
+)
+
+RELEASE = "6.1.0-44-cloud-arm64"
+SHIFT = 0x40000
+
+#: Runtime addresses exactly as the real note prints them.
+NOTE_SYMBOLS = {
+    "init_uts_ns": 0xFFFF8000099F0180,
+    "swapper_pg_dir": 0xFFFF8000093BA000,
+    "_stext": 0xFFFF800008050000,
+    "vmap_area_list": 0xFFFF80000991BFB0,
+    "kallsyms_names": 0xFFFF800008D8E3A8,
+    # A pointer variable under SPARSEMEM_EXTREME: the kernel prints what it
+    # points at, which lands in the linear map.
+    "mem_section": 0xFFFF0001FEE30380,
+}
+
+#: What kallsyms already knows, in the link frame.
+KALLSYMS = {
+    "_stext": 0xFFFF800008010000,
+    "kallsyms_names": 0xFFFF800008D4E3A8,
+}
+
+
+def _note(
+    *,
+    offset: int = 3224363064,
+    osrelease: str = RELEASE,
+    symbols: dict[str, int] | None = None,
+    kernel_offset: int | None = SHIFT,
+    numbers: dict[str, int] | None = None,
+    pagesize: int | None = 4096,
+    confidence: float = 0.95,
+) -> ScanResult:
+    metadata: dict[str, object] = {
+        "osrelease": osrelease,
+        "symbols": dict(NOTE_SYMBOLS if symbols is None else symbols),
+    }
+    if kernel_offset is not None:
+        metadata["kernel_offset"] = kernel_offset
+    if numbers is not None:
+        metadata["numbers"] = numbers
+    if pagesize is not None:
+        metadata["pagesize"] = pagesize
+    return ScanResult(
+        offset=offset,
+        scanner_name="vmcoreinfo",
+        confidence=confidence,
+        evidence=("osrelease_found",),
+        artifact_type=VMCOREINFO_ARTIFACT,
+        metadata=metadata,
+    )
+
+
+class TestSelection:
+    def test_accepts_the_note_matching_the_running_kernel(self) -> None:
+        facts, rejections = select_vmcoreinfo(
+            [_note()],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert rejections == ()
+        assert facts is not None
+        assert facts.osrelease == RELEASE
+        assert facts.kernel_offset == SHIFT
+        assert facts.cross_validated
+        assert facts.compared_symbols == 2
+
+    def test_symbols_are_returned_in_the_link_frame(self) -> None:
+        """Every value must be de-shifted, and must agree with kallsyms where both know it."""
+        facts, _ = select_vmcoreinfo(
+            [_note()],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert facts is not None
+        assert facts.symbols["_stext"] == KALLSYMS["_stext"]
+        assert facts.symbols["kallsyms_names"] == KALLSYMS["kallsyms_names"]
+        assert facts.symbols["swapper_pg_dir"] == 0xFFFF80000937A000
+
+    def test_a_pointer_value_masquerading_as_a_symbol_is_dropped(self) -> None:
+        """mem_section: the value is in the linear map, so it cannot be a static symbol.
+
+        Emitting it would put a slab address in the profile under a symbol
+        name -- the same defect `find_layout_anomalies` was written to catch,
+        arriving through a different door.
+        """
+        facts, _ = select_vmcoreinfo(
+            [_note()],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert facts is not None
+        assert "mem_section" not in facts.symbols
+        assert "init_uts_ns" in facts.symbols
+
+    def test_rejects_a_note_from_a_different_kernel(self) -> None:
+        """Page cache holds notes from kernels that are not running."""
+        stale = _note(osrelease="5.15.0-173-generic")
+        facts, rejections = select_vmcoreinfo(
+            [stale],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert facts is None
+        assert len(rejections) == 1
+        assert "5.15.0-173-generic" in rejections[0]
+
+    def test_rejects_a_note_whose_symbols_do_not_share_one_displacement(self) -> None:
+        """Two displacements mean two kernels, whatever the OSRELEASE says."""
+        inconsistent = dict(NOTE_SYMBOLS)
+        inconsistent["kallsyms_names"] += 0x1000
+        facts, rejections = select_vmcoreinfo(
+            [_note(symbols=inconsistent)],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert facts is None
+        assert "distinct displacements" in rejections[0]
+
+    def test_rejects_a_note_whose_stated_offset_contradicts_the_measurement(self) -> None:
+        facts, rejections = select_vmcoreinfo(
+            [_note(kernel_offset=0x200000)],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert facts is None
+        assert "contradicts" in rejections[0]
+
+    def test_derives_the_offset_when_the_kernel_does_not_print_it(self) -> None:
+        """Pre-KERNELOFFSET kernels are handled by the same agreement check."""
+        facts, rejections = select_vmcoreinfo(
+            [_note(kernel_offset=None)],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert rejections == ()
+        assert facts is not None
+        assert facts.kernel_offset == SHIFT
+
+    def test_refuses_a_note_it_can_neither_place_nor_check(self) -> None:
+        """No KERNELOFFSET and no overlap: the frame is unknowable, so decline."""
+        facts, rejections = select_vmcoreinfo(
+            [_note(kernel_offset=None)],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols={},
+        )
+        assert facts is None
+        assert "no symbol overlap" in rejections[0]
+
+    def test_accepts_without_overlap_when_the_kernel_states_the_offset(self) -> None:
+        facts, _ = select_vmcoreinfo(
+            [_note()],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols={},
+        )
+        assert facts is not None
+        assert not facts.cross_validated
+        assert facts.compared_symbols == 0
+
+    def test_skips_a_stale_note_and_takes_the_live_one(self) -> None:
+        facts, rejections = select_vmcoreinfo(
+            [_note(osrelease="6.1.0-28-arm64", offset=0x1000), _note()],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert facts is not None
+        assert facts.osrelease == RELEASE
+        assert len(rejections) == 1
+
+    def test_no_banner_means_the_symbol_check_decides_alone(self) -> None:
+        facts, _ = select_vmcoreinfo(
+            [_note(osrelease="anything-at-all")],
+            arch=AARCH64,
+            kernel_release="",
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert facts is not None
+        assert facts.cross_validated
+
+    def test_ignores_results_from_other_scanners(self) -> None:
+        other = ScanResult(
+            offset=0,
+            scanner_name="linux_banner",
+            confidence=0.9,
+            evidence=(),
+            artifact_type="linux_banner",
+            metadata={"osrelease": RELEASE},
+        )
+        facts, rejections = select_vmcoreinfo(
+            [other],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert facts is None
+        assert rejections == ()
+
+
+class TestFacts:
+    def _facts(self, numbers: dict[str, int]) -> VMCoreinfoFacts:
+        result, _ = select_vmcoreinfo(
+            [_note(numbers=numbers)],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert result is not None
+        return result
+
+    def test_exposes_the_aarch64_layout_constants(self) -> None:
+        facts = self._facts(
+            {
+                "kimage_voffset": 0xFFFF7FFE34400000,
+                "PHYS_OFFSET": 0x40000000,
+                "VA_BITS": 48,
+                "MODULES_VADDR": 0xFFFF800000000000,
+                "MODULES_END": 0xFFFF800008000000,
+                "VMALLOC_START": 0xFFFF800008000000,
+                "VMALLOC_END": 0xFFFFFBFFF0000000,
+            }
+        )
+        assert facts.kimage_voffset == 0xFFFF7FFE34400000
+        assert facts.phys_offset == 0x40000000
+        assert facts.va_bits == 48
+        assert facts.modules_range == (0xFFFF800000000000, 0xFFFF800008000000)
+        assert facts.vmalloc_range == (0xFFFF800008000000, 0xFFFFFBFFF0000000)
+
+    @pytest.mark.parametrize(
+        ("numbers", "expected"),
+        [
+            ({"pgtable_l5_enabled": 1}, True),
+            ({"pgtable_l5_enabled": 0}, False),
+            ({}, None),
+        ],
+    )
+    def test_la57_distinguishes_off_from_unstated(
+        self, numbers: dict[str, int], expected: bool | None
+    ) -> None:
+        """A kernel that says nothing has not said "4-level"."""
+        assert self._facts(numbers).la57_enabled is expected
+
+    def test_ranges_are_absent_rather_than_empty_on_x86_64(self) -> None:
+        """x86_64 notes carry no MODULES_VADDR at all -- verified across the corpus."""
+        facts = self._facts({"phys_base": 9072279552})
+        assert facts.modules_range is None
+        assert facts.vmalloc_range is None
+        assert facts.phys_base == 9072279552
+
+    def test_symbols_cannot_be_mutated_by_a_consumer(self) -> None:
+        facts = self._facts({})
+        with pytest.raises(TypeError):
+            facts.symbols["_stext"] = 0  # type: ignore[index]
+
+
+def test_x86_64_floor_drops_direct_map_values() -> None:
+    """The range filter is per-architecture, not an ARM64 literal."""
+    note = _note(
+        osrelease="6.1.0-44-cloud-amd64",
+        symbols={
+            "_stext": 0xFFFFFFFF81000000,
+            "page_offset_base": 0xFFFF888000000000,
+        },
+        kernel_offset=0,
+    )
+    facts, _ = select_vmcoreinfo(
+        [note],
+        arch=X86_64,
+        kernel_release="6.1.0-44-cloud-amd64",
+        kallsyms_symbols={"_stext": 0xFFFFFFFF81000000},
+    )
+    assert facts is not None
+    assert "_stext" in facts.symbols
+    assert "page_offset_base" not in facts.symbols
