@@ -227,6 +227,11 @@ experiments/dumps/*
 !experiments/dumps/acquire_dump.sh
 !experiments/dumps/download_images.sh
 !experiments/dumps/run_stream_c.sh
+# Tracked as of 2026-08-07: this wrapper carried a comment claiming the script
+# detected the guest's running kernel, which it never did. That false claim is
+# how two corpus rows ended up labelled with a kernel they were not running,
+# and it survived because the file was never under review.
+!experiments/dumps/run_stream_c2.sh
 !experiments/dumps/update_manifest.py
 !experiments/dumps/manifest.json
 tests/fixtures/dumps/

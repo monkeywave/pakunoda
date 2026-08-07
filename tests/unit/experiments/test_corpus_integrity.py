@@ -43,6 +43,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 ACQUIRED = REPO_ROOT / "experiments" / "dumps" / "acquired"
 MANIFEST = REPO_ROOT / "experiments" / "dumps" / "manifest.json"
 ACQUIRE_SCRIPT = REPO_ROOT / "experiments" / "dumps" / "acquire_dump.sh"
+BATCH_RUNNER = REPO_ROOT / "experiments" / "dumps" / "run_stream_c2.sh"
 
 #: Every file a retired dump would leave behind in the live corpus directory.
 RETIRED_SUFFIXES = (".raw", ".lime", ".isf.json", ".meta.json")
@@ -462,3 +463,262 @@ def test_both_spellings_of_a_use_are_counted(line: str) -> None:
 def test_a_different_variable_or_a_bare_mention_is_not_a_use(line: str) -> None:
     """``$ACQUIRED_DIR_OLD`` is another variable, and a comment expands nothing."""
     assert not re.search(_expansion_pattern("ACQUIRED_DIR"), line)
+
+
+# ---------------------------------------------------------------------------
+# The artifact label must be checked against the guest's real kernel
+# ---------------------------------------------------------------------------
+# ``acquire_dump.sh`` names every artifact -- and fills meta.json's
+# ``kernel_version`` -- from the ``--kernel`` argument alone. It never asked the
+# guest. Cloud images ship security updates, so the guest boots something newer
+# than the image name advertises and the run writes it under the requested
+# label. That is how ``opensuse-tumbleweed_6.14.0-1-default`` came to contain
+# ``Linux version 6.19.12-1-default``, and ``debian-12_6.1.0-28-arm64`` to
+# contain ``6.1.0-44-cloud-arm64``. Nothing downstream can detect it: the dump,
+# the ISF and the sidecar all agree on the wrong name.
+#
+# ``uname -r`` did appear in the script, but only inside in-guest
+# package-install commands (``kernel-devel-$(uname -r)`` and friends), where it
+# never reaches the artifact name. So a tripwire that merely greps for
+# ``uname -r`` would have been green throughout the bug's whole lifetime. These
+# guards instead require a *host-side capture* of the guest's kernel, a ``die``
+# on mismatch, and the value reaching the sidecar.
+
+#: Filler between the parts of one shell statement: any run of characters
+#: crossing at most one line break. That absorbs redirections, quoting and
+#: pipelines (``2>/dev/null | tr -d '\r\n'``) and tolerates the capture being
+#: wrapped over two lines, while refusing to bridge the four-line gap between
+#: ``local stage=...`` and the ``insmod ~/LiME/src/lime-$(uname -r).ko`` call --
+#: an unbounded gap reads those two unrelated statements as one capture.
+_SAME_STATEMENT = r"[^\n]{0,160}?\n?[^\n]{0,160}?"
+
+#: A host-side statement that captures the guest's running kernel into a shell
+#: variable: an assignment whose right-hand side runs ``uname -r`` through the
+#: guest SSH helper.
+_GUEST_KERNEL_CAPTURE = re.compile(
+    rf"^[ \t]*{_ASSIGNMENT_PREFIX}"
+    rf"([A-Za-z_][A-Za-z0-9_]*)="
+    rf"{_SAME_STATEMENT}guest_ssh"
+    rf"{_SAME_STATEMENT}uname[ \t]+-r",
+    re.MULTILINE,
+)
+
+#: Marks a line as in-guest package installation rather than kernel detection.
+#: These are the pre-existing ``uname -r`` sites, and they are exactly what the
+#: naive tripwire would have mistaken for a fix.
+_PACKAGE_INSTALL = re.compile(
+    r"\b(?:apt-get|apt-cache|apt|dnf|yum|zypper|apk|pacman|debuginfo-install)\b"
+    r"|\b(?:kernel-devel|kernel-debuginfo|kernel-default-debuginfo"
+    r"|linux-image|linux-headers|dbgsym)\b"
+)
+
+#: A ``die`` and its double-quoted message, the message possibly spanning lines.
+#: Capturing the message and not merely the word ``die`` is what makes the guard
+#: below specific: the detection function also dies when SSH cannot be read at
+#: all, and a bare ``\bdie\b`` search is satisfied by that one -- verified by
+#: downgrading the mismatch branch to ``log``, which left the word ``die`` in the
+#: function and the assertion green.
+_DIE_MESSAGE = re.compile(r'\bdie\s+"((?:[^"\\]|\\.)*)"', re.DOTALL)
+
+
+def _acquire_script() -> str:
+    return ACQUIRE_SCRIPT.read_text(encoding="utf-8")
+
+
+def _enclosing_function(script: str, index: int) -> tuple[str, str]:
+    """Return the ``(name, body)`` of the shell function containing *index*.
+
+    Anchoring on the enclosing function rather than on a hardcoded function name
+    keeps these guards working if the check is renamed or moved, which is the
+    point of a tripwire: it should survive refactoring and only fire when the
+    *behaviour* goes away.
+    """
+    opens = list(re.finditer(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{", script[:index],
+                             flags=re.MULTILINE))
+    assert opens, "kernel capture is not inside a shell function"
+    start = opens[-1]
+    close = re.search(r"^\}", script[start.end():], flags=re.MULTILINE)
+    assert close, f"function {start.group(1)} is never closed"
+    return start.group(1), script[start.end():start.end() + close.start()]
+
+
+def _kernel_capture() -> re.Match[str]:
+    """The one host-side ``uname -r`` capture, asserted to be unambiguous."""
+    matches = [
+        m for m in _GUEST_KERNEL_CAPTURE.finditer(_acquire_script())
+        if not _PACKAGE_INSTALL.search(m.group(0))
+    ]
+    assert len(matches) == 1, (
+        f"expected exactly one host-side capture of the guest's `uname -r`, "
+        f"found {len(matches)}: {[m.group(1) for m in matches]}. The artifact "
+        f"label is only trustworthy if the guest's real kernel is read in one "
+        f"place and compared there."
+    )
+    return matches[0]
+
+
+def test_the_guest_running_kernel_is_detected_over_ssh() -> None:
+    """(a) The script must read the guest's own ``uname -r``, not just trust ``--kernel``.
+
+    The capture has to be host-side and stored in a variable; the pre-existing
+    ``kernel-devel-$(uname -r)`` package lines are excluded precisely because
+    their value never leaves the guest.
+    """
+    script = _acquire_script()
+    detected = _kernel_capture().group(1)
+
+    # The captured value must be read again somewhere, or detection is a no-op.
+    uses = len(re.findall(_expansion_pattern(detected), script))
+    assert uses >= 2, (
+        f"{detected} is captured but expanded {uses} time(s); a detected kernel "
+        f"that is never compared or recorded changes nothing."
+    )
+
+
+def test_a_kernel_mismatch_aborts_the_run() -> None:
+    """(b) Mismatch must reach ``die``, with a documented escape hatch.
+
+    Failing is the required default: this bug produced multiple mislabelled
+    corpus rows precisely because a wrong answer was cheaper than an admitted
+    failure. The run is also required to abort *before* the capture -- a dump
+    takes 28-49 minutes under TCG, so a check placed after it discards the whole
+    run instead of ~2 minutes of boot.
+    """
+    script = _acquire_script()
+    match = _kernel_capture()
+    name, body = _enclosing_function(script, match.start())
+    detected = match.group(1)
+
+    # The mismatch die is the one whose message names *both* versions. The other
+    # die in this function -- SSH unreadable -- names neither, so requiring both
+    # expansions in one message is what distinguishes them.
+    mismatch = [
+        m.group(1) for m in _DIE_MESSAGE.finditer(body)
+        if re.search(_expansion_pattern("KERNEL"), m.group(1))
+        and re.search(_expansion_pattern(detected), m.group(1))
+    ]
+    assert mismatch, (
+        f"{name} has no die whose message reports both the requested $KERNEL and "
+        f"the detected {detected}; either the mismatch branch does not abort, or "
+        f"it aborts without telling the operator what to fix."
+    )
+    message = mismatch[0]
+    assert "--kernel" in message, (
+        "the abort message must name the flag to re-run with, because the script "
+        "deliberately does not rename the artifacts itself"
+    )
+    assert "ALLOW_KERNEL_MISMATCH" in message, (
+        "the abort message must document the escape hatch, or an operator who "
+        "knowingly wants the requested name will edit the script instead"
+    )
+    assert re.search(_expansion_pattern("ALLOW_KERNEL_MISMATCH"), body), (
+        f"{name} never reads ALLOW_KERNEL_MISMATCH, so the documented escape "
+        f"hatch does nothing."
+    )
+
+    # Ordering: the gate must be invoked before the capture stage in main().
+    gate_call = script.rindex(f"\n    {name}\n")
+    dump_call = script.rindex("\n    do_dump\n")
+    assert gate_call < dump_call, (
+        f"{name} is invoked after do_dump; a mismatch found there costs the "
+        f"whole 28-49 minute capture."
+    )
+
+
+def test_the_sidecar_records_both_the_requested_and_the_detected_kernel() -> None:
+    """(c) meta.json must gain ``kernel_version_detected`` and keep ``kernel_version``.
+
+    Additive on purpose: ``kernel_version`` is read by ``update_manifest.py`` and
+    the published tables, so it stays as the record of what was *requested*,
+    while the new key records what actually ran.
+    """
+    script = _acquire_script()
+    detected = _kernel_capture().group(1)
+
+    assert '"kernel_version"' in script, (
+        "kernel_version disappeared from the sidecar; other tooling reads it."
+    )
+    key = re.search(
+        r'"kernel_version_detected"\s*:\s*(.{0,120})', script, flags=re.DOTALL,
+    )
+    assert key, "the .meta.json sidecar does not emit kernel_version_detected"
+    assert "os.environ" in key.group(1), (
+        "kernel_version_detected is not sourced from the environment, so it "
+        "cannot be carrying the detected value"
+    )
+    assert re.search(rf"\b{detected}\b", key.group(1)), (
+        f"kernel_version_detected does not read {detected}, the variable the "
+        f"detection actually writes"
+    )
+    # ...and the value has to be exported into the python3 heredoc's environment.
+    assert re.search(rf'^\s*{detected}="\$\{{{detected}\}}"', script, flags=re.MULTILINE), (
+        f"{detected} is never passed through to the meta.json writer's environment"
+    )
+
+
+def test_the_batch_runner_no_longer_claims_the_kernel_is_auto_detected() -> None:
+    """The false comment is what kept the bug invisible for the whole corpus.
+
+    ``run_stream_c2.sh`` asserted the script "will detect and use the actual
+    running kernel". It never did. A reader checking whether the label could
+    drift found a comment saying it could not.
+    """
+    text = BATCH_RUNNER.read_text(encoding="utf-8")
+    assert not re.search(r"detect\s+and\s+use\s+the\s+actual\s+running\s+kernel", text), (
+        "run_stream_c2.sh still claims acquire_dump.sh adopts the guest's "
+        "kernel; it aborts on mismatch and never renames artifacts."
+    )
+
+
+@pytest.mark.parametrize("line", [
+    'KERNEL_DETECTED="$(guest_ssh \'uname -r\' 2>/dev/null | tr -d \'\\r\\n\')"',
+    'KERNEL_DETECTED=$(guest_ssh uname -r)',
+    'local detected="$(guest_ssh "uname -r")"',
+    'export GUEST_KVER="$( guest_ssh \'uname -r\' | tr -d "\\r" )"',
+])
+def test_a_host_side_capture_of_the_guest_kernel_is_recognised(line: str) -> None:
+    """Positive control: the capture may be spelled several equivalent ways."""
+    assert _GUEST_KERNEL_CAPTURE.search(line)
+
+
+@pytest.mark.parametrize("line", [
+    # The pre-existing in-guest sites. None of these labels an artifact.
+    'sudo dnf -y -q install kernel-devel-$(uname -r) dwarves || true',
+    'sudo yum -y -q install kernel-debuginfo-$(uname -r) || {',
+    'if ! apt-cache show "linux-image-$(uname -r)-dbg" >/dev/null 2>&1; then',
+    'KVER=$(uname -r)',
+    '            guest_ssh "sudo insmod ~/LiME/src/lime-\\$(uname -r).ko"',
+])
+def test_an_in_guest_package_line_is_not_a_kernel_detection(line: str) -> None:
+    """Negative control -- these are why grepping for ``uname -r`` proves nothing.
+
+    ``KVER=$(uname -r)`` runs inside a guest heredoc: it is an assignment, but
+    there is no ``guest_ssh`` capturing it back, so the host never learns the
+    value. The ``insmod`` line reaches the guest but assigns nothing.
+    """
+    match = _GUEST_KERNEL_CAPTURE.search(line)
+    assert match is None or _PACKAGE_INSTALL.search(match.group(0))
+
+
+def test_a_die_message_is_captured_whole_including_its_line_breaks() -> None:
+    """Control for ``_DIE_MESSAGE``: one match per ``die``, message boundaries exact.
+
+    A window-based reading (``die`` plus the next N characters) would let the
+    unrelated SSH-failure die absorb the following ``log`` line, which mentions
+    both kernel versions, and the mismatch guard above would pass without a
+    mismatch branch existing at all.
+    """
+    snippet = (
+        '    [[ -n "${KERNEL_DETECTED}" ]] || die "could not read uname -r"\n'
+        '    log "  requested=${KERNEL} detected=${KERNEL_DETECTED}"\n'
+        '    die "mismatch: ${KERNEL} vs ${KERNEL_DETECTED}.\n'
+        'Re-run with --kernel ${KERNEL_DETECTED}."\n'
+    )
+
+    found = [m.group(1) for m in _DIE_MESSAGE.finditer(snippet)]
+
+    assert found == [
+        "could not read uname -r",
+        "mismatch: ${KERNEL} vs ${KERNEL_DETECTED}.\n"
+        "Re-run with --kernel ${KERNEL_DETECTED}.",
+    ]

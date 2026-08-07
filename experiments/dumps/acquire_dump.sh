@@ -44,6 +44,14 @@
 #   GUEST_STAGE_DIR      Guest directory the dump is written to before it is
 #                        copied back (default: /var/tmp). Must be disk-backed —
 #                        a tmpfs here truncates the capture at the tmpfs size.
+#   ALLOW_KERNEL_MISMATCH
+#                        Set to 1 to downgrade the Stage 4c kernel-label gate
+#                        from a hard failure to a loud warning. Only for the
+#                        operator who *knowingly* wants an artifact named after
+#                        --kernel while the guest runs something else. Default
+#                        (unset) fails the run, because the alternative is a
+#                        mislabelled corpus row that nothing downstream can
+#                        detect. See verify_guest_kernel.
 #   --stream-c-row SLUG  e.g. C1a. If set, script calls update_manifest.py
 #                        automatically on success.
 #   --dry-run            Print stages without booting QEMU or touching guest.
@@ -111,6 +119,15 @@ KEEP_RUNNING=0
 # three captures at half of --qemu-memory (see do_dump).
 GUEST_STAGE_DIR="${GUEST_STAGE_DIR:-/var/tmp}"
 DUMP_COMPLETE=""
+# The guest's *actual* `uname -r`, filled in by verify_guest_kernel at Stage 4c.
+# Distinct from KERNEL, which is only what the operator asked for: cloud images
+# ship security updates, so the two diverge silently and every artifact name is
+# derived from KERNEL. Empty under --dry-run and for isf-only reruns that never
+# reach the guest.
+KERNEL_DETECTED=""
+# Escape hatch for the Stage 4c gate. Default off: a confidently mislabelled
+# corpus row is worse than an admitted failure.
+ALLOW_KERNEL_MISMATCH="${ALLOW_KERNEL_MISMATCH:-0}"
 
 usage() {
     # Print the leading comment block: skip the shebang, strip the "# " prefix,
@@ -573,6 +590,54 @@ guest_exec() {
     ssh -i "${SSH_KEY}" -p "${SSH_PORT}" \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
         "${SSH_USER}@127.0.0.1" bash -s
+}
+
+# ---------------------------------------------------------------------------
+# Stage 4c: confirm the guest runs the kernel this run is named after
+# ---------------------------------------------------------------------------
+
+# Every artifact name and the meta.json `kernel_version` field come from the
+# --kernel argument, never from the guest. Cloud images ship security updates,
+# so `apt`/`zypper`-refreshed images boot a newer kernel than the image name
+# advertises and the run happily writes it under the requested label. That
+# produced at least two mislabelled corpus rows:
+# `opensuse-tumbleweed_6.14.0-1-default` whose banner reads 6.19.12-1-default,
+# and `debian-12_6.1.0-28-arm64` whose banner reads 6.1.0-44-cloud-arm64.
+#
+# The check runs HERE, as the first thing after SSH comes up, and not later: a
+# capture takes 28-49 minutes under TCG, so a mismatch found afterwards throws
+# away the whole run. Found at Stage 4c it costs the ~2 minutes of boot.
+#
+# On mismatch we deliberately do NOT rename the artifacts. An implicit rename
+# would silently move output paths and break the goldens and manifest rows that
+# already reference them; the operator re-runs with the right --kernel instead.
+verify_guest_kernel() {
+    step "Stage 4c: verify guest kernel matches --kernel"
+    if (( DRY_RUN )); then
+        log "  DRY: no guest booted, skipping detection (kernel_version_detected stays null)"
+        return
+    fi
+
+    KERNEL_DETECTED="$(guest_ssh 'uname -r' 2>/dev/null | tr -d '\r\n')"
+    [[ -n "${KERNEL_DETECTED}" ]] || die "could not read 'uname -r' from the guest over SSH"
+    log "  requested=${KERNEL} detected=${KERNEL_DETECTED}"
+
+    if [[ "${KERNEL_DETECTED}" == "${KERNEL}" ]]; then
+        log "  match"
+        return
+    fi
+
+    if [[ "${ALLOW_KERNEL_MISMATCH}" == "1" ]]; then
+        log "  WARNING: kernel mismatch ACCEPTED via ALLOW_KERNEL_MISMATCH=1"
+        log "  WARNING: artifacts will be named '${VM_NAME}' but the guest runs ${KERNEL_DETECTED}"
+        log "  WARNING: meta.json records kernel_version=${KERNEL} kernel_version_detected=${KERNEL_DETECTED}"
+        return
+    fi
+
+    die "guest kernel mismatch: --kernel says '${KERNEL}' but the guest runs '${KERNEL_DETECTED}'.
+Artifacts would be labelled '${VM_NAME}' and mislabel the corpus.
+Re-run with --kernel ${KERNEL_DETECTED} (artifacts are NOT renamed automatically).
+To keep the requested name anyway, re-run with ALLOW_KERNEL_MISMATCH=1."
 }
 
 # ---------------------------------------------------------------------------
@@ -1184,6 +1249,7 @@ write_meta_json() {
     fi
 
     VM_NAME="${VM_NAME}" DISTRO="${DISTRO}" KERNEL="${KERNEL}" \
+    KERNEL_DETECTED="${KERNEL_DETECTED}" \
     ARCH_ARG="${ARCH}" TOOL="${TOOL}" MODE="${MODE}" \
     DUMP_PATH="${DUMP_FILE#${REPO_ROOT}/}" ISF_PATH="${ISF_FILE#${REPO_ROOT}/}" \
     PS_PATH="${PS_SNAPSHOT#${REPO_ROOT}/}" \
@@ -1199,7 +1265,15 @@ out = {
     "schema_version": 2,
     "vm_name": os.environ["VM_NAME"],
     "distro": os.environ["DISTRO"],
+    # What was *requested* on the command line, and therefore what every
+    # artifact filename encodes. Kept as-is: the manifest and other tooling
+    # read this key.
     "kernel_version": os.environ["KERNEL"],
+    # The guest's actual `uname -r`, read at Stage 4c. Normally identical to
+    # kernel_version, because Stage 4c fails the run otherwise; it differs only
+    # when the operator passed ALLOW_KERNEL_MISMATCH=1. None when no guest was
+    # reached (--dry-run).
+    "kernel_version_detected": nn(os.environ.get("KERNEL_DETECTED")),
     "architecture": os.environ["ARCH_ARG"],
     "acquisition_tool": os.environ["TOOL"],
     "acquisition_mode": os.environ["MODE"],
@@ -1369,6 +1443,9 @@ main() {
     # stage leaves QEMU orphaned and port 2222 stuck.
     trap 'teardown_vm' EXIT
     wait_for_ssh
+    # Before the toolchain install and long before the capture: a wrong label is
+    # cheap to catch here and unrecoverable after a 28-49 minute dump.
+    verify_guest_kernel
     install_guest_toolchain
     if [[ "${MODE}" != "isf-only" ]]; then
         stage_tool
