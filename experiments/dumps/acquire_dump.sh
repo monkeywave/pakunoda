@@ -581,6 +581,13 @@ guest_scp_from() {
 #   set -e
 #   sudo apt-get install -y foo
 #   REMOTE
+#
+# The run mode travels into the guest as ${PAKUNODA_MODE} so those heredocs can
+# branch on it -- the debuginfo skip in Stage 5a is the only current use. It is
+# passed through the environment, not interpolated, because every caller's
+# delimiter is QUOTED ('REMOTE') on purpose: unquoting one to reach a host
+# variable would also expand its in-guest $(uname -r) on the host and install
+# packages for the wrong kernel.
 guest_exec() {
     if (( DRY_RUN )); then
         log "  [DRY] guest_exec <<<script>>>"
@@ -589,7 +596,7 @@ guest_exec() {
     fi
     ssh -i "${SSH_KEY}" -p "${SSH_PORT}" \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        "${SSH_USER}@127.0.0.1" bash -s
+        "${SSH_USER}@127.0.0.1" "PAKUNODA_MODE='${MODE}' bash -s"
 }
 
 # ---------------------------------------------------------------------------
@@ -644,8 +651,18 @@ To keep the requested name anyway, re-run with ALLOW_KERNEL_MISMATCH=1."
 # Stage 5: in-guest toolchain — per-distro dispatch
 # ---------------------------------------------------------------------------
 
+# Kernel debuginfo is roughly 1 GB per run and feeds exactly one consumer:
+# dwarf2json in Stage 5f. In --mode dump-only that stage never runs, so the
+# download is pure wall clock over a TCG-emulated NIC. Each installer therefore
+# gates *only* its debuginfo package (and any repo that exists solely to serve
+# it) on ${PAKUNODA_MODE}, and keeps installing gcc/make/kernel headers: with
+# --tool lime the guest compiles a kernel module, which needs them in every mode.
 install_guest_toolchain() {
     step "Stage 5a: guest toolchain (${DISTRO})"
+    if [[ "${MODE}" == "dump-only" ]]; then
+        log "  --mode dump-only: skipping kernel debuginfo (~1 GB, dwarf2json-only)"
+        log "  no ISF can be built from this run; build tools and kernel headers stay"
+    fi
     case "${DISTRO}" in
         centos-7*) install_centos7 ;;
         rocky-8*|alma-8*|centos-8*) install_el8 ;;
@@ -675,19 +692,23 @@ if ! grep -q vault.centos.org /etc/yum.repos.d/CentOS-Base.repo 2>/dev/null; the
 fi
 # Enable the CR repo for newer point-release debuginfo if needed.
 sudo yum -y -q install curl ca-certificates gcc make elfutils-libelf-devel kernel-devel-$(uname -r) || true
-# kernel-debuginfo lives in the debuginfo sub-mirror; enable it explicitly.
-if ! grep -q '\[base-debuginfo\]' /etc/yum.repos.d/CentOS-Debuginfo.repo 2>/dev/null; then
-    sudo tee /etc/yum.repos.d/CentOS-Debuginfo.repo >/dev/null <<'REPO'
+if [ "${PAKUNODA_MODE}" != dump-only ]; then
+    # kernel-debuginfo lives in the debuginfo sub-mirror; enable it explicitly.
+    if ! grep -q '\[base-debuginfo\]' /etc/yum.repos.d/CentOS-Debuginfo.repo 2>/dev/null; then
+        sudo tee /etc/yum.repos.d/CentOS-Debuginfo.repo >/dev/null <<'REPO'
 [base-debuginfo]
 name=CentOS-$releasever - Debuginfo (vault)
 baseurl=http://debuginfo.centos.org/7/x86_64/
 gpgcheck=0
 enabled=1
 REPO
+    fi
+    sudo yum -y -q install kernel-debuginfo-$(uname -r) || {
+        echo "WARN: kernel-debuginfo install failed; dwarf2json will fail"
+    }
+else
+    echo "SKIP kernel-debuginfo: mode=dump-only, no ISF is built from this run"
 fi
-sudo yum -y -q install kernel-debuginfo-$(uname -r) || {
-    echo "WARN: kernel-debuginfo install failed; dwarf2json will fail"
-}
 REMOTE
 }
 
@@ -697,9 +718,13 @@ set -e
 # Rocky/Alma 8: PowerTools (Rocky calls it CRB or PowerTools) has some build deps.
 sudo dnf -y -q install curl ca-certificates gcc make elfutils-libelf-devel kernel-devel-$(uname -r) || true
 sudo dnf -y -q install --enablerepo=devel dwarves 2>/dev/null || true
-sudo dnf -y -q debuginfo-install kernel-$(uname -r) || {
-    echo "WARN: kernel-debuginfo install failed"
-}
+if [ "${PAKUNODA_MODE}" != dump-only ]; then
+    sudo dnf -y -q debuginfo-install kernel-$(uname -r) || {
+        echo "WARN: kernel-debuginfo install failed"
+    }
+else
+    echo "SKIP kernel debuginfo: mode=dump-only, no ISF is built from this run"
+fi
 REMOTE
 }
 
@@ -737,28 +762,32 @@ fi
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
     curl ca-certificates lsb-release || true
 
-# Debian debug symbols live in the debian-debug archive.
-CODENAME=$(lsb_release -cs 2>/dev/null || cat /etc/os-release | grep VERSION_CODENAME | cut -d= -f2)
-if ! apt-cache show "linux-image-$(uname -r)-dbg" >/dev/null 2>&1; then
-    # Try standard debug repo first, then archive
-    echo "deb http://deb.debian.org/debian-debug/ ${CODENAME}-debug main" \
-        | sudo tee /etc/apt/sources.list.d/debug.list
-    if ! sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 | grep -q "^E:"; then
-        : # debug repo works
-    else
-        echo "deb http://archive.debian.org/debian-debug/ ${CODENAME}-debug main" \
+if [ "${PAKUNODA_MODE}" != dump-only ]; then
+    # Debian debug symbols live in the debian-debug archive.
+    CODENAME=$(lsb_release -cs 2>/dev/null || cat /etc/os-release | grep VERSION_CODENAME | cut -d= -f2)
+    if ! apt-cache show "linux-image-$(uname -r)-dbg" >/dev/null 2>&1; then
+        # Try standard debug repo first, then archive
+        echo "deb http://deb.debian.org/debian-debug/ ${CODENAME}-debug main" \
             | sudo tee /etc/apt/sources.list.d/debug.list
-        sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
+        if ! sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 | grep -q "^E:"; then
+            : # debug repo works
+        else
+            echo "deb http://archive.debian.org/debian-debug/ ${CODENAME}-debug main" \
+                | sudo tee /etc/apt/sources.list.d/debug.list
+            sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
+        fi
     fi
-fi
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    "linux-image-$(uname -r)-dbg" || {
-    echo "WARN: dbg package install failed; trying unsigned variant"
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-        "linux-image-unsigned-$(uname -r)-dbg" 2>/dev/null || echo "WARN: no dbg package found"
-}
-# Verify the vmlinux landed.
-find /usr/lib/debug -name "vmlinux*" 2>/dev/null | head -3
+        "linux-image-$(uname -r)-dbg" || {
+        echo "WARN: dbg package install failed; trying unsigned variant"
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            "linux-image-unsigned-$(uname -r)-dbg" 2>/dev/null || echo "WARN: no dbg package found"
+    }
+    # Verify the vmlinux landed.
+    find /usr/lib/debug -name "vmlinux*" 2>/dev/null | head -3
+else
+    echo "SKIP linux-image-dbg: mode=dump-only, no ISF is built from this run"
+fi
 REMOTE
 }
 
@@ -787,23 +816,27 @@ else
 fi
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
     curl ca-certificates lsb-release || true
-# Ubuntu debug symbols live in ddebs.ubuntu.com (separate signing key).
-if ! grep -q ddebs.ubuntu.com /etc/apt/sources.list.d/ddebs.list 2>/dev/null; then
-    CODENAME=$(lsb_release -cs)
-    sudo tee /etc/apt/sources.list.d/ddebs.list >/dev/null <<EOF
+if [ "${PAKUNODA_MODE}" != dump-only ]; then
+    # Ubuntu debug symbols live in ddebs.ubuntu.com (separate signing key).
+    if ! grep -q ddebs.ubuntu.com /etc/apt/sources.list.d/ddebs.list 2>/dev/null; then
+        CODENAME=$(lsb_release -cs)
+        sudo tee /etc/apt/sources.list.d/ddebs.list >/dev/null <<EOF
 deb http://ddebs.ubuntu.com ${CODENAME} main restricted universe multiverse
 deb http://ddebs.ubuntu.com ${CODENAME}-updates main restricted universe multiverse
 EOF
-    sudo apt-get install -y -qq ubuntu-dbgsym-keyring 2>/dev/null || \
-    sudo apt-key adv --keyserver keyserver.ubuntu.com --recv-keys C8CAB6595FDFF622 2>/dev/null || true
-    sudo apt-get update -qq
+        sudo apt-get install -y -qq ubuntu-dbgsym-keyring 2>/dev/null || \
+        sudo apt-key adv --keyserver keyserver.ubuntu.com --recv-keys C8CAB6595FDFF622 2>/dev/null || true
+        sudo apt-get update -qq
+    fi
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+        linux-image-$(uname -r)-dbgsym 2>/dev/null || \
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+        linux-image-unsigned-$(uname -r)-dbgsym 2>/dev/null || {
+        echo "WARN: dbgsym install failed; dwarf2json may fail"
+    }
+else
+    echo "SKIP linux-image-dbgsym: mode=dump-only, no ISF is built from this run"
 fi
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    linux-image-$(uname -r)-dbgsym 2>/dev/null || \
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    linux-image-unsigned-$(uname -r)-dbgsym 2>/dev/null || {
-    echo "WARN: dbgsym install failed; dwarf2json may fail"
-}
 REMOTE
 }
 
@@ -812,9 +845,13 @@ install_fedora() {
 set -e
 sudo dnf -y -q install curl ca-certificates gcc make elfutils-libelf-devel \
     kernel-devel-$(uname -r) dwarves || true
-sudo dnf -y -q debuginfo-install kernel-$(uname -r) || {
-    echo "WARN: kernel-debuginfo install failed"
-}
+if [ "${PAKUNODA_MODE}" != dump-only ]; then
+    sudo dnf -y -q debuginfo-install kernel-$(uname -r) || {
+        echo "WARN: kernel-debuginfo install failed"
+    }
+else
+    echo "SKIP kernel debuginfo: mode=dump-only, no ISF is built from this run"
+fi
 REMOTE
 }
 
@@ -837,9 +874,13 @@ set -e
 sudo dnf -y -q install curl ca-certificates gcc make elfutils-libelf-devel \
     kernel-devel-$(uname -r) || true
 sudo dnf -y -q --enablerepo=crb install dwarves 2>/dev/null || true
-sudo dnf -y -q debuginfo-install kernel-$(uname -r) || {
-    echo "WARN: kernel-debuginfo install failed"
-}
+if [ "${PAKUNODA_MODE}" != dump-only ]; then
+    sudo dnf -y -q debuginfo-install kernel-$(uname -r) || {
+        echo "WARN: kernel-debuginfo install failed"
+    }
+else
+    echo "SKIP kernel debuginfo: mode=dump-only, no ISF is built from this run"
+fi
 REMOTE
 }
 
@@ -849,30 +890,34 @@ set -e
 sudo zypper -n --gpg-auto-import-keys refresh
 sudo zypper -n install curl ca-certificates gcc make
 
-# Detect Tumbleweed vs Leap and use the correct debug repo URL.
-if grep -qi tumbleweed /etc/os-release 2>/dev/null; then
-    DEBUG_REPO="https://download.opensuse.org/debug/tumbleweed/repo/oss/"
-    echo "Detected openSUSE Tumbleweed"
+if [ "${PAKUNODA_MODE}" != dump-only ]; then
+    # Detect Tumbleweed vs Leap and use the correct debug repo URL.
+    if grep -qi tumbleweed /etc/os-release 2>/dev/null; then
+        DEBUG_REPO="https://download.opensuse.org/debug/tumbleweed/repo/oss/"
+        echo "Detected openSUSE Tumbleweed"
+    else
+        # Leap: extract version (e.g., 15.6) from os-release
+        LEAP_VER=$(grep VERSION_ID /etc/os-release | cut -d'"' -f2)
+        DEBUG_REPO="https://download.opensuse.org/debug/distribution/leap/${LEAP_VER}/repo/oss/"
+        echo "Detected openSUSE Leap ${LEAP_VER}"
+    fi
+
+    sudo zypper -n addrepo -cfp 90 "${DEBUG_REPO}" debuginfo 2>/dev/null || true
+    sudo zypper -n --gpg-auto-import-keys refresh
+
+    # Install debuginfo WITHOUT version pinning — zypper auto-resolves to the
+    # running kernel's version. Version-pinning fails because uname -r returns
+    # e.g. "6.4.0-150600.23-default" but the package version is "6.4.0-150600.23.92.1".
+    # See: https://nullrequest.com/posts/debugging-a-crashed-kernel-on-opensuse
+    echo "Kernel: $(uname -r), installing kernel-default-debuginfo..."
+    sudo zypper -n install kernel-default-debuginfo || {
+        echo "WARN: kernel-default-debuginfo install failed"
+    }
+    echo "vmlinux search results:"
+    find /usr/lib/debug -name "vmlinux*" 2>/dev/null | head -5
 else
-    # Leap: extract version (e.g., 15.6) from os-release
-    LEAP_VER=$(grep VERSION_ID /etc/os-release | cut -d'"' -f2)
-    DEBUG_REPO="https://download.opensuse.org/debug/distribution/leap/${LEAP_VER}/repo/oss/"
-    echo "Detected openSUSE Leap ${LEAP_VER}"
+    echo "SKIP kernel-default-debuginfo: mode=dump-only, no ISF is built from this run"
 fi
-
-sudo zypper -n addrepo -cfp 90 "${DEBUG_REPO}" debuginfo 2>/dev/null || true
-sudo zypper -n --gpg-auto-import-keys refresh
-
-# Install debuginfo WITHOUT version pinning — zypper auto-resolves to the
-# running kernel's version. Version-pinning fails because uname -r returns
-# e.g. "6.4.0-150600.23-default" but the package version is "6.4.0-150600.23.92.1".
-# See: https://nullrequest.com/posts/debugging-a-crashed-kernel-on-opensuse
-echo "Kernel: $(uname -r), installing kernel-default-debuginfo..."
-sudo zypper -n install kernel-default-debuginfo || {
-    echo "WARN: kernel-default-debuginfo install failed"
-}
-echo "vmlinux search results:"
-find /usr/lib/debug -name "vmlinux*" 2>/dev/null | head -5
 REMOTE
 }
 
@@ -882,12 +927,16 @@ set -e
 # Alpine uses apk, not apt/dnf. BTF is in-kernel, unaffected by musl.
 sudo apk update
 sudo apk add curl ca-certificates build-base linux-lts-dev
-# Debug symbols package provides vmlinux with DWARF.
-sudo apk add linux-lts-dbg || {
-    echo "WARN: linux-lts-dbg install failed; trying linux-virt-dbg"
-    sudo apk add linux-virt-dbg || echo "WARN: no dbg package found"
-}
-find /usr/lib/debug -name "vmlinux*" 2>/dev/null | head -3
+if [ "${PAKUNODA_MODE}" != dump-only ]; then
+    # Debug symbols package provides vmlinux with DWARF.
+    sudo apk add linux-lts-dbg || {
+        echo "WARN: linux-lts-dbg install failed; trying linux-virt-dbg"
+        sudo apk add linux-virt-dbg || echo "WARN: no dbg package found"
+    }
+    find /usr/lib/debug -name "vmlinux*" 2>/dev/null | head -3
+else
+    echo "SKIP linux-lts-dbg: mode=dump-only, no ISF is built from this run"
+fi
 REMOTE
 }
 
@@ -896,9 +945,13 @@ install_amzn2023() {
 set -e
 sudo dnf -y -q install curl ca-certificates gcc make elfutils-libelf-devel \
     kernel-devel-$(uname -r) || true
-sudo dnf -y -q debuginfo-install kernel-$(uname -r) || {
-    echo "WARN: kernel-debuginfo install failed"
-}
+if [ "${PAKUNODA_MODE}" != dump-only ]; then
+    sudo dnf -y -q debuginfo-install kernel-$(uname -r) || {
+        echo "WARN: kernel-debuginfo install failed"
+    }
+else
+    echo "SKIP kernel debuginfo: mode=dump-only, no ISF is built from this run"
+fi
 REMOTE
 }
 
@@ -907,16 +960,20 @@ install_oracle() {
 set -e
 # Oracle UEK debug symbols are in a separate debuginfo repo.
 sudo dnf -y -q install curl ca-certificates gcc make elfutils-libelf-devel || true
-# Check if running UEK or RHCK.
-KVER=$(uname -r)
-if [[ "${KVER}" == *uek* ]]; then
-    sudo dnf -y -q --enablerepo="ol8_UEKR*_debuginfo" debuginfo-install kernel-uek-${KVER} || {
-        echo "WARN: UEK debuginfo install failed"
-    }
+if [ "${PAKUNODA_MODE}" != dump-only ]; then
+    # Check if running UEK or RHCK.
+    KVER=$(uname -r)
+    if [[ "${KVER}" == *uek* ]]; then
+        sudo dnf -y -q --enablerepo="ol8_UEKR*_debuginfo" debuginfo-install kernel-uek-${KVER} || {
+            echo "WARN: UEK debuginfo install failed"
+        }
+    else
+        sudo dnf -y -q debuginfo-install kernel-${KVER} || {
+            echo "WARN: kernel-debuginfo install failed"
+        }
+    fi
 else
-    sudo dnf -y -q debuginfo-install kernel-${KVER} || {
-        echo "WARN: kernel-debuginfo install failed"
-    }
+    echo "SKIP kernel debuginfo: mode=dump-only, no ISF is built from this run"
 fi
 REMOTE
 }

@@ -43,7 +43,16 @@ def meta_to_pair(meta: dict, stream_c_row: str) -> dict:
         "id": pair_id,
         "stream_c_row": stream_c_row,
         "distro": meta.get("distro") or meta.get("vm_name", "unknown"),
+        # `kernel_version` is what the acquisition REQUESTED via --kernel, and
+        # it is what the artifacts are named for -- it is not evidence of what
+        # ran. `kernel_version_detected` is `uname -r` read from the guest and
+        # is the authoritative value. They disagree on rows acquired before
+        # acquire_dump.sh gained its Stage 4c cross-check, which is how
+        # opensuse-tumbleweed came to be filed under 6.14.0-1-default while
+        # actually running 6.19.12-1-default. Never read `kernel_version` as
+        # ground truth when a detected value is present.
         "kernel_version": kernel,
+        "kernel_version_detected": meta.get("kernel_version_detected"),
         "architecture": meta.get("architecture", "unknown"),
         "acquisition_tool": meta.get("acquisition_tool", "unknown"),
         "dump_path": meta.get("dump_path"),
