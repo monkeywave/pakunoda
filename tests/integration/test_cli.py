@@ -19,6 +19,7 @@ from click.testing import CliRunner
 from pakunoda.cli import main
 from pakunoda.core.type_store import TypeStore
 from pakunoda.pipeline import PipelineResult
+from tests.conftest import isf
 
 
 @pytest.fixture
@@ -64,17 +65,8 @@ def _make_failed_result() -> PipelineResult:
 
 def _minimal_isf_dict() -> dict:
     """Return a minimal valid ISF dict for info/validate tests."""
-    return {
-        "metadata": {
-            "format": "6.2.0",
-            "producer": {"name": "pakunoda", "version": "0.3.0"},
-        },
-        "base_types": {
-            "pointer": {
-                "size": 8, "signed": False, "kind": "int", "endian": "little",
-            },
-        },
-        "user_types": {
+    return isf(
+        user_types={
             "task_struct": {
                 "kind": "struct",
                 "size": 64,
@@ -100,8 +92,7 @@ def _minimal_isf_dict() -> dict:
                 },
             },
         },
-        "enums": {},
-        "symbols": {
+        symbols={
             "linux_banner": {
                 "address": 0x2000,
                 "constant_data": "TGludXggdmVyc2lvbiA2LjE0LjA=",
@@ -110,7 +101,7 @@ def _minimal_isf_dict() -> dict:
             "modules": {"address": 0x3000},
             "init_net": {"address": 0x4000},
         },
-    }
+    )
 
 
 # ──────────────────────────────────────────────────────────

@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from _shared import ratio, tex_escape
 from run_plugin_coverage import classify_failure
 
 
@@ -33,11 +34,6 @@ def load_json(path: Path) -> dict[str, Any] | None:
     result = json.loads(path.read_text(encoding="utf-8"))
     _json_cache[resolved] = result
     return result
-
-
-def _tex_escape(s: str) -> str:
-    """Escape characters that LaTeX interprets specially in text mode."""
-    return s.replace("_", r"\_")
 
 
 # ---------------------------------------------------------------------------
@@ -172,7 +168,7 @@ def table_cv(results_dir: Path) -> str:
         unit_desc = "discrimination gap in $-\\log_{10}$ E-value (HMMER convention)"
         footnote_text = (
             "Scores in $-\\log_{10}$ E-value (HMMER E-value convention). "
-            f"Null source: {_tex_escape(null_source)}. "
+            f"Null source: {tex_escape(null_source)}. "
             "LOVO folds share $\\geq$99\\% of training data; per-fold results "
             "show consistent positive direction rather than independent pass/fail."
         )
@@ -180,7 +176,7 @@ def table_cv(results_dir: Path) -> str:
         unit_desc = "discrimination gap in bits (HMMER bit-score convention)"
         footnote_text = (
             "Scores in bits (log2). "
-            f"Null source: {_tex_escape(null_source)}. "
+            f"Null source: {tex_escape(null_source)}. "
             "LOVO folds share $\\geq$99\\% of training data; per-fold results "
             "show consistent positive direction rather than independent pass/fail."
         )
@@ -242,7 +238,7 @@ def _format_bootstrap_ci_block(cv: dict[str, Any], structs: tuple[str, ...]) -> 
                 f"[{entry.get('ci_low', 0):.2f}, {entry.get('ci_high', 0):.2f}]"
             )
         rows.append(
-            f"  \\textit{{bootstrap {_tex_escape(struct)}}} & "
+            f"  \\textit{{bootstrap {tex_escape(struct)}}} & "
             f"\\multicolumn{{6}}{{l}}{{{cell}}} \\\\\n"
         )
     return "".join(rows)
@@ -279,7 +275,7 @@ def _format_global_top_k_block(cv: dict[str, Any], structs: tuple[str, ...]) -> 
                 f"n={stats.get('num_layouts_scored', 0)})"
             )
         rows.append(
-            f"  \\textit{{top-k {_tex_escape(struct)}}} & "
+            f"  \\textit{{top-k {tex_escape(struct)}}} & "
             f"\\multicolumn{{6}}{{l}}{{{cell}}} \\\\\n"
         )
     return "".join(rows)
@@ -367,7 +363,7 @@ def table_cv_length_norm_ablation(results_dir: Path) -> str:
     header_cells = " & ".join(["Struct"] + [tex_label for tex_label, _, _ in loaded])
     rows: list[str] = []
     for struct in all_structs:
-        cells = [_tex_escape(struct)]
+        cells = [tex_escape(struct)]
         for _, _, data in loaded:
             frac = _struct_rank1_fraction(data, struct)
             cells.append("---" if frac is None else f"{frac * 100:.2f}\\%")
@@ -406,6 +402,177 @@ def table_cv_length_norm_ablation(results_dir: Path) -> str:
         "\\midrule\n"
         f"{overall_row}\n"
         "\\bottomrule\n"
+        "\\end{tabular}\n"
+        "\\end{table}\n"
+    )
+
+
+# ---------------------------------------------------------------------------
+# R6 design figures
+# ---------------------------------------------------------------------------
+
+#: Where ``measure_r6_targets.py`` writes its artifact. It lives beside the
+#: results tree rather than inside it, like the plugin-coverage results, so the
+#: lookup mirrors that one instead of assuming a sibling file.
+R6_TARGETS_DIRNAME = "r6_targets"
+R6_TARGETS_FILENAME = "r6_targets.json"
+
+#: The recall rule quoted in the table, and the one deliberately left out.
+#: ``by_address_any_name`` reaches 100 % only by crediting a name found at a
+#: different address, which for a Volatility profile is not a recovery, so the
+#: artifact marks it unquotable and this table honours that.
+R6_QUOTED_RECALL_RULES: tuple[tuple[str, str], ...] = (
+    ("by_name", "name present anywhere in the reconstruction"),
+    ("by_address_exact", "name present at the ground-truth address"),
+)
+
+#: Fallback wording for a relocated profile, used when the artifact is older than
+#: its own ``load_base_warning`` field. The table must be able to say this even for
+#: an artifact that could not.
+R6_LOAD_BASE_WARNING = (
+    "the profiles do not share a load base, so the recall figures above describe "
+    "one relocation rather than per-symbol misses; de-shift and re-measure before "
+    "quoting them"
+)
+
+
+def _load_r6_targets(results_dir: Path) -> dict[str, Any] | None:
+    """Load the R6 design-figure artifact, or None when it was never measured.
+
+    An explicitly-passed results directory wins so a caller can stage the
+    artifact alongside the other results; otherwise the canonical
+    ``experiments/r6_targets/`` location is read. Returns None instead of
+    raising, because an unmeasured figure must degrade to a placeholder rather
+    than break the paper build.
+    """
+    candidates = (
+        results_dir / R6_TARGETS_FILENAME,
+        results_dir.parent / R6_TARGETS_DIRNAME / R6_TARGETS_FILENAME,
+    )
+    for candidate in candidates:
+        data = load_json(candidate)
+        if data is not None:
+            return data
+    return None
+
+
+def _r6_recall_rows(text: dict[str, Any]) -> list[str]:
+    """One row per quotable recall rule, naming the rule in the row itself."""
+    figures = text.get("figures", {}) or {}
+    rows: list[str] = []
+    for key, gloss in R6_QUOTED_RECALL_RULES:
+        figure = figures.get(key) or {}
+        if not figure:
+            continue
+        rows.append(
+            f"  text recall ({tex_escape(key)}) & {gloss} & "
+            f"{figure.get('recovered', 0)}/{figure.get('total', 0)} "
+            f"({figure.get('rate', 0) * 100:.4f}\\%) \\\\"
+        )
+    return rows
+
+
+def _r6_load_base_delta(text: dict[str, Any]) -> int:
+    """The recorded modal load-base delta, or 0 for an artifact predating it."""
+    delta = text.get("load_base_delta", 0)
+    return delta if isinstance(delta, int) else 0
+
+
+def _r6_load_base_row(text: dict[str, Any]) -> str:
+    """The row that says which base the recall figures above were measured on.
+
+    Its own row rather than a clause in the caption: the recall figures compare
+    absolute addresses, so at a nonzero delta they describe one relocation and not
+    per-symbol misses, and a reader must not have to infer that from a residual of
+    zero sitting beside a recall of zero.
+    """
+    delta = _r6_load_base_delta(text)
+    rendered = "0 (same base)" if delta == 0 else f"\\texttt{{{delta:#x}}}"
+    return (
+        "  load-base delta & modal reconstruction-minus-ground-truth offset; "
+        "removed before the residual below, not before the recall figures above "
+        f"& {rendered} \\\\"
+    )
+
+
+def _r6_relocation_caveats(text: dict[str, Any]) -> list[str]:
+    """The warning a nonzero load-base delta puts under the table, else nothing."""
+    if _r6_load_base_delta(text) == 0:
+        return []
+    warning = text.get("load_base_warning") or R6_LOAD_BASE_WARNING
+    return [str(warning)]
+
+
+def table_r6_targets(results_dir: Path) -> str:
+    """Generate the LaTeX table for the three R6 design figures.
+
+    Reads the artifact ``experiments/measure_r6_targets.py`` writes, so every
+    number in the paper's design-figure table is the one that command last
+    derived, stamped with the commit it derived it at. Returns a placeholder
+    comment when the artifact is absent.
+    """
+    data = _load_r6_targets(results_dir)
+    if not data:
+        return (
+            "% No R6 design figures found "
+            "(run: python experiments/measure_r6_targets.py)\n"
+        )
+
+    split = data.get("split", {}) or {}
+    fops = data.get("fops", {}) or {}
+    text = data.get("text", {}) or {}
+    struct_name = fops.get("struct_name", "file_operations")
+
+    rows = [
+        f"  recovery targets & Vol3-required symbols absent from the "
+        f"reconstruction but present in ground truth & "
+        f"{split.get('derived_target_count', 0)} of "
+        f"{split.get('required_total', 0)} \\\\",
+        f"  {tex_escape(struct_name)} instances & instances in ground truth, "
+        f"pointers to the struct excluded & {fops.get('instances', 0)} "
+        f"({fops.get('pointers', 0)} pointers) \\\\",
+        *_r6_recall_rows(text),
+        _r6_load_base_row(text),
+        f"  duplicate-name residual & text symbols resolved to a different "
+        f"instance, on a common load base & "
+        f"{text.get('duplicate_names_higher', 0)} of "
+        f"{text.get('duplicate_name_total', 0)} above ground truth \\\\",
+    ]
+
+    caption = (
+        "R6 design figures for "
+        f"\\texttt{{{tex_escape(Path(str(data.get('dump_stem', '?'))).name)}}}, "
+        f"re-derived at commit \\texttt{{{tex_escape(str(data.get('commit', '?')))}}}. "
+        "Text recall is reported under the two rules that stand on their own; a "
+        "third rule that credits a name found at a different address reaches "
+        "100\\% and is recorded in the artifact as a diagnostic only. The recall "
+        "figures compare absolute addresses, while the duplicate-name residual is "
+        "measured after removing one constant load-base offset, so the two are "
+        "independent populations rather than one derived from the other: the "
+        "residual counts names and the recall rules count address groups. Every "
+        "residual group falling on the same side of ground truth is evidence of a "
+        "single resolution rule rather than independent ambiguities"
+    )
+    caveat_rows = "".join(
+        "  \\multicolumn{3}{l}{\\footnotesize " + tex_escape(str(caveat)) + "} \\\\\n"
+        for caveat in (
+            *_r6_relocation_caveats(text),
+            *(split.get("caveats", []) or []),
+        )
+    )
+
+    return (
+        "\\begin{table}[t]\n"
+        "\\centering\n"
+        f"\\caption{{{caption}}}\n"
+        "\\label{tab:r6-targets}\n"
+        "\\begin{tabular}{llr}\n"
+        "\\toprule\n"
+        "\\textbf{Figure} & \\textbf{Definition} & \\textbf{Value} \\\\\n"
+        "\\midrule\n"
+        + "\n".join(rows) + "\n"
+        + (("\\midrule\n" + caveat_rows) if caveat_rows else "")
+        + "\\bottomrule\n"
         "\\end{tabular}\n"
         "\\end{table}\n"
     )
@@ -649,12 +816,12 @@ def _aggregate_plugin_coverage(raw: dict[str, Any]) -> dict[str, Any]:
         per_plugin[plugin] = {
             "ok": ok,
             "total": total,
-            "rate": ok / total if total > 0 else 0.0,
+            "rate": ratio(ok, total),
         }
         total_ok += ok
         total_runs += total
 
-    overall_pass_rate = total_ok / total_runs if total_runs > 0 else 0.0
+    overall_pass_rate = ratio(total_ok, total_runs)
 
     # Failures grouped by class. ``stack_fail`` cells fail identically under
     # dwarf2json ground truth, so keeping them separate from ``symbol_fail``
@@ -1039,6 +1206,7 @@ def main() -> None:
             ("cv_length_norm_ablation.tex",
              table_cv_length_norm_ablation(args.results_dir)),
             ("baselines.tex", table_baselines(args.results_dir)),
+            ("r6_targets.tex", table_r6_targets(args.results_dir)),
         ]
         for name, content in tables:
             path = out / name

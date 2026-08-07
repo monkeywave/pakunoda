@@ -9,16 +9,11 @@ a fallback meant a renamed canonical run would silently publish 86/160.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO_ROOT / "experiments"))
-
-from pub_tables import (  # noqa: E402
+from pub_tables import (
     CANONICAL_COVERAGE_RUN,
     EXPECTED_COVERAGE_DUMPS,
     UNTESTABLE_DUMPS,
@@ -27,6 +22,8 @@ from pub_tables import (  # noqa: E402
     _load_plugin_coverage_summary,
     _run_failure_class,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 ANDROID_ID = "android-api36_6.6.66-android15"
 

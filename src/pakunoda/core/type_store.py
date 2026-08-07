@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from pakunoda.core.constants import ISF_FORMAT_VERSION
+from pakunoda.core.constants import ISF_FORMAT_VERSION, producer_metadata
 
 
 @dataclass
@@ -36,10 +36,7 @@ class TypeStore:
     def _build_metadata(self) -> dict[str, Any]:
         meta: dict[str, Any] = {
             "format": ISF_FORMAT_VERSION,
-            "producer": {
-                "name": "pakunoda",
-                "version": "0.3.0",
-            },
+            "producer": producer_metadata(),
         }
         meta.update(self.metadata)
         return meta

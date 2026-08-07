@@ -20,7 +20,6 @@ import random
 import resource
 import signal
 import statistics
-import subprocess
 import sys
 import threading
 import time
@@ -41,6 +40,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from _shared import git_commit  # noqa: E402
 from train_hmm_models import (  # noqa: E402
     build_msas,
     extract_layouts,
@@ -220,21 +220,6 @@ def _load_checkpoint(path: Path) -> Any | None:
         return None
 
 
-def _git_head_sha() -> str:
-    """Best-effort ``git rev-parse HEAD`` for the run manifest."""
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=str(Path(__file__).resolve().parent.parent),
-            capture_output=True, text=True, timeout=5, check=False,
-        )
-        if out.returncode == 0:
-            return out.stdout.strip()
-    except (subprocess.SubprocessError, OSError):
-        pass
-    return "unknown"
-
-
 def _write_run_manifest(
     checkpoint_dir: Path,
     *,
@@ -254,7 +239,7 @@ def _write_run_manifest(
     manifest = {
         "pid": os.getpid(),
         "start_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "git_head": _git_head_sha(),
+        "git_head": git_commit(),
         "bootstrap_seed": bootstrap_seed,
         "num_null_samples": num_null_samples,
         "top_k_max_layouts": top_k_max_layouts,

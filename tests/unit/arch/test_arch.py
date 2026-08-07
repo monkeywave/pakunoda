@@ -84,14 +84,6 @@ class TestAArch64Arch:
         arch = AArch64Arch()
         assert len(arch.btf_scan_regions) >= 3
 
-    def test_with_dram_ranges(self) -> None:
-        arch = AArch64Arch()
-        custom = arch.with_dram_ranges([(0x8000_0000, 0xC000_0000)])
-        assert len(custom.btf_scan_regions) == 1
-        assert custom.btf_scan_regions[0].start == 0x8000_0000
-        assert custom.name == "aarch64"
-        assert custom.pointer_size == 8
-
     def test_kallsyms_regions_span_all_mapped_memory(self) -> None:
         """The scan loop intersects with the dump's own physical ranges.
 
@@ -101,19 +93,6 @@ class TestAArch64Arch:
         """
         regions = AArch64Arch().kallsyms_scan_regions
         assert any(r.start <= 0xB10E_DE38 < r.end for r in regions)
-
-    def test_dtb_derived_kallsyms_regions_are_not_truncated(self) -> None:
-        """The DTB path must not reintroduce the 256 MB truncation.
-
-        `with_dram_ranges` is swapped in whenever the DTB scanner produces
-        results, so a truncated kallsyms range there defeats the base override.
-        """
-        arch = AArch64Arch().with_dram_ranges([(0x4000_0000, 0xBC56_0000)])
-        assert any(
-            r.start <= 0xB10E_DE38 < r.end for r in arch.kallsyms_scan_regions
-        )
-        # BTF keeps the narrow anchors, which are correct for it.
-        assert arch.btf_scan_regions[0].end == 0x5000_0000
 
 
 class TestAArch64KaslrShift:

@@ -1,0 +1,449 @@
+"""Provenance stamping on the no-BTF donor-profile path.
+
+For a pre-BTF kernel Pakunoda finds no BTF, picks a donor profile from its
+harvested profile database, structurally validates it against the dump and emits
+it. Emitting the donor's metadata unchanged recorded
+``metadata.producer.name == "dwarf2json"``, which made the run unauditable: no
+downstream gate could tell a Pakunoda selection from a human copying a
+dwarf2json file into the corpus. These tests pin the stamp that fixes it, and
+its counterpart on the reconstruction path.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import lzma
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from pakunoda import __version__
+from pakunoda.config import PakunodaConfig
+from pakunoda.generators.isf_validator import ValidationResult, validate_isf
+from pakunoda.pipeline import (
+    DONOR_PROVENANCE_KEY,
+    PROFILE_MODE_KEY,
+    PROFILE_MODE_RECONSTRUCTED,
+    PROFILE_MODE_SELECTED,
+    Pipeline,
+    PipelineResult,
+    stamp_reconstructed_provenance,
+    stamp_selected_donor_provenance,
+)
+from pakunoda.profile_selector import (
+    PROFILE_SELECTION_TIER_KEY,
+    SELECTION_TIER_CLOSEST_VERSION,
+    SELECTION_TIER_EXACT_BANNER,
+    SELECTION_TIER_EXACT_RELEASE,
+    SELECTION_TIER_NEAREST_BUILD,
+    SELECTION_TIER_UNKNOWN,
+)
+from tests.conftest import (
+    banner_result,
+    btf_result,
+    isf,
+    kallsyms_result,
+    mock_dump_context,
+    mock_type_store,
+    mock_type_table,
+)
+
+DONOR_FILENAME = "centos-7-3.10.0-1160.el7.x86_64.json"
+DONOR_BANNER = (
+    b"Linux version 3.10.0-1160.el7.x86_64 "
+    b"(mockbuild@kbuilder.bsys.centos.org) #1 SMP Mon Oct 19 16:18:59 UTC 2020\n\x00"
+)
+DONOR_PRODUCER = {"name": "dwarf2json", "version": "0.8.0"}
+
+
+def _donor_isf() -> dict[str, Any]:
+    """A donor ISF as dwarf2json leaves it: its own producer, nothing of ours."""
+    return isf(producer=DONOR_PRODUCER)
+
+
+def _selected_result(**metadata: Any) -> PipelineResult:
+    """A PipelineResult as the donor path leaves it before the stamp runs."""
+    result = PipelineResult()
+    result.banner_bytes = DONOR_BANNER
+    result.metadata["no_btf_fallback"] = True
+    result.metadata["profile_selected"] = DONOR_FILENAME
+    result.metadata["profile_version"] = "3.10.0-1160.el7.x86_64"
+    result.metadata.update(metadata)
+    return result
+
+
+@pytest.fixture()
+def donor_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point the profile cache at a tmp dir holding a real donor file."""
+    cache = tmp_path / "isf_profiles"
+    cache.mkdir()
+    (cache / DONOR_FILENAME).write_text(json.dumps(_donor_isf()), encoding="utf-8")
+    monkeypatch.setattr("pakunoda.pipeline.ISF_CACHE_DIR", cache)
+    return cache
+
+
+def _producer(isf: dict[str, Any]) -> dict[str, Any]:
+    producer: dict[str, Any] = isf["metadata"]["producer"]
+    return producer
+
+
+def _provenance(isf: dict[str, Any]) -> dict[str, Any]:
+    provenance: dict[str, Any] = _producer(isf)[DONOR_PROVENANCE_KEY]
+    return provenance
+
+
+class TestSelectedDonorProducer:
+    def test_producer_name_identifies_pakunoda_not_the_donor(
+        self, donor_cache: Path
+    ) -> None:
+        """The whole point: a selected profile must not claim to be dwarf2json's."""
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert _producer(isf)["name"] == "pakunoda"
+
+    def test_producer_version_matches_the_package(self, donor_cache: Path) -> None:
+        """Same version the BTF path stamps, so the two paths are comparable."""
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert _producer(isf)["version"] == __version__
+
+    def test_donor_producer_is_preserved_not_discarded(
+        self, donor_cache: Path
+    ) -> None:
+        """Taking the producer slot must not destroy who built the donor."""
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert _provenance(isf)["producer"] == DONOR_PRODUCER
+
+    def test_a_donor_without_a_producer_leaves_no_empty_nested_key(
+        self, donor_cache: Path
+    ) -> None:
+        isf = _donor_isf()
+        del isf["metadata"]["producer"]
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert "producer" not in _provenance(isf)
+        assert _producer(isf)["name"] == "pakunoda"
+
+
+class TestDonorIdentity:
+    def test_donor_filename_is_recorded(self, donor_cache: Path) -> None:
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert _provenance(isf)["filename"] == DONOR_FILENAME
+
+    def test_donor_sha256_is_the_hash_of_the_file_on_disk(
+        self, donor_cache: Path
+    ) -> None:
+        """A reviewer must be able to re-hash the cached artefact and agree."""
+        expected = hashlib.sha256(
+            (donor_cache / DONOR_FILENAME).read_bytes()
+        ).hexdigest()
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert _provenance(isf)["sha256"] == expected
+
+    def test_compressed_donor_is_hashed_as_stored(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Some cached profiles are `.json.xz`; the hash is of the stored bytes."""
+        cache = tmp_path / "isf_profiles"
+        cache.mkdir()
+        packed = cache / f"{DONOR_FILENAME}.xz"
+        with lzma.open(packed, "wt", encoding="utf-8") as handle:
+            json.dump(_donor_isf(), handle)
+        monkeypatch.setattr("pakunoda.pipeline.ISF_CACHE_DIR", cache)
+
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(
+            _selected_result(profile_selected=packed.name), isf
+        )
+        assert _provenance(isf)["sha256"] == hashlib.sha256(
+            packed.read_bytes()
+        ).hexdigest()
+
+    def test_missing_donor_file_yields_a_null_hash_not_a_crash(
+        self, donor_cache: Path
+    ) -> None:
+        """The dict is still emitted, so an unhashable donor must degrade."""
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(
+            _selected_result(profile_selected="not-in-the-cache.json"), isf
+        )
+        assert _provenance(isf)["sha256"] is None
+        assert _provenance(isf)["filename"] == "not-in-the-cache.json"
+
+    def test_donor_kernel_version_is_recorded(self, donor_cache: Path) -> None:
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert _provenance(isf)["kernel_version"] == "3.10.0-1160.el7.x86_64"
+
+
+class TestMatchedBanner:
+    def test_matched_banner_is_the_decoded_dump_banner(
+        self, donor_cache: Path
+    ) -> None:
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        banner = _provenance(isf)["matched_banner"]
+        assert banner is not None
+        assert banner.startswith("Linux version 3.10.0-1160.el7.x86_64")
+        assert "\x00" not in banner
+        assert not banner.endswith("\n")
+
+    def test_absent_banner_is_null_not_an_empty_string(
+        self, donor_cache: Path
+    ) -> None:
+        result = _selected_result()
+        result.banner_bytes = None
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(result, isf)
+        assert _provenance(isf)["matched_banner"] is None
+
+
+class TestSelectionTier:
+    """`matched_banner` is the dump's banner; the tier says what it proves.
+
+    The selector has three tiers and only T0 compares banners, so the stamp
+    names the tier that matched instead of reducing all three to a boolean.
+    """
+
+    @pytest.mark.parametrize(
+        "tier",
+        [
+            SELECTION_TIER_EXACT_BANNER,
+            SELECTION_TIER_EXACT_RELEASE,
+            SELECTION_TIER_NEAREST_BUILD,
+            SELECTION_TIER_CLOSEST_VERSION,
+        ],
+    )
+    def test_the_recorded_tier_is_reported_verbatim(
+        self, donor_cache: Path, tier: str
+    ) -> None:
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(
+            _selected_result(**{PROFILE_SELECTION_TIER_KEY: tier}), isf
+        )
+        assert _provenance(isf)["selection_tier"] == tier
+
+    def test_a_release_token_match_is_not_reported_as_a_banner_match(
+        self, donor_cache: Path
+    ) -> None:
+        """The defect this replaced: T1 claimed an exact banner match.
+
+        A release token names dozens of package builds, and the tier never
+        looks at a banner, so beside a `matched_banner` holding the *dump's*
+        banner a match claim here asserted something nobody established.
+        """
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(
+            _selected_result(
+                **{PROFILE_SELECTION_TIER_KEY: SELECTION_TIER_EXACT_RELEASE}
+            ),
+            isf,
+        )
+        provenance = _provenance(isf)
+        assert provenance["selection_tier"] != SELECTION_TIER_EXACT_BANNER
+        assert provenance["matched_banner"] is not None
+
+    def test_an_unrecorded_tier_claims_nothing(self, donor_cache: Path) -> None:
+        """No tier in the metadata is the one case where nothing may be claimed."""
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert _provenance(isf)["selection_tier"] == SELECTION_TIER_UNKNOWN
+
+    def test_a_non_string_tier_degrades_to_unknown(self, donor_cache: Path) -> None:
+        """Metadata is an untyped dict, so a junk value must not be echoed out."""
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(
+            _selected_result(**{PROFILE_SELECTION_TIER_KEY: 0}), isf
+        )
+        assert _provenance(isf)["selection_tier"] == SELECTION_TIER_UNKNOWN
+
+    def test_best_effort_selection_does_not_claim_an_exact_match(
+        self, donor_cache: Path
+    ) -> None:
+        """`no_btf_best_effort_fallback` relaxes version matching."""
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(
+            _selected_result(
+                best_effort=True,
+                **{PROFILE_SELECTION_TIER_KEY: SELECTION_TIER_CLOSEST_VERSION},
+            ),
+            isf,
+        )
+        assert _provenance(isf)["selection_tier"] == SELECTION_TIER_CLOSEST_VERSION
+        assert _provenance(isf)["selection_tier"] != SELECTION_TIER_EXACT_BANNER
+
+    def test_no_boolean_conflates_the_tiers(self, donor_cache: Path) -> None:
+        """The replaced field must be gone, not merely joined by the tier."""
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert "exact_banner_match" not in _provenance(isf)
+
+
+class TestProfileMode:
+    def test_selected_path_reports_the_selected_mode(
+        self, donor_cache: Path
+    ) -> None:
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert _producer(isf)[PROFILE_MODE_KEY] == PROFILE_MODE_SELECTED
+
+    def test_reconstructed_path_reports_the_reconstructed_mode(self) -> None:
+        isf = _donor_isf()
+        isf["metadata"]["producer"] = {"name": "pakunoda", "version": __version__}
+        stamp_reconstructed_provenance(isf)
+        assert _producer(isf)[PROFILE_MODE_KEY] == PROFILE_MODE_RECONSTRUCTED
+
+    def test_the_two_modes_are_distinguishable(self, donor_cache: Path) -> None:
+        """The field is only useful if the two paths disagree on its value."""
+        assert PROFILE_MODE_SELECTED != PROFILE_MODE_RECONSTRUCTED
+
+        selected = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), selected)
+        reconstructed = _donor_isf()
+        stamp_reconstructed_provenance(reconstructed)
+
+        assert (
+            _producer(selected)[PROFILE_MODE_KEY]
+            != _producer(reconstructed)[PROFILE_MODE_KEY]
+        )
+
+    def test_reconstruction_stamp_keeps_the_existing_producer_identity(self) -> None:
+        isf = _donor_isf()
+        isf["metadata"]["producer"] = {"name": "pakunoda", "version": "0.3.0"}
+        stamp_reconstructed_provenance(isf)
+        assert _producer(isf)["name"] == "pakunoda"
+        assert _producer(isf)["version"] == "0.3.0"
+
+    def test_reconstruction_stamp_tolerates_a_missing_producer(self) -> None:
+        isf: dict[str, Any] = {"metadata": {"format": "6.2.0"}}
+        stamp_reconstructed_provenance(isf)
+        assert _producer(isf) == {PROFILE_MODE_KEY: PROFILE_MODE_RECONSTRUCTED}
+
+    def test_donor_mode_is_not_reported_as_a_reconstruction(
+        self, donor_cache: Path
+    ) -> None:
+        """The selected stamp overwrites, so a re-stamp cannot leave both."""
+        isf = _donor_isf()
+        stamp_reconstructed_provenance(isf)
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert _producer(isf)[PROFILE_MODE_KEY] == PROFILE_MODE_SELECTED
+
+
+class TestSchemaConformance:
+    """ISF 6.2.0 closes `metadata` but leaves `metadata.producer` open.
+
+    `element_metadata` declares `additionalProperties: false`, so provenance
+    beside `producer` would make every stamped profile fail schema validation.
+    `metadata_producer` declares no such restriction, which is why the stamp
+    nests everything inside it.
+    """
+
+    def test_a_stamped_donor_profile_still_passes_the_schema(
+        self, donor_cache: Path
+    ) -> None:
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        errors = validate_isf(isf, check_schema=True).errors
+        assert not [e for e in errors if "schema" in e.lower()]
+
+    def test_a_stamped_reconstruction_still_passes_the_schema(self) -> None:
+        isf = _donor_isf()
+        stamp_reconstructed_provenance(isf)
+        errors = validate_isf(isf, check_schema=True).errors
+        assert not [e for e in errors if "schema" in e.lower()]
+
+
+class TestPipelineWiring:
+    """The stamp is worthless if `_execute` does not reach it.
+
+    Covers the call site, not the helper: `no_btf_fallback` is mocked so the
+    donor ISF arrives exactly as the real fallback would hand it over.
+    """
+
+    @patch("pakunoda.pipeline.no_btf_fallback")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_the_emitted_donor_isf_carries_the_stamp(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockNoBtfFallback: MagicMock,
+        donor_cache: Path,
+    ) -> None:
+        MockDump.return_value = mock_dump_context()
+        MockBannerScanner.return_value.scan.return_value = [
+            banner_result(version="3.10.0-1160.el7.x86_64")
+        ]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = []
+
+        def _fallback(
+            _dump: Any, _arch: Any, _config: Any, result: PipelineResult
+        ) -> dict[str, Any]:
+            result.metadata["profile_selected"] = DONOR_FILENAME
+            result.metadata["profile_version"] = "3.10.0-1160.el7.x86_64"
+            return _donor_isf()
+
+        MockNoBtfFallback.side_effect = _fallback
+
+        result = Pipeline().run(
+            Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")
+        )
+
+        assert result.success
+        assert result.isf_json is not None
+        producer = _producer(result.isf_json)
+        assert producer["name"] == "pakunoda"
+        assert producer[PROFILE_MODE_KEY] == PROFILE_MODE_SELECTED
+        provenance = producer[DONOR_PROVENANCE_KEY]
+        assert provenance["filename"] == DONOR_FILENAME
+        assert provenance["sha256"] is not None
+        assert provenance["producer"] == DONOR_PRODUCER
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_the_btf_path_reports_a_reconstruction_not_a_selection(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """Without the counterpart stamp, an absent mode key would be ambiguous."""
+        MockDump.return_value = mock_dump_context()
+        MockBannerScanner.return_value.scan.return_value = [banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = [btf_result()]
+        MockBTFParser.return_value.parse.return_value = mock_type_table()
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [kallsyms_result()]
+        MockISFGenerator.return_value.generate.return_value = mock_type_store()
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        result = Pipeline().run(
+            Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")
+        )
+
+        assert result.isf_json is not None
+        producer = _producer(result.isf_json)
+        assert producer[PROFILE_MODE_KEY] == PROFILE_MODE_RECONSTRUCTED
+        assert DONOR_PROVENANCE_KEY not in producer

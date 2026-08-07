@@ -9,6 +9,10 @@ This script is that command: it turns the check into an action, and it stamps
 every figure with a git commit and a UTC timestamp so a number can never be
 quoted without the provenance that makes it falsifiable.
 
+The JSON artifact is the only output. ``experiments/pub_tables.py`` reads it via
+``table_r6_targets`` and renders the LaTeX the paper includes, so a figure
+recomputed here reaches the paper without anybody retyping it.
+
 Two counting rules here are load-bearing and were each got wrong once:
 
 * ``file_operations`` is counted by *instance*, so the walk down the ``subtype``
@@ -26,9 +30,33 @@ Two counting rules here are load-bearing and were each got wrong once:
   defensible number: for a Volatility profile the address is the deliverable, and
   a symbol resolved to the wrong address reads as a success while being a
   failure. The gap between the last two is not aliasing -- it is out-of-lined
-  static helpers whose names occur at several addresses -- so the wrong-address
-  groups are emitted as data for the duplicate-name work rather than absorbed
-  into a rounding.
+  static helpers whose names occur at several addresses -- so the population is
+  emitted as data for the duplicate-name work rather than absorbed into a
+  rounding.
+
+That population is taken from ``isf_agreement.compare_symbols`` rather than
+compared here. This script once had its own value object for it, which compared
+absolute addresses: a profile describing the right kernel at a different load
+address would have been reported as thousands of wrong-address symbols instead of
+one relocation. ``compare_symbols`` removes the modal load-base delta first and
+attributes per-CPU symbols separately, so a group that survives it is a real
+disagreement about which instance of a repeated name was recovered.
+
+``duplicate_name_total`` is therefore NOT the arithmetic gap between
+``by_address_any_name`` and ``by_address_exact``, and this file asserted that it
+was. The two count different things: the residual counts *names*, the recall gap
+counts *address groups*. One counterexample at a modal delta of zero settles it --
+ground truth places ``a`` and ``b`` both at ``0x1800`` while Pakunoda has ``a`` at
+``0x1800`` and ``b`` at ``0x2500``. The single ground-truth group is recovered
+exactly, so ``any_name - exact == 0``, while ``b`` disagrees and
+``duplicate_name_total == 1``. The two figures happen to agree at 18 on
+``debian-12_6.1.0-28-arm64``, which is a coincidence of that kernel's alias
+structure and not an identity: it has 41856 text symbol names occupying 41773
+distinct addresses. Both figures are published; neither is derived from the other.
+
+The recall figures and the residual also do not normalise addresses the same way,
+which is why the modal load-base delta is recorded alongside them. See
+``TextRecall``.
 
 Usage:
     python experiments/measure_r6_targets.py
@@ -42,19 +70,20 @@ from __future__ import annotations
 import argparse
 import collections
 import json
-import subprocess
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from _shared import utc_timestamp
+from _shared import get_isf_section, git_commit, ratio, utc_timestamp
+from isf_agreement import DuplicateNameGroup, compare_symbols
 
 # Must follow the path insert, so it cannot be sorted into the block above.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS  # noqa: E402,I001
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from pakunoda.core.constants import (  # noqa: E402,I001
+    PLUGIN_REQUIRED_SYMBOLS,
+    VOL3_REQUIRED_SYMBOLS,
+)
 
 DEFAULT_DUMP_STEM = Path("experiments/dumps/acquired/debian-12_6.1.0-28-arm64")
 
@@ -87,17 +116,30 @@ CAVEAT_ANY_NAME = (
     "by_address_exact instead, or by_name for the name-level view."
 )
 
-#: The wrong-address list is evidence for the file-static duplicate-name work
-#: (R4/R4b), so it is recorded rather than summarised -- but capped, because the
-#: artifact is meant to be read.
-MAX_WRONG_ADDRESS_GROUPS = 50
+#: How the load-base delta reinterprets the recall figures, in the artifact and on
+#: the console. Recorded as one sentence in one place so the JSON, the summary and
+#: the LaTeX table cannot describe the same hazard three different ways.
+NOTE_LOAD_BASE = (
+    "the three recall figures compare ABSOLUTE addresses, while the duplicate-name "
+    "residual is measured after removing this modal delta. The raw comparison is "
+    "deliberate: for a Volatility profile the address is the deliverable, so a "
+    "recall figure must not forgive a wrong load base."
+)
 
-#: ``module_kset`` is typed in ``generators/known_symbols.py`` but is not yet a
-#: member of ``VOL3_REQUIRED_SYMBOLS``, so it is invisible to any derivation from
-#: that constant -- and it is the symbol behind the ``check_modules`` cell, half
-#: the stream gate. The caveat below is emitted conditionally rather than as a
-#: fixed sentence so it disappears by itself once the constant is corrected.
-CAVEAT_SYMBOL = "module_kset"
+#: What to do when the delta is not zero. Only emitted then, so it never reads as
+#: boilerplate.
+LOAD_BASE_WARNING = (
+    "the profiles do not share a load base, so every recall figure above describes "
+    "ONE relocation rather than per-symbol misses, and the duplicate-name residual "
+    "-- which removes the delta -- can read as 0 beside a recall of 0. De-shift the "
+    "profile and re-measure before quoting either."
+)
+
+#: The duplicate-name population is evidence for the file-static duplicate-name
+#: work (R4/R4b), so it is recorded rather than summarised -- but capped, because
+#: the artifact is meant to be read. The total is reported separately, so a
+#: truncated list can never read as a smaller population.
+MAX_DUPLICATE_NAME_GROUPS = 50
 
 ISFSymbols = dict[str, Any]
 
@@ -128,16 +170,17 @@ class TargetSymbol:
 class TargetSplit:
     """The recovery-target derivation: required -> missing -> absent -> targets.
 
-    ``caveat`` is empty when the derivation is complete. It is non-empty while
-    ``VOL3_REQUIRED_SYMBOLS`` still omits a symbol the stream gate depends on, in
-    which case ``derived_target_count`` under-reports the real figure.
+    ``caveats`` is empty when the derivation is complete. It carries one sentence
+    per symbol that a Volatility plugin needs while ``VOL3_REQUIRED_SYMBOLS``
+    omits it, in which case ``derived_target_count`` under-reports the real
+    figure by exactly that many symbols.
     """
 
     required_total: int
     missing_from_pakunoda: tuple[str, ...]
     absent_from_gt: tuple[str, ...]
     targets: tuple[TargetSymbol, ...]
-    caveat: str
+    caveats: tuple[str, ...]
 
     @property
     def derived_target_count(self) -> int:
@@ -176,23 +219,7 @@ class RecallFigure:
 
     @property
     def rate(self) -> float:
-        return self.recovered / self.total if self.total else 0.0
-
-
-@dataclass(frozen=True)
-class WrongAddressGroup:
-    """A ground-truth address whose names Pakunoda has, but somewhere else.
-
-    The gap between ``by_address_any_name`` and ``by_address_exact`` is made
-    entirely of these, and they are not aliases: each is an out-of-lined static
-    helper whose name occurs at several addresses, so the name alone cannot say
-    which one was recovered. Recorded as data because R4/R4b needs the population,
-    not an anecdote about it.
-    """
-
-    gt_address: int
-    names: tuple[str, ...]
-    pakunoda_addresses: tuple[int, ...]
+        return ratio(self.recovered, self.total)
 
 
 @dataclass(frozen=True)
@@ -202,6 +229,24 @@ class TextRecall:
     ``dedup_recovered`` (any name in the address group, at any address) is kept
     because it is the figure two handoffs quoted, but it is a diagnostic only:
     ``exact_recovered`` is the one that requires the address to be right.
+
+    ``duplicate_names_higher`` is what turns the residual from a count into a
+    diagnosis. Independent ambiguities scatter above and below ground truth; a
+    single systematic rule that resolves a repeated name to the wrong instance
+    puts every one of them on the same side. It counts over the whole population,
+    not the capped list, so the cap cannot weaken the claim.
+
+    ``load_base_delta`` is the modal Pakunoda-minus-ground-truth address offset,
+    and it is recorded because the two halves of this object measure addresses
+    differently. The three recall counts compare ABSOLUTE addresses, which is
+    deliberate -- for a Volatility profile "is the address right" is the whole
+    question, and a de-shift that silently forgives a wrong base answers a
+    different one. The duplicate-name residual comes from ``compare_symbols``,
+    which removes this delta first. A profile whose KASLR de-shift failed
+    therefore reports ``exact_rate = 0.0`` next to ``duplicate_name_total = 0``,
+    which reads as two unrelated oddities unless the delta is on the page. A
+    nonzero value means every recall figure here is measuring one relocation
+    rather than thousands of wrong addresses.
     """
 
     stext: int
@@ -211,21 +256,28 @@ class TextRecall:
     dedup_recovered: int
     dedup_total: int
     exact_recovered: int
+    load_base_delta: int
     missed_names: tuple[str, ...]
-    wrong_address_groups: tuple[WrongAddressGroup, ...]
-    wrong_address_total: int
+    duplicate_name_groups: tuple[DuplicateNameGroup, ...]
+    duplicate_name_total: int
+    duplicate_names_higher: int
+
+    @property
+    def is_relocated(self) -> bool:
+        """True when the two profiles do not share a load base."""
+        return self.load_base_delta != 0
 
     @property
     def raw_rate(self) -> float:
-        return self.raw_recovered / self.raw_total if self.raw_total else 0.0
+        return ratio(self.raw_recovered, self.raw_total)
 
     @property
     def dedup_rate(self) -> float:
-        return self.dedup_recovered / self.dedup_total if self.dedup_total else 0.0
+        return ratio(self.dedup_recovered, self.dedup_total)
 
     @property
     def exact_rate(self) -> float:
-        return self.exact_recovered / self.dedup_total if self.dedup_total else 0.0
+        return ratio(self.exact_recovered, self.dedup_total)
 
 
 @dataclass(frozen=True)
@@ -243,28 +295,6 @@ class R6Measurement:
 
 
 # ---------------------------------------------------------------------------
-# Provenance
-# ---------------------------------------------------------------------------
-
-
-def git_commit(repo_root: Path = REPO_ROOT) -> str:
-    """Return the short HEAD commit, or ``"unknown"`` when git cannot answer.
-
-    A figure without a commit is not reproducible, but a missing git is no reason
-    to refuse the measurement -- it is a reason to say so in the artifact.
-    """
-    try:
-        completed = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=repo_root, capture_output=True,
-            timeout=5, text=True, check=True,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return "unknown"
-    return completed.stdout.strip() or "unknown"
-
-
-# ---------------------------------------------------------------------------
 # Input loading
 # ---------------------------------------------------------------------------
 
@@ -278,16 +308,36 @@ def isf_paths(dump_stem: Path) -> tuple[Path, Path]:
 
 
 def load_isf_symbols(path: Path) -> ISFSymbols:
-    """Load an ISF's ``symbols`` table, naming the file in every failure mode."""
+    """Load an ISF's ``symbols`` table, naming the file in every failure mode.
+
+    Delegates the lookup to ``_shared.get_isf_section``, which also resolves the
+    namespaced layout some producers emit -- a nesting the loader this replaced
+    could not see, so it rejected a valid ISF as having no symbols. An empty
+    table is rejected for the same reason a missing one is: every figure below
+    ranges over it, so there is nothing to measure either way.
+
+    The type of the section is checked here and not there. ``get_isf_section``
+    declares a dict return but hands back whatever the key held, so a
+    ``"symbols": [...]`` list passed the emptiness gate and failed several frames
+    later inside ``derive_target_split`` as ``TypeError: list indices must be
+    integers`` -- with the filename, the one thing that makes the failure
+    actionable, no longer anywhere in the message.
+    """
     if not path.is_file():
         raise MissingInputError(f"ISF not found: {path}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise MissingInputError(f"ISF is unreadable: {path} ({exc})") from exc
-    symbols = data.get("symbols")
+    if not isinstance(data, dict):
+        raise MissingInputError(f"ISF is not a JSON object: {path}")
+    symbols = get_isf_section(data, "symbols")
     if not isinstance(symbols, dict):
-        raise MissingInputError(f"ISF has no 'symbols' object: {path}")
+        raise MissingInputError(
+            f"ISF 'symbols' is a {type(symbols).__name__}, not an object: {path}"
+        )
+    if not symbols:
+        raise MissingInputError(f"ISF has no 'symbols' to measure: {path}")
     return symbols
 
 
@@ -296,23 +346,52 @@ def load_isf_symbols(path: Path) -> ISFSymbols:
 # ---------------------------------------------------------------------------
 
 
-def caveat_for_omitted_symbol(
+def caveat_for_omitted_symbols(
     required: tuple[str, ...],
     derived_count: int,
-    symbol: str = CAVEAT_SYMBOL,
-) -> str:
-    """Warn that the derived count under-reports, while the constant omits a symbol.
+    pak: ISFSymbols,
+    gt: ISFSymbols,
+    known_required: dict[str, str] = PLUGIN_REQUIRED_SYMBOLS,
+) -> tuple[str, ...]:
+    """Warn, per symbol, that a derivation over ``required`` cannot see it.
 
-    Written as a check rather than a fixed sentence so that adding ``symbol`` to
-    ``VOL3_REQUIRED_SYMBOLS`` silently retires the caveat instead of leaving a
-    stale one behind -- the exact failure this whole script exists to prevent.
+    A symbol a plugin dereferences but ``VOL3_REQUIRED_SYMBOLS`` omits is
+    invisible to every derivation over that constant, so the derived target count
+    may under-report. That is not hypothetical: ``socket_file_ops`` was in the
+    constant while ``module_kset`` was not, and the asymmetry went unnoticed for
+    months because the check was written for the one symbol somebody happened to
+    look at.
+
+    An omitted symbol raises the count only when it would have *been* a target,
+    which takes both of ``derive_target_split``'s preconditions: missing from the
+    reconstruction and present in ground truth. Adding one per omission instead
+    over-corrects -- an x86-only symbol on an ARM64 kernel is not recoverable work,
+    and a symbol Pakunoda already emits is not missing, so a caveat claiming "the
+    real target count is 21, not 20" would be wrong in the one direction that
+    inflates the paper's own remaining-work figure.
+
+    Written as a check over a list rather than as a sentence about one symbol,
+    because the failure it describes is a class and not an incident. Every caveat
+    states the same corrected total, so adding a symbol to ``required`` retires
+    its caveat and lowers the total without leaving a stale sentence behind.
+
+    ``PLUGIN_REQUIRED_SYMBOLS`` is currently a subset of
+    ``VOL3_REQUIRED_SYMBOLS``, so this guard is dormant and emits nothing. It
+    earns its place by firing the next time the plugin list grows before the
+    constant does; ``test_the_two_symbol_constants_are_still_in_subset_order``
+    asserts that the dormancy is a fact about the constants, not an accident.
     """
-    if symbol in required:
-        return ""
-    return (
-        f"{symbol} is NOT a member of VOL3_REQUIRED_SYMBOLS, so it cannot appear "
-        f"in a derivation from that constant. The real target count is "
-        f"{derived_count + 1}, not {derived_count}, until the constant is fixed."
+    present = set(required)
+    omitted = sorted(name for name in known_required if name not in present)
+    uncounted = [name for name in omitted if name not in pak and name in gt]
+    corrected = derived_count + len(uncounted)
+    return tuple(
+        f"{name} is read by {known_required[name]} but is NOT a member of "
+        f"VOL3_REQUIRED_SYMBOLS, so it cannot appear in a derivation over that "
+        f"constant. The real target count is {corrected}, not {derived_count}: "
+        f"{len(uncounted)} of the {len(omitted)} omitted symbol(s) are missing "
+        f"from the reconstruction while ground truth has them."
+        for name in omitted
     )
 
 
@@ -338,7 +417,7 @@ def derive_target_split(
         missing_from_pakunoda=missing,
         absent_from_gt=absent,
         targets=targets,
-        caveat=caveat_for_omitted_symbol(required, len(targets)),
+        caveats=caveat_for_omitted_symbols(required, len(targets), pak, gt),
     )
 
 
@@ -444,20 +523,25 @@ def _group_is_recovered_at_address(
     return any(pak.get(name, {}).get("address") == address for name in names)
 
 
-def _wrong_address_group(
-    pak: ISFSymbols, names: list[str], address: int,
-) -> WrongAddressGroup:
-    """Record which names Pakunoda has for this address, and where it put them."""
-    present = tuple(sorted(n for n in names if n in pak))
-    return WrongAddressGroup(
-        gt_address=address,
-        names=present,
-        pakunoda_addresses=tuple(
-            sorted({
-                addr for n in present
-                if isinstance(addr := pak[n].get("address"), int)
-            })
-        ),
+def text_duplicate_name_groups(
+    pak: ISFSymbols, gt: ISFSymbols, stext: int, etext: int,
+) -> tuple[int, tuple[DuplicateNameGroup, ...]]:
+    """The modal load-base delta and the duplicate-name residual inside the text segment.
+
+    Delegated to ``isf_agreement.compare_symbols`` rather than compared here.
+    That comparison subtracts the modal load-base delta before deciding what
+    disagrees, so a profile describing the right kernel at a different load
+    address yields no groups instead of one per symbol, and it attributes per-CPU
+    symbols to their own cause so they cannot be mistaken for duplicate names.
+
+    The delta is returned with the groups because that subtraction is exactly what
+    makes the two figures in this artifact answer different questions, and a
+    reader who sees only the groups cannot tell which. See ``TextRecall``.
+    """
+    agreement = compare_symbols(pak, gt)
+    return agreement.modal_delta, tuple(
+        group for group in agreement.duplicate_name_groups
+        if stext <= group.gt_address < etext
     )
 
 
@@ -475,16 +559,17 @@ def measure_text_recall(pak: ISFSymbols, gt: ISFSymbols) -> TextRecall:
 
     by_any = 0
     exact = 0
-    wrong: list[WrongAddressGroup] = []
-    for address, group in sorted(groups.items()):
-        at_address = _group_is_recovered_at_address(pak, group, address)
-        exact += at_address
-        if not _group_is_recovered_by_any_name(pak, group):
-            continue
-        by_any += 1
-        if not at_address:
-            wrong.append(_wrong_address_group(pak, group, address))
+    for address, group in groups.items():
+        # A name at the right address is necessarily a name that is present, so
+        # the exact rule implies the by-any rule and the weaker predicate only
+        # has to run for the groups the stricter one rejected.
+        if _group_is_recovered_at_address(pak, group, address):
+            exact += 1
+            by_any += 1
+        elif _group_is_recovered_by_any_name(pak, group):
+            by_any += 1
 
+    load_base_delta, duplicates = text_duplicate_name_groups(pak, gt, stext, etext)
     return TextRecall(
         stext=stext,
         etext=etext,
@@ -493,19 +578,27 @@ def measure_text_recall(pak: ISFSymbols, gt: ISFSymbols) -> TextRecall:
         dedup_recovered=by_any,
         dedup_total=len(groups),
         exact_recovered=exact,
+        load_base_delta=load_base_delta,
         missed_names=missed,
-        wrong_address_groups=tuple(wrong[:MAX_WRONG_ADDRESS_GROUPS]),
-        wrong_address_total=len(wrong),
+        duplicate_name_groups=duplicates[:MAX_DUPLICATE_NAME_GROUPS],
+        duplicate_name_total=len(duplicates),
+        duplicate_names_higher=sum(1 for group in duplicates if group.is_higher),
     )
 
 
 def recall_figures(text: TextRecall) -> tuple[RecallFigure, ...]:
-    """Bind each recall count to its rule, in one place used by both outputs.
+    """Bind each recall count to its rule, in one place used by every output.
 
-    The report and the JSON artifact derive from this so they cannot drift into
-    describing the same number two different ways.
+    The JSON artifact and the LaTeX table derive from this, so they cannot drift
+    into describing the same number two different ways.
+
+    A nonzero load-base delta attaches ``LOAD_BASE_WARNING`` to every figure,
+    including the two marked quotable. Each figure already travels with the rule
+    that produced it; under a relocation none of them stands alone, so the
+    qualification travels the same way rather than living in a field a reader who
+    copied one number would never look at.
     """
-    return (
+    figures = (
         RecallFigure(
             key="by_name", rule=RULE_BY_NAME, quotable=True,
             recovered=text.raw_recovered, total=text.raw_total,
@@ -520,6 +613,16 @@ def recall_figures(text: TextRecall) -> tuple[RecallFigure, ...]:
             recovered=text.exact_recovered, total=text.dedup_total,
         ),
     )
+    if not text.is_relocated:
+        return figures
+    return tuple(
+        replace(
+            figure,
+            quotable=False,
+            caveat=" ".join(p for p in (figure.caveat, LOAD_BASE_WARNING) if p),
+        )
+        for figure in figures
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -533,7 +636,7 @@ def measure(dump_stem: Path, *, commit: str | None = None) -> R6Measurement:
     pak = load_isf_symbols(pak_path)
     gt = load_isf_symbols(gt_path)
     return R6Measurement(
-        commit=commit if commit is not None else git_commit(),
+        commit=commit if commit is not None else git_commit(short=True),
         measured_at=utc_timestamp(),
         dump_stem=str(dump_stem),
         pakunoda_isf=str(pak_path),
@@ -567,123 +670,12 @@ def measurement_to_dict(measurement: R6Measurement) -> dict[str, Any]:
         figure.key: _figure_to_dict(figure)
         for figure in recall_figures(measurement.text)
     }
-    payload["text"]["wrong_address_groups_capped_at"] = MAX_WRONG_ADDRESS_GROUPS
+    payload["text"]["duplicate_name_groups_capped_at"] = MAX_DUPLICATE_NAME_GROUPS
+    payload["text"]["load_base_delta_hex"] = f"{measurement.text.load_base_delta:#x}"
+    payload["text"]["load_base_note"] = NOTE_LOAD_BASE
+    if measurement.text.is_relocated:
+        payload["text"]["load_base_warning"] = LOAD_BASE_WARNING
     return payload
-
-
-# ---------------------------------------------------------------------------
-# Human-readable report
-# ---------------------------------------------------------------------------
-
-
-def _format_split(split: TargetSplit) -> list[str]:
-    lines = [
-        "1. SYMBOL RECOVERY TARGETS",
-        "-" * 72,
-        f"  {split.required_total} Vol3-required symbols"
-        f" -> {len(split.missing_from_pakunoda)} missing from Pakunoda"
-        f" -> {len(split.absent_from_gt)} also absent from GT"
-        f" -> {split.derived_target_count} targets",
-        f"  absent from GT (not recoverable): {', '.join(split.absent_from_gt) or '(none)'}",
-        "",
-        "  targets, with their ground-truth addresses:",
-    ]
-    lines += [f"    {t.name:24} GT={t.gt_address:#x}" for t in split.targets]
-    if split.caveat:
-        lines += ["", f"  CAVEAT: {split.caveat}"]
-    return lines
-
-
-def _format_fops(fops: StructInstanceCount) -> list[str]:
-    return [
-        f"2. {fops.struct_name.upper()} INSTANCES IN GROUND TRUTH",
-        "-" * 72,
-        f"  instances (subtype walk stopping at pointers): {fops.instances}",
-        f"  pointers to it (excluded by design):          {fops.pointers}",
-        f"  the pointer-descending rule would report:     "
-        f"{fops.instances + fops.pointers}  <- wrong",
-    ]
-
-
-def _format_figure(figure: RecallFigure) -> list[str]:
-    """Render one figure with its rule, and its caveat when it has one.
-
-    Four decimal places: the three rules differ in the second decimal on the
-    reference dump, which two decimals would round into agreement.
-    """
-    verdict = "" if figure.quotable else "   <- NOT QUOTABLE ALONE"
-    lines = [
-        f"  {figure.key:22} {figure.recovered}/{figure.total} "
-        f"= {figure.rate * 100:.4f}%{verdict}",
-        f"      rule: {figure.rule}",
-    ]
-    if figure.caveat:
-        lines.append(f"      WHY NOT: {figure.caveat}")
-    return lines
-
-
-def _format_wrong_addresses(text: TextRecall) -> list[str]:
-    """List the groups Pakunoda has by name but at the wrong address."""
-    lines = [
-        f"  wrong-address groups ({text.wrong_address_total}): a GT address whose "
-        "name Pakunoda has elsewhere",
-        "      (file-static duplicate names, not aliases -- R4/R4b evidence)",
-    ]
-    if not text.wrong_address_total:
-        lines.append("      (none)")
-    lines += [
-        f"      GT={g.gt_address:#x} {', '.join(g.names)} "
-        f"-> pak at {', '.join(f'{a:#x}' for a in g.pakunoda_addresses)}"
-        for g in text.wrong_address_groups
-    ]
-    if text.wrong_address_total > len(text.wrong_address_groups):
-        omitted = text.wrong_address_total - len(text.wrong_address_groups)
-        lines.append(f"      ... {omitted} more (see the JSON artifact)")
-    return lines
-
-
-def _format_text(text: TextRecall) -> list[str]:
-    lines = [
-        "3. TEXT-SEGMENT SYMBOL RECALL",
-        "-" * 72,
-        f"  bounds [_stext, _etext) = [{text.stext:#x}, {text.etext:#x})",
-    ]
-    for figure in recall_figures(text):
-        lines += _format_figure(figure)
-    lines += [
-        "  by_address_exact is the defensible figure: it is the only rule that "
-        "requires",
-        "  the recovered address to be right, which is what a Vol3 profile "
-        "delivers.",
-        "",
-        f"  missed names ({len(text.missed_names)}): "
-        f"{', '.join(text.missed_names) or '(none)'}",
-    ]
-    return lines + _format_wrong_addresses(text)
-
-
-def format_report(measurement: R6Measurement) -> str:
-    """Render the stdout report, leading with provenance so it cannot be cropped off."""
-    header = [
-        "=" * 72,
-        "R6 DESIGN FIGURES",
-        "=" * 72,
-        f"  commit:   {measurement.commit}",
-        f"  measured: {measurement.measured_at}",
-        f"  dump:     {measurement.dump_stem}",
-        f"  pakunoda: {measurement.pakunoda_isf}",
-        f"  gt:       {measurement.gt_isf}",
-        "",
-    ]
-    sections = [
-        _format_split(measurement.split),
-        _format_fops(measurement.fops),
-        _format_text(measurement.text),
-    ]
-    body: list[str] = []
-    for section in sections:
-        body += section + [""]
-    return "\n".join(header + body).rstrip() + "\n"
 
 
 # ---------------------------------------------------------------------------
@@ -717,6 +709,30 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _summarise(measurement: R6Measurement) -> str:
+    """One line per figure, so a run says what it found without a report layer.
+
+    The load-base delta gets its own line rather than a footnote in the artifact,
+    because it is the one number that reinterprets every recall figure above it.
+    """
+    text = measurement.text
+    lines = [
+        f"  targets:      {measurement.split.derived_target_count}"
+        f" of {measurement.split.required_total} Vol3-required symbols",
+        f"  {measurement.fops.struct_name} instances: {measurement.fops.instances}"
+        f" ({measurement.fops.pointers} pointers excluded)",
+        f"  load-base delta: {text.load_base_delta:#x}"
+        f" (recall below compares absolute addresses)",
+        f"  text recall:  by_name {text.raw_rate:.4%},"
+        f" by_address_exact {text.exact_rate:.4%}",
+        f"  duplicate names: {text.duplicate_name_total}"
+        f" ({text.duplicate_names_higher} higher than ground truth)",
+    ]
+    if text.is_relocated:
+        lines.append(f"  WARNING: {LOAD_BASE_WARNING}")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     print(f"Measuring R6 figures for {args.dump_stem} ...", file=sys.stderr)
@@ -733,7 +749,9 @@ def main(argv: list[str] | None = None) -> int:
         encoding="utf-8",
     )
     print(f"JSON artifact: {output}", file=sys.stderr)
-    print(format_report(measurement), end="")
+    print(_summarise(measurement))
+    for caveat in measurement.split.caveats:
+        print(f"  CAVEAT: {caveat}", file=sys.stderr)
     return 0
 
 

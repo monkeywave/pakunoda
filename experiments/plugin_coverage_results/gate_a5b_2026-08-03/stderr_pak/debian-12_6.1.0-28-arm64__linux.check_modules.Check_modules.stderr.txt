@@ -1,0 +1,17 @@
+Traceback (most recent call last):
+  File "/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/keylifespan/ipsec/volatility_versions/volatility3-arm64/vol.py", line 11, in <module>
+    volatility3.cli.main()
+  File "/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/keylifespan/ipsec/volatility_versions/volatility3-arm64/volatility3/cli/__init__.py", line 888, in main
+    CommandLine().run()
+  File "/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/keylifespan/ipsec/volatility_versions/volatility3-arm64/volatility3/cli/__init__.py", line 480, in run
+    renderer.render(grid)
+  File "/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/keylifespan/ipsec/volatility_versions/volatility3-arm64/volatility3/cli/text_renderer.py", line 203, in render
+    grid.populate(visitor, outfd)
+  File "/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/keylifespan/ipsec/volatility_versions/volatility3-arm64/volatility3/framework/renderers/__init__.py", line 245, in populate
+    for level, item in self._generator:
+  File "/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/keylifespan/ipsec/volatility_versions/volatility3-arm64/volatility3/framework/plugins/linux/check_modules.py", line 74, in _generator
+    kset_modules = self.get_kset_modules(self.context, self.config["kernel"])
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/keylifespan/ipsec/volatility_versions/volatility3-arm64/volatility3/framework/plugins/linux/check_modules.py", line 48, in get_kset_modules
+    raise TypeError(
+TypeError: This plugin requires the module_kset structure. This structure is not present in the supplied symbol table. This means you are either analyzing an unsupported kernel version or that your symbol table is corrupt.

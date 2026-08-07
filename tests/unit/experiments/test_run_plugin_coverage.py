@@ -11,16 +11,12 @@ classifier is pinned against what Volatility actually emits.
 """
 from __future__ import annotations
 
+import hashlib
 import json
-import sys
 from pathlib import Path
 
 import pytest
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO_ROOT / "experiments"))
-
-from run_plugin_coverage import (  # noqa: E402
+from run_plugin_coverage import (
     _STATUS_CELLS,
     STDERR_EXCERPT_CHARS,
     DumpResult,
@@ -33,8 +29,13 @@ from run_plugin_coverage import (  # noqa: E402
     classify_failure,
     discover_dumps,
     emit_failure_inventory,
+    evaluate_dump,
     summarise_failures,
 )
+
+from tests.conftest import isf_file
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # --- Real stderr samples -----------------------------------------------------
 
@@ -269,7 +270,7 @@ def _seed_dump(directory: Path, stem: str, *, ext: str = ".lime",
     dump = directory / f"{stem}{ext}"
     dump.write_bytes(b"\0" * 16)
     if with_isf:
-        (directory / f"{stem}.isf.json").write_text('{"symbols": {}}')
+        isf_file(directory, f"{stem}.isf.json")
     (directory / f"{stem}.meta.json").write_text(
         json.dumps({
             "architecture": arch,
@@ -321,6 +322,40 @@ def test_discover_dumps_strips_the_legacy_lime_stem_suffix(tmp_path: Path) -> No
     assert len(found) == 1
     assert found[0].dump_id == "ubuntu-22.04-x86_5.15.0-173-generic"
     assert found[0].isf_path.name == "ubuntu-22.04-x86_5.15.0-173-generic.isf.json"
+
+
+# --- ISF provenance ----------------------------------------------------------
+#
+# `coverage_staleness` decides whether a cached report still describes the ISFs on
+# disk by comparing this digest. Without it the check falls back to mtime
+# ordering, which a Zenodo download or a `cp` without `-p` defeats.
+
+
+def test_evaluate_dump_records_the_digest_of_the_isf_it_measured(
+    tmp_path: Path,
+) -> None:
+    """No plugins are run: the point is the provenance the row carries."""
+    _seed_dump(tmp_path, "hashed-dump")
+    entry = discover_dumps(tmp_path)[0]
+
+    result = evaluate_dump(entry, [], timeout=1)
+
+    expected = hashlib.sha256(entry.isf_path.read_bytes()).hexdigest()
+    assert result.isf_sha256 == expected
+
+
+def test_a_dump_result_defaults_to_no_recorded_digest() -> None:
+    """Artifacts written before the field exist and must keep deserialising."""
+    result = DumpResult(
+        dump_id="legacy",
+        dump_path="legacy.lime",
+        architecture="x86_64",
+        kernel_version="6.1.0-test",
+        isf_path="legacy.isf.json",
+        plugin_runs=(),
+    )
+
+    assert result.isf_sha256 == ""
 
 
 # --- Vol3 identifier cache ---------------------------------------------------

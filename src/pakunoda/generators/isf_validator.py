@@ -101,13 +101,22 @@ def _compiled_schema_validator() -> Callable[[dict[str, Any]], Any] | None:
 
 
 @lru_cache(maxsize=1)
-def _interpreted_schema_validator() -> Any | None:
-    """Return a cached ``jsonschema`` validator instance, or ``None``.
+def _interpreted_schema_validator() -> tuple[Any | None, str | None]:
+    """Return ``(validator, None)``, or ``(None, reason)`` if none can be built.
 
     Built exactly the way Volatility 3 builds its own
     (``jsonschema.validators.validator_for(schema)``, no ``format_checker``), so
     the fallback path's verdicts are the consumer's verdicts by construction
     rather than by coincidence.
+
+    The failure *reason* travels out with the failure instead of only reaching a
+    debug log, because this is the last backend: when it cannot be built there is
+    no validator at all, and a schema check the caller asked for must then be
+    reported as unperformed rather than as passed. That is not hypothetical —
+    ``validator_for`` is what emits ``DeprecationWarning: The metaschema
+    specified by $schema was not found``, so under ``PYTHONWARNINGS=error``, or
+    once ``jsonschema`` promotes that warning as it says it will, construction
+    raises here.
 
     Caching matters more than it looks: ``jsonschema.validate`` is a one-shot
     convenience API that re-resolves the schema, re-validates it against its
@@ -124,16 +133,17 @@ def _interpreted_schema_validator() -> Any | None:
     """
     schema = _load_isf_schema()
     if schema is None:
-        return None
+        return None, "the ISF 6.2.0 schema could not be loaded"
     try:
         import jsonschema  # noqa: PLC0415
 
-        return jsonschema.validators.validator_for(schema)(schema)
-    except ImportError:
-        logger.debug("jsonschema not installed — skipping schema validation")
-    except Exception as exc:  # noqa: BLE001 — never fail extraction on this
+        return jsonschema.validators.validator_for(schema)(schema), None
+    except ImportError as exc:
+        logger.debug("jsonschema not installed (%s)", exc)
+        return None, f"jsonschema is not installed ({exc})"
+    except Exception as exc:  # noqa: BLE001 — reported, never raised at the caller
         logger.debug("Could not build jsonschema validator (%s)", exc)
-    return None
+        return None, f"the jsonschema validator could not be built ({exc})"
 
 
 # Critical types that Volatility 3 Linux plugins need
@@ -162,6 +172,11 @@ TASK_STRUCT_ESSENTIAL_FIELDS: tuple[str, ...] = (
     *TASK_STRUCT_REQUIRED_FIELDS, "tgid",
 )
 
+# Prefix of the error raised when schema validation was requested but no backend
+# could be built. Distinct from "JSON schema violation" on purpose: one says the
+# profile is wrong, the other says we do not know whether it is.
+SCHEMA_UNCHECKED_ERROR_PREFIX = "JSON schema check could not be performed"
+
 
 @dataclass
 class ValidationResult:
@@ -187,40 +202,70 @@ def validate_isf(isf: dict[str, Any], *, check_schema: bool = True) -> Validatio
     structural checks carry information. Schema validation costs seconds on a
     full profile (tens of seconds without ``fastjsonschema``) while the
     structural checks cost milliseconds.
+
+    A requested schema check that *cannot run* is an error, never a pass: see
+    ``_check_isf_schema``.
     """
     result = ValidationResult(is_valid=True)
 
-    if not check_schema:
-        return _validate_isf_structure(isf, result)
+    if check_schema:
+        _check_isf_schema(isf, result)
 
-    # JSON Schema validation (best-effort — degrades gracefully).
-    # Prefer the compiled validator: identical verdicts, ~10x faster, and
-    # schema validation otherwise dominates total pipeline runtime.
+    return _validate_isf_structure(isf, result)
+
+
+def _record_schema_error(result: ValidationResult, message: str) -> None:
+    """Attach a schema-check failure to the result and invalidate it."""
+    result.errors.append(message)
+    result.is_valid = False
+
+
+def _check_isf_schema(isf: dict[str, Any], result: ValidationResult) -> None:
+    """Record any JSON schema violation, or why none could be looked for.
+
+    Prefers the compiled validator: identical verdicts, ~10x faster, and schema
+    validation otherwise dominates total pipeline runtime. ``fastjsonschema`` is
+    optional, so its absence is a normal fallback and not reported.
+
+    An *unrunnable* check is reported as an error rather than skipped. Silently
+    treating "no validator" as "nothing to check" made a schema-violating profile
+    read as clean whenever the interpreted backend failed to build -- a
+    confidently wrong answer, which this project holds to be worse than an
+    admitted failure. Extraction is unaffected either way: the pipeline records
+    validation errors alongside the profile it still emits.
+    """
     compiled = _compiled_schema_validator()
     if compiled is not None:
         try:
             compiled(isf)
             logger.debug("ISF passed JSON schema validation (compiled)")
         except Exception as exc:  # noqa: BLE001 — fastjsonschema raises its own type
-            result.errors.append(f"JSON schema violation: {exc}")
-            result.is_valid = False
-    else:
-        interpreted = _interpreted_schema_validator()
-        if interpreted is not None:
-            try:
-                import jsonschema  # noqa: PLC0415
+            _record_schema_error(result, f"JSON schema violation: {exc}")
+        return
 
-                interpreted.validate(isf)
-                logger.debug("ISF passed JSON schema validation")
-            except jsonschema.ValidationError as exc:
-                result.errors.append(f"JSON schema violation: {exc.message}")
-                result.is_valid = False
-            except ImportError:
-                logger.debug("jsonschema not installed — skipping schema validation")
-        else:
-            logger.debug("ISF schema not available — skipping schema validation")
+    interpreted, unavailable_reason = _interpreted_schema_validator()
+    if interpreted is None:
+        _record_schema_error(
+            result, f"{SCHEMA_UNCHECKED_ERROR_PREFIX}: {unavailable_reason}"
+        )
+        return
 
-    return _validate_isf_structure(isf, result)
+    try:
+        import jsonschema  # noqa: PLC0415
+    except ImportError as exc:  # pragma: no cover — the validator above needed it
+        _record_schema_error(result, f"{SCHEMA_UNCHECKED_ERROR_PREFIX}: {exc}")
+        return
+
+    # best_match, not the first error: it descends into a failing ``oneOf``'s
+    # ``context`` to name the offending field. Without it, a bad
+    # ``metadata.linux.symbols[0].kind`` -- a section Pakunoda generates itself --
+    # reports only that the whole ``metadata`` blob "is not valid under any of the
+    # given schemas". This is what ``jsonschema.validate`` used to raise.
+    violation = jsonschema.exceptions.best_match(interpreted.iter_errors(isf))
+    if violation is None:
+        logger.debug("ISF passed JSON schema validation")
+        return
+    _record_schema_error(result, f"JSON schema violation: {violation.message}")
 
 
 def _validate_isf_structure(
@@ -228,12 +273,20 @@ def _validate_isf_structure(
 ) -> ValidationResult:
     """Structural checks: sections, pointer type, critical types and symbols."""
     # Check required sections
-    for section in ("metadata", "base_types", "user_types", "enums", "symbols"):
-        if section not in isf:
-            result.errors.append(f"Missing required section: {section}")
-            result.is_valid = False
+    missing_sections = [
+        section
+        for section in ("metadata", "base_types", "user_types", "enums", "symbols")
+        if section not in isf
+    ]
+    for section in missing_sections:
+        result.errors.append(f"Missing required section: {section}")
+        result.is_valid = False
 
-    if not result.is_valid:
+    # Only a *missing section* stops the rest: everything below indexes into one.
+    # Keying this on ``result.is_valid`` instead made an earlier failure -- a schema
+    # violation, or a schema check that could not run -- silently cancel the cheap
+    # structural diagnostics, which are exactly what remains useful in that case.
+    if missing_sections:
         return result
 
     # Check pointer base type

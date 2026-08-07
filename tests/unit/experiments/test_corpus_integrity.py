@@ -22,26 +22,23 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO_ROOT / "experiments"))
-
-from pub_tables import (  # noqa: E402
+from pub_tables import (
     EXPECTED_COVERAGE_DUMPS,
     FOREIGN_PRODUCER_DUMPS,
     PAKUNODA_ISF_PRODUCER,
     UNTESTABLE_DUMPS,
     _is_untestable_dump,
 )
-from run_plugin_coverage import (  # noqa: E402
+from run_plugin_coverage import (
     PHYSICAL_ACQUISITION_TOOLS,
     DumpEntry,
     discover_dumps,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 ACQUIRED = REPO_ROOT / "experiments" / "dumps" / "acquired"
 MANIFEST = REPO_ROOT / "experiments" / "dumps" / "manifest.json"
@@ -361,11 +358,32 @@ class TestDryRunIsolation:
         ]
 
 
+#: Shell keywords that may precede a variable assignment. Without them the
+#: tripwire counted only bare assignments, so a late
+#: ``export ARTIFACT_BASE="${DUMPS_DIR}/acquired/${VM_NAME}"`` matched nothing,
+#: left the count at 2 and defeated the dry-run redirect with the test still green.
+_ASSIGNMENT_PREFIX = r"(?:(?:export|readonly|local|declare|typeset)(?:\s+-\w+)*\s+)?"
+
+
+def _assignment_pattern(variable: str) -> str:
+    """Match an assignment to *variable*, bare or behind a declaring keyword."""
+    return rf"^\s*{_ASSIGNMENT_PREFIX}{variable}="
+
+
+def _expansion_pattern(variable: str) -> str:
+    """Match either spelling of a variable expansion: ``$VAR`` and ``${VAR}``.
+
+    ``\\b`` on the unbraced form so ``$ACQUIRED_DIR_OLD`` is a different variable
+    and not a hit for this one.
+    """
+    return rf"\$(?:\{{{variable}\}}|{variable}\b)"
+
+
 @pytest.mark.parametrize(
     ("name", "pattern", "expected"),
     [
-        ("ARTIFACT_BASE assignments", r"^\s*ARTIFACT_BASE=", 2),
-        ("ACQUIRED_DIR uses", r"\$\{ACQUIRED_DIR\}", 2),
+        ("ARTIFACT_BASE assignments", _assignment_pattern("ARTIFACT_BASE"), 2),
+        ("ACQUIRED_DIR uses", _expansion_pattern("ACQUIRED_DIR"), 2),
     ],
 )
 def test_the_corpus_path_is_decided_in_exactly_one_place(
@@ -381,6 +399,11 @@ def test_the_corpus_path_is_decided_in_exactly_one_place(
     non-dry branches) and two ``ACQUIRED_DIR`` uses (that branch plus the
     ``mkdir``). A third of either is not necessarily a bug, but it is exactly the
     change that can silently defeat the redirect, so it must be looked at.
+
+    Both patterns cover the spellings the same statement can be written in --
+    ``export``/``readonly``/``declare``/``local`` before an assignment, ``$VAR`` as
+    well as ``${VAR}`` for a use -- because a tripwire that only knows one spelling
+    closes the blind spot for that spelling rather than structurally.
     """
     script = (
         Path(__file__).resolve().parents[3] / "experiments" / "dumps" / "acquire_dump.sh"
@@ -393,3 +416,49 @@ def test_the_corpus_path_is_decided_in_exactly_one_place(
         f"confirm the dry-run redirect still covers every artifact path and "
         f"update this count."
     )
+
+
+@pytest.mark.parametrize("line", [
+    'ARTIFACT_BASE="${DRY_RUN_DIR}/${VM_NAME}"',
+    '    ARTIFACT_BASE="${ACQUIRED_DIR}/${VM_NAME}"',
+    'export ARTIFACT_BASE="${DUMPS_DIR}/acquired/${VM_NAME}"',
+    'readonly ARTIFACT_BASE=/tmp/x',
+    'declare -g ARTIFACT_BASE=/tmp/x',
+    '  local ARTIFACT_BASE=/tmp/x',
+])
+def test_every_way_of_writing_the_assignment_is_counted(line: str) -> None:
+    """Positive control for the tripwire above, one case per spelling.
+
+    The ``export`` line is the one that was invisible: it is how somebody would
+    naturally re-derive the base in a later stage, and the tripwire read it as no
+    assignment at all.
+    """
+    assert re.search(_assignment_pattern("ARTIFACT_BASE"), line, flags=re.MULTILINE)
+
+
+@pytest.mark.parametrize("line", [
+    'local dump_file="${ARTIFACT_BASE}.lime"',
+    'echo "base is $ARTIFACT_BASE"',
+    '# See ARTIFACT_BASE for why.',
+])
+def test_a_use_of_the_variable_is_not_counted_as_an_assignment(line: str) -> None:
+    """Otherwise the count would track how often the base is read, not set."""
+    assert not re.search(_assignment_pattern("ARTIFACT_BASE"), line, flags=re.MULTILINE)
+
+
+@pytest.mark.parametrize("line", [
+    'ARTIFACT_BASE="${ACQUIRED_DIR}/${VM_NAME}"',
+    'mkdir -p "$ACQUIRED_DIR"',
+])
+def test_both_spellings_of_a_use_are_counted(line: str) -> None:
+    assert re.search(_expansion_pattern("ACQUIRED_DIR"), line)
+
+
+@pytest.mark.parametrize("line", [
+    'ACQUIRED_DIR="${DUMPS_DIR}/acquired"',
+    'echo "$ACQUIRED_DIR_OLD"',
+    '# of, ACQUIRED_DIR: the corpus scanners glob a single directory level.',
+])
+def test_a_different_variable_or_a_bare_mention_is_not_a_use(line: str) -> None:
+    """``$ACQUIRED_DIR_OLD`` is another variable, and a comment expands nothing."""
+    assert not re.search(_expansion_pattern("ACQUIRED_DIR"), line)

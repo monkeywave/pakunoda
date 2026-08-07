@@ -12,12 +12,20 @@ from __future__ import annotations
 
 import copy
 import sys
-from typing import Any
+import warnings
+from collections.abc import Iterator
+from typing import Any, NamedTuple
 
 import pytest
 
 from pakunoda.generators import isf_validator
-from pakunoda.generators.isf_validator import _compiled_schema_validator, validate_isf
+from pakunoda.generators.isf_validator import (
+    SCHEMA_UNCHECKED_ERROR_PREFIX,
+    _compiled_schema_validator,
+    _interpreted_schema_validator,
+    validate_isf,
+)
+from tests.conftest import POINTER_BASE_TYPE, isf
 
 COMPILED_AVAILABLE = _compiled_schema_validator() is not None
 
@@ -26,33 +34,27 @@ requires_compiled = pytest.mark.skipif(
     reason="fastjsonschema not installed — compiled validator unavailable",
 )
 
-VALID_POINTER = {"size": 8, "signed": False, "kind": "int", "endian": "little"}
+VALID_POINTER = POINTER_BASE_TYPE
 
 
 def _minimal_isf() -> dict[str, Any]:
     """Smallest ISF that satisfies the 6.2.0 schema and the structural checks."""
-    return {
-        "metadata": {"format": "6.2.0"},
-        "base_types": {"pointer": dict(VALID_POINTER)},
-        "user_types": {},
-        "enums": {},
-        "symbols": {},
-    }
+    return isf()
 
 
 def _isf(**sections: dict[str, Any]) -> dict[str, Any]:
     """Return a minimal ISF whose named sections carry the given extra entries."""
-    isf = _minimal_isf()
+    profile = _minimal_isf()
     for name, entries in sections.items():
-        isf[name].update(entries)
-    return isf
+        profile[name].update(entries)
+    return profile
 
 
 def _isf_without(section: str, key: str) -> dict[str, Any]:
     """Return a minimal ISF with one key removed from one section."""
-    isf = _minimal_isf()
-    del isf[section][key]
-    return isf
+    profile = _minimal_isf()
+    del profile[section][key]
+    return profile
 
 
 NIX_METADATA = {
@@ -151,19 +153,46 @@ SCHEMA_CASES: list[tuple[str, dict[str, Any], bool]] = [
 SCHEMA_CASE_IDS = [name for name, _, _ in SCHEMA_CASES]
 
 
-def _schema_verdict(isf: dict[str, Any], *, compiled: bool) -> tuple[bool, bool]:
-    """Validate ``isf`` with one backend, returning (is_valid, flagged_schema_error).
+class Verdict(NamedTuple):
+    """What one backend concluded about one instance."""
+
+    is_valid: bool
+    flagged: bool
+    message: str
+
+
+def _schema_verdict(isf: dict[str, Any], *, compiled: bool) -> Verdict:
+    """Validate ``isf`` with one backend and report what it concluded.
 
     ``compiled=False`` forces the ``jsonschema`` fallback by making the compiled
     validator report itself unavailable, exactly as an absent ``fastjsonschema``
     would.
+
+    ``message`` is the reported schema violation, empty when there is none. It is
+    carried out because the verdict alone cannot see a *diagnosability*
+    regression: a backend that names the whole ``metadata`` blob instead of the
+    one bad field reaches the identical verdict.
     """
     with pytest.MonkeyPatch.context() as mp:
         if not compiled:
             mp.setattr(isf_validator, "_compiled_schema_validator", lambda: None)
         result = validate_isf(copy.deepcopy(isf))
-    flagged = any(err.startswith("JSON schema violation") for err in result.errors)
-    return result.is_valid, flagged
+    violations = [err for err in result.errors if err.startswith("JSON schema violation")]
+    return Verdict(result.is_valid, bool(violations), violations[0] if violations else "")
+
+
+@pytest.fixture
+def interpreted_only(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Force the fallback path, with the interpreted validator built from scratch.
+
+    The cache is cleared on both sides: an already-built validator would survive
+    the sabotage these tests apply, and a sabotaged one must not leak out into
+    the rest of the session.
+    """
+    monkeypatch.setattr(isf_validator, "_compiled_schema_validator", lambda: None)
+    _interpreted_schema_validator.cache_clear()
+    yield
+    _interpreted_schema_validator.cache_clear()
 
 
 @pytest.fixture(params=["compiled", "interpreted"])
@@ -254,18 +283,26 @@ class TestBackendAgreement:
         self, name: str, isf: dict[str, Any], expected: bool
     ) -> None:
         """Compiled and interpreted validation must accept and reject alike."""
-        compiled_valid, compiled_flagged = _schema_verdict(isf, compiled=True)
-        interpreted_valid, interpreted_flagged = _schema_verdict(isf, compiled=False)
+        compiled = _schema_verdict(isf, compiled=True)
+        interpreted = _schema_verdict(isf, compiled=False)
 
-        assert compiled_valid == interpreted_valid, (
-            f"{name}: compiled={compiled_valid} interpreted={interpreted_valid}"
+        assert compiled.is_valid == interpreted.is_valid, (
+            f"{name}: compiled={compiled.is_valid} interpreted={interpreted.is_valid}"
         )
-        assert compiled_flagged == interpreted_flagged, (
+        assert compiled.flagged == interpreted.flagged, (
             f"{name}: schema violation flagged inconsistently"
         )
-        assert compiled_flagged is not expected, (
-            f"{name}: expected schema-conformant={expected}, got flagged={compiled_flagged}"
+        assert compiled.flagged is not expected, (
+            f"{name}: expected schema-conformant={expected}, got flagged={compiled.flagged}"
         )
+        # Both backends must say *something* about a rejection. The wording
+        # necessarily differs (they are different libraries), so what each one has
+        # to name is pinned per case in `TestViolationMessages`.
+        for backend, verdict in (("compiled", compiled), ("interpreted", interpreted)):
+            assert bool(verdict.message) is not expected, (
+                f"{name}: {backend} message {verdict.message!r} "
+                f"does not match schema-conformant={expected}"
+            )
 
     @requires_compiled
     def test_compiled_validation_does_not_mutate_the_instance(self) -> None:
@@ -280,6 +317,208 @@ class TestBackendAgreement:
         validate_isf(isf)
 
         assert isf == before
+
+
+class TestViolationMessages:
+    """What each backend must *name* when it rejects, not merely that it rejects.
+
+    The agreement suite compares verdicts, and verdicts are blind to a message
+    that stops naming the offending element: `element_metadata` is a `oneOf`, so
+    the interpreted backend can report either the one bad enum value or the entire
+    `metadata` blob and reject in both cases. These pin the specific element.
+    """
+
+    ONEOF_CASES: tuple[tuple[str, dict[str, Any], str], ...] = (
+        # metadata.linux.symbols[0].kind -- a section Pakunoda generates itself.
+        (
+            "nix_metadata_bad_kind",
+            _isf(
+                metadata={
+                    "linux": {**NIX_METADATA, "symbols": [{"kind": "nope", "name": "vmlinux"}]}
+                }
+            ),
+            "'nope' does not match '^(dwarf|symtab|system-map)$'",
+        ),
+        # user_types.x.fields.f.type -- the element_type_descriptor oneOf. Here
+        # every branch fails on the same unknown kind, so the most specific error
+        # available *is* the descriptor itself; what matters is that the message
+        # is anchored on that four-character object and not on all of user_types.
+        (
+            "bad_type_descriptor_kind",
+            _isf(
+                user_types={
+                    "x": {
+                        "size": 4,
+                        "kind": "struct",
+                        "fields": {"f": {"offset": 0, "type": {"kind": "bogus"}}},
+                    }
+                }
+            ),
+            "{'kind': 'bogus'} is not valid under any of the given schemas",
+        ),
+    )
+
+    GENERIC_ONEOF_MESSAGE = "is not valid under any of the given schemas"
+
+    @pytest.mark.parametrize(
+        ("name", "isf", "expected_message"),
+        ONEOF_CASES,
+        ids=[case[0] for case in ONEOF_CASES],
+    )
+    def test_interpreted_backend_names_the_offending_element_under_oneof(
+        self, name: str, isf: dict[str, Any], expected_message: str
+    ) -> None:
+        """`best_match` descends into the failing `oneOf` branch; the first error does not.
+
+        Reporting the first error instead anchors the message at the enclosing
+        object and prints the whole blob, which says nothing about which field is
+        wrong.
+        """
+        verdict = _schema_verdict(isf, compiled=False)
+
+        assert verdict.flagged, f"{name}: no schema violation reported"
+        assert verdict.message == f"JSON schema violation: {expected_message}"
+
+    def test_bad_enum_under_oneof_does_not_report_the_whole_metadata_blob(self) -> None:
+        """The regression tripwire, stated as the thing that must not come back."""
+        isf = _isf(
+            metadata={
+                "linux": {**NIX_METADATA, "symbols": [{"kind": "nope", "name": "vmlinux"}]}
+            }
+        )
+
+        verdict = _schema_verdict(isf, compiled=False)
+
+        assert self.GENERIC_ONEOF_MESSAGE not in verdict.message, verdict.message
+        assert "nope" in verdict.message, verdict.message
+
+    def test_interpreted_message_matches_what_jsonschema_validate_would_raise(self) -> None:
+        """The replaced `jsonschema.validate` raised `best_match`; keep that wording.
+
+        Pins the equivalence rather than the string, so the message tracks the
+        library instead of drifting from it.
+        """
+        import jsonschema
+
+        isf = _isf(
+            metadata={
+                "linux": {**NIX_METADATA, "symbols": [{"kind": "nope", "name": "vmlinux"}]}
+            }
+        )
+        schema = isf_validator._load_isf_schema()
+        assert schema is not None
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            reference = jsonschema.validators.validator_for(schema)(schema)
+        expected = jsonschema.exceptions.best_match(reference.iter_errors(isf))
+        assert expected is not None
+
+        verdict = _schema_verdict(isf, compiled=False)
+
+        assert verdict.message == f"JSON schema violation: {expected.message}"
+
+
+class TestUnrunnableSchemaCheck:
+    """`check_schema=True` plus no usable backend must never read as a pass.
+
+    Every one of these builds a profile the schema *does* reject, then removes the
+    means to notice. The old code treated "no validator" as "nothing to check" and
+    returned `is_valid=True` with no schema error at all, certifying a
+    schema-violating profile as clean.
+    """
+
+    @staticmethod
+    def _schema_violating_isf() -> dict[str, Any]:
+        return _isf(base_types={"pointer": {**VALID_POINTER, "endian": "sideways"}})
+
+    def _assert_admitted_failure(self, result: isf_validator.ValidationResult) -> None:
+        assert not result.is_valid, "an unperformed schema check was reported as valid"
+        unchecked = [
+            err for err in result.errors if err.startswith(SCHEMA_UNCHECKED_ERROR_PREFIX)
+        ]
+        assert unchecked, f"no unperformed-check error recorded: {result.errors}"
+
+    def test_metaschema_deprecation_promoted_to_error(self, interpreted_only: None) -> None:
+        """The live case: `validator_for` warns, and `-W error` turns that into a raise.
+
+        The vendored schema's `$schema` is version-less, so `validator_for` emits
+        `DeprecationWarning: The metaschema specified by $schema was not found`.
+        pytest's `filterwarnings` ignore does not apply outside pytest, and
+        `jsonschema` says it will make this an error, so construction failing here
+        is a matter of when, not if.
+        """
+        import jsonschema  # noqa: F401 — pre-imported so only validator_for can warn
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = validate_isf(self._schema_violating_isf())
+
+        self._assert_admitted_failure(result)
+        assert any("metaschema" in err for err in result.errors), result.errors
+
+    def test_validator_construction_failure_reports_why(
+        self, interpreted_only: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The underlying exception text travels into the error, not just a debug log."""
+        import jsonschema.validators
+
+        def explode(schema: dict[str, Any]) -> Any:
+            raise RuntimeError("no code generator for this draft")
+
+        monkeypatch.setattr(jsonschema.validators, "validator_for", explode)
+
+        result = validate_isf(self._schema_violating_isf())
+
+        self._assert_admitted_failure(result)
+        assert any("no code generator for this draft" in err for err in result.errors)
+
+    def test_absent_jsonschema_with_no_compiled_backend(
+        self, interpreted_only: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Neither library installed is a broken install, not a clean profile."""
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+        result = validate_isf(self._schema_violating_isf())
+
+        self._assert_admitted_failure(result)
+        assert any("jsonschema is not installed" in err for err in result.errors)
+
+    def test_unloadable_schema(
+        self, interpreted_only: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without the schema itself there is nothing to validate against."""
+        monkeypatch.setattr(isf_validator, "_load_isf_schema", lambda: None)
+
+        result = validate_isf(self._schema_violating_isf())
+
+        self._assert_admitted_failure(result)
+        assert any("schema could not be loaded" in err for err in result.errors)
+
+    def test_unperformed_is_not_confused_with_a_violation(
+        self, interpreted_only: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An unperformed check and a rejected profile stay distinguishable.
+
+        The two carry different prefixes so a caller reading the errors can tell
+        "we could not check" from "the profile is wrong".
+        """
+        monkeypatch.setattr(isf_validator, "_load_isf_schema", lambda: None)
+
+        result = validate_isf(_minimal_isf())
+
+        assert not result.is_valid
+        assert not any(err.startswith("JSON schema violation") for err in result.errors)
+
+    def test_structural_checks_still_run_when_the_schema_check_cannot(
+        self, interpreted_only: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Losing the schema backend must not cost the cheap checks as well."""
+        monkeypatch.setattr(isf_validator, "_load_isf_schema", lambda: None)
+        isf = _isf_without("base_types", "pointer")
+
+        result = validate_isf(isf)
+
+        assert any("pointer" in err for err in result.errors), result.errors
 
 
 class TestCrossBackendInvariants:
@@ -304,11 +543,8 @@ class TestCrossBackendInvariants:
             "name": "pakunoda", "version": "0.1.0", "datetime": "not-a-date",
         }
 
-        compiled_ok, _ = _schema_verdict(isf, compiled=True)
-        interpreted_ok, _ = _schema_verdict(isf, compiled=False)
-
-        assert compiled_ok is True
-        assert interpreted_ok is True
+        assert _schema_verdict(isf, compiled=True).is_valid is True
+        assert _schema_verdict(isf, compiled=False).is_valid is True
 
     @requires_compiled
     def test_each_backend_resolves_a_different_draft_and_that_is_recorded(self) -> None:

@@ -13,12 +13,14 @@ Error handling follows abort/skip/degrade decision table:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pakunoda import __version__
 from pakunoda.arch.base import ArchDefinition, Endianness
 from pakunoda.arch.detection import detect_arch_from_banner
 from pakunoda.arch.registry import get_arch
@@ -26,7 +28,7 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.type_store import TypeStore
-from pakunoda.core.constants import MAX_BANNER_HINTS_PER_VERSION
+from pakunoda.core.constants import MAX_BANNER_HINTS_PER_VERSION, PRODUCER_NAME
 from pakunoda.core.deshift import apply_report, base_provenance, deshift_and_report
 from pakunoda.core.symbol_invariants import (
     find_base_disagreements,
@@ -48,6 +50,9 @@ from pakunoda.init_task import (
 )
 from pakunoda.parsers.btf.parser import BTFParser, BTFTypeTable
 from pakunoda.profile_selector import (
+    ISF_CACHE_DIR,
+    PROFILE_SELECTION_TIER_KEY,
+    SELECTION_TIER_UNKNOWN,
     no_btf_fallback,
 )
 from pakunoda.research.base import ResearchContext, ResearchResult
@@ -75,6 +80,111 @@ class PipelineResult:
     errors: list[str] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+#: ``metadata.producer`` key naming how the emitted profile was obtained.
+#: Provenance lives inside ``producer`` rather than beside it because ISF 6.2.0
+#: closes ``metadata`` itself (``additionalProperties: false``) while leaving
+#: ``metadata.producer`` open, so this is the only schema-conformant place for it.
+PROFILE_MODE_KEY = "profile_mode"
+
+#: A donor profile from the harvested profile database was selected and emitted.
+PROFILE_MODE_SELECTED = "selected"
+
+#: Types were reconstructed from metadata found in the dump itself.
+PROFILE_MODE_RECONSTRUCTED = "reconstructed"
+
+#: ``metadata.producer`` key holding the donor's identity and original producer.
+DONOR_PROVENANCE_KEY = "donor_profile"
+
+
+def _banner_text(banner_bytes: bytes | None) -> str | None:
+    """Decode a scanned banner into the string a reader can compare by eye."""
+    if not banner_bytes:
+        return None
+    return banner_bytes.split(b"\x00")[0].decode("utf-8", "replace").rstrip("\n")
+
+
+def _donor_file_sha256(filename: str) -> str | None:
+    """Hash the donor ISF exactly as it sits in the profile cache.
+
+    The cache stores some profiles ``lzma``-compressed, so this is the hash of
+    the file on disk, not of the decoded JSON: it identifies the artefact a
+    reviewer can actually re-fetch and re-hash.
+    """
+    if not filename:
+        return None
+    path = ISF_CACHE_DIR / filename
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        logger.warning("Cannot hash donor profile %s: %s", path, exc)
+        return None
+
+
+def _selection_tier(result: PipelineResult) -> str:
+    """Which tier of the profile selector chose the donor.
+
+    Falls back to ``unknown`` rather than to the strongest tier: an unrecorded
+    tier is exactly the case where nothing may be claimed.
+    """
+    tier = result.metadata.get(PROFILE_SELECTION_TIER_KEY)
+    return tier if isinstance(tier, str) and tier else SELECTION_TIER_UNKNOWN
+
+
+def _donor_provenance(result: PipelineResult) -> dict[str, Any]:
+    """Describe which donor profile was selected, and on what evidence."""
+    filename = str(result.metadata.get("profile_selected", ""))
+    return {
+        "filename": filename or None,
+        "sha256": _donor_file_sha256(filename),
+        "kernel_version": result.metadata.get("profile_version"),
+        # The *dump's* banner, not the donor's: it is what the emitted ISF gets
+        # stamped with, and only the `exact_banner` tier proves the donor shares
+        # it. `selection_tier` is what says whether it does.
+        "matched_banner": _banner_text(result.banner_bytes),
+        # Named rather than reduced to a boolean, because the selector has
+        # three tiers and only the first compares banners at all: a release
+        # token names dozens of package builds, and proximity scoring names a
+        # build nobody claimed to be this one.
+        "selection_tier": _selection_tier(result),
+    }
+
+
+def stamp_selected_donor_provenance(
+    result: PipelineResult, isf: dict[str, Any]
+) -> None:
+    """Record that Pakunoda *selected* this ISF rather than reconstructing it.
+
+    A donor profile arrives carrying its own ``metadata.producer`` -- usually
+    dwarf2json -- and emitting it untouched leaves the run unauditable: no
+    downstream gate can tell a Pakunoda selection from a human copying a
+    dwarf2json file into the corpus. Pakunoda therefore takes the producer slot,
+    names the donor file and its sha256, and nests the donor's original producer
+    beneath rather than discarding it.
+    """
+    metadata = isf.setdefault("metadata", {})
+    provenance = _donor_provenance(result)
+    donor_producer = metadata.get("producer")
+    if donor_producer is not None:
+        provenance["producer"] = donor_producer
+    metadata["producer"] = {
+        "name": PRODUCER_NAME,
+        "version": __version__,
+        PROFILE_MODE_KEY: PROFILE_MODE_SELECTED,
+        DONOR_PROVENANCE_KEY: provenance,
+    }
+
+
+def stamp_reconstructed_provenance(isf: dict[str, Any]) -> None:
+    """Mark an ISF Pakunoda built from the dump's own self-describing metadata.
+
+    The counterpart of :func:`stamp_selected_donor_provenance`: without it the
+    mode key would be present only on the donor path, and its absence would be
+    ambiguous between "reconstructed" and "written by an older Pakunoda".
+    """
+    producer = isf.setdefault("metadata", {}).setdefault("producer", {})
+    producer[PROFILE_MODE_KEY] = PROFILE_MODE_RECONSTRUCTED
 
 
 class Pipeline:
@@ -177,6 +287,9 @@ class Pipeline:
                 # No-BTF fallback: try profile selection via struct detection
                 isf_json = no_btf_fallback(dump, arch, config, result)
                 if isf_json is not None:
+                    # Stamp before validating, so the dict that gets checked is
+                    # byte-for-byte the dict that gets emitted.
+                    stamp_selected_donor_provenance(result, isf_json)
                     # Validate borrowed profiles too: they are the ones most
                     # likely to be missing something Vol3 needs. Structural
                     # checks only — a donor profile's schema conformance is
@@ -451,9 +564,21 @@ class Pipeline:
                 if needed:
                     assert arch is not None  # guaranteed by init_task gate
                     t0 = time.monotonic()
+                    # The sink carries a symbol the synthesis deliberately
+                    # withheld, which the returned dict cannot express -- an
+                    # absent key reads the same as a symbol never looked for.
+                    # Asked for only when `modules` is genuinely missing,
+                    # because the scan runs whether or not it is needed and a
+                    # kernel whose kallsyms already supplied `modules` must not
+                    # be told the symbol it has was refused.
+                    synthesis_warnings: list[str] = []
                     data_syms = synthesize_data_symbols(
                         dump, arch, init_task_result, kaslr_shift, btf_table,
+                        warning_sink=(
+                            synthesis_warnings if "modules" in needed else None
+                        ),
                     )
+                    result.warnings.extend(synthesis_warnings)
                     # The two halves are based independently: kallsyms symbols
                     # come from `relative_base`, these from a runtime VA less the
                     # KASLR shift. Where they overlap they must agree, or the
@@ -529,6 +654,7 @@ class Pipeline:
 
             # Step 7: Validate
             isf_dict = type_store.to_isf_dict()
+            stamp_reconstructed_provenance(isf_dict)
             self._record_validation(result, isf_dict)
 
             result.isf_json = isf_dict
@@ -597,20 +723,9 @@ class Pipeline:
 
         # DTB scan (useful for ARM64, skipped on x86)
         dtb_scanner = DTBScanner()
-        dtb_results: list[ScanResult] = []
         if dtb_scanner.can_run(dump, arch):
             dtb_results = dtb_scanner.scan(dump, arch, config)
             result.scan_results.extend(dtb_results)
-
-        if dtb_results and hasattr(arch, 'with_dram_ranges'):
-            best_dtb = dtb_results[0]
-            dram_base = best_dtb.metadata.get("dram_base")
-            if dram_base is not None:
-                logger.info(
-                    "DTB detected SoC: %s, DRAM base: %#x",
-                    best_dtb.metadata.get("soc_vendor", "unknown"),
-                    dram_base,
-                )
 
         # Default to x86_64 if nothing detected
         if arch is None:
@@ -737,6 +852,8 @@ class Pipeline:
             return False
         isf_json = self._ws8_structural_recovery(dump, arch, config, result)
         if isf_json is not None:
+            # Structural recovery borrows no donor: it is a reconstruction.
+            stamp_reconstructed_provenance(isf_json)
             result.isf_json = isf_json
             result.success = True
             return True

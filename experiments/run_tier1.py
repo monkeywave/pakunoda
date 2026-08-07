@@ -17,7 +17,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import platform
@@ -26,6 +25,8 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+
+from _shared import git_commit, sha256_file
 
 EXPERIMENTS = ("consensus", "cv")
 CONSENSUS_STRUCTS = ("task_struct", "cred", "module")
@@ -417,13 +418,15 @@ def main() -> None:
 
 
 def _sha256_file(path: Path | None) -> str | None:
+    """Digest of *path* for the run manifest, or None when there is nothing to hash.
+
+    Thin adapter over ``_shared.sha256_file``: a manifest field is optional (the
+    calibration dump and the legacy null are not always passed), and an absent
+    input records a JSON ``null`` rather than aborting the manifest.
+    """
     if path is None or not path.exists():
         return None
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    return sha256_file(path)
 
 
 def _read_layouts_cache_fingerprint(cache_pkl: Path) -> str | None:
@@ -436,17 +439,13 @@ def _read_layouts_cache_fingerprint(cache_pkl: Path) -> str | None:
 
 
 def _git_head() -> str | None:
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=str(Path(__file__).parent.parent),
-            capture_output=True, text=True, timeout=5,
-        )
-        if out.returncode == 0:
-            return out.stdout.strip()
-    except (subprocess.SubprocessError, OSError, FileNotFoundError):
-        pass
-    return None
+    """Full HEAD sha for the run manifest, or None when git cannot answer.
+
+    Thin adapter over ``_shared.git_commit``: the manifest has always recorded a
+    JSON ``null`` rather than the string "unknown" for an unanswerable commit,
+    and downstream readers key off that.
+    """
+    return git_commit(default="") or None
 
 
 def _cv_output_looks_ok(output_dir: Path) -> bool:

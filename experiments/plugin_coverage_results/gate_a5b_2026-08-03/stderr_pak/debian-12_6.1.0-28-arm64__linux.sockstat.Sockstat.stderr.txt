@@ -1,0 +1,8 @@
+Volatility experienced a symbol-related issue:
+symbol_table_name1!socket_file_ops: Unknown symbol: socket_file_ops
+
+	* An invalid symbol table
+	* A plugin requesting a bad symbol
+	* A plugin requesting a symbol from the wrong table
+
+No further results will be produced

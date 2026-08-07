@@ -20,7 +20,6 @@ from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
 from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.scan_result import ScanResult
-from pakunoda.core.type_store import TypeStore
 from pakunoda.errors import (
     ArchDetectionError,
     MemoryAccessError,
@@ -29,71 +28,21 @@ from pakunoda.errors import (
 )
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.pipeline import Pipeline, PipelineResult
-
+from tests.conftest import banner_result as _banner_result
+from tests.conftest import btf_result as _btf_result
+from tests.conftest import kallsyms_result as _kallsyms_result
+from tests.conftest import mock_dump_context as _mock_dump_context
+from tests.conftest import mock_type_store as _mock_type_store
+from tests.conftest import mock_type_table as _mock_type_table
 
 # ---------------------------------------------------------------------------
 # Test helpers
+#
+# The banner/BTF/kallsyms/store/table/dump mocks live in tests/conftest.py so the
+# donor-provenance suite can stage an identical Pipeline run without rebuilding
+# them. They keep their underscore names here because 148 call sites below and a
+# few sibling modules refer to them that way.
 # ---------------------------------------------------------------------------
-
-
-def _banner_result(
-    offset: int = 0x1000,
-    confidence: float = 0.9,
-    version: str = "6.1.0",
-    arch_hint: str = "x86_64",
-) -> ScanResult:
-    """Create a minimal banner ScanResult."""
-    banner_text = (
-        f"Linux version {version} (gcc (test) 12.0, {arch_hint}-linux-gnu) #1"
-    )
-    return ScanResult(
-        offset=offset,
-        scanner_name="linux_banner",
-        confidence=confidence,
-        evidence=("has_build_number", "has_timestamp", "clean_termination"),
-        artifact_type="banner",
-        data=banner_text.encode(),
-        metadata={
-            "banner_text": banner_text,
-            "kernel_version": version,
-        },
-    )
-
-
-def _btf_result(offset: int = 0x100_0000, confidence: float = 0.85) -> ScanResult:
-    """Create a minimal BTF ScanResult with some fake data."""
-    return ScanResult(
-        offset=offset,
-        scanner_name="btf",
-        confidence=confidence,
-        evidence=("magic_match", "header_valid"),
-        artifact_type="btf",
-        data=b"\x9f\xeb" + b"\x00" * 100,
-        metadata={},
-    )
-
-
-def _kallsyms_result(
-    offset: int = 0x200_0000,
-    symbols: dict[str, int] | None = None,
-) -> ScanResult:
-    """Create a minimal kallsyms ScanResult."""
-    if symbols is None:
-        symbols = {
-            "_stext": 0xFFFF_FFFF_8100_0000,
-            "init_task": 0xFFFF_FFFF_8200_0000,
-            "modules": 0xFFFF_FFFF_8300_0000,
-            "linux_banner": 0xFFFF_FFFF_8400_0000,
-        }
-    return ScanResult(
-        offset=offset,
-        scanner_name="kallsyms",
-        confidence=0.9,
-        evidence=("token_table_valid",),
-        artifact_type="kallsyms",
-        data=None,
-        metadata={"symbols": symbols},
-    )
 
 
 def _dtb_result(offset: int = 0x4_0000) -> ScanResult:
@@ -107,32 +56,6 @@ def _dtb_result(offset: int = 0x4_0000) -> ScanResult:
         data=None,
         metadata={"dram_base": 0x4000_0000, "soc_vendor": "qemu"},
     )
-
-
-def _mock_type_table() -> MagicMock:
-    """Create a mock BTFTypeTable with structs and unions."""
-    table = MagicMock()
-    table.structs = {"task_struct": MagicMock(), "mm_struct": MagicMock()}
-    table.unions = {"some_union": MagicMock()}
-    table.__len__ = lambda self: 10
-    return table
-
-
-def _mock_type_store() -> TypeStore:
-    """Create a minimal TypeStore that can produce an ISF dict."""
-    ts = TypeStore()
-    ts.base_types = {"pointer": {"size": 8, "signed": False, "kind": "int", "endian": "little"}}
-    ts.user_types = {"task_struct": {"size": 4, "fields": {}}}
-    return ts
-
-
-def _mock_dump_context() -> MagicMock:
-    """Create a mock MemoryDump context manager."""
-    mock_dump = MagicMock()
-    mock_dump.__len__ = lambda self: 0x1000_0000  # 256 MB
-    mock_dump.__enter__ = lambda self: self
-    mock_dump.__exit__ = lambda self, *a: None
-    return mock_dump
 
 
 # ===================================================================

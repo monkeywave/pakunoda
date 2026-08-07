@@ -1,0 +1,223 @@
+"""Surfacing a ``modules`` symbol the synthesis deliberately withheld.
+
+``_scan_for_modules_list`` accepts a candidate only when the whole ring reads as
+``struct module``. On current kernels those structs live in the module's own
+vmalloc image, which the kernel-image and linear-map translations available to
+the scan cannot reach, so every candidate fails to prove itself and the scan
+declines. That refusal is correct -- the alternative, emitting the nearest
+unproven candidate, is what made Volatility walk ``ftrace_events`` and report
+1293 trace events as loaded modules.
+
+What was wrong is that the refusal was invisible: the returned dict simply had
+no ``modules`` key, which reads exactly like a symbol nobody looked for, and the
+only trace was a log line. These tests pin the warning that now reaches the
+caller, and the one case where it must stay silent.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.config import PakunodaConfig
+from pakunoda.data_symbols import (
+    MODULES_WITHHELD_WARNING,
+    synthesize_data_symbols,
+)
+from pakunoda.generators.isf_validator import ValidationResult
+from pakunoda.init_task import InitTaskResult
+from pakunoda.parsers.btf.kinds import BTFKind
+from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
+from pakunoda.pipeline import Pipeline, PipelineResult
+from tests.conftest import (
+    banner_result,
+    btf_result,
+    kallsyms_result,
+    mock_dump_context,
+    mock_type_store,
+    mock_type_table,
+)
+
+# The ring fixtures already exist for the validation tests; reuse them rather
+# than laying out a second synthetic module list.
+from tests.unit.test_data_symbols_module_ring import (
+    _DELTA,
+    _MOD_LIST_OFF,
+    _MOD_NAME_OFF,
+    _SCAN_INIT_TASK_PHYS,
+    _SCAN_SENTINEL_PHYS,
+    _build_decoy_dump,
+    _StubDump,
+)
+
+_INIT_TASK = InitTaskResult(
+    va=_SCAN_INIT_TASK_PHYS + _DELTA,
+    phys=_SCAN_INIT_TASK_PHYS,
+    va_to_pa_delta=_DELTA,
+)
+
+
+def _btf_with_module() -> BTFTypeTable:
+    """The minimum BTF that lets the ``modules`` scan run: ``list`` and ``name``."""
+    void = BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[])
+    module = BTFType(
+        id=1, kind=BTFKind.STRUCT, name="module", size=0,
+        members=[
+            BTFMember(name="list", type_id=0, bit_offset=_MOD_LIST_OFF * 8),
+            BTFMember(name="name", type_id=0, bit_offset=_MOD_NAME_OFF * 8),
+        ],
+    )
+    return BTFTypeTable([void, module])
+
+
+def _btf_without_module() -> BTFTypeTable:
+    """BTF that cannot locate the fields, so the scan is never attempted."""
+    return BTFTypeTable([BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[])])
+
+
+def _synthesize(
+    dump: _StubDump,
+    *,
+    btf: BTFTypeTable | None = None,
+    sink: list[str] | None = None,
+) -> dict[str, int]:
+    """Run the synthesis over the ring fixtures' layout, KASLR shift 0."""
+    return synthesize_data_symbols(
+        dump,
+        X86_64Arch(),
+        _INIT_TASK,
+        0,
+        btf if btf is not None else _btf_with_module(),
+        warning_sink=sink,
+    )
+
+
+class TestDeclinedModulesReachesTheSink:
+    """A decision to withhold must be reportable, not just loggable."""
+
+    def test_a_declined_scan_warns(self) -> None:
+        """The decoy ring is rejected, and the rejection is now visible."""
+        sink: list[str] = []
+        syms = _synthesize(_build_decoy_dump([b"kworker/0:1"]), sink=sink)
+
+        assert "modules" not in syms
+        assert sink == [MODULES_WITHHELD_WARNING]
+
+    def test_the_decision_warns_once_not_once_per_candidate(self) -> None:
+        """The scan rejects every candidate in the window for one reason."""
+        sink: list[str] = []
+        _synthesize(_build_decoy_dump([b"initcall_finish", b"\xd8\x1e@\xf0"]), sink=sink)
+
+        assert len(sink) == 1
+
+    def test_a_successful_scan_warns_about_nothing(self) -> None:
+        """The contrast case: a proven ring yields the symbol and no warning."""
+        sink: list[str] = []
+        syms = _synthesize(
+            _build_decoy_dump([b"nf_tables", b"snd-hda-intel"]), sink=sink
+        )
+
+        assert syms["modules"] == _SCAN_SENTINEL_PHYS + _DELTA
+        assert sink == []
+
+    def test_a_scan_that_never_ran_warns_about_nothing(self) -> None:
+        """Without ``struct module`` in BTF nothing was withheld -- or attempted."""
+        sink: list[str] = []
+        _synthesize(
+            _build_decoy_dump([b"kworker/0:1"]), btf=_btf_without_module(), sink=sink
+        )
+
+        assert sink == []
+
+    def test_the_sink_is_optional(self) -> None:
+        """Callers that do not want the verdict must still get the symbols."""
+        syms = _synthesize(_build_decoy_dump([b"nf_tables"]))
+
+        assert syms["modules"] == _SCAN_SENTINEL_PHYS + _DELTA
+
+    def test_declining_without_a_sink_does_not_raise(self) -> None:
+        syms = _synthesize(_build_decoy_dump([b"kworker/0:1"]))
+
+        assert "modules" not in syms
+
+    def test_the_wording_says_withheld_rather_than_missing(self) -> None:
+        """A reader has to be able to tell a refusal from a failed search."""
+        assert "modules" in MODULES_WITHHELD_WARNING
+        assert "withheld" in MODULES_WITHHELD_WARNING
+        assert "not merely absent" in MODULES_WITHHELD_WARNING
+
+
+class TestPipelineSurfacesTheDecision:
+    """The sink is worthless unless ``_execute`` copies it onto the result."""
+
+    @staticmethod
+    def _decline(
+        *_args: Any, warning_sink: list[str] | None = None, **_kwargs: Any
+    ) -> dict[str, int]:
+        """Stand in for a synthesis whose ``modules`` scan declined."""
+        if warning_sink is not None:
+            warning_sink.append(MODULES_WITHHELD_WARNING)
+        return {"init_files": 0xFFFF_FFFF_8400_0000}
+
+    def _run(self, kallsyms_symbols: dict[str, int]) -> PipelineResult:
+        with (
+            patch("pakunoda.pipeline.MemoryDump") as MockDump,
+            patch("pakunoda.pipeline.LinuxBannerScanner") as MockBanner,
+            patch("pakunoda.pipeline.DTBScanner") as MockDTB,
+            patch("pakunoda.pipeline.BTFScanner") as MockBTF,
+            patch("pakunoda.pipeline.BTFParser") as MockParser,
+            patch("pakunoda.pipeline.KallsymsScanner") as MockKallsyms,
+            patch("pakunoda.pipeline.ISFGenerator") as MockGenerator,
+            patch("pakunoda.pipeline.validate_isf") as MockValidate,
+            patch(
+                "pakunoda.pipeline.compute_banner_va",
+                return_value=0xFFFF_FFFF_8100_0000,
+            ),
+            patch(
+                "pakunoda.pipeline.synthesize_init_task_va",
+                return_value=InitTaskResult(
+                    va=0xFFFF_FFFF_8200_0000,
+                    phys=0x200_0000,
+                    va_to_pa_delta=0xFFFF_FFFF_8000_0000,
+                ),
+            ),
+            patch(
+                "pakunoda.pipeline.synthesize_data_symbols",
+                side_effect=self._decline,
+            ),
+        ):
+            MockDump.return_value = mock_dump_context()
+            MockBanner.return_value.scan.return_value = [banner_result()]
+            MockDTB.return_value.can_run.return_value = False
+            MockBTF.return_value.scan.return_value = [btf_result()]
+            MockParser.return_value.parse.return_value = mock_type_table()
+            MockKallsyms.return_value.can_run.return_value = True
+            MockKallsyms.return_value.scan.return_value = [
+                kallsyms_result(symbols=dict(kallsyms_symbols))
+            ]
+            MockGenerator.return_value.generate.return_value = mock_type_store()
+            MockValidate.return_value = ValidationResult(is_valid=True)
+
+            return Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+    def test_a_withheld_modules_symbol_becomes_a_result_warning(self) -> None:
+        """`modules` is missing from kallsyms, so the refusal is news."""
+        result = self._run({"_stext": 0xFFFF_FFFF_8100_0000})
+
+        assert MODULES_WITHHELD_WARNING in result.warnings
+
+    def test_the_warning_is_not_repeated(self) -> None:
+        result = self._run({"_stext": 0xFFFF_FFFF_8100_0000})
+
+        assert result.warnings.count(MODULES_WITHHELD_WARNING) == 1
+
+    def test_no_warning_when_kallsyms_already_supplied_modules(self) -> None:
+        """The scan runs regardless; a symbol the run has was not withheld."""
+        result = self._run({
+            "_stext": 0xFFFF_FFFF_8100_0000,
+            "modules": 0xFFFF_FFFF_8300_0000,
+        })
+
+        assert MODULES_WITHHELD_WARNING not in result.warnings

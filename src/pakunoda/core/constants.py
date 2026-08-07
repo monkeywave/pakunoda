@@ -106,6 +106,33 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
 # ISF schema version
 ISF_FORMAT_VERSION: str = "6.2.0"
 
+# The name Pakunoda writes into ``metadata.producer.name``.
+PRODUCER_NAME: str = "pakunoda"
+
+
+def producer_metadata() -> dict[str, str]:
+    """Build the ``metadata.producer`` block every emission path shares.
+
+    One definition, because this field exists to be audited: three sites
+    used to spell the name and version out separately, and two of them
+    carried a literal version string that a release would have silently
+    left behind.  The import is function-local to keep ``core`` free of a
+    package-level cycle.
+    """
+    from pakunoda import __version__
+
+    return {"name": PRODUCER_NAME, "version": __version__}
+
+
+# Symbols that a Volatility plugin needs by name, mapped to the plugin that
+# fails without them. Derivations over VOL3_REQUIRED_SYMBOLS are blind to a
+# symbol missing from that tuple, so this is what lets such an omission be
+# reported rather than silently shrinking a target count.
+PLUGIN_REQUIRED_SYMBOLS: dict[str, str] = {
+    "module_kset": "linux.check_modules",
+    "socket_file_ops": "linux.sockstat",
+}
+
 # Page sizes
 PAGE_SIZE_4K: int = 4096
 PAGE_SIZE_16K: int = 16384

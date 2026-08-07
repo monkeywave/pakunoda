@@ -1,0 +1,20 @@
+"""Make ``experiments/`` importable for every test in this package.
+
+The scripts under ``experiments/`` are not a package -- they are top-level
+modules run from that directory -- so ``import pub_tables`` only resolves once
+``experiments/`` is on ``sys.path``. pytest loads this conftest before importing
+any test module beside it, which is early enough for module-level imports in
+those tests. ``src/`` is added too: several experiment scripts import
+``pakunoda`` and not every checkout installs it in editable mode.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+for _path in (REPO_ROOT / "experiments", REPO_ROOT / "src"):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))

@@ -9,17 +9,12 @@ from __future__ import annotations
 
 import base64
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO_ROOT / "experiments"))
-
-from _shared import tex_escape  # noqa: E402
-from isf_agreement import (  # noqa: E402
+from _shared import tex_escape
+from isf_agreement import (
     CRITICAL_STRUCT_CRITERION,
     FORENSICALLY_TRAVERSED_STRUCTS,
     METRIC_NOTES,
@@ -36,6 +31,10 @@ from isf_agreement import (  # noqa: E402
     comparisons_to_dict,
     emit_latex_table,
 )
+
+from tests.conftest import isf
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _struct(fields: dict[str, int], size: int = 256) -> dict[str, Any]:
@@ -57,28 +56,25 @@ def _isf(
     banner: str | None = None,
     build: str | None = None,
 ) -> dict[str, Any]:
-    isf: dict[str, Any] = {
-        "metadata": {"format": "6.2.0"},
-        "base_types": {},
-        "user_types": user_types,
-        "symbols": {
-            name: {"address": addr} for name, addr in (symbols or {}).items()
-        },
-        "enums": {},
-    }
+    """An ISF for comparison: bare addresses, an optional banner and build stamp."""
+    profile = isf(
+        user_types=user_types,
+        symbols={name: {"address": addr} for name, addr in (symbols or {}).items()},
+    )
     if banner is not None:
-        isf["symbols"].setdefault("linux_banner", {"address": 0})
-        isf["symbols"]["linux_banner"]["constant_data"] = base64.b64encode(
+        profile["symbols"].setdefault("linux_banner", {"address": 0})
+        profile["symbols"]["linux_banner"]["constant_data"] = base64.b64encode(
             banner.encode()
         ).decode()
     if build is not None:
-        isf["metadata"]["linux"] = {"symbols": [{"name": build, "kind": "dwarf"}]}
-    return isf
+        profile["metadata"]["linux"] = {"symbols": [{"name": build, "kind": "dwarf"}]}
+    return profile
 
 
 def _write_pair(
     tmp_path: Path, pak: dict[str, Any], gt: dict[str, Any]
 ) -> tuple[Path, Path]:
+    """Stage a Pakunoda/ground-truth pair under the names the comparison expects."""
     pak_path = tmp_path / "dump.isf.json"
     gt_path = tmp_path / "dump.gt.isf.json"
     pak_path.write_text(json.dumps(pak))
@@ -317,6 +313,149 @@ class TestResidualAttribution:
         ) is None
 
 
+class TestAddresslessSymbols:
+    """One malformed symbol must not abandon the other 40 000.
+
+    A ground-truth symbol with no ``address`` key used to be admitted by
+    ``_symbol_deltas`` -- its ``-1`` sentinel passed the integer filter -- land in
+    the residual, and then abort the whole corpus comparison from
+    ``_duplicate_name_groups`` with ``KeyError: 'address'``.
+    """
+
+    def test_an_addressless_ground_truth_symbol_is_skipped_not_fatal(self) -> None:
+        gt = _symbols({f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(10)})
+        gt["broken"] = {"constant_data": "no address here"}
+        pak = dict(gt) | {"broken": {"address": 0xFFFF_FFFF_8200_0000}}
+
+        result = compare_symbols(pak, gt)
+
+        assert result.shared == 10
+        assert result.duplicate_names == 0
+        assert [g.name for g in result.duplicate_name_groups] == []
+
+    def test_an_addressless_pakunoda_symbol_is_skipped_too(self) -> None:
+        """A one-sided address yields no comparison, so it yields no verdict."""
+        gt = _symbols({f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(10)})
+        pak = dict(gt) | {"sym4": {"type": {"kind": "base", "name": "long int"}}}
+
+        result = compare_symbols(pak, gt)
+
+        assert result.shared == 9
+        assert result.duplicate_names == 0
+
+    def test_the_partition_still_holds_with_a_malformed_symbol(self) -> None:
+        gt = _symbols({f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(20)})
+        gt["broken"] = {}
+        pak = dict(gt) | {"sym7": {"address": 0xFFFF_FFFF_8300_0000}}
+
+        result = compare_symbols(pak, gt)
+
+        assert result.shared == (
+            result.normalised_matches
+            + result.percpu_mismatches
+            + result.duplicate_names
+        )
+        assert len(result.duplicate_name_groups) == result.duplicate_names == 1
+
+
+class TestDuplicateNameGroups:
+    """The duplicate-name residual is reported as data, not only as a count.
+
+    The population replaces measure_r6_targets' own value object, which compared
+    raw addresses and would therefore have reported a whole-image relocation as
+    thousands of independent misses.
+    """
+
+    def test_the_group_count_equals_the_duplicate_count(self) -> None:
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(40)}
+        pak = dict(gt) | {"sym3": 0xFFFF_FFFF_8200_0000}
+        result = compare_symbols(_symbols(pak), _symbols(gt))
+
+        assert len(result.duplicate_name_groups) == result.duplicate_names == 1
+        assert result.duplicate_name_groups[0].name == "sym3"
+
+    def test_a_correct_profile_has_no_groups(self) -> None:
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(40)}
+
+        assert compare_symbols(_symbols(gt), _symbols(gt)).duplicate_name_groups == ()
+
+    def test_addresses_are_reported_after_modal_normalisation(self) -> None:
+        """A relocated image must not turn one duplicate into forty misses."""
+        base_delta = -0x1_0000
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(40)}
+        pak = {name: addr + base_delta for name, addr in gt.items()}
+        pak["sym3"] += 0x100
+        result = compare_symbols(_symbols(pak), _symbols(gt))
+
+        assert result.modal_delta == base_delta
+        assert result.duplicate_names == 1
+        group = result.duplicate_name_groups[0]
+        assert group.gt_address == gt["sym3"]
+        assert group.pakunoda_address == gt["sym3"] + 0x100
+        assert group.pakunoda_address == pak["sym3"] - base_delta
+        assert group.delta == 0x100
+
+    def test_a_symbol_placed_above_ground_truth_reads_higher(self) -> None:
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(20)}
+        pak = dict(gt) | {"sym3": gt["sym3"] + 0x40}
+        group = compare_symbols(_symbols(pak), _symbols(gt)).duplicate_name_groups[0]
+
+        assert group.direction == "higher"
+        assert group.is_higher is True
+        assert group.delta == 0x40
+
+    def test_a_symbol_placed_below_ground_truth_reads_lower(self) -> None:
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(20)}
+        pak = dict(gt) | {"sym3": gt["sym3"] - 0x40}
+        group = compare_symbols(_symbols(pak), _symbols(gt)).duplicate_name_groups[0]
+
+        assert group.direction == "lower"
+        assert group.is_higher is False
+        assert group.delta == -0x40
+
+    def test_a_systematic_bias_is_re_derivable_from_the_groups(self) -> None:
+        """The debian-12 arm64 evidence: 18 of 18 wrong addresses sit higher.
+
+        A last-duplicate-wins rule biases every duplicate one way; eighteen
+        independent ambiguities would scatter. The consumer must be able to
+        recover that count from the groups alone.
+        """
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 0x80 for i in range(100)}
+        pak = dict(gt)
+        biased = [f"sym{i}" for i in range(18)]
+        for name in biased:
+            pak[name] = gt[name] + 0x2000
+        result = compare_symbols(_symbols(pak), _symbols(gt))
+        groups = result.duplicate_name_groups
+
+        assert result.duplicate_names == 18
+        assert sum(1 for g in groups if g.is_higher) == 18
+        assert sum(1 for g in groups if g.direction == "lower") == 0
+
+    def test_percpu_artefacts_are_not_reported_as_duplicate_groups(self) -> None:
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(40)}
+        gt |= {"__per_cpu_start": 0x0, "__per_cpu_end": 0x3_6000}
+        gt |= {f"pc{i}": 0x1000 + i * 8 for i in range(5)}
+        pak = dict(gt) | {
+            f"pc{i}": 0xFFFF_FFFF_9000_0000 + i * 8 for i in range(5)
+        }
+        result = compare_symbols(_symbols(pak), _symbols(gt))
+
+        assert result.percpu_mismatches == 5
+        assert result.duplicate_name_groups == ()
+
+    def test_groups_are_sorted_by_ground_truth_address(self) -> None:
+        """A quotable population needs a stable order across runs."""
+        gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(30)}
+        pak = dict(gt)
+        for name in ("sym20", "sym1", "sym11"):
+            pak[name] = gt[name] + 0x60
+        groups = compare_symbols(_symbols(pak), _symbols(gt)).duplicate_name_groups
+
+        assert [g.name for g in groups] == ["sym1", "sym11", "sym20"]
+        assert [g.gt_address for g in groups] == sorted(g.gt_address for g in groups)
+
+
 class TestRecallIsSeparateFromAgreement:
     """A low recall is a kernel-config fact and must not read as a failure."""
 
@@ -411,6 +550,15 @@ class TestSymbolDeltas:
         deltas = _symbol_deltas(
             {"a": {"address": 0x10}, "b": {"address": None}, "c": {"address": 0x10}},
             {"a": {"address": 0x10}, "b": {"address": 0x10}},
+        )
+
+        assert deltas == {"a": 0}
+
+    def test_a_missing_address_key_is_skipped_on_either_side(self) -> None:
+        """The sentinel this replaced turned an absent key into the address -1."""
+        deltas = _symbol_deltas(
+            {"a": {"address": 0x10}, "b": {}, "c": {"address": 0x20}},
+            {"a": {"address": 0x10}, "b": {"address": 0x10}, "c": {}},
         )
 
         assert deltas == {"a": 0}

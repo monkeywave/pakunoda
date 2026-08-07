@@ -1,6 +1,6 @@
 {
-  "commit": "a2dd0c7",
-  "measured_at": "2026-08-03T15:03:46.788797+00:00",
+  "commit": "3db770a-dirty",
+  "measured_at": "2026-08-04T20:53:02.090737+00:00",
   "dump_stem": "experiments/dumps/acquired/debian-12_6.1.0-28-arm64",
   "pakunoda_isf": "experiments/dumps/acquired/debian-12_6.1.0-28-arm64.isf.json",
   "gt_isf": "experiments/dumps/acquired/debian-12_6.1.0-28-arm64.gt.isf.json",
@@ -19,6 +19,7 @@
       "log_first_idx",
       "log_next_idx",
       "module_kset",
+      "modules",
       "mount_hashtable",
       "mountpoint_hashtable",
       "net_namespace_list",
@@ -69,6 +70,10 @@
       {
         "name": "module_kset",
         "gt_address": 18446603336382716248
+      },
+      {
+        "name": "modules",
+        "gt_address": 18446603336381285904
       },
       {
         "name": "mount_hashtable",
@@ -123,8 +128,8 @@
         "gt_address": 18446603336382652840
       }
     ],
-    "caveat": "",
-    "derived_target_count": 19
+    "caveats": [],
+    "derived_target_count": 20
   },
   "fops": {
     "struct_name": "file_operations",
@@ -139,6 +144,7 @@
     "dedup_recovered": 41773,
     "dedup_total": 41773,
     "exact_recovered": 41755,
+    "load_base_delta": 0,
     "missed_names": [
       "$x",
       "_GLOBAL_OFFSET_TABLE_",
@@ -152,171 +158,136 @@
       "__efistub_strrchr",
       "__kvm_nvhe_$x"
     ],
-    "wrong_address_groups": [
+    "duplicate_name_groups": [
       {
+        "name": "set_permissions",
         "gt_address": 18446603336356266656,
-        "names": [
-          "set_permissions"
-        ],
-        "pakunoda_addresses": [
-          18446603336375886656
-        ]
+        "pakunoda_address": 18446603336375886656,
+        "delta": 19620000,
+        "direction": "higher"
       },
       {
+        "name": "bitmap_empty",
         "gt_address": 18446603336356709028,
-        "names": [
-          "bitmap_empty"
-        ],
-        "pakunoda_addresses": [
-          18446603336367558520
-        ]
+        "pakunoda_address": 18446603336367558520,
+        "delta": 10849492,
+        "direction": "higher"
       },
       {
+        "name": "bitmap_zero",
         "gt_address": 18446603336356926612,
-        "names": [
-          "bitmap_zero"
-        ],
-        "pakunoda_addresses": [
-          18446603336367558136
-        ]
+        "pakunoda_address": 18446603336367558136,
+        "delta": 10631524,
+        "direction": "higher"
       },
       {
+        "name": "bitmap_copy",
         "gt_address": 18446603336357320048,
-        "names": [
-          "bitmap_copy"
-        ],
-        "pakunoda_addresses": [
-          18446603336367556784
-        ]
+        "pakunoda_address": 18446603336367556784,
+        "delta": 10236736,
+        "direction": "higher"
       },
       {
+        "name": "user_read",
         "gt_address": 18446603336360806512,
-        "names": [
-          "user_read"
-        ],
-        "pakunoda_addresses": [
-          18446603336360972500
-        ]
+        "pakunoda_address": 18446603336360972500,
+        "delta": 165988,
+        "direction": "higher"
       },
       {
+        "name": "user_destroy",
         "gt_address": 18446603336360806692,
-        "names": [
-          "user_destroy"
-        ],
-        "pakunoda_addresses": [
-          18446603336360964896
-        ]
+        "pakunoda_address": 18446603336360964896,
+        "delta": 158204,
+        "direction": "higher"
       },
       {
+        "name": "arch_local_irq_disable",
         "gt_address": 18446603336361855940,
-        "names": [
-          "arch_local_irq_disable"
-        ],
-        "pakunoda_addresses": [
-          18446603336367551420
-        ]
+        "pakunoda_address": 18446603336367551420,
+        "delta": 5695480,
+        "direction": "higher"
       },
       {
+        "name": "find_next_bit",
         "gt_address": 18446603336364342032,
-        "names": [
-          "find_next_bit"
-        ],
-        "pakunoda_addresses": [
-          18446603336367556824
-        ]
+        "pakunoda_address": 18446603336367556824,
+        "delta": 3214792,
+        "direction": "higher"
       },
       {
+        "name": "readl_relaxed",
         "gt_address": 18446603336364817344,
-        "names": [
-          "readl_relaxed"
-        ],
-        "pakunoda_addresses": [
-          18446603336367593344
-        ]
+        "pakunoda_address": 18446603336367593344,
+        "delta": 2776000,
+        "direction": "higher"
       },
       {
+        "name": "__list_add",
         "gt_address": 18446603336364926896,
-        "names": [
-          "__list_add"
-        ],
-        "pakunoda_addresses": [
-          18446603336367609412
-        ]
+        "pakunoda_address": 18446603336367609412,
+        "delta": 2682516,
+        "direction": "higher"
       },
       {
+        "name": "_copy_to_user",
         "gt_address": 18446603336365716800,
-        "names": [
-          "_copy_to_user"
-        ],
-        "pakunoda_addresses": [
-          18446603336367580796
-        ]
+        "pakunoda_address": 18446603336367580796,
+        "delta": 1863996,
+        "direction": "higher"
       },
       {
+        "name": "__nodes_weight.constprop.0",
         "gt_address": 18446603336365889600,
-        "names": [
-          "__nodes_weight.constprop.0"
-        ],
-        "pakunoda_addresses": [
-          18446603336367571572
-        ]
+        "pakunoda_address": 18446603336367571572,
+        "delta": 1681972,
+        "direction": "higher"
       },
       {
+        "name": "__percpu_add_case_64",
         "gt_address": 18446603336366584368,
-        "names": [
-          "__percpu_add_case_64"
-        ],
-        "pakunoda_addresses": [
-          18446603336367587688
-        ]
+        "pakunoda_address": 18446603336367587688,
+        "delta": 1003320,
+        "direction": "higher"
       },
       {
+        "name": "__refcount_add.constprop.0",
         "gt_address": 18446603336366618176,
-        "names": [
-          "__refcount_add.constprop.0"
-        ],
-        "pakunoda_addresses": [
-          18446603336367586344
-        ]
+        "pakunoda_address": 18446603336367586344,
+        "delta": 968168,
+        "direction": "higher"
       },
       {
+        "name": "do_raw_spin_lock",
         "gt_address": 18446603336366621904,
-        "names": [
-          "do_raw_spin_lock"
-        ],
-        "pakunoda_addresses": [
-          18446603336367587716
-        ]
+        "pakunoda_address": 18446603336367587716,
+        "delta": 965812,
+        "direction": "higher"
       },
       {
+        "name": "__kern_my_cpu_offset",
         "gt_address": 18446603336366878352,
-        "names": [
-          "__kern_my_cpu_offset"
-        ],
-        "pakunoda_addresses": [
-          18446603336367609308
-        ]
+        "pakunoda_address": 18446603336367609308,
+        "delta": 730956,
+        "direction": "higher"
       },
       {
+        "name": "find_next_bit.constprop.0",
         "gt_address": 18446603336366994816,
-        "names": [
-          "find_next_bit.constprop.0"
-        ],
-        "pakunoda_addresses": [
-          18446603336367574008
-        ]
+        "pakunoda_address": 18446603336367574008,
+        "delta": 579192,
+        "direction": "higher"
       },
       {
+        "name": "arch_local_irq_save",
         "gt_address": 18446603336367414096,
-        "names": [
-          "arch_local_irq_save"
-        ],
-        "pakunoda_addresses": [
-          18446603336367571624
-        ]
+        "pakunoda_address": 18446603336367571624,
+        "delta": 157528,
+        "direction": "higher"
       }
     ],
-    "wrong_address_total": 18,
+    "duplicate_name_total": 18,
+    "duplicate_names_higher": 18,
     "raw_rate": 0.999737,
     "dedup_rate": 1.0,
     "exact_rate": 0.999569,
@@ -346,6 +317,8 @@
         "caveat": ""
       }
     },
-    "wrong_address_groups_capped_at": 50
+    "duplicate_name_groups_capped_at": 50,
+    "load_base_delta_hex": "0x0",
+    "load_base_note": "the three recall figures compare ABSOLUTE addresses, while the duplicate-name residual is measured after removing this modal delta. The raw comparison is deliberate: for a Volatility profile the address is the deliverable, so a recall figure must not forgive a wrong load base."
   }
 }

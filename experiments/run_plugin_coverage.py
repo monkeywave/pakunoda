@@ -27,7 +27,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from _shared import cause_annotation, tex_escape, utc_timestamp
+from _shared import cause_annotation, sha256_file, tex_escape, utc_timestamp
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +129,11 @@ class DumpResult:
     #: provenance after the fact rather than trusting the run's label.
     isf_suffix_requested: str = ".isf.json"
     suffix_matched: bool = True
+    #: sha256 of the ISF at the moment it was measured, so
+    #: ``coverage_staleness`` can decide whether this row still describes the
+    #: file on disk without trusting an mtime that any copy or Zenodo download
+    #: rewrites. Empty only in artifacts written before this field existed.
+    isf_sha256: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -554,6 +559,10 @@ def evaluate_dump(
     linux_dir.mkdir()
     shutil.copy2(entry.isf_path, linux_dir / entry.isf_path.name)
 
+    # Hashed before the plugins run, so the digest is of the bytes this row
+    # actually measured rather than of whatever the file becomes later.
+    isf_sha256 = sha256_file(entry.isf_path)
+
     runs: list[PluginRun] = []
     try:
         # Run plugins sequentially to avoid sqlite3 cache lock contention.
@@ -588,6 +597,7 @@ def evaluate_dump(
         plugin_runs=tuple(runs),
         isf_suffix_requested=isf_suffix,
         suffix_matched=entry.suffix_matched,
+        isf_sha256=isf_sha256,
     )
 
 

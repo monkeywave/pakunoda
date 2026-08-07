@@ -13,6 +13,7 @@ import json
 import logging
 import lzma
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -344,10 +345,44 @@ def _select_by_score(
     return _nearest([c for score, c in scored if score == best_score], target)
 
 
+#: ``PipelineResult.metadata`` key naming the tier that produced the donor.
+PROFILE_SELECTION_TIER_KEY = "profile_selection_tier"
+
+#: T0: the donor's banner is byte-identical to the dump's, so the donor is the
+#: dump's own build. This is the only tier that compares banners at all.
+SELECTION_TIER_EXACT_BANNER = "exact_banner"
+
+#: T1: the release tokens agree, which one token can do for dozens of package
+#: builds. The banner was never compared.
+SELECTION_TIER_EXACT_RELEASE = "exact_release"
+
+#: T2: neither the banner nor the release token matched; scored proximity over
+#: the kernel line picked the nearest build.
+SELECTION_TIER_NEAREST_BUILD = "nearest_build"
+
+#: The best-effort path, which relaxes even the major.minor requirement.
+SELECTION_TIER_CLOSEST_VERSION = "closest_version"
+
+#: No tier was recorded -- an older run, or a caller that passed no sink.
+#: Reported rather than guessed, because every other value is a claim.
+SELECTION_TIER_UNKNOWN = "unknown"
+
+#: Selection tiers in decreasing certainty, each with the selector that runs it.
+_SELECTION_TIERS: tuple[
+    tuple[str, Callable[[list[_Candidate], _Target], _Candidate | None]], ...
+] = (
+    (SELECTION_TIER_EXACT_BANNER, _select_exact_banner),
+    (SELECTION_TIER_EXACT_RELEASE, _select_exact_release),
+    (SELECTION_TIER_NEAREST_BUILD, _select_by_score),
+)
+
+
 def select_profile_from_manifest(
     dump_version: str,
     dump_banner: str | bytes | None = None,
     dump_arch: str | None = None,
+    *,
+    tier_sink: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Select the closest pre-built profile for a dump's kernel release.
 
@@ -371,22 +406,28 @@ def select_profile_from_manifest(
 
     Returns the best profile, or ``None`` when no profile shares the dump's
     major.minor version or the corpus has none for the dump's architecture.
+
+    *tier_sink*, when given, receives the name of the tier that matched. It is
+    an out-parameter rather than part of the return value because the bare-dict
+    return is depended on by callers and tests alike, and because only the
+    provenance stamp needs the tier. Which tier matched is what the stamp may
+    honestly claim: T1 and T2 never compare banners, so recording a selection
+    as an exact banner match on their strength asserts a match nobody
+    established.
     """
     candidates = _compatible_candidates(dump_arch)
     if not candidates:
         return None
 
     target = _to_target(dump_version, dump_banner)
-    for tier, select in (
-        ("exact banner", _select_exact_banner),
-        ("exact release", _select_exact_release),
-        ("nearest build", _select_by_score),
-    ):
+    for tier, select in _SELECTION_TIERS:
         if (hit := select(candidates, target)) is not None:
             logger.info(
                 "Profile selection: %s match for '%s' -> '%s'",
                 tier, dump_version, hit.filename or hit.release,
             )
+            if tier_sink is not None:
+                tier_sink.append(tier)
             return hit.profile
     return None
 
@@ -670,10 +711,12 @@ def no_btf_fallback(
         return None
 
     t0 = time.monotonic()
+    matched_tiers: list[str] = []
     profile = select_profile_from_manifest(
         dump_version,
         dump_banner=result.banner_bytes,
         dump_arch=arch.name if arch is not None else None,
+        tier_sink=matched_tiers,
     )
     if profile is None:
         # Secondary fallback: try closest profile + live kallsyms
@@ -707,6 +750,9 @@ def no_btf_fallback(
 
     result.metadata["profile_selected"] = profile.get("filename", "?")
     result.metadata["profile_version"] = profile.get("kernel_version", "?")
+    result.metadata[PROFILE_SELECTION_TIER_KEY] = (
+        matched_tiers[0] if matched_tiers else SELECTION_TIER_UNKNOWN
+    )
 
     if not _gate_selected_profile(
         dump, arch, config, result, isf_dict,
@@ -765,6 +811,7 @@ def no_btf_best_effort_fallback(
 
     result.metadata["profile_selected"] = closest.get("filename", "?")
     result.metadata["profile_version"] = closest.get("kernel_version", "?")
+    result.metadata[PROFILE_SELECTION_TIER_KEY] = SELECTION_TIER_CLOSEST_VERSION
     result.metadata["best_effort"] = True
 
     # A best-effort profile is by definition a near miss, so the structural

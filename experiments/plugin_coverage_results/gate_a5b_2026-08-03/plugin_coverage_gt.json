@@ -1,0 +1,108 @@
+{
+  "timestamp": "2026-08-03T13:36:33.746522+00:00",
+  "num_dumps": 1,
+  "plugins": [
+    "linux.pslist.PsList",
+    "linux.pstree.PsTree",
+    "linux.lsmod.Lsmod",
+    "linux.bash.Bash",
+    "linux.sockstat.Sockstat",
+    "linux.mountinfo.MountInfo",
+    "linux.lsof.Lsof",
+    "linux.check_modules.Check_modules"
+  ],
+  "results": [
+    {
+      "dump_id": "debian-12_6.1.0-28-arm64",
+      "dump_path": "/private/tmp/claude-501/-Users-danielbaier-research-projects-github-issues-2024-fritap-issues-2026-success-pakunoda/b569f2ef-55f8-48b0-bb01-152777d55d40/scratchpad/gate/dumps/debian-12_6.1.0-28-arm64.lime",
+      "architecture": "arm64",
+      "kernel_version": "6.1.0-28-arm64",
+      "isf_path": "/private/tmp/claude-501/-Users-danielbaier-research-projects-github-issues-2024-fritap-issues-2026-success-pakunoda/b569f2ef-55f8-48b0-bb01-152777d55d40/scratchpad/gate/dumps/debian-12_6.1.0-28-arm64.gt.isf.json",
+      "plugin_runs": [
+        {
+          "plugin": "linux.pslist.PsList",
+          "row_count": 81,
+          "returncode": 0,
+          "stderr": "",
+          "elapsed_s": 9.28,
+          "status": "ok",
+          "failure_detail": "",
+          "stderr_path": ""
+        },
+        {
+          "plugin": "linux.pstree.PsTree",
+          "row_count": 81,
+          "returncode": 0,
+          "stderr": "",
+          "elapsed_s": 7.09,
+          "status": "ok",
+          "failure_detail": "",
+          "stderr_path": ""
+        },
+        {
+          "plugin": "linux.lsmod.Lsmod",
+          "row_count": 46,
+          "returncode": 0,
+          "stderr": "",
+          "elapsed_s": 7.09,
+          "status": "ok",
+          "failure_detail": "",
+          "stderr_path": ""
+        },
+        {
+          "plugin": "linux.bash.Bash",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "",
+          "elapsed_s": 7.12,
+          "status": "ok",
+          "failure_detail": "",
+          "stderr_path": ""
+        },
+        {
+          "plugin": "linux.sockstat.Sockstat",
+          "row_count": 141,
+          "returncode": 0,
+          "stderr": "",
+          "elapsed_s": 12.09,
+          "status": "ok",
+          "failure_detail": "",
+          "stderr_path": ""
+        },
+        {
+          "plugin": "linux.mountinfo.MountInfo",
+          "row_count": 349,
+          "returncode": 0,
+          "stderr": "",
+          "elapsed_s": 8.29,
+          "status": "ok",
+          "failure_detail": "",
+          "stderr_path": ""
+        },
+        {
+          "plugin": "linux.lsof.Lsof",
+          "row_count": 282,
+          "returncode": 0,
+          "stderr": "",
+          "elapsed_s": 11.9,
+          "status": "ok",
+          "failure_detail": "",
+          "stderr_path": ""
+        },
+        {
+          "plugin": "linux.check_modules.Check_modules",
+          "row_count": 2,
+          "returncode": 0,
+          "stderr": "",
+          "elapsed_s": 7.17,
+          "status": "ok",
+          "failure_detail": "",
+          "stderr_path": ""
+        }
+      ],
+      "isf_suffix_requested": ".gt.isf.json",
+      "suffix_matched": true
+    }
+  ],
+  "failures_by_class": {}
+}

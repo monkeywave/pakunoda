@@ -11,11 +11,11 @@ import pytest
 
 from pakunoda.research.hmm.alphabet import FieldRecord, FieldTypeSymbol
 from pakunoda.research.hmm.training.extractor import (
+    TARGET_STRUCT_TYPES,
     ISFExtractor,
     StructLayout,
-    TARGET_STRUCT_TYPES,
 )
-
+from tests.conftest import isf
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -24,15 +24,9 @@ from pakunoda.research.hmm.training.extractor import (
 
 @pytest.fixture
 def sample_isf() -> dict[str, Any]:
-    return {
-        "metadata": {
-            "linux": {
-                "banner": "Linux version 5.15.0-generic (Ubuntu builder@host) #1 SMP ...",
-                "symbols": [],
-            },
-            "format": "6.2.0",
-        },
-        "base_types": {
+    """A realistic ISF payload: the structs and base types the extractor walks."""
+    profile = isf(
+        base_types={
             "int": {"size": 4, "signed": True, "kind": "int", "endian": "little"},
             "unsigned int": {
                 "size": 4,
@@ -65,7 +59,7 @@ def sample_isf() -> dict[str, Any]:
                 "endian": "little",
             },
         },
-        "user_types": {
+        user_types={
             "task_struct": {
                 "size": 128,
                 "kind": "struct",
@@ -162,9 +156,12 @@ def sample_isf() -> dict[str, Any]:
                 },
             },
         },
-        "symbols": {},
-        "enums": {},
+    )
+    profile["metadata"]["linux"] = {
+        "banner": "Linux version 5.15.0-generic (Ubuntu builder@host) #1 SMP ...",
+        "symbols": [],
     }
+    return profile
 
 
 @pytest.fixture

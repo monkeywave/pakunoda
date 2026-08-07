@@ -11,16 +11,12 @@ import json
 import logging
 import os
 import pickle
-import sys
 from pathlib import Path
 
+import cross_validate_hmm as cvh
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO_ROOT / "experiments"))
-sys.path.insert(0, str(REPO_ROOT / "src"))
-
-import cross_validate_hmm as cvh  # noqa: E402
 
 FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "profile_manifest_sample.json"
 
@@ -405,8 +401,6 @@ def test_permutation_test_on_shuffled_labels_yields_high_p(monkeypatch) -> None:
 
 
 def test_unit_labels_reference_bits_not_nats(tmp_path: Path) -> None:
-    import sys as _sys
-    _sys.path.insert(0, str(REPO_ROOT / "experiments"))
     import pub_tables  # noqa: E402
 
     cv_json = {
@@ -1144,7 +1138,6 @@ def test_neglog10e_clips_on_overflow() -> None:
 
 # math is needed for the ln(10) assertion above; import at module level.
 import math  # noqa: E402
-
 
 # ---------------------------------------------------------------------------
 # C1 / C2 — symmetric scoring basis and bootstrap CI field-name detection

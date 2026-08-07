@@ -21,7 +21,7 @@ import logging
 from typing import Any
 
 from pakunoda.arch.base import ArchDefinition
-from pakunoda.core.constants import ISF_FORMAT_VERSION
+from pakunoda.core.constants import ISF_FORMAT_VERSION, producer_metadata
 from pakunoda.core.type_store import TypeStore
 from pakunoda.generators.known_symbols import get_symbol_type
 from pakunoda.parsers.btf.kinds import (
@@ -77,7 +77,7 @@ class ISFGenerator:
         # 5. Metadata
         store.metadata = {
             "format": ISF_FORMAT_VERSION,
-            "producer": {"name": "pakunoda", "version": "0.3.0"},
+            "producer": producer_metadata(),
             "linux": {
                 "symbols": [{"kind": "system-map", "name": "kallsyms"}],
                 "types": [{"kind": "dwarf", "name": "vmlinux_btf"}],

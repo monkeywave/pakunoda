@@ -23,6 +23,23 @@ logger = logging.getLogger(__name__)
 # from linear-map VAs when synthesizing data symbols.
 _KIMAGE_VA_FLOOR = 0xFFFF_8000_0000_0000
 
+#: Appended to *warning_sink* when the ``modules`` scan ran and declined.
+#:
+#: The distinction the wording has to carry is that the symbol was refused, not
+#: missed: `_walk_module_ring` accepts a candidate only when the whole ring reads
+#: as ``struct module``, and on current kernels those structs live in the
+#: module's own vmalloc image, which the kernel-image and linear-map
+#: translations available here cannot reach. Every candidate therefore fails to
+#: prove itself. Emitting the nearest one anyway is what made Volatility walk
+#: the ``ftrace_events`` chain and report 1293 trace events as loaded modules.
+MODULES_WITHHELD_WARNING = (
+    "'modules' was withheld, not merely absent: the .data scan near init_task "
+    "found no list_head it could prove heads the module list, because "
+    "'struct module' lives in vmalloc space that this dump's kernel-image "
+    "mapping cannot translate. Vol3 lsmod/check_modules will report no modules "
+    "rather than walk an unproven list and print confident nonsense."
+)
+
 
 def synthesize_data_symbols(
     dump: MemoryDump,
@@ -30,6 +47,8 @@ def synthesize_data_symbols(
     init_task: InitTaskResult,
     kaslr_shift: int,
     btf_table: BTFTypeTable,
+    *,
+    warning_sink: list[str] | None = None,
 ) -> dict[str, int]:
     """Follow pointers from init_task to synthesize missing data symbols.
 
@@ -51,6 +70,13 @@ def synthesize_data_symbols(
     All steps are wrapped in try/except for graceful degradation —
     partial results are still useful (e.g. init_files alone unblocks
     Vol3 ASLR shift computation).
+
+    *warning_sink*, when given, receives :data:`MODULES_WITHHELD_WARNING` if the
+    ``modules`` scan ran and declined. It is an out-parameter for the same
+    reason ``extract_and_deshift_kallsyms`` takes one: this function has no
+    ``PipelineResult`` to write warnings into, and its plain ``dict`` return is
+    what callers and tests depend on. Without it a deliberate refusal is
+    indistinguishable to the caller from a symbol that was never looked for.
     """
     import struct as _struct
 
@@ -242,6 +268,16 @@ def synthesize_data_symbols(
                 "modules list_head=%#x (runtime VA %#x)",
                 synthesized["modules"], modules_va,
             )
+        elif warning_sink is not None:
+            # One warning for the decision, not one per rejected candidate: the
+            # scan rejects every candidate in the window (109 of them on the
+            # dump that needs this path) for the same single reason.
+            #
+            # Reported only to a caller that asked for the verdict. The scan
+            # runs even when `modules` is already known from kallsyms, and
+            # nothing is withheld from a caller that already has the symbol.
+            logger.warning(MODULES_WITHHELD_WARNING)
+            warning_sink.append(MODULES_WITHHELD_WARNING)
 
     return synthesized
 
@@ -388,6 +424,119 @@ def _scan_for_kernel_pgd(
 # Scan for modules list_head in .data section
 # ------------------------------------------------------------------
 
+# The kernel loader normalises a module name to an identifier, so
+# `struct module.name` is alphanumerics plus `_`/`-`.  Requiring that
+# rather than mere printability is what rejects a `task_struct.comm`
+# such as `kworker/0:1`, whose `/` and `:` are not legal here.
+_MODULE_NAME_BYTES = frozenset(
+    b"abcdefghijklmnopqrstuvwxyz"
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    b"0123456789_-"
+)
+
+# Termination bound for the ring walk.  Real module counts are in the
+# low hundreds; this only has to stop a walk over corrupt data.
+_MAX_MODULE_RING = 1024
+
+
+def _module_name_len(ptr_size: int) -> int:
+    """Kernel ``MODULE_NAME_LEN``, defined as ``64 - sizeof(unsigned long)``.
+
+    Derived rather than assumed: it is 56 on LP64 and 60 on a 32-bit
+    kernel, and getting it wrong makes a name that fills the field read as
+    unterminated, which rejects the whole ring.
+    """
+    return 64 - ptr_size
+
+
+def _is_plausible_module_name(name: bytes) -> bool:
+    """Whether *name* could be a `struct module.name` value."""
+    return bool(name) and all(b in _MODULE_NAME_BYTES for b in name)
+
+
+def _read_module_name(
+    dump: MemoryDump,
+    mod_list_phys: int,
+    mod_list_off: int,
+    mod_name_off: int,
+    name_len: int,
+) -> bytes | None:
+    """Read the name of the module whose `list` member is at *mod_list_phys*."""
+    mod_base_phys = mod_list_phys - mod_list_off
+    if mod_base_phys < 0:
+        return None
+    try:
+        raw = dump.read(mod_base_phys + mod_name_off, name_len)
+    except Exception:
+        return None
+    nul = raw.find(b"\x00")
+    if nul < 1:
+        return None
+    return raw[:nul]
+
+
+def _walk_module_ring(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    sentinel_va: int,
+    first_entry_va: int,
+    *,
+    ptr_fmt: str,
+    ptr_size: int,
+    va_to_phys: Any,
+    mod_list_off: int,
+    mod_name_off: int,
+) -> int | None:
+    """Count the modules on the ring anchored at *sentinel_va*.
+
+    Returns the entry count when the ring closes back on the sentinel and
+    *every* entry reads as a `struct module`, otherwise None.
+
+    Checking one entry is not enough, because any static `list_head` in
+    `.data` heads a perfectly consistent doubly-linked ring.  The decoy
+    that motivated this walk is `ftrace_events`, whose members are
+    `trace_event_call` structs beginning with their own `list` at offset
+    0; the first of them happened to carry printable bytes at the module
+    `name` offset, which was all the previous single-entry check asked
+    for.  Requiring the whole ring to close and every name on it to be
+    identifier-like rejects it, and rejected all 109 candidates the scan
+    produced on the one dump that needs this path.
+
+    A consequence worth stating: on current kernels `struct module` lives
+    inside the module's own image in vmalloc space, which the caller's
+    kernel-image delta cannot translate, so entries read as garbage and
+    this returns None.  Declining is the intended outcome -- an unproven
+    `modules` address makes Volatility walk the wrong list and report
+    confident nonsense, which is worse than a missing symbol.
+    """
+    import struct as _struct
+
+    name_len = _module_name_len(ptr_size)
+    seen: set[int] = set()
+    entry_va = first_entry_va
+    for count in range(1, _MAX_MODULE_RING + 1):
+        if entry_va in seen:
+            return None  # a ring that closes on itself, not on the sentinel
+        seen.add(entry_va)
+        entry_phys = va_to_phys(entry_va)
+        if entry_phys is None or entry_phys < 0:
+            return None
+        name = _read_module_name(
+            dump, entry_phys, mod_list_off, mod_name_off, name_len,
+        )
+        if name is None or not _is_plausible_module_name(name):
+            return None
+        try:
+            raw_next = _struct.unpack(
+                ptr_fmt, dump.read(entry_phys, ptr_size),
+            )[0]
+        except Exception:
+            return None
+        entry_va = arch.mask_pointer(raw_next)
+        if entry_va == sentinel_va:
+            return count
+    return None
+
 
 def _scan_for_modules_list(
     dump: MemoryDump,
@@ -407,6 +556,16 @@ def _scan_for_modules_list(
     module, then checking that its ``name`` field is printable
     ASCII and its ``list.prev`` points back to the sentinel
     (doubly-linked consistency).
+
+    Those checks establish only that the candidate heads *a* consistent
+    ring, which every static ``list_head`` in ``.data`` also does, so a
+    surviving candidate is then handed to :func:`_walk_module_ring` to
+    confirm that the whole ring reads as modules.  Without that step the
+    scan picked ``event_initcall_finish`` on a
+    ``CONFIG_KALLSYMS_ALL=n`` ARM64 kernel -- a ``trace_event_call`` on
+    the ``ftrace_events`` chain, 0x468 bytes from ``init_task`` and so
+    closer than the real sentinel -- which made Volatility's ``lsmod``
+    report 1293 trace events instead of 46 modules.
 
     *va_to_phys* translates kernel VAs to physical addresses,
     handling both kernel-image and linear-map regions on ARM64.
@@ -477,31 +636,45 @@ def _scan_for_modules_list(
         if arch.mask_pointer(prev_of_next) != candidate_va:
             continue
 
-        # Validate that the module's name field is printable ASCII.
-        mod_base_phys = mod_list_phys - mod_list_off
-        if mod_base_phys < 0:
-            continue
-        try:
-            name_bytes = dump.read(mod_base_phys + mod_name_off, 56)
-        except Exception:
-            continue
-        nul = name_bytes.find(b"\x00")
-        if nul < 1:
-            continue
-        name = name_bytes[:nul]
-        if not all(32 <= b < 127 for b in name):
+        name = _read_module_name(
+            dump, mod_list_phys, mod_list_off, mod_name_off,
+            _module_name_len(ptr_size),
+        )
+        if name is None or not _is_plausible_module_name(name):
             continue
 
+        # Checked before the ring walk, not after: the walk's only effect
+        # is to accept or reject, so a candidate already farther from
+        # init_task than the incumbent can never win and need not be
+        # walked.  On the one dump that needs this path that prunes about
+        # half of the walks.
         dist = abs(candidate_phys - init_task_phys)
-        if dist < best_dist:
-            best_dist = dist
-            best_va = candidate_va
-            logger.debug(
-                "modules candidate at phys %#x (VA %#x, "
-                "first module=%s, dist=%d)",
-                candidate_phys, candidate_va,
-                name.decode("ascii", errors="replace"), dist,
-            )
+        if dist >= best_dist:
+            continue
+
+        # Everything above validates that this is *a* consistent
+        # doubly-linked ring, which any static list_head also is.  Walk
+        # the whole ring and require every entry to read as a module
+        # before believing it is *the* module list.
+        ring_len = _walk_module_ring(
+            dump, arch, candidate_va, next_m,
+            ptr_fmt=ptr_fmt,
+            ptr_size=ptr_size,
+            va_to_phys=va_to_phys,
+            mod_list_off=mod_list_off,
+            mod_name_off=mod_name_off,
+        )
+        if ring_len is None:
+            continue
+
+        best_dist = dist
+        best_va = candidate_va
+        logger.debug(
+            "modules candidate at phys %#x (VA %#x, "
+            "first module=%s, modules on ring=%d, dist=%d)",
+            candidate_phys, candidate_va,
+            name.decode("ascii", errors="replace"), ring_len, dist,
+        )
 
     if best_va is not None:
         logger.info(

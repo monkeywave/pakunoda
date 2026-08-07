@@ -10,6 +10,22 @@ classifies each dump x plugin cell as:
   - pak_only:    GT ok, Pak fail         (ISF defect in Pakunoda)
   - gt_only:     GT fail, Pak ok         (unlikely; GT ISF issue)
 
+A ``both_ok`` verdict means both arms produced a table, not that they produced the
+*same* table. The row-divergence column exists because of one historical cell: on
+``debian-12_6.1.0-28-arm64``, ``lsmod`` scored ``both_ok`` while reporting GT 46
+rows against Pakunoda 1293, a wrong ``modules`` symbol sending Volatility down the
+``ftrace_events`` chain. That cell no longer reads that way. Pakunoda now
+deliberately withholds ``modules`` on that kernel rather than emitting a symbol it
+cannot trust, so ``lsmod`` fails outright there and the cell classifies as
+``pak_only`` -- an honest ISF gap, not a silent row divergence. The column stays
+because the failure mode it exposes is a property of the verdict rule and not of
+that one symbol: any future cell where both arms answer and disagree would
+otherwise read as a success. Divergent cells are therefore still counted and
+marked alongside the verdict, and they deliberately do not change it -- the verdict
+is a pure function of the two statuses, and published numbers depend on it. Read
+``pak_only_fail == 0`` as necessary rather than sufficient, and check
+``both_ok_row_divergent`` next to it.
+
 Outputs:
   - JSON report with full cell-level data
   - LaTeX ablation table (booktabs, \num{}, paper style)
@@ -33,7 +49,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from _shared import cause_annotation, tex_escape, utc_timestamp
+from _shared import cause_annotation, ratio, tex_escape, utc_timestamp
 from coverage_staleness import (
     StalenessReport,
     audit_coverage_artifact,
@@ -81,6 +97,20 @@ class CellComparison:
     #: on artifacts written before ``classify_failure`` recorded a cause.
     gt_detail: str = ""
     pak_detail: str = ""
+    #: True when both arms succeeded and disagreed on how many rows they emitted.
+    #: Reported, never gated: a divergence is evidence of a profile defect that a
+    #: status-only verdict cannot see, but the verdict stays a function of the
+    #: statuses alone. Always False when either arm failed -- see
+    #: ``_row_divergence``.
+    row_divergence: bool = False
+    #: ``pak_rows - gt_rows``, or None when the two counts are not comparable.
+    #: None is the comparability signal: on a failed cell Volatility emitted no
+    #: table, so its 0 is an artefact of the failure rather than a measurement.
+    row_delta: int | None = None
+    #: ``pak_rows / gt_rows`` rounded to 3 places. None when the counts are not
+    #: comparable *or* when the GT arm reported 0 rows, which admits no ratio;
+    #: consumers should test ``row_delta is not None`` for comparability.
+    row_ratio: float | None = None
 
 
 @dataclass(frozen=True)
@@ -106,6 +136,10 @@ class AblationSummary:
     pak_ok_rate: float
     vol3_bug_count: int  # both_fail cells
     isf_defect_count: int  # pak_only cells
+    #: Subset of ``both_ok`` whose two arms disagreed on row count. Not a verdict
+    #: category and not subtracted from ``both_ok`` -- it sits beside the counts so
+    #: that "both arms ran" cannot keep passing for "both arms agree" unnoticed.
+    both_ok_row_divergent: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -125,6 +159,33 @@ def _classify_cell(gt_status: str, pak_status: str) -> CellVerdict:
     if gt_ok and not pak_ok:
         return "pak_only"
     return "gt_only"
+
+
+def _row_divergence(
+    verdict: CellVerdict,
+    gt_rows: int,
+    pak_rows: int,
+) -> tuple[bool, int | None, float | None]:
+    """Compare the two arms' row counts, returning (divergent, delta, ratio).
+
+    Only a ``both_ok`` cell has two real row counts. Anywhere else at least one
+    arm produced no table at all and its ``row_count`` is 0 by construction, so
+    comparing would manufacture a divergence out of a failure already reported as
+    a verdict. Those cells are not comparable and report ``(False, None, None)``.
+
+    This is deliberately separate from ``_classify_cell``: the verdict must stay a
+    function of the two statuses alone.
+
+    The local is named ``row_ratio`` rather than ``ratio`` so it cannot shadow the
+    imported ``_shared.ratio``; a local rebinding of that name makes every later
+    ``ratio(...)`` call in the same function an ``UnboundLocalError``.
+    """
+    if verdict != "both_ok":
+        return False, None, None
+
+    delta = pak_rows - gt_rows
+    row_ratio = round(pak_rows / gt_rows, 3) if gt_rows else None
+    return delta != 0, delta, row_ratio
 
 
 def _failure_detail(run: dict[str, Any]) -> str:
@@ -198,6 +259,7 @@ def compare_results(
             pak_rows = pak_run.get("row_count", 0)
 
             verdict = _classify_cell(gt_status, pak_status)
+            divergent, delta, row_ratio = _row_divergence(verdict, gt_rows, pak_rows)
             cells.append(CellComparison(
                 plugin=plugin,
                 gt_status=gt_status,
@@ -207,6 +269,9 @@ def compare_results(
                 verdict=verdict,
                 gt_detail=_failure_detail(gt_run),
                 pak_detail=_failure_detail(pak_run),
+                row_divergence=divergent,
+                row_delta=delta,
+                row_ratio=row_ratio,
             ))
 
         comparisons.append(DumpComparison(
@@ -226,10 +291,13 @@ def compute_summary(comparisons: list[DumpComparison]) -> AblationSummary:
     both_fail = 0
     pak_only = 0
     gt_only = 0
+    row_divergent = 0
 
     for dc in comparisons:
         for cell in dc.cells:
             total += 1
+            if cell.row_divergence:
+                row_divergent += 1
             if cell.verdict == "both_ok":
                 both_ok += 1
             elif cell.verdict == "both_fail":
@@ -239,8 +307,8 @@ def compute_summary(comparisons: list[DumpComparison]) -> AblationSummary:
             elif cell.verdict == "gt_only":
                 gt_only += 1
 
-    gt_ok_rate = (both_ok + pak_only) / total if total > 0 else 0.0
-    pak_ok_rate = (both_ok + gt_only) / total if total > 0 else 0.0
+    gt_ok_rate = ratio(both_ok + pak_only, total)
+    pak_ok_rate = ratio(both_ok + gt_only, total)
 
     return AblationSummary(
         total_cells=total,
@@ -252,6 +320,7 @@ def compute_summary(comparisons: list[DumpComparison]) -> AblationSummary:
         pak_ok_rate=round(pak_ok_rate, 4),
         vol3_bug_count=both_fail,
         isf_defect_count=pak_only,
+        both_ok_row_divergent=row_divergent,
     )
 
 
@@ -269,7 +338,14 @@ def _short_plugin(plugin: str) -> str:
 def _verdict_cell(cell: CellComparison) -> str:
     """Render a LaTeX cell showing the verdict with row counts."""
     if cell.verdict == "both_ok":
-        # Show Pakunoda row count (both work)
+        # Show Pakunoda row count (both work). A count the GT arm disagrees with
+        # is still a both_ok cell, so it keeps the number and gains a mark; the
+        # reader would otherwise read 1293 lsmod rows as a success.
+        if cell.row_divergence:
+            return (
+                f"\\cellcolor{{yellow!25}}\\num{{{cell.pak_rows}}}"
+                rf"$^\dagger$"
+            )
         return f"\\num{{{cell.pak_rows}}}"
     if cell.verdict == "both_fail":
         return r"\cellcolor{gray!20}\ding{55}"
@@ -340,6 +416,8 @@ def emit_ablation_latex(
     legend = (
         r"\smallskip\noindent "
         r"\num{N} = both succeed (row count); "
+        r"\cellcolor{yellow!25}\num{N}$^\dagger$ = both succeed but the row "
+        r"counts disagree; "
         r"\cellcolor{gray!20}\ding{55} = both fail (Vol3 bug); "
         r"\cellcolor{red!15}\textbf{P} = only Pakunoda fails (ISF defect); "
         r"\cellcolor{blue!15}\textbf{G} = only GT fails."
@@ -354,7 +432,9 @@ def emit_ablation_latex(
         f"\\num{{{summary.both_fail}}} cells fail with both ISF sources "
         "(Vol3 bugs); "
         f"\\num{{{summary.pak_only_fail}}} fail only with Pakunoda "
-        "(ISF defects).}\n"
+        "(ISF defects); "
+        f"\\num{{{summary.both_ok_row_divergent}}} succeed on both sides while "
+        "reporting different row counts.}\n"
         "\\label{tab:gt-ablation}\n"
         f"\\begin{{tabular}}{{{col_spec}}}\n"
         "\\toprule\n"
@@ -402,6 +482,14 @@ def emit_compact_latex(
         + "\n".join(rows) + "\n"
         "\\midrule\n"
         f"  Total & \\num{{{summary.total_cells}}} & 100\\% \\\\\n"
+        "\\midrule\n"
+        # Below the total on purpose: a row divergence is a subset of
+        # "both succeed", not a fifth category, so it must not enter the shares
+        # that sum to 100%. It still belongs in the table -- a cell where the two
+        # arms disagree on row count is not a working cell.
+        "  \\emph{of which row counts disagree} & "
+        f"\\num{{{summary.both_ok_row_divergent}}} & "
+        f"{ratio(summary.both_ok_row_divergent, summary.total_cells) * 100:.1f}\\% \\\\\n"
         "\\bottomrule\n"
         "\\end{tabular}\n"
         "\\end{table}\n"
@@ -427,10 +515,18 @@ def emit_failure_details(
     vol3_bugs: list[str] = []
     isf_defects: list[str] = []
     gt_only_fails: list[str] = []
+    row_divergences: list[str] = []
 
     for dc in comparisons:
         for cell in dc.cells:
             short = _short_plugin(cell.plugin)
+            if cell.row_divergence:
+                ratio_text = "n/a" if cell.row_ratio is None else f"{cell.row_ratio:g}x"
+                row_divergences.append(
+                    f"  {dc.dump_id:50s} | {short:16s} | "
+                    f"GT={cell.gt_rows} rows, Pak={cell.pak_rows} rows "
+                    f"(delta {cell.row_delta:+d}, {ratio_text})"
+                )
             if cell.verdict == "both_fail":
                 vol3_bugs.append(
                     f"  {dc.dump_id:50s} | {short:16s} | "
@@ -464,6 +560,17 @@ def emit_failure_details(
     lines.append(f"GT-ONLY FAILURES (only GT fails): {len(gt_only_fails)}")
     lines.append("-" * 72)
     lines.extend(gt_only_fails if gt_only_fails else ["  (none)"])
+
+    # Reported after the failure classes because these cells are not failures:
+    # both arms ran and both returned a table. They are listed all the same,
+    # because a verdict derived from the two statuses cannot see them.
+    lines.append("")
+    lines.append(
+        "ROW DIVERGENCES (both ok, row counts differ): "
+        f"{len(row_divergences)}"
+    )
+    lines.append("-" * 72)
+    lines.extend(row_divergences if row_divergences else ["  (none)"])
 
     return "\n".join(lines)
 
@@ -780,6 +887,11 @@ def main() -> None:
         file=sys.stderr,
     )
     print(
+        f"    of which rows differ: {summary.both_ok_row_divergent} "
+        "<-- both ran, disagreed on row count",
+        file=sys.stderr,
+    )
+    print(
         f"  Both fail:        {summary.both_fail} "
         f"({summary.both_fail / summary.total_cells * 100:.1f}%) "
         "<-- Vol3 bugs",
@@ -805,6 +917,14 @@ def main() -> None:
         file=sys.stderr,
     )
     print(f"{'=' * 60}", file=sys.stderr)
+    if summary.both_ok_row_divergent:
+        print(
+            f"NOTE: {summary.both_ok_row_divergent} of the {summary.both_ok} "
+            "'both ok' cells disagree on row count, so a Pakunoda-only failure "
+            "count of 0 would still not prove the profiles equivalent. See the "
+            "ROW DIVERGENCES section below.",
+            file=sys.stderr,
+        )
 
     # Write JSON report
     json_path = output_dir / "gt_ablation.json"

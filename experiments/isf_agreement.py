@@ -54,6 +54,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from _shared import get_isf_section as _get_isf_section
+from _shared import ratio as _ratio
 from _shared import tex_escape, utc_timestamp
 
 # The in-tree flattener mirrors Volatility's anonymous-member hoisting; it is
@@ -193,16 +195,6 @@ class ISFComparison:
 def _load_isf(path: Path) -> dict[str, Any]:
     """Load an ISF JSON file and return the parsed dict."""
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _get_isf_section(isf: dict[str, Any], key: str) -> dict[str, Any]:
-    """Extract a named section from an ISF dict, handling namespaced layouts."""
-    if key in isf:
-        return isf[key]
-    for v in isf.values():
-        if isinstance(v, dict) and key in v:
-            return v[key]
-    return {}
 
 
 # The membership rule for FORENSICALLY_TRAVERSED_STRUCTS, carried into every
@@ -480,6 +472,34 @@ def compare_structs(
 
 
 @dataclass(frozen=True)
+class DuplicateNameGroup:
+    """One duplicate-name symbol, with both addresses on a common base.
+
+    ``pakunoda_address`` has already had the modal load-base delta removed, so
+    comparing it against ``gt_address`` asks the only question worth asking: did
+    the reconstruction pick the same instance of this name that DWARF did? A
+    whole-image relocation shifts every symbol equally, is absorbed by the modal
+    delta, and therefore never appears here.
+
+    ``direction`` is the field that turns a count into a diagnosis. Independent
+    ambiguities scatter in both directions; a systematic rule that resolves a
+    repeated name to the wrong instance -- last-duplicate-wins, say -- puts every
+    one of them on the same side of ground truth.
+    """
+
+    name: str
+    gt_address: int
+    pakunoda_address: int
+    delta: int
+    direction: Literal["higher", "lower"]
+
+    @property
+    def is_higher(self) -> bool:
+        """True when Pakunoda placed the symbol above ground truth."""
+        return self.direction == "higher"
+
+
+@dataclass(frozen=True)
 class SymbolAgreement:
     """Symbol-table comparison, before and after base normalisation."""
 
@@ -494,16 +514,33 @@ class SymbolAgreement:
     percpu_mismatches: int
     duplicate_names: int
 
+    # The duplicate-name residual itself, not just its size. Sorted by
+    # ground-truth address so the population is quotable and stable across runs.
+    # len(duplicate_name_groups) == duplicate_names, because `_symbol_deltas`
+    # admits only symbols with an integer address on both sides and so nothing
+    # reaches `_duplicate_name_groups` that it has to skip.
+    duplicate_name_groups: tuple[DuplicateNameGroup, ...] = ()
+
 
 def _symbol_deltas(
     pak_symbols: dict[str, Any],
     gt_symbols: dict[str, Any],
 ) -> dict[str, int]:
-    """Per-symbol Pakunoda-minus-ground-truth address difference."""
+    """Per-symbol Pakunoda-minus-ground-truth address difference.
+
+    A symbol is admitted only when *both* sides carry an integer ``address``.
+    Reading the address through a ``-1`` sentinel instead admitted symbols that
+    have no address at all, because ``-1`` passes the integer filter: the symbol
+    then reached ``_duplicate_name_groups``, which indexes ``["address"]``
+    directly, and one addressless ground-truth symbol aborted the whole corpus
+    comparison with ``KeyError: 'address'``. There is nothing to compare for such
+    a symbol, so it is skipped here, where the skip also keeps the
+    ``shared == normalised + percpu + duplicates`` partition intact.
+    """
     deltas: dict[str, int] = {}
     for sym_name in set(pak_symbols) & set(gt_symbols):
-        pak_addr = pak_symbols[sym_name].get("address", -1)
-        gt_addr = gt_symbols[sym_name].get("address", -1)
+        pak_addr = pak_symbols[sym_name].get("address")
+        gt_addr = gt_symbols[sym_name].get("address")
         if isinstance(pak_addr, int) and isinstance(gt_addr, int):
             deltas[sym_name] = pak_addr - gt_addr
     return deltas
@@ -526,7 +563,7 @@ def _percpu_window(gt_symbols: dict[str, Any]) -> tuple[int, int] | None:
 
 def _attribute_residual(
     residual: list[str], gt_symbols: dict[str, Any]
-) -> tuple[int, int]:
+) -> tuple[list[str], list[str]]:
     """Split disagreeing symbols into per-CPU artefacts and duplicate names.
 
     Two unrelated causes hide behind one residual count. Per-CPU symbols
@@ -535,15 +572,57 @@ def _attribute_residual(
     names that exist several times in one kernel, where kallsyms and DWARF
     legitimately resolve the name to different instances: a ground-truth
     ambiguity that no reconstruction can remove.
+
+    Returns the two name lists rather than their sizes, because the
+    duplicate-name population is reported as data and not only as a count.
     """
     window = _percpu_window(gt_symbols)
     if window is None:
-        return 0, len(residual)
+        return [], list(residual)
     lo, hi = window
-    percpu = sum(
-        1 for name in residual if lo <= gt_symbols[name].get("address", -1) <= hi
-    )
-    return percpu, len(residual) - percpu
+    percpu = [
+        name for name in residual if lo <= gt_symbols[name].get("address", -1) <= hi
+    ]
+    in_percpu = set(percpu)
+    return percpu, [name for name in residual if name not in in_percpu]
+
+
+def _duplicate_name_groups(
+    names: list[str],
+    per_name_delta: dict[str, int],
+    gt_symbols: dict[str, Any],
+    modal_delta: int,
+) -> tuple[DuplicateNameGroup, ...]:
+    """Describe each duplicate-name disagreement on the normalised base.
+
+    ``per_name_delta[name]`` is the raw Pakunoda-minus-ground-truth difference,
+    so subtracting the modal delta yields the residual that survives removing
+    the load base. That residual is never zero here: a zero-residual symbol
+    matched and was never part of the residual set.
+
+    A name whose ground-truth address is missing or non-integer is skipped
+    rather than indexed. ``_symbol_deltas`` already refuses such symbols, so this
+    is the second of two guards on the same hazard -- but it is the one that
+    stands between a malformed ground-truth ISF and a ``KeyError`` that abandons
+    every other dump in the corpus run, and a describing figure is worth more
+    than an aborted report.
+    """
+    groups = []
+    for name in names:
+        gt_address = gt_symbols[name].get("address")
+        if not isinstance(gt_address, int):
+            continue
+        delta = per_name_delta[name] - modal_delta
+        groups.append(
+            DuplicateNameGroup(
+                name=name,
+                gt_address=gt_address,
+                pakunoda_address=gt_address + delta,
+                delta=delta,
+                direction="higher" if delta > 0 else "lower",
+            )
+        )
+    return tuple(sorted(groups, key=lambda g: (g.gt_address, g.name)))
 
 
 def compare_symbols(
@@ -568,6 +647,7 @@ def compare_symbols(
     modal_delta = deltas.most_common(1)[0][0] if deltas else 0
     residual = [name for name, d in per_name.items() if d != modal_delta]
     percpu, duplicates = _attribute_residual(residual, gt_symbols)
+    groups = _duplicate_name_groups(duplicates, per_name, gt_symbols, modal_delta)
 
     return SymbolAgreement(
         # len(per_name), not a fresh key intersection: `_symbol_deltas` drops
@@ -580,13 +660,10 @@ def compare_symbols(
         address_matches=deltas.get(0, 0),
         modal_delta=modal_delta,
         normalised_matches=deltas.get(modal_delta, 0),
-        percpu_mismatches=percpu,
-        duplicate_names=duplicates,
+        percpu_mismatches=len(percpu),
+        duplicate_names=len(duplicates),
+        duplicate_name_groups=groups,
     )
-
-
-def _ratio(numerator: int, denominator: int) -> float:
-    return numerator / denominator if denominator > 0 else 0.0
 
 
 def _selected_build(pak_isf: dict[str, Any]) -> str | None:

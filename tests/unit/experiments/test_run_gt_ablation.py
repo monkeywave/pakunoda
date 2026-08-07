@@ -10,34 +10,43 @@ Also pins the union-of-dump-IDs hazard: an arm that discovers nothing still
 produces a full grid of cells, scored ``n_a`` on the missing side, which
 classifies as a failure. That reads as eight profile defects rather than as a
 staging error, and it exits 0.
+
+And pins both halves of the row-divergence contract: a ``both_ok`` cell whose two
+arms disagree on row count is flagged and counted, while ``_classify_cell``'s
+verdicts stay a pure function of the two statuses. Published numbers depend on
+those verdicts, so the reporting must never move one.
 """
 from __future__ import annotations
 
 import json
-import os
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO_ROOT / "experiments"))
-
-from coverage_staleness import audit_coverage_artifact  # noqa: E402
-from run_gt_ablation import (  # noqa: E402
+from _shared import sha256_file
+from coverage_staleness import audit_coverage_artifact
+from run_gt_ablation import (
+    _classify_cell,
     _failure_detail,
     _guard_cached_results,
+    _verdict_cell,
     compare_results,
     compute_summary,
     describe_arm_asymmetry,
+    emit_ablation_latex,
+    emit_compact_latex,
     emit_failure_details,
     results_to_dict,
 )
 
+from tests.conftest import isf_file
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
 SOCKSTAT = "linux.sockstat.Sockstat"
 PSLIST = "linux.pslist.PsList"
+LSMOD = "linux.lsmod.Lsmod"
 
 
 def _coverage(
@@ -188,19 +197,26 @@ def test_asymmetry_in_both_directions_is_reported_separately() -> None:
 # it reads as a clean pass.
 
 
-def _audit(tmp_path: Path, *, stale: bool, unverifiable: bool = False) -> Any:
-    """Build a real StalenessReport by auditing a staged artifact."""
+def _audit(
+    tmp_path: Path, *, stale: bool, unverifiable: bool = False, hashed: bool = False,
+) -> Any:
+    """Build a real StalenessReport by auditing a staged artifact.
+
+    ``hashed`` records an ``isf_sha256`` for the row, which is what a current
+    coverage run writes. Without it the audit falls back to mtime ordering, and a
+    mtime-only verdict is annotated even when it passes.
+    """
     measured = datetime(2026, 5, 10, tzinfo=timezone.utc)
-    isf = tmp_path / f"stale{stale}{unverifiable}.isf.json"
+    name = f"stale{stale}{unverifiable}{hashed}.isf.json"
+    isf = tmp_path / name
     if not unverifiable:
-        isf.write_text("{}", encoding="utf-8")
         written = measured + timedelta(days=9) if stale else measured - timedelta(days=9)
-        os.utime(isf, (written.timestamp(), written.timestamp()))
-    data = {
-        "timestamp": measured.isoformat(),
-        "results": [{"dump_id": "d", "isf_path": str(isf), "plugin_runs": []}],
-    }
-    artifact = tmp_path / f"cov{stale}{unverifiable}.json"
+        isf_file(tmp_path, name, mtime=written)
+    row: dict[str, Any] = {"dump_id": "d", "isf_path": str(isf), "plugin_runs": []}
+    if hashed and isf.is_file():
+        row["isf_sha256"] = sha256_file(isf)
+    data = {"timestamp": measured.isoformat(), "results": [row]}
+    artifact = tmp_path / f"cov{stale}{unverifiable}{hashed}.json"
     artifact.write_text(json.dumps(data), encoding="utf-8")
     return audit_coverage_artifact(artifact, data)
 
@@ -222,14 +238,27 @@ def test_allow_stale_results_proceeds_deliberately(tmp_path: Path) -> None:
     _guard_cached_results(audits, allow_stale=True)  # must not raise
 
 
-def test_fresh_arms_pass_the_gate_silently(
+def test_fresh_hash_checked_arms_pass_the_gate_silently(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    audits = {"Pakunoda": _audit(tmp_path, stale=False)}
+    audits = {"Pakunoda": _audit(tmp_path, stale=False, hashed=True)}
 
     _guard_cached_results(audits, allow_stale=False)
 
     assert capsys.readouterr().err == ""
+
+
+def test_a_fresh_but_hashless_arm_is_annotated_without_aborting(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Passing on a timestamp is not the same claim as passing on content."""
+    audits = {"Pakunoda": _audit(tmp_path, stale=False)}
+
+    _guard_cached_results(audits, allow_stale=False)  # must not raise
+
+    err = capsys.readouterr().err
+    assert "mtime fallback" in err
+    assert "STALE" not in err
 
 
 def test_an_unverifiable_row_is_reported_but_does_not_abort(
@@ -283,3 +312,243 @@ def test_the_asymmetry_warning_is_recorded_not_only_printed() -> None:
 
 def _empty_summary() -> Any:
     return compute_summary([])
+
+
+# --- row divergence: reported, never gated ----------------------------------
+#
+# `both_ok` means both arms produced a table, not the same table. On
+# debian-12_6.1.0-28-arm64 the lsmod cell is GT 46 rows against Pakunoda 1293 --
+# a wrong `modules` symbol walking `ftrace_events` -- and it scores `both_ok`.
+# Nine such cells exist corpus-wide, so `pak_only_fail == 0` is necessary but not
+# sufficient. These pin that the divergence is visible without letting it move a
+# verdict.
+
+
+def _cell(
+    gt: dict[str, Any],
+    pak: dict[str, Any],
+    plugin: str = LSMOD,
+) -> Any:
+    """Compare one plugin on one dump and return the single resulting cell."""
+    return compare_results(
+        _coverage("debian-12", {plugin: gt}),
+        _coverage("debian-12", {plugin: pak}),
+        plugins=[plugin],
+    )[0].cells[0]
+
+
+def test_a_divergent_both_ok_cell_is_flagged_with_delta_and_ratio() -> None:
+    """The real lsmod case: 46 GT modules against 1293 ftrace_events entries."""
+    cell = _cell({"row_count": 46}, {"row_count": 1293})
+
+    assert cell.verdict == "both_ok"
+    assert cell.row_divergence is True
+    assert cell.row_delta == 1247
+    assert cell.row_ratio == 28.109
+
+
+def test_a_divergent_both_ok_cell_is_counted_in_the_summary() -> None:
+    summary = compute_summary([compare_results(
+        _coverage("debian-12", {LSMOD: {"row_count": 46}}),
+        _coverage("debian-12", {LSMOD: {"row_count": 1293}}),
+        plugins=[LSMOD],
+    )[0]])
+
+    assert summary.both_ok_row_divergent == 1
+    assert summary.both_ok == 1  # still a both_ok cell, not reclassified
+
+
+def test_matching_row_counts_are_not_a_divergence() -> None:
+    cell = _cell({"row_count": 46}, {"row_count": 46})
+
+    assert cell.row_divergence is False
+    assert (cell.row_delta, cell.row_ratio) == (0, 1.0)
+
+
+def test_two_empty_but_successful_tables_agree() -> None:
+    """A plugin can legitimately return no rows on both arms.
+
+    0/0 admits no ratio, so the delta is what reports the agreement. The cell is
+    still comparable -- ``row_delta`` is 0, not None.
+    """
+    cell = _cell({"row_count": 0}, {"row_count": 0})
+
+    assert cell.row_divergence is False
+    assert cell.row_delta == 0
+    assert cell.row_ratio is None
+
+
+def test_a_zero_row_gt_arm_diverges_with_a_delta_but_no_ratio() -> None:
+    """No ratio exists against 0, so the delta carries the comparability signal."""
+    cell = _cell({"row_count": 0}, {"row_count": 5})
+
+    assert cell.row_divergence is True
+    assert cell.row_delta == 5
+    assert cell.row_ratio is None
+
+
+def test_a_pak_only_failure_is_not_a_row_divergence() -> None:
+    """Rows are 0 by construction on failure; the verdict already reports it."""
+    cell = _cell(
+        {"row_count": 61},
+        {"status": "symbol_fail", "failure_detail": "socket_file_ops"},
+        plugin=SOCKSTAT,
+    )
+
+    assert cell.verdict == "pak_only"
+    assert cell.row_divergence is False
+    assert (cell.row_delta, cell.row_ratio) == (None, None)
+    assert compute_summary([compare_results(
+        _coverage("debian-12", {SOCKSTAT: {"row_count": 61}}),
+        _coverage("debian-12", {SOCKSTAT: {"status": "symbol_fail"}}),
+        plugins=[SOCKSTAT],
+    )[0]]).both_ok_row_divergent == 0
+
+
+def test_a_both_fail_cell_is_not_a_row_divergence() -> None:
+    cell = _cell({"status": "stack_fail"}, {"status": "stack_fail"}, plugin=PSLIST)
+
+    assert cell.verdict == "both_fail"
+    assert cell.row_divergence is False
+    assert (cell.row_delta, cell.row_ratio) == (None, None)
+
+
+def test_a_gt_only_failure_is_not_a_row_divergence() -> None:
+    cell = _cell({"status": "crash"}, {"row_count": 61}, plugin=SOCKSTAT)
+
+    assert cell.verdict == "gt_only"
+    assert cell.row_divergence is False
+    assert cell.row_delta is None
+
+
+def test_a_missing_arm_is_not_a_row_divergence() -> None:
+    """`n_a` scores 0 rows on the absent side; comparing them would be fiction."""
+    gt = _coverage("debian-12", {SOCKSTAT: {"row_count": 61}})
+
+    cell = compare_results(gt, {"results": []}, plugins=[SOCKSTAT])[0].cells[0]
+
+    assert cell.pak_status == "n_a"
+    assert cell.row_divergence is False
+    assert cell.row_delta is None
+
+
+# --- the verdicts must not move ---------------------------------------------
+
+
+def test_classify_cell_verdicts_are_unchanged() -> None:
+    """Regression lock. `pak_only_fail == 2` is a published number.
+
+    ``_classify_cell`` takes the two statuses and nothing else. Row counts are
+    reported beside the verdict, never folded into it, so this table is pinned
+    exhaustively over ok / a failure class / the missing-arm sentinel.
+    """
+    statuses = ["ok", "symbol_fail", "stack_fail", "crash", "timeout", "n_a"]
+    expected = {
+        ("ok", "ok"): "both_ok",
+        ("ok", "other"): "pak_only",
+        ("other", "ok"): "gt_only",
+        ("other", "other"): "both_fail",
+    }
+
+    for gt in statuses:
+        for pak in statuses:
+            key = ("ok" if gt == "ok" else "other", "ok" if pak == "ok" else "other")
+            assert _classify_cell(gt, pak) == expected[key], (gt, pak)
+
+
+def test_a_row_divergence_does_not_become_an_isf_defect() -> None:
+    """The distinction the user asked for: report the divergence, do not gate it."""
+    summary = compute_summary([compare_results(
+        _coverage("debian-12", {LSMOD: {"row_count": 46}}),
+        _coverage("debian-12", {LSMOD: {"row_count": 1293}}),
+        plugins=[LSMOD],
+    )[0]])
+
+    assert summary.pak_only_fail == 0
+    assert summary.both_fail == 0
+    assert summary.gt_only_fail == 0
+    assert summary.pak_ok_rate == 1.0
+
+
+# --- the divergence reaches every output ------------------------------------
+
+
+def test_the_json_artifact_carries_the_divergence_per_cell() -> None:
+    """A consumer must not have to recompute it from gt_rows/pak_rows."""
+    comparisons = compare_results(
+        _coverage("debian-12", {LSMOD: {"row_count": 46}}),
+        _coverage("debian-12", {LSMOD: {"row_count": 1293}}),
+        plugins=[LSMOD],
+    )
+
+    payload = results_to_dict(
+        comparisons, compute_summary(comparisons), "gt", "pak",
+        audits=None, arm_asymmetry="",
+    )
+    cell = json.loads(json.dumps(payload))["comparisons"][0]["cells"][0]
+
+    assert cell["row_divergence"] is True
+    assert cell["row_delta"] == 1247
+    assert cell["row_ratio"] == 28.109
+    assert (cell["gt_rows"], cell["pak_rows"]) == (46, 1293)  # kept, not replaced
+    assert payload["summary"]["both_ok_row_divergent"] == 1
+
+
+def test_the_latex_cell_marks_a_divergence_but_keeps_the_row_count() -> None:
+    divergent = _cell({"row_count": 46}, {"row_count": 1293})
+    agreeing = _cell({"row_count": 46}, {"row_count": 46})
+
+    assert _verdict_cell(divergent) == r"\cellcolor{yellow!25}\num{1293}$^\dagger$"
+    assert _verdict_cell(agreeing) == r"\num{46}"
+
+
+def test_the_ablation_table_keeps_its_column_count() -> None:
+    """The mark must not add a column: LaTeX would refuse to compile."""
+    comparisons = compare_results(
+        _coverage("debian-12", {LSMOD: {"row_count": 46}}),
+        _coverage("debian-12", {LSMOD: {"row_count": 1293}}),
+        plugins=[LSMOD],
+    )
+    tex = emit_ablation_latex(comparisons, compute_summary(comparisons), [LSMOD])
+
+    body = [ln for ln in tex.splitlines() if ln.startswith("  ") and ln.endswith(r"\\")]
+    assert body, tex
+    assert {ln.count("&") for ln in body} == {1}  # 2 columns => 1 separator
+    assert r"$^\dagger$ = both succeed but the row " in tex.replace("\n", "")
+
+
+def test_the_compact_summary_table_reports_the_divergence_count() -> None:
+    comparisons = compare_results(
+        _coverage("debian-12", {LSMOD: {"row_count": 46}}),
+        _coverage("debian-12", {LSMOD: {"row_count": 1293}}),
+        plugins=[LSMOD],
+    )
+    tex = emit_compact_latex(comparisons, compute_summary(comparisons))
+
+    assert r"\emph{of which row counts disagree} & \num{1}" in tex
+    assert r"Total & \num{1} & 100\%" in tex  # accounting untouched
+
+
+def test_the_failure_report_lists_the_divergence_with_both_counts() -> None:
+    comparisons = compare_results(
+        _coverage("debian-12", {LSMOD: {"row_count": 46}}),
+        _coverage("debian-12", {LSMOD: {"row_count": 1293}}),
+        plugins=[LSMOD],
+    )
+
+    report = emit_failure_details(comparisons)
+
+    assert "ROW DIVERGENCES (both ok, row counts differ): 1" in report
+    assert "GT=46 rows, Pak=1293 rows (delta +1247, 28.109x)" in report
+
+
+def test_the_failure_report_says_none_when_the_arms_agree() -> None:
+    comparisons = compare_results(
+        _coverage("debian-12", {LSMOD: {"row_count": 46}}),
+        _coverage("debian-12", {LSMOD: {"row_count": 46}}),
+        plugins=[LSMOD],
+    )
+
+    report = emit_failure_details(comparisons)
+
+    assert "ROW DIVERGENCES (both ok, row counts differ): 0" in report

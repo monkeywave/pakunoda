@@ -267,3 +267,9 @@ experiments/plugin_coverage_results/*/
 !experiments/plugin_coverage_results/pakunoda_final10/
 !experiments/plugin_coverage_results/pakunoda_final11/
 !experiments/plugin_coverage_results/gt_ablation/
+# The stream-gate evidence: both arms' coverage JSON, the ablation
+# JSON/TeX and the stderr sidecars behind pak_only_fail on
+# debian-12-arm64. 32 KB, and it is the only reproducible basis for a
+# number the paper's correctness claim rests on -- a disputed 148/160
+# was already lost once to /tmp.
+!experiments/plugin_coverage_results/gate_a5b_2026-08-03/
