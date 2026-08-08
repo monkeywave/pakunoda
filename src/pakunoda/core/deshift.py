@@ -105,6 +105,25 @@ def base_provenance(
     return frame, strategy, warnings
 
 
+def _classes_from_metadata(
+    kallsyms_metadata: Mapping[str, Any],
+    deshifted: Mapping[str, int],
+    arch: ArchDefinition,
+) -> dict[str, AddressClass]:
+    """Classify *deshifted* from the type letters the scan reported.
+
+    The letters ride along in the same metadata the base provenance came from,
+    so the classes cost nothing extra. Without them every per-CPU offset on an
+    ABSOLUTE_PERCPU kernel reads as a kernel-image symbol that is not a kernel
+    VA -- the avalanche `_ANOMALY_WARNING_LIMIT` exists to contain rather than
+    to fix. A scan that reported no letters yields an empty map, which every
+    consumer reads as the pre-classes behaviour.
+    """
+    raw_types = kallsyms_metadata.get("symbol_types")
+    symbol_types = raw_types if isinstance(raw_types, dict) else {}
+    return classify_kallsyms_symbols(symbol_types, deshifted, arch)
+
+
 def deshift_and_report(
     symbols: Mapping[str, int],
     arch: ArchDefinition,
@@ -132,14 +151,7 @@ def deshift_and_report(
     if shift > 0:
         logger.info("De-shifted KASLR offset: 0x%x", shift)
 
-    # The type letters ride along in the same metadata the base provenance came
-    # from, so the classes cost nothing extra here. Without them every per-CPU
-    # offset on an ABSOLUTE_PERCPU kernel reads as a kernel-image symbol that is
-    # not a kernel VA, which is the avalanche `_ANOMALY_WARNING_LIMIT` exists to
-    # contain rather than to fix.
-    raw_types = kallsyms_metadata.get("symbol_types")
-    symbol_types = raw_types if isinstance(raw_types, dict) else {}
-    symbol_classes = classify_kallsyms_symbols(symbol_types, deshifted, arch)
+    symbol_classes = _classes_from_metadata(kallsyms_metadata, deshifted, arch)
 
     return DeshiftReport(
         symbols=deshifted,

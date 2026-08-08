@@ -28,6 +28,7 @@ from pakunoda.scanners.kallsyms_scanner import (
     DecodedTable,
     KallsymsScanner,
     ResolvedBase,
+    _emit_decoded_symbols,
     _has_kernel_sized_kallsyms,
 )
 
@@ -715,6 +716,51 @@ class TestForwardTableInferredBase:
         _, base = self._resolve("6.8.0-106-generic")
         assert base.frame == "link"
         assert base.strategy == "forward_inferred_kimage_vaddr"
+
+
+class TestEmitDecodedSymbols:
+    """The loop both decode paths used to carry a private copy of.
+
+    It exists to keep the kallsyms type letter, which every earlier version
+    tested and then threw away -- so the letter reaching the caller is the
+    property worth pinning, not just the address.
+    """
+
+    def test_the_type_letter_is_kept_beside_the_address(self) -> None:
+        decoded = [("T", "start_kernel"), ("D", "init_task")]
+        symbols, types = _emit_decoded_symbols(decoded, [0x1000, 0x2000])
+
+        assert symbols == {"start_kernel": 0x1000, "init_task": 0x2000}
+        assert types == {"start_kernel": "T", "init_task": "D"}
+
+    def test_a_zero_address_is_skipped_in_both_maps(self) -> None:
+        symbols, types = _emit_decoded_symbols([("T", "gone")], [0])
+        assert symbols == {} and types == {}
+
+    def test_a_nameless_entry_is_skipped(self) -> None:
+        symbols, types = _emit_decoded_symbols([("T", "")], [0x1000])
+        assert symbols == {} and types == {}
+
+    def test_entries_past_the_address_table_are_skipped(self) -> None:
+        """kallsyms can decode more names than the address array holds."""
+        decoded = [("T", "have_addr"), ("T", "no_addr")]
+        symbols, types = _emit_decoded_symbols(decoded, [0x1000])
+
+        assert list(symbols) == ["have_addr"]
+        assert list(types) == ["have_addr"]
+
+    def test_a_filtered_symbol_reaches_neither_map(self) -> None:
+        """`_should_emit_symbol` gates both outputs, so they cannot diverge."""
+        decoded = [("t", "__pfx_something"), ("T", "start_kernel")]
+        symbols, types = _emit_decoded_symbols(decoded, [0x1000, 0x2000])
+
+        assert set(symbols) == set(types) == {"start_kernel"}
+
+    def test_the_two_maps_always_carry_the_same_names(self) -> None:
+        decoded = [("T", "a"), ("d", "b"), ("A", "__per_cpu_start"), ("T", "")]
+        symbols, types = _emit_decoded_symbols(decoded, [1, 2, 3, 4])
+
+        assert symbols.keys() == types.keys()
 
 
 class TestBaseProvenanceInMetadata:

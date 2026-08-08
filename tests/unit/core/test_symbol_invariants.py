@@ -17,6 +17,7 @@ from pakunoda.core.symbol_invariants import (
     omit_anomalous_symbols,
     percpu_offset_span,
 )
+from pakunoda.pipeline import _research_symbol_class
 
 # --- debian-12_6.1.0-28-arm64, as actually emitted -------------------------
 DEBIAN_12_ARM64 = {
@@ -286,6 +287,33 @@ class TestClassAwareLayoutAnomalies:
     def test_the_anomaly_carries_the_class_that_rejected_it(self) -> None:
         (anomaly,) = find_layout_anomalies(DEBIAN_12_ARM64, AArch64Arch())
         assert anomaly.address_class is AddressClass.KERNEL_IMAGE
+
+
+class TestResearchSymbolClass:
+    """`init_task_comm` is the one producer that reports a physical address.
+
+    `research/structural/init_task_finder` records where in the dump it found
+    "swapper/0", which is a file-frame location. Judged as KERNEL_IMAGE it is a
+    guaranteed anomaly, and under the drop rule a guaranteed deletion.
+    """
+
+    def test_init_task_comm_is_physical(self) -> None:
+        assert _research_symbol_class("init_task_comm") is AddressClass.PHYSICAL
+
+    def test_every_other_research_symbol_is_kernel_image(self) -> None:
+        for name in ("init_task", "swapper_pg_dir", "some_future_symbol"):
+            assert _research_symbol_class(name) is AddressClass.KERNEL_IMAGE
+
+    def test_the_physical_address_survives_the_layout_check(self) -> None:
+        """End to end: the class is what stops it being flagged and dropped."""
+        symbols = {"init_task_comm": 0x1D54_593F8}
+        classes = {"init_task_comm": _research_symbol_class("init_task_comm")}
+        ranges = ((0x4000_0000, 0x2_3FFF_FFFF),)
+
+        assert find_layout_anomalies(
+            symbols, AArch64Arch(), classes=classes, physical_ranges=ranges
+        ) == ()
+        assert find_layout_anomalies(symbols, AArch64Arch()) != ()
 
 
 class TestOmitAnomalousSymbols:

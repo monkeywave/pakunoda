@@ -351,26 +351,10 @@ def synthesize_data_symbols(
     mod_list_off = btf_member_offset(btf_table, "module", "list")
     mod_name_off = btf_member_offset(btf_table, "module", "name")
     if mod_list_off is not None and mod_name_off is not None:
-        # The walker is built here rather than beside the translator because its
-        # anchor is `swapper_pg_dir`, which the pointer-following above is what
-        # recovers. Attaching it gives `translate` the one regime it has never
-        # been able to answer, so the ring walk reads real `struct module`
-        # objects instead of failing every candidate.
-        #
-        # It is attached, never required: a walker adds reach and must not remove
-        # any. A ring the image or linear regimes could already prove stays
-        # provable when no walk is available.
-        walker = _build_verified_walker(
-            dump, translator, init_task, swapper_pgd_va, arch,
-            page_size=vmcoreinfo.page_size if vmcoreinfo is not None else None,
-        )
-        module_translator = (
-            translator if walker is None else translator.with_walker(walker)
-        )
-        modules_va = _scan_for_modules_list(
-            dump, arch, init_task.phys,
-            mod_list_off, mod_name_off,
-            va_to_phys=module_translator.translate,
+        modules_va, refusal = _recover_modules(
+            dump, arch, init_task, translator, swapper_pgd_va, vmcoreinfo,
+            mod_list_off=mod_list_off,
+            mod_name_off=mod_name_off,
             va_pa_delta=delta,
         )
         if modules_va is not None:
@@ -387,17 +371,55 @@ def synthesize_data_symbols(
             # Reported only to a caller that actually wanted `modules`. The scan
             # runs even when kallsyms already supplied it, and nothing is
             # withheld from a caller that already has the symbol.
-            #
-            # Which warning matters: "nothing could be read" and "everything was
-            # read and rejected" are different findings about the dump.
-            refusal = (
-                MODULES_UNREACHABLE_WARNING if walker is None
-                else MODULES_WITHHELD_WARNING
-            )
             logger.warning(refusal)
             warning_sink.append(refusal)
 
     return synthesized
+
+
+def _recover_modules(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    init_task: InitTaskResult,
+    translator: VirtualTranslator,
+    swapper_pgd_va: int | None,
+    vmcoreinfo: VMCoreinfoFacts | None,
+    *,
+    mod_list_off: int,
+    mod_name_off: int,
+    va_pa_delta: int,
+) -> tuple[int | None, str]:
+    """Return the ``modules`` sentinel VA, or None and the reason it was refused.
+
+    The walker is built here rather than beside the translator because its
+    anchor is ``swapper_pg_dir``, which the pointer-following above is what
+    recovers. Attaching it gives ``translate`` the one regime it has never been
+    able to answer, so the ring walk reads real ``struct module`` objects
+    instead of failing every candidate.
+
+    It is attached, never required: a walker adds reach and must not remove any.
+    A ring the image or linear regimes could already prove stays provable when
+    no walk is available -- which is also why the two refusals differ. "Nothing
+    could be read" and "everything was read and rejected" are different findings
+    about a dump, and the caller reports whichever actually happened.
+    """
+    walker = _build_verified_walker(
+        dump, translator, init_task, swapper_pgd_va, arch,
+        page_size=vmcoreinfo.page_size if vmcoreinfo is not None else None,
+    )
+    module_translator = (
+        translator if walker is None else translator.with_walker(walker)
+    )
+    modules_va = _scan_for_modules_list(
+        dump, arch, init_task.phys,
+        mod_list_off, mod_name_off,
+        va_to_phys=module_translator.translate,
+        va_pa_delta=va_pa_delta,
+    )
+    refusal = (
+        MODULES_UNREACHABLE_WARNING if walker is None else MODULES_WITHHELD_WARNING
+    )
+    return modules_va, refusal
 
 
 def _build_verified_walker(

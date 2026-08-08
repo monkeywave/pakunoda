@@ -32,6 +32,7 @@ it.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -56,28 +57,23 @@ AARCH64_LINEAR_MAP_LO = 0xFFFF_0000_0000_0000
 AARCH64_LINEAR_MAP_HI = 0xFFFF_7FFF_FFFF_FFFF
 
 
-#: x86_64 LA57 restated as the virtual address width it actually is, so one
-#: parameter carries what both architectures need to pick a level count.
-_LA57_VA_BITS = 57
-_X86_64_DEFAULT_VA_BITS = 48
+def _published_va_bits(
+    arch: ArchDefinition, vmcoreinfo: object
+) -> int | None:
+    """Ask *arch* to read the virtual address width out of the note.
 
-
-def _published_va_bits(vmcoreinfo: object) -> int | None:
-    """Read the virtual address width the kernel published, or None.
-
-    AArch64 prints ``NUMBER(VA_BITS)`` outright. x86_64 prints
-    ``NUMBER(pgtable_l5_enabled)`` instead, and 5-level paging *is* a 57-bit
-    virtual address, so the flag converts rather than needing its own path.
-    A kernel that publishes neither yields None, which leaves the architecture
-    to apply its own default and the caller to verify the result.
+    Which ``NUMBER()`` key states the address width is an architectural fact --
+    AArch64 prints ``VA_BITS`` outright, x86_64 prints ``pgtable_l5_enabled``
+    and leaves the reader to know that 5-level paging *is* a 57-bit address --
+    so the architecture owns the mapping and this module only fetches the raw
+    numbers. Reading those key names here instead would mean a third
+    architecture with its own convention had to edit generic code, which is the
+    "architecture as data" rule this package exists to keep.
     """
-    published = getattr(vmcoreinfo, "va_bits", None)
-    if published is not None:
-        return int(published)
-    la57 = getattr(vmcoreinfo, "la57_enabled", None)
-    if la57 is None:
+    numbers = getattr(vmcoreinfo, "numbers", None)
+    if not isinstance(numbers, Mapping):
         return None
-    return _LA57_VA_BITS if la57 else _X86_64_DEFAULT_VA_BITS
+    return arch.va_bits_from_vmcoreinfo(numbers)
 
 
 class MapRegime(Enum):
@@ -162,7 +158,7 @@ class VirtualTranslator:
         va_bits: int | None = None
 
         if vmcoreinfo is not None:
-            va_bits = _published_va_bits(vmcoreinfo)
+            va_bits = _published_va_bits(arch, vmcoreinfo)
             published_delta = getattr(vmcoreinfo, "kimage_voffset", None)
             if published_delta is None:
                 phys_base = getattr(vmcoreinfo, "phys_base", None)

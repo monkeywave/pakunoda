@@ -104,6 +104,10 @@ class AArch64Arch(ArchDefinition):
         # VA_BITS=48 layout
         return (0xFFFF_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
+    def va_bits_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
+        """AArch64 states the width outright as ``NUMBER(VA_BITS)``."""
+        return numbers.get("VA_BITS")
+
     def paging_format(
         self, *, va_bits: int | None = None, page_size: int | None = None
     ) -> PagingFormat | None:
@@ -172,8 +176,16 @@ class AArch64Arch(ArchDefinition):
         low and image addresses stop translating, too high and a vmalloc address
         gets the image delta and a confidently wrong answer. `_end` would settle
         it exactly but is a data symbol, absent under `CONFIG_KALLSYMS_ALL=n`.
-        The page-table walker removes the need for the guess entirely, because
-        it answers correctly without having to classify first.
+
+        **Still a stopgap after the page-table walker landed.** An earlier draft
+        of this docstring said the walker "removes the need for the guess
+        entirely"; that is not what happened. `core.pagetable` made the vmalloc
+        regime *answerable*, which lowers the cost of drawing this line in the
+        wrong place -- a misclassified vmalloc address is now walked rather than
+        mistranslated -- but `translate` still consults `regime()` first, and
+        `regime()` still needs this span to tell image from vmalloc. Retiring it
+        means walking every kernel VA and treating the arithmetic as a fast path
+        only, which is a design change nothing has needed yet.
         """
         return 256 * 1024 * 1024
 

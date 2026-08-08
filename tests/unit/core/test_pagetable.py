@@ -15,6 +15,8 @@ from __future__ import annotations
 import struct
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.base import ArchDefinition
@@ -33,6 +35,9 @@ class _TableDump:
 
     def write_entry(self, table_phys: int, index: int, entry: int) -> None:
         struct.pack_into("<Q", self._buf, table_phys + index * 8, entry)
+
+    def read_entry(self, table_phys: int, index: int) -> int:
+        return int(struct.unpack_from("<Q", self._buf, table_phys + index * 8)[0])
 
     def read(self, phys: int, size: int) -> bytes:
         if phys < 0 or phys + size > len(self._buf):
@@ -198,6 +203,20 @@ class TestWalk:
 
         assert _walker(dump, fmt, root).walk(va) == 0x0120_0000 | (va & 0x1F_FFFF)
 
+    def test_an_x86_64_one_gigabyte_page_resolves_at_the_pdpt(self) -> None:
+        """The `PS` bit one level higher than the 2 MiB case, so a 30-bit offset."""
+        dump = _TableDump()
+        fmt = _x86_64_fmt()
+        va = 0xFFFF_8880_4020_00C8
+        root = 0x1_0000
+        index = (va >> fmt.level_shift(0)) & 0x1FF
+        dump.write_entry(root, index, (root + _PAGE) | 0b1)
+        dump.write_entry(
+            root + _PAGE, (va >> 30) & 0x1FF, 0x4000_0000 | 0x80 | 0b1
+        )
+
+        assert _walker(dump, fmt, root).walk(va) == 0x4000_0000 | (va & 0x3FFF_FFFF)
+
     def test_a_five_level_walk_uses_the_extra_index(self) -> None:
         """LA57 arrives as a 57-bit VA, so the level count follows from it."""
         dump = _TableDump()
@@ -233,6 +252,66 @@ class TestWalk:
         walker = _walker(dump, fmt, root)
 
         assert walker.walk(va) == walker.walk(va & ((1 << 48) - 1))
+
+
+@st.composite
+def _mapped_address(
+    draw: st.DrawFn,
+) -> tuple[PagingFormat, _TableDump, int, int, int]:
+    """Build a valid hierarchy for one arbitrary VA, at an arbitrary leaf frame.
+
+    Returns `(fmt, dump, root, va, expected_phys)`. The point of generating
+    rather than enumerating is that the index arithmetic has to hold for *every*
+    virtual address, and hand-picked examples all happen to share the low-index
+    tables that a stride bug would still resolve correctly.
+    """
+    fmt = draw(st.sampled_from([_aarch64_fmt(), _x86_64_fmt(48), _x86_64_fmt(57)]))
+    va = draw(st.integers(min_value=0, max_value=(1 << fmt.va_bits) - 1))
+    frame = draw(st.integers(min_value=1, max_value=0x3FF)) * _PAGE
+    leaf_bits = 0b11 if fmt.leaf_required_bits else 0b1
+
+    dump = _TableDump()
+    root = _build_linear_chain(dump, fmt, va, frame | leaf_bits)
+    return fmt, dump, root, va, frame | (va & (_PAGE - 1))
+
+
+class TestWalkProperties:
+    """Properties that must hold for every address, not just the measured ones."""
+
+    @given(_mapped_address())
+    @settings(max_examples=150, deadline=None)
+    def test_any_mapped_address_resolves_to_its_frame_plus_offset(
+        self, case: tuple[PagingFormat, _TableDump, int, int, int]
+    ) -> None:
+        fmt, dump, root, va, expected = case
+        assert _walker(dump, fmt, root).walk(va) == expected
+
+    @given(_mapped_address())
+    @settings(max_examples=100, deadline=None)
+    def test_clearing_any_level_makes_the_walk_decline(
+        self, case: tuple[PagingFormat, _TableDump, int, int, int]
+    ) -> None:
+        """No level may be skipped: invalidating any one of them must be fatal."""
+        fmt, dump, root, va, _ = case
+        table = root
+        for level in range(fmt.levels):
+            index = (va >> fmt.level_shift(level)) & ((1 << fmt.index_bits) - 1)
+            saved = dump.read_entry(table, index)
+            dump.write_entry(table, index, saved & ~0b1)
+            assert _walker(dump, fmt, root).walk(va) is None
+            dump.write_entry(table, index, saved)
+            table += _PAGE
+
+    @given(
+        st.integers(min_value=0, max_value=(1 << 48) - 1),
+        st.sampled_from([_aarch64_fmt(), _x86_64_fmt(48)]),
+    )
+    @settings(max_examples=200, deadline=None)
+    def test_an_all_zero_table_never_resolves_anything(
+        self, va: int, fmt: PagingFormat
+    ) -> None:
+        """Unmapped must mean None, never physical address zero."""
+        assert _walker(_TableDump(), fmt, 0x1_0000).walk(va) is None
 
 
 class TestSelfTest:

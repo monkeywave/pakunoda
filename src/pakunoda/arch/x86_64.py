@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
 from pakunoda.core.pagetable import PagingFormat
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 #: x86_64 has one page size for the top of the hierarchy; 2 MiB and 1 GiB
 #: mappings are large *pages*, resolved by stopping the walk early rather than
@@ -12,6 +17,7 @@ _X86_64_PAGE_SIZE = 4096
 #: LA57 restated as what it actually is -- a wider virtual address.
 _X86_64_LEVELS_BY_VA_BITS = {48: 4, 57: 5}
 _X86_64_DEFAULT_VA_BITS = 48
+_X86_64_LA57_VA_BITS = 57
 
 
 class X86_64Arch(ArchDefinition):
@@ -123,6 +129,18 @@ class X86_64Arch(ArchDefinition):
     @property
     def has_absolute_percpu(self) -> bool:
         return True
+
+    def va_bits_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
+        """x86_64 states LA57 rather than a width, and LA57 *is* 57 bits.
+
+        A kernel that does not print ``pgtable_l5_enabled`` has said nothing, so
+        this returns None rather than assuming 4-level: guessing here would put
+        the walk one level off and read every index at the wrong stride.
+        """
+        la57 = numbers.get("pgtable_l5_enabled")
+        if la57 is None:
+            return None
+        return _X86_64_LA57_VA_BITS if la57 else _X86_64_DEFAULT_VA_BITS
 
     def paging_format(
         self, *, va_bits: int | None = None, page_size: int | None = None

@@ -203,6 +203,20 @@ class ArchDefinition(ABC):
         """Whether this arch uses ABSOLUTE_PERCPU kallsyms encoding."""
         return False
 
+    def va_bits_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
+        """Read the virtual address width out of vmcoreinfo's ``NUMBER()`` map.
+
+        Which key states the width is an architectural fact, not a general one:
+        AArch64 prints ``VA_BITS``, x86_64 prints ``pgtable_l5_enabled`` and
+        expects the reader to know that 5-level paging is a 57-bit address. Each
+        architecture therefore owns its own key names, and `core.translate` only
+        hands over the raw numbers.
+
+        None means the note said nothing about it, which leaves `paging_format`
+        to apply a default and the caller to verify the resulting walk.
+        """
+        return None
+
     def paging_format(
         self, *, va_bits: int | None = None, page_size: int | None = None
     ) -> PagingFormat | None:

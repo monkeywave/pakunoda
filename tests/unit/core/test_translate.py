@@ -273,18 +273,30 @@ class TestWalkerMakesVmallocAnswerable:
         assert translator.image_delta == 0x1234
 
 
+class _Note:
+    """A vmcoreinfo stand-in carrying only the raw `NUMBER()` map.
+
+    Deliberately not a stub with `va_bits`/`la57_enabled` attributes: which key
+    names state the address width is an architectural fact that
+    `ArchDefinition.va_bits_from_vmcoreinfo` owns, so the test has to hand over
+    the same raw numbers a real note would.
+    """
+
+    kimage_voffset = None
+    phys_base = None
+    phys_offset = None
+    modules_range = None
+    vmalloc_range = None
+
+    def __init__(self, **numbers: int) -> None:
+        self.numbers = numbers
+
+
 class TestVaBitsSelectsTheLevelCount:
     def test_aarch64_va_bits_is_read_from_the_note(self) -> None:
-        class Facts:
-            kimage_voffset = ARM64_KIMAGE_VOFFSET
-            phys_offset = ARM64_PHYS_OFFSET
-            phys_base = None
-            va_bits = 48
-            la57_enabled = None
-            modules_range = None
-            vmalloc_range = None
-
-        translator = VirtualTranslator.for_dump(AARCH64, vmcoreinfo=Facts())
+        translator = VirtualTranslator.for_dump(
+            AARCH64, vmcoreinfo=_Note(VA_BITS=48)
+        )
         assert translator.va_bits == 48
         fmt = translator.walk_anchor_format()
         assert fmt is not None
@@ -292,32 +304,29 @@ class TestVaBitsSelectsTheLevelCount:
 
     def test_la57_arrives_as_a_57_bit_address(self) -> None:
         """x86_64 publishes a flag; the level count needs a width."""
-
-        class Facts:
-            kimage_voffset = None
-            phys_base = 0
-            phys_offset = None
-            va_bits = None
-            la57_enabled = True
-            vmalloc_range = None
-
-        translator = VirtualTranslator.for_dump(X86_64, vmcoreinfo=Facts())
+        translator = VirtualTranslator.for_dump(
+            X86_64, vmcoreinfo=_Note(pgtable_l5_enabled=1)
+        )
         assert translator.va_bits == 57
         fmt = translator.walk_anchor_format()
         assert fmt is not None
         assert fmt.levels == 5
 
     def test_la57_off_is_four_level_and_not_the_same_as_unstated(self) -> None:
-        class Off:
-            kimage_voffset = None
-            phys_base = 0
-            phys_offset = None
-            va_bits = None
-            la57_enabled = False
-            vmalloc_range = None
-
-        assert VirtualTranslator.for_dump(X86_64, vmcoreinfo=Off()).va_bits == 48
+        note = _Note(pgtable_l5_enabled=0)
+        assert VirtualTranslator.for_dump(X86_64, vmcoreinfo=note).va_bits == 48
         assert VirtualTranslator.for_dump(X86_64, vmcoreinfo=None).va_bits is None
+
+    def test_a_note_that_says_nothing_about_the_width_yields_none(self) -> None:
+        """Silence is not 4-level: guessing would read every index misaligned."""
+        assert (
+            VirtualTranslator.for_dump(X86_64, vmcoreinfo=_Note()).va_bits is None
+        )
+
+    def test_each_architecture_reads_only_its_own_key(self) -> None:
+        """AArch64 must not read the x86_64 flag, nor the reverse."""
+        assert AARCH64.va_bits_from_vmcoreinfo({"pgtable_l5_enabled": 1}) is None
+        assert X86_64.va_bits_from_vmcoreinfo({"VA_BITS": 48}) is None
 
     def test_a_declined_granule_yields_no_format(self) -> None:
         translator = VirtualTranslator.for_dump(AARCH64, vmcoreinfo=None)
