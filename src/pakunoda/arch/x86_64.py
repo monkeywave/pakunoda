@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
+from pakunoda.core.pagetable import PagingFormat
+
+#: x86_64 has one page size for the top of the hierarchy; 2 MiB and 1 GiB
+#: mappings are large *pages*, resolved by stopping the walk early rather than
+#: by a different granule.
+_X86_64_PAGE_SIZE = 4096
+#: LA57 restated as what it actually is -- a wider virtual address.
+_X86_64_LEVELS_BY_VA_BITS = {48: 4, 57: 5}
+_X86_64_DEFAULT_VA_BITS = 48
 
 
 class X86_64Arch(ArchDefinition):
@@ -114,3 +123,38 @@ class X86_64Arch(ArchDefinition):
     @property
     def has_absolute_percpu(self) -> bool:
         return True
+
+    def paging_format(
+        self, *, va_bits: int | None = None, page_size: int | None = None
+    ) -> PagingFormat | None:
+        """Four-level paging, or five when LA57 is on.
+
+        *va_bits* carries the LA57 answer without a second parameter: 5-level
+        paging *is* a 57-bit virtual address, so a caller that reads
+        ``NUMBER(pgtable_l5_enabled)`` from vmcoreinfo passes 57 or 48 and this
+        needs to know nothing about the flag. 48 == 12 + 4*9 and 57 == 12 + 5*9,
+        so every level's index is a full nine bits in both.
+
+        The ``PS`` bit (7) marks a large page at the PDPT and PD levels, so
+        unlike AArch64 a *set* flag means leaf. Only the 4 KiB page size exists
+        here -- the large-page cases are 2 MiB and 1 GiB mappings, which the
+        walker resolves by stopping early rather than by changing granule.
+        """
+        if page_size is not None and page_size != _X86_64_PAGE_SIZE:
+            return None
+        levels = _X86_64_LEVELS_BY_VA_BITS.get(
+            _X86_64_DEFAULT_VA_BITS if va_bits is None else va_bits
+        )
+        if levels is None:
+            return None
+        return PagingFormat(
+            levels=levels,
+            page_shift=12,
+            index_bits=9,
+            descriptor_size=8,
+            # Output address bits [51:12]. Bit 63 is NX and bits 52-62 are
+            # software-available; neither belongs to the address.
+            pa_mask=0x000F_FFFF_FFFF_F000,
+            leaf_flag_mask=0x80,
+            leaf_when_set=True,
+        )

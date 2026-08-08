@@ -32,12 +32,13 @@ it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
+    from pakunoda.core.pagetable import PageTableWalker, PagingFormat
 
 #: Pre-4.15 x86_64 used a fixed ``PAGE_OFFSET``; post-4.15 with
 #: ``CONFIG_RANDOMIZE_MEMORY`` the base is randomised upward at 1 GiB
@@ -53,6 +54,30 @@ X86_64_START_KERNEL_MAP = 0xFFFF_FFFF_8000_0000
 #: runs to ``_PAGE_END(48)``, which is also ``KIMAGE_VADDR`` and ``MODULES_END``.
 AARCH64_LINEAR_MAP_LO = 0xFFFF_0000_0000_0000
 AARCH64_LINEAR_MAP_HI = 0xFFFF_7FFF_FFFF_FFFF
+
+
+#: x86_64 LA57 restated as the virtual address width it actually is, so one
+#: parameter carries what both architectures need to pick a level count.
+_LA57_VA_BITS = 57
+_X86_64_DEFAULT_VA_BITS = 48
+
+
+def _published_va_bits(vmcoreinfo: object) -> int | None:
+    """Read the virtual address width the kernel published, or None.
+
+    AArch64 prints ``NUMBER(VA_BITS)`` outright. x86_64 prints
+    ``NUMBER(pgtable_l5_enabled)`` instead, and 5-level paging *is* a 57-bit
+    virtual address, so the flag converts rather than needing its own path.
+    A kernel that publishes neither yields None, which leaves the architecture
+    to apply its own default and the caller to verify the result.
+    """
+    published = getattr(vmcoreinfo, "va_bits", None)
+    if published is not None:
+        return int(published)
+    la57 = getattr(vmcoreinfo, "la57_enabled", None)
+    if la57 is None:
+        return None
+    return _LA57_VA_BITS if la57 else _X86_64_DEFAULT_VA_BITS
 
 
 class MapRegime(Enum):
@@ -99,9 +124,20 @@ class VirtualTranslator:
     #: it. Otherwise derived from the architecture.
     image_va_range: tuple[int, int] | None = None
     #: Explicit ``[start, end)`` for vmalloc, e.g. from vmcoreinfo's
-    #: ``VMALLOC_START``/``VMALLOC_END``. Only used to *name* the regime; the
-    #: answer is ``None`` either way until a page-table walk exists.
+    #: ``VMALLOC_START``/``VMALLOC_END``. Used to *name* the regime; whether it
+    #: can be answered depends on ``walker``.
     vmalloc_va_range: tuple[int, int] | None = None
+    #: Virtual address width, where something measured it. Selects the number of
+    #: page-table levels, and on x86_64 it is how LA57 arrives -- 5-level paging
+    #: is a 57-bit virtual address.
+    va_bits: int | None = None
+    #: A verified page-table walker, or None. This is the only thing that makes
+    #: the vmalloc regime answerable: it has no formula, so without a walk
+    #: ``translate`` declines there exactly as it always did. Callers must
+    #: confirm a walker with ``PageTableWalker.self_test`` before attaching one,
+    #: because an unverified walk returning a plausible wrong address is the
+    #: failure mode this module exists to prevent.
+    walker: PageTableWalker | None = None
 
     @classmethod
     def for_dump(
@@ -123,8 +159,10 @@ class VirtualTranslator:
         linear_base = arch.default_linear_map_base
         vmalloc_range: tuple[int, int] | None = None
         image_va_range: tuple[int, int] | None = None
+        va_bits: int | None = None
 
         if vmcoreinfo is not None:
+            va_bits = _published_va_bits(vmcoreinfo)
             published_delta = getattr(vmcoreinfo, "kimage_voffset", None)
             if published_delta is None:
                 phys_base = getattr(vmcoreinfo, "phys_base", None)
@@ -165,18 +203,27 @@ class VirtualTranslator:
             phys_offset=phys_offset,
             image_va_range=image_va_range,
             vmalloc_va_range=vmalloc_range,
+            va_bits=va_bits,
         )
 
     def with_image_delta(self, image_delta: int) -> VirtualTranslator:
-        """Return a copy carrying *image_delta*, leaving everything else alone."""
-        return VirtualTranslator(
-            arch=self.arch,
-            image_delta=image_delta,
-            linear_map_base=self.linear_map_base,
-            phys_offset=self.phys_offset,
-            image_va_range=self.image_va_range,
-            vmalloc_va_range=self.vmalloc_va_range,
-        )
+        """Return a copy carrying *image_delta*, leaving everything else alone.
+
+        `replace` rather than a field-by-field copy: the hand-written version
+        silently dropped any field added after it was written, which is how a
+        translator would lose its walker by being handed a delta.
+        """
+        return replace(self, image_delta=image_delta)
+
+    def with_walker(self, walker: PageTableWalker) -> VirtualTranslator:
+        """Return a copy that can resolve vmalloc, leaving everything else alone.
+
+        Separate from construction because the walker's anchor is
+        ``swapper_pg_dir``, which the pipeline recovers *using* a translator --
+        so the vmalloc-capable translator can only exist after the
+        image-and-linear one has done its work.
+        """
+        return replace(self, walker=walker)
 
     @property
     def _image_range(self) -> tuple[int, int]:
@@ -218,8 +265,9 @@ class VirtualTranslator:
         """Return the physical address for *va*, or None when unreachable.
 
         None covers three distinct situations -- not a kernel address, a
-        regime whose constants are unknown, and vmalloc -- and callers that
-        need to tell them apart should ask :meth:`regime` first.
+        regime whose constants are unknown, and vmalloc with no walker attached
+        -- and callers that need to tell them apart should ask :meth:`regime`
+        first.
         """
         masked = self.arch.mask_pointer(va)
         regime = self.regime(masked)
@@ -232,10 +280,22 @@ class VirtualTranslator:
             if self.image_delta is None:
                 return None
             phys = masked - self.image_delta
+        elif regime is MapRegime.VMALLOC:
+            # The one regime with no formula. A walker answers it; without one
+            # this declines exactly as it did before walking existed.
+            return None if self.walker is None else self.walker.walk(masked)
         else:
             return None
 
         return phys if phys >= 0 else None
+
+    def walk_anchor_format(self, page_size: int | None = None) -> PagingFormat | None:
+        """The page-table layout for this translator, or None to decline.
+
+        Threads `va_bits` to the architecture so callers building a walker do not
+        each have to remember where the level count comes from.
+        """
+        return self.arch.paging_format(va_bits=self.va_bits, page_size=page_size)
 
 
 def translate_va_to_pa(

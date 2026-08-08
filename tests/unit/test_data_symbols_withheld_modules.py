@@ -25,7 +25,9 @@ if TYPE_CHECKING:
 
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.pagetable import PageTableWalker
 from pakunoda.data_symbols import (
+    MODULES_UNREACHABLE_WARNING,
     MODULES_WITHHELD_WARNING,
     synthesize_data_symbols,
 )
@@ -101,9 +103,38 @@ class TestDeclinedModulesReachesTheSink:
     """A decision to withhold must be reportable, not just loggable."""
 
     def test_a_declined_scan_warns(self) -> None:
-        """The decoy ring is rejected, and the rejection is now visible."""
+        """The decoy ring is rejected, and the rejection is now visible.
+
+        The verdict is the *unreachable* variant rather than the plain one, and
+        correctly so: this fixture has no page tables and no ``swapper_pg_dir``,
+        so no walk could be verified. The scan still ran and still rejected the
+        decoy, but it could not have read a ``struct module`` in vmalloc if one
+        had been there, and the warning now says which of those two happened.
+        """
         sink: list[str] = []
         syms = _synthesize(_build_decoy_dump([b"kworker/0:1"]), sink=sink)
+
+        assert "modules" not in syms
+        assert sink == [MODULES_UNREACHABLE_WARNING]
+
+    def test_a_declined_scan_with_a_verified_walk_warns_the_other_way(self) -> None:
+        """With a walk available, "nothing provable" is the whole finding.
+
+        The walker is never consulted here -- every address in this fixture is
+        in the direct map -- so what is under test is only which verdict the
+        refusal reports, not the walk itself.
+        """
+        sink: list[str] = []
+        walker = PageTableWalker(
+            dump=_build_decoy_dump([b"kworker/0:1"]),
+            fmt=X86_64Arch().paging_format(),
+            pgd_phys=0x1000,
+            endian="<",
+        )
+        with patch(
+            "pakunoda.data_symbols._build_verified_walker", return_value=walker
+        ):
+            syms = _synthesize(_build_decoy_dump([b"kworker/0:1"]), sink=sink)
 
         assert "modules" not in syms
         assert sink == [MODULES_WITHHELD_WARNING]

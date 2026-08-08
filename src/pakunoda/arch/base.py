@@ -14,6 +14,10 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum, IntEnum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pakunoda.core.pagetable import PagingFormat
 
 
 class Endianness(Enum):
@@ -198,6 +202,28 @@ class ArchDefinition(ABC):
     def has_absolute_percpu(self) -> bool:
         """Whether this arch uses ABSOLUTE_PERCPU kallsyms encoding."""
         return False
+
+    def paging_format(
+        self, *, va_bits: int | None = None, page_size: int | None = None
+    ) -> PagingFormat | None:
+        """Describe this architecture's page tables, or None to decline.
+
+        None is the correct answer whenever the layout cannot be *stated*, and
+        the page-table walk then fails closed. That covers an architecture that
+        does not model its paging at all -- the default here -- and equally a
+        configuration this codebase has never seen: an AArch64 kernel built with
+        a 16 KiB or 64 KiB granule, or a 39-bit virtual address. Guessing 4 KiB
+        for one of those yields indices at the wrong stride, which reads real
+        descriptors from the wrong offsets and can return a plausible wrong
+        address rather than failing.
+
+        *va_bits* and *page_size* come from vmcoreinfo where the kernel
+        published them. Both may be None, meaning the kernel did not say, and an
+        architecture may then use its own default -- but a default is an
+        assumption, so callers must confirm the result with
+        `PageTableWalker.self_test` before believing a walk.
+        """
+        return None
 
     @property
     def kaslr_alignment(self) -> int:

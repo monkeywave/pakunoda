@@ -5,7 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
+from pakunoda.core.pagetable import PagingFormat
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
+
+#: The one granule and address width this codebase has measured. Both are stated
+#: rather than assumed wherever vmcoreinfo publishes them, and any other value
+#: declines the walk instead of approximating it.
+_AARCH64_4K_GRANULE = 4096
+_AARCH64_VA_BITS = 48
 
 
 class AArch64Arch(ArchDefinition):
@@ -96,6 +103,40 @@ class AArch64Arch(ArchDefinition):
     def kernel_text_vaddr_range(self) -> tuple[int, int]:
         # VA_BITS=48 layout
         return (0xFFFF_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
+
+    def paging_format(
+        self, *, va_bits: int | None = None, page_size: int | None = None
+    ) -> PagingFormat | None:
+        """Four-level, 4 KiB granule, VA_BITS=48 -- and nothing else.
+
+        `VA_BITS=48` with a 4 KiB granule is the whole corpus, and it is the one
+        configuration where 48 == 12 + 4*9 makes every level's index a full nine
+        bits. A 39-bit VA uses three levels and a 16 KiB or 64 KiB granule
+        changes both the index width and the descriptor layout; none of those has
+        ever been measured here, so they are declined rather than approximated.
+
+        A descriptor is a table pointer when bit 1 is *set*, so a clear bit at an
+        intermediate level is a block mapping -- the opposite convention to
+        x86_64's ``PS`` bit, which is why the walker takes the sense as data.
+        Bit 1 is also required at level 3, where ``0b01`` is reserved rather than
+        a page.
+        """
+        if page_size is not None and page_size != _AARCH64_4K_GRANULE:
+            return None
+        if va_bits is not None and va_bits != _AARCH64_VA_BITS:
+            return None
+        return PagingFormat(
+            levels=4,
+            page_shift=12,
+            index_bits=9,
+            descriptor_size=8,
+            # Output address bits [47:12]. AArch64 descriptors carry attributes
+            # above bit 47 and below bit 12; neither is part of the address.
+            pa_mask=0x0000_FFFF_FFFF_F000,
+            leaf_flag_mask=0b10,
+            leaf_when_set=False,
+            leaf_required_bits=0b10,
+        )
 
     @property
     def kernel_image_va_floor(self) -> int:

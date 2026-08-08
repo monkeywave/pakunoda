@@ -15,6 +15,7 @@ from typing import Any
 
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.pagetable import PageTableWalker
 from pakunoda.core.translate import VirtualTranslator
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.init_task import InitTaskResult, btf_member_offset
@@ -28,15 +29,6 @@ logger = logging.getLogger(__name__)
 # x86_64. A module-level literal here read as ARM64-only but was applied to
 # every 64-bit architecture, which is the defect `core.translate` replaces.
 
-#: Appended to *warning_sink* when the ``modules`` scan ran and declined.
-#:
-#: The distinction the wording has to carry is that the symbol was refused, not
-#: missed: `_walk_module_ring` accepts a candidate only when the whole ring reads
-#: as ``struct module``, and on current kernels those structs live in the
-#: module's own vmalloc image, which the kernel-image and linear-map
-#: translations available here cannot reach. Every candidate therefore fails to
-#: prove itself. Emitting the nearest one anyway is what made Volatility walk
-#: the ``ftrace_events`` chain and report 1293 trace events as loaded modules.
 #: Appended to *warning_sink* when a borrowed ``active_mm`` had to be withdrawn.
 #:
 #: The address is not merely unproven, it is known to be the wrong object: on
@@ -52,12 +44,43 @@ INIT_MM_WITHDRAWN_WARNING = (
     "Volatility read a live process's page tables as the kernel's."
 )
 
+#: Appended to *warning_sink* when the ``modules`` scan ran with a verified
+#: page-table walk and still proved nothing.
+#:
+#: The distinction the wording has to carry is that the symbol was refused, not
+#: missed: `_walk_module_ring` accepts a candidate only when the whole ring reads
+#: as ``struct module``. Emitting the nearest unproven one anyway is what made
+#: Volatility walk the ``ftrace_events`` chain and report 1293 trace events as
+#: loaded modules.
+#:
+#: The earlier text blamed the kernel-image mapping's inability to reach vmalloc,
+#: which was the universal cause until the page-table walker landed and is now
+#: the *other* warning below. Keeping one message for both would leave a dump
+#: whose page tables were unreadable indistinguishable from one that simply has
+#: no module list where the scan looked.
 MODULES_WITHHELD_WARNING = (
     "'modules' was withheld, not merely absent: the .data scan near init_task "
-    "found no list_head it could prove heads the module list, because "
-    "'struct module' lives in vmalloc space that this dump's kernel-image "
-    "mapping cannot translate. Vol3 lsmod/check_modules will report no modules "
-    "rather than walk an unproven list and print confident nonsense."
+    "found no list_head whose whole ring reads as loaded modules, even though "
+    "the page-table walk could reach the vmalloc allocations they live in. Vol3 "
+    "lsmod/check_modules will report no modules rather than walk an unproven "
+    "list and print confident nonsense."
+)
+
+#: Appended when the scan proved nothing *and* had no page-table walk to do it
+#: with. Strictly weaker than the message above: the scan still ran and still
+#: rejected what it saw, but a `struct module` in vmalloc has no fixed offset
+#: from physical memory, so any candidate whose ring lives there could not be
+#: read at all rather than read and refused. Saying which of the two happened is
+#: the difference between "this kernel has no module list where we looked" and
+#: "we could not look".
+MODULES_UNREACHABLE_WARNING = (
+    "'modules' was withheld, not merely absent: the .data scan near init_task "
+    "found no list_head whose whole ring reads as loaded modules, and no "
+    "verified page-table walk was available for this dump -- either "
+    "swapper_pg_dir is unknown, or the kernel uses a paging layout this tool "
+    "declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any "
+    "'struct module' in vmalloc was therefore unreadable rather than rejected. "
+    "Vol3 lsmod/check_modules will report no modules."
 )
 
 
@@ -328,10 +351,26 @@ def synthesize_data_symbols(
     mod_list_off = btf_member_offset(btf_table, "module", "list")
     mod_name_off = btf_member_offset(btf_table, "module", "name")
     if mod_list_off is not None and mod_name_off is not None:
+        # The walker is built here rather than beside the translator because its
+        # anchor is `swapper_pg_dir`, which the pointer-following above is what
+        # recovers. Attaching it gives `translate` the one regime it has never
+        # been able to answer, so the ring walk reads real `struct module`
+        # objects instead of failing every candidate.
+        #
+        # It is attached, never required: a walker adds reach and must not remove
+        # any. A ring the image or linear regimes could already prove stays
+        # provable when no walk is available.
+        walker = _build_verified_walker(
+            dump, translator, init_task, swapper_pgd_va, arch,
+            page_size=vmcoreinfo.page_size if vmcoreinfo is not None else None,
+        )
+        module_translator = (
+            translator if walker is None else translator.with_walker(walker)
+        )
         modules_va = _scan_for_modules_list(
             dump, arch, init_task.phys,
             mod_list_off, mod_name_off,
-            va_to_phys=_va_to_phys,
+            va_to_phys=module_translator.translate,
             va_pa_delta=delta,
         )
         if modules_va is not None:
@@ -348,10 +387,63 @@ def synthesize_data_symbols(
             # Reported only to a caller that actually wanted `modules`. The scan
             # runs even when kallsyms already supplied it, and nothing is
             # withheld from a caller that already has the symbol.
-            logger.warning(MODULES_WITHHELD_WARNING)
-            warning_sink.append(MODULES_WITHHELD_WARNING)
+            #
+            # Which warning matters: "nothing could be read" and "everything was
+            # read and rejected" are different findings about the dump.
+            refusal = (
+                MODULES_UNREACHABLE_WARNING if walker is None
+                else MODULES_WITHHELD_WARNING
+            )
+            logger.warning(refusal)
+            warning_sink.append(refusal)
 
     return synthesized
+
+
+def _build_verified_walker(
+    dump: MemoryDump,
+    translator: VirtualTranslator,
+    init_task: InitTaskResult,
+    swapper_pgd_va: int | None,
+    arch: ArchDefinition,
+    *,
+    page_size: int | None = None,
+) -> PageTableWalker | None:
+    """Build a page-table walker anchored at *swapper_pgd_va*, or None.
+
+    Returns None at every step that cannot be taken honestly: no anchor, a
+    paging layout the architecture declines to state, an anchor the image delta
+    cannot place in physical memory, or a walk that fails to reproduce a mapping
+    already known. The last is the one that matters -- the granule and level
+    count are assumptions unless vmcoreinfo published them, and `init_task`
+    gives a virtual address whose physical address is known independently, so
+    the assumption becomes a checked fact before anything relies on it.
+    """
+    if swapper_pgd_va is None:
+        return None
+    fmt = translator.walk_anchor_format(page_size)
+    if fmt is None:
+        logger.debug("No paging format for %s; page-table walk declined", arch.name)
+        return None
+    pgd_phys = translator.translate(swapper_pgd_va)
+    if pgd_phys is None:
+        return None
+
+    walker = PageTableWalker(
+        dump=dump, fmt=fmt, pgd_phys=pgd_phys, endian=arch.endianness.value,
+    )
+    known_va = init_task.phys + init_task.va_to_pa_delta
+    if not walker.self_test(known_va, init_task.phys):
+        logger.info(
+            "Page-table walk rejected: anchored at %#x it could not reproduce "
+            "init_task's known mapping %#x -> %#x",
+            pgd_phys, known_va, init_task.phys,
+        )
+        return None
+    logger.debug(
+        "Page-table walker verified: %d levels, anchor %#x", fmt.levels, pgd_phys,
+    )
+    return walker
 
 
 # ------------------------------------------------------------------
@@ -712,7 +804,7 @@ def _scan_for_modules_list(
     ``CONFIG_KALLSYMS_ALL=n`` ARM64 kernel -- a ``trace_event_call`` on
     the ``ftrace_events`` chain, 0x468 bytes from ``init_task`` and so
     closer than the real sentinel -- which made Volatility's ``lsmod``
-    report 1293 trace events instead of 46 modules.
+    report 1293 trace events instead of 44 modules.
 
     *va_to_phys* translates kernel VAs to physical addresses,
     handling both kernel-image and linear-map regions on ARM64.

@@ -317,8 +317,11 @@ def _empty_summary() -> Any:
 # --- row divergence: reported, never gated ----------------------------------
 #
 # `both_ok` means both arms produced a table, not the same table. On
-# debian-12_6.1.0-28-arm64 the lsmod cell is GT 46 rows against Pakunoda 1293 --
-# a wrong `modules` symbol walking `ftrace_events` -- and it scores `both_ok`.
+# debian-12_6.1.0-28-arm64 the lsmod cell used to be GT 44 rows against Pakunoda
+# 1293 -- a wrong `modules` symbol walking `ftrace_events` -- and it scored
+# `both_ok`. (The numbers below are illustrative of that shape, not a current
+# measurement: the walker closed that cell, and GT is 44 rather than the 46 an
+# earlier note claimed.)
 # Nine such cells exist corpus-wide, so `pak_only_fail == 0` is necessary but not
 # sufficient. These pin that the divergence is visible without letting it move a
 # verdict.

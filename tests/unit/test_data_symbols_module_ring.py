@@ -8,7 +8,8 @@ that check proved nothing: on the ``CONFIG_KALLSYMS_ALL=n`` ARM64 dump
 ``struct trace_event_call`` on the ``ftrace_events`` chain whose leading
 ``list_head`` sat 0x468 bytes from ``init_task`` -- closer than the real
 sentinel.  Volatility's ``lsmod`` then reported 1293 trace events where ground
-truth has 46 modules.
+truth has 44 modules -- measured 2026-08-07 by running Vol3 `lsmod` against
+the ground-truth ISF; earlier notes in this repo said 46, which was never checked.
 
 These tests pin the replacement: the whole ring must close back on the
 sentinel and *every* name on it must be identifier-like.

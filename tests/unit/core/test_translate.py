@@ -216,6 +216,114 @@ class TestFromVmcoreinfo:
         assert translator.phys_offset == 0x5678
 
 
+class _StubWalker:
+    """A walker that answers one address, so the wiring is what is under test."""
+
+    def __init__(self, answers: dict[int, int]) -> None:
+        self._answers = answers
+        self.calls: list[int] = []
+
+    def walk(self, va: int) -> int | None:
+        self.calls.append(va)
+        return self._answers.get(va)
+
+
+class TestWalkerMakesVmallocAnswerable:
+    """The one regime with no formula, and the only thing that changes it."""
+
+    def test_vmalloc_declines_without_a_walker(self) -> None:
+        assert _arm64().translate(ARM64_MODULE_ENTRY_VA) is None
+
+    def test_vmalloc_resolves_through_an_attached_walker(self) -> None:
+        walker = _StubWalker({ARM64_MODULE_ENTRY_VA: 0x1_0382_E0C8})
+        translator = _arm64().with_walker(walker)
+
+        assert translator.translate(ARM64_MODULE_ENTRY_VA) == 0x1_0382_E0C8
+        assert walker.calls == [ARM64_MODULE_ENTRY_VA]
+
+    def test_an_unmapped_vmalloc_address_still_declines(self) -> None:
+        translator = _arm64().with_walker(_StubWalker({}))
+        assert translator.translate(ARM64_MODULE_ENTRY_VA) is None
+
+    def test_the_image_regime_never_consults_the_walker(self) -> None:
+        """Arithmetic where arithmetic works: a walk would be slower, not safer."""
+        walker = _StubWalker({})
+        translator = _arm64().with_walker(walker)
+
+        assert translator.translate(ARM64_INIT_TASK_VA) == ARM64_INIT_TASK_PHYS
+        assert walker.calls == []
+
+    def test_a_non_kernel_address_never_consults_the_walker(self) -> None:
+        walker = _StubWalker({})
+        assert _arm64().with_walker(walker).translate(0x1000) is None
+        assert walker.calls == []
+
+    def test_with_walker_keeps_every_other_field(self) -> None:
+        translator = _arm64().with_walker(_StubWalker({}))
+
+        assert translator.image_delta == ARM64_KIMAGE_VOFFSET
+        assert translator.phys_offset == ARM64_PHYS_OFFSET
+
+    def test_with_image_delta_keeps_the_walker(self) -> None:
+        """The hand-written copy used to drop any field added after it."""
+        walker = _StubWalker({})
+        translator = _arm64().with_walker(walker).with_image_delta(0x1234)
+
+        assert translator.walker is walker
+        assert translator.image_delta == 0x1234
+
+
+class TestVaBitsSelectsTheLevelCount:
+    def test_aarch64_va_bits_is_read_from_the_note(self) -> None:
+        class Facts:
+            kimage_voffset = ARM64_KIMAGE_VOFFSET
+            phys_offset = ARM64_PHYS_OFFSET
+            phys_base = None
+            va_bits = 48
+            la57_enabled = None
+            modules_range = None
+            vmalloc_range = None
+
+        translator = VirtualTranslator.for_dump(AARCH64, vmcoreinfo=Facts())
+        assert translator.va_bits == 48
+        fmt = translator.walk_anchor_format()
+        assert fmt is not None
+        assert fmt.levels == 4
+
+    def test_la57_arrives_as_a_57_bit_address(self) -> None:
+        """x86_64 publishes a flag; the level count needs a width."""
+
+        class Facts:
+            kimage_voffset = None
+            phys_base = 0
+            phys_offset = None
+            va_bits = None
+            la57_enabled = True
+            vmalloc_range = None
+
+        translator = VirtualTranslator.for_dump(X86_64, vmcoreinfo=Facts())
+        assert translator.va_bits == 57
+        fmt = translator.walk_anchor_format()
+        assert fmt is not None
+        assert fmt.levels == 5
+
+    def test_la57_off_is_four_level_and_not_the_same_as_unstated(self) -> None:
+        class Off:
+            kimage_voffset = None
+            phys_base = 0
+            phys_offset = None
+            va_bits = None
+            la57_enabled = False
+            vmalloc_range = None
+
+        assert VirtualTranslator.for_dump(X86_64, vmcoreinfo=Off()).va_bits == 48
+        assert VirtualTranslator.for_dump(X86_64, vmcoreinfo=None).va_bits is None
+
+    def test_a_declined_granule_yields_no_format(self) -> None:
+        translator = VirtualTranslator.for_dump(AARCH64, vmcoreinfo=None)
+        assert translator.walk_anchor_format(page_size=65536) is None
+
+
 class TestLegacyWrapper:
     """`translate_va_to_pa` keeps its five callers working."""
 
