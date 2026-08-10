@@ -76,6 +76,11 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
     "module_kset",
     "init_net",
     "socket_file_ops",
+    # linux.sockstat reads this on the line after socket_file_ops, so a run that
+    # recovered only the first one aborts one symbol later with the identical
+    # "Unknown symbol" message -- measured, not predicted. Same omission
+    # module_kset had: typed for emission but invisible to the preflight.
+    "sockfs_dentry_operations",
     "mount_hashtable",
     "mountpoint_hashtable",
     "super_blocks",
@@ -131,6 +136,12 @@ def producer_metadata() -> dict[str, str]:
 PLUGIN_REQUIRED_SYMBOLS: dict[str, str] = {
     "module_kset": "linux.check_modules",
     "socket_file_ops": "linux.sockstat",
+    # All three of sockstat's unconditional symbols, because attributing only
+    # the first is what made "socket_file_ops closes sockstat" look true: the
+    # plugin fetches sockfs_dentry_operations on the next line and
+    # net_namespace_list for every socket it then finds.
+    "sockfs_dentry_operations": "linux.sockstat",
+    "net_namespace_list": "linux.sockstat",
 }
 
 # Page sizes

@@ -45,6 +45,14 @@ class PakunodaConfig:
     # no profile at all because nothing downstream can detect it.
     allow_unvalidated_profile: bool = False
 
+    # Run the memory-content data-symbol recoveries even when kallsyms already
+    # answered, so the two independent halves can be compared. Off by default
+    # because the scans cost time a run that needs nothing from them should not
+    # pay. On, it is what lets the reproduction gate ask the only question that
+    # earns trust in a recovery: does it agree with kallsyms on the dumps where
+    # kallsyms knows the answer?
+    verify_data_symbol_recovery: bool = False
+
     # Research mode: frozenset of enabled algorithm CLI names.
     # Empty frozenset = research mode disabled.
     research_algorithms: frozenset[str] = frozenset()

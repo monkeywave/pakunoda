@@ -43,7 +43,7 @@ from pakunoda.core.symbol_invariants import (
     find_layout_anomalies,
     omit_anomalous_symbols,
 )
-from pakunoda.data_symbols import synthesize_data_symbols
+from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS, synthesize_data_symbols
 from pakunoda.errors import (
     ArchDetectionError,
     MemoryAccessError,
@@ -117,6 +117,17 @@ class PipelineResult:
 #: closes ``metadata`` itself (``additionalProperties: false``) while leaving
 #: ``metadata.producer`` open, so this is the only schema-conformant place for it.
 PROFILE_MODE_KEY = "profile_mode"
+
+#: ``PipelineResult.metadata`` key holding every data symbol recovered from
+#: memory content, before the merge that lets kallsyms win.
+#:
+#: The merge is what makes this necessary. Where both halves answer, the emitted
+#: profile shows only kallsyms', so the recovered value -- the one whose
+#: correctness is in question -- is unobservable from the ISF alone. Keeping it
+#: here is what lets the two be compared on the dumps where kallsyms already
+#: knows the answer, which is the only way to earn trust in the dumps where it
+#: does not.
+SYNTHESIZED_SYMBOLS_KEY = "synthesized_symbols"
 
 #: A donor profile from the harvested profile database was selected and emitted.
 PROFILE_MODE_SELECTED = "selected"
@@ -580,13 +591,23 @@ class Pipeline:
             # CONFIG_KALLSYMS_ALL=n kernels lack data symbols like init_task.
             # Vol3 requires init_task to walk the process list.
             init_task_result: InitTaskResult | None = None
-            if "init_task" not in symbols and arch is not None:
+            init_task_known = "init_task" in symbols
+            # Normally a fallback, computed only when kallsyms has no
+            # init_task. Under verification it is computed anyway, because
+            # every memory-content recovery below is anchored on it and the
+            # whole point of verifying is to run them on the dumps where
+            # kallsyms already knows the answer they should produce.
+            if arch is not None and (
+                not init_task_known or config.verify_data_symbol_recovery
+            ):
                 t0 = time.monotonic()
                 init_task_result = synthesize_init_task_va(
                     dump, arch, kaslr_shift, symbols,
                     btf_table=btf_table,
                 )
-                if init_task_result is not None:
+                if init_task_known:
+                    pass  # kallsyms wins; the anchor is for the recoveries only
+                elif init_task_result is not None:
                     symbols["init_task"] = init_task_result.va
                     logger.info(
                         "Synthesized init_task VA: %#x "
@@ -609,12 +630,13 @@ class Pipeline:
             # init_task.nsproxy -> nsproxy.net_ns -> init_net.
             # Also scans .data near init_task for the modules list_head.
             if init_task_result is not None and btf_table is not None:
-                needed = (
-                    {"init_files", "swapper_pg_dir", "init_mm",
-                     "init_net", "modules"}
-                    - symbols.keys()
-                )
-                if needed:
+                # Asked of the module that produces them, rather than restated
+                # here. The literal that used to sit at this line named five
+                # symbols and was never updated when the synthesis learned
+                # three more, so those three were skipped on every dump whose
+                # kallsyms already carried the older five.
+                needed = SYNTHESIZABLE_SYMBOLS - symbols.keys()
+                if needed or config.verify_data_symbol_recovery:
                     assert arch is not None  # guaranteed by init_task gate
                     t0 = time.monotonic()
                     # The sink carries a symbol the synthesis deliberately
@@ -639,8 +661,15 @@ class Pipeline:
                         # bounds are what let the translator recognise an
                         # address it must decline rather than mistranslate.
                         vmcoreinfo=result.vmcoreinfo,
+                        # De-shifted, because that is the frame everything
+                        # downstream of `apply_report` holds. The table
+                        # fingerprints need `_etext` for their bound and the
+                        # `sock_*` text symbols for their expected contents;
+                        # the pointer chains ignore this entirely.
+                        symbols=symbols,
                     )
                     result.warnings.extend(synthesis_warnings)
+                    result.metadata[SYNTHESIZED_SYMBOLS_KEY] = dict(data_syms)
                     # The two halves are based independently: kallsyms symbols
                     # come from `relative_base`, these from a runtime VA less the
                     # KASLR shift. Where they overlap they must agree, or the
@@ -648,16 +677,24 @@ class Pipeline:
                     # through one of them. kallsyms wins the merge below, so a
                     # disagreement is otherwise resolved silently.
                     #
-                    # KNOWN GAP: this cannot fire on the case that needs it most.
-                    # It sits behind `if needed:` and behind the `init_task not
-                    # in symbols` guard above, so when kallsyms already supplied
-                    # all five symbols -- at a wrong base, which is precisely the
-                    # defect being hunted -- `needed` is empty, no pointer-
-                    # following runs, and there is nothing to compare against.
-                    # Closing it requires computing the init_task anchor
-                    # unconditionally rather than only as a fallback; that is the
-                    # pipeline reordering tracked as Fix (b) in
-                    # SESSION_HANDOFF_2026-07-28.md.
+                    # KNOWN GAP, now closable on demand rather than never. By
+                    # default this still cannot fire on the case that needs it
+                    # most: it sits behind `if needed:` and behind the
+                    # `init_task not in symbols` guard above, so when kallsyms
+                    # already supplied every synthesizable symbol -- at a wrong
+                    # base, which is precisely the defect being hunted --
+                    # `needed` is empty, no recovery runs, and there is nothing
+                    # to compare against.
+                    #
+                    # `config.verify_data_symbol_recovery` closes it: it runs
+                    # both the recoveries and the init_task anchor they depend
+                    # on regardless, which is the Fix (b) reordering tracked in
+                    # SESSION_HANDOFF_2026-07-28.md, scoped to an opt-in flag
+                    # rather than made unconditional -- the scans cost time a run
+                    # that needs nothing from them should not pay. It stays off
+                    # in production and on for corpus validation, and the first
+                    # thing it found was a `modules` disagreement on x86-64 that
+                    # a year of production runs could not have surfaced.
                     for anomaly in find_base_disagreements(symbols, data_syms):
                         result.warnings.append(f"Symbol base disagreement: {anomaly}")
                         logger.warning("Symbol base disagreement: %s", anomaly)

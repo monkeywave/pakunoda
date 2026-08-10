@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import struct
+
 import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion, ScannerWave
 from pakunoda.arch.detection import detect_android_gki, detect_arch_from_banner
-from pakunoda.arch.registry import get_arch, list_archs
+from pakunoda.arch.registry import _REGISTRY, get_arch, list_archs
 from pakunoda.arch.x86_64 import X86_64Arch
+
+#: One instance per distinct architecture, deduplicated from the registry's
+#: many aliases -- the same set `tests/unit/arch/test_deshift.py` sweeps.
+DISTINCT_ARCHS: list[ArchDefinition] = sorted(
+    {arch.name: arch for arch in _REGISTRY.values()}.values(),
+    key=lambda arch: arch.name,
+)
 
 
 class TestScanRegion:
@@ -61,6 +70,26 @@ class TestX86_64Arch:
     def test_struct_format(self) -> None:
         arch = X86_64Arch()
         assert arch.struct_format("HBBI") == "<HBBI"
+
+    def test_pointer_format(self) -> None:
+        assert X86_64Arch().pointer_format == "<Q"
+
+    @pytest.mark.parametrize(
+        "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
+    )
+    def test_pointer_format_matches_the_width_and_order(
+        self, arch: ArchDefinition
+    ) -> None:
+        """Both branches, across every registered architecture.
+
+        The 4-byte branch had no coverage at all while the property's only
+        callers ran on x86-64 and AArch64, which is how a 32-bit port would
+        have found it broken rather than a test doing so. Asserted against
+        `struct.calcsize` rather than a literal, so it checks the meaning
+        instead of restating the expression.
+        """
+        assert struct.calcsize(arch.pointer_format) == arch.pointer_size
+        assert arch.pointer_format[0] == arch.endianness.value
 
     def test_kernel_text_range(self) -> None:
         arch = X86_64Arch()

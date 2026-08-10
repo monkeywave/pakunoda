@@ -124,6 +124,44 @@ class TestDeshiftSymbols:
         assert X86_64Arch().deshift_symbols({}, ALMA_8_SHIFT) == {}
 
 
+class TestReshiftVa:
+    """The inverse, which the table fingerprints need.
+
+    Symbols reach a caller de-shifted while the pointers stored in the dump are
+    runtime addresses, so a recovery that compares the two has to move one frame
+    to meet the other. Doing that addition inline is how a site ends up without
+    the per-CPU guard, which is the defect the class above exists to pin.
+    """
+
+    def test_link_address_returns_to_runtime(self) -> None:
+        arch = X86_64Arch()
+        assert arch.reshift_va(X86_LINK_STEXT, ALMA_8_SHIFT) == X86_RUNTIME_STEXT
+
+    def test_percpu_offset_is_left_alone(self) -> None:
+        """The guard `deshift_va` needed, needed identically in reverse."""
+        assert X86_64Arch().reshift_va(0x100, ALMA_8_SHIFT) == 0x100
+
+    def test_zero_shift_is_the_identity(self) -> None:
+        assert X86_64Arch().reshift_va(X86_LINK_STEXT, 0) == X86_LINK_STEXT
+
+    def test_negative_shift_is_the_identity(self) -> None:
+        assert X86_64Arch().reshift_va(X86_LINK_STEXT, -0x1000) == X86_LINK_STEXT
+
+    @pytest.mark.parametrize("arch", DISTINCT_ARCHS, ids=lambda a: a.name)
+    def test_round_trips_every_symbol_of_a_real_table(
+        self, arch: ArchDefinition
+    ) -> None:
+        """The postcondition stated on the method, checked per architecture.
+
+        Asserted over the mixed table rather than a single address so the
+        per-CPU offsets -- the values the round trip must leave untouched
+        rather than merely restore -- are inside the sample.
+        """
+        for name, runtime in _mixed_symbol_table().items():
+            link = arch.deshift_va(runtime, ALMA_8_SHIFT)
+            assert arch.reshift_va(link, ALMA_8_SHIFT) == runtime, name
+
+
 class TestPercpuOffsetIsNotAKernelVa:
     """Pin the constants the per-symbol guard silently depends on.
 

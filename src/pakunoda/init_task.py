@@ -309,9 +309,8 @@ def synthesize_init_task_va(
         start=0, end=max_phys, alignment=1, description="init_task_va",
     )]
 
-    endian = arch.endianness.value
     ptr_size = arch.pointer_size
-    ptr_fmt = f"{endian}Q" if ptr_size == 8 else f"{endian}I"
+    ptr_fmt = arch.pointer_format
 
     for pattern in patterns:
         offsets = dump.scan_pattern(pattern, regions, max_results=256)

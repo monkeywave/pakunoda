@@ -31,6 +31,10 @@ KNOWN_SYMBOL_TYPES: dict[str, dict[str, Any]] = {
     # Networking
     "init_net": {"kind": "struct", "name": "net"},
     "socket_file_ops": {"kind": "struct", "name": "file_operations"},
+    # Read by Vol3 sockstat/netstat on the line after socket_file_ops: a file is
+    # a socket if its f_op is either of the two, so typing one without the other
+    # leaves the plugin aborting one symbol later.
+    "sockfs_dentry_operations": {"kind": "struct", "name": "dentry_operations"},
     "tcp4_seq_afinfo": {"kind": "struct", "name": "tcp_seq_afinfo"},
     "tcp6_seq_afinfo": {"kind": "struct", "name": "tcp_seq_afinfo"},
     "udp4_seq_afinfo": {"kind": "struct", "name": "udp_seq_afinfo"},

@@ -65,6 +65,16 @@ class MockArch:
     def struct_format(self, fmt: str) -> str:
         return f"<{fmt}"
 
+    @property
+    def pointer_format(self) -> str:
+        """Mirrors `ArchDefinition.pointer_format`, which this mock stands in for.
+
+        A hand-rolled stub only tracks the real class when someone remembers to
+        update it, so the mock reproduces the derivation rather than hardcoding
+        ``"<Q"`` -- that way a future 32-bit variant of this mock stays honest.
+        """
+        return self.struct_format("Q" if self.pointer_size == 8 else "I")
+
 
 class MockDump:
     """In-memory dump mock."""

@@ -1,0 +1,850 @@
+{
+  "dumps": {
+    "alma-8_4.18.0-553.16.1.el8_10": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: init_mm=0xffffffff82a2bbc0: pointer-following disagrees with kallsyms (0xffffffff82e63b40) by -0x437f80"
+      ],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/alma-8_4.18.0-553.16.1.el8_10.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff82e36730",
+          "kallsyms_address": "0xffffffff82e36730",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff82f424b0",
+          "kallsyms_address": "0xffffffff82f424b0",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff82f424b0"
+        },
+        "socket_file_ops": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff820f4880",
+          "kallsyms_address": "0xffffffff820f4880",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff820f4880"
+        },
+        "sockfs_dentry_operations": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff820f46c0",
+          "kallsyms_address": "0xffffffff820f46c0",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff820f46c0"
+        }
+      }
+    },
+    "alma-9_5.14.0-427.el9": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: init_mm=0xffffffff82e31c20: pointer-following disagrees with kallsyms (0xffffffff8327cba0) by -0x44af80"
+      ],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/alma-9_5.14.0-427.el9.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff83246280",
+          "kallsyms_address": "0xffffffff83246280",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff83324e30",
+          "kallsyms_address": "0xffffffff83324e30",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff821de220",
+          "kallsyms_address": "0xffffffff821de220",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff821de220"
+        },
+        "sockfs_dentry_operations": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff821ddf40",
+          "kallsyms_address": "0xffffffff821ddf40",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff821ddf40"
+        }
+      }
+    },
+    "arch_6.19.10-arch1-1": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: init_mm=0xffffffff9c6132c8: pointer-following disagrees with kallsyms (0xffffffff83970c40) by +0x18ca2688"
+      ],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/arch_6.19.10-arch1-1.lime",
+      "error": null,
+      "gt_available": false,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff83934380",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff83a514f0",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "classification": "abstained",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff82860fe0",
+          "synthesized_address": null
+        },
+        "sockfs_dentry_operations": {
+          "classification": "abstained",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff82860d00",
+          "synthesized_address": null
+        }
+      }
+    },
+    "centos-7_3.10.0-1160.el7": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/centos-7_3.10.0-1160.el7.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff81c619d0",
+          "kallsyms_address": "0xffffffff81c619d0",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff81d172c0",
+          "kallsyms_address": "0xffffffff81d172c0",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff8189dc40",
+          "kallsyms_address": "0xffffffff8189dc40",
+          "synthesized_address": null
+        },
+        "sockfs_dentry_operations": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff8189db00",
+          "kallsyms_address": "0xffffffff8189db00",
+          "synthesized_address": null
+        }
+      }
+    },
+    "debian-10_4.19.0-27-amd64": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-10_4.19.0-27-amd64.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff8205d830",
+          "kallsyms_address": "0xffffffff8205d830",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff820c7c70",
+          "kallsyms_address": "0xffffffff820c7c70",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff81c8e820",
+          "kallsyms_address": "0xffffffff81c8e820",
+          "synthesized_address": null
+        },
+        "sockfs_dentry_operations": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff81c8e6c0",
+          "kallsyms_address": "0xffffffff81c8e6c0",
+          "synthesized_address": null
+        }
+      }
+    },
+    "debian-11_5.10.0-36-amd64": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: modules=0xffffffff8287cb60: pointer-following disagrees with kallsyms (0xffffffff82716b20) by +0x166040"
+      ],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-11_5.10.0-36-amd64.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "DISAGREED",
+          "gt_address": "0xffffffff82716b20",
+          "kallsyms_address": "0xffffffff82716b20",
+          "matches_gt": false,
+          "synthesized_address": "0xffffffff8287cb60"
+        },
+        "net_namespace_list": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff8281b6d0",
+          "kallsyms_address": "0xffffffff8281b6d0",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff8281b6d0"
+        },
+        "socket_file_ops": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff81ec9a60",
+          "kallsyms_address": "0xffffffff81ec9a60",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff81ec9a60"
+        },
+        "sockfs_dentry_operations": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff81ec9900",
+          "kallsyms_address": "0xffffffff81ec9900",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff81ec9900"
+        }
+      }
+    },
+    "debian-12_6.1.0-28-amd64": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: init_files=0xffffffff6756d240: pointer-following disagrees with kallsyms (0xffffffff82b6d240) by -0x1b600000"
+      ],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-12_6.1.0-28-amd64.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff82b273e0",
+          "kallsyms_address": "0xffffffff82b273e0",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff82bdff70",
+          "kallsyms_address": "0xffffffff82bdff70",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff820f6ae0",
+          "kallsyms_address": "0xffffffff820f6ae0",
+          "synthesized_address": null
+        },
+        "sockfs_dentry_operations": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff820f6800",
+          "kallsyms_address": "0xffffffff820f6800",
+          "synthesized_address": null
+        }
+      }
+    },
+    "debian-12_6.1.0-28-arm64": {
+      "architecture": "arm64",
+      "base_disagreement_warnings": [],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-12_6.1.0-28-arm64.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffff8000098ac610",
+          "kallsyms_address": "0xffff8000098ac610",
+          "matches_gt": true,
+          "synthesized_address": "0xffff8000098ac610"
+        },
+        "net_namespace_list": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffff800009998038",
+          "kallsyms_address": "0xffff800009998038",
+          "matches_gt": true,
+          "synthesized_address": "0xffff800009998038"
+        },
+        "socket_file_ops": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffff800008d01f80",
+          "kallsyms_address": "0xffff800008d01f80",
+          "matches_gt": true,
+          "synthesized_address": "0xffff800008d01f80"
+        },
+        "sockfs_dentry_operations": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffff800008d02280",
+          "kallsyms_address": "0xffff800008d02280",
+          "matches_gt": true,
+          "synthesized_address": "0xffff800008d02280"
+        }
+      }
+    },
+    "fedora-40_6.8.5-301.fc40.aarch64": {
+      "architecture": "arm64",
+      "base_disagreement_warnings": [],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-40_6.8.5-301.fc40.aarch64.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffff800082e19640",
+          "kallsyms_address": "0xffff800082e19640",
+          "matches_gt": true,
+          "synthesized_address": "0xffff800082e19640"
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": "0xffff800083073620",
+          "kallsyms_address": "0xffff800083073620",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffff8000815aab00",
+          "kallsyms_address": "0xffff8000815aab00",
+          "matches_gt": true,
+          "synthesized_address": "0xffff8000815aab00"
+        },
+        "sockfs_dentry_operations": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffff8000815aafc0",
+          "kallsyms_address": "0xffff8000815aafc0",
+          "matches_gt": true,
+          "synthesized_address": "0xffff8000815aafc0"
+        }
+      }
+    },
+    "fedora-40_6.8.5-301.fc40.x86_64": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: modules=0xffffffff936b1600: pointer-following disagrees with kallsyms (0xffffffff8359b660) by +0x10115fa0"
+      ],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-40_6.8.5-301.fc40.x86_64.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "DISAGREED",
+          "gt_address": "0xffffffff8359b660",
+          "kallsyms_address": "0xffffffff8359b660",
+          "matches_gt": false,
+          "synthesized_address": "0xffffffff936b1600"
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff836a50b0",
+          "kallsyms_address": "0xffffffff836a50b0",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff8265eb60",
+          "kallsyms_address": "0xffffffff8265eb60",
+          "synthesized_address": null
+        },
+        "sockfs_dentry_operations": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff8265e880",
+          "kallsyms_address": "0xffffffff8265e880",
+          "synthesized_address": null
+        }
+      }
+    },
+    "fedora-41_6.11.4-301.fc41.x86_64": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: init_mm=0xffffffff55411948: pointer-following disagrees with kallsyms (0xffffffff83627240) by -0x2e2158f8",
+        "Symbol base disagreement: swapper_pg_dir=0xffffffff554119b8: pointer-following disagrees with kallsyms (0xffffffff8342a000) by -0x2e018648"
+      ],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-41_6.11.4-301.fc41.x86_64.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff835c4fc0",
+          "kallsyms_address": "0xffffffff835c4fc0",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff8378d530",
+          "kallsyms_address": "0xffffffff8378d530",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff826763a0",
+          "kallsyms_address": "0xffffffff826763a0",
+          "synthesized_address": null
+        },
+        "sockfs_dentry_operations": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff826760c0",
+          "kallsyms_address": "0xffffffff826760c0",
+          "synthesized_address": null
+        }
+      }
+    },
+    "opensuse-leap-15.6_6.4.0-150600.23-default": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: modules=0xffffffff830de1c0: pointer-following disagrees with kallsyms (0xffffffff82faf3e0) by +0x12ede0"
+      ],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/opensuse-leap-15.6_6.4.0-150600.23-default.lime",
+      "error": null,
+      "gt_available": false,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "DISAGREED",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff82faf3e0",
+          "synthesized_address": "0xffffffff830de1c0"
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff83072ff0",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff821f6aa0",
+          "synthesized_address": "0xffffffff821f6aa0"
+        },
+        "sockfs_dentry_operations": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff821f67c0",
+          "synthesized_address": "0xffffffff821f67c0"
+        }
+      }
+    },
+    "opensuse-tumbleweed_6.14.0-1-default": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: init_mm=0xffffffff832132c8: pointer-following disagrees with kallsyms (0xffffffff833f7a40) by -0x1e4778",
+        "Symbol base disagreement: swapper_pg_dir=0xffffffff83213338: pointer-following disagrees with kallsyms (0xffffffff83238000) by -0x24cc8"
+      ],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/opensuse-tumbleweed_6.14.0-1-default.lime",
+      "error": null,
+      "gt_available": false,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff833bace0",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff83494fd0",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff82428c60",
+          "synthesized_address": "0xffffffff82428c60"
+        },
+        "sockfs_dentry_operations": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff82428980",
+          "synthesized_address": "0xffffffff82428980"
+        }
+      }
+    },
+    "rocky-9_5.14.0-427.el9": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: init_mm=0xffffffff82e31c00: pointer-following disagrees with kallsyms (0xffffffff8327cb20) by -0x44af20"
+      ],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/rocky-9_5.14.0-427.el9.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff83246200",
+          "kallsyms_address": "0xffffffff83246200",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff83324d30",
+          "kallsyms_address": "0xffffffff83324d30",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff821dd0a0",
+          "kallsyms_address": "0xffffffff821dd0a0",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff821dd0a0"
+        },
+        "sockfs_dentry_operations": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff821dcdc0",
+          "kallsyms_address": "0xffffffff821dcdc0",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff821dcdc0"
+        }
+      }
+    },
+    "ubuntu-18.04_4.15.0-213-generic": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-18.04_4.15.0-213-generic.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff824eaf30",
+          "kallsyms_address": "0xffffffff824eaf30",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff825e6880",
+          "kallsyms_address": "0xffffffff825e6880",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff81f0fae0",
+          "kallsyms_address": "0xffffffff81f0fae0",
+          "synthesized_address": null
+        },
+        "sockfs_dentry_operations": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff81f0f980",
+          "kallsyms_address": "0xffffffff81f0f980",
+          "synthesized_address": null
+        }
+      }
+    },
+    "ubuntu-20.04_5.4.0-216-generic": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: modules=0xffffffff82bddc90: pointer-following disagrees with kallsyms (0xffffffff82abe200) by +0x11fa90"
+      ],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-20.04_5.4.0-216-generic.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "DISAGREED",
+          "gt_address": "0xffffffff82abe200",
+          "kallsyms_address": "0xffffffff82abe200",
+          "matches_gt": false,
+          "synthesized_address": "0xffffffff82bddc90"
+        },
+        "net_namespace_list": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff82be3a10",
+          "kallsyms_address": "0xffffffff82be3a10",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff82be3a10"
+        },
+        "socket_file_ops": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff821228e0",
+          "kallsyms_address": "0xffffffff821228e0",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff821228e0"
+        },
+        "sockfs_dentry_operations": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": "0xffffffff82122780",
+          "kallsyms_address": "0xffffffff82122780",
+          "matches_gt": true,
+          "synthesized_address": "0xffffffff82122780"
+        }
+      }
+    },
+    "ubuntu-22.04-x86_5.15.0-173-generic": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: modules=0xffffffff831a46f0: pointer-following disagrees with kallsyms (0xffffffff82fceb80) by +0x1d5b70"
+      ],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04-x86_5.15.0-173-generic_lime.lime",
+      "error": null,
+      "gt_available": false,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "DISAGREED",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff82fceb80",
+          "synthesized_address": "0xffffffff831a46f0"
+        },
+        "net_namespace_list": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff831abb70",
+          "synthesized_address": "0xffffffff831abb70"
+        },
+        "socket_file_ops": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff82333ce0",
+          "synthesized_address": "0xffffffff82333ce0"
+        },
+        "sockfs_dentry_operations": {
+          "ambiguous_kallsyms_attribution": true,
+          "classification": "reproduced",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff82333a00",
+          "synthesized_address": "0xffffffff82333a00"
+        }
+      }
+    },
+    "ubuntu-22.04_5.15.0-131-generic": {
+      "architecture": "arm64",
+      "base_disagreement_warnings": [],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04_5.15.0-131-generic.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": "0xffff80000a9ade28",
+          "kallsyms_address": "0xffff80000a9ade28",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": "0xffff80000ac56438",
+          "kallsyms_address": "0xffff80000ac56438",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "classification": "abstained",
+          "gt_address": "0xffff80000939bc00",
+          "kallsyms_address": "0xffff80000939bc00",
+          "synthesized_address": null
+        },
+        "sockfs_dentry_operations": {
+          "classification": "abstained",
+          "gt_address": "0xffff80000939bf00",
+          "kallsyms_address": "0xffff80000939bf00",
+          "synthesized_address": null
+        }
+      }
+    },
+    "ubuntu-24.04-arm64_6.8.0-106-generic": {
+      "architecture": "arm64",
+      "base_disagreement_warnings": [],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-24.04-arm64_6.8.0-106-generic_lime.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": "0xffff80008345d530",
+          "kallsyms_address": "0xffff80008345d530",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": "0xffff800083780378",
+          "kallsyms_address": "0xffff800083780378",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "classification": "abstained",
+          "gt_address": "0xffff800081a27800",
+          "kallsyms_address": "0xffff800081a27800",
+          "synthesized_address": null
+        },
+        "sockfs_dentry_operations": {
+          "classification": "abstained",
+          "gt_address": "0xffff800081a27cc0",
+          "kallsyms_address": "0xffff800081a27cc0",
+          "synthesized_address": null
+        }
+      }
+    },
+    "ubuntu-24.04_6.8.0-52-generic": {
+      "architecture": "x86_64",
+      "base_disagreement_warnings": [],
+      "cross_check_agrees_with_pipeline_warnings": true,
+      "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-24.04_6.8.0-52-generic.lime",
+      "error": null,
+      "gt_available": true,
+      "pipeline_errors": [],
+      "pipeline_success": true,
+      "symbols": {
+        "modules": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff837ddb80",
+          "kallsyms_address": "0xffffffff837ddb80",
+          "synthesized_address": null
+        },
+        "net_namespace_list": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff839a76f0",
+          "kallsyms_address": "0xffffffff839a76f0",
+          "synthesized_address": null
+        },
+        "socket_file_ops": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff827711a0",
+          "kallsyms_address": "0xffffffff827711a0",
+          "synthesized_address": null
+        },
+        "sockfs_dentry_operations": {
+          "classification": "abstained",
+          "gt_address": "0xffffffff82770ec0",
+          "kallsyms_address": "0xffffffff82770ec0",
+          "synthesized_address": null
+        }
+      }
+    }
+  },
+  "generated": "2026-08-09T19:20:49.420797+00:00",
+  "note": "Reproduction gate for the memory-content recovery of socket_file_ops, sockfs_dentry_operations, and net_namespace_list (src/pakunoda/recovery/fingerprints.py, list_sentinels.py), run with PakunodaConfig(verify_data_symbol_recovery=True) so the recoveries execute even on dumps whose kallsyms already has the answer -- without that flag they only run when kallsyms is missing the symbol, which is the one case a reproduction gate cannot use. Compares the pre-merge synthesized address against kallsyms' own merged answer on every acquired dump, and against dwarf2json ground truth where available. classify_symbol() documents the one case the two exposed fields cannot fully separate: an emitted address equal to the synthesized one is consistent with either a true reproduction or a merge fill (kallsyms lacked the symbol, so the merge copied the synthesized value verbatim). That case is resolved as 'reproduced' and flagged 'ambiguous_kallsyms_attribution', and its ground-truth check still runs regardless of which bucket it landed in. Each dump also carries the pipeline's own 'Symbol base disagreement' warnings verbatim (base_disagreement_warnings) plus a cross_check_agrees_with_pipeline_warnings flag, an independent corroboration of this script's own DISAGREED calls. A fourth symbol, modules, rides along for visibility into the page-table-walker recovery's blast radius across the corpus; it belongs to different work and is reported but never fails the exit code -- only socket_file_ops, sockfs_dentry_operations, and net_namespace_list do.",
+  "summary": {
+    "counts_by_symbol": {
+      "modules": {
+        "DISAGREED": 5,
+        "abstained": 13,
+        "reproduced": 2
+      },
+      "net_namespace_list": {
+        "abstained": 15,
+        "reproduced": 5
+      },
+      "socket_file_ops": {
+        "abstained": 10,
+        "reproduced": 10
+      },
+      "sockfs_dentry_operations": {
+        "abstained": 10,
+        "reproduced": 10
+      }
+    },
+    "cross_check_failures": [],
+    "disagreed": [],
+    "errored_dumps": [],
+    "gt_mismatches": [],
+    "modules_disagreed": [
+      "debian-11_5.10.0-36-amd64/modules",
+      "fedora-40_6.8.5-301.fc40.x86_64/modules",
+      "opensuse-leap-15.6_6.4.0-150600.23-default/modules",
+      "ubuntu-20.04_5.4.0-216-generic/modules",
+      "ubuntu-22.04-x86_5.15.0-173-generic/modules"
+    ],
+    "modules_gt_mismatches": [
+      "debian-11_5.10.0-36-amd64/modules",
+      "fedora-40_6.8.5-301.fc40.x86_64/modules",
+      "ubuntu-20.04_5.4.0-216-generic/modules"
+    ]
+  },
+  "symbols_gated": [
+    "socket_file_ops",
+    "sockfs_dentry_operations",
+    "net_namespace_list"
+  ],
+  "symbols_tracked": [
+    "socket_file_ops",
+    "sockfs_dentry_operations",
+    "net_namespace_list",
+    "modules"
+  ]
+}

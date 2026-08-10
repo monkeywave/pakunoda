@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.memory_dump import MemoryDump
@@ -20,8 +20,36 @@ from pakunoda.core.translate import VirtualTranslator
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.init_task import InitTaskResult, btf_member_offset
 from pakunoda.parsers.btf.parser import BTFTypeTable
+from pakunoda.recovery.fingerprints import TABLE_SIGNATURES, recover_table_symbols
+from pakunoda.recovery.list_sentinels import recover_net_namespace_list
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
 
 logger = logging.getLogger(__name__)
+
+#: Every symbol `synthesize_data_symbols` is able to produce.
+#:
+#: The caller decides whether to run the synthesis at all, and which refusals
+#: are worth reporting, from what it is missing out of this set -- so the set
+#: has to live with the code that produces it. It used to be a second literal
+#: list at the call site in `pipeline.py`, and it went stale the first time this
+#: module learned new symbols: three names were added here while the caller
+#: still asked for five, which silently dropped every refusal about the new
+#: three and skipped the synthesis outright on any dump whose kallsyms happened
+#: to carry the old five. The fingerprint half is derived from the signatures
+#: rather than restated, so adding a table entry cannot reintroduce the drift.
+SYNTHESIZABLE_SYMBOLS: frozenset[str] = frozenset(
+    {
+        "init_files",
+        "init_mm",
+        "swapper_pg_dir",
+        "init_net",
+        "modules",
+        "net_namespace_list",
+    }
+    | {signature.symbol for signature in TABLE_SIGNATURES}
+)
 
 # The boundary between the linear map and the kernel image is a property of
 # the architecture, not of this module: `ArchDefinition.kernel_image_va_floor`
@@ -84,6 +112,25 @@ MODULES_UNREACHABLE_WARNING = (
 )
 
 
+def _report_refusal(
+    warning_sink: list[str] | None,
+    needed: Collection[str] | None,
+    name: str,
+    refusal: str,
+) -> None:
+    """Tell the caller why *name* was refused, if the caller wanted *name*.
+
+    Both guards matter and both used to be written out at each of three call
+    sites. The sink may be absent, and every scan here runs whether or not
+    kallsyms already answered -- so a caller that already has the symbol must
+    not be told the symbol it has was withheld.
+    """
+    if warning_sink is None or (needed is not None and name not in needed):
+        return
+    logger.warning(refusal)
+    warning_sink.append(refusal)
+
+
 def synthesize_data_symbols(
     dump: MemoryDump,
     arch: ArchDefinition,
@@ -94,6 +141,7 @@ def synthesize_data_symbols(
     warning_sink: list[str] | None = None,
     vmcoreinfo: VMCoreinfoFacts | None = None,
     needed: Collection[str] | None = None,
+    symbols: Mapping[str, int] | None = None,
 ) -> dict[str, int]:
     """Follow pointers from init_task to synthesize missing data symbols.
 
@@ -108,6 +156,13 @@ def synthesize_data_symbols(
         init_mm.pgd          -> swapper_pg_dir (page table base)
         init_task.nsproxy    -> nsproxy.net_ns -> init_net (struct net)
         .data scan near init_task -> modules  (list_head sentinel)
+
+    Not every symbol is reachable from ``init_task``, and the last step is not
+    a pointer chain at all: a statically allocated function-pointer table has
+    nothing pointing *at* it, so `recover_table_symbols` identifies it by the
+    functions it points at instead::
+
+        [_etext, _etext + 32 MiB) fingerprint -> socket_file_ops
 
     Note: init_task.mm is NULL for kernel threads (PID 0 = swapper).
     We use active_mm instead, which always points to init_mm.
@@ -132,13 +187,19 @@ def synthesize_data_symbols(
     *vmcoreinfo*, when given, supplies the kernel's own layout constants to the
     address translation, and its ``swapper_pg_dir`` is what turns the
     ``init_mm`` scan from a nearest-neighbour guess into a unique match.
+
+    *symbols*, when given, are the de-shifted addresses kallsyms already
+    resolved. The pointer chains do not need them, but the table fingerprints
+    do: they are what supply the ``_etext`` bound and the address every
+    signature member must hold. Without it the fingerprints are skipped, which
+    is why it is optional rather than required.
     """
     import struct as _struct
 
     synthesized: dict[str, int] = {}
     endian = arch.endianness
     ptr_size = arch.pointer_size
-    ptr_fmt = f"{endian.value}Q" if ptr_size == 8 else f"{endian.value}I"
+    ptr_fmt = arch.pointer_format
     delta = init_task.va_to_pa_delta
 
     # A kernel has more than one mapping of itself, and which one an address
@@ -343,6 +404,30 @@ def synthesize_data_symbols(
             init_net_va, synthesized["init_net"],
         )
 
+    # --- net_namespace_list: the one static node on init_net's own ring ---
+    # Vol3 sockstat reads this for every socket it finds, after socket_file_ops
+    # and sockfs_dentry_operations, so the cell stays at zero rows without it.
+    # No scan is needed: init_net is on the ring, so the sentinel is reached by
+    # walking rather than searched for.
+    if init_net_va is not None:
+        sentinel_va, refusal = recover_net_namespace_list(
+            init_net_va,
+            btf_table=btf_table,
+            read_ptr=_read_ptr,
+            va_to_phys=_va_to_phys,
+            regime_of=translator.regime,
+        )
+        if sentinel_va is not None:
+            synthesized["net_namespace_list"] = _de_shift(sentinel_va)
+            logger.debug(
+                "net_namespace_list=%#x (runtime VA %#x)",
+                synthesized["net_namespace_list"], sentinel_va,
+            )
+        else:
+            _report_refusal(
+                warning_sink, needed, "net_namespace_list", refusal,
+            )
+
     # --- modules: scan .data near init_task for modules list_head ---
     # Vol3 check_modules needs the 'modules' symbol to walk the
     # loaded module list.  The sentinel is a standalone list_head in
@@ -363,18 +448,61 @@ def synthesize_data_symbols(
                 "modules list_head=%#x (runtime VA %#x)",
                 synthesized["modules"], modules_va,
             )
-        elif warning_sink is not None and (needed is None or "modules" in needed):
+        else:
             # One warning for the decision, not one per rejected candidate: the
             # scan rejects every candidate in the window for the same single
             # reason.
-            #
-            # Reported only to a caller that actually wanted `modules`. The scan
-            # runs even when kallsyms already supplied it, and nothing is
-            # withheld from a caller that already has the symbol.
-            logger.warning(refusal)
-            warning_sink.append(refusal)
+            _report_refusal(warning_sink, needed, "modules", refusal)
+
+    # --- function-pointer tables: identify by what they point at ---
+    # `socket_file_ops` has nothing pointing at it, so no chain reaches it and
+    # no window scan can validate it structurally the way a list_head ring can.
+    # What identifies it is its contents, and on a CONFIG_KALLSYMS_ALL=n kernel
+    # those contents are exactly the symbols that survived.
+    if symbols is not None:
+        _fingerprint_tables(
+            dump, arch, symbols, kaslr_shift, btf_table,
+            _va_to_phys, _de_shift,
+            synthesized=synthesized,
+            warning_sink=warning_sink,
+            needed=needed,
+        )
 
     return synthesized
+
+
+def _fingerprint_tables(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    kaslr_shift: int,
+    btf_table: BTFTypeTable,
+    va_to_phys: Callable[[int], int | None],
+    de_shift: Callable[[int], int],
+    *,
+    synthesized: dict[str, int],
+    warning_sink: list[str] | None,
+    needed: Collection[str] | None,
+) -> None:
+    """Record every fingerprinted table, and report the refusals worth hearing.
+
+    Extracted so `synthesize_data_symbols` keeps one shape per recovery: decide,
+    de-shift, and report a refusal only to a caller that wanted the symbol.
+    """
+    recovered, refusals = recover_table_symbols(
+        dump, arch,
+        symbols=symbols,
+        kaslr_shift=kaslr_shift,
+        btf_table=btf_table,
+        va_to_phys=va_to_phys,
+    )
+    for name, runtime_va in recovered.items():
+        synthesized[name] = de_shift(runtime_va)
+        logger.debug(
+            "%s=%#x (runtime VA %#x)", name, synthesized[name], runtime_va,
+        )
+    for name, refusal in refusals.items():
+        _report_refusal(warning_sink, needed, name, refusal)
 
 
 def _recover_modules(
@@ -567,7 +695,7 @@ def _scan_for_init_mm(
     STEP = 8  # pointer-aligned (mm_struct may not be cache-line aligned)
     endian = arch.endianness.value
     ptr_size = arch.pointer_size
-    ptr_fmt = f"{endian}Q" if ptr_size == 8 else f"{endian}I"
+    ptr_fmt = arch.pointer_format
     i32_fmt = f"{endian}i"
 
     # Determine the maximum field offset we need to read.
@@ -844,7 +972,7 @@ def _scan_for_modules_list(
     STEP = 8
     endian = arch.endianness.value
     ptr_size = arch.pointer_size
-    ptr_fmt = f"{endian}Q" if ptr_size == 8 else f"{endian}I"
+    ptr_fmt = arch.pointer_format
 
     scan_start = max(0, init_task_phys - SCAN_RADIUS)
     scan_size = 2 * SCAN_RADIUS

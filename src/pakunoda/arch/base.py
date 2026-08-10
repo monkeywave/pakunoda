@@ -320,6 +320,29 @@ class ArchDefinition(ABC):
         wrapped = (value - kaslr_shift) & ((1 << (self.pointer_size * 8)) - 1)
         return self.mask_pointer(wrapped)
 
+    def reshift_va(self, value: int, kaslr_shift: int) -> int:
+        """Re-shift one link-frame address back into the running kernel's frame.
+
+        The exact inverse of `deshift_va`, and it exists because the two frames
+        meet whenever a recovered symbol table is compared against the dump's
+        own bytes: symbols reach callers already de-shifted, while the pointers
+        stored in memory are runtime addresses. Doing the addition inline at
+        those sites is how one of them ends up omitting the per-CPU guard.
+
+        Mirrors `deshift_va` clause for clause -- same guard, same wrap, same
+        re-canonicalisation -- so a per-CPU offset stays an offset rather than
+        becoming a plausible-looking kernel VA.
+
+        Postcondition: `reshift_va(deshift_va(v, s), s) == v` for every kernel
+        VA whose de-shifted form is also a kernel VA, which is every symbol in
+        the kernel image. It is not a round trip for a value the shift moves
+        across the kernel-VA floor, and no such symbol exists.
+        """
+        if kaslr_shift <= 0 or not self.is_kernel_va(value):
+            return value
+        wrapped = (value + kaslr_shift) & ((1 << (self.pointer_size * 8)) - 1)
+        return self.mask_pointer(wrapped)
+
     def deshift_symbols(
         self, symbols: Mapping[str, int], kaslr_shift: int
     ) -> dict[str, int]:
@@ -340,6 +363,18 @@ class ArchDefinition(ABC):
         Example: arch.struct_format("HBBi") -> "<HBBi" for little-endian.
         """
         return f"{self.endianness.value}{fmt}"
+
+    @property
+    def pointer_format(self) -> str:
+        """`struct` format for one pointer, in this architecture's width and order.
+
+        Reading a pointer out of a dump is the single most common binary read in
+        this codebase, and six sites had each spelled the width-and-endianness
+        choice out for themselves -- five of them without noticing
+        `struct_format` above, which exists for exactly this. One definition is
+        what keeps a future 32-bit architecture from having to find all six.
+        """
+        return self.struct_format("Q" if self.pointer_size == 8 else "I")
 
     def __repr__(self) -> str:
         return (

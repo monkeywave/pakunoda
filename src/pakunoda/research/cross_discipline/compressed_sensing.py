@@ -88,7 +88,7 @@ def _read_pointer(
         return None
     if len(data) < arch.pointer_size:
         return None
-    fmt = arch.struct_format("Q" if arch.pointer_size == 8 else "I")
+    fmt = arch.pointer_format
     value: int = struct.unpack(fmt, data)[0]
     return value
 
