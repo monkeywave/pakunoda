@@ -197,7 +197,6 @@ def synthesize_data_symbols(
     import struct as _struct
 
     synthesized: dict[str, int] = {}
-    endian = arch.endianness
     ptr_size = arch.pointer_size
     ptr_fmt = arch.pointer_format
     delta = init_task.va_to_pa_delta
@@ -970,7 +969,6 @@ def _scan_for_modules_list(
 
     SCAN_RADIUS = 4 * 1024 * 1024
     STEP = 8
-    endian = arch.endianness.value
     ptr_size = arch.pointer_size
     ptr_fmt = arch.pointer_format
 
