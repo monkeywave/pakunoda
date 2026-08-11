@@ -512,7 +512,7 @@ def _collect_abstentions(dumps: dict[str, Any]) -> dict[str, str | None]:
     least legible: the artifact recorded that a recovery declined and nothing
     about why, so the only way to read seven of them was to guess. A ``None``
     here is now itself a defect -- it means a refusal path exists that does not
-    report through `_report_refusal`.
+    report through the refusal reporter.
     """
     return {
         f"{dump_id}/{name}": sym["refusal"]
@@ -646,6 +646,33 @@ def build_expectations(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: Every summary key whose non-emptiness means this run is not a passing one.
+#:
+#: One list, because two hand-written copies is how they drift -- and they had:
+#: `write_expectations` checked `disagreed` and `errored_dumps` while
+#: `report_exit_code` also failed on `gt_mismatches`, so a run where kallsyms
+#: and the recovery agreed with each other but *both* disagreed with ground
+#: truth exited non-zero and still enshrined its own expectations. The other
+#: three are the invariants the pytest gate asserts; a script that would write
+#: an expectation file the test suite then rejects is worse than useless.
+GATE_FAILURE_KEYS: tuple[str, ...] = (
+    "disagreed",
+    "gt_mismatches",
+    "errored_dumps",
+    "cross_check_failures",
+    "abstentions_without_recorded_cause",
+    "init_task_anchor_disagreements",
+)
+
+
+def gate_failures(summary: dict[str, Any]) -> dict[str, Any]:
+    """Every reason this run does not count as passing, keyed by kind."""
+    failures = {key: summary[key] for key in GATE_FAILURE_KEYS if summary.get(key)}
+    if summary.get("unexplained_absences"):
+        failures["unexplained_absences"] = summary["unexplained_absences"]
+    return failures
+
+
 def write_expectations(report: dict[str, Any], path: Path) -> None:
     """Write the expectation file, refusing to enshrine a failing run.
 
@@ -653,11 +680,10 @@ def write_expectations(report: dict[str, Any], path: Path) -> None:
     forever and means nothing, and that is an easy mistake to make by reflex
     after a red test. The refusal is the point.
     """
-    if report["summary"]["errored_dumps"] or report["summary"]["disagreed"]:
+    failures = gate_failures(report["summary"])
+    if failures:
         raise SystemExit(
-            "refusing to write expectations from a failing run: "
-            f"disagreed={report['summary']['disagreed']} "
-            f"errored={report['summary']['errored_dumps']}"
+            f"refusing to write expectations from a failing run: {failures}"
         )
     expectations = build_expectations(report)
     path.write_text(json.dumps(expectations, indent=2, sort_keys=True), encoding="utf-8")
@@ -672,18 +698,17 @@ def report_exit_code(summary: dict[str, Any]) -> int:
     ``print_summary_table`` instead, per the brief that only the three
     socket symbols gate the exit code.
     """
-    failed = bool(summary["disagreed"] or summary["gt_mismatches"] or summary["errored_dumps"])
-    if failed:
+    failures = gate_failures(summary)
+    if failures:
         print("\nGATE FAILED:", file=sys.stderr)
-        print(f"  DISAGREED: {summary['disagreed']}", file=sys.stderr)
-        print(f"  GT mismatches: {summary['gt_mismatches']}", file=sys.stderr)
-        print(f"  Errored dumps: {summary['errored_dumps']}", file=sys.stderr)
+        for kind, rows in failures.items():
+            print(f"  {kind}: {rows}", file=sys.stderr)
     if summary["modules_disagreed"]:
         print(
             f"\nmodules disagreements (not gated): {summary['modules_disagreed']}",
             file=sys.stderr,
         )
-    return 1 if failed else 0
+    return 1 if failures else 0
 
 
 def parse_args() -> argparse.Namespace:

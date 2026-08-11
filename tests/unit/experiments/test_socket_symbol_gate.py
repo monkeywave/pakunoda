@@ -33,10 +33,13 @@ import pytest
 from socket_symbol_gate import (
     DEFAULT_EXPECTED_OUTPUT,
     DEFAULT_OUTPUT,
+    GATE_FAILURE_KEYS,
     GATED_SYMBOLS,
     TRACKED_SYMBOLS,
     build_expectations,
     classify_symbol,
+    gate_failures,
+    write_expectations,
 )
 
 #: Buckets in which the recovery produced an address it did not itself supply,
@@ -248,3 +251,51 @@ class TestCorpusHasNotDrifted:
         """A thinned expectation file would make the check above vacuous."""
         for symbols in expected["classifications"].values():
             assert set(symbols) == set(TRACKED_SYMBOLS)
+
+
+class TestExpectationsCannotEnshrineARegression:
+    """`--write-expected` must refuse a run the gate would call failing.
+
+    Regenerating expectations from one's own regression makes the gate pass
+    forever and mean nothing, and it is the natural reflex after a red test.
+    The refusal used to cover only two of the failure axes: it checked
+    `disagreed` and `errored_dumps` while the exit code also failed on
+    `gt_mismatches`, so a run where kallsyms and the recovery agreed with each
+    other but *both* disagreed with ground truth exited non-zero and still
+    rewrote the file it was being judged against.
+    """
+
+    @staticmethod
+    def _clean_summary() -> dict[str, Any]:
+        summary: dict[str, Any] = {key: [] for key in GATE_FAILURE_KEYS}
+        summary["unexplained_absences"] = {}
+        summary["modules_disagreed"] = []
+        return summary
+
+    def test_a_clean_run_is_not_a_failure(self) -> None:
+        assert gate_failures(self._clean_summary()) == {}
+
+    @pytest.mark.parametrize("axis", GATE_FAILURE_KEYS)
+    def test_every_failure_axis_refuses(self, axis: str, tmp_path: Any) -> None:
+        summary = self._clean_summary()
+        summary[axis] = ["some-dump/some-symbol"]
+        report = {
+            "summary": summary,
+            "symbols_gated": list(GATED_SYMBOLS),
+            "dumps": {},
+        }
+        target = tmp_path / "expected.json"
+        with pytest.raises(SystemExit):
+            write_expectations(report, target)
+        assert not target.exists(), "a refused run must not leave a file behind"
+
+    def test_unexplained_absences_also_refuses(self, tmp_path: Any) -> None:
+        """It is a dict rather than a list, so it needs its own check."""
+        summary = self._clean_summary()
+        summary["unexplained_absences"] = {"some-dump": ["init_mm"]}
+        target = tmp_path / "expected.json"
+        with pytest.raises(SystemExit):
+            write_expectations(
+                {"summary": summary, "symbols_gated": [], "dumps": {}}, target,
+            )
+        assert not target.exists()

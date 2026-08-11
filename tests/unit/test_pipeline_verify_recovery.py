@@ -297,3 +297,76 @@ class TestPreMergeProvenance:
         assert generator.call_args.kwargs["symbols"]["modules"] == (
             _RECOVERED_MODULES
         )
+
+
+class TestACrashIsNotSilence:
+    """A synthesis that raises must not read as one that never ran.
+
+    R26's backstop guarantees refusal totality only on a normal return. If
+    `synthesize_data_symbols` raises, the backstop never executes and nothing
+    explains any of the missing symbols — which is survivable. What is not
+    survivable is the *reporting* of it: the metadata that marks the block as
+    having been entered used to be written after the call, so a crash left it
+    absent, the corpus gate read `recovery_ran` as false, and the dump was
+    filed next to the donors that legitimately never enter the block. Six
+    unexplained absences became a green light.
+    """
+
+    @staticmethod
+    def _run_with_exploding_synthesis() -> PipelineResult:
+        """Drive the pipeline with a synthesis that raises part-way through."""
+        def _explode(*_args: Any, refusal_sink: dict[str, str] | None = None,
+                     **_kwargs: Any) -> dict[str, int]:
+            if refusal_sink is not None:
+                refusal_sink["modules"] = "recorded before the crash"
+            raise ValueError("injected fault")
+
+        anchor = InitTaskResult(
+            va=_INIT_TASK, phys=0x200_0000,
+            va_to_pa_delta=0xFFFF_FFFF_8000_0000,
+        )
+        with (
+            patch("pakunoda.pipeline.MemoryDump") as mock_dump,
+            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline.BTFScanner") as mock_btf,
+            patch("pakunoda.pipeline.BTFParser") as mock_parser,
+            patch("pakunoda.pipeline.KallsymsScanner") as mock_kallsyms,
+            patch("pakunoda.pipeline.ISFGenerator") as mock_generator,
+            patch("pakunoda.pipeline.validate_isf") as mock_validate,
+            patch("pakunoda.pipeline.compute_banner_va", return_value=_STEXT),
+            patch("pakunoda.pipeline.synthesize_init_task_va", return_value=anchor),
+            patch("pakunoda.pipeline.synthesize_data_symbols", side_effect=_explode),
+        ):
+            mock_dump.return_value = mock_dump_context()
+            mock_banner.return_value.scan.return_value = [banner_result()]
+            mock_dtb.return_value.can_run.return_value = False
+            mock_btf.return_value.scan.return_value = [btf_result()]
+            mock_parser.return_value.parse.return_value = mock_type_table()
+            mock_kallsyms.return_value.can_run.return_value = True
+            mock_kallsyms.return_value.scan.return_value = [
+                kallsyms_result(symbols=_complete_kallsyms_table())
+            ]
+            mock_generator.return_value.generate.return_value = mock_type_store()
+            mock_validate.return_value = ValidationResult(is_valid=True)
+
+            return Pipeline().run(
+                Path("/fake/dump.raw"),
+                PakunodaConfig(arch="x86_64", verify_data_symbol_recovery=True),
+            )
+
+    def test_the_attempt_is_still_recorded(self) -> None:
+        """`recovery_ran` is derived from this key; a crash must not clear it."""
+        result = self._run_with_exploding_synthesis()
+        assert KALLSYMS_PRE_MERGE_KEY in result.metadata
+
+    def test_what_was_recorded_before_the_crash_survives(self) -> None:
+        """Published by reference, so a partial record is still a record."""
+        result = self._run_with_exploding_synthesis()
+        assert result.metadata[SYMBOL_REFUSALS_KEY] == {
+            "modules": "recorded before the crash",
+        }
+
+    def test_the_failure_itself_is_reported(self) -> None:
+        result = self._run_with_exploding_synthesis()
+        assert any("injected fault" in e for e in result.errors)

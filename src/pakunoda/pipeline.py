@@ -712,6 +712,17 @@ class Pipeline:
                     # it has to cover precisely those symbols or a verification
                     # run cannot say why a recovery abstained.
                     symbol_refusals: dict[str, str] = {}
+                    # Published *before* the call, and both by reference, so a
+                    # synthesis that raises still leaves behind what it managed
+                    # to record and -- more importantly -- still reports as
+                    # having been attempted. Written afterwards, an exception
+                    # skipped both keys, `recovery_ran` went false, and the
+                    # corpus gate filed the dump under "never looked" next to
+                    # the donors that genuinely never enter this block. That is
+                    # the one bucket a crash must not land in: it turns six
+                    # unexplained absences into a green light. R26.
+                    result.metadata[SYMBOL_REFUSALS_KEY] = symbol_refusals
+                    result.metadata[KALLSYMS_PRE_MERGE_KEY] = kallsyms_pre_merge
                     data_syms = synthesize_data_symbols(
                         dump, arch, init_task_result, kaslr_shift, btf_table,
                         warning_sink=synthesis_warnings,
@@ -736,8 +747,6 @@ class Pipeline:
                     )
                     result.warnings.extend(synthesis_warnings)
                     result.metadata[SYNTHESIZED_SYMBOLS_KEY] = dict(data_syms)
-                    result.metadata[SYMBOL_REFUSALS_KEY] = dict(symbol_refusals)
-                    result.metadata[KALLSYMS_PRE_MERGE_KEY] = kallsyms_pre_merge
                     # The two halves are based independently: kallsyms symbols
                     # come from `relative_base`, these from a runtime VA less the
                     # KASLR shift. Where they overlap they must agree, or the
