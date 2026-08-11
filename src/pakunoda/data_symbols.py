@@ -21,7 +21,10 @@ from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.init_task import InitTaskResult, btf_member_offset
 from pakunoda.parsers.btf.parser import BTFTypeTable
 from pakunoda.recovery.fingerprints import TABLE_SIGNATURES, recover_table_symbols
-from pakunoda.recovery.list_sentinels import recover_net_namespace_list
+from pakunoda.recovery.list_sentinels import (
+    NET_NAMESPACE_LIST_NO_ANCHOR_WARNING,
+    recover_net_namespace_list,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -112,23 +115,66 @@ MODULES_UNREACHABLE_WARNING = (
 )
 
 
-def _report_refusal(
-    warning_sink: list[str] | None,
-    needed: Collection[str] | None,
-    name: str,
-    refusal: str,
-) -> None:
-    """Tell the caller why *name* was refused, if the caller wanted *name*.
+@dataclass(frozen=True)
+class _RefusalReporter:
+    """Where a deliberate refusal goes, and who is allowed to hear about it.
 
-    Both guards matter and both used to be written out at each of three call
-    sites. The sink may be absent, and every scan here runs whether or not
-    kallsyms already answered -- so a caller that already has the symbol must
-    not be told the symbol it has was withheld.
+    Two sinks, because they answer different questions.
+
+    *warning_sink* is the production channel and stays filtered by *needed*.
+    Both guards matter and both used to be written out at each call site. The
+    sink may be absent, and every scan here runs whether or not kallsyms
+    already answered -- so a caller that already has the symbol must not be
+    told the symbol it has was withheld.
+
+    *refusal_sink* is the diagnostic channel and is deliberately unfiltered.
+    That filter silences exactly the population a reproduction gate probes: a
+    gate runs the recoveries on the dumps where kallsyms already knows the
+    answer, so ``needed`` excludes every symbol under test and no refusal
+    survives to explain an abstention. Roadmap R24(b). Keeping the two channels
+    separate is what lets the gate see everything without production warnings
+    changing behaviour with a config flag.
+
+    Binding the three together once beats threading them as three parallel
+    parameters through every recovery and its helpers: the trio was identical
+    at four of five call sites, and a third sink would otherwise be a five-site
+    edit plus another parameter on `_fingerprint_tables`.
     """
-    if warning_sink is None or (needed is not None and name not in needed):
-        return
-    logger.warning(refusal)
-    warning_sink.append(refusal)
+
+    warning_sink: list[str] | None = None
+    needed: Collection[str] | None = None
+    refusal_sink: dict[str, str] | None = None
+
+    def refuse(self, name: str, refusal: str) -> None:
+        """Record that *name* was declined, telling a caller that wanted it."""
+        self._record(name, refusal, warn=self._wants(name))
+
+    def withdraw(self, name: str, refusal: str) -> None:
+        """Record that a value already produced for *name* was retracted.
+
+        Named rather than expressed as ``needed=None`` at the call site, which
+        is what this used to be. A withdrawal is not a decline: the other
+        recoveries refuse to answer a question kallsyms may already have
+        answered, so reporting them is rightly gated on the caller missing the
+        symbol. This one takes back a value this module itself produced, and
+        every caller has to hear that regardless of what it holds. Encoding
+        that by lying about the caller's state gave ``needed=None`` two
+        meanings in one function and left the invariant living in a comment.
+        """
+        self._record(name, refusal, warn=True)
+
+    def _wants(self, name: str) -> bool:
+        """Whether the caller asked about *name*, or asked about nothing."""
+        return self.needed is None or name in self.needed
+
+    def _record(self, name: str, refusal: str, *, warn: bool) -> None:
+        """Write to the diagnostic channel always, the warning channel if told."""
+        if self.refusal_sink is not None:
+            self.refusal_sink[name] = refusal
+        if not warn or self.warning_sink is None:
+            return
+        logger.warning(refusal)
+        self.warning_sink.append(refusal)
 
 
 def synthesize_data_symbols(
@@ -139,6 +185,7 @@ def synthesize_data_symbols(
     btf_table: BTFTypeTable,
     *,
     warning_sink: list[str] | None = None,
+    refusal_sink: dict[str, str] | None = None,
     vmcoreinfo: VMCoreinfoFacts | None = None,
     needed: Collection[str] | None = None,
     symbols: Mapping[str, int] | None = None,
@@ -184,6 +231,13 @@ def synthesize_data_symbols(
     runs whether or not kallsyms already answered and a caller that has the
     symbol must not be told it was withheld.
 
+    *refusal_sink*, when given, receives ``{symbol: reason}`` for every refusal
+    made here, *unfiltered by* ``needed``. It exists because the filter above,
+    correct as it is for production warnings, blinds the one caller that needs
+    to see everything: a reproduction gate deliberately runs these recoveries on
+    dumps whose kallsyms already answered, which makes ``needed`` empty and
+    every refusal invisible. Without it an abstention has no recorded cause.
+
     *vmcoreinfo*, when given, supplies the kernel's own layout constants to the
     address translation, and its ``swapper_pg_dir`` is what turns the
     ``init_mm`` scan from a nearest-neighbour guess into a unique match.
@@ -196,6 +250,7 @@ def synthesize_data_symbols(
     """
     import struct as _struct
 
+    reporter = _RefusalReporter(warning_sink, needed, refusal_sink)
     synthesized: dict[str, int] = {}
     ptr_size = arch.pointer_size
     ptr_fmt = arch.pointer_format
@@ -379,8 +434,9 @@ def synthesize_data_symbols(
                 "identify the real init_mm",
                 withdrawn,
             )
-            if warning_sink is not None:
-                warning_sink.append(INIT_MM_WITHDRAWN_WARNING.format(withdrawn))
+            reporter.withdraw(
+                "init_mm", INIT_MM_WITHDRAWN_WARNING.format(withdrawn),
+            )
 
     if swapper_pgd_va is not None:
         synthesized["swapper_pg_dir"] = _de_shift(swapper_pgd_va)
@@ -408,7 +464,16 @@ def synthesize_data_symbols(
     # and sockfs_dentry_operations, so the cell stays at zero rows without it.
     # No scan is needed: init_net is on the ring, so the sentinel is reached by
     # walking rather than searched for.
-    if init_net_va is not None:
+    if init_net_va is None:
+        # Silent until R24(b) made abstentions legible, and then immediately
+        # the largest single group in the corpus: 7 of the 20 dumps abstained
+        # on `net_namespace_list` with no recorded cause, because the walk
+        # below never ran and only the walk knows how to refuse. An unentered
+        # branch has to state itself, or it reads as a recovery that looked.
+        reporter.refuse(
+            "net_namespace_list", NET_NAMESPACE_LIST_NO_ANCHOR_WARNING,
+        )
+    else:
         sentinel_va, refusal = recover_net_namespace_list(
             init_net_va,
             btf_table=btf_table,
@@ -423,9 +488,7 @@ def synthesize_data_symbols(
                 synthesized["net_namespace_list"], sentinel_va,
             )
         else:
-            _report_refusal(
-                warning_sink, needed, "net_namespace_list", refusal,
-            )
+            reporter.refuse("net_namespace_list", refusal)
 
     # --- modules: scan .data near init_task for modules list_head ---
     # Vol3 check_modules needs the 'modules' symbol to walk the
@@ -451,7 +514,7 @@ def synthesize_data_symbols(
             # One warning for the decision, not one per rejected candidate: the
             # scan rejects every candidate in the window for the same single
             # reason.
-            _report_refusal(warning_sink, needed, "modules", refusal)
+            reporter.refuse("modules", refusal)
 
     # --- function-pointer tables: identify by what they point at ---
     # `socket_file_ops` has nothing pointing at it, so no chain reaches it and
@@ -463,8 +526,7 @@ def synthesize_data_symbols(
             dump, arch, symbols, kaslr_shift, btf_table,
             _va_to_phys, _de_shift,
             synthesized=synthesized,
-            warning_sink=warning_sink,
-            needed=needed,
+            reporter=reporter,
         )
 
     return synthesized
@@ -480,8 +542,7 @@ def _fingerprint_tables(
     de_shift: Callable[[int], int],
     *,
     synthesized: dict[str, int],
-    warning_sink: list[str] | None,
-    needed: Collection[str] | None,
+    reporter: _RefusalReporter,
 ) -> None:
     """Record every fingerprinted table, and report the refusals worth hearing.
 
@@ -501,7 +562,7 @@ def _fingerprint_tables(
             "%s=%#x (runtime VA %#x)", name, synthesized[name], runtime_va,
         )
     for name, refusal in refusals.items():
-        _report_refusal(warning_sink, needed, name, refusal)
+        reporter.refuse(name, refusal)
 
 
 def _recover_modules(

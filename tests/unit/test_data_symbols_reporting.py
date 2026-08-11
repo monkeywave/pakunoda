@@ -21,7 +21,7 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.constants import PLUGIN_REQUIRED_SYMBOLS, VOL3_REQUIRED_SYMBOLS
 from pakunoda.data_symbols import (
     SYNTHESIZABLE_SYMBOLS,
-    _report_refusal,
+    _RefusalReporter,
     synthesize_data_symbols,
 )
 from pakunoda.init_task import InitTaskResult
@@ -57,12 +57,12 @@ class TestSynthesizableSymbols:
         assert not SYNTHESIZABLE_SYMBOLS - set(VOL3_REQUIRED_SYMBOLS)
 
 
-class TestReportRefusal:
+class TestRefusalReporter:
     """One gate, because three hand-written copies is how one of them drifts."""
 
     def test_reports_when_the_caller_wanted_the_symbol(self) -> None:
         sink: list[str] = []
-        _report_refusal(sink, {"modules"}, "modules", _REFUSAL)
+        _RefusalReporter(sink, {"modules"}).refuse("modules", _REFUSAL)
         assert sink == [_REFUSAL]
 
     def test_stays_silent_when_the_caller_already_has_it(self) -> None:
@@ -72,16 +72,72 @@ class TestReportRefusal:
         false alarm about a working profile.
         """
         sink: list[str] = []
-        _report_refusal(sink, {"init_mm"}, "modules", _REFUSAL)
+        _RefusalReporter(sink, {"init_mm"}).refuse("modules", _REFUSAL)
         assert sink == []
 
     def test_reports_everything_when_no_set_was_given(self) -> None:
         sink: list[str] = []
-        _report_refusal(sink, None, "modules", _REFUSAL)
+        _RefusalReporter(sink, None).refuse("modules", _REFUSAL)
         assert sink == [_REFUSAL]
 
     def test_without_a_sink_it_is_a_no_op(self) -> None:
-        _report_refusal(None, None, "modules", _REFUSAL)  # must not raise
+        _RefusalReporter().refuse("modules", _REFUSAL)  # must not raise
+
+    def test_a_withdrawal_is_reported_even_to_a_caller_that_has_the_symbol(
+        self,
+    ) -> None:
+        """The one case that must ignore *needed*, and it says so by name.
+
+        A withdrawal retracts a value this module already produced, so every
+        caller has to hear it whatever it holds. That used to be expressed as
+        ``needed=None`` at the call site -- lying about the caller's state to
+        obtain an unconditional side effect, which gave ``needed=None`` two
+        meanings and left the invariant living in a comment.
+        """
+        sink: list[str] = []
+        _RefusalReporter(sink, {"something_else"}).withdraw("init_mm", _REFUSAL)
+        assert sink == [_REFUSAL]
+
+
+class TestRefusalSinkIsUnfiltered:
+    """R24(b): the diagnostic channel must see what the warning channel hides.
+
+    A reproduction gate runs these recoveries on dumps whose kallsyms already
+    carries the symbols, so ``needed`` excludes every symbol under test. Under
+    the single-sink design that made every abstention in the gate's own JSON
+    artifact arrive with no recorded cause -- which is the whole reason 7 of 16
+    abstentions could not be explained.
+    """
+
+    def test_records_a_refusal_the_warning_sink_suppresses(self) -> None:
+        warnings: list[str] = []
+        refusals: dict[str, str] = {}
+        _RefusalReporter(warnings, {"init_mm"}, refusals).refuse(
+            "modules", _REFUSAL,
+        )
+        assert warnings == [], "the production channel must stay filtered"
+        assert refusals == {"modules": _REFUSAL}
+
+    def test_records_a_refusal_with_no_warning_sink_at_all(self) -> None:
+        """The two channels are independent, not one wrapped in the other."""
+        refusals: dict[str, str] = {}
+        _RefusalReporter(None, None, refusals).refuse("modules", _REFUSAL)
+        assert refusals == {"modules": _REFUSAL}
+
+    def test_records_the_refusals_the_warning_sink_also_reports(self) -> None:
+        warnings: list[str] = []
+        refusals: dict[str, str] = {}
+        _RefusalReporter(warnings, {"modules"}, refusals).refuse(
+            "modules", _REFUSAL,
+        )
+        assert warnings == [_REFUSAL]
+        assert refusals == {"modules": _REFUSAL}
+
+    def test_a_withdrawal_reaches_the_diagnostic_channel_too(self) -> None:
+        """Both methods record; only the audience for the warning differs."""
+        refusals: dict[str, str] = {}
+        _RefusalReporter(None, {"other"}, refusals).withdraw("init_mm", _REFUSAL)
+        assert refusals == {"init_mm": _REFUSAL}
 
 
 class TestFingerprintsReachTheSink:
@@ -103,8 +159,13 @@ class TestFingerprintsReachTheSink:
     def _synthesize(
         symbols: dict[str, int] | None,
         needed: set[str] | None = None,
+        refusal_sink: dict[str, str] | None = None,
     ) -> list[str]:
-        """Run the synthesis over a stub and return what reached the sink."""
+        """Run the synthesis over a stub and return what reached the warning sink.
+
+        *refusal_sink* is filled in place when given, so a caller can assert on
+        both channels from one run rather than driving the stub twice.
+        """
         arch = X86_64Arch()
         delta = 0xFFFF_FFFF_8000_0000
         sink: list[str] = []
@@ -115,14 +176,22 @@ class TestFingerprintsReachTheSink:
             0,
             _build_btf_table([]),
             warning_sink=sink,
+            refusal_sink=refusal_sink,
             needed=needed,
             symbols=symbols,
         )
         return sink
 
     def test_no_symbol_table_means_no_fingerprinting(self) -> None:
-        """The parameter is optional, and omitting it must skip the recovery."""
-        assert self._synthesize(None) == []
+        """The parameter is optional, and omitting it must skip the recovery.
+
+        Asserted on the fingerprinted names rather than on an empty sink: this
+        stub has no `nsproxy` chain either, so `net_namespace_list` refuses for
+        its own unrelated reason, and an emptiness assertion would quietly be
+        an assertion about every other recovery in the module.
+        """
+        sink = self._synthesize(None)
+        assert not any(s.symbol in w for s in TABLE_SIGNATURES for w in sink)
 
     def test_a_refusal_reaches_the_sink(self) -> None:
         sink = self._synthesize({"init_task": 0xFFFF_FFFF_8100_0000})
@@ -141,3 +210,40 @@ class TestFingerprintsReachTheSink:
             {"init_task": 0xFFFF_FFFF_8100_0000}, needed={"init_files"},
         )
         assert not any(s.symbol in w for s in TABLE_SIGNATURES for w in sink)
+
+    def test_an_unattempted_recovery_also_states_its_cause(self) -> None:
+        """The branch that is never entered has to speak for itself.
+
+        `net_namespace_list` is walked from `init_net`, so when `init_net` does
+        not resolve -- as it cannot against an all-zero stub -- the walk never
+        runs, and for as long as only the walk could refuse, the symbol went
+        missing in silence. That was 7 of 20 dumps in the first instrumented
+        corpus run, the largest unexplained group in it.
+        """
+        refusals: dict[str, str] = {}
+        self._synthesize(
+            {"init_task": 0xFFFF_FFFF_8100_0000}, refusal_sink=refusals,
+        )
+        assert "net_namespace_list" in refusals
+        assert "init_net itself could not be recovered" in (
+            refusals["net_namespace_list"]
+        )
+
+    def test_the_refusal_sink_still_hears_all_of_them(self) -> None:
+        """The case above is exactly the one a reproduction gate produces.
+
+        `needed` naming something else models a dump whose kallsyms already
+        carries every fingerprinted symbol. The warning channel is right to stay
+        quiet; the diagnostic channel going quiet with it is R24(b), and it is
+        why the corpus gate could report an abstention but never its cause.
+        """
+        refusals: dict[str, str] = {}
+        sink = self._synthesize(
+            {"init_task": 0xFFFF_FFFF_8100_0000},
+            needed={"init_files"},
+            refusal_sink=refusals,
+        )
+        assert sink == []
+        for signature in TABLE_SIGNATURES:
+            assert signature.symbol in refusals, signature.symbol
+            assert "'_etext' is absent" in refusals[signature.symbol]

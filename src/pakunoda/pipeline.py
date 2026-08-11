@@ -129,6 +129,26 @@ PROFILE_MODE_KEY = "profile_mode"
 #: does not.
 SYNTHESIZED_SYMBOLS_KEY = "synthesized_symbols"
 
+#: ``PipelineResult.metadata`` key holding ``{symbol: reason}`` for every data
+#: symbol the memory-content recovery deliberately declined to produce.
+#:
+#: ``result.warnings`` cannot serve this purpose. A refusal only reaches the
+#: warnings when the caller was missing the symbol, which is never true of a run
+#: that deliberately re-derives symbols kallsyms already carries -- so on exactly
+#: the dumps a reproduction gate uses, an abstention arrives with no recorded
+#: cause. Roadmap R24(b).
+SYMBOL_REFUSALS_KEY = "symbol_refusals"
+
+#: ``PipelineResult.metadata`` key holding the kallsyms addresses of the
+#: synthesizable symbols *as they stood before the merge below*.
+#:
+#: Without it, "the recovery reproduced kallsyms' answer" cannot be told apart
+#: from "kallsyms had nothing and the merge copied the recovery's own answer
+#: into the emitted table" -- the two produce an identical emitted address. On
+#: a dump whose kallsyms carries none of these, every comparison against the
+#: emitted profile is a comparison with itself. Roadmap R24(c).
+KALLSYMS_PRE_MERGE_KEY = "kallsyms_symbols_pre_merge"
+
 #: A donor profile from the harvested profile database was selected and emitted.
 PROFILE_MODE_SELECTED = "selected"
 
@@ -639,6 +659,18 @@ class Pipeline:
                 if needed or config.verify_data_symbol_recovery:
                     assert arch is not None  # guaranteed by init_task gate
                     t0 = time.monotonic()
+                    # Snapshotted here, beside `needed` and above everything
+                    # that can write to `symbols`, so "before the merge" is a
+                    # property of where this line sits rather than a claim a
+                    # later reader has to re-verify. `needed` is its complement;
+                    # the addresses are kept rather than the names because they
+                    # are what a comparison needs, and reconstructing them from
+                    # the emitted profile requires trusting the merge rule that
+                    # is itself under test.
+                    kallsyms_pre_merge = {
+                        name: symbols[name]
+                        for name in SYNTHESIZABLE_SYMBOLS - needed
+                    }
                     # The sink carries a symbol the synthesis deliberately
                     # withheld, which the returned dict cannot express -- an
                     # absent key reads the same as a symbol never looked for.
@@ -647,9 +679,16 @@ class Pipeline:
                     # kernel whose kallsyms already supplied `modules` must not
                     # be told the symbol it has was refused.
                     synthesis_warnings: list[str] = []
+                    # Every refusal, unfiltered by `needed`. The sink above is
+                    # the production channel and stays quiet about symbols the
+                    # caller already has; this one is the diagnostic record, and
+                    # it has to cover precisely those symbols or a verification
+                    # run cannot say why a recovery abstained.
+                    symbol_refusals: dict[str, str] = {}
                     data_syms = synthesize_data_symbols(
                         dump, arch, init_task_result, kaslr_shift, btf_table,
                         warning_sink=synthesis_warnings,
+                        refusal_sink=symbol_refusals,
                         # Which refusals are worth reporting depends on what the
                         # caller was missing, and only the caller knows that.
                         # Passing the set beats gating the sink itself, which
@@ -670,6 +709,8 @@ class Pipeline:
                     )
                     result.warnings.extend(synthesis_warnings)
                     result.metadata[SYNTHESIZED_SYMBOLS_KEY] = dict(data_syms)
+                    result.metadata[SYMBOL_REFUSALS_KEY] = dict(symbol_refusals)
+                    result.metadata[KALLSYMS_PRE_MERGE_KEY] = kallsyms_pre_merge
                     # The two halves are based independently: kallsyms symbols
                     # come from `relative_base`, these from a runtime VA less the
                     # KASLR shift. Where they overlap they must agree, or the

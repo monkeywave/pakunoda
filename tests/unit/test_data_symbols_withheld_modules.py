@@ -88,7 +88,16 @@ def _synthesize(
     btf: BTFTypeTable | None = None,
     sink: list[str] | None = None,
 ) -> dict[str, int]:
-    """Run the synthesis over the ring fixtures' layout, KASLR shift 0."""
+    """Run the synthesis over the ring fixtures' layout, KASLR shift 0.
+
+    ``needed`` names ``modules`` alone, which is what every test in this file
+    is about. These fixtures are a bare ring with no `nsproxy` chain, so other
+    recoveries legitimately refuse too, and without the filter the sink would
+    collect their refusals as well -- turning "the decision warns once" into an
+    assertion about how many *other* symbols happen to be unrecoverable here.
+    Naming the one symbol under test is also what a caller missing exactly
+    ``modules`` would pass, so it models production rather than dodging it.
+    """
     return synthesize_data_symbols(
         dump,
         X86_64Arch(),
@@ -96,6 +105,7 @@ def _synthesize(
         0,
         btf if btf is not None else _btf_with_module(),
         warning_sink=sink,
+        needed={"modules"},
     )
 
 

@@ -19,12 +19,24 @@ and forces the ``init_task`` anchor they depend on to be computed even when
 kallsyms itself supplies ``init_task``.
 
 For every dump in ``experiments/dumps/acquired/*.lime`` this runs the full
-extraction pipeline, then compares two views of each tracked symbol:
+extraction pipeline, then compares three views of each tracked symbol:
 
-* ``result.isf_json["symbols"]`` -- the merged, emitted table. kallsyms wins
-  the merge, so this holds kallsyms' own address whenever kallsyms had one.
+* ``result.metadata[KALLSYMS_PRE_MERGE_KEY]`` -- what kallsyms itself held,
+  captured before the merge. This is the answer the recovery has to match.
 * ``result.metadata[SYNTHESIZED_SYMBOLS_KEY]`` -- the recovery's answer,
-  captured before that merge. This is what the gate actually tests.
+  captured before that same merge. This is what the gate actually tests.
+* ``result.isf_json["symbols"]`` -- the merged, emitted table, kept for the
+  reader. It cannot classify anything: kallsyms wins the merge where both
+  answer, but where kallsyms had nothing the merge copies the recovery's own
+  value in, so an emitted address equal to the synthesized one is evidence of
+  nothing at all. Reading it as kallsyms' answer is what made every verdict
+  on ``debian-12-arm64`` a comparison with itself (roadmap R24(c)).
+
+``result.metadata[SYMBOL_REFUSALS_KEY]`` supplies the reason behind every
+abstention. It is a separate channel from ``result.warnings`` because the
+warnings are filtered to symbols the caller was missing, and under
+``verify_data_symbol_recovery`` that set is empty by construction -- so the
+warnings are silent about precisely the recoveries this gate runs (R24(b)).
 
 Ground truth, where available (``<dump>.gt.isf.json``, 16 of 20 dumps), gives
 a third, independent check for symbols kallsyms never had. The pipeline's own
@@ -41,12 +53,22 @@ belongs to a different piece of work, though, so a ``modules`` disagreement
 is reported prominently but never fails the exit code -- only the three
 socket symbols do.
 
+The corpus itself ships via Zenodo rather than git, so a clone cannot re-run
+this. `tests/unit/experiments/test_socket_symbol_gate.py` makes it a gate anyway:
+it asserts over the committed artifact and over
+`socket_symbol_gate_expected.json`, the reduction of a passing run written by
+``--write-expected``. Re-running here and committing a regressed artifact
+without regenerating that file fails the suite -- which is the point, since a
+silently regressed artifact reads exactly like a good one.
+
 Usage:
     PYTHONPATH=src python3 experiments/socket_symbol_gate.py
     PYTHONPATH=src python3 experiments/socket_symbol_gate.py --dumps-dir experiments/dumps/acquired
+    PYTHONPATH=src python3 experiments/socket_symbol_gate.py --write-expected
 
 Output:
     experiments/socket_symbol_gate.json
+    experiments/socket_symbol_gate_expected.json (only with --write-expected)
     Exit code 1 if any of the three socket symbols disagreed, any recovered
     socket-symbol value disagreed with ground truth, or any dump errored;
     0 otherwise. A ``modules`` disagreement is reported but does not affect
@@ -61,13 +83,26 @@ import time
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from _shared import utc_timestamp
 from run_plugin_coverage import DumpEntry, discover_dumps
 
 from pakunoda.config import PakunodaConfig
-from pakunoda.pipeline import SYNTHESIZED_SYMBOLS_KEY, Pipeline, PipelineResult
+from pakunoda.pipeline import (
+    KALLSYMS_PRE_MERGE_KEY,
+    SYMBOL_REFUSALS_KEY,
+    SYNTHESIZED_SYMBOLS_KEY,
+    Pipeline,
+    PipelineResult,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+#: The metadata maps narrowed by `_tracked_subset` hold addresses in two of
+#: three cases and refusal text in the third, so the narrowing is generic.
+_T = TypeVar("_T")
 
 #: The three symbols this gate holds to the reproduction premise. A
 #: disagreement on any of these fails the exit code.
@@ -88,6 +123,26 @@ TRACKED_SYMBOLS: tuple[str, ...] = (*GATED_SYMBOLS, MODULES_SYMBOL)
 _EXPERIMENTS_DIR = Path(__file__).resolve().parent
 DEFAULT_DUMPS_DIR = _EXPERIMENTS_DIR / "dumps" / "acquired"
 DEFAULT_OUTPUT = _EXPERIMENTS_DIR / "socket_symbol_gate.json"
+DEFAULT_EXPECTED_OUTPUT = _EXPERIMENTS_DIR / "socket_symbol_gate_expected.json"
+
+EXPECTED_NOTE = (
+    "What tests/unit/experiments/test_socket_symbol_gate.py holds socket_symbol_gate.json "
+    "to. Derived from a passing run by `socket_symbol_gate.py "
+    "--write-expected`, never edited by hand: it is a reduction of the "
+    "artifact, and hand-editing it to match a regression is the failure it "
+    "exists to prevent. The artifact is the evidence and this is the claim "
+    "about it, kept apart so a corpus change shows up as a diff in a 20-row "
+    "table rather than somewhere inside an 800-line report. Regenerating both "
+    "together is a deliberate act that a reviewer sees; regenerating only the "
+    "artifact fails the suite. min_reproduced is a floor rather than an "
+    "equality because a recovery learning to answer on one more dump is an "
+    "improvement, while one quietly falling back to abstention is the "
+    "regression a zero-disagreement gate cannot otherwise detect. It carries no "
+    "timestamp on purpose: a field that changes on every regeneration would "
+    "put a diff in this file whether or not the corpus moved, which is the "
+    "one "
+    "thing it exists not to do -- the artifact already records when it was run."
+)
 
 GATE_NOTE = (
     "Reproduction gate for the memory-content recovery of socket_file_ops, "
@@ -99,13 +154,20 @@ GATE_NOTE = (
     "the one case a reproduction gate cannot use. Compares the pre-merge "
     "synthesized address against kallsyms' own merged answer on every "
     "acquired dump, and against dwarf2json ground truth where available. "
-    "classify_symbol() documents the one case the two exposed fields cannot "
-    "fully separate: an emitted address equal to the synthesized one is "
-    "consistent with either a true reproduction or a merge fill (kallsyms "
-    "lacked the symbol, so the merge copied the synthesized value "
-    "verbatim). That case is resolved as 'reproduced' and flagged "
-    "'ambiguous_kallsyms_attribution', and its ground-truth check still "
-    "runs regardless of which bucket it landed in. Each dump also carries "
+    "Classification reads kallsyms' pre-merge address "
+    "(metadata.kallsyms_symbols_pre_merge), not the emitted one, so a "
+    "reproduction and a merge fill are separate verdicts -- 'reproduced' and "
+    "'recovered_new' -- rather than one equality the artifact had to flag "
+    "'ambiguous_kallsyms_attribution' because it could not tell them apart "
+    "(roadmap R24(c); before it, every verdict on debian-12-arm64, the one "
+    "dump whose kallsyms carries none of these symbols, compared the recovery "
+    "against a copy of its own answer). A dump whose synthesis block never ran "
+    "at all is 'not_attempted' rather than 'abstained'. Every abstention "
+    "carries the recovery's own recorded reason in its 'refusal' field "
+    "(metadata.symbol_refusals, roadmap R24(b)); that channel is deliberately "
+    "unfiltered, because the warning channel suppresses refusals about "
+    "symbols the caller already has and under this flag that is all of them. "
+    "Each dump also carries "
     "the pipeline's own 'Symbol base disagreement' warnings verbatim "
     "(base_disagreement_warnings) plus a cross_check_agrees_with_pipeline_"
     "warnings flag, an independent corroboration of this script's own "
@@ -197,19 +259,50 @@ def run_pipeline_safely(dump_path: Path) -> tuple[PipelineResult | None, str | N
         return None, f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
 
 
-def extract_pipeline_symbols(result: PipelineResult) -> tuple[dict[str, int], dict[str, int]]:
-    """Return (emitted addresses, pre-merge synthesized addresses), tracked names only."""
+@dataclass(frozen=True)
+class SymbolViews:
+    """The three views of one dump's tracked symbols the gate compares.
+
+    Named rather than returned as a tuple because the whole point of R24(c) is
+    that *emitted* and *kallsyms* are different things: the merge copies a
+    synthesized value into the emitted table wherever kallsyms had none, so a
+    comparison against ``emitted`` silently becomes a comparison against
+    ``synthesized`` itself on exactly the dumps that most need checking.
+    """
+
+    emitted: dict[str, int]
+    synthesized: dict[str, int]
+    kallsyms: dict[str, int]
+    refusals: dict[str, str]
+    recovery_ran: bool
+
+
+def extract_pipeline_symbols(result: PipelineResult) -> SymbolViews:
+    """Pull the emitted, synthesized and pre-merge kallsyms views out of a run.
+
+    ``recovery_ran`` distinguishes "the recovery looked and declined" from "the
+    recovery never ran", which look identical from the outside and have nothing
+    in common as findings. The pre-merge snapshot is the pipeline's own record
+    of having entered the synthesis block, so its presence is the signal.
+    """
     isf_symbols = (result.isf_json or {}).get("symbols", {})
     emitted = {
         name: isf_symbols[name]["address"]
         for name in TRACKED_SYMBOLS
         if name in isf_symbols and "address" in isf_symbols[name]
     }
-    synthesized_all = result.metadata.get(SYNTHESIZED_SYMBOLS_KEY, {})
-    synthesized = {
-        name: synthesized_all[name] for name in TRACKED_SYMBOLS if name in synthesized_all
-    }
-    return emitted, synthesized
+    return SymbolViews(
+        emitted=emitted,
+        synthesized=_tracked_subset(result.metadata.get(SYNTHESIZED_SYMBOLS_KEY, {})),
+        kallsyms=_tracked_subset(result.metadata.get(KALLSYMS_PRE_MERGE_KEY, {})),
+        refusals=_tracked_subset(result.metadata.get(SYMBOL_REFUSALS_KEY, {})),
+        recovery_ran=KALLSYMS_PRE_MERGE_KEY in result.metadata,
+    )
+
+
+def _tracked_subset(mapping: Mapping[str, _T]) -> dict[str, _T]:
+    """Narrow a pipeline metadata map to the symbols this gate reports on."""
+    return {name: mapping[name] for name in TRACKED_SYMBOLS if name in mapping}
 
 
 def extract_base_disagreement_warnings(result: PipelineResult) -> list[str]:
@@ -229,43 +322,62 @@ def _symbols_named_in_warnings(warnings: list[str]) -> set[str]:
     return {name for name in TRACKED_SYMBOLS if any(name in w for w in warnings)}
 
 
-def classify_symbol(isf_addr: int | None, synthesized_addr: int | None) -> tuple[str, bool]:
+def classify_symbol(
+    kallsyms_addr: int | None,
+    synthesized_addr: int | None,
+    *,
+    recovery_ran: bool,
+) -> str:
     """Classify a (dump, symbol) pair into one of the gate's five buckets.
 
-    Returns ``(bucket, ambiguous)``. The pipeline's merge only ever copies
-    *synthesized_addr* into the emitted table when kallsyms lacked the
-    symbol (kallsyms wins the merge otherwise), so an emitted address that
-    disagrees with the synthesized one proves kallsyms held a different
-    value: DISAGREED. When they agree, though, the two exposed fields alone
-    cannot tell "kallsyms held this and recovery matched it" apart from
-    "kallsyms lacked it and the merge copied recovery's value" -- both
-    produce the same equality. This resolves the tie as ``reproduced`` and
-    marks it *ambiguous*, rather than silently asserting which case it was.
+    *kallsyms_addr* is the address kallsyms held **before** the merge, not the
+    emitted one. That distinction is R24(c) and it is what makes this function
+    total. The earlier version read the emitted table, where a symbol kallsyms
+    never had shows the recovery's own answer copied in by the merge -- so a
+    ``reproduced`` verdict on such a dump compared the recovery against itself
+    and had to be flagged ``ambiguous_kallsyms_attribution`` rather than
+    resolved. On ``debian-12-arm64``, the one dump where kallsyms carries none
+    of these symbols, every verdict was that tautology. With the pre-merge
+    snapshot the ambiguity does not arise: the two cases it could not separate
+    are now ``reproduced`` and ``recovered_new``, and the flag is gone.
+
+    ``not_attempted`` is likewise a distinction the old buckets could not draw.
+    A dump whose synthesis block never ran -- no BTF, no ``init_task`` anchor --
+    produced an empty synthesized map and read as ``abstained``, which claims
+    the recovery looked and declined. It did not look.
     """
+    if not recovery_ran:
+        return "not_attempted"
     if synthesized_addr is None:
-        return ("abstained" if isf_addr is not None else "still_missing"), False
-    if isf_addr is None:
-        # Unreachable under the pipeline's current merge semantics (the merge
-        # always fills a name absent from kallsyms), kept as a safe fallback.
-        return "recovered_new", False
-    if isf_addr != synthesized_addr:
-        return "DISAGREED", False
-    return "reproduced", True
+        return "abstained" if kallsyms_addr is not None else "still_missing"
+    if kallsyms_addr is None:
+        return "recovered_new"
+    return "reproduced" if kallsyms_addr == synthesized_addr else "DISAGREED"
 
 
 def build_symbol_record(
-    isf_addr: int | None, synthesized_addr: int | None, gt_addr: int | None
+    name: str, views: SymbolViews, gt_addr: int | None
 ) -> dict[str, Any]:
-    """Build one symbol's classification record for the JSON artifact."""
-    bucket, ambiguous = classify_symbol(isf_addr, synthesized_addr)
+    """Build one symbol's classification record for the JSON artifact.
+
+    ``emitted_address`` is kept alongside the pre-merge ``kallsyms_address``
+    even though nothing classifies on it any more: where the two differ, the
+    merge rule this gate used to depend on did not hold, and a reader should be
+    able to see that rather than infer it. ``refusal`` is the recorded cause of
+    an abstention, which before R24(b) no artifact carried.
+    """
+    kallsyms_addr = views.kallsyms.get(name)
+    synthesized_addr = views.synthesized.get(name)
     record: dict[str, Any] = {
-        "kallsyms_address": _hex_or_none(isf_addr),
+        "kallsyms_address": _hex_or_none(kallsyms_addr),
+        "emitted_address": _hex_or_none(views.emitted.get(name)),
         "synthesized_address": _hex_or_none(synthesized_addr),
         "gt_address": _hex_or_none(gt_addr),
-        "classification": bucket,
+        "classification": classify_symbol(
+            kallsyms_addr, synthesized_addr, recovery_ran=views.recovery_ran,
+        ),
+        "refusal": views.refusals.get(name),
     }
-    if ambiguous:
-        record["ambiguous_kallsyms_attribution"] = True
     if synthesized_addr is not None and gt_addr is not None:
         record["matches_gt"] = synthesized_addr == gt_addr
     return record
@@ -291,10 +403,11 @@ def build_dump_record(
         return record
     record["pipeline_success"] = result.success
     record["pipeline_errors"] = list(result.errors)
-    emitted, synthesized = extract_pipeline_symbols(result)
+    views = extract_pipeline_symbols(result)
     gt = load_gt_symbol_addresses(dump.gt_path)
+    record["recovery_ran"] = views.recovery_ran
     record["symbols"] = {
-        name: build_symbol_record(emitted.get(name), synthesized.get(name), gt.get(name))
+        name: build_symbol_record(name, views, gt.get(name))
         for name in TRACKED_SYMBOLS
     }
     base_warnings = extract_base_disagreement_warnings(result)
@@ -346,6 +459,24 @@ def _record_symbol_outcome(
         gt_mismatches.append(f"{dump_id}/{name}")
 
 
+def _collect_abstentions(dumps: dict[str, Any]) -> dict[str, str | None]:
+    """Map every ``dump_id/symbol`` that abstained to the reason it gave.
+
+    An abstention is the gate's most informative non-failure and used to be its
+    least legible: the artifact recorded that a recovery declined and nothing
+    about why, so the only way to read seven of them was to guess. A ``None``
+    here is now itself a defect -- it means a refusal path exists that does not
+    report through `_report_refusal`.
+    """
+    return {
+        f"{dump_id}/{name}": sym["refusal"]
+        for dump_id, record in sorted(dumps.items())
+        if not record.get("error")
+        for name, sym in sorted(record["symbols"].items())
+        if sym["classification"] == "abstained"
+    }
+
+
 def summarize(dumps: dict[str, Any]) -> dict[str, Any]:
     """Aggregate per-symbol bucket counts and list the gate-failure rows.
 
@@ -378,6 +509,7 @@ def summarize(dumps: dict[str, Any]) -> dict[str, Any]:
                 else (disagreed, gt_mismatches)
             )
             _record_symbol_outcome(dump_id, name, sym, *targets)
+    abstentions = _collect_abstentions(dumps)
     return {
         "counts_by_symbol": counts,
         "disagreed": disagreed,
@@ -386,6 +518,10 @@ def summarize(dumps: dict[str, Any]) -> dict[str, Any]:
         "modules_gt_mismatches": modules_gt_mismatches,
         "cross_check_failures": cross_check_failures,
         "errored_dumps": errored,
+        "abstentions": abstentions,
+        "abstentions_without_recorded_cause": [
+            key for key, refusal in abstentions.items() if refusal is None
+        ],
     }
 
 
@@ -428,6 +564,49 @@ def build_report(dumps: dict[str, Any], summary: dict[str, Any]) -> dict[str, An
     }
 
 
+def build_expectations(report: dict[str, Any]) -> dict[str, Any]:
+    """Reduce a passing gate report to the claim the pytest gate asserts.
+
+    Only the parts a regression would move: which dumps were measured, what
+    each said about each symbol, and how much reproducing evidence the gated
+    symbols carry. Addresses are deliberately absent -- they are dump-specific
+    and already checked against ground truth inside the artifact, and pinning
+    them here would make every unrelated corpus change look like a failure.
+    """
+    counts = report["summary"]["counts_by_symbol"]
+    return {
+        "note": EXPECTED_NOTE,
+        "symbols_gated": list(report["symbols_gated"]),
+        "min_reproduced": {
+            name: counts[name].get("reproduced", 0) for name in GATED_SYMBOLS
+        },
+        "classifications": {
+            dump_id: {
+                name: record["symbols"][name]["classification"]
+                for name in TRACKED_SYMBOLS
+            }
+            for dump_id, record in report["dumps"].items()
+        },
+    }
+
+
+def write_expectations(report: dict[str, Any], path: Path) -> None:
+    """Write the expectation file, refusing to enshrine a failing run.
+
+    A gate whose expectations were regenerated from its own regression passes
+    forever and means nothing, and that is an easy mistake to make by reflex
+    after a red test. The refusal is the point.
+    """
+    if report["summary"]["errored_dumps"] or report["summary"]["disagreed"]:
+        raise SystemExit(
+            "refusing to write expectations from a failing run: "
+            f"disagreed={report['summary']['disagreed']} "
+            f"errored={report['summary']['errored_dumps']}"
+        )
+    expectations = build_expectations(report)
+    path.write_text(json.dumps(expectations, indent=2, sort_keys=True), encoding="utf-8")
+
+
 def report_exit_code(summary: dict[str, Any]) -> int:
     """Non-zero when the three socket symbols disagreed, mismatched GT, or a dump errored.
 
@@ -456,6 +635,16 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dumps-dir", type=Path, default=DEFAULT_DUMPS_DIR)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument(
+        "--write-expected",
+        action="store_true",
+        help=(
+            "also rewrite socket_symbol_gate_expected.json, the claim the "
+            "pytest gate asserts about this artifact. Off by default: "
+            "regenerating it is how a regression gets enshrined, so it has to "
+            "be asked for."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -471,6 +660,9 @@ def main() -> int:
 
     args.output.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
     print(f"\nWrote {args.output}")
+    if args.write_expected:
+        write_expectations(report, DEFAULT_EXPECTED_OUTPUT)
+        print(f"Wrote {DEFAULT_EXPECTED_OUTPUT}")
     print_summary_table(dumps, summary)
     return report_exit_code(summary)
 

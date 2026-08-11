@@ -65,6 +65,26 @@ NET_NAMESPACE_LIST_UNREACHABLE_WARNING = (
     "first socket they find without this symbol."
 )
 
+#: Recorded when the walk could not even be attempted, for want of `init_net`.
+#:
+#: The sentinel is not searched for -- it is the one image-resident node on
+#: `init_net`'s own ring, reached by walking -- so `init_net` is a hard
+#: precondition rather than a convenience, and `recover_net_namespace_list` is
+#: never called without it. That is why this message lives here but is emitted
+#: by the caller: the refusal belongs to this family, and the decision belongs
+#: to whoever holds the anchor.
+#:
+#: It exists because the unentered branch used to say nothing at all. Seven of
+#: the twenty corpus dumps abstained on `net_namespace_list` with no recorded
+#: cause -- the largest unexplained group in the first instrumented run -- and
+#: an unentered branch reads exactly like a recovery that looked and declined.
+NET_NAMESPACE_LIST_NO_ANCHOR_WARNING = (
+    "'net_namespace_list' was not attempted: it is identified as the one "
+    "kernel-image-resident node on init_net's namespace ring, and init_net "
+    "itself could not be recovered from init_task.nsproxy->net_ns, so there "
+    "was no ring to walk. Vol3 sockstat will report no sockets."
+)
+
 #: Recorded when the ring was walked but the sentinel was not singled out.
 #:
 #: The wording has to say *withheld*, not absent: the walk succeeded and the

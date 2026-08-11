@@ -11,35 +11,41 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff82e36730",
           "gt_address": "0xffffffff82e36730",
           "kallsyms_address": "0xffffffff82e36730",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
           "synthesized_address": null
         },
         "net_namespace_list": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff82f424b0",
           "gt_address": "0xffffffff82f424b0",
           "kallsyms_address": "0xffffffff82f424b0",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff82f424b0"
         },
         "socket_file_ops": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff820f4880",
           "gt_address": "0xffffffff820f4880",
           "kallsyms_address": "0xffffffff820f4880",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff820f4880"
         },
         "sockfs_dentry_operations": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff820f46c0",
           "gt_address": "0xffffffff820f46c0",
           "kallsyms_address": "0xffffffff820f46c0",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff820f46c0"
         }
       }
@@ -55,33 +61,40 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff83246280",
           "gt_address": "0xffffffff83246280",
           "kallsyms_address": "0xffffffff83246280",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
           "synthesized_address": null
         },
         "net_namespace_list": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff83324e30",
           "gt_address": "0xffffffff83324e30",
           "kallsyms_address": "0xffffffff83324e30",
+          "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
           "synthesized_address": null
         },
         "socket_file_ops": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff821de220",
           "gt_address": "0xffffffff821de220",
           "kallsyms_address": "0xffffffff821de220",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff821de220"
         },
         "sockfs_dentry_operations": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff821ddf40",
           "gt_address": "0xffffffff821ddf40",
           "kallsyms_address": "0xffffffff821ddf40",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff821ddf40"
         }
       }
@@ -97,29 +110,38 @@
       "gt_available": false,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff83934380",
           "gt_address": null,
           "kallsyms_address": "0xffffffff83934380",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
           "synthesized_address": null
         },
         "net_namespace_list": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff83a514f0",
           "gt_address": null,
           "kallsyms_address": "0xffffffff83a514f0",
+          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
           "synthesized_address": null
         },
         "socket_file_ops": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff82860fe0",
           "gt_address": null,
           "kallsyms_address": "0xffffffff82860fe0",
+          "refusal": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
           "synthesized_address": null
         },
         "sockfs_dentry_operations": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff82860d00",
           "gt_address": null,
           "kallsyms_address": "0xffffffff82860d00",
+          "refusal": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
           "synthesized_address": null
         }
       }
@@ -133,29 +155,38 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": false,
       "symbols": {
         "modules": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff81c619d0",
           "gt_address": "0xffffffff81c619d0",
-          "kallsyms_address": "0xffffffff81c619d0",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "net_namespace_list": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff81d172c0",
           "gt_address": "0xffffffff81d172c0",
-          "kallsyms_address": "0xffffffff81d172c0",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "socket_file_ops": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff8189dc40",
           "gt_address": "0xffffffff8189dc40",
-          "kallsyms_address": "0xffffffff8189dc40",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "sockfs_dentry_operations": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff8189db00",
           "gt_address": "0xffffffff8189db00",
-          "kallsyms_address": "0xffffffff8189db00",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         }
       }
@@ -169,29 +200,38 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": false,
       "symbols": {
         "modules": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff8205d830",
           "gt_address": "0xffffffff8205d830",
-          "kallsyms_address": "0xffffffff8205d830",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "net_namespace_list": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff820c7c70",
           "gt_address": "0xffffffff820c7c70",
-          "kallsyms_address": "0xffffffff820c7c70",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "socket_file_ops": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff81c8e820",
           "gt_address": "0xffffffff81c8e820",
-          "kallsyms_address": "0xffffffff81c8e820",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "sockfs_dentry_operations": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff81c8e6c0",
           "gt_address": "0xffffffff81c8e6c0",
-          "kallsyms_address": "0xffffffff81c8e6c0",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         }
       }
@@ -207,36 +247,42 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "DISAGREED",
+          "emitted_address": "0xffffffff82716b20",
           "gt_address": "0xffffffff82716b20",
           "kallsyms_address": "0xffffffff82716b20",
           "matches_gt": false,
+          "refusal": null,
           "synthesized_address": "0xffffffff8287cb60"
         },
         "net_namespace_list": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff8281b6d0",
           "gt_address": "0xffffffff8281b6d0",
           "kallsyms_address": "0xffffffff8281b6d0",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff8281b6d0"
         },
         "socket_file_ops": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff81ec9a60",
           "gt_address": "0xffffffff81ec9a60",
           "kallsyms_address": "0xffffffff81ec9a60",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff81ec9a60"
         },
         "sockfs_dentry_operations": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff81ec9900",
           "gt_address": "0xffffffff81ec9900",
           "kallsyms_address": "0xffffffff81ec9900",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff81ec9900"
         }
       }
@@ -252,29 +298,38 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff82b273e0",
           "gt_address": "0xffffffff82b273e0",
           "kallsyms_address": "0xffffffff82b273e0",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
           "synthesized_address": null
         },
         "net_namespace_list": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff82bdff70",
           "gt_address": "0xffffffff82bdff70",
           "kallsyms_address": "0xffffffff82bdff70",
+          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
           "synthesized_address": null
         },
         "socket_file_ops": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff820f6ae0",
           "gt_address": "0xffffffff820f6ae0",
           "kallsyms_address": "0xffffffff820f6ae0",
+          "refusal": "'socket_file_ops' was withheld, not merely absent: the 11 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
           "synthesized_address": null
         },
         "sockfs_dentry_operations": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff820f6800",
           "gt_address": "0xffffffff820f6800",
           "kallsyms_address": "0xffffffff820f6800",
+          "refusal": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
           "synthesized_address": null
         }
       }
@@ -288,37 +343,42 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
-          "ambiguous_kallsyms_attribution": true,
-          "classification": "reproduced",
+          "classification": "recovered_new",
+          "emitted_address": "0xffff8000098ac610",
           "gt_address": "0xffff8000098ac610",
-          "kallsyms_address": "0xffff8000098ac610",
+          "kallsyms_address": null,
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffff8000098ac610"
         },
         "net_namespace_list": {
-          "ambiguous_kallsyms_attribution": true,
-          "classification": "reproduced",
+          "classification": "recovered_new",
+          "emitted_address": "0xffff800009998038",
           "gt_address": "0xffff800009998038",
-          "kallsyms_address": "0xffff800009998038",
+          "kallsyms_address": null,
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffff800009998038"
         },
         "socket_file_ops": {
-          "ambiguous_kallsyms_attribution": true,
-          "classification": "reproduced",
+          "classification": "recovered_new",
+          "emitted_address": "0xffff800008d01f80",
           "gt_address": "0xffff800008d01f80",
-          "kallsyms_address": "0xffff800008d01f80",
+          "kallsyms_address": null,
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffff800008d01f80"
         },
         "sockfs_dentry_operations": {
-          "ambiguous_kallsyms_attribution": true,
-          "classification": "reproduced",
+          "classification": "recovered_new",
+          "emitted_address": "0xffff800008d02280",
           "gt_address": "0xffff800008d02280",
-          "kallsyms_address": "0xffff800008d02280",
+          "kallsyms_address": null,
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffff800008d02280"
         }
       }
@@ -332,35 +392,41 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffff800082e19640",
           "gt_address": "0xffff800082e19640",
           "kallsyms_address": "0xffff800082e19640",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffff800082e19640"
         },
         "net_namespace_list": {
           "classification": "abstained",
+          "emitted_address": "0xffff800083073620",
           "gt_address": "0xffff800083073620",
           "kallsyms_address": "0xffff800083073620",
+          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
           "synthesized_address": null
         },
         "socket_file_ops": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffff8000815aab00",
           "gt_address": "0xffff8000815aab00",
           "kallsyms_address": "0xffff8000815aab00",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffff8000815aab00"
         },
         "sockfs_dentry_operations": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffff8000815aafc0",
           "gt_address": "0xffff8000815aafc0",
           "kallsyms_address": "0xffff8000815aafc0",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffff8000815aafc0"
         }
       }
@@ -376,30 +442,39 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "DISAGREED",
+          "emitted_address": "0xffffffff8359b660",
           "gt_address": "0xffffffff8359b660",
           "kallsyms_address": "0xffffffff8359b660",
           "matches_gt": false,
+          "refusal": null,
           "synthesized_address": "0xffffffff936b1600"
         },
         "net_namespace_list": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff836a50b0",
           "gt_address": "0xffffffff836a50b0",
           "kallsyms_address": "0xffffffff836a50b0",
+          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
           "synthesized_address": null
         },
         "socket_file_ops": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff8265eb60",
           "gt_address": "0xffffffff8265eb60",
           "kallsyms_address": "0xffffffff8265eb60",
+          "refusal": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
           "synthesized_address": null
         },
         "sockfs_dentry_operations": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff8265e880",
           "gt_address": "0xffffffff8265e880",
           "kallsyms_address": "0xffffffff8265e880",
+          "refusal": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
           "synthesized_address": null
         }
       }
@@ -416,29 +491,38 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff835c4fc0",
           "gt_address": "0xffffffff835c4fc0",
           "kallsyms_address": "0xffffffff835c4fc0",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
           "synthesized_address": null
         },
         "net_namespace_list": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff8378d530",
           "gt_address": "0xffffffff8378d530",
           "kallsyms_address": "0xffffffff8378d530",
+          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
           "synthesized_address": null
         },
         "socket_file_ops": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff826763a0",
           "gt_address": "0xffffffff826763a0",
           "kallsyms_address": "0xffffffff826763a0",
+          "refusal": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
           "synthesized_address": null
         },
         "sockfs_dentry_operations": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff826760c0",
           "gt_address": "0xffffffff826760c0",
           "kallsyms_address": "0xffffffff826760c0",
+          "refusal": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
           "synthesized_address": null
         }
       }
@@ -454,31 +538,38 @@
       "gt_available": false,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "DISAGREED",
+          "emitted_address": "0xffffffff82faf3e0",
           "gt_address": null,
           "kallsyms_address": "0xffffffff82faf3e0",
+          "refusal": null,
           "synthesized_address": "0xffffffff830de1c0"
         },
         "net_namespace_list": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff83072ff0",
           "gt_address": null,
           "kallsyms_address": "0xffffffff83072ff0",
+          "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
           "synthesized_address": null
         },
         "socket_file_ops": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff821f6aa0",
           "gt_address": null,
           "kallsyms_address": "0xffffffff821f6aa0",
+          "refusal": null,
           "synthesized_address": "0xffffffff821f6aa0"
         },
         "sockfs_dentry_operations": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff821f67c0",
           "gt_address": null,
           "kallsyms_address": "0xffffffff821f67c0",
+          "refusal": null,
           "synthesized_address": "0xffffffff821f67c0"
         }
       }
@@ -495,31 +586,38 @@
       "gt_available": false,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff833bace0",
           "gt_address": null,
           "kallsyms_address": "0xffffffff833bace0",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
           "synthesized_address": null
         },
         "net_namespace_list": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff83494fd0",
           "gt_address": null,
           "kallsyms_address": "0xffffffff83494fd0",
+          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
           "synthesized_address": null
         },
         "socket_file_ops": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff82428c60",
           "gt_address": null,
           "kallsyms_address": "0xffffffff82428c60",
+          "refusal": null,
           "synthesized_address": "0xffffffff82428c60"
         },
         "sockfs_dentry_operations": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff82428980",
           "gt_address": null,
           "kallsyms_address": "0xffffffff82428980",
+          "refusal": null,
           "synthesized_address": "0xffffffff82428980"
         }
       }
@@ -535,33 +633,40 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff83246200",
           "gt_address": "0xffffffff83246200",
           "kallsyms_address": "0xffffffff83246200",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
           "synthesized_address": null
         },
         "net_namespace_list": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff83324d30",
           "gt_address": "0xffffffff83324d30",
           "kallsyms_address": "0xffffffff83324d30",
+          "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
           "synthesized_address": null
         },
         "socket_file_ops": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff821dd0a0",
           "gt_address": "0xffffffff821dd0a0",
           "kallsyms_address": "0xffffffff821dd0a0",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff821dd0a0"
         },
         "sockfs_dentry_operations": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff821dcdc0",
           "gt_address": "0xffffffff821dcdc0",
           "kallsyms_address": "0xffffffff821dcdc0",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff821dcdc0"
         }
       }
@@ -575,29 +680,38 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": false,
       "symbols": {
         "modules": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff824eaf30",
           "gt_address": "0xffffffff824eaf30",
-          "kallsyms_address": "0xffffffff824eaf30",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "net_namespace_list": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff825e6880",
           "gt_address": "0xffffffff825e6880",
-          "kallsyms_address": "0xffffffff825e6880",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "socket_file_ops": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff81f0fae0",
           "gt_address": "0xffffffff81f0fae0",
-          "kallsyms_address": "0xffffffff81f0fae0",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "sockfs_dentry_operations": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff81f0f980",
           "gt_address": "0xffffffff81f0f980",
-          "kallsyms_address": "0xffffffff81f0f980",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         }
       }
@@ -613,36 +727,42 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "DISAGREED",
+          "emitted_address": "0xffffffff82abe200",
           "gt_address": "0xffffffff82abe200",
           "kallsyms_address": "0xffffffff82abe200",
           "matches_gt": false,
+          "refusal": null,
           "synthesized_address": "0xffffffff82bddc90"
         },
         "net_namespace_list": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff82be3a10",
           "gt_address": "0xffffffff82be3a10",
           "kallsyms_address": "0xffffffff82be3a10",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff82be3a10"
         },
         "socket_file_ops": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff821228e0",
           "gt_address": "0xffffffff821228e0",
           "kallsyms_address": "0xffffffff821228e0",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff821228e0"
         },
         "sockfs_dentry_operations": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff82122780",
           "gt_address": "0xffffffff82122780",
           "kallsyms_address": "0xffffffff82122780",
           "matches_gt": true,
+          "refusal": null,
           "synthesized_address": "0xffffffff82122780"
         }
       }
@@ -658,32 +778,38 @@
       "gt_available": false,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "DISAGREED",
+          "emitted_address": "0xffffffff82fceb80",
           "gt_address": null,
           "kallsyms_address": "0xffffffff82fceb80",
+          "refusal": null,
           "synthesized_address": "0xffffffff831a46f0"
         },
         "net_namespace_list": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff831abb70",
           "gt_address": null,
           "kallsyms_address": "0xffffffff831abb70",
+          "refusal": null,
           "synthesized_address": "0xffffffff831abb70"
         },
         "socket_file_ops": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff82333ce0",
           "gt_address": null,
           "kallsyms_address": "0xffffffff82333ce0",
+          "refusal": null,
           "synthesized_address": "0xffffffff82333ce0"
         },
         "sockfs_dentry_operations": {
-          "ambiguous_kallsyms_attribution": true,
           "classification": "reproduced",
+          "emitted_address": "0xffffffff82333a00",
           "gt_address": null,
           "kallsyms_address": "0xffffffff82333a00",
+          "refusal": null,
           "synthesized_address": "0xffffffff82333a00"
         }
       }
@@ -697,29 +823,38 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": false,
       "symbols": {
         "modules": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffff80000a9ade28",
           "gt_address": "0xffff80000a9ade28",
-          "kallsyms_address": "0xffff80000a9ade28",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "net_namespace_list": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffff80000ac56438",
           "gt_address": "0xffff80000ac56438",
-          "kallsyms_address": "0xffff80000ac56438",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "socket_file_ops": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffff80000939bc00",
           "gt_address": "0xffff80000939bc00",
-          "kallsyms_address": "0xffff80000939bc00",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "sockfs_dentry_operations": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffff80000939bf00",
           "gt_address": "0xffff80000939bf00",
-          "kallsyms_address": "0xffff80000939bf00",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         }
       }
@@ -733,29 +868,38 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": false,
       "symbols": {
         "modules": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffff80008345d530",
           "gt_address": "0xffff80008345d530",
-          "kallsyms_address": "0xffff80008345d530",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "net_namespace_list": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffff800083780378",
           "gt_address": "0xffff800083780378",
-          "kallsyms_address": "0xffff800083780378",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "socket_file_ops": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffff800081a27800",
           "gt_address": "0xffff800081a27800",
-          "kallsyms_address": "0xffff800081a27800",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         },
         "sockfs_dentry_operations": {
-          "classification": "abstained",
+          "classification": "not_attempted",
+          "emitted_address": "0xffff800081a27cc0",
           "gt_address": "0xffff800081a27cc0",
-          "kallsyms_address": "0xffff800081a27cc0",
+          "kallsyms_address": null,
+          "refusal": null,
           "synthesized_address": null
         }
       }
@@ -769,54 +913,102 @@
       "gt_available": true,
       "pipeline_errors": [],
       "pipeline_success": true,
+      "recovery_ran": true,
       "symbols": {
         "modules": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff837ddb80",
           "gt_address": "0xffffffff837ddb80",
           "kallsyms_address": "0xffffffff837ddb80",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
           "synthesized_address": null
         },
         "net_namespace_list": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff839a76f0",
           "gt_address": "0xffffffff839a76f0",
           "kallsyms_address": "0xffffffff839a76f0",
+          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
           "synthesized_address": null
         },
         "socket_file_ops": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff827711a0",
           "gt_address": "0xffffffff827711a0",
           "kallsyms_address": "0xffffffff827711a0",
+          "refusal": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
           "synthesized_address": null
         },
         "sockfs_dentry_operations": {
           "classification": "abstained",
+          "emitted_address": "0xffffffff82770ec0",
           "gt_address": "0xffffffff82770ec0",
           "kallsyms_address": "0xffffffff82770ec0",
+          "refusal": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
           "synthesized_address": null
         }
       }
     }
   },
-  "generated": "2026-08-09T19:20:49.420797+00:00",
-  "note": "Reproduction gate for the memory-content recovery of socket_file_ops, sockfs_dentry_operations, and net_namespace_list (src/pakunoda/recovery/fingerprints.py, list_sentinels.py), run with PakunodaConfig(verify_data_symbol_recovery=True) so the recoveries execute even on dumps whose kallsyms already has the answer -- without that flag they only run when kallsyms is missing the symbol, which is the one case a reproduction gate cannot use. Compares the pre-merge synthesized address against kallsyms' own merged answer on every acquired dump, and against dwarf2json ground truth where available. classify_symbol() documents the one case the two exposed fields cannot fully separate: an emitted address equal to the synthesized one is consistent with either a true reproduction or a merge fill (kallsyms lacked the symbol, so the merge copied the synthesized value verbatim). That case is resolved as 'reproduced' and flagged 'ambiguous_kallsyms_attribution', and its ground-truth check still runs regardless of which bucket it landed in. Each dump also carries the pipeline's own 'Symbol base disagreement' warnings verbatim (base_disagreement_warnings) plus a cross_check_agrees_with_pipeline_warnings flag, an independent corroboration of this script's own DISAGREED calls. A fourth symbol, modules, rides along for visibility into the page-table-walker recovery's blast radius across the corpus; it belongs to different work and is reported but never fails the exit code -- only socket_file_ops, sockfs_dentry_operations, and net_namespace_list do.",
+  "generated": "2026-08-10T22:00:45.487276+00:00",
+  "note": "Reproduction gate for the memory-content recovery of socket_file_ops, sockfs_dentry_operations, and net_namespace_list (src/pakunoda/recovery/fingerprints.py, list_sentinels.py), run with PakunodaConfig(verify_data_symbol_recovery=True) so the recoveries execute even on dumps whose kallsyms already has the answer -- without that flag they only run when kallsyms is missing the symbol, which is the one case a reproduction gate cannot use. Compares the pre-merge synthesized address against kallsyms' own merged answer on every acquired dump, and against dwarf2json ground truth where available. Classification reads kallsyms' pre-merge address (metadata.kallsyms_symbols_pre_merge), not the emitted one, so a reproduction and a merge fill are separate verdicts -- 'reproduced' and 'recovered_new' -- rather than one equality the artifact had to flag 'ambiguous_kallsyms_attribution' because it could not tell them apart (roadmap R24(c); before it, every verdict on debian-12-arm64, the one dump whose kallsyms carries none of these symbols, compared the recovery against a copy of its own answer). A dump whose synthesis block never ran at all is 'not_attempted' rather than 'abstained'. Every abstention carries the recovery's own recorded reason in its 'refusal' field (metadata.symbol_refusals, roadmap R24(b)); that channel is deliberately unfiltered, because the warning channel suppresses refusals about symbols the caller already has and under this flag that is all of them. Each dump also carries the pipeline's own 'Symbol base disagreement' warnings verbatim (base_disagreement_warnings) plus a cross_check_agrees_with_pipeline_warnings flag, an independent corroboration of this script's own DISAGREED calls. A fourth symbol, modules, rides along for visibility into the page-table-walker recovery's blast radius across the corpus; it belongs to different work and is reported but never fails the exit code -- only socket_file_ops, sockfs_dentry_operations, and net_namespace_list do.",
   "summary": {
+    "abstentions": {
+      "alma-8_4.18.0-553.16.1.el8_10/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
+      "alma-9_5.14.0-427.el9/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
+      "alma-9_5.14.0-427.el9/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
+      "arch_6.19.10-arch1-1/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
+      "arch_6.19.10-arch1-1/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
+      "arch_6.19.10-arch1-1/socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
+      "arch_6.19.10-arch1-1/sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
+      "debian-12_6.1.0-28-amd64/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
+      "debian-12_6.1.0-28-amd64/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
+      "debian-12_6.1.0-28-amd64/socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 11 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
+      "debian-12_6.1.0-28-amd64/sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
+      "fedora-40_6.8.5-301.fc40.aarch64/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
+      "fedora-40_6.8.5-301.fc40.x86_64/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
+      "fedora-40_6.8.5-301.fc40.x86_64/socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
+      "fedora-40_6.8.5-301.fc40.x86_64/sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
+      "fedora-41_6.11.4-301.fc41.x86_64/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
+      "fedora-41_6.11.4-301.fc41.x86_64/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
+      "fedora-41_6.11.4-301.fc41.x86_64/socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
+      "fedora-41_6.11.4-301.fc41.x86_64/sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
+      "opensuse-leap-15.6_6.4.0-150600.23-default/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
+      "opensuse-tumbleweed_6.14.0-1-default/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
+      "opensuse-tumbleweed_6.14.0-1-default/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
+      "rocky-9_5.14.0-427.el9/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
+      "rocky-9_5.14.0-427.el9/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
+      "ubuntu-24.04_6.8.0-52-generic/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
+      "ubuntu-24.04_6.8.0-52-generic/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
+      "ubuntu-24.04_6.8.0-52-generic/socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
+      "ubuntu-24.04_6.8.0-52-generic/sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name."
+    },
+    "abstentions_without_recorded_cause": [],
     "counts_by_symbol": {
       "modules": {
         "DISAGREED": 5,
-        "abstained": 13,
-        "reproduced": 2
+        "abstained": 8,
+        "not_attempted": 5,
+        "recovered_new": 1,
+        "reproduced": 1
       },
       "net_namespace_list": {
-        "abstained": 15,
-        "reproduced": 5
+        "abstained": 10,
+        "not_attempted": 5,
+        "recovered_new": 1,
+        "reproduced": 4
       },
       "socket_file_ops": {
-        "abstained": 10,
-        "reproduced": 10
+        "abstained": 5,
+        "not_attempted": 5,
+        "recovered_new": 1,
+        "reproduced": 9
       },
       "sockfs_dentry_operations": {
-        "abstained": 10,
-        "reproduced": 10
+        "abstained": 5,
+        "not_attempted": 5,
+        "recovered_new": 1,
+        "reproduced": 9
       }
     },
     "cross_check_failures": [],

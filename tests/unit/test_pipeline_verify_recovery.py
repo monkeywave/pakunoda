@@ -20,11 +20,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
+import pytest
+
 from pakunoda.config import PakunodaConfig
 from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.init_task import InitTaskResult
-from pakunoda.pipeline import SYNTHESIZED_SYMBOLS_KEY, Pipeline, PipelineResult
+from pakunoda.pipeline import (
+    KALLSYMS_PRE_MERGE_KEY,
+    SYMBOL_REFUSALS_KEY,
+    SYNTHESIZED_SYMBOLS_KEY,
+    Pipeline,
+    PipelineResult,
+)
 from tests.conftest import (
     banner_result,
     btf_result,
@@ -45,6 +53,12 @@ _INIT_TASK = 0xFFFF_FFFF_8200_0000
 #: has something to report.
 _RECOVERED_MODULES = 0xFFFF_FFFF_8300_0000
 _KALLSYMS_MODULES = 0xFFFF_FFFF_8400_0000
+
+#: A refusal the stubbed synthesis makes about a symbol kallsyms already has.
+#: That combination is the one the warning channel is built to suppress, so it
+#: is the only one that can prove the diagnostic channel is independent.
+_REFUSED_SYMBOL = "socket_file_ops"
+_REFUSAL_TEXT = "'socket_file_ops' was refused: no candidate cleared threshold."
 
 
 def _complete_kallsyms_table() -> dict[str, int]:
@@ -71,9 +85,12 @@ class _RecordingSynthesis:
         self,
         *_args: Any,
         needed: Collection[str] | None = None,
+        refusal_sink: dict[str, str] | None = None,
         **_kwargs: Any,
     ) -> dict[str, int]:
         self.calls.append(needed)
+        if refusal_sink is not None:
+            refusal_sink[_REFUSED_SYMBOL] = _REFUSAL_TEXT
         return {"modules": _RECOVERED_MODULES}
 
 
@@ -124,6 +141,18 @@ def _run(*, verify: bool, symbols: dict[str, int]) -> tuple[
     return result, synthesis, mock_anchor, mock_generator
 
 
+@pytest.fixture(scope="module")
+def verified() -> tuple[PipelineResult, _RecordingSynthesis, Any, Any]:
+    """One verification run over a kallsyms table that leaves nothing missing.
+
+    Module-scoped because six tests assert on different facets of the same run
+    and the setup literal was becoming the thing repeated rather than the
+    assertion. Every consumer only reads, so sharing is safe; the two tests
+    that need a *different* table build their own.
+    """
+    return _run(verify=True, symbols=_complete_kallsyms_table())
+
+
 class TestDefaultBehaviourIsUnchanged:
     """Off by default, and off means exactly what it meant before the flag."""
 
@@ -161,39 +190,37 @@ class TestDefaultBehaviourIsUnchanged:
 class TestVerifyLiftsBothGates:
     """One gate is not enough: the anchor and the synthesis are separate."""
 
-    def test_recovery_runs_even_with_nothing_missing(self) -> None:
-        _, synthesis, _, _ = _run(verify=True, symbols=_complete_kallsyms_table())
+    def test_recovery_runs_even_with_nothing_missing(self, verified: Any) -> None:
+        _, synthesis, _, _ = verified
         assert len(synthesis.calls) == 1
         assert synthesis.calls[0] == set()
 
-    def test_the_init_task_anchor_is_computed_anyway(self) -> None:
+    def test_the_init_task_anchor_is_computed_anyway(self, verified: Any) -> None:
         """Without this the recoveries have nothing to anchor on and never run.
 
         This is the half that made the flag's first draft useless: lifting the
         `needed` gate alone left the block behind `init_task_result is not
         None`, which is populated only when kallsyms lacks `init_task`.
         """
-        _, _, anchor, _ = _run(verify=True, symbols=_complete_kallsyms_table())
+        _, _, anchor, _ = verified
         assert anchor.called
 
-    def test_kallsyms_still_wins_the_merge(self) -> None:
+    def test_kallsyms_still_wins_the_merge(self, verified: Any) -> None:
         """Verifying must not let the recovery overwrite a known-good symbol."""
-        _, _, _, generator = _run(
-            verify=True, symbols=_complete_kallsyms_table(),
-        )
+        _, _, _, generator = verified
         emitted = generator.call_args.kwargs["symbols"]
         assert emitted["modules"] == _KALLSYMS_MODULES
 
-    def test_the_recovered_value_is_still_observable(self) -> None:
+    def test_the_recovered_value_is_still_observable(self, verified: Any) -> None:
         """Losing the merge must not mean vanishing without trace."""
-        result, _, _, _ = _run(verify=True, symbols=_complete_kallsyms_table())
+        result, _, _, _ = verified
         assert result.metadata[SYNTHESIZED_SYMBOLS_KEY] == {
             "modules": _RECOVERED_MODULES,
         }
 
-    def test_the_disagreement_is_reported(self) -> None:
+    def test_the_disagreement_is_reported(self, verified: Any) -> None:
         """The point of running it at all: the two halves are compared."""
-        result, _, _, _ = _run(verify=True, symbols=_complete_kallsyms_table())
+        result, _, _, _ = verified
         disagreements = [w for w in result.warnings if "base disagreement" in w]
         assert len(disagreements) == 1
         assert "modules" in disagreements[0]
@@ -203,3 +230,70 @@ class TestVerifyLiftsBothGates:
         symbols["modules"] = _RECOVERED_MODULES
         result, _, _, _ = _run(verify=True, symbols=symbols)
         assert [w for w in result.warnings if "base disagreement" in w] == []
+
+
+class TestAbstentionsCarryTheirCause:
+    """R24(b): a refusal has to survive the channel that suppresses it.
+
+    Under verification `needed` is empty by construction, so every refusal the
+    synthesis makes is about a symbol the caller already has -- and the warning
+    channel is correct to stay silent about all of them. That correctness is
+    what made the corpus gate unable to explain a single one of its abstentions.
+    """
+
+    def test_a_suppressed_refusal_still_reaches_the_metadata(
+        self, verified: Any,
+    ) -> None:
+        result, _, _, _ = verified
+        assert result.metadata[SYMBOL_REFUSALS_KEY] == {
+            _REFUSED_SYMBOL: _REFUSAL_TEXT,
+        }
+
+    def test_the_warning_channel_stays_quiet_about_it(
+        self, verified: Any,
+    ) -> None:
+        """The two channels must not be one wearing the other's clothes."""
+        result, _, _, _ = verified
+        assert not any(_REFUSED_SYMBOL in w for w in result.warnings)
+
+
+class TestPreMergeProvenance:
+    """R24(c): whether kallsyms held a symbol, recorded before the merge.
+
+    The merge copies a synthesized value into the emitted table wherever
+    kallsyms had none, so an emitted address equal to the recovered one is
+    consistent with a genuine reproduction *and* with a comparison against a
+    copy of the recovery's own answer. Only a pre-merge record separates them.
+    """
+
+    def test_the_snapshot_holds_kallsyms_own_value(self, verified: Any) -> None:
+        """Not the recovery's, even though the recovery ran and disagreed."""
+        result, _, _, _ = verified
+        assert result.metadata[KALLSYMS_PRE_MERGE_KEY]["modules"] == (
+            _KALLSYMS_MODULES
+        )
+
+    def test_the_snapshot_covers_every_synthesizable_symbol(
+        self, verified: Any,
+    ) -> None:
+        result, _, _, _ = verified
+        assert set(result.metadata[KALLSYMS_PRE_MERGE_KEY]) == (
+            SYNTHESIZABLE_SYMBOLS
+        )
+
+    def test_a_symbol_kallsyms_lacked_is_absent_from_the_snapshot(self) -> None:
+        """The tautology this exists to break, in miniature.
+
+        `modules` is emitted at the recovered address here because the merge
+        filled it, and comparing the recovery against that emitted address
+        would trivially agree. The snapshot says kallsyms never had it, so the
+        agreement carries no evidence.
+        """
+        symbols = _complete_kallsyms_table()
+        del symbols["modules"]
+        del symbols["init_task"]
+        result, _, _, generator = _run(verify=False, symbols=symbols)
+        assert "modules" not in result.metadata[KALLSYMS_PRE_MERGE_KEY]
+        assert generator.call_args.kwargs["symbols"]["modules"] == (
+            _RECOVERED_MODULES
+        )
