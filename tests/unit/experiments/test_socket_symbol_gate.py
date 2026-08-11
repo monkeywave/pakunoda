@@ -174,6 +174,32 @@ class TestGateHasBite:
             )
             assert actual >= expected["min_reproduced"][name], name
 
+    def test_the_init_task_anchor_agrees_with_kallsyms(
+        self, artifact: dict[str, Any],
+    ) -> None:
+        """R25. Everything else is positioned by this one address.
+
+        A wrong anchor does not announce itself: on the five dumps that had
+        one, the only visible symptom was three unrelated recoveries abstaining
+        while their mechanisms were perfectly sound and simply reading the
+        wrong bytes. Where kallsyms carries `init_task`, the synthesized value
+        must reproduce it exactly.
+        """
+        assert artifact["summary"]["init_task_anchor_disagreements"] == []
+
+    def test_no_synthesizable_symbol_goes_missing_in_silence(
+        self, artifact: dict[str, Any],
+    ) -> None:
+        """R26, and deliberately wider than `TRACKED_SYMBOLS`.
+
+        The abstention check below covers the four symbols this gate reports
+        on, which are mostly the ones that already knew how to refuse -- so on
+        its own it passes vacuously for `init_files`, `init_mm`,
+        `swapper_pg_dir` and `init_net`, the four that could not. This asserts
+        the property over everything the synthesis can produce.
+        """
+        assert artifact["summary"]["unexplained_absences"] == {}
+
     def test_every_abstention_states_its_cause(
         self, artifact: dict[str, Any],
     ) -> None:

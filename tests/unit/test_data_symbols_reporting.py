@@ -183,15 +183,18 @@ class TestFingerprintsReachTheSink:
         return sink
 
     def test_no_symbol_table_means_no_fingerprinting(self) -> None:
-        """The parameter is optional, and omitting it must skip the recovery.
+        """The parameter is optional; omitting it skips the recovery and says so.
 
-        Asserted on the fingerprinted names rather than on an empty sink: this
-        stub has no `nsproxy` chain either, so `net_namespace_list` refuses for
-        its own unrelated reason, and an emptiness assertion would quietly be
-        an assertion about every other recovery in the module.
+        The skip used to be silent, which reads exactly like a fingerprint that
+        ran and found nothing -- and the two call for different responses, one
+        from whoever built the call site and one from whoever owns the
+        signatures. Roadmap R26.
         """
-        sink = self._synthesize(None)
-        assert not any(s.symbol in w for s in TABLE_SIGNATURES for w in sink)
+        refusals: dict[str, str] = {}
+        self._synthesize(None, refusal_sink=refusals)
+        for signature in TABLE_SIGNATURES:
+            assert "was not attempted" in refusals[signature.symbol]
+            assert "no symbol table was supplied" in refusals[signature.symbol]
 
     def test_a_refusal_reaches_the_sink(self) -> None:
         sink = self._synthesize({"init_task": 0xFFFF_FFFF_8100_0000})
@@ -243,7 +246,75 @@ class TestFingerprintsReachTheSink:
             needed={"init_files"},
             refusal_sink=refusals,
         )
-        assert sink == []
+        # `init_files` is the one name the caller asked about, so the backstop's
+        # report of it is the only thing entitled to reach the warning channel.
+        assert not any(s.symbol in w for s in TABLE_SIGNATURES for w in sink)
         for signature in TABLE_SIGNATURES:
             assert signature.symbol in refusals, signature.symbol
             assert "'_etext' is absent" in refusals[signature.symbol]
+
+
+class TestRefusalTotality:
+    """R26: every synthesizable symbol either appears or explains itself.
+
+    The invariant the per-branch approach could not give. Each recovery here is
+    `if <precondition>: produce ... else: (nothing)`, and only the ones that got
+    as far as reading memory ever learned to refuse -- so a symbol could go
+    missing in silence whenever BTF lacked a member or a pointer failed to
+    translate. That is how `net_namespace_list` abstained on 7 of 20 corpus
+    dumps with no recorded cause. Asserting the property, rather than adding an
+    else-branch per precondition, is what stops the next omission being found
+    the same way.
+    """
+
+    @staticmethod
+    def _refusals(symbols: dict[str, int] | None) -> dict[str, str]:
+        """Synthesize against a stub that can recover nothing, and collect why."""
+        arch = X86_64Arch()
+        delta = 0xFFFF_FFFF_8000_0000
+        refusals: dict[str, str] = {}
+        synthesize_data_symbols(
+            _StubDump(data=b"\x00" * 0x2000),
+            arch,
+            InitTaskResult(va=delta + 0x1000, phys=0x1000, va_to_pa_delta=delta),
+            0,
+            _build_btf_table([]),
+            refusal_sink=refusals,
+            symbols=symbols,
+        )
+        return refusals
+
+    def test_nothing_goes_missing_in_silence(self) -> None:
+        """The whole point: no symbol is absent without a recorded reason."""
+        refusals = self._refusals({"init_task": 0xFFFF_FFFF_8100_0000})
+        assert refusals.keys() >= SYNTHESIZABLE_SYMBOLS
+
+    def test_it_holds_without_a_symbol_table_too(self) -> None:
+        """The other precondition shape, where the fingerprints never run."""
+        refusals = self._refusals(None)
+        assert refusals.keys() >= SYNTHESIZABLE_SYMBOLS
+
+    def test_a_specific_reason_beats_the_backstop(self) -> None:
+        """The backstop fills gaps; it must never overwrite a real explanation.
+
+        `net_namespace_list` knows exactly why it declined here -- its anchor
+        did not resolve -- and that wording is more useful than the generic one.
+        """
+        refusals = self._refusals({"init_task": 0xFFFF_FFFF_8100_0000})
+        assert "init_net itself could not be recovered" in (
+            refusals["net_namespace_list"]
+        )
+        assert "no step recorded why" not in refusals["net_namespace_list"]
+
+    def test_the_backstop_names_itself_as_a_reporting_gap(self) -> None:
+        """When it does fire, it must not read as a finding about the dump.
+
+        A backstop message in the artifact is a defect report about
+        `data_symbols`: some precondition declined without naming itself, and
+        the fix is to make that branch speak.
+        """
+        refusals = self._refusals({"init_task": 0xFFFF_FFFF_8100_0000})
+        generic = [n for n, r in refusals.items() if "no step recorded why" in r]
+        assert generic, "this stub should still leave some gaps unattributed"
+        for name in generic:
+            assert "gap in this module's own reporting" in refusals[name]

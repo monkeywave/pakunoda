@@ -37,10 +37,10 @@
       "sockfs_dentry_operations": "reproduced"
     },
     "debian-12_6.1.0-28-amd64": {
-      "modules": "abstained",
-      "net_namespace_list": "abstained",
-      "socket_file_ops": "abstained",
-      "sockfs_dentry_operations": "abstained"
+      "modules": "DISAGREED",
+      "net_namespace_list": "reproduced",
+      "socket_file_ops": "reproduced",
+      "sockfs_dentry_operations": "reproduced"
     },
     "debian-12_6.1.0-28-arm64": {
       "modules": "recovered_new",
@@ -50,21 +50,21 @@
     },
     "fedora-40_6.8.5-301.fc40.aarch64": {
       "modules": "reproduced",
-      "net_namespace_list": "abstained",
+      "net_namespace_list": "reproduced",
       "socket_file_ops": "reproduced",
       "sockfs_dentry_operations": "reproduced"
     },
     "fedora-40_6.8.5-301.fc40.x86_64": {
-      "modules": "DISAGREED",
-      "net_namespace_list": "abstained",
-      "socket_file_ops": "abstained",
-      "sockfs_dentry_operations": "abstained"
-    },
-    "fedora-41_6.11.4-301.fc41.x86_64": {
       "modules": "abstained",
       "net_namespace_list": "abstained",
-      "socket_file_ops": "abstained",
-      "sockfs_dentry_operations": "abstained"
+      "socket_file_ops": "reproduced",
+      "sockfs_dentry_operations": "reproduced"
+    },
+    "fedora-41_6.11.4-301.fc41.x86_64": {
+      "modules": "DISAGREED",
+      "net_namespace_list": "reproduced",
+      "socket_file_ops": "reproduced",
+      "sockfs_dentry_operations": "reproduced"
     },
     "opensuse-leap-15.6_6.4.0-150600.23-default": {
       "modules": "DISAGREED",
@@ -103,30 +103,30 @@
       "sockfs_dentry_operations": "reproduced"
     },
     "ubuntu-22.04_5.15.0-131-generic": {
-      "modules": "not_attempted",
-      "net_namespace_list": "not_attempted",
-      "socket_file_ops": "not_attempted",
-      "sockfs_dentry_operations": "not_attempted"
+      "modules": "DISAGREED",
+      "net_namespace_list": "reproduced",
+      "socket_file_ops": "reproduced",
+      "sockfs_dentry_operations": "reproduced"
     },
     "ubuntu-24.04-arm64_6.8.0-106-generic": {
-      "modules": "not_attempted",
-      "net_namespace_list": "not_attempted",
-      "socket_file_ops": "not_attempted",
-      "sockfs_dentry_operations": "not_attempted"
+      "modules": "reproduced",
+      "net_namespace_list": "reproduced",
+      "socket_file_ops": "reproduced",
+      "sockfs_dentry_operations": "reproduced"
     },
     "ubuntu-24.04_6.8.0-52-generic": {
-      "modules": "abstained",
-      "net_namespace_list": "abstained",
-      "socket_file_ops": "abstained",
-      "sockfs_dentry_operations": "abstained"
+      "modules": "DISAGREED",
+      "net_namespace_list": "reproduced",
+      "socket_file_ops": "reproduced",
+      "sockfs_dentry_operations": "reproduced"
     }
   },
   "min_reproduced": {
-    "net_namespace_list": 4,
-    "socket_file_ops": 9,
-    "sockfs_dentry_operations": 9
+    "net_namespace_list": 10,
+    "socket_file_ops": 15,
+    "sockfs_dentry_operations": 15
   },
-  "note": "What tests/unit/test_socket_symbol_gate.py holds socket_symbol_gate.json to. Derived from a passing run by `socket_symbol_gate.py --write-expected`, never edited by hand: it is a reduction of the artifact, and hand-editing it to match a regression is the failure it exists to prevent. The artifact is the evidence and this is the claim about it, kept apart so a corpus change shows up as a diff in a 20-row table rather than somewhere inside an 800-line report. Regenerating both together is a deliberate act that a reviewer sees; regenerating only the artifact fails the suite. min_reproduced is a floor rather than an equality because a recovery learning to answer on one more dump is an improvement, while one quietly falling back to abstention is the regression a zero-disagreement gate cannot otherwise detect. It carries no timestamp on purpose: a field that changes on every regeneration would put a diff in this file whether or not the corpus moved, which is the one thing it exists not to do -- the artifact already records when it was run.",
+  "note": "What tests/unit/experiments/test_socket_symbol_gate.py holds socket_symbol_gate.json to. Derived from a passing run by `socket_symbol_gate.py --write-expected`, never edited by hand: it is a reduction of the artifact, and hand-editing it to match a regression is the failure it exists to prevent. The artifact is the evidence and this is the claim about it, kept apart so a corpus change shows up as a diff in a 20-row table rather than somewhere inside an 800-line report. Regenerating both together is a deliberate act that a reviewer sees; regenerating only the artifact fails the suite. min_reproduced is a floor rather than an equality because a recovery learning to answer on one more dump is an improvement, while one quietly falling back to abstention is the regression a zero-disagreement gate cannot otherwise detect. It carries no timestamp on purpose: a field that changes on every regeneration would put a diff in this file whether or not the corpus moved, which is the one thing it exists not to do -- the artifact already records when it was run.",
   "symbols_gated": [
     "socket_file_ops",
     "sockfs_dentry_operations",

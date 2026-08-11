@@ -532,13 +532,19 @@ class TestFollowNsproxyToInitNet:
             phys = va - delta
             return phys if phys >= 0 else None
 
-        result = _follow_nsproxy_to_init_net(
+        result, refusal = _follow_nsproxy_to_init_net(
             btf, init_task_phys, btf_member_offset, _read_ptr, _va_to_phys,
         )
         assert result == init_net_va
+        assert refusal == "", "a success has nothing to explain"
 
     def test_returns_none_when_nsproxy_is_null(self) -> None:
-        """Returns None when nsproxy pointer is NULL."""
+        """Returns None *and says which step failed* when nsproxy is NULL.
+
+        The reason is the point: `net_namespace_list` is walked from
+        `init_net`, so this failure used to propagate as an unexplained
+        abstention two recoveries downstream. Roadmap R26.
+        """
         arch = X86_64Arch()
         init_task_phys = 0x200_0000
         size = init_task_phys + 8192
@@ -560,20 +566,22 @@ class TestFollowNsproxyToInitNet:
         def _va_to_phys(va: int) -> int | None:
             return va - 0xFFFF_8880_0000_0000
 
-        result = _follow_nsproxy_to_init_net(
+        result, refusal = _follow_nsproxy_to_init_net(
             btf, init_task_phys, btf_member_offset, _read_ptr, _va_to_phys,
         )
         assert result is None
+        assert "init_task.nsproxy" in refusal
 
     def test_returns_none_when_btf_lacks_nsproxy_struct(self) -> None:
-        """Returns None when BTF has no nsproxy struct."""
+        """An absent BTF member names itself rather than reading as a miss."""
         btf = _build_btf_table([])  # empty BTF
 
-        result = _follow_nsproxy_to_init_net(
+        result, refusal = _follow_nsproxy_to_init_net(
             btf, 0x200_0000, btf_member_offset,
             lambda p: None, lambda v: None,
         )
         assert result is None
+        assert "task_struct.nsproxy" in refusal
 
 
 # ---------------------------------------------------------------------------

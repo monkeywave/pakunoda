@@ -9,9 +9,18 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/alma-8_4.18.0-553.16.1.el8_10.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff82a18840",
+        "synthesized_va": "0xffffffff82a18840",
+        "va_to_pa_delta": "0xffffffff77000000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense."
+      },
       "symbols": {
         "modules": {
           "classification": "abstained",
@@ -48,7 +57,8 @@
           "refusal": null,
           "synthesized_address": "0xffffffff820f46c0"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "alma-9_5.14.0-427.el9": {
       "architecture": "x86_64",
@@ -59,9 +69,19 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/alma-9_5.14.0-427.el9.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff82e1a8c0",
+        "synthesized_va": "0xffffffff82e1a8c0",
+        "va_to_pa_delta": "0xfffffffd49800000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
+        "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+      },
       "symbols": {
         "modules": {
           "classification": "abstained",
@@ -97,20 +117,31 @@
           "refusal": null,
           "synthesized_address": "0xffffffff821ddf40"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "arch_6.19.10-arch1-1": {
       "architecture": "x86_64",
-      "base_disagreement_warnings": [
-        "Symbol base disagreement: init_mm=0xffffffff9c6132c8: pointer-following disagrees with kallsyms (0xffffffff83970c40) by +0x18ca2688"
-      ],
+      "base_disagreement_warnings": [],
       "cross_check_agrees_with_pipeline_warnings": true,
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/arch_6.19.10-arch1-1.lime",
       "error": null,
       "gt_available": false,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff83812980",
+        "synthesized_va": "0xffffffff83812980",
+        "va_to_pa_delta": "0xfffffffe2b842000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
+        "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
+        "socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
+        "sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name."
+      },
       "symbols": {
         "modules": {
           "classification": "abstained",
@@ -125,7 +156,7 @@
           "emitted_address": "0xffffffff83a514f0",
           "gt_address": null,
           "kallsyms_address": "0xffffffff83a514f0",
-          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
+          "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
           "synthesized_address": null
         },
         "socket_file_ops": {
@@ -144,7 +175,8 @@
           "refusal": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
           "synthesized_address": null
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "centos-7_3.10.0-1160.el7": {
       "architecture": "x86_64",
@@ -153,9 +185,11 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/centos-7_3.10.0-1160.el7.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": null,
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": false,
+      "symbol_refusals": {},
       "symbols": {
         "modules": {
           "classification": "not_attempted",
@@ -189,7 +223,8 @@
           "refusal": null,
           "synthesized_address": null
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "debian-10_4.19.0-27-amd64": {
       "architecture": "x86_64",
@@ -198,9 +233,11 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-10_4.19.0-27-amd64.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": null,
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": false,
+      "symbol_refusals": {},
       "symbols": {
         "modules": {
           "classification": "not_attempted",
@@ -234,7 +271,8 @@
           "refusal": null,
           "synthesized_address": null
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "debian-11_5.10.0-36-amd64": {
       "architecture": "x86_64",
@@ -245,9 +283,19 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-11_5.10.0-36-amd64.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff82613940",
+        "synthesized_va": "0xffffffff82613940",
+        "va_to_pa_delta": "0xffffffff6b800000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+      },
       "symbols": {
         "modules": {
           "classification": "DISAGREED",
@@ -285,54 +333,70 @@
           "refusal": null,
           "synthesized_address": "0xffffffff81ec9900"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "debian-12_6.1.0-28-amd64": {
       "architecture": "x86_64",
       "base_disagreement_warnings": [
-        "Symbol base disagreement: init_files=0xffffffff6756d240: pointer-following disagrees with kallsyms (0xffffffff82b6d240) by -0x1b600000"
+        "Symbol base disagreement: modules=0xffffffff82c41e80: pointer-following disagrees with kallsyms (0xffffffff82b273e0) by +0x11aaa0"
       ],
       "cross_check_agrees_with_pipeline_warnings": true,
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-12_6.1.0-28-amd64.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff82a1aa40",
+        "synthesized_va": "0xffffffff82a1aa40",
+        "va_to_pa_delta": "0xfffffffd63400000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "init_mm": "'init_mm' was withdrawn, not merely absent: init_task.active_mm held 0xff1eb3fda52e6400, which is the mm_struct of the last process to run rather than the static init_mm, and the .data scan near init_task could not identify the real one. Emitting a slab address under a static symbol's name would make Volatility read a live process's page tables as the kernel's.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+      },
       "symbols": {
         "modules": {
-          "classification": "abstained",
+          "classification": "DISAGREED",
           "emitted_address": "0xffffffff82b273e0",
           "gt_address": "0xffffffff82b273e0",
           "kallsyms_address": "0xffffffff82b273e0",
-          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
-          "synthesized_address": null
+          "matches_gt": false,
+          "refusal": null,
+          "synthesized_address": "0xffffffff82c41e80"
         },
         "net_namespace_list": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffffffff82bdff70",
           "gt_address": "0xffffffff82bdff70",
           "kallsyms_address": "0xffffffff82bdff70",
-          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
-          "synthesized_address": null
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff82bdff70"
         },
         "socket_file_ops": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffffffff820f6ae0",
           "gt_address": "0xffffffff820f6ae0",
           "kallsyms_address": "0xffffffff820f6ae0",
-          "refusal": "'socket_file_ops' was withheld, not merely absent: the 11 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-          "synthesized_address": null
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff820f6ae0"
         },
         "sockfs_dentry_operations": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffffffff820f6800",
           "gt_address": "0xffffffff820f6800",
           "kallsyms_address": "0xffffffff820f6800",
-          "refusal": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-          "synthesized_address": null
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff820f6800"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "debian-12_6.1.0-28-arm64": {
       "architecture": "arm64",
@@ -341,9 +405,16 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-12_6.1.0-28-arm64.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffff800009818c80",
+        "synthesized_va": "0xffff800009818c80",
+        "va_to_pa_delta": "0xffff7ffe34400000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {},
       "symbols": {
         "modules": {
           "classification": "recovered_new",
@@ -381,7 +452,8 @@
           "refusal": null,
           "synthesized_address": "0xffff800008d02280"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "fedora-40_6.8.5-301.fc40.aarch64": {
       "architecture": "arm64",
@@ -390,9 +462,16 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-40_6.8.5-301.fc40.aarch64.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffff800082ce40c0",
+        "synthesized_va": "0xffff800082ce40c0",
+        "va_to_pa_delta": "0xffff7ffe4da00000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {},
       "symbols": {
         "modules": {
           "classification": "reproduced",
@@ -404,12 +483,13 @@
           "synthesized_address": "0xffff800082e19640"
         },
         "net_namespace_list": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffff800083073620",
           "gt_address": "0xffff800083073620",
           "kallsyms_address": "0xffff800083073620",
-          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
-          "synthesized_address": null
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffff800083073620"
         },
         "socket_file_ops": {
           "classification": "reproduced",
@@ -429,103 +509,128 @@
           "refusal": null,
           "synthesized_address": "0xffff8000815aafc0"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "fedora-40_6.8.5-301.fc40.x86_64": {
       "architecture": "x86_64",
-      "base_disagreement_warnings": [
-        "Symbol base disagreement: modules=0xffffffff936b1600: pointer-following disagrees with kallsyms (0xffffffff8359b660) by +0x10115fa0"
-      ],
+      "base_disagreement_warnings": [],
       "cross_check_agrees_with_pipeline_warnings": true,
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-40_6.8.5-301.fc40.x86_64.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff83410980",
+        "synthesized_va": "0xffffffff83410980",
+        "va_to_pa_delta": "0xffffffff52670000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
+        "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+      },
       "symbols": {
         "modules": {
-          "classification": "DISAGREED",
+          "classification": "abstained",
           "emitted_address": "0xffffffff8359b660",
           "gt_address": "0xffffffff8359b660",
           "kallsyms_address": "0xffffffff8359b660",
-          "matches_gt": false,
-          "refusal": null,
-          "synthesized_address": "0xffffffff936b1600"
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
+          "synthesized_address": null
         },
         "net_namespace_list": {
           "classification": "abstained",
           "emitted_address": "0xffffffff836a50b0",
           "gt_address": "0xffffffff836a50b0",
           "kallsyms_address": "0xffffffff836a50b0",
-          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
+          "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
           "synthesized_address": null
         },
         "socket_file_ops": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffffffff8265eb60",
           "gt_address": "0xffffffff8265eb60",
           "kallsyms_address": "0xffffffff8265eb60",
-          "refusal": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-          "synthesized_address": null
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff8265eb60"
         },
         "sockfs_dentry_operations": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffffffff8265e880",
           "gt_address": "0xffffffff8265e880",
           "kallsyms_address": "0xffffffff8265e880",
-          "refusal": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-          "synthesized_address": null
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff8265e880"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "fedora-41_6.11.4-301.fc41.x86_64": {
       "architecture": "x86_64",
       "base_disagreement_warnings": [
-        "Symbol base disagreement: init_mm=0xffffffff55411948: pointer-following disagrees with kallsyms (0xffffffff83627240) by -0x2e2158f8",
-        "Symbol base disagreement: swapper_pg_dir=0xffffffff554119b8: pointer-following disagrees with kallsyms (0xffffffff8342a000) by -0x2e018648"
+        "Symbol base disagreement: modules=0xffffffff837a1010: pointer-following disagrees with kallsyms (0xffffffff835c4fc0) by +0x1dc050"
       ],
       "cross_check_agrees_with_pipeline_warnings": true,
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-41_6.11.4-301.fc41.x86_64.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff83411100",
+        "synthesized_va": "0xffffffff83411100",
+        "va_to_pa_delta": "0xffffffffa4000000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+      },
       "symbols": {
         "modules": {
-          "classification": "abstained",
+          "classification": "DISAGREED",
           "emitted_address": "0xffffffff835c4fc0",
           "gt_address": "0xffffffff835c4fc0",
           "kallsyms_address": "0xffffffff835c4fc0",
-          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
-          "synthesized_address": null
+          "matches_gt": false,
+          "refusal": null,
+          "synthesized_address": "0xffffffff837a1010"
         },
         "net_namespace_list": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffffffff8378d530",
           "gt_address": "0xffffffff8378d530",
           "kallsyms_address": "0xffffffff8378d530",
-          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
-          "synthesized_address": null
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff8378d530"
         },
         "socket_file_ops": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffffffff826763a0",
           "gt_address": "0xffffffff826763a0",
           "kallsyms_address": "0xffffffff826763a0",
-          "refusal": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-          "synthesized_address": null
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff826763a0"
         },
         "sockfs_dentry_operations": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffffffff826760c0",
           "gt_address": "0xffffffff826760c0",
           "kallsyms_address": "0xffffffff826760c0",
-          "refusal": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-          "synthesized_address": null
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff826760c0"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "opensuse-leap-15.6_6.4.0-150600.23-default": {
       "architecture": "x86_64",
@@ -536,9 +641,20 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/opensuse-leap-15.6_6.4.0-150600.23-default.lime",
       "error": null,
       "gt_available": false,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff82e0f2c0",
+        "synthesized_va": "0xffffffff82e0f2c0",
+        "va_to_pa_delta": "0xfffffffdf5e00000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+      },
       "symbols": {
         "modules": {
           "classification": "DISAGREED",
@@ -572,21 +688,31 @@
           "refusal": null,
           "synthesized_address": "0xffffffff821f67c0"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "opensuse-tumbleweed_6.14.0-1-default": {
       "architecture": "x86_64",
-      "base_disagreement_warnings": [
-        "Symbol base disagreement: init_mm=0xffffffff832132c8: pointer-following disagrees with kallsyms (0xffffffff833f7a40) by -0x1e4778",
-        "Symbol base disagreement: swapper_pg_dir=0xffffffff83213338: pointer-following disagrees with kallsyms (0xffffffff83238000) by -0x24cc8"
-      ],
+      "base_disagreement_warnings": [],
       "cross_check_agrees_with_pipeline_warnings": true,
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/opensuse-tumbleweed_6.14.0-1-default.lime",
       "error": null,
       "gt_available": false,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff83212980",
+        "synthesized_va": "0xffffffff83212980",
+        "va_to_pa_delta": "0xffffffff89400000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "init_mm": "'init_mm' was withdrawn, not merely absent: init_task.active_mm held 0xff1cac0110485b00, which is the mm_struct of the last process to run rather than the static init_mm, and the .data scan near init_task could not identify the real one. Emitting a slab address under a static symbol's name would make Volatility read a live process's page tables as the kernel's.",
+        "modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
+        "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+      },
       "symbols": {
         "modules": {
           "classification": "abstained",
@@ -601,7 +727,7 @@
           "emitted_address": "0xffffffff83494fd0",
           "gt_address": null,
           "kallsyms_address": "0xffffffff83494fd0",
-          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
+          "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
           "synthesized_address": null
         },
         "socket_file_ops": {
@@ -620,7 +746,8 @@
           "refusal": null,
           "synthesized_address": "0xffffffff82428980"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "rocky-9_5.14.0-427.el9": {
       "architecture": "x86_64",
@@ -631,9 +758,19 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/rocky-9_5.14.0-427.el9.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff82e1a8c0",
+        "synthesized_va": "0xffffffff82e1a8c0",
+        "va_to_pa_delta": "0xfffffffe11200000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
+        "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+      },
       "symbols": {
         "modules": {
           "classification": "abstained",
@@ -669,7 +806,8 @@
           "refusal": null,
           "synthesized_address": "0xffffffff821dcdc0"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "ubuntu-18.04_4.15.0-213-generic": {
       "architecture": "x86_64",
@@ -678,9 +816,11 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-18.04_4.15.0-213-generic.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": null,
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": false,
+      "symbol_refusals": {},
       "symbols": {
         "modules": {
           "classification": "not_attempted",
@@ -714,7 +854,8 @@
           "refusal": null,
           "synthesized_address": null
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "ubuntu-20.04_5.4.0-216-generic": {
       "architecture": "x86_64",
@@ -725,9 +866,19 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-20.04_5.4.0-216-generic.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff82a13780",
+        "synthesized_va": "0xffffffff82a13780",
+        "va_to_pa_delta": "0xfffffffdb5400000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+      },
       "symbols": {
         "modules": {
           "classification": "DISAGREED",
@@ -765,7 +916,8 @@
           "refusal": null,
           "synthesized_address": "0xffffffff82122780"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "ubuntu-22.04-x86_5.15.0-173-generic": {
       "architecture": "x86_64",
@@ -776,9 +928,19 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04-x86_5.15.0-173-generic_lime.lime",
       "error": null,
       "gt_available": false,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff82e1b4c0",
+        "synthesized_va": "0xffffffff82e1b4c0",
+        "va_to_pa_delta": "0xffffffff34e00000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+      },
       "symbols": {
         "modules": {
           "classification": "DISAGREED",
@@ -812,52 +974,67 @@
           "refusal": null,
           "synthesized_address": "0xffffffff82333a00"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "ubuntu-22.04_5.15.0-131-generic": {
       "architecture": "arm64",
-      "base_disagreement_warnings": [],
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: modules=0xffff80000ac46868: pointer-following disagrees with kallsyms (0xffff80000a9ade28) by +0x298a40"
+      ],
       "cross_check_agrees_with_pipeline_warnings": true,
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04_5.15.0-131-generic.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffff80000a888740",
+        "synthesized_va": "0xffff80000a888740",
+        "va_to_pa_delta": "0xffff7ffdd6000000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
-      "recovery_ran": false,
+      "recovery_ran": true,
+      "symbol_refusals": {},
       "symbols": {
         "modules": {
-          "classification": "not_attempted",
+          "classification": "DISAGREED",
           "emitted_address": "0xffff80000a9ade28",
           "gt_address": "0xffff80000a9ade28",
-          "kallsyms_address": null,
+          "kallsyms_address": "0xffff80000a9ade28",
+          "matches_gt": false,
           "refusal": null,
-          "synthesized_address": null
+          "synthesized_address": "0xffff80000ac46868"
         },
         "net_namespace_list": {
-          "classification": "not_attempted",
+          "classification": "reproduced",
           "emitted_address": "0xffff80000ac56438",
           "gt_address": "0xffff80000ac56438",
-          "kallsyms_address": null,
+          "kallsyms_address": "0xffff80000ac56438",
+          "matches_gt": true,
           "refusal": null,
-          "synthesized_address": null
+          "synthesized_address": "0xffff80000ac56438"
         },
         "socket_file_ops": {
-          "classification": "not_attempted",
+          "classification": "reproduced",
           "emitted_address": "0xffff80000939bc00",
           "gt_address": "0xffff80000939bc00",
-          "kallsyms_address": null,
+          "kallsyms_address": "0xffff80000939bc00",
+          "matches_gt": true,
           "refusal": null,
-          "synthesized_address": null
+          "synthesized_address": "0xffff80000939bc00"
         },
         "sockfs_dentry_operations": {
-          "classification": "not_attempted",
+          "classification": "reproduced",
           "emitted_address": "0xffff80000939bf00",
           "gt_address": "0xffff80000939bf00",
-          "kallsyms_address": null,
+          "kallsyms_address": "0xffff80000939bf00",
+          "matches_gt": true,
           "refusal": null,
-          "synthesized_address": null
+          "synthesized_address": "0xffff80000939bf00"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "ubuntu-24.04-arm64_6.8.0-106-generic": {
       "architecture": "arm64",
@@ -866,91 +1043,120 @@
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-24.04-arm64_6.8.0-106-generic_lime.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffff800083339a80",
+        "synthesized_va": "0xffff800083339a80",
+        "va_to_pa_delta": "0xffff7fffd0c00000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
-      "recovery_ran": false,
+      "recovery_ran": true,
+      "symbol_refusals": {},
       "symbols": {
         "modules": {
-          "classification": "not_attempted",
+          "classification": "reproduced",
           "emitted_address": "0xffff80008345d530",
           "gt_address": "0xffff80008345d530",
-          "kallsyms_address": null,
+          "kallsyms_address": "0xffff80008345d530",
+          "matches_gt": true,
           "refusal": null,
-          "synthesized_address": null
+          "synthesized_address": "0xffff80008345d530"
         },
         "net_namespace_list": {
-          "classification": "not_attempted",
+          "classification": "reproduced",
           "emitted_address": "0xffff800083780378",
           "gt_address": "0xffff800083780378",
-          "kallsyms_address": null,
+          "kallsyms_address": "0xffff800083780378",
+          "matches_gt": true,
           "refusal": null,
-          "synthesized_address": null
+          "synthesized_address": "0xffff800083780378"
         },
         "socket_file_ops": {
-          "classification": "not_attempted",
+          "classification": "reproduced",
           "emitted_address": "0xffff800081a27800",
           "gt_address": "0xffff800081a27800",
-          "kallsyms_address": null,
+          "kallsyms_address": "0xffff800081a27800",
+          "matches_gt": true,
           "refusal": null,
-          "synthesized_address": null
+          "synthesized_address": "0xffff800081a27800"
         },
         "sockfs_dentry_operations": {
-          "classification": "not_attempted",
+          "classification": "reproduced",
           "emitted_address": "0xffff800081a27cc0",
           "gt_address": "0xffff800081a27cc0",
-          "kallsyms_address": null,
+          "kallsyms_address": "0xffff800081a27cc0",
+          "matches_gt": true,
           "refusal": null,
-          "synthesized_address": null
+          "synthesized_address": "0xffff800081a27cc0"
         }
-      }
+      },
+      "unexplained_absences": []
     },
     "ubuntu-24.04_6.8.0-52-generic": {
       "architecture": "x86_64",
-      "base_disagreement_warnings": [],
+      "base_disagreement_warnings": [
+        "Symbol base disagreement: modules=0xffffffff8399f6d0: pointer-following disagrees with kallsyms (0xffffffff837ddb80) by +0x1c1b50"
+      ],
       "cross_check_agrees_with_pipeline_warnings": true,
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-24.04_6.8.0-52-generic.lime",
       "error": null,
       "gt_available": true,
+      "init_task_anchor": {
+        "agrees": true,
+        "kallsyms_va": "0xffffffff8360fd40",
+        "synthesized_va": "0xffffffff8360fd40",
+        "va_to_pa_delta": "0xfffffffdb5000000"
+      },
       "pipeline_errors": [],
       "pipeline_success": true,
       "recovery_ran": true,
+      "symbol_refusals": {
+        "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+      },
       "symbols": {
         "modules": {
-          "classification": "abstained",
+          "classification": "DISAGREED",
           "emitted_address": "0xffffffff837ddb80",
           "gt_address": "0xffffffff837ddb80",
           "kallsyms_address": "0xffffffff837ddb80",
-          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
-          "synthesized_address": null
+          "matches_gt": false,
+          "refusal": null,
+          "synthesized_address": "0xffffffff8399f6d0"
         },
         "net_namespace_list": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffffffff839a76f0",
           "gt_address": "0xffffffff839a76f0",
           "kallsyms_address": "0xffffffff839a76f0",
-          "refusal": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
-          "synthesized_address": null
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff839a76f0"
         },
         "socket_file_ops": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffffffff827711a0",
           "gt_address": "0xffffffff827711a0",
           "kallsyms_address": "0xffffffff827711a0",
-          "refusal": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-          "synthesized_address": null
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff827711a0"
         },
         "sockfs_dentry_operations": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffffffff82770ec0",
           "gt_address": "0xffffffff82770ec0",
           "kallsyms_address": "0xffffffff82770ec0",
-          "refusal": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-          "synthesized_address": null
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff82770ec0"
         }
-      }
+      },
+      "unexplained_absences": []
     }
   },
-  "generated": "2026-08-10T22:00:45.487276+00:00",
+  "generated": "2026-08-11T14:04:19.268317+00:00",
   "note": "Reproduction gate for the memory-content recovery of socket_file_ops, sockfs_dentry_operations, and net_namespace_list (src/pakunoda/recovery/fingerprints.py, list_sentinels.py), run with PakunodaConfig(verify_data_symbol_recovery=True) so the recoveries execute even on dumps whose kallsyms already has the answer -- without that flag they only run when kallsyms is missing the symbol, which is the one case a reproduction gate cannot use. Compares the pre-merge synthesized address against kallsyms' own merged answer on every acquired dump, and against dwarf2json ground truth where available. Classification reads kallsyms' pre-merge address (metadata.kallsyms_symbols_pre_merge), not the emitted one, so a reproduction and a merge fill are separate verdicts -- 'reproduced' and 'recovered_new' -- rather than one equality the artifact had to flag 'ambiguous_kallsyms_attribution' because it could not tell them apart (roadmap R24(c); before it, every verdict on debian-12-arm64, the one dump whose kallsyms carries none of these symbols, compared the recovery against a copy of its own answer). A dump whose synthesis block never ran at all is 'not_attempted' rather than 'abstained'. Every abstention carries the recovery's own recorded reason in its 'refusal' field (metadata.symbol_refusals, roadmap R24(b)); that channel is deliberately unfiltered, because the warning channel suppresses refusals about symbols the caller already has and under this flag that is all of them. Each dump also carries the pipeline's own 'Symbol base disagreement' warnings verbatim (base_disagreement_warnings) plus a cross_check_agrees_with_pipeline_warnings flag, an independent corroboration of this script's own DISAGREED calls. A fourth symbol, modules, rides along for visibility into the page-table-walker recovery's blast radius across the corpus; it belongs to different work and is reported but never fails the exit code -- only socket_file_ops, sockfs_dentry_operations, and net_namespace_list do.",
   "summary": {
     "abstentions": {
@@ -958,75 +1164,69 @@
       "alma-9_5.14.0-427.el9/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
       "alma-9_5.14.0-427.el9/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
       "arch_6.19.10-arch1-1/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
-      "arch_6.19.10-arch1-1/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
+      "arch_6.19.10-arch1-1/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
       "arch_6.19.10-arch1-1/socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
       "arch_6.19.10-arch1-1/sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-      "debian-12_6.1.0-28-amd64/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
-      "debian-12_6.1.0-28-amd64/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
-      "debian-12_6.1.0-28-amd64/socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 11 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-      "debian-12_6.1.0-28-amd64/sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-      "fedora-40_6.8.5-301.fc40.aarch64/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
-      "fedora-40_6.8.5-301.fc40.x86_64/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
-      "fedora-40_6.8.5-301.fc40.x86_64/socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-      "fedora-40_6.8.5-301.fc40.x86_64/sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-      "fedora-41_6.11.4-301.fc41.x86_64/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
-      "fedora-41_6.11.4-301.fc41.x86_64/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
-      "fedora-41_6.11.4-301.fc41.x86_64/socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-      "fedora-41_6.11.4-301.fc41.x86_64/sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
+      "fedora-40_6.8.5-301.fc40.x86_64/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
+      "fedora-40_6.8.5-301.fc40.x86_64/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
       "opensuse-leap-15.6_6.4.0-150600.23-default/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
       "opensuse-tumbleweed_6.14.0-1-default/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
-      "opensuse-tumbleweed_6.14.0-1-default/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
+      "opensuse-tumbleweed_6.14.0-1-default/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
       "rocky-9_5.14.0-427.el9/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
-      "rocky-9_5.14.0-427.el9/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
-      "ubuntu-24.04_6.8.0-52-generic/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
-      "ubuntu-24.04_6.8.0-52-generic/net_namespace_list": "'net_namespace_list' was not attempted: it is identified as the one kernel-image-resident node on init_net's namespace ring, and init_net itself could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk. Vol3 sockstat will report no sockets.",
-      "ubuntu-24.04_6.8.0-52-generic/socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
-      "ubuntu-24.04_6.8.0-52-generic/sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name."
+      "rocky-9_5.14.0-427.el9/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
     },
     "abstentions_without_recorded_cause": [],
     "counts_by_symbol": {
       "modules": {
-        "DISAGREED": 5,
-        "abstained": 8,
-        "not_attempted": 5,
+        "DISAGREED": 8,
+        "abstained": 6,
+        "not_attempted": 3,
         "recovered_new": 1,
-        "reproduced": 1
+        "reproduced": 2
       },
       "net_namespace_list": {
-        "abstained": 10,
-        "not_attempted": 5,
+        "abstained": 6,
+        "not_attempted": 3,
         "recovered_new": 1,
-        "reproduced": 4
+        "reproduced": 10
       },
       "socket_file_ops": {
-        "abstained": 5,
-        "not_attempted": 5,
+        "abstained": 1,
+        "not_attempted": 3,
         "recovered_new": 1,
-        "reproduced": 9
+        "reproduced": 15
       },
       "sockfs_dentry_operations": {
-        "abstained": 5,
-        "not_attempted": 5,
+        "abstained": 1,
+        "not_attempted": 3,
         "recovered_new": 1,
-        "reproduced": 9
+        "reproduced": 15
       }
     },
     "cross_check_failures": [],
     "disagreed": [],
     "errored_dumps": [],
     "gt_mismatches": [],
+    "init_task_anchor_disagreements": [],
     "modules_disagreed": [
       "debian-11_5.10.0-36-amd64/modules",
-      "fedora-40_6.8.5-301.fc40.x86_64/modules",
+      "debian-12_6.1.0-28-amd64/modules",
+      "fedora-41_6.11.4-301.fc41.x86_64/modules",
       "opensuse-leap-15.6_6.4.0-150600.23-default/modules",
       "ubuntu-20.04_5.4.0-216-generic/modules",
-      "ubuntu-22.04-x86_5.15.0-173-generic/modules"
+      "ubuntu-22.04-x86_5.15.0-173-generic/modules",
+      "ubuntu-22.04_5.15.0-131-generic/modules",
+      "ubuntu-24.04_6.8.0-52-generic/modules"
     ],
     "modules_gt_mismatches": [
       "debian-11_5.10.0-36-amd64/modules",
-      "fedora-40_6.8.5-301.fc40.x86_64/modules",
-      "ubuntu-20.04_5.4.0-216-generic/modules"
-    ]
+      "debian-12_6.1.0-28-amd64/modules",
+      "fedora-41_6.11.4-301.fc41.x86_64/modules",
+      "ubuntu-20.04_5.4.0-216-generic/modules",
+      "ubuntu-22.04_5.15.0-131-generic/modules",
+      "ubuntu-24.04_6.8.0-52-generic/modules"
+    ],
+    "unexplained_absences": {}
   },
   "symbols_gated": [
     "socket_file_ops",

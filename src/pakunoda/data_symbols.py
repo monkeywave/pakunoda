@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.arch.base import ArchDefinition
@@ -115,6 +115,46 @@ MODULES_UNREACHABLE_WARNING = (
 )
 
 
+#: Recorded when the ``modules`` scan could not be attempted at all.
+#:
+#: The ring is proved by following ``next`` into a ``struct module`` and
+#: reading its ``name``, so without both BTF offsets there is no test to apply
+#: and the scan is skipped rather than failed. Distinct from the two refusals
+#: above, which mean candidates were examined and rejected.
+MODULES_NO_BTF_WARNING = (
+    "'modules' was not attempted: BTF does not describe 'struct module.list' "
+    "and 'struct module.name', which is what the .data scan uses to prove a "
+    "candidate list_head really is the module list. Vol3 lsmod/check_modules "
+    "will report no modules."
+)
+
+#: Recorded when the table fingerprints could not be attempted at all.
+#:
+#: They are the one recovery here that needs kallsyms' own symbol table -- it
+#: supplies the `_etext` bound and the address every signature member must
+#: hold -- so a caller that passes none skips them entirely. That skip used to
+#: be silent, which reads identically to a fingerprint that ran and declined.
+FINGERPRINTS_NO_SYMBOLS_WARNING = (
+    "was not attempted: identifying a function-pointer table needs kallsyms' "
+    "symbol table, for the '_etext' search bound and for the address each "
+    "signature member must contain, and no symbol table was supplied to the "
+    "synthesis."
+)
+
+#: The backstop's message, for a symbol that went missing with nothing to say.
+#:
+#: Its presence in ``metadata["symbol_refusals"]`` is a defect report about
+#: this module rather than a finding about the dump: it means a precondition
+#: declined without naming itself, and the fix is to make that branch speak,
+#: not to reword this. Roadmap R26.
+UNEXPLAINED_ABSENCE_WARNING = (
+    "'{}' was not recovered and no step recorded why. This is a gap in this "
+    "module's own reporting rather than a statement about the dump: some "
+    "precondition -- a BTF member that is absent, a pointer that did not "
+    "translate -- declined without naming itself."
+)
+
+
 @dataclass(frozen=True)
 class _RefusalReporter:
     """Where a deliberate refusal goes, and who is allowed to hear about it.
@@ -144,10 +184,24 @@ class _RefusalReporter:
     warning_sink: list[str] | None = None
     needed: Collection[str] | None = None
     refusal_sink: dict[str, str] | None = None
+    #: Every name this reporter has already said something about. Tracked here
+    #: rather than read back out of `refusal_sink`, because the sink is
+    #: optional and the backstop must behave identically without it.
+    _explained: set[str] = field(default_factory=set)
 
     def refuse(self, name: str, refusal: str) -> None:
         """Record that *name* was declined, telling a caller that wanted it."""
         self._record(name, refusal, warn=self._wants(name))
+
+    def refuse_if_unexplained(self, name: str, refusal: str) -> None:
+        """Record *refusal* only if nothing has already accounted for *name*.
+
+        The backstop's method. A specific reason always beats this one, so a
+        recovery that already refused keeps its own wording.
+        """
+        if name in self._explained:
+            return
+        self.refuse(name, refusal)
 
     def withdraw(self, name: str, refusal: str) -> None:
         """Record that a value already produced for *name* was retracted.
@@ -169,6 +223,7 @@ class _RefusalReporter:
 
     def _record(self, name: str, refusal: str, *, warn: bool) -> None:
         """Write to the diagnostic channel always, the warning channel if told."""
+        self._explained.add(name)
         if self.refusal_sink is not None:
             self.refusal_sink[name] = refusal
         if not warn or self.warning_sink is None:
@@ -447,11 +502,13 @@ def synthesize_data_symbols(
 
     # --- init_net: init_task.nsproxy -> nsproxy.net_ns -> net ---
     # Vol3 sockstat needs init_net to access network namespace data.
-    init_net_va = _follow_nsproxy_to_init_net(
+    init_net_va, init_net_refusal = _follow_nsproxy_to_init_net(
         btf_table, init_task.phys,
         btf_member_offset, _read_ptr, _va_to_phys,
     )
-    if init_net_va is not None:
+    if init_net_va is None:
+        reporter.refuse("init_net", init_net_refusal)
+    else:
         synthesized["init_net"] = _de_shift(init_net_va)
         logger.debug(
             "Pointer-following: init_task.nsproxy"
@@ -471,7 +528,8 @@ def synthesize_data_symbols(
         # below never ran and only the walk knows how to refuse. An unentered
         # branch has to state itself, or it reads as a recovery that looked.
         reporter.refuse(
-            "net_namespace_list", NET_NAMESPACE_LIST_NO_ANCHOR_WARNING,
+            "net_namespace_list",
+            f"{NET_NAMESPACE_LIST_NO_ANCHOR_WARNING} {init_net_refusal}",
         )
     else:
         sentinel_va, refusal = recover_net_namespace_list(
@@ -497,7 +555,9 @@ def synthesize_data_symbols(
     # We scan ±4 MB and validate by following next→struct module.name.
     mod_list_off = btf_member_offset(btf_table, "module", "list")
     mod_name_off = btf_member_offset(btf_table, "module", "name")
-    if mod_list_off is not None and mod_name_off is not None:
+    if mod_list_off is None or mod_name_off is None:
+        reporter.refuse("modules", MODULES_NO_BTF_WARNING)
+    else:
         modules_va, refusal = _recover_modules(
             dump, arch, init_task, translator, swapper_pgd_va, vmcoreinfo,
             mod_list_off=mod_list_off,
@@ -528,6 +588,27 @@ def synthesize_data_symbols(
             synthesized=synthesized,
             reporter=reporter,
         )
+    else:
+        for signature in TABLE_SIGNATURES:
+            reporter.refuse(
+                signature.symbol,
+                f"'{signature.symbol}' {FINGERPRINTS_NO_SYMBOLS_WARNING}",
+            )
+
+    # --- backstop: refusal totality, structurally rather than per-branch ---
+    # Every recovery above has the shape `if <precondition>: produce ... else:
+    # (nothing)`, and only the ones that got as far as reading memory ever
+    # learned to refuse. That left a symbol able to go missing in silence
+    # whenever BTF lacked a member or a pointer failed to translate -- and
+    # `refusal_sink` exists precisely so an abstention can be explained, so a
+    # hole in it is worse than no channel at all. Rather than hand-write an
+    # else-branch per precondition and rediscover the next omission the same
+    # way (7 dumps abstaining with no recorded cause), this sweeps up whatever
+    # is left. A specific reason always wins; this one only ever fills a gap,
+    # and a `refusal_sink` entry naming it is a defect report about this
+    # module. Roadmap R26.
+    for name in sorted(SYNTHESIZABLE_SYMBOLS - synthesized.keys()):
+        reporter.refuse_if_unexplained(name, UNEXPLAINED_ABSENCE_WARNING.format(name))
 
     return synthesized
 
@@ -667,25 +748,53 @@ def _follow_nsproxy_to_init_net(
     _btf_member_offset: Any,
     _read_ptr: Any,
     _va_to_phys: Any,
-) -> int | None:
+) -> tuple[int | None, str]:
     """Follow init_task.nsproxy -> nsproxy.net_ns to find init_net VA.
 
-    Returns the runtime VA of init_net, or None if any step fails.
+    Returns ``(runtime VA, "")`` on success, or ``(None, reason)`` naming which
+    of the four steps failed.
+
+    It returned a bare ``None`` until R26. Four distinct failures collapsed
+    into one absent key, and because `net_namespace_list` is walked *from*
+    `init_net`, that silence propagated: the walk was never entered, only the
+    walk knew how to refuse, and 7 of the 20 corpus dumps abstained on
+    `net_namespace_list` with no recorded cause at all -- the largest
+    unexplained group in the first instrumented run. Naming the step is the
+    difference between "this kernel does not describe nsproxy in BTF" and "the
+    pointer was there but did not translate".
     """
     nsproxy_off = _btf_member_offset(btf_table, "task_struct", "nsproxy")
     if nsproxy_off is None:
-        return None
+        return None, (
+            "BTF does not describe 'task_struct.nsproxy', so the chain to "
+            "init_net has no first step."
+        )
     nsproxy_va = _read_ptr(init_task_phys + nsproxy_off)
     if nsproxy_va is None:
-        return None
+        return None, (
+            f"init_task.nsproxy (at +{nsproxy_off}) did not read as a kernel "
+            f"pointer, so init_net could not be reached."
+        )
     nsproxy_phys = _va_to_phys(nsproxy_va)
     if nsproxy_phys is None:
-        return None
+        return None, (
+            f"init_task.nsproxy={nsproxy_va:#x} could not be translated to a "
+            f"physical address; the nsproxy lives in a mapping regime this "
+            f"dump does not let us follow."
+        )
     net_ns_off = _btf_member_offset(btf_table, "nsproxy", "net_ns")
     if net_ns_off is None:
-        return None
+        return None, (
+            "BTF does not describe 'nsproxy.net_ns', so the second step of "
+            "the chain to init_net cannot be taken."
+        )
     result: int | None = _read_ptr(nsproxy_phys + net_ns_off)
-    return result
+    if result is None:
+        return None, (
+            f"nsproxy.net_ns (at +{net_ns_off}) did not read as a kernel "
+            f"pointer, so init_net could not be identified."
+        )
+    return result, ""
 
 
 # ------------------------------------------------------------------

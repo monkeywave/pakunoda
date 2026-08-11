@@ -21,7 +21,10 @@ from pakunoda.arch.base import ScanRegion
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.init_task import (
+    MAX_STEXT_TO_INIT_TASK,
     InitTaskResult,
+    _implausibility_reason,
+    _is_plausible_init_task_va,
     btf_member_offset,
     compute_banner_va,
     disambiguate_init_task_candidates,
@@ -915,3 +918,228 @@ class TestSynthesizeInitTaskVa:
             btf_table=None,
         )
         assert result is None
+
+
+# ---------------------------------------------------------------------------
+# R25 — the anchor everything else is built on
+# ---------------------------------------------------------------------------
+
+
+class TestPlausibilityGuard:
+    """`init_task` is in `.data`, so it follows `_stext` by a bounded amount.
+
+    The cheapest true statement about the symbol that a wrong answer cannot
+    satisfy. It existed only on the heuristic strategy, which almost never
+    runs; the BTF-guided strategy accepted any two agreeing votes in the kernel
+    VA range, and that is how a VA derived against a *different copy of the
+    kernel image* was published as `init_task` and then used to anchor every
+    pointer-following recovery in the pipeline.
+    """
+
+    _STEXT = 0xFFFF_FFFF_8100_0000
+
+    def _symbols(self) -> dict[str, int]:
+        return {"_stext": self._STEXT}
+
+    def test_a_realistic_distance_is_accepted(self) -> None:
+        """26 MiB past `_stext` is what a real corpus dump measures."""
+        va = self._STEXT + 26 * 1024 * 1024
+        assert _is_plausible_init_task_va(va, self._symbols(), X86_64Arch())
+
+    def test_the_largest_corpus_distance_is_accepted(self) -> None:
+        """51.2 MiB, ubuntu-24.04-arm64 — the bound must not exclude reality."""
+        va = self._STEXT + 52 * 1024 * 1024
+        assert _is_plausible_init_task_va(va, self._symbols(), X86_64Arch())
+
+    def test_a_whole_kaslr_shift_away_is_rejected(self) -> None:
+        """The R25 signature: derived against the wrong copy of the image.
+
+        The three measured wrong answers sat 256, 398 and 441 MiB from
+        `_stext`, and the tightest cleared the previous 256 MiB test exactly.
+        """
+        for megabytes in (256, 398, 441):
+            va = self._STEXT + megabytes * 1024 * 1024
+            assert not _is_plausible_init_task_va(
+                va, self._symbols(), X86_64Arch()
+            ), megabytes
+
+    def test_preceding_stext_is_rejected(self) -> None:
+        """`.data` follows `.text`; a candidate below `_stext` is not it."""
+        va = self._STEXT - 4096
+        assert not _is_plausible_init_task_va(va, self._symbols(), X86_64Arch())
+
+    def test_a_non_kernel_va_is_rejected(self) -> None:
+        assert not _is_plausible_init_task_va(0x1000, self._symbols(), X86_64Arch())
+
+    def test_without_stext_nothing_can_be_judged(self) -> None:
+        """Absence of evidence must not be read as evidence of absence.
+
+        A `CONFIG_KALLSYMS_ALL=n` dump that also lost `_stext` gets no guard —
+        the alternative is refusing every such dump on no information at all.
+        """
+        va = self._STEXT + 900 * 1024 * 1024
+        assert _is_plausible_init_task_va(va, {}, X86_64Arch())
+
+    def test_the_bound_has_headroom_over_the_corpus(self) -> None:
+        """Pins the margin: 51.2 MiB measured, and the bound is well past it."""
+        assert MAX_STEXT_TO_INIT_TASK >= 100 * 1024 * 1024
+
+
+class TestImplausibilityReason:
+    """A rejection that cannot name its cause is the R24 defect in miniature."""
+
+    _STEXT = 0xFFFF_FFFF_8100_0000
+
+    def test_names_the_distance_when_too_far(self) -> None:
+        va = self._STEXT + 441 * 1024 * 1024
+        reason = _implausibility_reason(va, {"_stext": self._STEXT}, X86_64Arch())
+        assert "441.0 MiB" in reason
+
+    def test_names_the_direction_when_below_stext(self) -> None:
+        va = self._STEXT - 2 * 1024 * 1024
+        reason = _implausibility_reason(va, {"_stext": self._STEXT}, X86_64Arch())
+        assert "precedes _stext" in reason
+
+    def test_names_the_range_when_not_a_kernel_va(self) -> None:
+        reason = _implausibility_reason(0x1000, {"_stext": self._STEXT}, X86_64Arch())
+        assert "not a kernel virtual address" in reason
+
+
+def _task_struct_btf(
+    *,
+    pid_offset: int,
+    comm_offset: int,
+    self_ref: dict[str, int],
+) -> BTFTypeTable:
+    """A `task_struct` BTF table naming exactly the fields given."""
+    void = BTFType(id=0, kind=BTFKind.VOID, name="")
+    members = [
+        BTFMember(name="pid", type_id=0, bit_offset=pid_offset * 8),
+        BTFMember(name="comm", type_id=0, bit_offset=comm_offset * 8),
+    ]
+    members += [
+        BTFMember(name=name, type_id=0, bit_offset=off * 8)
+        for name, off in self_ref.items()
+    ]
+    ts = BTFType(id=1, kind=BTFKind.STRUCT, name="task_struct", members=members)
+    return _make_btf_table([void, ts])
+
+
+class TestMisalignedPidCandidate:
+    """R25 cause (i): the read window inherited a 4-byte-aligned candidate.
+
+    `validate_init_task_at` returns the first zero u32 with a downstream
+    list_head, which is only 4-byte aligned and in practice is not `pid` at
+    all. `read_start = task_phys - 4096` inherited that parity, and since
+    Stage A walks the buffer at pointer stride from offset 0, every "pointer"
+    it read straddled two real ones. No self-referential pair survived, the
+    majority vote collapsed below its own threshold, and the correct
+    `init_task` was discarded — after which execution fell through to the
+    `b"swapper\\x00\\x00"` pattern, which on a LEMON-acquired dump matches a
+    never-booted copy of the kernel image.
+    """
+
+    def test_an_odd_word_aligned_candidate_still_resolves(self) -> None:
+        task_base = 0x100_0000
+        delta = 0xFFFF_FFFF_8000_0000
+        # 1340 % 8 == 4, so task_phys lands off the pointer grid — the exact
+        # condition that separated the failing dumps from the working ones.
+        pid_offset = 1340
+        comm_offset = 2208
+        assert (task_base + pid_offset) % 8 == 4
+
+        data = _build_synth_dump_for_va_synthesis(
+            task_base=task_base,
+            pid_offset=pid_offset,
+            tasks_offset=1800,
+            comm_offset=comm_offset,
+            self_ref_offsets=(2400, 2416, 2480),
+            delta=delta,
+            total_size=task_base + comm_offset + 4096,
+        )
+        arch = X86_64Arch()
+        result = synthesize_init_task_va(
+            _ScanDump(data), arch,  # type: ignore[arg-type]
+            kaslr_shift=0,
+            symbols={"_stext": 0xFFFF_FFFF_8100_0000},
+            btf_table=_task_struct_btf(
+                pid_offset=pid_offset,
+                comm_offset=comm_offset,
+                self_ref={"ptraced": 2400, "ptrace_entry": 2416,
+                          "thread_group": 2480},
+            ),
+        )
+        assert result is not None
+        assert result.phys == task_base
+        assert result.va_to_pa_delta == delta
+
+
+class TestModernKernelTie:
+    """R25 cause (ii): two voters cannot outvote a decoy that ties them.
+
+    `thread_group` left `task_struct` in 6.7, leaving `ptraced` and
+    `ptrace_entry` — two votes. Two adjacent self-referential list_heads
+    0x100 lower produce two votes for a base 0x100 low, and
+    `Counter.most_common` broke the tie by insertion order, which is ascending
+    address. Every kernel >= 6.7 in the corpus came out exactly 0x100 low.
+    """
+
+    _TASK_BASE = 0x100_0000
+    _DELTA = 0xFFFF_FFFF_8000_0000
+    _COMM = 2208
+    _PTRACED, _PTRACE_ENTRY = 2400, 2416
+    #: Decoys placed so that each maps, through the *other* field's offset,
+    #: onto a 64-byte-aligned base exactly 0x100 below the real one.
+    _DECOYS = (2400 - 256, 2416 - 256)
+
+    def _dump(self) -> bytes:
+        return _build_synth_dump_for_va_synthesis(
+            task_base=self._TASK_BASE,
+            pid_offset=1344,
+            tasks_offset=1800,
+            comm_offset=self._COMM,
+            self_ref_offsets=(*self._DECOYS, self._PTRACED, self._PTRACE_ENTRY),
+            delta=self._DELTA,
+            total_size=self._TASK_BASE + self._COMM + 4096,
+        )
+
+    def test_comm_anchors_the_base_past_the_tie(self) -> None:
+        """The matched string is arithmetic, so there is nothing to tie."""
+        result = synthesize_init_task_va(
+            _ScanDump(self._dump()), X86_64Arch(),  # type: ignore[arg-type]
+            kaslr_shift=0,
+            symbols={"_stext": 0xFFFF_FFFF_8100_0000},
+            btf_table=_task_struct_btf(
+                pid_offset=1344,
+                comm_offset=self._COMM,
+                self_ref={"ptraced": self._PTRACED,
+                          "ptrace_entry": self._PTRACE_ENTRY},
+            ),
+        )
+        assert result is not None
+        assert result.phys == self._TASK_BASE
+
+    def test_an_unbreakable_tie_is_never_resolved_by_address_order(self) -> None:
+        """Without `comm` the vote ties, and picking the lower one is the bug.
+
+        BTF here names the two self-referential fields but not `comm`, so the
+        exact strategy cannot run. What must not happen is the decoy winning
+        because it was inserted first.
+        """
+        void = BTFType(id=0, kind=BTFKind.VOID, name="")
+        ts = BTFType(
+            id=1, kind=BTFKind.STRUCT, name="task_struct",
+            members=[
+                BTFMember(name="ptraced", type_id=0,
+                          bit_offset=self._PTRACED * 8),
+                BTFMember(name="ptrace_entry", type_id=0,
+                          bit_offset=self._PTRACE_ENTRY * 8),
+            ],
+        )
+        result = synthesize_init_task_va(
+            _ScanDump(self._dump()), X86_64Arch(),  # type: ignore[arg-type]
+            kaslr_shift=0,
+            symbols={"_stext": 0xFFFF_FFFF_8100_0000},
+            btf_table=_make_btf_table([void, ts]),
+        )
+        assert result is None or result.phys != self._TASK_BASE - 256

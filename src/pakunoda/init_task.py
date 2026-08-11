@@ -27,6 +27,25 @@ logger = logging.getLogger(__name__)
 # 0xFFFF_FFFF_8000_0000 on x86_64). It used to be a literal here, named for
 # ARM64 and applied to everything.
 
+#: Largest plausible distance from ``_stext`` to ``init_task``, in bytes.
+#:
+#: Measured across all 16 ground-truth profiles in the corpus, kernels 3.10
+#: through 6.11 and both architectures: ``init_task`` always *follows*
+#: ``_stext`` -- it is in ``.data``, which the linker places after ``.text`` --
+#: and the largest gap is 51.2 MiB, on ``ubuntu-24.04-arm64``. This bound is
+#: that with two and a half times headroom.
+#:
+#: It is what separates a candidate derived against the running kernel from one
+#: derived against a different copy of the kernel image, which is the R25
+#: defect: a dump acquired with LEMON can carry a pristine, never-booted image
+#: whose ``init_task.comm`` still reads the static ``swapper`` rather than the
+#: running kernel's ``swapper/0``, and whose pointers are link-frame. Deriving a
+#: VA from it de-shifts an already-link-frame address a second time. The three
+#: wrong answers R25 measured sit 256 MiB, 398 MiB and 441 MiB from ``_stext``,
+#: and the tightest of them cleared the previous 256 MiB bound *exactly* --
+#: which is why that bound is not merely loose, it was inoperative.
+MAX_STEXT_TO_INIT_TASK = 128 * 1024 * 1024
+
 
 @dataclass(frozen=True)
 class InitTaskResult:
@@ -300,6 +319,20 @@ def synthesize_init_task_va(
                         btf_field_offsets[m.bit_offset // 8] = m.name
                 break
 
+    # `comm` is what the scan actually matched, so its offset turns the struct
+    # base from a vote into arithmetic. That matters most exactly where the vote
+    # is weakest: `thread_group` left `task_struct` in 6.7, leaving the two
+    # remaining self-referential fields to produce two votes, which a decoy
+    # 0x100 lower can tie -- and `Counter.most_common` breaks a tie by insertion
+    # order, which here is ascending address, so the decoy wins. Measured on
+    # ubuntu-24.04, and it is why every kernel >= 6.7 in the corpus came out
+    # exactly 0x100 low. Roadmap R25.
+    comm_offset = (
+        btf_member_offset(btf_table, "task_struct", "comm")
+        if btf_table is not None
+        else None
+    )
+
     patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
     phys_ranges = dump.format.physical_ranges()
     if not phys_ranges:
@@ -321,7 +354,20 @@ def synthesize_init_task_va(
 
             # Read window: 4KB before PID field (covers struct base)
             # through 2KB past comm (covers late-struct list_heads).
-            read_start = max(0, task_phys - 4096)
+            #
+            # Rounded down to a pointer boundary, because Stage A walks this
+            # buffer at `ptr_size` stride from offset 0 and therefore inherits
+            # `read_start`'s alignment. `validate_init_task_at` returns the
+            # first zero u32 with a downstream list_head, which is only 4-byte
+            # aligned and in practice is not the `pid` field at all -- so on
+            # every dump where it landed at `phys % 8 == 4`, every "pointer"
+            # read here straddled two real ones, no self-referential pair
+            # survived, the majority vote collapsed below its own threshold,
+            # and the *correct* init_task was discarded. Execution then fell
+            # through to the `b"swapper\x00\x00"` pattern, which matches a
+            # never-booted copy of the kernel image. Roadmap R25; measured on 3
+            # of 5 affected dumps, and a no-op on an already-aligned candidate.
+            read_start = max(0, task_phys - 4096) & ~(ptr_size - 1)
             read_end = comm_phys + 2048
             read_size = read_end - read_start
             if read_size <= 0 or read_size > 32768:
@@ -361,6 +407,7 @@ def synthesize_init_task_va(
             resolved = _resolve_init_task_base(
                 agreeing, best_delta, task_phys, read_start, data,
                 btf_field_offsets, arch, kaslr_shift, symbols, ptr_fmt,
+                comm_phys=comm_phys, comm_offset=comm_offset,
             )
             if resolved is not None:
                 va, base_phys = resolved
@@ -370,6 +417,70 @@ def synthesize_init_task_va(
                 )
 
     return None
+
+
+def _stext_distance(
+    de_shifted_va: int, symbols: dict[str, int],
+) -> int | None:
+    """Distance from ``_stext`` to a candidate init_task, or None if unknowable.
+
+    Both operands are de-shifted, so this is a comparison within kallsyms' own
+    frame. None means kallsyms supplied no text anchor -- an absence of
+    evidence, which callers must not read as evidence of absence.
+    """
+    stext_va = symbols.get("_stext") or symbols.get("_text")
+    if stext_va is None:
+        return None
+    return de_shifted_va - stext_va
+
+
+def _is_plausible_init_task_va(
+    de_shifted_va: int, symbols: dict[str, int], arch: ArchDefinition,
+) -> bool:
+    """Whether *de_shifted_va* can be ``init_task`` at all.
+
+    The cheapest true statement about ``init_task`` that a wrong answer cannot
+    satisfy: it lives in ``.data``, which the linker places after ``.text``, so
+    it follows ``_stext`` by a bounded amount (see
+    :data:`MAX_STEXT_TO_INIT_TASK`).
+
+    This guard existed only on the heuristic strategy, which is the one that
+    almost never runs. The BTF-guided strategy accepted any candidate with two
+    agreeing votes and a kernel-range VA, and that is how a VA derived against
+    an entirely different copy of the kernel image was published as
+    ``init_task`` and then used to anchor every pointer-following recovery in
+    the pipeline. Roadmap R25.
+    """
+    if not arch.is_kernel_va(de_shifted_va):
+        return False
+    distance = _stext_distance(de_shifted_va, symbols)
+    if distance is None:
+        return True
+    return 0 <= distance <= MAX_STEXT_TO_INIT_TASK
+
+
+def _implausibility_reason(
+    de_shifted_va: int, symbols: dict[str, int], arch: ArchDefinition,
+) -> str:
+    """Say which clause of `_is_plausible_init_task_va` a candidate failed.
+
+    A rejection that cannot name its cause is the R24 defect in miniature, and
+    this one rejects the anchor everything else is built on.
+    """
+    if not arch.is_kernel_va(de_shifted_va):
+        return f"{de_shifted_va:#x} is not a kernel virtual address"
+    distance = _stext_distance(de_shifted_va, symbols)
+    if distance is None:
+        return "no reason (kallsyms supplied no _stext to judge against)"
+    if distance < 0:
+        return (
+            f"it precedes _stext by {-distance / 1048576:.1f} MiB, and "
+            f".data follows .text"
+        )
+    return (
+        f"it follows _stext by {distance / 1048576:.1f} MiB, beyond the "
+        f"{MAX_STEXT_TO_INIT_TASK / 1048576:.0f} MiB seen across the corpus"
+    )
 
 
 def _resolve_init_task_base(
@@ -383,14 +494,55 @@ def _resolve_init_task_base(
     kaslr_shift: int,
     symbols: dict[str, int],
     ptr_fmt: str,
+    *,
+    comm_phys: int,
+    comm_offset: int | None,
 ) -> tuple[int, int] | None:
     """Compute init_task de-shifted VA from self-referential pairs + delta.
 
-    Uses BTF field offsets (precise) when available, falls back to
-    cache-line-alignment + first-bytes heuristic.
+    Three strategies, strongest first: arithmetic from the matched ``comm``
+    string, a vote over BTF-known self-referential fields, and a scoring
+    heuristic. Every one of them is now filtered through
+    `_is_plausible_init_task_va`, so a strategy can decline rather than publish
+    a confident wrong answer.
 
     Returns ``(de_shifted_va, base_phys)`` or None.
     """
+    def de_shift(base_phys: int) -> int:
+        """Runtime VA of *base_phys*, brought into kallsyms' frame."""
+        return arch.mask_pointer((base_phys + delta - kaslr_shift) & ((1 << 64) - 1))
+
+    # --- Strategy 0 (exact): the matched string *is* the anchor ---
+    # `comm_phys` is where "swapper/0" was found, and BTF says how far `comm`
+    # sits into `task_struct`, so the base is a subtraction rather than a
+    # majority verdict. Nothing here can tie, which is the point: the vote
+    # below has only two candidates to work with on kernels >= 6.7, and a decoy
+    # that ties it wins on insertion order.
+    if comm_offset is not None and comm_phys - comm_offset >= 0:
+        base_phys = comm_phys - comm_offset
+        va = de_shift(base_phys)
+        if base_phys % 64 != 0:
+            # Not fatal, just not corroborated: `task_struct` is cache-line
+            # aligned on every kernel measured, so a misaligned base means the
+            # match or the offset is not what it claims. Fall through rather
+            # than trust it.
+            logger.debug(
+                "comm-anchored init_task base %#x is not 64-byte aligned; "
+                "falling through to the vote", base_phys,
+            )
+        elif _is_plausible_init_task_va(va, symbols, arch):
+            logger.info(
+                "init_task VA (comm-anchored): %#x (base_phys=%#x, "
+                "comm at +%d)", va, base_phys, comm_offset,
+            )
+            return va, base_phys
+        else:
+            logger.warning(
+                "Rejecting comm-anchored init_task VA %#x: %s. This is the "
+                "signature of a candidate derived against a different copy of "
+                "the kernel image than the running one.",
+                va, _implausibility_reason(va, symbols, arch),
+            )
     # --- Strategy 1 (preferred): BTF-guided exact computation ---
     # If BTF gives us the byte offset of a known self-ref field within
     # task_struct, we can compute init_task_phys directly:
@@ -408,34 +560,51 @@ def _resolve_init_task_base(
                 base_phys = pair_phys - byte_offset
                 if base_phys % 64 != 0 or base_phys < 0:
                     continue
-                va = arch.mask_pointer(
-                    (base_phys + delta - kaslr_shift) & ((1 << 64) - 1)
-                )
-                if not arch.is_kernel_va(va):
+                va = de_shift(base_phys)
+                # Filtered before the vote, not after: an implausible candidate
+                # that out-votes a plausible one used to win outright.
+                if not _is_plausible_init_task_va(va, symbols, arch):
                     continue
                 va_with_phys.append((va, base_phys))
 
         if va_with_phys:
             va_counts = _Ctr(va for va, _ in va_with_phys)
-            best_va, count = va_counts.most_common(1)[0]
+            best_count = max(va_counts.values())
             # Require >=2 independent fields to agree (prevents false
             # positives from non-init_task self-ref pairs).
-            if count >= 2:
-                # Pick the base_phys that produced best_va.
+            tied = [va for va, c in va_counts.items() if c == best_count]
+            if best_count >= 2 and len(tied) == 1:
+                best_va = tied[0]
                 best_phys = next(p for v, p in va_with_phys if v == best_va)
                 logger.info(
                     "init_task VA (BTF-guided): %#x (%d/%d fields agree)",
-                    best_va, count, len(va_with_phys),
+                    best_va, best_count, len(va_with_phys),
                 )
                 return best_va, best_phys
-            logger.debug(
-                "BTF-guided: best VA %#x has only %d agreement(s), "
-                "falling through to heuristic",
-                best_va, count,
-            )
+            if best_count >= 2:
+                # A tie is not a verdict, and this vote has no way to break
+                # one. `most_common(1)` resolved ties by insertion order, which
+                # here is ascending address, so a decoy *below* the real base
+                # won by construction -- and since `thread_group` left
+                # `task_struct` in 6.7 there are only two fields left to vote,
+                # making ties the normal case on modern kernels rather than the
+                # exception. Nor is proximity to `_stext` a fix: the decoy is
+                # the nearer one. Nothing inside this strategy distinguishes
+                # them, so it declines and lets Strategy 2 decide on
+                # independent evidence -- the bytes at the candidate base.
+                # Roadmap R25.
+                logger.info(
+                    "BTF-guided: %d candidates tied at %d votes; the vote "
+                    "cannot separate them, deferring to the scoring heuristic",
+                    len(tied), best_count,
+                )
+            else:
+                logger.debug(
+                    "BTF-guided: best candidate has only %d agreement(s), "
+                    "falling through to heuristic", best_count,
+                )
 
     # --- Strategy 2 (fallback): heuristic struct base estimation ---
-    stext_va = symbols.get("_stext") or symbols.get("_text")
     earliest_pair_phys = min(p for p, _ in agreeing)
     best_base: int | None = None
     best_score = -1
@@ -447,17 +616,19 @@ def _resolve_init_task_base(
         if base > earliest_pair_phys:
             continue
 
-        va = arch.mask_pointer((base + delta) & ((1 << 64) - 1))
-        if not arch.is_kernel_va(va):
+        de_shifted = de_shift(base)
+        # One bound for every strategy, and the one the corpus actually
+        # supports. This branch used to carry its own 256 MiB test, which the
+        # tightest R25 wrong answer cleared *exactly*; the shared predicate is
+        # both tighter and directional, since .data cannot precede .text.
+        if not _is_plausible_init_task_va(de_shifted, symbols, arch):
             continue
         if not all(0 < (p - base) < 14336 for p, _ in agreeing):
             continue
 
         score = 0
-        if stext_va is not None:
-            dist = abs(va - kaslr_shift - stext_va)
-            if dist > 256 * 1024 * 1024:
-                continue
+        dist = _stext_distance(de_shifted, symbols)
+        if dist is not None:
             score += max(0, 28 - (dist >> 20))
 
         # First-bytes heuristic: thread_info.flags at offset 0
@@ -483,9 +654,7 @@ def _resolve_init_task_base(
             best_base = base
 
     if best_base is not None:
-        result_va = arch.mask_pointer(
-            (best_base + delta - kaslr_shift) & ((1 << 64) - 1)
-        )
+        result_va = de_shift(best_base)
         logger.info(
             "init_task VA (heuristic): %#x (base_phys=%#x, score=%d, "
             "%d self-ref ptrs)",

@@ -27,6 +27,7 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.pagetable import PageTableWalker
 from pakunoda.data_symbols import (
+    MODULES_NO_BTF_WARNING,
     MODULES_UNREACHABLE_WARNING,
     MODULES_WITHHELD_WARNING,
     synthesize_data_symbols,
@@ -166,14 +167,21 @@ class TestDeclinedModulesReachesTheSink:
         assert syms["modules"] == _SCAN_SENTINEL_PHYS + _DELTA
         assert sink == []
 
-    def test_a_scan_that_never_ran_warns_about_nothing(self) -> None:
-        """Without ``struct module`` in BTF nothing was withheld -- or attempted."""
+    def test_a_scan_that_never_ran_says_so(self) -> None:
+        """Without ``struct module`` in BTF nothing was withheld -- or attempted.
+
+        It used to say nothing at all, which reads identically to a scan that
+        ran and rejected every candidate. Those are different findings about a
+        dump: one means "this kernel has no module list where we looked", the
+        other means "we had no way to look". Roadmap R26.
+        """
         sink: list[str] = []
         _synthesize(
             _build_decoy_dump([b"kworker/0:1"]), btf=_btf_without_module(), sink=sink
         )
 
-        assert sink == []
+        assert sink == [MODULES_NO_BTF_WARNING]
+        assert "was not attempted" in sink[0]
 
     def test_the_sink_is_optional(self) -> None:
         """Callers that do not want the verdict must still get the symbols."""

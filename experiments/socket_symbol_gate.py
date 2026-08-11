@@ -89,7 +89,9 @@ from _shared import utc_timestamp
 from run_plugin_coverage import DumpEntry, discover_dumps
 
 from pakunoda.config import PakunodaConfig
+from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS
 from pakunoda.pipeline import (
+    INIT_TASK_ANCHOR_KEY,
     KALLSYMS_PRE_MERGE_KEY,
     SYMBOL_REFUSALS_KEY,
     SYNTHESIZED_SYMBOLS_KEY,
@@ -273,6 +275,11 @@ class SymbolViews:
     emitted: dict[str, int]
     synthesized: dict[str, int]
     kallsyms: dict[str, int]
+    #: Every symbol the synthesis produced, not only the tracked four. The
+    #: R26 totality check needs it: comparing a full refusal map against a
+    #: narrowed synthesized map reports every successfully recovered
+    #: *untracked* symbol as unexplained, which is what the first run did.
+    synthesized_all: dict[str, int]
     refusals: dict[str, str]
     recovery_ran: bool
 
@@ -294,8 +301,9 @@ def extract_pipeline_symbols(result: PipelineResult) -> SymbolViews:
     return SymbolViews(
         emitted=emitted,
         synthesized=_tracked_subset(result.metadata.get(SYNTHESIZED_SYMBOLS_KEY, {})),
+        synthesized_all=dict(result.metadata.get(SYNTHESIZED_SYMBOLS_KEY, {})),
         kallsyms=_tracked_subset(result.metadata.get(KALLSYMS_PRE_MERGE_KEY, {})),
-        refusals=_tracked_subset(result.metadata.get(SYMBOL_REFUSALS_KEY, {})),
+        refusals=dict(result.metadata.get(SYMBOL_REFUSALS_KEY, {})),
         recovery_ran=KALLSYMS_PRE_MERGE_KEY in result.metadata,
     )
 
@@ -388,6 +396,34 @@ def _hex_or_none(addr: int | None) -> str | None:
     return None if addr is None else hex(addr)
 
 
+def _init_task_anchor_record(result: PipelineResult) -> dict[str, Any] | None:
+    """Compare the synthesized ``init_task`` anchor against kallsyms' own.
+
+    Everything the recoveries do is positioned by this one address, so it is
+    the first thing worth checking and was the last thing recorded. R25: on
+    five x86_64 dumps the anchor pointed at a pristine, never-booted copy of
+    the kernel image, and the only visible symptom was three *unrelated*
+    recoveries abstaining -- their mechanisms were sound and reading the wrong
+    bytes. ``agrees`` is None when kallsyms has no ``init_task`` to compare
+    against, which is the regime where a wrong anchor is also unguarded.
+    """
+    anchor = result.metadata.get(INIT_TASK_ANCHOR_KEY)
+    if anchor is None:
+        return None
+    kallsyms_va = (result.isf_json or {}).get("symbols", {}).get(
+        "init_task", {},
+    ).get("address")
+    record: dict[str, Any] = {
+        "synthesized_va": _hex_or_none(anchor["va"]),
+        "kallsyms_va": _hex_or_none(kallsyms_va),
+        "va_to_pa_delta": _hex_or_none(anchor["va_to_pa_delta"]),
+        "agrees": None if kallsyms_va is None else kallsyms_va == anchor["va"],
+    }
+    if kallsyms_va is not None and kallsyms_va != anchor["va"]:
+        record["delta_from_kallsyms"] = hex(anchor["va"] - kallsyms_va)
+    return record
+
+
 def build_dump_record(
     dump: DiscoveredDump, result: PipelineResult | None, error: str | None
 ) -> dict[str, Any]:
@@ -406,6 +442,16 @@ def build_dump_record(
     views = extract_pipeline_symbols(result)
     gt = load_gt_symbol_addresses(dump.gt_path)
     record["recovery_ran"] = views.recovery_ran
+    record["init_task_anchor"] = _init_task_anchor_record(result)
+    # Every synthesizable symbol the recovery produced nothing for and said
+    # nothing about. R26 makes this structurally empty; a name appearing here
+    # is a reporting defect in `data_symbols`, not a finding about the dump.
+    record["symbol_refusals"] = dict(views.refusals)
+    record["unexplained_absences"] = sorted(
+        SYNTHESIZABLE_SYMBOLS
+        - views.synthesized_all.keys()
+        - views.refusals.keys()
+    ) if views.recovery_ran else []
     record["symbols"] = {
         name: build_symbol_record(name, views, gt.get(name))
         for name in TRACKED_SYMBOLS
@@ -519,6 +565,16 @@ def summarize(dumps: dict[str, Any]) -> dict[str, Any]:
         "cross_check_failures": cross_check_failures,
         "errored_dumps": errored,
         "abstentions": abstentions,
+        "init_task_anchor_disagreements": [
+            dump_id
+            for dump_id, record in sorted(dumps.items())
+            if (record.get("init_task_anchor") or {}).get("agrees") is False
+        ],
+        "unexplained_absences": {
+            dump_id: record["unexplained_absences"]
+            for dump_id, record in sorted(dumps.items())
+            if record.get("unexplained_absences")
+        },
         "abstentions_without_recorded_cause": [
             key for key, refusal in abstentions.items() if refusal is None
         ],

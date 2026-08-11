@@ -149,6 +149,19 @@ SYMBOL_REFUSALS_KEY = "symbol_refusals"
 #: emitted profile is a comparison with itself. Roadmap R24(c).
 KALLSYMS_PRE_MERGE_KEY = "kallsyms_symbols_pre_merge"
 
+#: ``PipelineResult.metadata`` key holding what `synthesize_init_task_va`
+#: produced: ``{"va", "phys", "va_to_pa_delta"}``.
+#:
+#: Present whenever the anchor was computed, including under
+#: ``verify_data_symbol_recovery`` on a dump whose kallsyms already carries
+#: ``init_task`` -- which is the case that needs it. Every memory-content
+#: recovery is positioned by this VA and this delta, so a wrong anchor makes all
+#: of them read the wrong bytes, and comparing it against kallsyms is the only
+#: way to notice. R25 was found because five dumps abstained on a recovery whose
+#: mechanism was fine; the anchor beneath it was pointing at a different copy of
+#: the kernel image, and nothing in the result recorded that.
+INIT_TASK_ANCHOR_KEY = "init_task_anchor"
+
 #: A donor profile from the harvested profile database was selected and emitted.
 PROFILE_MODE_SELECTED = "selected"
 
@@ -625,6 +638,20 @@ class Pipeline:
                     dump, arch, kaslr_shift, symbols,
                     btf_table=btf_table,
                 )
+                if init_task_result is not None:
+                    # The anchor's own answer, recorded before kallsyms wins.
+                    # Every memory-content recovery below is positioned by this
+                    # VA and this delta, so an anchor that is wrong makes all of
+                    # them read the wrong bytes -- and until R25 that failure
+                    # was invisible, because on a dump whose kallsyms carries
+                    # init_task the synthesized value is computed, used, and
+                    # then discarded without ever being compared. It is the
+                    # R24(c) blind spot one level further up.
+                    result.metadata[INIT_TASK_ANCHOR_KEY] = {
+                        "va": init_task_result.va,
+                        "phys": init_task_result.phys,
+                        "va_to_pa_delta": init_task_result.va_to_pa_delta,
+                    }
                 if init_task_known:
                     pass  # kallsyms wins; the anchor is for the recoveries only
                 elif init_task_result is not None:
