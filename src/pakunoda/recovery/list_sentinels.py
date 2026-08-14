@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 
 from pakunoda.core.translate import MapRegime
 from pakunoda.init_task import btf_member_offset
+from pakunoda.recovery._reads import read_ptr_at_va
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -156,20 +157,11 @@ def _ring_nodes(
     node = start
     for _ in range(_MAX_RING_NODES):
         nodes.append(node)
-        nxt = _read_at(node, read_ptr, va_to_phys)
-        if nxt is None or _read_at(nxt + prev_off, read_ptr, va_to_phys) != node:
+        nxt = read_ptr_at_va(node, read_ptr, va_to_phys)
+        if nxt is None or read_ptr_at_va(nxt + prev_off, read_ptr, va_to_phys) != node:
             return None
         if nxt == start:
             return tuple(nodes)
         node = nxt
     return None
 
-
-def _read_at(
-    va: int,
-    read_ptr: Callable[[int], int | None],
-    va_to_phys: Callable[[int], int | None],
-) -> int | None:
-    """Read the pointer stored at virtual address *va*."""
-    phys = va_to_phys(va)
-    return None if phys is None else read_ptr(phys)

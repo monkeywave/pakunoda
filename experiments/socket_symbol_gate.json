@@ -22,6 +22,15 @@
         "modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "reproduced",
+          "emitted_address": "0xffffffff836fd3e8",
+          "gt_address": "0xffffffff836fd3e8",
+          "kallsyms_address": "0xffffffff836fd3e8",
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff836fd3e8"
+        },
         "modules": {
           "classification": "abstained",
           "emitted_address": "0xffffffff82e36730",
@@ -83,6 +92,15 @@
         "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "reproduced",
+          "emitted_address": "0xffffffff83d51100",
+          "gt_address": "0xffffffff83d51100",
+          "kallsyms_address": "0xffffffff83d51100",
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff83d51100"
+        },
         "modules": {
           "classification": "abstained",
           "emitted_address": "0xffffffff83246280",
@@ -137,12 +155,21 @@
       "pipeline_success": true,
       "recovery_ran": true,
       "symbol_refusals": {
+        "module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
         "modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
         "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
         "socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
         "sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "abstained",
+          "emitted_address": "0xffffffff845e6a00",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff845e6a00",
+          "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "abstained",
           "emitted_address": "0xffffffff83934380",
@@ -191,6 +218,14 @@
       "recovery_ran": false,
       "symbol_refusals": {},
       "symbols": {
+        "module_kset": {
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff82107588",
+          "gt_address": "0xffffffff82107588",
+          "kallsyms_address": null,
+          "refusal": null,
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "not_attempted",
           "emitted_address": "0xffffffff81c619d0",
@@ -239,6 +274,14 @@
       "recovery_ran": false,
       "symbol_refusals": {},
       "symbols": {
+        "module_kset": {
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff82557308",
+          "gt_address": "0xffffffff82557308",
+          "kallsyms_address": null,
+          "refusal": null,
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "not_attempted",
           "emitted_address": "0xffffffff8205d830",
@@ -294,9 +337,18 @@
       "recovery_ran": true,
       "symbol_refusals": {
         "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
         "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "abstained",
+          "emitted_address": "0xffffffff82ea7408",
+          "gt_address": "0xffffffff82ea7408",
+          "kallsyms_address": "0xffffffff82ea7408",
+          "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "DISAGREED",
           "emitted_address": "0xffffffff82716b20",
@@ -356,9 +408,18 @@
       "recovery_ran": true,
       "symbol_refusals": {
         "init_mm": "'init_mm' was withdrawn, not merely absent: init_task.active_mm held 0xff1eb3fda52e6400, which is the mm_struct of the last process to run rather than the static init_mm, and the .data scan near init_task could not identify the real one. Emitting a slab address under a static symbol's name would make Volatility read a live process's page tables as the kernel's.",
+        "module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
         "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "abstained",
+          "emitted_address": "0xffffffff832e9ae8",
+          "gt_address": "0xffffffff832e9ae8",
+          "kallsyms_address": "0xffffffff832e9ae8",
+          "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "DISAGREED",
           "emitted_address": "0xffffffff82b273e0",
@@ -416,6 +477,15 @@
       "recovery_ran": true,
       "symbol_refusals": {},
       "symbols": {
+        "module_kset": {
+          "classification": "recovered_new",
+          "emitted_address": "0xffff800009a09958",
+          "gt_address": "0xffff800009a09958",
+          "kallsyms_address": null,
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffff800009a09958"
+        },
         "modules": {
           "classification": "recovered_new",
           "emitted_address": "0xffff8000098ac610",
@@ -473,6 +543,15 @@
       "recovery_ran": true,
       "symbol_refusals": {},
       "symbols": {
+        "module_kset": {
+          "classification": "reproduced",
+          "emitted_address": "0xffff80008318a6a0",
+          "gt_address": "0xffff80008318a6a0",
+          "kallsyms_address": "0xffff80008318a6a0",
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffff80008318a6a0"
+        },
         "modules": {
           "classification": "reproduced",
           "emitted_address": "0xffff800082e19640",
@@ -529,10 +608,19 @@
       "pipeline_success": true,
       "recovery_ran": true,
       "symbol_refusals": {
+        "module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
         "modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
         "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "abstained",
+          "emitted_address": "0xffffffff841cb500",
+          "gt_address": "0xffffffff841cb500",
+          "kallsyms_address": "0xffffffff841cb500",
+          "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "abstained",
           "emitted_address": "0xffffffff8359b660",
@@ -590,9 +678,18 @@
       "recovery_ran": true,
       "symbol_refusals": {
         "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
         "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "abstained",
+          "emitted_address": "0xffffffff84378640",
+          "gt_address": "0xffffffff84378640",
+          "kallsyms_address": "0xffffffff84378640",
+          "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "DISAGREED",
           "emitted_address": "0xffffffff835c4fc0",
@@ -652,10 +749,19 @@
       "recovery_ran": true,
       "symbol_refusals": {
         "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
         "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
         "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "abstained",
+          "emitted_address": "0xffffffff839e7400",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff839e7400",
+          "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "DISAGREED",
           "emitted_address": "0xffffffff82faf3e0",
@@ -709,11 +815,20 @@
       "recovery_ran": true,
       "symbol_refusals": {
         "init_mm": "'init_mm' was withdrawn, not merely absent: init_task.active_mm held 0xff1cac0110485b00, which is the mm_struct of the last process to run rather than the static init_mm, and the .data scan near init_task could not identify the real one. Emitting a slab address under a static symbol's name would make Volatility read a live process's page tables as the kernel's.",
+        "module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
         "modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
         "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
         "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "abstained",
+          "emitted_address": "0xffffffff83f0e0e0",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff83f0e0e0",
+          "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "abstained",
           "emitted_address": "0xffffffff833bace0",
@@ -772,6 +887,15 @@
         "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "reproduced",
+          "emitted_address": "0xffffffff83d4d460",
+          "gt_address": "0xffffffff83d4d460",
+          "kallsyms_address": "0xffffffff83d4d460",
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffffffff83d4d460"
+        },
         "modules": {
           "classification": "abstained",
           "emitted_address": "0xffffffff83246200",
@@ -822,6 +946,14 @@
       "recovery_ran": false,
       "symbol_refusals": {},
       "symbols": {
+        "module_kset": {
+          "classification": "not_attempted",
+          "emitted_address": "0xffffffff82964218",
+          "gt_address": "0xffffffff82964218",
+          "kallsyms_address": null,
+          "refusal": null,
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "not_attempted",
           "emitted_address": "0xffffffff824eaf30",
@@ -877,9 +1009,18 @@
       "recovery_ran": true,
       "symbol_refusals": {
         "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
         "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "abstained",
+          "emitted_address": "0xffffffff83b99ff8",
+          "gt_address": "0xffffffff83b99ff8",
+          "kallsyms_address": "0xffffffff83b99ff8",
+          "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "DISAGREED",
           "emitted_address": "0xffffffff82abe200",
@@ -939,9 +1080,18 @@
       "recovery_ran": true,
       "symbol_refusals": {
         "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
         "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "abstained",
+          "emitted_address": "0xffffffff842208e8",
+          "gt_address": null,
+          "kallsyms_address": "0xffffffff842208e8",
+          "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "DISAGREED",
           "emitted_address": "0xffffffff82fceb80",
@@ -997,6 +1147,15 @@
       "recovery_ran": true,
       "symbol_refusals": {},
       "symbols": {
+        "module_kset": {
+          "classification": "reproduced",
+          "emitted_address": "0xffff80000acfed00",
+          "gt_address": "0xffff80000acfed00",
+          "kallsyms_address": "0xffff80000acfed00",
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffff80000acfed00"
+        },
         "modules": {
           "classification": "DISAGREED",
           "emitted_address": "0xffff80000a9ade28",
@@ -1054,6 +1213,15 @@
       "recovery_ran": true,
       "symbol_refusals": {},
       "symbols": {
+        "module_kset": {
+          "classification": "reproduced",
+          "emitted_address": "0xffff80008384f778",
+          "gt_address": "0xffff80008384f778",
+          "kallsyms_address": "0xffff80008384f778",
+          "matches_gt": true,
+          "refusal": null,
+          "synthesized_address": "0xffff80008384f778"
+        },
         "modules": {
           "classification": "reproduced",
           "emitted_address": "0xffff80008345d530",
@@ -1113,9 +1281,18 @@
       "recovery_ran": true,
       "symbol_refusals": {
         "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
         "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
       },
       "symbols": {
+        "module_kset": {
+          "classification": "abstained",
+          "emitted_address": "0xffffffff83fc7ac0",
+          "gt_address": "0xffffffff83fc7ac0",
+          "kallsyms_address": "0xffffffff83fc7ac0",
+          "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+          "synthesized_address": null
+        },
         "modules": {
           "classification": "DISAGREED",
           "emitted_address": "0xffffffff837ddb80",
@@ -1156,27 +1333,43 @@
       "unexplained_absences": []
     }
   },
-  "generated": "2026-08-11T14:04:19.268317+00:00",
+  "generated": "2026-08-14T05:14:59.644965+00:00",
   "note": "Reproduction gate for the memory-content recovery of socket_file_ops, sockfs_dentry_operations, and net_namespace_list (src/pakunoda/recovery/fingerprints.py, list_sentinels.py), run with PakunodaConfig(verify_data_symbol_recovery=True) so the recoveries execute even on dumps whose kallsyms already has the answer -- without that flag they only run when kallsyms is missing the symbol, which is the one case a reproduction gate cannot use. Compares the pre-merge synthesized address against kallsyms' own merged answer on every acquired dump, and against dwarf2json ground truth where available. Classification reads kallsyms' pre-merge address (metadata.kallsyms_symbols_pre_merge), not the emitted one, so a reproduction and a merge fill are separate verdicts -- 'reproduced' and 'recovered_new' -- rather than one equality the artifact had to flag 'ambiguous_kallsyms_attribution' because it could not tell them apart (roadmap R24(c); before it, every verdict on debian-12-arm64, the one dump whose kallsyms carries none of these symbols, compared the recovery against a copy of its own answer). A dump whose synthesis block never ran at all is 'not_attempted' rather than 'abstained'. Every abstention carries the recovery's own recorded reason in its 'refusal' field (metadata.symbol_refusals, roadmap R24(b)); that channel is deliberately unfiltered, because the warning channel suppresses refusals about symbols the caller already has and under this flag that is all of them. Each dump also carries the pipeline's own 'Symbol base disagreement' warnings verbatim (base_disagreement_warnings) plus a cross_check_agrees_with_pipeline_warnings flag, an independent corroboration of this script's own DISAGREED calls. A fourth symbol, modules, rides along for visibility into the page-table-walker recovery's blast radius across the corpus; it belongs to different work and is reported but never fails the exit code -- only socket_file_ops, sockfs_dentry_operations, and net_namespace_list do.",
   "summary": {
     "abstentions": {
       "alma-8_4.18.0-553.16.1.el8_10/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
       "alma-9_5.14.0-427.el9/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
       "alma-9_5.14.0-427.el9/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
+      "arch_6.19.10-arch1-1/module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
       "arch_6.19.10-arch1-1/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
       "arch_6.19.10-arch1-1/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
       "arch_6.19.10-arch1-1/socket_file_ops": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
       "arch_6.19.10-arch1-1/sockfs_dentry_operations": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name.",
+      "debian-11_5.10.0-36-amd64/module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+      "debian-12_6.1.0-28-amd64/module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+      "fedora-40_6.8.5-301.fc40.x86_64/module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
       "fedora-40_6.8.5-301.fc40.x86_64/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
       "fedora-40_6.8.5-301.fc40.x86_64/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
+      "fedora-41_6.11.4-301.fc41.x86_64/module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+      "opensuse-leap-15.6_6.4.0-150600.23-default/module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
       "opensuse-leap-15.6_6.4.0-150600.23-default/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
+      "opensuse-tumbleweed_6.14.0-1-default/module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
       "opensuse-tumbleweed_6.14.0-1-default/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules.",
       "opensuse-tumbleweed_6.14.0-1-default/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
       "rocky-9_5.14.0-427.el9/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
-      "rocky-9_5.14.0-427.el9/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+      "rocky-9_5.14.0-427.el9/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
+      "ubuntu-20.04_5.4.0-216-generic/module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+      "ubuntu-22.04-x86_5.15.0-173-generic/module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol.",
+      "ubuntu-24.04_6.8.0-52-generic/module_kset": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol."
     },
     "abstentions_without_recorded_cause": [],
     "counts_by_symbol": {
+      "module_kset": {
+        "abstained": 10,
+        "not_attempted": 3,
+        "recovered_new": 1,
+        "reproduced": 6
+      },
       "modules": {
         "DISAGREED": 8,
         "abstained": 6,
@@ -1231,12 +1424,14 @@
   "symbols_gated": [
     "socket_file_ops",
     "sockfs_dentry_operations",
-    "net_namespace_list"
+    "net_namespace_list",
+    "module_kset"
   ],
   "symbols_tracked": [
     "socket_file_ops",
     "sockfs_dentry_operations",
     "net_namespace_list",
+    "module_kset",
     "modules"
   ]
 }

@@ -21,6 +21,7 @@ from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.init_task import InitTaskResult, btf_member_offset
 from pakunoda.parsers.btf.parser import BTFTypeTable
 from pakunoda.recovery.fingerprints import TABLE_SIGNATURES, recover_table_symbols
+from pakunoda.recovery.kobject import recover_module_kset
 from pakunoda.recovery.list_sentinels import (
     NET_NAMESPACE_LIST_NO_ANCHOR_WARNING,
     recover_net_namespace_list,
@@ -49,6 +50,7 @@ SYNTHESIZABLE_SYMBOLS: frozenset[str] = frozenset(
         "swapper_pg_dir",
         "init_net",
         "modules",
+        "module_kset",
         "net_namespace_list",
     }
     | {signature.symbol for signature in TABLE_SIGNATURES}
@@ -553,13 +555,25 @@ def synthesize_data_symbols(
     # loaded module list.  The sentinel is a standalone list_head in
     # .data — not reachable from init_task via pointer chains.
     # We scan ±4 MB and validate by following next→struct module.name.
+    # Built once, here, because this is the first moment it can be: its anchor
+    # is `swapper_pg_dir`, which the pointer-following above recovers. Both the
+    # `modules` ring walk and `module_kset` need it, and verifying the same walk
+    # twice would buy nothing.
+    walker = _build_verified_walker(
+        dump, translator, init_task, swapper_pgd_va, arch,
+        page_size=vmcoreinfo.page_size if vmcoreinfo is not None else None,
+    )
+    walking_translator = (
+        translator if walker is None else translator.with_walker(walker)
+    )
+
     mod_list_off = btf_member_offset(btf_table, "module", "list")
     mod_name_off = btf_member_offset(btf_table, "module", "name")
     if mod_list_off is None or mod_name_off is None:
         reporter.refuse("modules", MODULES_NO_BTF_WARNING)
     else:
         modules_va, refusal = _recover_modules(
-            dump, arch, init_task, translator, swapper_pgd_va, vmcoreinfo,
+            dump, arch, init_task, walking_translator,
             mod_list_off=mod_list_off,
             mod_name_off=mod_name_off,
             va_pa_delta=delta,
@@ -575,6 +589,32 @@ def synthesize_data_symbols(
             # scan rejects every candidate in the window for the same single
             # reason.
             reporter.refuse("modules", refusal)
+
+    # --- module_kset: the .bss slot holding the kset named "module" ---
+    # Vol3 check_modules does not degrade without this symbol, it raises
+    # TypeError and prints a header and nothing else -- so the cell reads as an
+    # empty healthy result when it is actually a crash. The slot is found by
+    # scanning above init_task rather than by following a chain, because nothing
+    # in the profile points at a .bss global; what identifies it among the many
+    # slots holding the same kset address is that it is not itself a member of
+    # any kobject on that kset's ring.
+    kset_slot_va, refusal = recover_module_kset(
+        dump, arch, init_task.phys,
+        image_delta=delta,
+        btf_table=btf_table,
+        read_ptr=_read_ptr,
+        va_to_phys=walking_translator.translate,
+        regime_of=walking_translator.regime,
+        walk=None if walker is None else walker.walk,
+    )
+    if kset_slot_va is not None:
+        synthesized["module_kset"] = _de_shift(kset_slot_va)
+        logger.debug(
+            "module_kset=%#x (runtime VA %#x)",
+            synthesized["module_kset"], kset_slot_va,
+        )
+    else:
+        reporter.refuse("module_kset", refusal)
 
     # --- function-pointer tables: identify by what they point at ---
     # `socket_file_ops` has nothing pointing at it, so no chain reaches it and
@@ -650,9 +690,7 @@ def _recover_modules(
     dump: MemoryDump,
     arch: ArchDefinition,
     init_task: InitTaskResult,
-    translator: VirtualTranslator,
-    swapper_pgd_va: int | None,
-    vmcoreinfo: VMCoreinfoFacts | None,
+    walking_translator: VirtualTranslator,
     *,
     mod_list_off: int,
     mod_name_off: int,
@@ -660,11 +698,13 @@ def _recover_modules(
 ) -> tuple[int | None, str]:
     """Return the ``modules`` sentinel VA, or None and the reason it was refused.
 
-    The walker is built here rather than beside the translator because its
-    anchor is ``swapper_pg_dir``, which the pointer-following above is what
-    recovers. Attaching it gives ``translate`` the one regime it has never been
-    able to answer, so the ring walk reads real ``struct module`` objects
-    instead of failing every candidate.
+    The walker is built by the caller rather than here, because ``module_kset``
+    needs the same one: its anchor is ``swapper_pg_dir``, which the
+    pointer-following above is what recovers, so there is exactly one moment at
+    which a verified walk becomes possible and both recoveries want it.
+    Attaching it gives ``translate`` the one regime it has never been able to
+    answer, so the ring walk reads real ``struct module`` objects instead of
+    failing every candidate.
 
     It is attached, never required: a walker adds reach and must not remove any.
     A ring the image or linear regimes could already prove stays provable when
@@ -672,21 +712,19 @@ def _recover_modules(
     could be read" and "everything was read and rejected" are different findings
     about a dump, and the caller reports whichever actually happened.
     """
-    walker = _build_verified_walker(
-        dump, translator, init_task, swapper_pgd_va, arch,
-        page_size=vmcoreinfo.page_size if vmcoreinfo is not None else None,
-    )
-    module_translator = (
-        translator if walker is None else translator.with_walker(walker)
-    )
     modules_va = _scan_for_modules_list(
         dump, arch, init_task.phys,
         mod_list_off, mod_name_off,
-        va_to_phys=module_translator.translate,
+        va_to_phys=walking_translator.translate,
         va_pa_delta=va_pa_delta,
     )
+    # Asked of the translator rather than tracked beside it: hoisting the walker
+    # to the caller gave this function two ways to answer "was a walk
+    # available", and the refusal text turns on exactly that fact.
     refusal = (
-        MODULES_UNREACHABLE_WARNING if walker is None else MODULES_WITHHELD_WARNING
+        MODULES_UNREACHABLE_WARNING
+        if walking_translator.walker is None
+        else MODULES_WITHHELD_WARNING
     )
     return modules_va, refusal
 

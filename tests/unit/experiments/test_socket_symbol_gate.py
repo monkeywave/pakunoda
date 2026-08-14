@@ -144,10 +144,20 @@ class TestGateOutcome:
         same two halves, and must reach the same conclusion on every dump."""
         assert artifact["summary"]["cross_check_failures"] == []
 
-    def test_the_gated_symbols_are_the_three_sockstat_fetches(
+    def test_the_gated_set_is_exactly_what_the_expectation_pins(
         self, artifact: dict[str, Any], expected: dict[str, Any],
     ) -> None:
-        """Narrowing the gated set would pass every test above vacuously."""
+        """Narrowing the gated set would pass every test above vacuously.
+
+        Named for the property rather than its members: the set was the three
+        symbols ``sockstat`` fetches until ``module_kset`` joined it, which
+        ``check_modules`` needs and ``sockstat`` never touches, and a test whose
+        name enumerates its own fixture goes stale the first time the fixture
+        grows. The floor in ``min_reproduced`` is per-symbol for the same
+        reason -- ``module_kset``'s denominator is the dumps a verified
+        page-table walk can be built for, not the whole corpus, so its number is
+        not comparable to the others'.
+        """
         assert artifact["symbols_gated"] == expected["symbols_gated"]
         assert list(GATED_SYMBOLS) == expected["symbols_gated"]
 

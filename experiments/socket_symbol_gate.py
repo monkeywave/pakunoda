@@ -106,12 +106,20 @@ if TYPE_CHECKING:
 #: three cases and refusal text in the third, so the narrowing is generic.
 _T = TypeVar("_T")
 
-#: The three symbols this gate holds to the reproduction premise. A
+#: The four symbols this gate holds to the reproduction premise. A
 #: disagreement on any of these fails the exit code.
+#:
+#: ``module_kset`` is gated rather than merely tracked, unlike ``modules``
+#: below, because its recovery has no known-open soundness question: it
+#: reproduces ground truth on every dump a verified page-table walk can be
+#: built for, and abstains with a named reason on every dump that cannot. A
+#: recovery only ever checked by hand once is the thing R24 exists to prevent,
+#: so it is held here from the moment it lands rather than after it regresses.
 GATED_SYMBOLS: tuple[str, ...] = (
     "socket_file_ops",
     "sockfs_dentry_operations",
     "net_namespace_list",
+    "module_kset",
 )
 
 #: ``modules`` rides along for visibility into the page-table-walker

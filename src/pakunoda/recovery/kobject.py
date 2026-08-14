@@ -1,0 +1,480 @@
+"""Recover ``module_kset``: the ``.bss`` slot holding the kset named "module".
+
+Volatility's ``check_modules`` calls ``object_from_symbol("module_kset")``, which
+dereferences one level, so the address the profile must carry is the *pointer
+slot* in ``.bss`` -- not the ``struct kset`` it points at.  Without it the plugin
+does not degrade, it raises ``TypeError`` and prints nothing but a header.
+
+The kset is reached the cheap way round.  The obvious reading of the problem is
+to find the string "module", then the kobject whose ``name`` points at it, then
+subtract ``offsetof(kset, kobj)``, then search for a slot holding the result --
+which needs a whole-image string scan before it can begin.  Iterating the slots
+instead and validating each one as a kset costs a single window read and two
+pointer dereferences per surviving candidate, and answers the same question.
+
+What makes the slot hard to pin down is not finding the kset but the fact that
+many slots point at it.  Every loaded module's ``module_kobject.kobj.kset``
+holds the same value, and freed ``__init`` pages are recycled by the slab
+allocator into exactly the physical range this scan covers -- so on six of
+sixteen corpus dumps the window contains genuine pointers to the right object
+sitting in the wrong place.  On ``debian-12`` ARM64 there are sixty-one of them,
+naming ``virtio_pci``, ``evdev``, ``kvm`` and friends.
+
+Two predicates separate the global from the impostors, and each covers the
+other's blind spot -- which is why both are applied on every architecture rather
+than one being chosen per architecture:
+
+* **Not on the kset's own ring.**  ``module_kset->list`` links precisely those
+  kobjects whose ``kset`` points back at it, so a slot that is some kobject's
+  ``kset`` member has its container on that ring and the ``.bss`` global does
+  not.  This is a statement about what the kernel links, not about what the
+  bytes look like.  It rejects 22 of 22 impostors on x86-64 and 61 of 62 on
+  AArch64.
+* **Image round-trip.**  A slot genuinely resident in the kernel image satisfies
+  ``walk(phys + image_delta) == phys``.  A recycled page has two identities --
+  the linear-map address the slab uses and the image address this arithmetic
+  fabricates -- and the walk resolves the fabricated one somewhere else.  This
+  rejects 62 of 62 on AArch64 and, measurably, 0 of 22 on x86-64: ``x86_64``
+  leaves freed init pages mapped in the image alias, so the round-trip holds for
+  them and only the ring test can tell them apart.
+
+Measured over the sixteen ground-truth dumps, the pair leaves exactly one
+survivor, equal to the ground-truth address, on all sixteen.  Neither predicate
+alone does: the ring test leaves ``debian-12`` ARM64 ambiguous because one
+impostor is not a kobject at all, and the round-trip test leaves every x86-64
+dump that has impostors ambiguous.  A third candidate rule -- rejecting a slot
+whose container reads as a kobject with a printable ``name`` -- also reaches
+sixteen of sixteen, but it decides by sniffing bytes, and on six dumps the true
+slot survives it only because the second byte of a translatable pointer happens
+not to be printable ASCII.  That margin is too thin to gate on, so the name is
+read for the log line and nothing else.
+
+Both predicates need the page-table walker, so this recovery declines without
+one.  That is not a limitation of the rule but of reach: the ring runs through
+``module_kobject``s embedded in ``struct module``, which lives in vmalloc space
+where no translation formula exists, and without a walk the ring stalls at the
+first module and stops proving anything.  Measured, a truncated ring silently
+accepts impostors -- so a ring that does not close is a refusal, never a pass.
+"""
+
+from __future__ import annotations
+
+import logging
+import struct
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from pakunoda.core.translate import MapRegime
+from pakunoda.init_task import btf_member_offset
+from pakunoda.recovery._reads import read_ptr_at_va
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from pakunoda.arch.base import ArchDefinition
+    from pakunoda.core.memory_dump import MemoryDump
+    from pakunoda.parsers.btf.parser import BTFTypeTable
+
+logger = logging.getLogger(__name__)
+
+#: How far above ``init_task`` the slot scan reaches.
+#:
+#: One-sided, because ``module_kset`` is above ``init_task`` on all sixteen
+#: ground-truth dumps -- ``.bss`` follows ``.data`` and the sign never varies.
+#: The measured spread is 1.94 MB (``debian-12`` ARM64) to 17.53 MB
+#: (``ubuntu-20.04``), so 20 MB clears the corpus with margin while costing half
+#: of what a symmetric window covering the same distance would read.  The
+#: ±4 MB window the other scans in `pakunoda.data_symbols` use reaches the ARM64
+#: case and none of the larger x86-64 ones.
+_SCAN_SPAN: int = 20 * 1024 * 1024
+
+#: Ceiling on the kset ring walk.
+#:
+#: A crash-consistent image can hold a ring that does not close, and following
+#: ``next`` forever is how a missing symbol becomes a hung run.  Measured ring
+#: lengths across the corpus are 73 to 167 kobjects, so this is more than an
+#: order of magnitude clear of anything real.
+_MAX_RING_KOBJECTS: int = 4096
+
+#: The name carried by the kset that ``module_kset`` points at.
+_KSET_NAME: bytes = b"module"
+
+#: Recorded when BTF does not describe the types the scan reads.
+#:
+#: Every offset here comes from BTF because two of them are not constants:
+#: ``module_kobject.mod`` is 64 on fifteen corpus dumps and 96 on RHEL 8, whose
+#: KABI reservation padding also moves ``kset.uevent_ops`` from 88 to 120 and
+#: inflates ``sizeof(kobject)`` from 64 to 96.  ``kobject.sd`` does not exist at
+#: all on the CentOS 7 kernel.  A literal is right until it is not.
+MODULE_KSET_NO_BTF_WARNING = (
+    "'module_kset' was not attempted: BTF does not describe 'struct kset', "
+    "'struct kobject' or 'struct list_head' completely enough to read the "
+    "offsets the scan needs. Vol3 check_modules raises TypeError without this "
+    "symbol rather than reporting no modules."
+)
+
+#: Recorded when no verified page-table walker was available.
+#:
+#: Both discriminators need one, and so does simply reading the kset on x86-64:
+#: ``CONFIG_RANDOMIZE_MEMORY`` moves ``page_offset_base`` on every x86-64 dump
+#: in the corpus, so the linear-map formula cannot reach a ``kmalloc``ed object,
+#: and on 5-level-paging kernels the kset's address is not even inside the
+#: 4-level linear range.  Guessing without the walk was measured at zero correct
+#: answers on twelve of sixteen dumps.
+MODULE_KSET_NO_WALKER_WARNING = (
+    "'module_kset' was not attempted: it is identified by walking the kset's "
+    "own kobject ring and by proving the slot is resident in the kernel image, "
+    "and both need a verified page-table walk that could not be built -- "
+    "swapper_pg_dir was never recovered, or the walk failed to reproduce "
+    "init_task's known mapping. Vol3 check_modules raises TypeError without "
+    "this symbol."
+)
+
+#: Recorded when the window held no slot pointing at a kset named "module".
+MODULE_KSET_NOT_FOUND_WARNING = (
+    "'module_kset' was not recovered: no pointer-aligned slot in the {} MB "
+    "above init_task holds the address of a 'struct kset' whose kobj.name "
+    "reads \"module\". Either the kset is outside the scanned window or its "
+    "name string could not be translated."
+)
+
+#: Recorded when the ring walk did not close.
+#:
+#: Distinct from ambiguity because the remedy differs: an unclosed ring means
+#: non-membership was never established for anything, so every candidate is
+#: unproven rather than several being equally proven.  Measured without a
+#: walker, the ring stalls at the first ``struct module`` in vmalloc space --
+#: 57 of 100 nodes on ``debian-12`` ARM64 -- and the impostors it never reached
+#: went on to survive as false positives.  Passing on a truncated ring is
+#: therefore not conservative, it is wrong.
+MODULE_KSET_RING_OPEN_WARNING = (
+    "'module_kset' was withheld, not merely absent: the kobject ring at "
+    "kset->list did not close within {} nodes, so no candidate could be shown "
+    "*not* to be a loaded module's own kobject. A truncated ring accepts the "
+    "impostors it never reached."
+)
+
+#: Recorded when the surviving slots do not all name the same kset.
+#:
+#: Measured, they always do: on every one of the sixteen ground-truth dumps the
+#: candidates hold a single distinct address, because they are the global and a
+#: handful of loaded modules' ``kobject.kset`` fields, all pointing at the one
+#: kset the kernel created for ``/sys/module``.  Two distinct ksets both named
+#: "module" would mean the window is being read in a frame that does not match
+#: the kernel, so the ring to walk is not determined and there is nothing to
+#: choose between them.  An earlier version walked a ring per distinct kset,
+#: which silently absorbed this case rather than reporting it.
+MODULE_KSET_MANY_KSETS_WARNING = (
+    "'module_kset' was withheld, not merely absent: the {} candidate slots in "
+    "the window name {} distinct ksets, where every dump measured names one. "
+    "That means the window is not being read in the kernel's own frame, so "
+    "neither the ring nor the slot is determined."
+)
+
+#: Recorded when more than one slot survived, or none did.
+#:
+#: The wording has to say *withheld*: the scan found the right object and
+#: refused to name a slot for it.  Publishing one anyway would put a loaded
+#: module's ``kobject.kset`` field in the profile under the global's name, and
+#: Volatility would dereference a pointer that happens to be correct from an
+#: address that is not -- the same shape of confident nonsense that made lsmod
+#: report 1293 trace events as modules.
+MODULE_KSET_AMBIGUOUS_WARNING = (
+    "'module_kset' was withheld, not merely absent: {} slots in the window "
+    "point at a kset named \"module\" and {} of them survived both the ring "
+    "and image-residency tests, where exactly one must. Vol3 check_modules "
+    "raises TypeError rather than being given an unproven address."
+)
+
+
+@dataclass(frozen=True)
+class _Slot:
+    """A pointer-aligned slot holding the address of a kset named "module"."""
+
+    phys: int
+    va: int
+    kset_va: int
+
+
+@dataclass(frozen=True)
+class _Layout:
+    """The BTF-derived offsets the scan reads."""
+
+    kset_list: int
+    kset_kobj: int
+    kobj_name: int
+    kobj_entry: int
+    kobj_kset: int
+    list_next: int
+
+
+def recover_module_kset(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    init_task_phys: int,
+    *,
+    image_delta: int,
+    btf_table: BTFTypeTable,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+    regime_of: Callable[[int], MapRegime | None],
+    walk: Callable[[int], int | None] | None,
+) -> tuple[int | None, str]:
+    """Return the slot's runtime VA, or None and the reason it was refused.
+
+    *va_to_phys* must be the walker-backed translator: the kset is ``kmalloc``ed
+    and unreachable by formula on x86-64.  *walk* is the raw page-table walk,
+    passed separately because the translator consults its walker only for
+    vmalloc -- an image address takes the delta formula, which would make the
+    round-trip test compare a value against itself and pass unconditionally.
+    """
+    layout = _read_layout(btf_table)
+    if layout is None:
+        return None, MODULE_KSET_NO_BTF_WARNING
+    if walk is None:
+        return None, MODULE_KSET_NO_WALKER_WARNING
+
+    resolve = _walk_first(walk, va_to_phys)
+    candidates = _named_kset_slots(
+        dump, arch, init_task_phys, image_delta, layout, read_ptr, resolve,
+        regime_of,
+    )
+    if not candidates:
+        return None, MODULE_KSET_NOT_FOUND_WARNING.format(_SCAN_SPAN // (1024 * 1024))
+
+    named = {slot.kset_va for slot in candidates}
+    if len(named) != 1:
+        return None, MODULE_KSET_MANY_KSETS_WARNING.format(len(candidates), len(named))
+
+    ring = _ring_kobjects(next(iter(named)), layout, read_ptr, resolve)
+    if ring is None:
+        return None, MODULE_KSET_RING_OPEN_WARNING.format(_MAX_RING_KOBJECTS)
+
+    survivors = [
+        slot for slot in candidates if _is_the_global(slot, layout, ring, walk)
+    ]
+    if len(survivors) != 1:
+        return None, MODULE_KSET_AMBIGUOUS_WARNING.format(
+            len(candidates), len(survivors),
+        )
+    logger.debug(
+        "module_kset=%#x -> kset %#x, sole survivor of %d slots naming it",
+        survivors[0].va, survivors[0].kset_va, len(candidates),
+    )
+    return survivors[0].va, ""
+
+
+def _walk_first(
+    walk: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+) -> Callable[[int], int | None]:
+    """Resolve by page-table walk, falling back to the translator's formulas.
+
+    The translator consults its walker only for vmalloc, and takes a formula for
+    everything else -- which is right in general and wrong for both objects this
+    recovery reads.  Measured, the formula answer is incorrect on two of the
+    seven corpus dumps a walker can be built for, for two unrelated reasons:
+
+    * ``alma-8`` (x86-64): the kset is ``kmalloc``ed and classifies as
+      ``LINEAR``, but ``CONFIG_RANDOMIZE_MEMORY`` has moved ``page_offset_base``
+      away from the architecture's default, so the linear formula returns an
+      address 6 GB from the object.  The 5-level-paging kernels escape this only
+      by accident: their kset addresses fall outside the 4-level linear range,
+      classify as ``VMALLOC``, and are therefore already routed to the walker.
+    * ``ubuntu-22.04`` (AArch64): the ring runs through ``module_kobject``s
+      embedded in ``struct module``, which lives in module space -- and module
+      space sits *inside* ``kernel_image_va_floor``, so a dump whose vmcoreinfo
+      publishes no vmalloc range classifies it ``IMAGE`` and applies the image
+      delta to it.  The ring diverged at node 98 of 149 and stalled two hops
+      later, which the ring-open guard correctly reported as a refusal.
+
+    Preferring the walk fixes both and changes no dump's answer where the
+    formula was already right: 7 of 7 correct, against 5 of 7.  It is applied
+    here rather than to the shared translator because that second cause is a
+    regime-classification defect affecting every consumer of the translator on
+    such a dump -- ``_recover_modules`` reads the same region -- and routing
+    around it here must not be mistaken for having fixed it.
+
+    The round-trip predicate deliberately does not go through this: it takes the
+    raw *walk*, because its whole question is whether the image mapping resolves,
+    and a fallback would answer that question with the formula it is testing.
+    """
+    def resolve(va: int) -> int | None:
+        phys = walk(va)
+        return va_to_phys(va) if phys is None else phys
+    return resolve
+
+
+def _is_the_global(
+    slot: _Slot,
+    layout: _Layout,
+    ring: frozenset[int],
+    walk: Callable[[int], int | None],
+) -> bool:
+    """True when *slot* is the ``.bss`` global rather than a kobject's member.
+
+    Membership is compared in physical space.  A freed ``__init`` page recycled
+    by the slab has two virtual identities -- the linear-map address its kobject
+    is actually reached by, and the image address this scan's delta arithmetic
+    fabricates for it -- and only the physical address is common to both.
+    """
+    return slot.phys - layout.kobj_kset not in ring and walk(slot.va) == slot.phys
+
+
+def _read_layout(btf_table: BTFTypeTable) -> _Layout | None:
+    """Read every offset the scan needs from BTF, or None if any is missing."""
+    fields = {
+        "kset_list": ("kset", "list"),
+        "kset_kobj": ("kset", "kobj"),
+        "kobj_name": ("kobject", "name"),
+        "kobj_entry": ("kobject", "entry"),
+        "kobj_kset": ("kobject", "kset"),
+        "list_next": ("list_head", "next"),
+    }
+    offsets = {
+        attr: btf_member_offset(btf_table, struct, member)
+        for attr, (struct, member) in fields.items()
+    }
+    if any(offset is None for offset in offsets.values()):
+        missing = sorted(a for a, o in offsets.items() if o is None)
+        logger.debug("module_kset declined: BTF lacks %s", ", ".join(missing))
+        return None
+    return _Layout(**offsets)  # type: ignore[arg-type]
+
+
+def _named_kset_slots(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    init_task_phys: int,
+    image_delta: int,
+    layout: _Layout,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+    regime_of: Callable[[int], MapRegime | None],
+) -> list[_Slot]:
+    """Every slot in the window whose target is a kset named "module".
+
+    The regime test is a filter on cost, not on correctness: the kset is
+    ``kmalloc``ed, so a candidate pointing into the kernel image is not one
+    whatever else is true of it.  It matters because the window is mostly
+    ``.data`` and ``.bss``, which is dense in image pointers -- roughly half a
+    million of them pass the kernel-VA test on the ARM64 dumps -- and each one
+    that reaches the name check costs a page-table walk under `_walk_first`.
+    Rejecting them by arithmetic is what keeps this scan from dominating the
+    pipeline's runtime.
+
+    The loop is written against locals rather than attribute lookups because it
+    runs 2.6 million times on a full window, and the name check is memoised on
+    the candidate address because the addresses repeat: 61 slots on the
+    ``debian-12`` ARM64 dump hold the same kset, and each miss costs two
+    translations and a string read.
+    """
+    window = _read_window(dump, init_task_phys)
+    if window is None:
+        return []
+    ptr_size = arch.pointer_size
+    unpack = struct.Struct(arch.pointer_format).unpack_from
+    mask_pointer = arch.mask_pointer
+    is_kernel_va = arch.is_kernel_va
+    named: dict[int, bool] = {}
+    slots: list[_Slot] = []
+    for offset in range(0, len(window) - ptr_size + 1, ptr_size):
+        raw = unpack(window, offset)[0]
+        if raw == 0:
+            continue
+        kset_va = mask_pointer(raw)
+        if not is_kernel_va(kset_va) or regime_of(kset_va) is MapRegime.IMAGE:
+            continue
+        is_named = named.get(kset_va)
+        if is_named is None:
+            is_named = _kset_is_named_module(
+                kset_va, layout, read_ptr, va_to_phys, dump,
+            )
+            named[kset_va] = is_named
+        if not is_named:
+            continue
+        phys = init_task_phys + offset
+        slots.append(_Slot(phys=phys, va=phys + image_delta, kset_va=kset_va))
+    return slots
+
+
+def _read_window(dump: MemoryDump, init_task_phys: int) -> bytes | None:
+    """Read the scan window, clamped to the physical range holding *init_task*.
+
+    Clamped against ``physical_ranges`` rather than the file's length, because
+    those are different quantities: on LiME and ELF images a physical address is
+    not a file offset, so subtracting one from the other compares a size to an
+    address and is only accidentally right on raw dumps. The window also cannot
+    usefully cross a segment boundary -- the read would fail at the gap -- so
+    stopping at the end of ``init_task``'s own range is both correct and the
+    most that could have been read anyway.
+    """
+    span = min(
+        _SCAN_SPAN,
+        next(
+            (end - init_task_phys
+             for start, end in dump.format.physical_ranges()
+             if start <= init_task_phys < end),
+            0,
+        ),
+    )
+    if span <= 0:
+        return None
+    try:
+        return dump.read(init_task_phys, span)
+    except Exception:
+        logger.debug("module_kset declined: window at %#x unreadable", init_task_phys)
+        return None
+
+
+def _kset_is_named_module(
+    kset_va: int,
+    layout: _Layout,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+    dump: MemoryDump,
+) -> bool:
+    """True when *kset_va* reads as a kset whose ``kobj.name`` is "module".
+
+    This is the one predicate that does real work.  Measured against the seven
+    corroborating checks the plan proposed -- null ``parent`` and ``kset``,
+    image-resident ``ktype`` and ``uevent_ops``, a consistent ``list`` ring, a
+    plausible ``kref`` -- every slot those reject is already rejected here, on
+    every dump.  They are kept out rather than kept as belt-and-braces because
+    one of them, a non-NULL ``sd``, would have failed closed on the CentOS 7
+    kernel, whose ``kobject`` has no ``sd`` member at all.
+    """
+    name_va = read_ptr_at_va(kset_va + layout.kset_kobj + layout.kobj_name, read_ptr, va_to_phys)
+    if name_va is None:
+        return False
+    name_phys = va_to_phys(name_va)
+    if name_phys is None:
+        return False
+    try:
+        return dump.read_cstring(name_phys, len(_KSET_NAME) + 1) == _KSET_NAME
+    except Exception:
+        return False
+
+
+def _ring_kobjects(
+    kset_va: int,
+    layout: _Layout,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+) -> frozenset[int] | None:
+    """Walk ``kset->list``, returning each member kobject's physical address."""
+    head = kset_va + layout.kset_list
+    node = read_ptr_at_va(head + layout.list_next, read_ptr, va_to_phys)
+    members: set[int] = set()
+    for _ in range(_MAX_RING_KOBJECTS):
+        if node is None:
+            return None
+        if node == head:
+            return frozenset(members)
+        kobj_phys = va_to_phys(node - layout.kobj_entry)
+        if kobj_phys is None:
+            return None
+        members.add(kobj_phys)
+        node = read_ptr_at_va(node + layout.list_next, read_ptr, va_to_phys)
+    return None
+
