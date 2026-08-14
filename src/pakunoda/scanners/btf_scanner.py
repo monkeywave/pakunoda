@@ -146,9 +146,19 @@ class BTFScanner(Scanner):
                     dump, magic, hint_region, arch, config,
                     seen=seen, results=results, scan_cap=_WINDOWED_SCAN_CAP,
                 )
-            if results:
+            # Only stop here when a kernel-sized BTF was found. A tiny
+            # program BTF (eBPF prog) passing validation is not a hit -- the
+            # same reason stage 1 gates on _has_kernel_sized_btf instead of
+            # `if results`: `if results` returns on the first candidate a
+            # narrowed region produces, and a narrowed region has no reason
+            # to contain the vmlinux BTF rather than some program's. Falling
+            # through costs nothing extra -- results and seen are already
+            # threaded into the stages below, so what was found here is kept,
+            # not re-validated.
+            if _has_kernel_sized_btf(results):
                 logger.info(
-                    "Found %d BTF candidates in research-narrowed regions",
+                    "Found kernel-sized BTF among %d candidates in "
+                    "research-narrowed regions",
                     len(results),
                 )
                 results.sort(key=lambda r: r.confidence, reverse=True)

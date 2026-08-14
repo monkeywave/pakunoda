@@ -141,9 +141,11 @@ class TestHasKernelSizedBtf:
 
 
 class TestBannerRadiusFallback:
-    """The ARM64 regression: banner-radius finds only program BTFs; the
-    scanner must still fall through to a full-dump scan and locate the
-    kernel-sized vmlinux BTF placed outside every radius.
+    """The ARM64 regression: banner-radius finds no valid candidate at all
+    (the in-radius blob is too small to pass _validate_candidate, so the
+    radius yields nothing rather than a rejected program BTF); the scanner
+    must still fall through to a full-dump scan and locate the kernel-sized
+    vmlinux BTF placed outside every radius.
     """
 
     def test_falls_through_when_only_tiny_btf_in_radius(
@@ -226,6 +228,180 @@ class TestBannerRadiusFallback:
             # a redundant full-scan pass).
             big_hits = [r for r in results if r.offset == big_offset]
             assert len(big_hits) == 1
+        finally:
+            path.unlink()
+
+
+class TestNarrowedRegionKernelSizeGate:
+    """Stage 0 (research-narrowed regions, Mode A) must gate its early
+    return on _has_kernel_sized_btf exactly like stage 1's banner-radius
+    loop does -- a tiny program BTF passing validation inside a narrowed
+    region is not a hit, and returning on it would suppress the wider
+    stages that exist to find the real vmlinux BTF.
+    """
+
+    def test_falls_through_when_only_tiny_btf_in_narrowed_region(
+        self, kernel_fingerprints: tuple[bytes, ...]
+    ) -> None:
+        """A narrowed region holding only a program-sized BTF must not
+        short-circuit the scan -- the kernel-sized BTF living outside every
+        narrowed region must still be found via the full-dump fallback.
+
+        The in-region candidate must be valid-but-program-sized for this
+        test to bite: type_len=4096 (4248 bytes total) clears
+        _validate_candidate's own size floor and becomes a real candidate,
+        while staying ~60x below KERNEL_BTF_MIN_TOTAL_SIZE (262144) so it
+        is not itself a kernel-sized hit. A blob below the validator's floor
+        (e.g. type_len=512, 664 bytes) is rejected outright and never
+        becomes a candidate at all -- with `results` empty, `if results:`
+        and `if _has_kernel_sized_btf(results):` behave identically, making
+        the test inert. Reverting the guard back to `if results:` makes
+        this test fail: stage 0 would return immediately with only the
+        tiny-but-valid candidate, never reaching the blind full-dump scan
+        that finds the real one.
+        """
+        tiny = _make_btf_blob(type_len=4096, fingerprints=kernel_fingerprints)
+        big = _kernel_sized_blob(kernel_fingerprints)
+
+        tiny_offset = 0x200
+        big_offset = 0x8000
+
+        buf = bytearray(b"\x00" * (big_offset + len(big) + 4096))
+        buf[tiny_offset : tiny_offset + len(tiny)] = tiny
+        buf[big_offset : big_offset + len(big)] = big
+
+        path = _write_dump(bytes(buf))
+        try:
+            with MemoryDump(path) as dump:
+                scanner = BTFScanner(narrowed_scan_regions=[(0x0, 0x400)])
+                config = PakunodaConfig()
+                results = scanner.scan(dump, None, config)
+
+            assert any(r.offset == big_offset for r in results), (
+                f"Expected kernel-sized BTF at {big_offset:#x} to be found "
+                f"via the full-dump fallback. Got offsets: "
+                f"{[hex(r.offset) for r in results]}"
+            )
+        finally:
+            path.unlink()
+
+    def test_narrowed_region_with_kernel_btf_returns_early(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        kernel_fingerprints: tuple[bytes, ...],
+    ) -> None:
+        """The fast path must not regress: a narrowed region that already
+        contains a kernel-sized BTF still returns immediately, without
+        running the banner-radius or full-dump stages.
+        """
+        big = _kernel_sized_blob(kernel_fingerprints)
+        big_offset = 0x200
+        nr_start, nr_end = 0x0, 0x400 + len(big)
+
+        buf = bytearray(b"\x00" * (nr_end + 4096))
+        buf[big_offset : big_offset + len(big)] = big
+
+        scanned_descriptions: list[str] = []
+        original_scan_pattern = MemoryDump.scan_pattern
+
+        def recording_scan_pattern(
+            self: MemoryDump,
+            pattern: bytes,
+            regions: Sequence[ScanRegion],
+            *args: Any,
+            **kwargs: Any,
+        ) -> list[int]:
+            """Forwarding rather than restating the signature.
+
+            Copying the real parameter list here meant copying its literal
+            default too, so a change to `scan_pattern` would leave this spy
+            silently disagreeing with the thing it wraps.
+            """
+            scanned_descriptions.extend(r.description for r in regions)
+            return original_scan_pattern(self, pattern, regions, *args, **kwargs)
+
+        monkeypatch.setattr(MemoryDump, "scan_pattern", recording_scan_pattern)
+
+        path = _write_dump(bytes(buf))
+        try:
+            with MemoryDump(path) as dump:
+                scanner = BTFScanner(narrowed_scan_regions=[(nr_start, nr_end)])
+                results = scanner.scan(dump, None, PakunodaConfig())
+
+            assert _has_kernel_sized_btf(results)
+            assert all(
+                d.startswith("research-narrowed") for d in scanned_descriptions
+            ), f"Wider stages ran: {scanned_descriptions}"
+        finally:
+            path.unlink()
+
+    def test_narrowed_region_candidates_survive_the_fallthrough(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        kernel_fingerprints: tuple[bytes, ...],
+    ) -> None:
+        """A tiny BTF found in a narrowed region is a valid candidate --
+        falling through to the wider stages must keep it in the returned
+        results, and must not re-run validation on it a second time.
+
+        The no-double-validation half is checked directly by counting calls
+        to `_validate_candidate` per offset, rather than left as an implicit
+        assumption: `seen` is shared across stages precisely so the blind
+        scan's re-yield of this offset is skipped, not re-read.
+        """
+        # type_len=512 (664 bytes total) is below _validate_candidate's own
+        # floor and is rejected outright -- it never becomes a candidate, so
+        # there is nothing here to survive the fall-through. type_len=4096
+        # (4248 bytes) validates comfortably (conf=0.90) while staying ~60x
+        # below KERNEL_BTF_MIN_TOTAL_SIZE (262144), so it is a real "tiny but
+        # valid" program-sized candidate as the test name requires.
+        tiny = _make_btf_blob(type_len=4096, fingerprints=kernel_fingerprints)
+        big = _kernel_sized_blob(kernel_fingerprints)
+
+        tiny_offset = 0x200
+        big_offset = 0x8000
+
+        buf = bytearray(b"\x00" * (big_offset + len(big) + 4096))
+        buf[tiny_offset : tiny_offset + len(tiny)] = tiny
+        buf[big_offset : big_offset + len(big)] = big
+
+        validated_offsets: list[int] = []
+        original_validate_candidate = BTFScanner._validate_candidate
+
+        def counting_validate_candidate(
+            self: BTFScanner,
+            dump: MemoryDump,
+            offset: int,
+            *args: Any,
+            **kwargs: Any,
+        ) -> ScanResult | None:
+            validated_offsets.append(offset)
+            return original_validate_candidate(self, dump, offset, *args, **kwargs)
+
+        monkeypatch.setattr(
+            BTFScanner, "_validate_candidate", counting_validate_candidate
+        )
+
+        path = _write_dump(bytes(buf))
+        try:
+            with MemoryDump(path) as dump:
+                scanner = BTFScanner(narrowed_scan_regions=[(0x0, 0x400)])
+                results = scanner.scan(dump, None, PakunodaConfig())
+
+            assert any(r.offset == tiny_offset for r in results), (
+                f"Tiny BTF at {tiny_offset:#x} found in the narrowed region "
+                f"was dropped after falling through. Got offsets: "
+                f"{[hex(r.offset) for r in results]}"
+            )
+            assert any(r.offset == big_offset for r in results), (
+                f"Expected kernel-sized BTF at {big_offset:#x} to also be "
+                f"found via the full-dump fallback. Got offsets: "
+                f"{[hex(r.offset) for r in results]}"
+            )
+            assert validated_offsets.count(tiny_offset) == 1, (
+                "Tiny BTF candidate was validated more than once after "
+                f"falling through: {validated_offsets.count(tiny_offset)} calls"
+            )
         finally:
             path.unlink()
 
