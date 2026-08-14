@@ -206,6 +206,85 @@ def _should_emit_symbol(sym_type: str, sym_name: str) -> bool:
     return True
 
 
+#: Kallsyms type letters that mark a symbol as global rather than file-static.
+#:
+#: Strictly these four, and deliberately not `str.isupper()`. `A` (absolute) is
+#: uppercase but says nothing about linkage: on four corpus dumps `cleanup_list`
+#: decodes as `A` plus `b`, where the `A` instance holds `0x1dfc0` -- a per-CPU
+#: offset, not an address. An `isupper()` rule prefers it and is wrong; `TDBR`
+#: leaves it to the address tiebreak and is right.
+#:
+#: `W` (weak) is the only other uppercase letter the corpus contains, and it is
+#: excluded on measurement rather than on the argument that weak-versus-strong
+#: is a different distinction from global-versus-static -- true as that is.
+#: Across the 13 dumps, all 2557 `W` instances belong to names that decode
+#: exactly once, so there is no group in which preferring `W` would decide
+#: anything: adding it changes 0 groups on 0 dumps. The mechanism is that
+#: kallsyms emits no lowercase `w` at all, so a weak symbol can only collide
+#: with a strong one, and empirically never does. That is a fact about this
+#: corpus, not a proof, which is why the letter is left out rather than
+#: included "harmlessly".
+#:
+#: Three other letter sets exist and none of them is this one. `_EMIT_SYMBOL_TYPES`
+#: above is `TDBRAW` and is matched **case-insensitively** -- it asks which
+#: section a symbol lives in, so it must admit the file-statics this set exists
+#: to demote. `core.symbol_invariants` carries `_KERNEL_IMAGE_TYPE_LETTERS`
+#: (`TtDdBbRr`) and `_ABSOLUTE_TYPE_LETTERS` (`Aa`) for address-class questions.
+#: This set is deliberately *not* derived from any of them: `isupper()` over the
+#: image letters would readmit `A` and reintroduce the failure above, and the
+#: three-character difference from `_EMIT_SYMBOL_TYPES` is exactly the
+#: measurement, not an oversight. `TestGlobalTypeLetterSet` pins that difference
+#: so the obvious DRY cleanup fails a test rather than a dump.
+_GLOBAL_SYMBOL_TYPES = frozenset("TDBR")
+
+
+def _replaces_duplicate(
+    incumbent: tuple[str, int], challenger: tuple[str, int]
+) -> bool:
+    """Whether *challenger* should displace *incumbent* for the same name.
+
+    Each argument is ``(kallsyms type letter, address)``.
+
+    Two rules, in order. **Prefer the global over the file-static**: when
+    exactly one of the pair carries a `TDBR` letter, that one is the symbol the
+    name refers to, and the other is some translation unit's private copy.
+    **Otherwise take the highest address.**
+
+    The two rules have different standing, and the difference is the point.
+    Preferring the global is a statement about the kernel and has a right
+    answer; the address tiebreak is a convention for the case that does not.
+    Two file-statics of one name cannot be told apart, and ground truth cannot
+    either -- dwarf2json's ISF is also a collapsed dict -- so for that majority
+    this agrees with a collapse rather than being correct.
+
+    Only the first rule was ever in question, and it decides 1.23 % of the
+    duplicate population while getting **338 of 338** of it right, on all 13
+    dumps independently. The symbols it fixes are real globals that were losing
+    to a translation unit's private copy: `user_read` and `user_destroy` on
+    every dump, `ehci_setup` and `phy_exit` by roughly 2 GB, landing in `.init`
+    or a module region instead of `.text`. No `VOL3_REQUIRED_SYMBOLS` or
+    `PLUGIN_REQUIRED_SYMBOLS` name is ever duplicated, so nothing here fixes a
+    broken plugin -- it is a recall figure, and saying so is the honest framing.
+
+    Corpus-wide counts are in `dfrws_progress.md` rather than here, because they
+    are results about 13 dumps and will go stale when the corpus grows; the
+    rule and its counterexamples are what this function is obliged to state.
+
+    The tiebreak compares addresses rather than trusting decode order. kallsyms
+    is stored ascending and was measured so (0 descents across 1.75 M
+    instances), which is exactly why the old bare assignment let the highest
+    address win by accident; saying so explicitly keeps the rule true to its
+    name if a table ever is not sorted.
+    """
+    incumbent_type, incumbent_addr = incumbent
+    challenger_type, challenger_addr = challenger
+    incumbent_global = incumbent_type in _GLOBAL_SYMBOL_TYPES
+    challenger_global = challenger_type in _GLOBAL_SYMBOL_TYPES
+    if incumbent_global != challenger_global:
+        return challenger_global
+    return challenger_addr > incumbent_addr
+
+
 def _emit_decoded_symbols(
     all_decoded: Sequence[tuple[str, str]], addresses: Sequence[int]
 ) -> tuple[dict[str, int], dict[str, str]]:
@@ -215,13 +294,21 @@ def _emit_decoded_symbols(
     the type letter it had just tested. The letter is the kernel's own statement
     about what the symbol is, and `core.symbol_invariants` needs it to tell an
     image address from a per-CPU offset that only looks like a bad one.
+
+    A name can decode more than once, and which instance survives is decided by
+    `_replaces_duplicate` rather than by whichever happens to be assigned last.
     """
     symbols: dict[str, int] = {}
     symbol_types: dict[str, str] = {}
     for idx, (sym_type, sym_name) in enumerate(all_decoded):
         if not sym_name or idx >= len(addresses) or addresses[idx] == 0:
             continue
-        if _should_emit_symbol(sym_type, sym_name):
+        if not _should_emit_symbol(sym_type, sym_name):
+            continue
+        if sym_name not in symbols or _replaces_duplicate(
+            (symbol_types[sym_name], symbols[sym_name]),
+            (sym_type, addresses[idx]),
+        ):
             symbols[sym_name] = addresses[idx]
             symbol_types[sym_name] = sym_type
     return symbols, symbol_types

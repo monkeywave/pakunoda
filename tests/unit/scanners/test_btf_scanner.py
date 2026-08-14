@@ -11,6 +11,7 @@ import struct
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -26,6 +27,11 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.scanners import btf_scanner as btf_scanner_mod
 from pakunoda.scanners.btf_scanner import BTFScanner, _has_kernel_sized_btf
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pakunoda.arch.base import ScanRegion
 
 
 def _make_btf_blob(type_len: int, fingerprints: tuple[bytes, ...]) -> bytes:
@@ -57,6 +63,26 @@ def _make_btf_blob(type_len: int, fingerprints: tuple[bytes, ...]) -> bytes:
         str_len,
     )
     return header + type_section + str_section
+
+
+#: Four bytes that match the BTF magic but fail stage-2 header validation.
+#: The version byte is wrong, so _validate_candidate rejects the candidate
+#: immediately — a raw magic match that never becomes a result.
+_JUNK_MAGIC_RECORD = struct.pack("<HBB", BTF_MAGIC, BTF_VERSION + 1, 0)
+
+
+def _scatter_junk_magics(buf: bytearray, start: int, count: int) -> None:
+    """Write `count` 4-byte-aligned magic matches that all fail validation."""
+    for i in range(count):
+        off = start + i * 4
+        buf[off : off + len(_JUNK_MAGIC_RECORD)] = _JUNK_MAGIC_RECORD
+
+
+def _kernel_sized_blob(fingerprints: tuple[bytes, ...]) -> bytes:
+    """A valid BTF blob just above the vmlinux-vs-program size gate."""
+    return _make_btf_blob(
+        type_len=KERNEL_BTF_MIN_TOTAL_SIZE, fingerprints=fingerprints
+    )
 
 
 def _write_dump(data: bytes) -> Path:
@@ -200,5 +226,172 @@ class TestBannerRadiusFallback:
             # a redundant full-scan pass).
             big_hits = [r for r in results if r.offset == big_offset]
             assert len(big_hits) == 1
+        finally:
+            path.unlink()
+
+
+class TestBlindScanCapPlacement:
+    """The blind full-dump fallback caps *validated candidates*, not raw
+    magic matches.
+
+    A cap handed to `scan_pattern` is a scan cut-off, not a limit: the scan
+    returns as soon as it has that many two-byte magic hits, in ascending
+    physical order, so everything past the cut-off is never validated, never
+    ranked, and never returned.  On real dumps the intact copy of a kernel's
+    BTF sits above the torn low-addressed one — magic match 1707 against 729
+    on a 6.4 GB x86_64 image — so the cut-off discarded exactly the copy
+    worth having.
+    """
+
+    def test_junk_magics_do_not_exhaust_the_cap(
+        self, kernel_fingerprints: tuple[bytes, ...]
+    ) -> None:
+        """Junk magic matches below a valid BTF must not hide it.
+
+        Reverting the fix — passing `max_results=config.max_scan_results_
+        per_scanner` to `scan_pattern` again — makes this test fail: the scan
+        stops after the first four junk matches, all of which are rejected in
+        stage 2, and returns nothing.
+        """
+        junk_start = 0x1000
+        junk_count = 64  # comfortably above the cap of 4 set below
+        big = _kernel_sized_blob(kernel_fingerprints)
+        big_offset = 0x4000
+
+        buf = bytearray(b"\x00" * (big_offset + len(big) + 4096))
+        _scatter_junk_magics(buf, junk_start, junk_count)
+        buf[big_offset : big_offset + len(big)] = big
+
+        path = _write_dump(bytes(buf))
+        try:
+            with MemoryDump(path) as dump:
+                # No banner hints → the blind full-dump path is the only path.
+                scanner = BTFScanner()
+                config = PakunodaConfig(max_scan_results_per_scanner=4)
+                results = scanner.scan(dump, None, config)
+
+            assert [r.offset for r in results] == [big_offset], (
+                f"Expected the valid BTF at {big_offset:#x} to survive "
+                f"{junk_count} preceding junk magic matches. "
+                f"Got offsets: {[hex(r.offset) for r in results]}"
+            )
+            assert _has_kernel_sized_btf(results)
+        finally:
+            path.unlink()
+
+    def test_cap_still_bounds_the_result_list(
+        self, kernel_fingerprints: tuple[bytes, ...]
+    ) -> None:
+        """Moving the cap onto validated candidates must not unbound it."""
+        cap = 4
+        blob = _make_btf_blob(type_len=2048, fingerprints=kernel_fingerprints)
+        stride = 0x2000
+        blob_count = cap + 4
+
+        buf = bytearray(b"\x00" * (stride * (blob_count + 1)))
+        for i in range(blob_count):
+            off = stride * (i + 1)
+            buf[off : off + len(blob)] = blob
+
+        path = _write_dump(bytes(buf))
+        try:
+            with MemoryDump(path) as dump:
+                scanner = BTFScanner()
+                config = PakunodaConfig(max_scan_results_per_scanner=cap)
+                results = scanner.scan(dump, None, config)
+
+            assert len(results) == cap, (
+                f"Expected the blind scan to stop at {cap} validated "
+                f"candidates out of {blob_count} valid blobs, got "
+                f"{len(results)}"
+            )
+        finally:
+            path.unlink()
+
+    def test_intact_copy_outranks_torn_low_address_copy(
+        self, kernel_fingerprints: tuple[bytes, ...]
+    ) -> None:
+        """Ranking, not physical order, decides which candidate comes first.
+
+        The low-addressed copy of a kernel's BTF is typically torn and carries
+        fewer fingerprints, so it scores lower than the intact copy above it.
+        """
+        torn = _kernel_sized_blob(KERNEL_BTF_FINGERPRINTS[:1])
+        intact = _kernel_sized_blob(kernel_fingerprints)
+
+        torn_offset = 0x1000
+        intact_offset = torn_offset + len(torn) + 0x1000
+
+        buf = bytearray(b"\x00" * (intact_offset + len(intact) + 4096))
+        buf[torn_offset : torn_offset + len(torn)] = torn
+        buf[intact_offset : intact_offset + len(intact)] = intact
+
+        path = _write_dump(bytes(buf))
+        try:
+            with MemoryDump(path) as dump:
+                scanner = BTFScanner()
+                config = PakunodaConfig()
+                results = scanner.scan(dump, None, config)
+
+            offsets = [r.offset for r in results]
+            assert torn_offset in offsets and intact_offset in offsets
+            by_offset = {r.offset: r for r in results}
+            assert (
+                by_offset[intact_offset].confidence
+                > by_offset[torn_offset].confidence
+            )
+            assert results[0].offset == intact_offset, (
+                "Highest-confidence candidate must rank first, got "
+                f"{[hex(o) for o in offsets]}"
+            )
+        finally:
+            path.unlink()
+
+    def test_hinted_path_never_reaches_the_full_dump_fallback(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        kernel_fingerprints: tuple[bytes, ...],
+    ) -> None:
+        """A kernel-sized BTF inside the banner radius short-circuits the
+        blind scan entirely — the fix must not have widened the hinted path.
+        """
+        monkeypatch.setattr(btf_scanner_mod, "_BANNER_RADII", [1024 * 1024])
+
+        big = _kernel_sized_blob(kernel_fingerprints)
+        big_offset = 0x4000
+        buf = bytearray(b"\x00" * (big_offset + len(big) + 4096))
+        buf[big_offset : big_offset + len(big)] = big
+
+        scanned_descriptions: list[str] = []
+        original_scan_pattern = MemoryDump.scan_pattern
+
+        def recording_scan_pattern(
+            self: MemoryDump,
+            pattern: bytes,
+            regions: Sequence[ScanRegion],
+            *args: Any,
+            **kwargs: Any,
+        ) -> list[int]:
+            """Forwarding rather than restating the signature.
+
+            Copying the real parameter list here meant copying its literal
+            default too, so a change to `scan_pattern` would leave this spy
+            silently disagreeing with the thing it wraps.
+            """
+            scanned_descriptions.extend(r.description for r in regions)
+            return original_scan_pattern(self, pattern, regions, *args, **kwargs)
+
+        monkeypatch.setattr(MemoryDump, "scan_pattern", recording_scan_pattern)
+
+        path = _write_dump(bytes(buf))
+        try:
+            with MemoryDump(path) as dump:
+                scanner = BTFScanner(banner_phys_hints=[0])
+                results = scanner.scan(dump, None, PakunodaConfig())
+
+            assert _has_kernel_sized_btf(results)
+            assert all(
+                d.startswith("banner-adjacent") for d in scanned_descriptions
+            ), f"Full-dump fallback ran: {scanned_descriptions}"
         finally:
             path.unlink()

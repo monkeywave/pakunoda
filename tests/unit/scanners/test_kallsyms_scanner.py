@@ -21,6 +21,8 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.kallsyms_scanner import (
+    _EMIT_SYMBOL_TYPES,
+    _GLOBAL_SYMBOL_TYPES,
     _MIN_KERNEL_NUM_SYMBOLS,
     _SLOW_PATH_CHUNK_BYTES,
     _SLOW_PATH_OVERLAP_BYTES,
@@ -30,6 +32,7 @@ from pakunoda.scanners.kallsyms_scanner import (
     ResolvedBase,
     _emit_decoded_symbols,
     _has_kernel_sized_kallsyms,
+    _replaces_duplicate,
 )
 
 
@@ -761,6 +764,128 @@ class TestEmitDecodedSymbols:
         symbols, types = _emit_decoded_symbols(decoded, [1, 2, 3, 4])
 
         assert symbols.keys() == types.keys()
+
+
+class TestDuplicateNamePolicy:
+    """Which instance of a repeated name survives, and why it is not the last.
+
+    kallsyms is stored in ascending address order, so a bare assignment let the
+    highest address win by accident. Measured over the 13 corpus dumps that
+    recover their own kallsyms, 27,464 names decode more than once, and 91 of
+    them are a real global losing to some translation unit's file-static copy --
+    `user_read` and `user_destroy` on all 13, `ehci_setup` and `phy_exit` by
+    roughly 2 GB. The rule below is what the measurement chose; these tests pin
+    each half of it separately, because the halves have different standing: the
+    global-over-static half is a fact about the kernel, the highest-address half
+    is a convention for a case that has no right answer.
+    """
+
+    def test_a_global_beats_a_file_static_at_a_higher_address(self) -> None:
+        """The case worth 91 symbols: `T` wins even though `t` comes later."""
+        decoded = [("T", "user_read"), ("t", "user_read")]
+        symbols, types = _emit_decoded_symbols(decoded, [0x1000, 0x9000])
+
+        assert symbols == {"user_read": 0x1000}
+        assert types == {"user_read": "T"}
+
+    def test_a_global_beats_a_file_static_at_a_lower_address(self) -> None:
+        """And the ordering does not matter -- linkage decides, not position."""
+        decoded = [("t", "user_read"), ("T", "user_read")]
+        symbols, types = _emit_decoded_symbols(decoded, [0x1000, 0x9000])
+
+        assert symbols == {"user_read": 0x9000}
+        assert types == {"user_read": "T"}
+
+    def test_two_file_statics_fall_back_to_the_highest_address(self) -> None:
+        """98.77 % of the population. No type signal, so this is a convention.
+
+        It agrees with ground truth on 96.8 % of such groups, which is the most
+        that can be said: two statics of the same name have no correct answer,
+        only a collapse to agree with.
+        """
+        decoded = [("t", "debug"), ("t", "debug")]
+        symbols, _ = _emit_decoded_symbols(decoded, [0x9000, 0x1000])
+
+        assert symbols == {"debug": 0x9000}
+
+    def test_an_absolute_symbol_does_not_win_on_case(self) -> None:
+        """`isupper()` would be wrong here, and was measured wrong on 4 dumps.
+
+        `A` is absolute, which says nothing about linkage. On those dumps
+        `cleanup_list` decodes as `A` plus `b`, and the `A` instance holds a
+        per-CPU *offset* rather than an address -- so a rule that prefers it on
+        case emits `0x1dfc0` under a symbol name. The offset really is this
+        small beside a kernel address, which is what makes it damaging.
+        """
+        decoded = [("A", "cleanup_list"), ("b", "cleanup_list")]
+        symbols, types = _emit_decoded_symbols(
+            decoded, [0x1DFC0, 0xFFFFFFFF82FC2BCC],
+        )
+
+        assert symbols == {"cleanup_list": 0xFFFFFFFF82FC2BCC}
+        assert types == {"cleanup_list": "b"}
+
+    def test_a_weak_symbol_does_not_win_on_case(self) -> None:
+        """Pinned for totality, not because the corpus contains it.
+
+        Unlike the `A` case above this is a constructed scenario: all 2557 `W`
+        instances across the 13 dumps belong to names that decode exactly once,
+        because kallsyms emits no lowercase `w` at all. Adding `W` to the
+        preference set was measured to change 0 groups on 0 dumps. The rule
+        still has to answer, and this says which answer -- so a later kernel
+        that does collide cannot change behaviour silently.
+        """
+        decoded = [("W", "memcpy"), ("t", "memcpy")]
+        symbols, types = _emit_decoded_symbols(decoded, [0x1000, 0x9000])
+
+        assert symbols == {"memcpy": 0x9000}
+        assert types == {"memcpy": "t"}
+
+    def test_a_data_global_beats_a_data_static(self) -> None:
+        """The rule is over `TDBR`, not just text -- `dev_attr_events` is `Dd`."""
+        decoded = [("d", "dev_attr_events"), ("D", "dev_attr_events")]
+        symbols, _ = _emit_decoded_symbols(decoded, [0x9000, 0x1000])
+
+        assert symbols == {"dev_attr_events": 0x1000}
+
+    def test_the_policy_is_total_over_two_globals(self) -> None:
+        """Cannot occur -- two globals of one name is a link error -- but the
+        function must still answer rather than depend on it never happening."""
+        assert _replaces_duplicate(("T", 0x1000), ("T", 0x9000)) is True
+        assert _replaces_duplicate(("T", 0x9000), ("T", 0x1000)) is False
+
+    def test_an_identical_address_does_not_displace_the_incumbent(self) -> None:
+        """`>` rather than `>=`, so a repeated identical entry is a no-op."""
+        assert _replaces_duplicate(("t", 0x1000), ("t", 0x1000)) is False
+
+
+class TestGlobalTypeLetterSet:
+    """`_GLOBAL_SYMBOL_TYPES` is three letters short of `_EMIT_SYMBOL_TYPES`.
+
+    The two sets sit 46 lines apart in one module, differ by `A` and `W`, and
+    are matched with different case semantics -- `_EMIT_*` case-insensitively,
+    because it asks which section a symbol lives in and must admit the very
+    file-statics `_GLOBAL_*` exists to demote. That makes the obvious DRY
+    cleanup -- collapse them, or make the second `.upper()`-consistent -- a
+    silent re-admission of `A`, and with it the per-CPU offset the sibling test
+    above pins. Prose cannot stop that refactor; this can.
+    """
+
+    def test_the_global_set_is_exactly_tdbr(self) -> None:
+        assert set(_GLOBAL_SYMBOL_TYPES) == {"T", "D", "B", "R"}
+
+    def test_absolute_and_weak_are_emitted_but_never_global(self) -> None:
+        """Both must stay in one set and out of the other."""
+        for letter in "AW":
+            assert letter in _EMIT_SYMBOL_TYPES
+            assert letter not in _GLOBAL_SYMBOL_TYPES
+
+    def test_the_global_set_is_not_derivable_by_case(self) -> None:
+        """Which is the whole reason it is written out rather than computed."""
+        assert {c for c in _EMIT_SYMBOL_TYPES if c.isupper()} != _GLOBAL_SYMBOL_TYPES
+
+    def test_no_lowercase_letter_counts_as_global(self) -> None:
+        assert not any(c.islower() for c in _GLOBAL_SYMBOL_TYPES)
 
 
 class TestBaseProvenanceInMetadata:

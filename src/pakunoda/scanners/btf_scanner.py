@@ -39,6 +39,27 @@ _BANNER_RADII: list[int] = [
     128 * 1024 * 1024,  # 128 MB — wide fallback before full scan
 ]
 
+#: Ceiling on the match list the blind full-dump scan materialises.
+#:
+#: A memory bound, not a working limit, and specifically not a bound on effort:
+#: `scan_pattern` builds an eager list, so the dump is scanned to the end
+#: regardless and this only caps how many offsets are held at once. Measured, a
+#: whole-dump scan for the two-byte BTF magic yields 1821 matches on a 6.4 GB
+#: x86_64 image and 4612 on an 8.58 GB ARM64 one, so 100k sits about 20x clear
+#: of anything observed while keeping the pathological case to a few MB rather
+#: than tens. Raising it is safe; lowering it below ~10k would restore the
+#: cut-off this exists to avoid.
+_BLIND_SCAN_MATCH_CEILING: int = 100_000
+
+#: Match cap for the two window-bounded stages (narrowed regions, banner radii).
+#:
+#: Left as the literal it has always been, and named only so the three stages
+#: read as one algorithm. It is not the same kind of number as the ceiling
+#: above: those regions are bounded by construction -- explicit extents, or a
+#: radius around a banner -- so a cap on matches within them is a limit on a
+#: small window rather than a cut-off on the dump.
+_WINDOWED_SCAN_CAP: int = 256
+
 
 def _has_kernel_sized_btf(results: list[ScanResult]) -> bool:
     """Return True if any result looks like a vmlinux BTF, not a program BTF."""
@@ -121,12 +142,10 @@ class BTFScanner(Scanner):
                     alignment=4,
                     description=f"research-narrowed region [{nr_start:#x}, {nr_end:#x})",
                 )
-                for c in dump.scan_pattern(magic, [hint_region], max_results=256):
-                    if c not in seen:
-                        seen.add(c)
-                        result = self._validate_candidate(dump, c, arch, config)
-                        if result is not None:
-                            results.append(result)
+                self._collect_candidates(
+                    dump, magic, hint_region, arch, config,
+                    seen=seen, results=results, scan_cap=_WINDOWED_SCAN_CAP,
+                )
             if results:
                 logger.info(
                     "Found %d BTF candidates in research-narrowed regions",
@@ -148,12 +167,10 @@ class BTFScanner(Scanner):
                         alignment=4,
                         description=f"banner-adjacent BTF at {hint:#x} (r={radius // (1024*1024)}MB)",
                     )
-                    for c in dump.scan_pattern(magic, [hint_region], max_results=256):
-                        if c not in seen:
-                            seen.add(c)
-                            result = self._validate_candidate(dump, c, arch, config)
-                            if result is not None:
-                                results.append(result)
+                    self._collect_candidates(
+                        dump, magic, hint_region, arch, config,
+                        seen=seen, results=results, scan_cap=_WINDOWED_SCAN_CAP,
+                    )
 
                 # Only stop widening when a kernel-sized BTF was found. Tiny
                 # program BTFs (eBPF progs) passing validation must not be
@@ -165,20 +182,86 @@ class BTFScanner(Scanner):
         # Full-dump scan when the banner-radius search did not find a
         # kernel-sized BTF (the real vmlinux BTF is outside every radius).
         if not _has_kernel_sized_btf(results):
-            for c in dump.scan_pattern(
-                magic, regions, max_results=config.max_scan_results_per_scanner
-            ):
-                if c not in seen:
-                    seen.add(c)
-                    result = self._validate_candidate(dump, c, arch, config)
-                    if result is not None:
-                        results.append(result)
+            # The cap belongs on validated candidates, not on raw magic matches.
+            #
+            # `scan_pattern` returns the moment it has `max_results` hits, in
+            # ascending physical order, so a cap applied there is a cut-off on
+            # *looking*: everything past it is never validated, never ranked and
+            # never seen by the caller. A kernel's BTF appears two or three
+            # times in physical memory, the low-addressed copy typically torn,
+            # an intact one higher up -- and the intact copy is exactly what the
+            # old cut-off discarded. Measured, it is magic match 1707 of 1821 on
+            # a 6.4 GB x86_64 dump and 3996 of 4612 on an 8.58 GB ARM64 one,
+            # against a cap of 1024. Both intact copies also rank *higher* (0.6
+            # against 0.5), so ranking would have chosen correctly had it ever
+            # been given the chance, and `pipeline.py` already parses every
+            # candidate and keeps the best -- it simply never received this one.
+            #
+            # What the ceiling is honestly worth: `scan_pattern` builds an eager
+            # list, so the whole dump is scanned either way and this bounds the
+            # length of that list, not the work of producing it. The break
+            # bounds validation, which is the expensive part -- each candidate
+            # is a read. Neither ever binds in practice: those two dumps yield 4
+            # and 8 validated candidates from 1821 and 4612 matches.
+            self._collect_candidates(
+                dump, magic, regions, arch, config,
+                seen=seen, results=results,
+                scan_cap=_BLIND_SCAN_MATCH_CEILING,
+                result_cap=config.max_scan_results_per_scanner,
+            )
 
         logger.debug("BTF magic matches: %d", len(seen))
 
         # Sort by confidence (highest first)
         results.sort(key=lambda r: r.confidence, reverse=True)
         return results
+
+    def _collect_candidates(
+        self,
+        dump: MemoryDump,
+        magic: bytes,
+        regions: ScanRegion | Sequence[ScanRegion],
+        arch: ArchDefinition | None,
+        config: PakunodaConfig,
+        *,
+        seen: set[int],
+        results: list[ScanResult],
+        scan_cap: int,
+        result_cap: int | None = None,
+    ) -> None:
+        """Validate every unseen magic match in *regions*, appending the hits.
+
+        All three search stages do this, and used to do it in three places: the
+        two windowed ones with a small cap over a region bounded by construction,
+        the blind one over the whole dump. Keeping them apart meant the blind
+        stage's cap-placement fix looked like a different algorithm from its two
+        neighbours when it differs only by *result_cap*.
+
+        *scan_cap* bounds the match list `scan_pattern` materialises;
+        *result_cap*, when given, stops validating once that many candidates
+        have survived. The distinction matters and is the whole of the fix at
+        the call site above: a bound on matches is a bound on looking.
+
+        *seen* is shared across stages on purpose -- the blind scan re-yields
+        everything the windowed stages already examined, and skipping those
+        avoids re-reading each one.
+        """
+        window = [regions] if isinstance(regions, ScanRegion) else list(regions)
+        for offset in dump.scan_pattern(magic, window, max_results=scan_cap):
+            if offset in seen:
+                continue
+            seen.add(offset)
+            result = self._validate_candidate(dump, offset, arch, config)
+            if result is None:
+                continue
+            results.append(result)
+            if result_cap is not None and len(results) >= result_cap:
+                logger.info(
+                    "BTF scan stopped at %d validated candidates "
+                    "(%d magic matches validated so far)",
+                    len(results), len(seen),
+                )
+                return
 
     def _validate_candidate(
         self,
