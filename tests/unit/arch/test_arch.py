@@ -123,6 +123,61 @@ class TestAArch64Arch:
         regions = AArch64Arch().kallsyms_scan_regions
         assert any(r.start <= 0xB10E_DE38 < r.end for r in regions)
 
+    def test_inapplicable_required_symbols_is_a_subset_of_the_required_tuple(
+        self,
+    ) -> None:
+        """A name excused but never required would be a silent typo.
+
+        `inapplicable_required_symbols` only means something in relation to
+        `VOL3_REQUIRED_SYMBOLS`: every name in it must also be a name Vol3
+        actually asks for, or the exclusion is excusing nothing and hiding a
+        misspelling.
+        """
+        from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
+
+        assert AArch64Arch().inapplicable_required_symbols <= set(
+            VOL3_REQUIRED_SYMBOLS
+        )
+
+    def test_inapplicable_required_symbols_is_exactly_these_six(self) -> None:
+        """A hardcoded literal, deliberately not derived from the property.
+
+        Every sibling test in this class reads `inapplicable_required_symbols`
+        back from itself -- the subset test above, and
+        `_ARM64_COMPLETE_PRESENT` in `test_constants.py` -- so none of them
+        would notice if the property silently swapped one excused name for
+        another `VOL3_REQUIRED_SYMBOLS` name: the subset relation and the
+        self-referential consistency would both still hold. This test's only
+        job is to make that swap a deliberate, visible diff instead of a
+        silent one, so it pins the literal set rather than re-deriving it.
+
+        The six were measured on the three ARM64 corpus dumps with complete
+        kallsyms (fedora-40-aarch64, ubuntu-22.04-arm64, ubuntu-24.04-arm64).
+        `swapper_pg_dir` is deliberately absent: ARM64 answers the DTB
+        question with `swapper_pg_dir` itself (roadmap R31), so excusing the
+        x86 top-level-page-table pair here must not also excuse it.
+        """
+        assert AArch64Arch().inapplicable_required_symbols == frozenset(
+            {
+                "idt_table",
+                "page_offset_base",
+                "vmalloc_base",
+                "vmemmap_base",
+                "init_top_pgt",
+                "init_level4_pgt",
+            }
+        )
+
+    def test_x86_64_arch_declares_no_exclusions(self) -> None:
+        """X86_64Arch relies on the base class default: it genuinely needs all six.
+
+        The base default (empty frozenset) is what makes an architecture
+        that has not declared exclusions require everything, so this pins
+        that X86_64Arch was deliberately left un-overridden rather than
+        accidentally so.
+        """
+        assert X86_64Arch().inapplicable_required_symbols == frozenset()
+
 
 class TestAArch64KaslrShift:
     """Pins the ARM64 KASLR-shift defect that mis-based four profiles.

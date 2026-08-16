@@ -589,7 +589,7 @@ class Pipeline:
                             from pakunoda.core.constants import (
                                 unsatisfied_required_symbols,
                             )
-                            missing = unsatisfied_required_symbols(symbols)
+                            missing = unsatisfied_required_symbols(symbols, arch=arch)
                             if missing:
                                 logger.warning(
                                     "%d Vol3-required symbols missing: %s",
@@ -619,12 +619,13 @@ class Pipeline:
 
             # Step 5.4b: consult the note the kernel wrote about itself.
             #
-            # Runs only when kallsyms left required symbols missing. That is a
-            # cost decision, not a correctness one: the note's location is
-            # unbounded -- measured 3.2 GB into an 8.5 GB dump -- so finding it
-            # costs a full-dump scan at ~14 s, against a 2.7 s headline for the
-            # BTF fast path. A kernel whose kallsyms already answered
-            # everything has nothing to gain from paying that.
+            # Runs unconditionally -- there used to be a cost gate here
+            # ("skip when kallsyms left nothing missing"), but it was a
+            # category error: this scan's product is layout facts
+            # (kimage_voffset, PHYS_OFFSET, VA_BITS, ...), not only symbols,
+            # and a symbol-completeness predicate cannot see facts that are
+            # not symbols. See `_merge_vmcoreinfo`'s docstring for the
+            # measured collapse that gating it caused. Roadmap R34.
             if arch is not None:
                 self._merge_vmcoreinfo(result, dump, arch, config, symbols)
 
@@ -1037,13 +1038,28 @@ class Pipeline:
         its ``NUMBER()`` constants are the point, and a note that adds nothing
         to the symbol table can still be the only thing in the dump that states
         ``VA_BITS``, ``PHYS_OFFSET`` or whether LA57 is on.
+
+        Deliberately ungated -- unlike its two sibling merges, this scan
+        cannot be skipped just because ``symbols`` already looks complete.
+        ``unsatisfied_required_symbols`` can only ever see symbol names, but
+        this scan's real product is layout facts (``kimage_voffset``,
+        ``PHYS_OFFSET``/``memstart_addr``, ``VA_BITS``, ``page_size``,
+        ``VMALLOC_START``/``END``) that are not symbols at all and get
+        assigned to ``result.vmcoreinfo`` below, which
+        `synthesize_data_symbols` later depends on. A symbol-completeness
+        gate here is a category error: it answers "do we have enough
+        symbols?" when the thing at risk of being skipped is the note that
+        supplies the facts a symbol table can't express. Measured on
+        `fedora-40-aarch64` by reintroducing the gate: `module_kset`,
+        `modules` and `net_namespace_list` recovery all go from a correct
+        address to `None`, `swapper_pg_dir` goes from correct to wrong by
+        `+0x7ffe7dc56000`, and `node_online_map` plus the `kallsyms_*`
+        metadata symbols are lost outright -- the whole memory-content
+        recovery class collapsing behind a gate that looked safe because it
+        was already true for symbols. `node_online_map` is the same symbol
+        roadmap R31's rejected first fix lost: the scan being skipped is the
+        one supplying what the skipper needs. Roadmap R34.
         """
-        from pakunoda.core.constants import unsatisfied_required_symbols
-
-        missing = unsatisfied_required_symbols(symbols)
-        if not missing:
-            return
-
         t0 = time.monotonic()
         try:
             scanner = VMCoreinfoScanner()
@@ -1107,7 +1123,7 @@ class Pipeline:
         """
         from pakunoda.core.constants import unsatisfied_required_symbols
 
-        missing = unsatisfied_required_symbols(symbols)
+        missing = unsatisfied_required_symbols(symbols, arch=arch)
         if not missing:
             return
 

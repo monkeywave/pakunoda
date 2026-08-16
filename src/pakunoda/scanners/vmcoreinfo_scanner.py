@@ -116,9 +116,12 @@ class VMCoreinfoScanner(Scanner):
         # Every mapped byte, not a low-address window. The note is a page the
         # kernel allocated at boot, so it lands wherever the page allocator put
         # it: measured at 3.2 GB into an 8.5 GB ARM64 dump, and at 19 MB in one
-        # x86_64 dump -- there is no bound to exploit. The cost of that (14.2 s
-        # on 8.5 GB) is why the pipeline runs this scanner only when required
-        # symbols are still missing after kallsyms, rather than every time.
+        # x86_64 dump -- there is no bound to exploit. The cost of that
+        # (14.2 s on 8.5 GB) is accepted and this scan runs unconditionally:
+        # a symbol-completeness gate must not be reintroduced here, because
+        # this scanner's product is layout facts, not only symbols, and such
+        # a gate cannot see them. See `Pipeline._merge_vmcoreinfo`'s docstring
+        # for the measured consequence of reintroducing that gate. Roadmap R34.
         regions = [
             ScanRegion(start=s, end=e, alignment=1, description="vmcoreinfo")
             for s, e in dump.format.physical_ranges()

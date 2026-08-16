@@ -203,6 +203,27 @@ class ArchDefinition(ABC):
         """Whether this arch uses ABSOLUTE_PERCPU kallsyms encoding."""
         return False
 
+    @property
+    def inapplicable_required_symbols(self) -> frozenset[str]:
+        """`VOL3_REQUIRED_SYMBOLS` names that cannot exist on this architecture.
+
+        A name in this set is not a gap in the recovered profile when it is
+        absent -- the architecture simply has no such symbol to recover, the
+        way `idt_table` and `page_offset_base` are x86_64-only globals that no
+        ARM64 kernel links. `core.constants.unsatisfied_required_symbols`
+        skips these names instead of reporting them as unsatisfied.
+
+        Defaults to the empty frozenset: an architecture that has not
+        declared its exclusions is treated as requiring everything. That
+        over-reports gaps rather than under-reporting them, and the two
+        failure directions are not symmetric -- over-reporting costs an
+        extra recovery attempt that finds nothing, while under-reporting
+        would silently accept a profile that is missing a symbol Volatility
+        actually needs. Subclasses override only when the exclusion has been
+        measured, never as a guess.
+        """
+        return frozenset()
+
     def va_bits_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
         """Read the virtual address width out of vmcoreinfo's ``NUMBER()`` map.
 

@@ -31,6 +31,8 @@ reappears.
 
 from __future__ import annotations
 
+from pakunoda.arch.aarch64 import AArch64Arch
+from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.constants import (
     SYMBOL_ALTERNATIVE_GROUPS,
     VOL3_REQUIRED_SYMBOLS,
@@ -227,3 +229,80 @@ class TestEmptyPresentReportsEverything:
         result = unsatisfied_required_symbols(set())
         assert isinstance(result, list)
         assert result == sorted(result)
+
+
+class TestArchAwareExcusal:
+    """R34 part A: `arch` lets a name be excused as architecturally inapplicable.
+
+    `idt_table`, `page_offset_base`, `vmalloc_base`, `vmemmap_base`,
+    `init_top_pgt`, and `init_level4_pgt` are x86_64-only globals -- no
+    ARM64 kernel links them -- so the arch-blind predicate could never
+    return `[]` for a real ARM64 symbol table no matter how complete it was.
+    Passing `arch=AArch64Arch()` is what makes that possible, without ever
+    deleting the six names from `VOL3_REQUIRED_SYMBOLS` (they are still
+    correctly required on x86_64).
+    """
+
+    #: An ARM64 kernel does not carry the six x86-only names above, and a
+    #: *modern* ARM64 kernel answers the printk-ring-buffer question with
+    #: `prb`, not the legacy `log_first_idx`/`log_next_idx`/`clear_idx`
+    #: trio -- so an honest "complete ARM64 table" fixture omits both.
+    _ARM64_LEGACY_PRINTK_TRIO = frozenset(
+        {"log_first_idx", "log_next_idx", "clear_idx"}
+    )
+    _ARM64_COMPLETE_PRESENT = (
+        _ALL_PRESENT
+        - AArch64Arch().inapplicable_required_symbols
+        - _ARM64_LEGACY_PRINTK_TRIO
+    )
+
+    def test_complete_arm64_table_reports_nothing_missing(self) -> None:
+        """Every required symbol an ARM64 kernel can actually carry, present.
+
+        This exact case was impossible to express with the arch-blind
+        predicate: `init_top_pgt`/`init_level4_pgt` are absent (no ARM64
+        kernel has either), so the old function always reported the DTB pair
+        even when nothing was actually wrong with the profile.
+        """
+        result = unsatisfied_required_symbols(
+            self._ARM64_COMPLETE_PRESENT, arch=AArch64Arch()
+        )
+        assert result == []
+
+    def test_swapper_pg_dir_still_required_on_arm64(self) -> None:
+        """R31 regression guard: excusing the x86 DTB pair must not excuse this.
+
+        `swapper_pg_dir` is deliberately kept out of every
+        `SYMBOL_ALTERNATIVE_GROUPS` answer (see the comment on that tuple)
+        and is not in `AArch64Arch().inapplicable_required_symbols` either --
+        ARM64 genuinely needs it. Dropping it from an otherwise-complete
+        ARM64 table must surface it, and only it.
+        """
+        present = self._ARM64_COMPLETE_PRESENT - {"swapper_pg_dir"}
+        result = unsatisfied_required_symbols(present, arch=AArch64Arch())
+        assert result == ["swapper_pg_dir"]
+
+    def test_x86_64_excuses_nothing(self) -> None:
+        """X86_64Arch declares no exclusions, so all six names stay required.
+
+        Removing the six x86-only names from an otherwise-complete table and
+        passing `arch=X86_64Arch()` must report exactly those six: x86_64
+        genuinely has every one of them, so none is inapplicable.
+        """
+        six_x86_only_names = AArch64Arch().inapplicable_required_symbols
+        present = _ALL_PRESENT - six_x86_only_names
+        result = unsatisfied_required_symbols(present, arch=X86_64Arch())
+        assert result == sorted(six_x86_only_names)
+
+    def test_arch_none_matches_the_two_argument_call_with_no_exclusions(self) -> None:
+        """Passing `arch=None` explicitly must equal omitting `arch` entirely.
+
+        Both spellings mean "architecture unknown, excuse nothing", and
+        every pre-existing test in this file calls the one-argument form --
+        so if this equivalence ever breaks, this is the test that says so
+        rather than the whole file silently drifting onto a new default.
+        """
+        present = _ALL_PRESENT - {"swapper_pg_dir"}
+        assert unsatisfied_required_symbols(present) == unsatisfied_required_symbols(
+            present, arch=None
+        )

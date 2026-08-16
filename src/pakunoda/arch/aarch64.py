@@ -312,6 +312,37 @@ class AArch64Arch(ArchDefinition):
         ]
         return min(readings) if readings else None
 
+    @property
+    def inapplicable_required_symbols(self) -> frozenset[str]:
+        """`VOL3_REQUIRED_SYMBOLS` names measured to be x86_64-only globals: the
+        four memory-layout randomisation bases (`idt_table` is x86-specific
+        too -- ARM64 has no IDT, it uses the exception vector table) and the
+        two spellings of the x86 top-level page table. ARM64 answers the DTB
+        question with `swapper_pg_dir` instead, which is a separate
+        `VOL3_REQUIRED_SYMBOLS` entry deliberately kept outside every
+        `SYMBOL_ALTERNATIVE_GROUPS` answer (see the comment on that tuple in
+        `core/constants.py`) -- excusing the x86 DTB pair here must not, and
+        does not, excuse `swapper_pg_dir`.
+
+        Measured on the three ARM64 corpus dumps that have complete kallsyms
+        (fedora-40-aarch64, ubuntu-22.04-arm64, ubuntu-24.04-arm64): the
+        arch-blind predicate reports exactly these six names and nothing
+        else, so this set is not a guess. The fourth ARM64 dump,
+        debian-12-arm64, is the `CONFIG_KALLSYMS_ALL=n` case and reports 35
+        -- these six plus 29 it genuinely lacks -- which is why it is not
+        evidence about this set either way.
+        """
+        return frozenset(
+            {
+                "idt_table",
+                "page_offset_base",
+                "vmalloc_base",
+                "vmemmap_base",
+                "init_top_pgt",
+                "init_level4_pgt",
+            }
+        )
+
     def mask_pointer(self, value: int) -> int:
         """Canonicalize an ARM64 kernel pointer by reapplying the kernel sign extension.
 

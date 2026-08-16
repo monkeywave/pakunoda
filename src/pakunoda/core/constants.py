@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Container
 
+    from pakunoda.arch.base import ArchDefinition
+
 # BTF (BPF Type Format) constants
 BTF_MAGIC: int = 0xEB9F
 BTF_VERSION: int = 1
@@ -155,7 +157,9 @@ def _group_is_answered(group: tuple[frozenset[str], ...], present: Container[str
     return any(all(member in present for member in answer) for answer in group)
 
 
-def unsatisfied_required_symbols(present: Container[str]) -> list[str]:
+def unsatisfied_required_symbols(
+    present: Container[str], arch: ArchDefinition | None = None
+) -> list[str]:
     """VOL3_REQUIRED_SYMBOLS names still genuinely missing from *present*.
 
     A name absent from *present* is not automatically unsatisfied: if it
@@ -165,10 +169,24 @@ def unsatisfied_required_symbols(present: Container[str]) -> list[str]:
     different way) -- but a partial answer never counts, so a name is only
     excused when a whole alternative stands in for it. Only names with no
     such substitute are returned, sorted for stable, diffable output.
+
+    *arch* is optional and defaults to None, meaning "architecture unknown,
+    excuse nothing" -- every existing caller that does not pass *arch* keeps
+    its exact prior behaviour. When *arch* is given, a name in
+    `arch.inapplicable_required_symbols` is skipped entirely: it is not
+    "unsatisfied", because the architecture has no such symbol to give, the
+    way `idt_table` and `page_offset_base` do not exist on ARM64. As with the
+    default on `ArchDefinition.inapplicable_required_symbols` itself, an
+    omitted or unrecognising *arch* over-reports gaps rather than
+    under-reporting them -- costing a wasted recovery attempt rather than
+    silently accepting a profile that is missing a symbol Volatility needs.
     """
+    excused = arch.inapplicable_required_symbols if arch is not None else frozenset()
     unsatisfied = []
     for name in VOL3_REQUIRED_SYMBOLS:
         if name in present:
+            continue
+        if name in excused:
             continue
         group = next((g for g in SYMBOL_ALTERNATIVE_GROUPS if any(name in a for a in g)), None)
         if group is not None and _group_is_answered(group, present):

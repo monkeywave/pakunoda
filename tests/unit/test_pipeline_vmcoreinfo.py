@@ -78,21 +78,38 @@ def _merge(dump: Any, symbols: dict[str, int]) -> PipelineResult:
     return result
 
 
-class TestCostGate:
-    def test_does_not_scan_when_kallsyms_answered_everything(
+class TestUnconditionalScan:
+    """R34: there is no cost gate here, on purpose.
+
+    A prior version of this suite had a `TestCostGate` asserting the scan was
+    skipped once `unsatisfied_required_symbols` reported nothing missing. That
+    test passed on a premise that cannot occur: it built its "complete" table
+    with `dict.fromkeys(VOL3_REQUIRED_SYMBOLS, ...)` under `AARCH64`, which
+    fabricates values for `idt_table` and `page_offset_base` -- x86-only names
+    no real ARM64 kernel carries. The gate it was pinning was also a category
+    error independent of that: `_merge_vmcoreinfo` does not only fill symbol
+    gaps, it assigns `result.vmcoreinfo` with layout facts (`kimage_voffset`,
+    `PHYS_OFFSET`, `VA_BITS`, ...) that `synthesize_data_symbols` depends on
+    and that no symbol-completeness predicate can see, because they are not
+    symbols. Measured on `fedora-40-aarch64`: closing this gate lost
+    `module_kset`, `modules` and `net_namespace_list` recovery outright and
+    made `swapper_pg_dir` recover to a wrong address. So the scan now always
+    runs, and this test pins *that*.
+    """
+
+    def test_scans_even_when_every_required_symbol_is_already_present(
         self, dump: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The scan is a full-dump pass costing ~14 s on 8.5 GB. A profile with
-        nothing missing has nothing to buy with it."""
+        """A "complete" symbol table buys nothing: the note's layout facts
+        are not symbols, so there is nothing for symbol-completeness to gate."""
         calls: list[int] = []
         _patch_scan(monkeypatch, [_note()], calls)
 
         complete = dict.fromkeys(VOL3_REQUIRED_SYMBOLS, 0xFFFF800008000000)
         result = _merge(dump, complete)
 
-        assert calls == []
-        assert result.vmcoreinfo is None
-        assert "vmcoreinfo" not in result.timings
+        assert calls == [1]
+        assert "vmcoreinfo" in result.timings
 
     def test_scans_when_a_required_symbol_is_missing(
         self, dump: Any, monkeypatch: pytest.MonkeyPatch

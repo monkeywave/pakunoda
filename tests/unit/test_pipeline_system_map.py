@@ -89,11 +89,15 @@ class TestCostGate:
         ARM64 answers with swapper_pg_dir instead. Writing this test against
         AARCH64 with dict.fromkeys(VOL3_REQUIRED_SYMBOLS, ...) would fabricate
         a symbol table no real ARM64 dump could have, and would never really
-        exercise the cost gate for the architecture it names. The ARM64
-        equivalent of this test is currently impossible to write because the
-        cost-gate predicate (unsatisfied_required_symbols) is
-        architecture-blind -- tracked as roadmap R34. Do not "fix" this test
-        back to AARCH64.
+        exercise the cost gate for the architecture it names.
+
+        R34 made `unsatisfied_required_symbols` arch-aware (it now accepts
+        `arch=` and excuses names in `arch.inapplicable_required_symbols`),
+        so an honest ARM64 version of this test is no longer impossible --
+        see `test_does_not_scan_when_nothing_is_unsatisfied_on_arm64` below,
+        which builds its table by excusing exactly the six inapplicable
+        names plus the printk-trio alternative, rather than by
+        `dict.fromkeys(VOL3_REQUIRED_SYMBOLS, ...)`.
         """
         calls: list[int] = []
         _patch_recover(monkeypatch, (_facts(), None), calls)
@@ -123,6 +127,43 @@ class TestCostGate:
 
         assert calls == [1]
         assert "system_map" in result.timings
+
+    def test_does_not_scan_when_nothing_is_unsatisfied_on_arm64(
+        self, dump: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The ARM64 counterpart the docstring above once called impossible.
+
+        R34 gave `unsatisfied_required_symbols` an `arch=` parameter that
+        excuses names in `arch.inapplicable_required_symbols`, so this table
+        is built honestly rather than with `dict.fromkeys(VOL3_REQUIRED_SYMBOLS,
+        ...)`: it excludes the six x86-only names a real ARM64 kernel simply
+        does not have (idt_table, page_offset_base, vmalloc_base,
+        vmemmap_base, init_top_pgt, init_level4_pgt -- AARCH64's
+        `inapplicable_required_symbols`), and it excuses the legacy printk
+        trio (log_first_idx, log_next_idx, clear_idx) via
+        SYMBOL_ALTERNATIVE_GROUPS by including `prb` instead, exactly as the
+        x86_64 test above does. What remains is every other
+        VOL3_REQUIRED_SYMBOLS name, including `swapper_pg_dir` -- the DTB
+        symbol ARM64 actually uses -- so the gate has genuinely nothing left
+        to close on.
+        """
+        calls: list[int] = []
+        _patch_recover(monkeypatch, (_facts(), None), calls)
+
+        # The arch half is read from AArch64Arch itself so it cannot drift
+        # from the property under test; the printk half is a kernel-version
+        # fact, not an architecture one, so it stays a literal here.
+        excused_printk_trio = {"log_first_idx", "log_next_idx", "clear_idx"}
+        excused = AARCH64.inapplicable_required_symbols | excused_printk_trio
+        present = dict.fromkeys(
+            (name for name in VOL3_REQUIRED_SYMBOLS if name not in excused),
+            0xFFFF800008000000,
+        )
+        result = _merge(dump, present, arch=AARCH64)
+
+        assert calls == []
+        assert result.system_map is None
+        assert "system_map" not in result.timings
 
 
 class TestMerge:
