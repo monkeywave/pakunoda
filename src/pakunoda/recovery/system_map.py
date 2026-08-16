@@ -1,0 +1,391 @@
+"""Recover data-symbol addresses from a stale ``/boot/System.map`` in the page cache.
+
+A ``CONFIG_KALLSYMS_ALL=n`` kernel keeps its text symbols in kallsyms but strips
+the data ones, and BTF describes a type's layout without ever naming an
+address for an instance of it -- so the two sources this package otherwise
+draws from are both silent on exactly the symbols a plugin like
+``check_modules`` needs a real address for. What is often still sitting in
+memory, unasked for, is the boot loader's own record of every symbol the
+kernel was linked with: most distributions leave ``/boot/System.map`` on disk
+next to the kernel image, something reads it once (``depmod``, a crash-dump
+tool, an administrator), and the page cache keeps that read around as plain
+ASCII text for as long as memory pressure allows.
+
+The text is worth reading verbatim rather than as a hint. Volatility's ISF, and
+this project's own generator, both address the kernel in its *link* frame --
+the addresses ``dwarf2json`` reads out of the unrelocated ``vmlinux`` -- and
+that is exactly what ``System.map`` records, because it is produced by the
+same linker step. So a name resolved out of the page cache needs no KASLR
+arithmetic and no de-shift: it is already in the frame the profile wants, and
+the only question is whether the line naming it can be trusted.
+
+Two things make that question answerable rather than assumed. First, the
+region is not found by taking the first plausible-looking hit: a boundary
+between binary and text data can satisfy an anchor string while the window
+around it is mostly not grammar, so every candidate region this module finds
+is scored, and only the best-scoring one is fully parsed and returned. Second,
+``System.map`` names duplicate -- a name can appear once per architecture in a
+generic build, or once per inlined instantiation -- and nothing in the text
+says which line is the one the running kernel's symbol table would agree
+with. Rather than guess by address or by count, an ambiguous name is left out
+of the result entirely. That follows the same rule the rest of this package
+keeps: a wrong address published under a well-known name is worse than an
+absent one, because Volatility will dereference it and print something that
+looks like an answer.
+
+Because the page cache can hold a stale ``System.map`` from a kernel that was
+once installed and never booted, or one for the wrong architecture entirely,
+this module also checks its own homework before returning anything: it
+compares the names it resolved against ``kallsyms_symbols``, addresses the
+running kernel is already known to carry, and refuses if too few names
+overlap or if the overlap disagrees too often to be the same kernel. The
+caller decides what to do with what is returned -- this module identifies a
+System.map and validates that it belongs to the dump, nothing more.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, NamedTuple
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from pakunoda.arch.base import ArchDefinition
+    from pakunoda.config import PakunodaConfig
+    from pakunoda.core.memory_dump import MemoryDump
+
+from pakunoda.arch.base import ScanRegion
+
+logger = logging.getLogger(__name__)
+
+#: Provenance tag for symbols this module resolves, carried into the ISF so a
+#: reader can tell a page-cache recovery apart from kallsyms or a structural one.
+PROVENANCE = "page-cache System.map"
+
+#: One grammar line: a 16-hex-digit link address, its nm-style type letter, and
+#: the symbol name. Case-sensitive on the letter and anchored on both ends, so
+#: a line embedded inside unrelated text -- rather than being one -- cannot match.
+#:
+#: The 16-digit width is a 64-bit assumption: a genuine 32-bit System.map uses
+#: 8 hex digits per address and would match zero lines here. That fails safe --
+#: `_MIN_SHARED_NAMES` then refuses the empty result -- but the refusal message
+#: names the wrong cause, reporting "shares 0 names with kallsyms" rather than
+#: "this map is 32-bit."
+#:
+#: Compiled with `re.MULTILINE` so `^`/`$` anchor at line boundaries within a
+#: buffer matched directly by `finditer` -- see `_parse_window` for why that
+#: replaced a `bytes.split(b"\\n")` pre-pass.
+_LINE = re.compile(rb"^([0-9a-f]{16}) ([A-Za-z]) ([A-Za-z_0-9.]+)$", re.MULTILINE)
+
+#: Strings known to appear inside the map's grammar, used to locate the region
+#: by `scan_patterns` before anything is parsed. Several are given because the
+#: first one found is not necessarily usable -- see `_locate_best_window`.
+#:
+#: These are letter-agnostic: the nm-style type letter that used to sit between
+#: the leading space and the name (`" T _stext\n"`, `" d socket_file_ops\n"`,
+#: `" D socket_file_ops\n"`, `" r socket_file_ops\n"`) has been dropped, because
+#: an anchor's only job is to *locate* a candidate region -- `_LINE` and
+#: `_resolve_duplicates` downstream are what decide whether a match is
+#: trustworthy, not the anchor. Measured against the 5 map-bearing corpus
+#: dumps: `" socket_file_ops\n"` alone finds a verified superset of what the
+#: `d`/`D`/`r`-qualified forms found, so those three collapse into this one.
+#: `module_kset` and `socket_file_ops` together cover all 5 dumps; `_stext` and
+#: `_text` are kept only as cheap additional hit signals -- neither produced a
+#: usable window (>90% grammar in a 512 KB radius) on any of the 5, because
+#: each sits at the symbol table's leading boundary, where the surrounding
+#: bytes are not yet dense grammar.
+_ANCHORS = (
+    b" _stext\n",
+    b" _text\n",
+    b" module_kset\n",
+    b" socket_file_ops\n",
+)
+
+#: The nm-style type letters that mark a symbol as globally linked, matched
+#: case-sensitively because case is the linkage question here: lowercase means
+#: local to the translation unit, so a lowercase duplicate is never the answer.
+#:
+#: This is deliberately not unified with the similarly-named constant in
+#: `kallsyms_scanner`, which is matched case-insensitively to ask a different
+#: question (which section a symbol lives in, not whether it is global) and
+#: whose alphabet accordingly differs. `A` is excluded here on purpose: it is
+#: uppercase but says nothing about linkage, and on four corpus dumps it marks
+#: a per-CPU offset rather than an address comparable to anything else in
+#: `_LINE`'s grammar.
+_GLOBAL_TYPE_LETTERS = frozenset("TDBR")
+
+#: Half-width of the window read around each anchor hit. Measured on the
+#: `debian-12` ARM64 corpus dump, the dense ASCII region is about 7 MB; this is
+#: more than twice that on each side, wide enough to absorb the offset between
+#: an anchor's position and the region's true extent.
+_REGION_RADIUS = 16 << 20
+
+#: Below this many names shared with kallsyms, agreement cannot mean anything:
+#: a single coincidental match is otherwise indistinguishable from a perfect score.
+_MIN_SHARED_NAMES = 100
+
+#: Below this fraction of agreement on the shared names, the map is read as
+#: belonging to some other kernel build rather than the one in this dump.
+#: Measured agreement across the corpus is 99.84%-99.99%, so 99% has margin on
+#: every dump it should accept and rejects a map that is simply the wrong one.
+_MIN_AGREEMENT = 0.99
+
+#: Ceiling on anchor hits examined across every pattern in `_ANCHORS` combined.
+#: A page cache can hold more than one stale map, and scoring every hit those
+#: produce is how the best one is found -- but the search still has to end.
+_MAX_ANCHOR_HITS = 40
+
+
+@dataclass(frozen=True)
+class SystemMapFacts:
+    """What one page-cache ``System.map`` yielded, and how much it can be trusted.
+
+    ``symbols`` holds only the names this module was willing to answer for --
+    unambiguous ones that also passed the agreement check -- so it is a subset
+    of everything the map's text names, not everything the parse saw.
+
+    ``unique_names == len(symbols) + ambiguous_names`` by construction: every
+    name the parse found either resolves into ``symbols`` or is counted as
+    ambiguous, with no third outcome.
+    """
+
+    symbols: Mapping[str, int]
+    region_start: int
+    region_end: int
+    line_count: int
+    unique_names: int
+    ambiguous_names: int
+    shared_with_kallsyms: int
+    agreement_rate: float
+
+
+#: Recorded when no window scored well enough to look like the map's grammar.
+SYSTEM_MAP_NO_REGION_WARNING = "no System.map grammar region found in page cache"
+
+#: Recorded when too few names overlap kallsyms to judge agreement at all.
+SYSTEM_MAP_TOO_FEW_SHARED_WARNING = (
+    "System.map shares only {} names with kallsyms (need {})"
+)
+
+#: Recorded when the overlap disagrees too often to be the same kernel build.
+SYSTEM_MAP_LOW_AGREEMENT_WARNING = (
+    "System.map agrees with kallsyms on {:.1f}% of {:,} shared names (need {:.0f}%)"
+)
+
+
+def recover_page_cache_system_map(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    config: PakunodaConfig,
+    kallsyms_symbols: Mapping[str, int],
+) -> tuple[SystemMapFacts | None, str | None]:
+    """Return facts about a resolved System.map, or None and why it was refused.
+
+    *arch* and *config* are accepted rather than read: the grammar this module
+    parses is plain ASCII text, identical on every architecture, and nothing
+    here is tunable per run. They stay in the signature because every other
+    recovery in this package takes them, and a caller iterating recoveries
+    should not need to special-case this one's arity. *kallsyms_symbols* is
+    never mutated -- it is read only to judge whether this map belongs to the
+    running kernel.
+    """
+    del arch, config
+    best = _locate_best_window(dump)
+    if best is None:
+        return None, SYSTEM_MAP_NO_REGION_WARNING
+    region_start, region_end, groups = best.start, best.end, best.groups
+    line_count = sum(len(v) for v in groups.values())
+
+    resolved, ambiguous_names = _resolve_duplicates(groups)
+    shared = [name for name in resolved if name in kallsyms_symbols]
+    if len(shared) < _MIN_SHARED_NAMES:
+        return None, SYSTEM_MAP_TOO_FEW_SHARED_WARNING.format(
+            len(shared), _MIN_SHARED_NAMES,
+        )
+
+    agreement = _agreement_rate(resolved, kallsyms_symbols, shared)
+    if agreement < _MIN_AGREEMENT:
+        return None, SYSTEM_MAP_LOW_AGREEMENT_WARNING.format(
+            agreement * 100, len(shared), _MIN_AGREEMENT * 100,
+        )
+
+    logger.debug(
+        "System.map resolved %d/%d names (%d ambiguous), %.2f%% agreement over "
+        "%d shared with kallsyms",
+        len(resolved), len(groups), ambiguous_names, agreement * 100, len(shared),
+    )
+    return SystemMapFacts(
+        symbols=resolved,
+        region_start=region_start,
+        region_end=region_end,
+        line_count=line_count,
+        unique_names=len(groups),
+        ambiguous_names=ambiguous_names,
+        shared_with_kallsyms=len(shared),
+        agreement_rate=agreement,
+    ), None
+
+
+def _agreement_rate(
+    resolved: Mapping[str, int],
+    kallsyms_symbols: Mapping[str, int],
+    shared: list[str],
+) -> float:
+    """Fraction of *shared* names on which both tables give the same address."""
+    matches = sum(1 for name in shared if resolved[name] == kallsyms_symbols[name])
+    return matches / len(shared)
+
+
+class _WindowMatch(NamedTuple):
+    """The best-scoring candidate region: its physical bounds and parsed lines."""
+
+    start: int
+    end: int
+    groups: dict[str, list[tuple[int, str]]]
+
+
+def _locate_best_window(dump: MemoryDump) -> _WindowMatch | None:
+    """Parse a window around every distinct anchor hit, and keep the best.
+
+    "Best" is decided by unique names found, not by which hit came first: the
+    earliest hit for `" _text\\n"` on the `debian-12` ARM64 corpus dump sits
+    at a text/non-text boundary, where a window centred on it is only 12.68%
+    grammar lines and would otherwise look like a false anchor. A window
+    centred a little further along the same map is 99.96% grammar. Returning
+    on the first hit found would fail on the exact dump this exists for, so
+    every hit is scored before any of them is chosen.
+
+    Scoring and extraction are deliberately two separate passes over a
+    window's bytes rather than one: every candidate is scored by
+    `_scan_window_names`, a cheap `set[str]` of names with no address/letter
+    capture, and only the single winner is handed to `_parse_window` for the
+    full `dict[str, list[tuple[int, str]]]` a caller needs. Losing candidates
+    -- which on a page cache holding a stale or wrong-architecture map can be
+    most of them -- never pay for that structure. The winner's bytes, read
+    once while scoring it, are kept rather than re-read for the final parse:
+    each candidate this function examines costs exactly one `dump.read`.
+    """
+    examined_centers: list[int] = []
+    best_bounds: tuple[int, int] | None = None
+    best_window_bytes = b""
+    best_unique_count = -1
+    for center in _anchor_hits(dump):
+        if any(
+            abs(center - seen) < _REGION_RADIUS // 2 for seen in examined_centers
+        ):
+            continue
+        examined_centers.append(center)
+        window = _read_window(dump, center)
+        if window is None:
+            continue
+        win_start, win_end = window
+        window_bytes = dump.read(win_start, win_end - win_start)
+        names = _scan_window_names(window_bytes)
+        if len(names) > best_unique_count:
+            best_unique_count = len(names)
+            best_bounds = (win_start, win_end)
+            best_window_bytes = window_bytes
+
+    if best_bounds is None:
+        return None
+    win_start, win_end = best_bounds
+    groups = _parse_window(best_window_bytes)
+    return _WindowMatch(start=win_start, end=win_end, groups=groups)
+
+
+def _anchor_hits(dump: MemoryDump) -> list[int]:
+    """Physical offsets of up to `_MAX_ANCHOR_HITS` anchor matches, in total.
+
+    A single `scan_patterns` call replaces what used to be one `scan_pattern`
+    call per anchor: `scan_pattern`'s loop exits early only once `max_results`
+    hits accumulate or the region is exhausted, so six separate calls each
+    walked the *full* physical range whenever a real map's hits were sparse --
+    up to six full-dump passes to answer what is one question, "does any
+    anchor appear here?". `_MAX_ANCHOR_HITS` is now the cap on that single
+    combined pass rather than a per-pattern budget spent in `_ANCHORS` order.
+    """
+    regions = [
+        ScanRegion(start=start, end=end, alignment=1, description="system_map")
+        for start, end in dump.format.physical_ranges()
+    ]
+    return dump.scan_patterns(_ANCHORS, regions, max_results=_MAX_ANCHOR_HITS)
+
+
+def _read_window(dump: MemoryDump, center: int) -> tuple[int, int] | None:
+    """Bounds of a `±_REGION_RADIUS` window around *center*, clamped to its segment.
+
+    Clamped against `physical_ranges` rather than the dump's total size for the
+    same reason `kobject._read_window` is: on a LiME or ELF image a physical
+    address is not a file offset, so a window that crosses a segment boundary
+    would read past a gap rather than past the end of the file.
+    """
+    for start, end in dump.format.physical_ranges():
+        if start <= center < end:
+            return max(start, center - _REGION_RADIUS), min(end, center + _REGION_RADIUS)
+    return None
+
+
+def _scan_window_names(window: bytes) -> set[str]:
+    """Cheap score for a candidate window: the set of names `_LINE` matches.
+
+    This exists only to rank candidates in `_locate_best_window` without
+    paying `_parse_window`'s full cost -- capturing and appending an
+    (address, letter) tuple per line -- for every losing window. It shares
+    `_LINE` and therefore the same grammar and the same false-positive
+    resistance; it just throws away everything but the name.
+    """
+    return {match.group(3).decode("ascii") for match in _LINE.finditer(window)}
+
+
+def _parse_window(window: bytes) -> dict[str, list[tuple[int, str]]]:
+    """Match every `_LINE` grammar line in *window*, grouped by name.
+
+    `_LINE` is compiled with `re.MULTILINE` and matched directly against
+    *window* via `finditer`, rather than splitting on `\\n` into fragments
+    first: random binary carries a `\\n` roughly every 256 bytes, so a 32 MB
+    window's non-grammar portion alone used to allocate on the order of
+    100,000 throwaway fragments that immediately failed to match. With
+    `re.MULTILINE`, `^` and `$` anchor at each line boundary within the whole
+    buffer instead of only at the start/end of a string -- exactly the
+    boundary the split used to carve out by hand.
+    """
+    groups: dict[str, list[tuple[int, str]]] = {}
+    for match in _LINE.finditer(window):
+        address = int(match.group(1), 16)
+        letter = match.group(2).decode("ascii")
+        name = match.group(3).decode("ascii")
+        groups.setdefault(name, []).append((address, letter))
+    return groups
+
+
+def _resolve_duplicates(
+    groups: Mapping[str, list[tuple[int, str]]],
+) -> tuple[dict[str, int], int]:
+    """Resolve each name to one address, or abstain when duplicates disagree.
+
+    A name with one instance needs no decision. A name with several is
+    resolved only when exactly one instance carries a globally-linked type
+    letter -- two global instances are exactly as ambiguous as none, because
+    neither the map's text nor anything this module reads says which one the
+    running kernel's own symbol table would agree with. Measured over 1,580
+    duplicate-name groups in the corpus, this policy is wrong on none of them;
+    resolving by highest address is wrong on 16, and by lowest on 1,347.
+    """
+    resolved: dict[str, int] = {}
+    ambiguous_names = 0
+    for name, instances in groups.items():
+        if len(instances) == 1:
+            resolved[name] = instances[0][0]
+            continue
+        globally_linked = [
+            address for address, letter in instances
+            if letter in _GLOBAL_TYPE_LETTERS
+        ]
+        if len(globally_linked) == 1:
+            resolved[name] = globally_linked[0]
+        else:
+            ambiguous_names += 1
+    return resolved, ambiguous_names

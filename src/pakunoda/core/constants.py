@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Container
+
 # BTF (BPF Type Format) constants
 BTF_MAGIC: int = 0xEB9F
 BTF_VERSION: int = 1
@@ -107,6 +112,70 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
     "idt_table",
     "net_namespace_list",
 )
+
+#: Names that answer the same question on different kernel versions or
+#: architectures, grouped into whole alternative *answers* rather than a flat
+#: bag of interchangeable names. Each group is a tuple of answers, and each
+#: answer is a frozenset of the names that must ALL be present for that
+#: answer to count as given. This distinction matters because the two groups
+#: below are not shaped alike: the DTB pair is two answers of one name each
+#: (``init_top_pgt`` alone, or ``init_level4_pgt`` alone), so either single
+#: name satisfies the other. The printk group is also two answers, but they
+#: are not the same size -- ``prb`` alone on one side, and the three-name
+#: ``log_first_idx``/``log_next_idx``/``clear_idx`` trio on the other, because
+#: a legacy kernel carries all three as independently required symbols and
+#: does not treat any two of them as sufficient for the third. Modelling this
+#: as one flat set of four interchangeable names -- as an earlier version of
+#: this code did -- silently accepted a partial trio (e.g. ``clear_idx`` alone)
+#: as satisfying ``log_first_idx`` and ``log_next_idx``, which is wrong: only
+#: a complete answer, ``prb`` or all three legacy names together, closes the
+#: group.
+#:
+#: ``swapper_pg_dir`` is deliberately NOT folded into the
+#: ``init_top_pgt``/``init_level4_pgt`` pair even though all three name a
+#: top-level page table and Volatility accepts any one of them. Unlike the
+#: other two, ``swapper_pg_dir`` is frequently missing from kallsyms and has
+#: to be recovered separately (typically from vmcoreinfo). This project's
+#: verified page-table walker -- and everything gated on it, including
+#: ``module_kset`` and future memory-content recoveries -- depends on
+#: ``swapper_pg_dir`` specifically, not on Volatility's weaker "any one of
+#: the three" requirement. Treating it as interchangeable with
+#: ``init_top_pgt`` would let a vmcoreinfo-recoverable symbol silently stay
+#: missing whenever kallsyms happens to supply ``init_top_pgt`` instead --
+#: satisfying Volatility while starving the walker. Leave it out of every
+#: group so the gate keeps firing until ``swapper_pg_dir`` itself is present.
+SYMBOL_ALTERNATIVE_GROUPS: tuple[tuple[frozenset[str], ...], ...] = (
+    (frozenset({"init_top_pgt"}), frozenset({"init_level4_pgt"})),
+    (frozenset({"prb"}), frozenset({"log_first_idx", "log_next_idx", "clear_idx"})),
+)
+
+
+def _group_is_answered(group: tuple[frozenset[str], ...], present: Container[str]) -> bool:
+    """Whether some whole alternative answer in *group* is fully present."""
+    return any(all(member in present for member in answer) for answer in group)
+
+
+def unsatisfied_required_symbols(present: Container[str]) -> list[str]:
+    """VOL3_REQUIRED_SYMBOLS names still genuinely missing from *present*.
+
+    A name absent from *present* is not automatically unsatisfied: if it
+    belongs to a group in SYMBOL_ALTERNATIVE_GROUPS and some other complete
+    answer in that group is fully present, the requirement is met by proxy (a
+    different kernel version or architecture spells the same fact a
+    different way) -- but a partial answer never counts, so a name is only
+    excused when a whole alternative stands in for it. Only names with no
+    such substitute are returned, sorted for stable, diffable output.
+    """
+    unsatisfied = []
+    for name in VOL3_REQUIRED_SYMBOLS:
+        if name in present:
+            continue
+        group = next((g for g in SYMBOL_ALTERNATIVE_GROUPS if any(name in a for a in g)), None)
+        if group is not None and _group_is_answered(group, present):
+            continue
+        unsatisfied.append(name)
+    return sorted(unsatisfied)
+
 
 # ISF schema version
 ISF_FORMAT_VERSION: str = "6.2.0"

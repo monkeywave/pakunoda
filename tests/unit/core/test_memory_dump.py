@@ -596,6 +596,84 @@ class TestMemoryDump:
         finally:
             path.unlink()
 
+    def test_scan_patterns_finds_hits_of_every_pattern(self) -> None:
+        """`scan_patterns` finds hits of any pattern, not just the first."""
+        data = bytearray(1024)
+        data[100:102] = b"\x9f\xeb"  # first pattern
+        data[200:203] = b"\xaa\xbb\xcc"  # second pattern
+        path = _write_temp(bytes(data))
+        try:
+            with MemoryDump(path) as dump:
+                regions = [ScanRegion(start=0, end=1024, alignment=1)]
+                results = dump.scan_patterns([b"\x9f\xeb", b"\xaa\xbb\xcc"], regions)
+                assert 100 in results
+                assert 200 in results
+        finally:
+            path.unlink()
+
+    def test_scan_patterns_matches_scan_pattern_for_a_single_pattern(self) -> None:
+        """A one-element pattern list behaves like `scan_pattern` itself."""
+        data = bytearray(1024)
+        data[100:102] = b"\x9f\xeb"
+        data[200:202] = b"\x9f\xeb"
+        path = _write_temp(bytes(data))
+        try:
+            with MemoryDump(path) as dump:
+                regions = [ScanRegion(start=0, end=1024, alignment=1)]
+                single = dump.scan_pattern(b"\x9f\xeb", regions)
+                combined = dump.scan_patterns([b"\x9f\xeb"], regions)
+                assert combined == single
+        finally:
+            path.unlink()
+
+    def test_scan_patterns_alignment(self) -> None:
+        data = bytearray(1024)
+        data[100:102] = b"\x9f\xeb"  # 4-byte aligned
+        data[102:104] = b"\x9f\xeb"  # NOT 4-byte aligned
+        path = _write_temp(bytes(data))
+        try:
+            with MemoryDump(path) as dump:
+                regions = [ScanRegion(start=0, end=1024, alignment=4)]
+                results = dump.scan_patterns([b"\x9f\xeb"], regions)
+                assert 100 in results
+                assert 102 not in results
+        finally:
+            path.unlink()
+
+    def test_scan_patterns_max_results_is_a_global_cap(self) -> None:
+        """The cap is spent across all patterns combined, not per pattern."""
+        data = b"\x9f\xeb\xaa\xbb" * 100 + b"\x00" * 100
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                regions = [ScanRegion(start=0, end=len(data), alignment=1)]
+                results = dump.scan_patterns([b"\x9f\xeb", b"\xaa\xbb"], regions, max_results=5)
+                assert len(results) == 5
+        finally:
+            path.unlink()
+
+    def test_scan_patterns_no_match(self) -> None:
+        data = b"\x00" * 1024
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                regions = [ScanRegion(start=0, end=1024, alignment=1)]
+                results = dump.scan_patterns([b"\xFF\xFF", b"\xEE\xEE"], regions)
+                assert results == []
+        finally:
+            path.unlink()
+
+    def test_scan_patterns_region_outside_dump(self) -> None:
+        data = b"\x9f\xeb" + b"\x00" * 100
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                regions = [ScanRegion(start=10000, end=20000, alignment=1)]
+                results = dump.scan_patterns([b"\x9f\xeb"], regions)
+                assert results == []
+        finally:
+            path.unlink()
+
     def test_context_manager_required(self) -> None:
         path = _write_temp(b"\x00" * 100)
         try:

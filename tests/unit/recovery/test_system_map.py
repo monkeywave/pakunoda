@@ -1,0 +1,592 @@
+"""Tests for recovering data-symbol addresses from a page-cache ``System.map``.
+
+Three things carry the correctness weight here, mirrored by the three test
+classes below. First, `_LINE` is the only thing standing between a real
+symbol table line and an unrelated byte sequence that merely looks like one --
+its anchoring is what keeps a match from being "found somewhere in the
+window" rather than "is the whole line." Second, `_resolve_duplicates` is the
+policy that decides which of several same-named lines the running kernel
+would agree with; the module's own docstring records that resolving by
+address (highest or lowest) is wrong on hundreds of the corpus's duplicate
+groups, so the tests construct every duplicate fixture with three distinct
+addresses precisely so a wrong policy has somewhere to go instead of the
+right answer. Third, `_locate_best_window` must score every anchor hit
+rather than stop at the first: the module's own docstring cites a real
+corpus dump where the first hit for `" T _text\\n"` sits in a window that is
+12.68% grammar and a later hit is 99.96%, so a fixture with a sparse first
+hit and a dense second hit is the direct test of that claim.
+
+No dump is needed for any of this. `recover_page_cache_system_map` touches
+exactly three members of `MemoryDump` -- `scan_patterns`, `read`, and
+`format.physical_ranges()` -- so a small fake backed by plain `bytes`
+segments is a complete stand-in, and it is what lets a sparse region and a
+dense one be placed at addresses far enough apart that the window-dedup
+logic keeps them as separate candidates.
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import re
+
+import pytest
+
+from pakunoda.recovery.system_map import (
+    _ANCHORS,
+    _GLOBAL_TYPE_LETTERS,
+    _LINE,
+    _MAX_ANCHOR_HITS,
+    _MIN_AGREEMENT,
+    _MIN_SHARED_NAMES,
+    SYSTEM_MAP_LOW_AGREEMENT_WARNING,
+    SYSTEM_MAP_NO_REGION_WARNING,
+    SYSTEM_MAP_TOO_FEW_SHARED_WARNING,
+    SystemMapFacts,
+    _anchor_hits,
+    _locate_best_window,
+    _resolve_duplicates,
+    recover_page_cache_system_map,
+)
+
+ACQUIRED = (
+    pathlib.Path(__file__).resolve().parents[3] / "experiments" / "dumps" / "acquired"
+)
+REAL_ARM64_DUMP = ACQUIRED / "debian-12_6.1.0-28-arm64.lime"
+
+
+# ---------------------------------------------------------------------------
+# Fake dump: only the three MemoryDump members recover_page_cache_system_map touches
+# ---------------------------------------------------------------------------
+
+
+class _FakeFormat:
+    """Stand-in for ``DumpFormat``: only ``physical_ranges`` is touched."""
+
+    def __init__(self, ranges: list[tuple[int, int]]) -> None:
+        self._ranges = ranges
+
+    def physical_ranges(self) -> list[tuple[int, int]]:
+        return self._ranges
+
+
+class _FakeDump:
+    """Physical memory as a handful of disjoint byte segments.
+
+    Each segment is addressed by its own physical start, so two segments can
+    sit far apart without allocating everything in between -- which is what
+    lets the window-selection fixture place a sparse region and a dense one
+    many megabytes apart without a multi-megabyte buffer.
+    """
+
+    def __init__(self, segments: dict[int, bytes]) -> None:
+        self._segments = dict(segments)
+        self.format = _FakeFormat(
+            [(start, start + len(payload)) for start, payload in sorted(segments.items())]
+        )
+
+    def scan_patterns(
+        self, patterns: list[bytes], regions: object, max_results: int
+    ) -> list[int]:
+        """Find any of *patterns* within each region, in one combined pass.
+
+        Mirrors the real `MemoryDump.scan_patterns`: the patterns are joined
+        into a single alternation regex and matched once per region -- not
+        once per pattern -- so a fixture counting calls to this method can
+        tell a genuinely combined pass apart from a disguised per-pattern
+        loop. Each region here corresponds exactly to one segment (both are
+        built from the same `physical_ranges` list), so the segment is
+        looked up by the region's own start rather than re-deriving overlap.
+        """
+        combined = re.compile(b"|".join(re.escape(p) for p in patterns))
+        hits: list[int] = []
+        for region in regions:  # type: ignore[attr-defined]
+            payload = self._segments.get(region.start)
+            if payload is None:
+                continue
+            for match in combined.finditer(payload):
+                hits.append(region.start + match.start())
+                if len(hits) >= max_results:
+                    return hits
+        return hits
+
+    def read(self, phys: int, size: int) -> bytes:
+        for start, payload in self._segments.items():
+            end = start + len(payload)
+            if start <= phys and phys + size <= end:
+                offset = phys - start
+                return payload[offset:offset + size]
+        raise ValueError(f"read [{phys:#x}, +{size}) not within a fake segment")
+
+
+def _recover(
+    dump: _FakeDump, kallsyms_symbols: dict[str, int]
+) -> tuple[SystemMapFacts | None, str | None]:
+    """Call the recovery, ignoring the unused ``arch``/``config`` parameters.
+
+    Both are read by nothing in the module under test (`del arch, config`
+    is the first line of the function body), so a fake dump paired with
+    ``None`` for each is a faithful call, not a shortcut.
+    """
+    return recover_page_cache_system_map(
+        dump,  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        kallsyms_symbols,
+    )
+
+
+def _map_line(addr: int, letter: str, name: str) -> bytes:
+    """One well-formed ``System.map`` line, exactly as `_LINE` expects it."""
+    return f"{addr:016x} {letter} {name}\n".encode("ascii")
+
+
+# ---------------------------------------------------------------------------
+# Grammar
+# ---------------------------------------------------------------------------
+
+
+class TestLineGrammar:
+    def test_matches_a_well_formed_line(self) -> None:
+        match = _LINE.match(b"ffff800008d01f80 d socket_file_ops")
+        assert match is not None
+        assert match.group(1) == b"ffff800008d01f80"
+        assert match.group(2) == b"d"
+        assert match.group(3) == b"socket_file_ops"
+
+    @pytest.mark.parametrize(
+        ("raw", "reason"),
+        [
+            (b"f" * 15 + b" d name", "15 hex digits is one short"),
+            (b"f" * 17 + b" d name", "17 hex digits is one too many"),
+            (b"F" * 16 + b" d name", "uppercase hex is not in [0-9a-f]"),
+            (b"f" * 16 + b" dd name", "two-letter type field"),
+            (b"f" * 16 + b" d na-me", "hyphen is outside [A-Za-z_0-9.]"),
+            (b"f" * 16 + b" d name extra", "trailing content after the name"),
+        ],
+    )
+    def test_rejects_malformed_lines(self, raw: bytes, reason: str) -> None:
+        assert _LINE.match(raw) is None, reason
+
+    def test_a_valid_line_embedded_in_a_window_matches_via_multiline(self) -> None:
+        """Why `_parse_window` no longer needs to split on `\\n` before matching.
+
+        `_LINE` is compiled with `re.MULTILINE`, so `$` anchors at every line
+        boundary within the buffer, not only at the buffer's true end. A
+        valid line followed by more window content is found directly by
+        `_LINE.search`/`finditer` -- no need to isolate it by splitting
+        first, which is what let `_parse_window` drop the split.
+        """
+        valid = b"ffff800008d01f80 d socket_file_ops"
+        window = valid + b"\n" + b"more window content after it\n"
+
+        match = _LINE.search(window)
+        assert match is not None
+        assert match.group(3) == b"socket_file_ops"
+        assert _LINE.match(valid) is not None
+
+
+# ---------------------------------------------------------------------------
+# Duplicate resolution
+# ---------------------------------------------------------------------------
+
+
+class TestResolveDuplicates:
+    def test_a_lone_instance_resolves_to_its_address(self) -> None:
+        groups = {"foo": [(0x1000, "d")]}
+        resolved, ambiguous = _resolve_duplicates(groups)
+        assert resolved == {"foo": 0x1000}
+        assert ambiguous == 0
+
+    def test_exactly_one_global_letter_wins_over_lowest_and_highest(self) -> None:
+        """Three distinct addresses, so a wrong policy has somewhere else to land.
+
+        The lowercase instances sit at the lowest and highest addresses and
+        the global one sits in between, so resolving by extreme address
+        (either direction) gives a different, wrong, answer.
+        """
+        groups = {
+            "foo": [
+                (0x1000, "d"),  # lowest, local
+                (0x9000, "b"),  # highest, local
+                (0x5000, "T"),  # middle, global -- the one that must win
+            ],
+        }
+        resolved, ambiguous = _resolve_duplicates(groups)
+        assert resolved == {"foo": 0x5000}
+        assert ambiguous == 0
+
+    def test_two_global_letters_abstain(self) -> None:
+        groups = {"foo": [(0x1000, "T"), (0x2000, "D")]}
+        resolved, ambiguous = _resolve_duplicates(groups)
+        assert "foo" not in resolved
+        assert ambiguous == 1
+
+    def test_zero_global_letters_abstain(self) -> None:
+        groups = {"foo": [(0x1000, "d"), (0x2000, "b")]}
+        resolved, ambiguous = _resolve_duplicates(groups)
+        assert "foo" not in resolved
+        assert ambiguous == 1
+
+    def test_lowercase_d_uppercase_d_resolves_to_the_uppercase(self) -> None:
+        groups = {"foo": [(0x1000, "d"), (0x2000, "D")]}
+        resolved, _ = _resolve_duplicates(groups)
+        assert resolved == {"foo": 0x2000}
+
+    def test_lowercase_t_uppercase_t_resolves_to_the_uppercase(self) -> None:
+        groups = {"foo": [(0x1000, "t"), (0x2000, "T")]}
+        resolved, _ = _resolve_duplicates(groups)
+        assert resolved == {"foo": 0x2000}
+
+    def test_uppercase_a_is_not_global_and_abstains(self) -> None:
+        """`A` is uppercase but is excluded on purpose -- see the source comment.
+
+        On four corpus dumps it marks a per-CPU offset, not a linkage-comparable
+        address, so a group of one `A` and one `b` must abstain exactly like a
+        group with zero global letters -- not resolve to the `A`.
+        """
+        assert "A" not in _GLOBAL_TYPE_LETTERS
+        groups = {"foo": [(0x1000, "A"), (0x2000, "b")]}
+        resolved, ambiguous = _resolve_duplicates(groups)
+        assert "foo" not in resolved
+        assert ambiguous == 1
+
+    def test_uppercase_w_is_not_global_and_abstains(self) -> None:
+        assert "W" not in _GLOBAL_TYPE_LETTERS
+        groups = {"foo": [(0x1000, "W"), (0x2000, "b")]}
+        resolved, ambiguous = _resolve_duplicates(groups)
+        assert "foo" not in resolved
+        assert ambiguous == 1
+
+
+# ---------------------------------------------------------------------------
+# Validation gate: recover_page_cache_system_map
+# ---------------------------------------------------------------------------
+
+
+def _build_system_map_dump(
+    *, agree: int, disagree: int, unshared: int = 0, segment_start: int = 0x1000_0000,
+) -> tuple[_FakeDump, dict[str, int]]:
+    """A single-segment fake dump with an anchor line plus controlled overlap.
+
+    ``agree`` names resolve to the same address kallsyms already has,
+    ``disagree`` names resolve to a different one, and ``unshared`` names are
+    absent from kallsyms altogether -- so the caller can hit any exact shared
+    count or agreement fraction it needs.
+    """
+    lines = [_map_line(0x1000, "T", "_text")]  # anchor bait; kept out of kallsyms
+    kallsyms: dict[str, int] = {}
+    addr = 0x2000
+
+    for i in range(agree):
+        name = f"agree_sym_{i}"
+        lines.append(_map_line(addr, "d", name))
+        kallsyms[name] = addr
+        addr += 0x40
+
+    for i in range(disagree):
+        name = f"disagree_sym_{i}"
+        lines.append(_map_line(addr, "d", name))
+        kallsyms[name] = addr + 0x8  # a different address: this one disagrees
+        addr += 0x40
+
+    for i in range(unshared):
+        name = f"unshared_sym_{i}"
+        lines.append(_map_line(addr, "d", name))
+        addr += 0x40
+
+    dump = _FakeDump({segment_start: b"".join(lines)})
+    return dump, kallsyms
+
+
+class TestValidationGate:
+    def test_fewer_than_the_floor_refuses_naming_the_actual_count(self) -> None:
+        dump, kallsyms = _build_system_map_dump(agree=_MIN_SHARED_NAMES - 1, disagree=0)
+
+        facts, refusal = _recover(dump, kallsyms)
+
+        assert facts is None
+        assert refusal == SYSTEM_MAP_TOO_FEW_SHARED_WARNING.format(
+            _MIN_SHARED_NAMES - 1, _MIN_SHARED_NAMES,
+        )
+
+    def test_at_the_floor_is_not_refused_for_being_too_few(self) -> None:
+        """One more shared name than the previous case, and full agreement."""
+        dump, kallsyms = _build_system_map_dump(agree=_MIN_SHARED_NAMES, disagree=0)
+
+        facts, refusal = _recover(dump, kallsyms)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.shared_with_kallsyms == _MIN_SHARED_NAMES
+
+    def test_agreement_below_the_threshold_refuses_naming_the_percentage(self) -> None:
+        # 200 shared names, 180 agreeing: 90.0%, comfortably below the threshold.
+        dump, kallsyms = _build_system_map_dump(agree=180, disagree=20)
+
+        facts, refusal = _recover(dump, kallsyms)
+
+        assert facts is None
+        assert refusal == SYSTEM_MAP_LOW_AGREEMENT_WARNING.format(
+            90.0, 200, _MIN_AGREEMENT * 100,
+        )
+
+    def test_agreement_exactly_at_the_threshold_passes(self) -> None:
+        """The gate is ``>=``: exactly 99.0% must pass, not refuse."""
+        # 200 shared names, 198 agreeing: exactly 99.0%.
+        dump, kallsyms = _build_system_map_dump(agree=198, disagree=2)
+
+        facts, refusal = _recover(dump, kallsyms)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.agreement_rate == pytest.approx(0.99)
+
+    def test_agreement_above_the_threshold_passes_with_facts(self) -> None:
+        dump, kallsyms = _build_system_map_dump(agree=200, disagree=0)
+
+        facts, refusal = _recover(dump, kallsyms)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.shared_with_kallsyms == 200
+        assert facts.agreement_rate == pytest.approx(1.0)
+
+    def test_kallsyms_symbols_argument_is_not_mutated(self) -> None:
+        dump, kallsyms = _build_system_map_dump(agree=200, disagree=0)
+        before = dict(kallsyms)
+
+        _recover(dump, kallsyms)
+
+        assert kallsyms == before
+
+    def test_no_anchor_hit_anywhere_returns_the_no_region_warning(self) -> None:
+        dump = _FakeDump({0x1000: b"nothing resembling a System.map here\n" * 5})
+
+        facts, refusal = _recover(dump, {})
+
+        assert facts is None
+        assert refusal == SYSTEM_MAP_NO_REGION_WARNING
+
+
+# ---------------------------------------------------------------------------
+# Window selection: every anchor hit is scored, not just the first
+# ---------------------------------------------------------------------------
+
+
+class TestWindowSelectionScoresEveryHit:
+    def test_a_dense_later_hit_beats_a_sparse_earlier_one(self) -> None:
+        """The measured failure mode this module exists to avoid.
+
+        On the real ARM64 corpus dump, the earliest hit for `" T _text\\n"`
+        sits at a text/non-text boundary where the surrounding window is only
+        12.68% grammar, while a later hit in the same map is 99.96% grammar.
+        This fixture reproduces that shape: a first, physically-earlier
+        segment with almost no grammar lines, and a second, much richer one
+        -- far enough away that the window-dedup logic keeps them as two
+        distinct candidates rather than merging them.
+        """
+        junk_line = b"NOT-A-GRAMMAR-LINE-JUST-FILLER-TEXT\n"
+        sparse_payload = (
+            junk_line * 10
+            + _map_line(0x1000, "T", "_text")  # the anchor hit
+            + _map_line(0x2000, "t", "sparse_local")
+        )
+        dense_payload = (
+            junk_line * 5
+            + _map_line(0x1000, "T", "_text")  # the anchor's second hit
+            + b"".join(
+                _map_line(0x3000 + i * 0x40, "d", f"dense_sym_{i}") for i in range(50)
+            )
+        )
+        # Far enough apart (> _REGION_RADIUS // 2) that neither window's
+        # candidate is discarded as a duplicate of the other.
+        sparse_start = 0x1000_0000
+        dense_start = 0x4000_0000
+        dump = _FakeDump({sparse_start: sparse_payload, dense_start: dense_payload})
+
+        best = _locate_best_window(dump)  # type: ignore[arg-type]
+
+        assert best is not None
+        assert best.start == dense_start, "the sparse, earlier hit must not win"
+        assert len(best.groups) == 51  # 50 dense_sym_* names plus _text
+        assert sum(len(v) for v in best.groups.values()) == 51
+
+
+# ---------------------------------------------------------------------------
+# Window dedup: a second hit near an already-examined center is never read
+# ---------------------------------------------------------------------------
+
+
+class _ReadCountingDump(_FakeDump):
+    """Counts `read` calls, to prove a deduped hit's window is never read."""
+
+    def __init__(self, segments: dict[int, bytes]) -> None:
+        super().__init__(segments)
+        self.read_calls = 0
+
+    def read(self, phys: int, size: int) -> bytes:
+        self.read_calls += 1
+        return super().read(phys, size)
+
+
+class TestDuplicateWindowDedup:
+    def test_a_second_nearby_hit_is_deduped_without_being_read(self) -> None:
+        """The `continue` guarding against re-examining a nearby center.
+
+        Two occurrences of the same anchor line sit a few dozen bytes apart --
+        well under `_REGION_RADIUS // 2` -- so `scan_patterns` reports both, but
+        the second must be skipped before its window is ever read. A deduped
+        window would read identical bytes anyway, so `groups`/`best` alone
+        could not tell a working dedup apart from a missing one; counting
+        `read` calls can.
+        """
+        line1 = _map_line(0x2000, "T", "_stext")  # anchor bait #1
+        filler = b"XXXXXXXXXX\n"  # non-matching junk between the two hits
+        line2 = _map_line(0x3000, "T", "_stext")  # anchor bait #2, close by
+        extra = _map_line(0x4000, "d", "some_other_symbol")
+        payload = line1 + filler + line2 + extra
+        dump = _ReadCountingDump({0x2000_0000: payload})
+
+        best = _locate_best_window(dump)  # type: ignore[arg-type]
+
+        assert best is not None
+        assert "_stext" in best.groups
+        assert "some_other_symbol" in best.groups
+        assert dump.read_calls == 1, "the deduped second hit must never be read"
+
+
+# ---------------------------------------------------------------------------
+# Window bounds: a hit outside every declared physical range has no window
+# ---------------------------------------------------------------------------
+
+
+class _OutOfRangeHitDump(_FakeDump):
+    """Reports one anchor hit at a physical offset outside every declared range."""
+
+    def __init__(self, segments: dict[int, bytes], out_of_range_offset: int) -> None:
+        super().__init__(segments)
+        self._out_of_range_offset = out_of_range_offset
+        self._served = False
+
+    def scan_patterns(
+        self, patterns: object, regions: object, max_results: int
+    ) -> list[int]:
+        if self._served:
+            return []
+        self._served = True
+        return [self._out_of_range_offset]
+
+
+class TestWindowOutsidePhysicalRanges:
+    def test_a_hit_outside_every_physical_range_yields_no_window(self) -> None:
+        """`_read_window` returns `None` for a center in no declared range,
+        and `_locate_best_window` skips it via `continue` rather than raising.
+        """
+        dump = _OutOfRangeHitDump({0x1000_0000: b"irrelevant\n"}, 0x9000_0000)
+
+        best = _locate_best_window(dump)  # type: ignore[arg-type]
+
+        assert best is None
+
+    def test_the_public_entry_point_refuses_with_no_region_warning(self) -> None:
+        """Same scenario through `recover_page_cache_system_map`: the one
+        reported hit resolves to no window, leaving no candidate at all.
+        """
+        dump = _OutOfRangeHitDump({0x1000_0000: b"irrelevant\n"}, 0x9000_0000)
+
+        facts, refusal = _recover(dump, {})
+
+        assert facts is None
+        assert refusal == SYSTEM_MAP_NO_REGION_WARNING
+
+
+# ---------------------------------------------------------------------------
+# Anchor hit cap: one combined `scan_patterns` call, not one per anchor
+# ---------------------------------------------------------------------------
+
+
+class _ScanPatternsCallCountingDump(_FakeDump):
+    """Counts `scan_patterns` calls, to prove `_anchor_hits` makes exactly one.
+
+    R35 replaced a loop that called `scan_pattern` once per entry in
+    `_ANCHORS` -- up to six full-dump passes -- with a single combined
+    `scan_patterns` call carrying every anchor at once. Hit *count* alone
+    cannot prove that: a dump whose first anchor alone fills the cap ends
+    with exactly `_MAX_ANCHOR_HITS` hits whether `_anchor_hits` made one call
+    or several. Only the call count distinguishes "one combined pass" from
+    "a disguised per-pattern loop."
+    """
+
+    def __init__(self, segments: dict[int, bytes]) -> None:
+        super().__init__(segments)
+        self.scan_patterns_calls = 0
+
+    def scan_patterns(
+        self, patterns: list[bytes], regions: object, max_results: int
+    ) -> list[int]:
+        self.scan_patterns_calls += 1
+        return super().scan_patterns(patterns, regions, max_results)
+
+
+class TestAnchorHitCap:
+    def test_all_anchors_are_searched_in_one_combined_call(self) -> None:
+        """`_anchor_hits` makes exactly one `scan_patterns` call across all
+        of `_ANCHORS`, and the cap is still enforced within that single pass.
+        """
+        assert _ANCHORS[0] == b" _stext\n"  # this fixture only baits this one
+        payload = b"".join(
+            _map_line(0x1000 + i * 0x40, "T", "_stext")
+            for i in range(_MAX_ANCHOR_HITS + 5)
+        )
+        dump = _ScanPatternsCallCountingDump({0x1000_0000: payload})
+
+        hits = _anchor_hits(dump)  # type: ignore[arg-type]
+
+        assert len(hits) == _MAX_ANCHOR_HITS
+        assert dump.scan_patterns_calls == 1
+
+
+# ---------------------------------------------------------------------------
+# Real-dump integration: gated on PAKUNODA_TEST_DUMP, skipped by default
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    not os.environ.get("PAKUNODA_TEST_DUMP"),
+    reason="PAKUNODA_TEST_DUMP not set — skipping real-dump System.map test",
+)
+def test_real_arm64_corpus_dump_matches_measured_values() -> None:
+    """Pin the parse and resolution against the debian-12 ARM64 corpus dump.
+
+    These four numbers were measured directly against this dump; a change to
+    `_locate_best_window`'s scoring or `_resolve_duplicates`'s policy that
+    shifts any of them needs to be a deliberate, explained change, not a
+    silent regression.
+
+    They moved once already, under R35, and the reason is worth recording
+    because it is the shape a legitimate shift takes. Collapsing the anchor
+    list to letter-agnostic patterns surfaced more hits of the *same* map, so
+    a larger, better-centred window now wins: 74188/66002/1573/64429 became
+    79101/70809/1611/69198. The old window's names are a strict subset of the
+    new one's, no shared name disagrees, and agreement against kallsyms rose
+    slightly. Nothing downstream moved -- the emitted profile stayed at 80226
+    symbols with the same 36379 adopted -- because every extra name the wider
+    window sees was one kallsyms already supplied. A shift that cannot be
+    explained that way is a regression.
+    """
+    if not REAL_ARM64_DUMP.exists():
+        pytest.skip(f"{REAL_ARM64_DUMP.name} not available")
+
+    from pakunoda.core.memory_dump import MemoryDump
+
+    with MemoryDump(REAL_ARM64_DUMP) as dump:
+        best = _locate_best_window(dump)
+        assert best is not None
+        line_count = sum(len(v) for v in best.groups.values())
+        resolved, ambiguous_names = _resolve_duplicates(best.groups)
+
+    assert line_count == 79101
+    assert len(best.groups) == 70809
+    assert ambiguous_names == 1611
+    assert len(resolved) == 69198

@@ -18,7 +18,10 @@ import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 from pakunoda import __version__
 from pakunoda.arch.base import ArchDefinition, Endianness
@@ -63,6 +66,11 @@ from pakunoda.profile_selector import (
     PROFILE_SELECTION_TIER_KEY,
     SELECTION_TIER_UNKNOWN,
     no_btf_fallback,
+)
+from pakunoda.recovery.system_map import (
+    PROVENANCE as SYSTEM_MAP_PROVENANCE,
+    SystemMapFacts,
+    recover_page_cache_system_map,
 )
 from pakunoda.research.base import ResearchContext, ResearchResult
 from pakunoda.scanners.btf_scanner import BTFScanner
@@ -110,6 +118,12 @@ class PipelineResult:
     #: that the translation layer otherwise infers from init_task or guesses
     #: from the dump's physical extents.
     vmcoreinfo: VMCoreinfoFacts | None = None
+    #: The accepted page-cache ``System.map``, when a stale one was found and
+    #: cross-validated against kallsyms. Carries the region bounds and the
+    #: agreement/ambiguity counts that judged whether it belongs to this dump
+    #: -- data no ISF field has room for, but exactly what a reader needs to
+    #: judge how much to trust the data symbols it filled in.
+    system_map: SystemMapFacts | None = None
 
 
 #: ``metadata.producer`` key naming how the emitted profile was obtained.
@@ -161,6 +175,15 @@ KALLSYMS_PRE_MERGE_KEY = "kallsyms_symbols_pre_merge"
 #: mechanism was fine; the anchor beneath it was pointing at a different copy of
 #: the kernel image, and nothing in the result recorded that.
 INIT_TASK_ANCHOR_KEY = "init_task_anchor"
+
+#: ``PipelineResult.metadata`` key holding ``{"provenance", "symbols"}`` for
+#: the names actually adopted from a page-cache System.map -- as opposed to
+#: `SystemMapFacts.symbols`, which holds every name the map resolved whether
+#: or not the merge used it. Without this, Phase 2's mechanism column has no
+#: way to attribute a symbol to the System.map tier rather than to kallsyms:
+#: both end up at the same address in the emitted profile, and only this key
+#: says which recovery actually supplied it.
+SYSTEM_MAP_ADOPTED_KEY = "system_map_adopted"
 
 #: A donor profile from the harvested profile database was selected and emitted.
 PROFILE_MODE_SELECTED = "selected"
@@ -259,6 +282,28 @@ def stamp_reconstructed_provenance(isf: dict[str, Any]) -> None:
     """
     producer = isf.setdefault("metadata", {}).setdefault("producer", {})
     producer[PROFILE_MODE_KEY] = PROFILE_MODE_RECONSTRUCTED
+
+
+def _adopt_gap_symbols(
+    symbols: dict[str, int], available: Mapping[str, int], tier: str
+) -> list[str]:
+    """Fill gaps in *symbols* from *available*, never overriding, and say what was taken.
+
+    Every symbol-filling tier below kallsyms funnels through here, because
+    "fills gaps only" is the invariant the whole tier ordering rests on: a
+    tier that overrode an earlier one would make the profile's two halves
+    disagree invisibly. Keeping it in one place makes that invariant
+    enforceable rather than restated at each call site.
+    """
+    adopted = [name for name in available if name not in symbols]
+    for name in adopted:
+        symbols[name] = available[name]
+    if adopted:
+        logger.info(
+            "Adopted %d symbols from %s: %s",
+            len(adopted), tier, ", ".join(sorted(adopted)[:10]),
+        )
+    return adopted
 
 
 class Pipeline:
@@ -532,9 +577,19 @@ class Pipeline:
                         if isinstance(syms, dict):
                             symbols = syms
                             logger.info("Found %d kallsyms symbols", len(symbols))
-                            # Check that critical Vol3 symbols are present
-                            from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
-                            missing = [s for s in VOL3_REQUIRED_SYMBOLS if s not in symbols]
+                            # Check that critical Vol3 symbols are present.
+                            # Uses unsatisfied_required_symbols(), not the raw
+                            # tuple, because four names in VOL3_REQUIRED_SYMBOLS
+                            # are mutually-exclusive alternatives (e.g.
+                            # init_top_pgt vs. init_level4_pgt): the inline
+                            # comprehension flagged them as "missing" on every
+                            # single dump, since no kernel can ever have both.
+                            # A warning that always fires trains the reader to
+                            # ignore it, which is worse than not warning.
+                            from pakunoda.core.constants import (
+                                unsatisfied_required_symbols,
+                            )
+                            missing = unsatisfied_required_symbols(symbols)
                             if missing:
                                 logger.warning(
                                     "%d Vol3-required symbols missing: %s",
@@ -806,6 +861,34 @@ class Pipeline:
                 )
                 symbols["linux_banner"] = banner_va
 
+            # Step 5.8c: consult a stale /boot/System.map left in the page
+            # cache. This is the lowest-priority symbol-filling tier and it
+            # runs last of all -- after kallsyms, vmcoreinfo, the
+            # pointer-following recoveries and the banner synthesis -- so it
+            # only ever adopts names nothing else could supply. That ordering
+            # is not cosmetic, and it is not where this call first sat.
+            #
+            # Merging it earlier, beside `_merge_vmcoreinfo`, was measurably
+            # wrong twice over. It pre-empted the pointer-following recoveries
+            # instead of backing them up, so on a `CONFIG_KALLSYMS_ALL=n`
+            # kernel the structural `module_kset` recovery would not run at
+            # all; and because `kallsyms_symbols_pre_merge` is stamped further
+            # up, every symbol this tier supplied was then recorded as having
+            # come from kallsyms -- inverting the provenance this tier exists
+            # to make legible. The corpus gate caught both at once:
+            # `module_kset` on `debian-12-arm64`, the one dump in twenty that
+            # gains a working plugin from a structural recovery, flipped from
+            # `recovered_new` to `reproduced`, and corpus-wide `recovered_new`
+            # fell to zero -- with every address still correct, every failure
+            # axis still empty and no test failing. Nothing but the gate saw it.
+            #
+            # The cost gate still reads *symbols* as everything above left it,
+            # so a dump with no remaining gap skips the full-dump scan.
+            if arch is not None:
+                self._merge_page_cache_system_map(
+                    result, dump, arch, config, symbols
+                )
+
             # Step 5.9: Check the assembled table against the layout each
             # symbol's own class implies. A uniform base error is invisible from
             # inside the profile, but an address in the linear map is not: it
@@ -955,9 +1038,9 @@ class Pipeline:
         to the symbol table can still be the only thing in the dump that states
         ``VA_BITS``, ``PHYS_OFFSET`` or whether LA57 is on.
         """
-        from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
+        from pakunoda.core.constants import unsatisfied_required_symbols
 
-        missing = [name for name in VOL3_REQUIRED_SYMBOLS if name not in symbols]
+        missing = unsatisfied_required_symbols(symbols)
         if not missing:
             return
 
@@ -998,16 +1081,62 @@ class Pipeline:
                 "symbol with kallsyms, so its KASLR frame is unconfirmed."
             )
 
-        adopted = [
-            name for name, address in facts.symbols.items() if name not in symbols
-        ]
-        for name in adopted:
-            symbols[name] = facts.symbols[name]
-        if adopted:
-            logger.info(
-                "Adopted %d symbols from vmcoreinfo: %s",
-                len(adopted), ", ".join(sorted(adopted)[:10]),
+        _adopt_gap_symbols(symbols, facts.symbols, "vmcoreinfo")
+
+    @staticmethod
+    def _merge_page_cache_system_map(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        symbols: dict[str, int],
+    ) -> None:
+        """Find, validate and merge a stale ``/boot/System.map`` from the page cache.
+
+        Mutates *symbols* in place, filling gaps only -- this is the
+        lowest-priority of the three symbol-filling tiers (kallsyms, then
+        vmcoreinfo, then this one), so whatever the earlier two already
+        answered is left untouched.
+
+        Gated on *symbols* as it stands after `_merge_vmcoreinfo` has already
+        run, not on a snapshot taken before that call: a dump whose only gap
+        was `swapper_pg_dir`, which vmcoreinfo supplies, has nothing left
+        unsatisfied by the time this gate is checked, so it skips the scan.
+        That is also the cost gate -- the region this module looks for has no
+        bounded location, so finding it costs a full-dump scan when it fires.
+        """
+        from pakunoda.core.constants import unsatisfied_required_symbols
+
+        missing = unsatisfied_required_symbols(symbols)
+        if not missing:
+            return
+
+        t0 = time.monotonic()
+        try:
+            facts, reason = recover_page_cache_system_map(
+                dump, arch, config, symbols
             )
+        except PakunodaError as exc:
+            result.warnings.append(f"System.map recovery failed: {exc}")
+            logger.warning("System.map recovery failed: %s", exc)
+            return
+        finally:
+            result.timings["system_map"] = time.monotonic() - t0
+
+        if facts is None:
+            result.warnings.append(f"System.map rejected: {reason}")
+            logger.info("System.map rejected: %s", reason)
+            return
+
+        result.system_map = facts
+        adopted = _adopt_gap_symbols(symbols, facts.symbols, "page-cache System.map")
+        # Recorded even when adopted is empty: a map that was accepted but
+        # contributed nothing is a distinct, meaningful state from a refused
+        # one, and Phase 2's mechanism column needs to tell them apart.
+        result.metadata[SYSTEM_MAP_ADOPTED_KEY] = {
+            "provenance": SYSTEM_MAP_PROVENANCE,
+            "symbols": sorted(adopted),
+        }
 
     @staticmethod
     def _report_base_frame(
