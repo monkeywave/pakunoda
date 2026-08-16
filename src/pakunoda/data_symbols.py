@@ -28,7 +28,7 @@ from pakunoda.recovery.list_sentinels import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -448,18 +448,25 @@ def synthesize_data_symbols(
     #
     # Empirical distance from init_task to init_mm is 800 KB - 1.6 MB, so a
     # ±4 MB window covers it.
+    # An independently-known swapper_pg_dir turns the scan from a
+    # nearest-neighbour guess into a unique match. vmcoreinfo publishes it
+    # on both architectures; its symbols are in the link frame, so
+    # re-shifting puts it in the frame the scan reads.
+    #
+    # Hoisted above the `active_mm` scan-fallback branch so it is available
+    # whenever vmcoreinfo publishes the symbol, independent of `pgd_off`: it
+    # also serves as a walker anchor of last resort below, for the dumps
+    # where `active_mm` borrows a user mm and the .data scan's uniqueness
+    # rule correctly declines to name a candidate.
+    expected_pgd_va: int | None = None
+    if vmcoreinfo is not None:
+        published = vmcoreinfo.symbols.get("swapper_pg_dir")
+        if published is not None:
+            expected_pgd_va = arch.reshift_va(published, kaslr_shift)
+
     if swapper_pgd_va is None and pgd_off is not None:
         mm_count_off = btf_member_offset(btf_table, "mm_struct", "mm_count")
         mm_users_off = btf_member_offset(btf_table, "mm_struct", "mm_users")
-        # An independently-known swapper_pg_dir turns the scan from a
-        # nearest-neighbour guess into a unique match. vmcoreinfo publishes it
-        # on both architectures; its symbols are in the link frame, so
-        # re-shifting puts it in the frame the scan reads.
-        expected_pgd_va: int | None = None
-        if vmcoreinfo is not None:
-            published = vmcoreinfo.symbols.get("swapper_pg_dir")
-            if published is not None:
-                expected_pgd_va = arch.mask_pointer(published + kaslr_shift)
 
         candidate = _scan_for_init_mm(
             dump, arch, init_task.phys, pgd_off,
@@ -559,9 +566,13 @@ def synthesize_data_symbols(
     # is `swapper_pg_dir`, which the pointer-following above recovers. Both the
     # `modules` ring walk and `module_kset` need it, and verifying the same walk
     # twice would buy nothing.
+    vmcoreinfo_pgd_fallback: list[tuple[str, int]] = []
+    if expected_pgd_va is not None:
+        vmcoreinfo_pgd_fallback.append(("vmcoreinfo swapper_pg_dir", expected_pgd_va))
     walker = _build_verified_walker(
         dump, translator, init_task, swapper_pgd_va, arch,
         page_size=vmcoreinfo.page_size if vmcoreinfo is not None else None,
+        fallback_anchors=vmcoreinfo_pgd_fallback,
     )
     walking_translator = (
         translator if walker is None else translator.with_walker(walker)
@@ -737,6 +748,7 @@ def _build_verified_walker(
     arch: ArchDefinition,
     *,
     page_size: int | None = None,
+    fallback_anchors: Sequence[tuple[str, int]] = (),
 ) -> PageTableWalker | None:
     """Build a page-table walker anchored at *swapper_pgd_va*, or None.
 
@@ -747,32 +759,63 @@ def _build_verified_walker(
     count are assumptions unless vmcoreinfo published them, and `init_task`
     gives a virtual address whose physical address is known independently, so
     the assumption becomes a checked fact before anything relies on it.
+
+    *swapper_pgd_va* (labelled ``"init_mm.pgd"``) is tried first, then each of
+    *fallback_anchors* in order -- e.g. vmcoreinfo's own `swapper_pg_dir`, for
+    the dumps where `active_mm` borrows a user mm and the .data scan cannot
+    uniquely confirm the real `init_mm`. A hinted anchor is not trusted on
+    vmcoreinfo's say-so: it is only ever used to build a walker, and the walker
+    is discarded unless `self_test` proves it reproduces `init_task`'s known
+    mapping, exactly like the primary anchor. Candidates are tried in order and
+    the first one whose walker passes `self_test` wins, so a primary that
+    self-tests is used exactly as it always was: no fallback is consulted, and
+    no fallback address is ever preferred over a primary that works.
+
+    What `self_test` proves is narrower than it sounds: it shows the candidate
+    is *a* page-table root that maps kernel and vmalloc space correctly, not
+    that the candidate is specifically `swapper_pg_dir` -- in Linux every
+    process's top-level table maps those ranges identically, so any process's
+    root passes the same test. That is sufficient here, since the walker's
+    whole job is translating kernel and vmalloc addresses -- and it is exactly
+    why a fallback anchor is never written into `synthesized["swapper_pg_dir"]`:
+    doing so would put an unproven identity under a static symbol's name, the
+    same failure `INIT_MM_WITHDRAWN_WARNING` exists to prevent.
     """
-    if swapper_pgd_va is None:
+    candidates: list[tuple[str, int]] = []
+    if swapper_pgd_va is not None:
+        candidates.append(("init_mm.pgd", swapper_pgd_va))
+    candidates.extend(fallback_anchors)
+    if not candidates:
         return None
+
     fmt = translator.walk_anchor_format(page_size)
     if fmt is None:
         logger.debug("No paging format for %s; page-table walk declined", arch.name)
         return None
-    pgd_phys = translator.translate(swapper_pgd_va)
-    if pgd_phys is None:
-        return None
 
-    walker = PageTableWalker(
-        dump=dump, fmt=fmt, pgd_phys=pgd_phys, endian=arch.endianness.value,
-    )
     known_va = init_task.phys + init_task.va_to_pa_delta
-    if not walker.self_test(known_va, init_task.phys):
-        logger.info(
-            "Page-table walk rejected: anchored at %#x it could not reproduce "
-            "init_task's known mapping %#x -> %#x",
-            pgd_phys, known_va, init_task.phys,
+    for provenance, anchor_va in candidates:
+        pgd_phys = translator.translate(anchor_va)
+        if pgd_phys is None:
+            continue
+
+        walker = PageTableWalker(
+            dump=dump, fmt=fmt, pgd_phys=pgd_phys, endian=arch.endianness.value,
         )
-        return None
-    logger.debug(
-        "Page-table walker verified: %d levels, anchor %#x", fmt.levels, pgd_phys,
-    )
-    return walker
+        if not walker.self_test(known_va, init_task.phys):
+            logger.info(
+                "Page-table walk rejected: anchored at %#x (%s) it could not "
+                "reproduce init_task's known mapping %#x -> %#x",
+                pgd_phys, provenance, known_va, init_task.phys,
+            )
+            continue
+        logger.debug(
+            "Page-table walker verified: %d levels, anchor %#x (%s)",
+            fmt.levels, pgd_phys, provenance,
+        )
+        return walker
+
+    return None
 
 
 # ------------------------------------------------------------------

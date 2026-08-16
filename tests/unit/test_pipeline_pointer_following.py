@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass, field
+from unittest.mock import patch
 
 import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 from pakunoda.data_symbols import (
@@ -449,6 +451,162 @@ class TestSynthesizeDataSymbols:
         # Should have found init_mm via active_mm
         assert "init_mm" in syms
         assert "swapper_pg_dir" in syms
+
+
+def _make_btf_table_without_mm_pgd() -> BTFTypeTable:
+    """Same as `_make_standard_btf_table`, but `mm_struct` has no `pgd` member.
+
+    Makes `btf_member_offset(btf_table, "mm_struct", "pgd")` return None, so
+    the `active_mm`-derived `pgd_off` is None and the `.data` scan-fallback
+    branch in `synthesize_data_symbols` is never entered.
+    """
+    task_members = [
+        BTFMember(name="pid", type_id=1, bit_offset=0),
+        BTFMember(name="files", type_id=2, bit_offset=_TASK_FILES_OFF * 8),
+        BTFMember(name="mm", type_id=3, bit_offset=_TASK_MM_OFF * 8),
+        BTFMember(name="active_mm", type_id=3, bit_offset=_TASK_ACTIVE_MM_OFF * 8),
+    ]
+    mm_members = [
+        BTFMember(name="mmap", type_id=2, bit_offset=0),
+        # deliberately no "pgd" member
+    ]
+    ts = _make_btf_type(
+        id=1, name="task_struct", kind=BTFKind.STRUCT, members=task_members,
+    )
+    mm = _make_btf_type(
+        id=2, name="mm_struct", kind=BTFKind.STRUCT, members=mm_members,
+    )
+    return _build_btf_table([ts, mm])
+
+
+class TestVmcoreinfoPgdFallbackAnchor:
+    """R30: a vmcoreinfo-published ``swapper_pg_dir`` must reach
+    `_build_verified_walker` as a fallback anchor -- the walker `modules` and
+    `module_kset` depend on -- independent of whether the `active_mm`
+    `.data`-scan branch runs. Nothing in the suite called
+    `synthesize_data_symbols` with a `vmcoreinfo` publishing `swapper_pg_dir`
+    before this, so deleting the R30 wiring left the whole test suite green.
+    """
+
+    def test_expected_pgd_va_is_forwarded_as_fallback_anchor(self) -> None:
+        """The call-site wiring: `reshift_va(published, kaslr_shift)` reaches
+        `_build_verified_walker` as `fallback_anchors`, unmodified -- and is
+        empty when vmcoreinfo publishes nothing.
+        """
+        arch = X86_64Arch()
+        kaslr_shift = 0x0200_0000
+        delta = 0xFFFF_FFFF_8000_0000  # __START_KERNEL_map, phys_base = 0
+
+        init_task_phys = 0x0100_0000
+        init_mm_phys = 0x0028_0000
+        init_files_va = 0xFFFF_8880_0030_0000
+        init_mm_va = 0xFFFF_8880_0000_0000 + init_mm_phys
+        swapper_pg_dir_va = 0xFFFF_FFFF_8140_0000
+
+        dump = _build_pointer_following_dump(
+            arch=arch,
+            init_task_phys=init_task_phys,
+            delta=delta,
+            init_files_va=init_files_va,
+            init_mm_va=init_mm_va,
+            swapper_pg_dir_va=swapper_pg_dir_va,
+            mm_phys_override=init_mm_phys,
+        )
+        btf = _make_standard_btf_table()
+        init_result = InitTaskResult(
+            va=init_task_phys + delta - kaslr_shift,
+            phys=init_task_phys,
+            va_to_pa_delta=delta,
+        )
+        published_pgd_link_frame = 0xFFFF_FFFF_8130_0000
+        vmcoreinfo = VMCoreinfoFacts(
+            osrelease="6.1.0-28-amd64",
+            kernel_offset=kaslr_shift,
+            symbols={"swapper_pg_dir": published_pgd_link_frame},
+            numbers={},
+            page_size=None,
+            cross_validated=True,
+            compared_symbols=1,
+        )
+        expected_pgd_va = arch.reshift_va(published_pgd_link_frame, kaslr_shift)
+
+        with patch(
+            "pakunoda.data_symbols._build_verified_walker", return_value=None,
+        ) as mock_build:
+            synthesize_data_symbols(
+                dump, arch, init_result, kaslr_shift, btf, vmcoreinfo=vmcoreinfo,
+            )
+
+        assert mock_build.call_args.kwargs["fallback_anchors"] == [
+            ("vmcoreinfo swapper_pg_dir", expected_pgd_va),
+        ]
+
+        # Negative case: no published swapper_pg_dir means no fallback anchor.
+        with patch(
+            "pakunoda.data_symbols._build_verified_walker", return_value=None,
+        ) as mock_build_no_vmcoreinfo:
+            synthesize_data_symbols(
+                dump, arch, init_result, kaslr_shift, btf, vmcoreinfo=None,
+            )
+
+        assert mock_build_no_vmcoreinfo.call_args.kwargs["fallback_anchors"] == []
+
+    def test_forwarded_even_when_btf_lacks_mm_struct_pgd(self) -> None:
+        """The reason the computation was hoisted above the `active_mm`
+        scan-fallback branch: with no BTF `mm_struct.pgd`, `pgd_off` is None,
+        the `.data` scan is never entered, and Test 1 alone would not prove
+        the fallback anchor still reaches the walker in that case.
+        """
+        arch = X86_64Arch()
+        kaslr_shift = 0x0200_0000
+        delta = 0xFFFF_FFFF_8000_0000
+
+        init_task_phys = 0x0100_0000
+        init_mm_phys = 0x0028_0000
+        init_files_va = 0xFFFF_8880_0030_0000
+        init_mm_va = 0xFFFF_8880_0000_0000 + init_mm_phys
+        # Written into the dump but never read: no BTF pgd_off to read it with.
+        swapper_pg_dir_va = 0xFFFF_FFFF_8140_0000
+
+        dump = _build_pointer_following_dump(
+            arch=arch,
+            init_task_phys=init_task_phys,
+            delta=delta,
+            init_files_va=init_files_va,
+            init_mm_va=init_mm_va,
+            swapper_pg_dir_va=swapper_pg_dir_va,
+            mm_phys_override=init_mm_phys,
+        )
+        btf = _make_btf_table_without_mm_pgd()
+        assert btf_member_offset(btf, "mm_struct", "pgd") is None
+
+        init_result = InitTaskResult(
+            va=init_task_phys + delta - kaslr_shift,
+            phys=init_task_phys,
+            va_to_pa_delta=delta,
+        )
+        published_pgd_link_frame = 0xFFFF_FFFF_8130_0000
+        vmcoreinfo = VMCoreinfoFacts(
+            osrelease="6.1.0-28-amd64",
+            kernel_offset=kaslr_shift,
+            symbols={"swapper_pg_dir": published_pgd_link_frame},
+            numbers={},
+            page_size=None,
+            cross_validated=True,
+            compared_symbols=1,
+        )
+        expected_pgd_va = arch.reshift_va(published_pgd_link_frame, kaslr_shift)
+
+        with patch(
+            "pakunoda.data_symbols._build_verified_walker", return_value=None,
+        ) as mock_build:
+            synthesize_data_symbols(
+                dump, arch, init_result, kaslr_shift, btf, vmcoreinfo=vmcoreinfo,
+            )
+
+        assert mock_build.call_args.kwargs["fallback_anchors"] == [
+            ("vmcoreinfo swapper_pg_dir", expected_pgd_va),
+        ]
 
 
 class TestInitTaskResult:

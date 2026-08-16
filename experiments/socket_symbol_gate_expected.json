@@ -36,15 +36,15 @@
       "sockfs_dentry_operations": "not_attempted"
     },
     "debian-11_5.10.0-36-amd64": {
-      "module_kset": "abstained",
-      "modules": "DISAGREED",
+      "module_kset": "reproduced",
+      "modules": "reproduced",
       "net_namespace_list": "reproduced",
       "socket_file_ops": "reproduced",
       "sockfs_dentry_operations": "reproduced"
     },
     "debian-12_6.1.0-28-amd64": {
-      "module_kset": "abstained",
-      "modules": "DISAGREED",
+      "module_kset": "reproduced",
+      "modules": "reproduced",
       "net_namespace_list": "reproduced",
       "socket_file_ops": "reproduced",
       "sockfs_dentry_operations": "reproduced"
@@ -71,22 +71,22 @@
       "sockfs_dentry_operations": "reproduced"
     },
     "fedora-41_6.11.4-301.fc41.x86_64": {
-      "module_kset": "abstained",
-      "modules": "DISAGREED",
+      "module_kset": "reproduced",
+      "modules": "reproduced",
       "net_namespace_list": "reproduced",
       "socket_file_ops": "reproduced",
       "sockfs_dentry_operations": "reproduced"
     },
     "opensuse-leap-15.6_6.4.0-150600.23-default": {
-      "module_kset": "abstained",
-      "modules": "DISAGREED",
+      "module_kset": "reproduced",
+      "modules": "reproduced",
       "net_namespace_list": "abstained",
       "socket_file_ops": "reproduced",
       "sockfs_dentry_operations": "reproduced"
     },
     "opensuse-tumbleweed_6.14.0-1-default": {
-      "module_kset": "abstained",
-      "modules": "abstained",
+      "module_kset": "reproduced",
+      "modules": "reproduced",
       "net_namespace_list": "abstained",
       "socket_file_ops": "reproduced",
       "sockfs_dentry_operations": "reproduced"
@@ -106,15 +106,15 @@
       "sockfs_dentry_operations": "not_attempted"
     },
     "ubuntu-20.04_5.4.0-216-generic": {
-      "module_kset": "abstained",
-      "modules": "DISAGREED",
+      "module_kset": "reproduced",
+      "modules": "reproduced",
       "net_namespace_list": "reproduced",
       "socket_file_ops": "reproduced",
       "sockfs_dentry_operations": "reproduced"
     },
     "ubuntu-22.04-x86_5.15.0-173-generic": {
       "module_kset": "abstained",
-      "modules": "DISAGREED",
+      "modules": "reproduced",
       "net_namespace_list": "reproduced",
       "socket_file_ops": "reproduced",
       "sockfs_dentry_operations": "reproduced"
@@ -134,15 +134,15 @@
       "sockfs_dentry_operations": "reproduced"
     },
     "ubuntu-24.04_6.8.0-52-generic": {
-      "module_kset": "abstained",
-      "modules": "DISAGREED",
+      "module_kset": "reproduced",
+      "modules": "reproduced",
       "net_namespace_list": "reproduced",
       "socket_file_ops": "reproduced",
       "sockfs_dentry_operations": "reproduced"
     }
   },
   "min_reproduced": {
-    "module_kset": 6,
+    "module_kset": 13,
     "net_namespace_list": 10,
     "socket_file_ops": 15,
     "sockfs_dentry_operations": 15
