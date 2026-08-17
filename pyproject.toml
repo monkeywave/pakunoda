@@ -121,8 +121,9 @@ show_missing = true
 # written to measure.  Two subtrees are deliberately outside that scope:
 #   research/     Phase R3+ prototype work, gated at runtime by --research
 #                 (cli.py's _parse_research -> PakunodaConfig.research_enabled,
-#                 default off).  NOT --experimental: no such flag exists, and
-#                 CLAUDE.md's Phase R3+ section still says otherwise.
+#                 default off).  NOT --experimental: no such flag exists
+#                 anywhere in src/.  CLAUDE.md's Phase R3+ section carried that
+#                 wrong name too and was corrected 2026-08-17.
 #                 The paper does not depend on it.
 #   volatility3/  Optional-dependency Vol3 adapter.  Its real behaviour cannot be
 #                 exercised without Volatility installed as a package, so a line
