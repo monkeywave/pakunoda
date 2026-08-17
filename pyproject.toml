@@ -119,7 +119,10 @@ fail_under = 90
 show_missing = true
 # The 90 % bar governs the shipping reconstruction pipeline, which is what it was
 # written to measure.  Two subtrees are deliberately outside that scope:
-#   research/     Phase R3+ prototype work behind --experimental (roadmap R3+).
+#   research/     Phase R3+ prototype work, gated at runtime by --research
+#                 (cli.py's _parse_research -> PakunodaConfig.research_enabled,
+#                 default off).  NOT --experimental: no such flag exists, and
+#                 CLAUDE.md's Phase R3+ section still says otherwise.
 #                 The paper does not depend on it.
 #   volatility3/  Optional-dependency Vol3 adapter.  Its real behaviour cannot be
 #                 exercised without Volatility installed as a package, so a line
@@ -136,9 +139,13 @@ show_missing = true
 # A relative pattern is joined against the *current working directory* when
 # coverage compiles its matchers, not against this file's directory -- measured
 # 2026-08-17: with "src/pakunoda/research/*", running `coverage report` from
-# experiments/ silently re-included all 102 research/ files and reported 83 %
-# in place of 92 %, i.e. a number that looks scoped but is not.  The wildcard
-# form matches from any directory and survives a move off the src/ layout.
+# experiments/ silently re-included the 44 research/ files (plus the 3 under
+# volatility3/) and reported 83 % in place of 92 % -- a number that looks
+# scoped but is not.  The wildcard form matches from any directory and
+# survives a move off the src/ layout.
+# Note also that `coverage report --include='*'` does NOT bypass this omit:
+# both filters apply and omit wins, so only a separate rcfile yields an
+# unscoped figure.
 omit = [
     "*/pakunoda/research/*",
     "*/pakunoda/volatility3/*",

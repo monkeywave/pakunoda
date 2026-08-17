@@ -1120,8 +1120,13 @@ class KallsymsScanner(Scanner):
                 while walk_pos + elem_size <= read_size:
                     val = struct.unpack_from(fmt, data, walk_pos)[0]
                     if count == 0:
+                        # walk_pos == idx here, and idx came from
+                        # data.find(zero_bytes, ...) with zero_bytes derived
+                        # from this same elem_size, so the first unpack always
+                        # yields the zero find() just matched. R44: guard kept
+                        # deliberately as a backstop, not deleted.
                         if val != 0:
-                            break
+                            break  # pragma: no cover — first val is always 0, see comment above
                     else:
                         if val < prev_val or val >= _MAX_MARKER_VALUE:
                             break
@@ -2039,10 +2044,23 @@ class KallsymsScanner(Scanner):
                 decoded = "".join(
                     tokens[data[pos + i]]
                     if data[pos + i] < len(tokens)
+                    # The "?" fallback exists only for a tokens list shorter
+                    # than KALLSYMS_TOKEN_COUNT (256), which no production
+                    # path can produce: both _reconstruct_token_table_backward
+                    # and _try_parse_token_table* reject any table whose
+                    # length != KALLSYMS_TOKEN_COUNT before it ever reaches
+                    # here. test_out_of_range_compressed_byte_decodes_as_
+                    # question_mark reaches this branch only by passing a
+                    # deliberately short 10-element list directly.
                     else "?"
                     for i in range(name_len)
                 )
-            except IndexError:
+            # data[pos + i] is a byte (0-255) and tokens is always exactly
+            # KALLSYMS_TOKEN_COUNT (256) entries in production (see the two
+            # construction sites above), so this indexing can never raise.
+            # R44: guard kept deliberately as a backstop against that
+            # 256-token invariant being weakened, not deleted as dead code.
+            except IndexError:  # pragma: no cover — tokens is always 256 entries, see above
                 break
 
             pos += name_len
