@@ -185,6 +185,26 @@ INIT_TASK_ANCHOR_KEY = "init_task_anchor"
 #: says which recovery actually supplied it.
 SYSTEM_MAP_ADOPTED_KEY = "system_map_adopted"
 
+#: The provenance label `_adopt_gap_symbols` logs and `VMCOREINFO_ADOPTED_KEY`
+#: records for the vmcoreinfo tier. A named constant rather than a literal at
+#: the call site so the label used in the log line and the one used in the
+#: metadata cannot drift apart -- the failure mode `SYSTEM_MAP_PROVENANCE`
+#: (imported from its recovery module) already avoids for the tier below this
+#: one. vmcoreinfo has no separate recovery module of its own to host it, so
+#: it lives here instead.
+VMCOREINFO_PROVENANCE = "vmcoreinfo"
+
+#: ``PipelineResult.metadata`` key holding ``{"provenance", "symbols"}`` for
+#: the names actually adopted from a vmcoreinfo note -- the same shape
+#: `SYSTEM_MAP_ADOPTED_KEY` records for the tier below this one, and for the
+#: same reason: both tiers can land a symbol at the same address as kallsyms
+#: in the emitted profile, and only this key says vmcoreinfo supplied it
+#: rather than kallsyms. Recorded even when the adopted list is empty -- a
+#: note that was accepted but contributed no symbol gaps is a distinct,
+#: meaningful state from one that was rejected outright, and Phase 2's
+#: mechanism column needs to tell them apart.
+VMCOREINFO_ADOPTED_KEY = "vmcoreinfo_adopted"
+
 #: A donor profile from the harvested profile database was selected and emitted.
 PROFILE_MODE_SELECTED = "selected"
 
@@ -1097,7 +1117,12 @@ class Pipeline:
                 "symbol with kallsyms, so its KASLR frame is unconfirmed."
             )
 
-        _adopt_gap_symbols(symbols, facts.symbols, "vmcoreinfo")
+        adopted = _adopt_gap_symbols(symbols, facts.symbols, VMCOREINFO_PROVENANCE)
+        # Recorded even when adopted is empty: see VMCOREINFO_ADOPTED_KEY.
+        result.metadata[VMCOREINFO_ADOPTED_KEY] = {
+            "provenance": VMCOREINFO_PROVENANCE,
+            "symbols": sorted(adopted),
+        }
 
     @staticmethod
     def _merge_page_cache_system_map(
@@ -1145,7 +1170,7 @@ class Pipeline:
             return
 
         result.system_map = facts
-        adopted = _adopt_gap_symbols(symbols, facts.symbols, "page-cache System.map")
+        adopted = _adopt_gap_symbols(symbols, facts.symbols, SYSTEM_MAP_PROVENANCE)
         # Recorded even when adopted is empty: a map that was accepted but
         # contributed nothing is a distinct, meaningful state from a refused
         # one, and Phase 2's mechanism column needs to tell them apart.

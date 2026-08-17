@@ -258,6 +258,26 @@ class TestResolveDuplicates:
         assert "foo" not in resolved
         assert ambiguous == 1
 
+    def test_global_type_letters_is_exactly_tdbr(self) -> None:
+        """Pin the whole set, not just the two exclusions above.
+
+        `test_uppercase_a_is_not_global_and_abstains` and
+        `test_uppercase_w_is_not_global_and_abstains` each guard against a
+        dangerous *merge* with `kallsyms_scanner._EMIT_SYMBOL_TYPES` (`"TDBRAW"`,
+        matched case-insensitively) -- that constant answers which ELF section a
+        symbol lives in, a different question from the case-sensitive linkage
+        question `_GLOBAL_TYPE_LETTERS` answers here (is this symbol globally
+        visible; lowercase means file-local). But neither of those two negative
+        assertions would notice a letter silently *dropped* from this set --
+        e.g. `"TDBR"` shrinking to `"TDB"` still satisfies "A" and "W" not in
+        it. This positive pin is what catches that.
+
+        The expected set is on the left only because ruff's SIM300 reads an
+        ALL_CAPS name as the constant and wants it on the right; `==` is
+        symmetric, so the pin is unaffected.
+        """
+        assert frozenset("TDBR") == _GLOBAL_TYPE_LETTERS
+
 
 # ---------------------------------------------------------------------------
 # Validation gate: recover_page_cache_system_map
@@ -557,23 +577,45 @@ class TestAnchorHitCap:
     reason="PAKUNODA_TEST_DUMP not set — skipping real-dump System.map test",
 )
 def test_real_arm64_corpus_dump_matches_measured_values() -> None:
-    """Pin the parse and resolution against the debian-12 ARM64 corpus dump.
+    """Pin the parse, the resolution, and what reaches the profile.
 
-    These four numbers were measured directly against this dump; a change to
+    These numbers were measured directly against this dump; a change to
     `_locate_best_window`'s scoring or `_resolve_duplicates`'s policy that
     shifts any of them needs to be a deliberate, explained change, not a
     silent regression.
 
-    They moved once already, under R35, and the reason is worth recording
-    because it is the shape a legitimate shift takes. Collapsing the anchor
-    list to letter-agnostic patterns surfaced more hits of the *same* map, so
-    a larger, better-centred window now wins: 74188/66002/1573/64429 became
-    79101/70809/1611/69198. The old window's names are a strict subset of the
-    new one's, no shared name disagrees, and agreement against kallsyms rose
-    slightly. Nothing downstream moved -- the emitted profile stayed at 80226
-    symbols with the same 36379 adopted -- because every extra name the wider
-    window sees was one kallsyms already supplied. A shift that cannot be
-    explained that way is a regression.
+    The first four describe the parse in isolation. They moved once already,
+    under R35, and the reason is worth recording because it is the shape a
+    legitimate shift takes. Collapsing the anchor list to letter-agnostic
+    patterns surfaced more hits of the *same* map, so a larger, better-centred
+    window now wins: 74188/66002/1573/64429 became 79101/70809/1611/69198. The
+    old window's names are a strict subset of the new one's, no shared name
+    disagrees, and agreement against kallsyms rose slightly. Nothing
+    downstream moved, because every extra name the wider window sees was one
+    kallsyms already supplied. A shift that cannot be explained that way is a
+    regression.
+
+    The last three describe the other end of the pipeline, which the first
+    four cannot see: `agreement_rate` is how well the map the parse chose
+    agrees with kallsyms on the names both name, the adopted count is how many
+    of its addresses the pipeline was actually willing to take, and the ISF
+    symbol count is the size of the profile Volatility 3 ends up loading. They
+    need a full `Pipeline().run` because neither adoption nor emission is
+    reachable from `_locate_best_window` alone.
+
+    The two halves fail differently, and telling them apart is the point of
+    pinning both. A window change is expected to move `line_count` and the
+    group counts while leaving these three alone -- that is exactly what R35
+    did -- so a shift in the first four with these three steady is the
+    signature of a legitimate, explained window change. The reverse is not
+    benign: `agreement_rate` falling means the map being trusted is drifting
+    away from the kernel actually in the dump, and a drop in the adopted or
+    ISF symbol count means addresses that used to reach the profile no longer
+    do, which shows up downstream as plugins losing symbols. Neither has an
+    innocent reading, so treat a fall in any of the three as a regression
+    until proven otherwise. A *rise* in adopted or ISF symbols can be
+    legitimate -- a new recovery tier supplying more addresses -- but it still
+    has to be a change someone made on purpose.
     """
     if not REAL_ARM64_DUMP.exists():
         pytest.skip(f"{REAL_ARM64_DUMP.name} not available")
@@ -590,3 +632,18 @@ def test_real_arm64_corpus_dump_matches_measured_values() -> None:
     assert len(best.groups) == 70809
     assert ambiguous_names == 1611
     assert len(resolved) == 69198
+
+    from pakunoda.pipeline import SYSTEM_MAP_ADOPTED_KEY, Pipeline
+
+    result = Pipeline().run(REAL_ARM64_DUMP)
+
+    # 32816 of the 32819 names shared with kallsyms agree; one extra
+    # disagreement moves this by ~3e-5, well outside `approx`'s tolerance,
+    # so this is a real pin and not a rounded-away one.
+    assert result.system_map is not None
+    assert result.system_map.agreement_rate == pytest.approx(0.9999085895365489)
+
+    assert len(result.metadata[SYSTEM_MAP_ADOPTED_KEY]["symbols"]) == 36379
+
+    assert result.isf_json is not None
+    assert len(result.isf_json["symbols"]) == 80226

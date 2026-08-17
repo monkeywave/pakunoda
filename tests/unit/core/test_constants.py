@@ -36,6 +36,7 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.constants import (
     SYMBOL_ALTERNATIVE_GROUPS,
     VOL3_REQUIRED_SYMBOLS,
+    group_deficit,
     unsatisfied_required_symbols,
 )
 
@@ -306,3 +307,50 @@ class TestArchAwareExcusal:
         assert unsatisfied_required_symbols(present) == unsatisfied_required_symbols(
             present, arch=None
         )
+
+
+class TestGroupDeficit:
+    """`group_deficit` names the gap in the answer actually being attempted.
+
+    `group_is_answered` only says yes/no; `unsatisfied_required_symbols`
+    only says which top-level names lack an excuse. Neither tells a caller
+    *which* names would close a partial answer, which is what a warning
+    message needs. A flat `union(group) - present` gets this wrong the
+    moment a group's answers are unequal sizes -- exactly the printk
+    group's shape -- because it reports gaps in the answer never being
+    attempted alongside the one that is. These tests pin that
+    `group_deficit` reports only the attempted answer's gaps, never the
+    other answer's names.
+    """
+
+    _PRB_GROUP = next(
+        g for g in SYMBOL_ALTERNATIVE_GROUPS if any("prb" in answer for answer in g)
+    )
+
+    def test_partial_legacy_trio_reports_only_the_two_unmet_legacy_names(self) -> None:
+        """log_first_idx present -> the deficit is the trio's other two names.
+
+        `prb` must not appear: its presence is not evidence for `prb`, it is
+        evidence *against* it -- a kernel carrying any legacy name predates
+        the ring buffer.
+        """
+        result = group_deficit(self._PRB_GROUP, {"log_first_idx"})
+        assert result == frozenset({"log_next_idx", "clear_idx"})
+        assert "prb" not in result
+
+    def test_prb_alone_reports_no_deficit(self) -> None:
+        assert group_deficit(self._PRB_GROUP, {"prb"}) == frozenset()
+
+    def test_complete_legacy_trio_reports_no_deficit(self) -> None:
+        present = {"log_first_idx", "log_next_idx", "clear_idx"}
+        assert group_deficit(self._PRB_GROUP, present) == frozenset()
+
+    def test_zero_overlap_reports_the_shortest_answer_not_the_union(self) -> None:
+        """Nothing from either answer present -> recommend the cheapest one.
+
+        The union of both answers is four names; the correct answer is the
+        single-name `prb`, the least expensive way to close the group, not
+        every name across both alternatives.
+        """
+        result = group_deficit(self._PRB_GROUP, frozenset())
+        assert result == frozenset({"prb"})

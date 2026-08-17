@@ -9,6 +9,7 @@ _try_ws8_recovery(), and the _execute wiring (happy path, no-BTF, failed-BTF, ka
 
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from typing import Any
@@ -1765,6 +1766,94 @@ class TestExecuteWiring:
 
         assert result.success
         assert result.isf_json == fake_isf
+
+
+class TestRequiredSymbolsArchExclusion:
+    """Guards the `arch=arch` argument on the kallsyms-step diagnostic call.
+
+    `Pipeline._execute` reports missing Vol3-required symbols via
+    `unsatisfied_required_symbols(symbols, arch=arch)`. Passing `arch` lets
+    that function excuse names in `arch.inapplicable_required_symbols` --
+    for AARCH64, exactly `idt_table`, `page_offset_base`, `vmalloc_base`,
+    `vmemmap_base`, `init_top_pgt`, and `init_level4_pgt`, none of which an
+    ARM64 kernel ever links. `arch` defaults to `None`, which excuses
+    nothing, so if that keyword argument were ever dropped from the call
+    site, all six names would spuriously appear in the "Vol3-required
+    symbols missing" warning on every ARM64 dump. This test drives a full
+    ARM64 `_execute` run through the mocked happy path with the harness's
+    default sparse kallsyms result (four symbols) -- sparse enough that the
+    warning fires -- and asserts none of the six excused names appear in it.
+    """
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_arm64_excused_symbols_not_reported_missing(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The six ARM64-inapplicable x86_64 symbol names never appear."""
+        mock_dump = _mock_dump_context()
+        MockDump.return_value = mock_dump
+
+        MockBannerScanner.return_value.scan.return_value = [
+            _banner_result(arch_hint="aarch64")
+        ]
+        MockDTBScanner.return_value.can_run.return_value = False
+
+        btf = _btf_result()
+        MockBTFScanner.return_value.scan.return_value = [btf]
+        MockBTFParser.return_value.parse.return_value = _mock_type_table()
+
+        # The default kallsyms_result() supplies only four symbols
+        # (_stext, init_task, modules, linux_banner), which leaves nearly
+        # every VOL3_REQUIRED_SYMBOLS name -- including the six ARM64-excused
+        # ones -- looking "missing" unless `arch` correctly excuses them.
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [_kallsyms_result()]
+
+        MockISFGenerator.return_value.generate.return_value = _mock_type_store()
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        pipeline = Pipeline()
+        with caplog.at_level(logging.WARNING, logger="pakunoda.pipeline"):
+            result = pipeline.run(
+                Path("/fake/dump.raw"), PakunodaConfig(arch="aarch64")
+            )
+
+        assert result.success
+
+        missing_records = [
+            r
+            for r in caplog.records
+            if "Vol3-required symbols missing" in r.getMessage()
+        ]
+        assert missing_records, "expected the required-symbols warning to fire"
+
+        message = missing_records[0].getMessage()
+        excused_names = (
+            "idt_table",
+            "page_offset_base",
+            "vmalloc_base",
+            "vmemmap_base",
+            "init_top_pgt",
+            "init_level4_pgt",
+        )
+        for name in excused_names:
+            assert name not in message, f"{name} should be excused on ARM64"
 
 
 # ===================================================================

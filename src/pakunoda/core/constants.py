@@ -152,9 +152,47 @@ SYMBOL_ALTERNATIVE_GROUPS: tuple[tuple[frozenset[str], ...], ...] = (
 )
 
 
-def _group_is_answered(group: tuple[frozenset[str], ...], present: Container[str]) -> bool:
-    """Whether some whole alternative answer in *group* is fully present."""
+def group_is_answered(group: tuple[frozenset[str], ...], present: Container[str]) -> bool:
+    """Whether some whole alternative answer in *group* is fully present.
+
+    Public (no leading underscore) because `generators.isf_validator` needs it
+    too, to converge its printk exclusion onto the same "a whole answer, not a
+    partial one" rule this module already enforces for the scan-cost gate --
+    see `_PRINTK_ALTERNATIVES` there. Kept in this module rather than
+    duplicated so the two call sites cannot drift onto different definitions
+    of "answered".
+    """
     return any(all(member in present for member in answer) for answer in group)
+
+
+def group_deficit(group: tuple[frozenset[str], ...], present: Container[str]) -> frozenset[str]:
+    """Names still needed to complete the answer *group* is actually attempting.
+
+    A flat difference across the whole group -- ``union(group) - present`` -- is
+    wrong the moment a group's answers are different sizes, as
+    `SYMBOL_ALTERNATIVE_GROUPS`'s printk entry is: it reports every name in
+    *every* answer that is not present, including names that belong to an
+    answer the profile was never attempting in the first place. A kernel that
+    carries the legacy ``log_first_idx``/``log_next_idx``/``clear_idx`` trio
+    has, by definition, no ring buffer, so flagging the *other* answer's
+    ``prb`` as "missing" tells the reader to go recover a symbol that kernel
+    predates -- advice that is not just unhelpful but actively wrong.
+
+    Instead, this identifies which answer the profile is attempting -- the one
+    with the largest overlap with *present* -- and returns only that answer's
+    unmet members. Ties (including no overlap at all, i.e. nothing in the
+    group has been attempted) prefer the shortest answer, so the advice
+    returned is always the cheapest way to close the group. If some answer in
+    *group* is already fully present, the group needs nothing further and this
+    returns an empty set, mirroring `group_is_answered`.
+    """
+    if group_is_answered(group, present):
+        return frozenset()
+    best_answer = min(
+        group,
+        key=lambda answer: (-sum(1 for name in answer if name in present), len(answer)),
+    )
+    return frozenset(name for name in best_answer if name not in present)
 
 
 def unsatisfied_required_symbols(
@@ -189,7 +227,7 @@ def unsatisfied_required_symbols(
         if name in excused:
             continue
         group = next((g for g in SYMBOL_ALTERNATIVE_GROUPS if any(name in a for a in g)), None)
-        if group is not None and _group_is_answered(group, present):
+        if group is not None and group_is_answered(group, present):
             continue
         unsatisfied.append(name)
     return sorted(unsatisfied)

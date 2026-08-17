@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from pakunoda.core.memory_dump import MemoryDump
 
 from pakunoda.arch.base import ScanRegion
+from pakunoda.recovery._reads import containing_segment
 
 logger = logging.getLogger(__name__)
 
@@ -315,17 +316,12 @@ def _anchor_hits(dump: MemoryDump) -> list[int]:
 
 
 def _read_window(dump: MemoryDump, center: int) -> tuple[int, int] | None:
-    """Bounds of a `±_REGION_RADIUS` window around *center*, clamped to its segment.
-
-    Clamped against `physical_ranges` rather than the dump's total size for the
-    same reason `kobject._read_window` is: on a LiME or ELF image a physical
-    address is not a file offset, so a window that crosses a segment boundary
-    would read past a gap rather than past the end of the file.
-    """
-    for start, end in dump.format.physical_ranges():
-        if start <= center < end:
-            return max(start, center - _REGION_RADIUS), min(end, center + _REGION_RADIUS)
-    return None
+    """Bounds of a `±_REGION_RADIUS` window around *center*, clamped to its segment."""
+    segment = containing_segment(dump, center)
+    if segment is None:
+        return None
+    start, end = segment
+    return max(start, center - _REGION_RADIUS), min(end, center + _REGION_RADIUS)
 
 
 def _scan_window_names(window: bytes) -> set[str]:

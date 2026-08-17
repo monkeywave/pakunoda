@@ -22,7 +22,12 @@ from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import VMCOREINFO_ARTIFACT
-from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline import (
+    VMCOREINFO_ADOPTED_KEY,
+    VMCOREINFO_PROVENANCE,
+    Pipeline,
+    PipelineResult,
+)
 
 RELEASE = "6.1.0-44-cloud-arm64"
 SHIFT = 0x40000
@@ -165,6 +170,39 @@ class TestMerge:
         result = _merge(dump, {"_stext": 0xFFFF800008010000})
 
         assert note in result.scan_results
+
+    def test_records_provenance_and_adopted_symbols_in_metadata(
+        self, dump: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Mirrors `SYSTEM_MAP_ADOPTED_KEY` for the tier above it: without this,
+        Phase 2's mechanism column cannot attribute `swapper_pg_dir` or
+        `init_uts_ns` to vmcoreinfo rather than to kallsyms, since both tiers
+        land at the same (de-shifted) address in the emitted profile."""
+        _patch_scan(monkeypatch, [_note()], [])
+        symbols = {"_stext": 0xFFFF800008010000}
+
+        result = _merge(dump, symbols)
+
+        recorded = result.metadata[VMCOREINFO_ADOPTED_KEY]
+        assert recorded["provenance"] == VMCOREINFO_PROVENANCE
+        assert recorded["symbols"] == ["init_uts_ns", "swapper_pg_dir"]
+
+    def test_records_provenance_even_when_nothing_new_was_adopted(
+        self, dump: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An accepted note that contributed no symbol gaps is still a
+        distinct state from a rejected one, so the key is present with an
+        empty symbol list rather than omitted."""
+        _patch_scan(
+            monkeypatch, [_note(symbols={"_stext": 0xFFFF800008050000})], []
+        )
+        symbols = {"_stext": 0xFFFF800008010000}
+
+        result = _merge(dump, symbols)
+
+        recorded = result.metadata[VMCOREINFO_ADOPTED_KEY]
+        assert recorded["provenance"] == VMCOREINFO_PROVENANCE
+        assert recorded["symbols"] == []
 
 
 class TestRefusal:

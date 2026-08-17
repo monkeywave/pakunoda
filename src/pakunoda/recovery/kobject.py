@@ -66,7 +66,7 @@ from typing import TYPE_CHECKING
 
 from pakunoda.core.translate import MapRegime
 from pakunoda.init_task import btf_member_offset
-from pakunoda.recovery._reads import read_ptr_at_va
+from pakunoda.recovery._reads import containing_segment, read_ptr_at_va
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -401,23 +401,12 @@ def _named_kset_slots(
 def _read_window(dump: MemoryDump, init_task_phys: int) -> bytes | None:
     """Read the scan window, clamped to the physical range holding *init_task*.
 
-    Clamped against ``physical_ranges`` rather than the file's length, because
-    those are different quantities: on LiME and ELF images a physical address is
-    not a file offset, so subtracting one from the other compares a size to an
-    address and is only accidentally right on raw dumps. The window also cannot
-    usefully cross a segment boundary -- the read would fail at the gap -- so
-    stopping at the end of ``init_task``'s own range is both correct and the
-    most that could have been read anyway.
+    The window cannot usefully cross a segment boundary -- the read would fail
+    at the gap -- so stopping at the end of ``init_task``'s own range is both
+    correct and the most that could have been read anyway.
     """
-    span = min(
-        _SCAN_SPAN,
-        next(
-            (end - init_task_phys
-             for start, end in dump.format.physical_ranges()
-             if start <= init_task_phys < end),
-            0,
-        ),
-    )
+    segment = containing_segment(dump, init_task_phys)
+    span = min(_SCAN_SPAN, segment[1] - init_task_phys) if segment is not None else 0
     if span <= 0:
         return None
     try:

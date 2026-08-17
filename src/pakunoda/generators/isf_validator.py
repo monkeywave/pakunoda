@@ -11,7 +11,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from pakunoda.core.constants import DTB_SYMBOLS, VOL3_REQUIRED_SYMBOLS
+from pakunoda.core.constants import (
+    DTB_SYMBOLS,
+    SYMBOL_ALTERNATIVE_GROUPS,
+    VOL3_REQUIRED_SYMBOLS,
+    group_deficit,
+    group_is_answered,
+)
 from pakunoda.core.isf_flatten import flatten_isf_fields
 
 logger = logging.getLogger(__name__)
@@ -163,6 +169,24 @@ CRITICAL_STRUCTS: tuple[str, ...] = (
 
 #: Volatility needs one of these, not all three, and the check for that is
 #: already below.
+#:
+#: Deliberately left as a flat, unconditional exclusion rather than converged
+#: onto `core.constants.SYMBOL_ALTERNATIVE_GROUPS` the way `_PRINTK_ALTERNATIVES`
+#: below was (R36). Measured across the 16 ground-truth ISFs in
+#: `experiments/dumps/acquired/*.gt.isf.json`, DTB presence is perfectly
+#: complementary by architecture: all 4 ARM64 profiles carry `swapper_pg_dir`
+#: and neither x86 name, and all 12 x86_64 profiles carry `init_top_pgt` (11)
+#: or `init_level4_pgt` (1, centos-7) and never `swapper_pg_dir`. Making
+#: `swapper_pg_dir` critical the way the printk fix makes a partial legacy
+#: trio critical would emit a false warning on 12 of 16 entirely correct
+#: profiles, because `validate_isf` is handed an ISF with no `ArchDefinition`
+#: -- it validates an arbitrary profile off disk, so it cannot tell an
+#: ARM64 profile's genuine absence of `init_top_pgt` from an x86_64 profile's.
+#: This is a deliberate divergence from `unsatisfied_required_symbols`, which
+#: keeps `swapper_pg_dir` always-required for the scan-cost gate: over-reporting
+#: there costs a wasted recovery attempt (the safe direction for a cost gate),
+#: while over-reporting here would be a wrong quality warning on most correct
+#: profiles (not the safe direction for a quality warning). Leave this as is.
 _DTB_ALTERNATIVES = frozenset(DTB_SYMBOLS)
 
 #: x86_64 memory-layout symbols. An ARM64 kernel has no such variables.
@@ -172,10 +196,37 @@ _ARCH_SPECIFIC_SYMBOLS = frozenset({
 
 #: The printk ring buffer replaced the log_buf cursors in 5.10, so a kernel
 #: carries `prb` or the legacy five and never both.
+#:
+#: This flat exclusion only decides whether a name is *ever* required
+#: (`CRITICAL_SYMBOLS`, static, computed once). Whether an absent name from
+#: this set should actually warn on a given ISF is a per-profile question --
+#: a partial legacy trio (say `log_first_idx` present, `log_next_idx` missing)
+#: is a real defect that `unsatisfied_required_symbols` already catches and
+#: this flat set used to hide -- so that decision is made dynamically in
+#: `_validate_isf_structure`, against `SYMBOL_ALTERNATIVE_GROUPS`, using the
+#: same "a whole answer, not a partial one" rule (R36).
+#:
+#: `log_buf` and `log_buf_len` are excluded from that dynamic check, not part
+#: of it: measured across the 16 ground-truth ISFs in
+#: `experiments/dumps/acquired/*.gt.isf.json`, both are present in all 16 and
+#: appear in no `SYMBOL_ALTERNATIVE_GROUPS` entry -- they are not actually
+#: alternatives to anything, just two names that happen to live in this set.
+#: Excusing a universally-present name is inert, so they stay excused
+#: unconditionally rather than being made to participate in an alternation
+#: that does not exist.
 _PRINTK_ALTERNATIVES = frozenset({
     "log_buf", "log_buf_len", "log_first_idx", "log_next_idx", "clear_idx",
     "prb",
 })
+
+#: The subset of `_PRINTK_ALTERNATIVES` that genuinely alternates (excludes
+#: `log_buf`/`log_buf_len`; see the comment above). Derived from
+#: `SYMBOL_ALTERNATIVE_GROUPS` rather than restated, so the two cannot list
+#: different names for the same group.
+_PRINTK_GROUP = next(
+    g for g in SYMBOL_ALTERNATIVE_GROUPS if any("prb" in answer for answer in g)
+)
+_PRINTK_GROUP_NAMES = frozenset().union(*_PRINTK_GROUP)
 
 #: Gone from the kernels the corpus covers: the `*_seq_afinfo` tables were
 #: removed in 4.18 and `vmap_area_list` in 6.9.
@@ -351,6 +402,25 @@ def _validate_isf_structure(
     symbols = isf.get("symbols", {})
     for sym_name in CRITICAL_SYMBOLS:
         if sym_name not in symbols:
+            result.warnings.append(f"Missing critical symbol: {sym_name}")
+
+    # A partial printk answer -- some but not all of the legacy trio, with
+    # `prb` absent too -- is excused by neither CRITICAL_SYMBOLS (it excludes
+    # the whole set unconditionally) nor `unsatisfied_required_symbols` (which
+    # correctly flags it). This is the per-ISF half of that check: it only
+    # fires once *some* name from the group is already present, so a profile
+    # that carries none of them at all (nothing attempted, nothing to judge)
+    # is unaffected -- exactly the CRITICAL_SYMBOLS-only case
+    # `test_present_symbols_are_not_warned_about` pins.
+    #
+    # `group_deficit`, not a flat `_PRINTK_GROUP_NAMES - present_printk_names`,
+    # because the group's two answers are different sizes: a flat difference
+    # named `prb` as "missing" even when the trio's presence is evidence the
+    # kernel predates the ring buffer and was never going to have it. See
+    # `group_deficit`'s docstring for the full argument.
+    present_printk_names = _PRINTK_GROUP_NAMES & symbols.keys()
+    if present_printk_names and not group_is_answered(_PRINTK_GROUP, symbols):
+        for sym_name in sorted(group_deficit(_PRINTK_GROUP, symbols)):
             result.warnings.append(f"Missing critical symbol: {sym_name}")
 
     # Check task_struct fields. Flattened first: a randstruct-style kernel
