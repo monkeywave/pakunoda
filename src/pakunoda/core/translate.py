@@ -117,7 +117,11 @@ class VirtualTranslator:
     linear_map_base: int | None = None
     phys_offset: int = 0
     #: Explicit ``[start, end)`` for the kernel image, when something measured
-    #: it. Otherwise derived from the architecture.
+    #: it. Otherwise derived from the architecture -- and an inferred window is
+    #: a guess, not a fact: on AArch64 without vmcoreinfo it starts at
+    #: ``MODULES_VADDR``, well below ``KIMAGE_VADDR``, so it can classify a real
+    #: module address as IMAGE. ``translate`` defers to a walker when this is
+    #: ``None``, precisely because it is unmeasured.
     image_va_range: tuple[int, int] | None = None
     #: Explicit ``[start, end)`` for vmalloc, e.g. from vmcoreinfo's
     #: ``VMALLOC_START``/``VMALLOC_END``. Used to *name* the regime; whether it
@@ -264,6 +268,19 @@ class VirtualTranslator:
         regime whose constants are unknown, and vmalloc with no walker attached
         -- and callers that need to tell them apart should ask :meth:`regime`
         first.
+
+        ``regime`` and ``translate`` deliberately part ways on IMAGE when
+        ``image_va_range`` is inferred rather than measured. ``regime`` still
+        labels it IMAGE -- callers such as ``recovery/kobject.py`` and
+        ``recovery/list_sentinels.py`` key real decisions on that label, and
+        changing it out from under them is not this fix's job. But *answering*
+        an inferred-IMAGE address by arithmetic risks the AArch64 case this
+        module was built to catch: the inferred floor is ``MODULES_VADDR``,
+        below ``KIMAGE_VADDR``, so a real module address in that gap reads as
+        IMAGE and the image delta hands back a confidently wrong physical
+        address instead of declining. A verified page-table walk is the MMU's
+        own answer, so where one is attached it goes first; its ``None`` falls
+        back to the arithmetic exactly as before, so reach is never removed.
         """
         masked = self.arch.mask_pointer(va)
         regime = self.regime(masked)
@@ -273,6 +290,10 @@ class VirtualTranslator:
                 return None
             phys = (masked - self.linear_map_base) + self.phys_offset
         elif regime is MapRegime.IMAGE:
+            if self.walker is not None and self.image_va_range is None:
+                walked = self.walker.walk(masked)
+                if walked is not None:
+                    return walked
             if self.image_delta is None:
                 return None
             phys = masked - self.image_delta

@@ -10,6 +10,8 @@ direct-map pointer silently took the kernel-image delta.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from pakunoda.arch.registry import AARCH64, MIPS32, X86_64
@@ -246,10 +248,23 @@ class TestWalkerMakesVmallocAnswerable:
         assert translator.translate(ARM64_MODULE_ENTRY_VA) is None
 
     def test_the_image_regime_never_consults_the_walker(self) -> None:
-        """Arithmetic where arithmetic works: a walk would be slower, not safer."""
-        walker = _StubWalker({})
-        translator = _arm64().with_walker(walker)
+        """Arithmetic where arithmetic works -- once the range is measured.
 
+        This is the zero-blast-radius guarantee for the three sibling AArch64
+        dumps whose vmcoreinfo publishes `MODULES_VADDR`/`MODULES_END`: a
+        measured `image_va_range` makes the IMAGE label trustworthy, so a walk
+        would be slower, not safer, and must not even be attempted.
+        """
+        walker = _StubWalker({})
+        # Same window `for_dump` would compute from `TestFromVmcoreinfo._Facts`
+        # (`MODULES_END`, `MODULES_END + kernel_image_va_span`), set directly
+        # so this test does not have to reach into another test class for a
+        # vmcoreinfo double just to get a measured `image_va_range`.
+        translator = replace(
+            _arm64(), image_va_range=(0xFFFF_8000_0800_0000, 0xFFFF_8000_1800_0000)
+        ).with_walker(walker)
+
+        assert translator.image_va_range is not None  # the provenance under test
         assert translator.translate(ARM64_INIT_TASK_VA) == ARM64_INIT_TASK_PHYS
         assert walker.calls == []
 
@@ -271,6 +286,48 @@ class TestWalkerMakesVmallocAnswerable:
 
         assert translator.walker is walker
         assert translator.image_delta == 0x1234
+
+
+class TestInferredImageDefersToTheWalker:
+    """The AArch64 defect this fix closes.
+
+    `_arm64()` never sets `image_va_range`, so its IMAGE window is the one
+    inferred from `arch.kernel_image_va_floor` -- `MODULES_VADDR` on AArch64,
+    below `KIMAGE_VADDR` -- which is exactly the window that can swallow a real
+    module address. `regime()` still calls that IMAGE, but `translate` no
+    longer trusts the label at face value when a verified walker can check it.
+    """
+
+    def test_a_walked_answer_overrides_the_image_arithmetic(self) -> None:
+        """The walk wins: it is the MMU's own answer, the arithmetic a guess."""
+        walker = _StubWalker({ARM64_INIT_TASK_VA: 0x1_0382_E0C8})
+        translator = _arm64().with_walker(walker)
+        assert translator.image_va_range is None  # the provenance under test
+
+        walked = translator.translate(ARM64_INIT_TASK_VA)
+        assert walked == 0x1_0382_E0C8
+        assert walked != ARM64_INIT_TASK_PHYS  # the image arithmetic's answer
+
+    def test_a_walk_that_declines_falls_back_to_the_arithmetic(self) -> None:
+        """Reach is never removed: an unmapped walk still yields the old answer."""
+        walker = _StubWalker({})
+        translator = _arm64().with_walker(walker)
+        assert translator.image_va_range is None  # the provenance under test
+
+        assert translator.translate(ARM64_INIT_TASK_VA) == ARM64_INIT_TASK_PHYS
+
+    def test_no_walker_still_uses_the_arithmetic(self) -> None:
+        """Unchanged for every dump that has not attached a walker at all."""
+        assert _arm64().translate(ARM64_INIT_TASK_VA) == ARM64_INIT_TASK_PHYS
+
+    def test_a_linear_address_never_consults_the_walker(self) -> None:
+        """The new IMAGE clause touches only IMAGE; LINEAR is untouched."""
+        walker = _StubWalker({})
+        translator = _arm64().with_walker(walker)
+        va = AARCH64.default_linear_map_base + 0x1234_5000
+
+        assert translator.translate(va) == 0x1234_5000 + ARM64_PHYS_OFFSET
+        assert walker.calls == []
 
 
 class _Note:

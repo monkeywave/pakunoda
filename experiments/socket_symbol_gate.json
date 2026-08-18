@@ -1114,9 +1114,7 @@
     },
     "ubuntu-22.04_5.15.0-131-generic": {
       "architecture": "arm64",
-      "base_disagreement_warnings": [
-        "Symbol base disagreement: modules=0xffff80000ac46868: pointer-following disagrees with kallsyms (0xffff80000a9ade28) by +0x298a40"
-      ],
+      "base_disagreement_warnings": [],
       "cross_check_agrees_with_pipeline_warnings": true,
       "dump_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04_5.15.0-131-generic.lime",
       "error": null,
@@ -1142,13 +1140,13 @@
           "synthesized_address": "0xffff80000acfed00"
         },
         "modules": {
-          "classification": "DISAGREED",
+          "classification": "reproduced",
           "emitted_address": "0xffff80000a9ade28",
           "gt_address": "0xffff80000a9ade28",
           "kallsyms_address": "0xffff80000a9ade28",
-          "matches_gt": false,
+          "matches_gt": true,
           "refusal": null,
-          "synthesized_address": "0xffff80000ac46868"
+          "synthesized_address": "0xffff80000a9ade28"
         },
         "net_namespace_list": {
           "classification": "reproduced",
@@ -1316,7 +1314,7 @@
       "unexplained_absences": []
     }
   },
-  "generated": "2026-08-16T13:51:38.847280+00:00",
+  "generated": "2026-08-17T23:30:05.145504+00:00",
   "note": "Reproduction gate for the memory-content recovery of socket_file_ops, sockfs_dentry_operations, and net_namespace_list (src/pakunoda/recovery/fingerprints.py, list_sentinels.py), run with PakunodaConfig(verify_data_symbol_recovery=True) so the recoveries execute even on dumps whose kallsyms already has the answer -- without that flag they only run when kallsyms is missing the symbol, which is the one case a reproduction gate cannot use. Compares the pre-merge synthesized address against kallsyms' own merged answer on every acquired dump, and against dwarf2json ground truth where available. Classification reads kallsyms' pre-merge address (metadata.kallsyms_symbols_pre_merge), not the emitted one, so a reproduction and a merge fill are separate verdicts -- 'reproduced' and 'recovered_new' -- rather than one equality the artifact had to flag 'ambiguous_kallsyms_attribution' because it could not tell them apart (roadmap R24(c); before it, every verdict on debian-12-arm64, the one dump whose kallsyms carries none of these symbols, compared the recovery against a copy of its own answer). A dump whose synthesis block never ran at all is 'not_attempted' rather than 'abstained'. Every abstention carries the recovery's own recorded reason in its 'refusal' field (metadata.symbol_refusals, roadmap R24(b)); that channel is deliberately unfiltered, because the warning channel suppresses refusals about symbols the caller already has and under this flag that is all of them. Each dump also carries the pipeline's own 'Symbol base disagreement' warnings verbatim (base_disagreement_warnings) plus a cross_check_agrees_with_pipeline_warnings flag, an independent corroboration of this script's own DISAGREED calls. A fourth symbol, modules, rides along for visibility into the page-table-walker recovery's blast radius across the corpus; it belongs to different work and is reported but never fails the exit code -- only socket_file_ops, sockfs_dentry_operations, and net_namespace_list do.",
   "summary": {
     "abstentions": {
@@ -1346,11 +1344,10 @@
         "reproduced": 13
       },
       "modules": {
-        "DISAGREED": 1,
         "abstained": 5,
         "not_attempted": 3,
         "recovered_new": 1,
-        "reproduced": 10
+        "reproduced": 11
       },
       "net_namespace_list": {
         "abstained": 6,
@@ -1376,12 +1373,8 @@
     "errored_dumps": [],
     "gt_mismatches": [],
     "init_task_anchor_disagreements": [],
-    "modules_disagreed": [
-      "ubuntu-22.04_5.15.0-131-generic/modules"
-    ],
-    "modules_gt_mismatches": [
-      "ubuntu-22.04_5.15.0-131-generic/modules"
-    ],
+    "modules_disagreed": [],
+    "modules_gt_mismatches": [],
     "unexplained_absences": {}
   },
   "symbols_gated": [

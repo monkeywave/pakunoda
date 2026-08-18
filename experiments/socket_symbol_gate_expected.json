@@ -121,7 +121,7 @@
     },
     "ubuntu-22.04_5.15.0-131-generic": {
       "module_kset": "reproduced",
-      "modules": "DISAGREED",
+      "modules": "reproduced",
       "net_namespace_list": "reproduced",
       "socket_file_ops": "reproduced",
       "sockfs_dentry_operations": "reproduced"
