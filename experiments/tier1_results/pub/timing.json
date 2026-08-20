@@ -1,0 +1,556 @@
+{
+  "cache_condition": "warm",
+  "iterations_per_dump": 3,
+  "warmup_runs_discarded": 1,
+  "platform": {
+    "system": "Darwin",
+    "release": "25.3.0",
+    "machine": "arm64",
+    "processor": "arm",
+    "cpu_brand": "Apple M1 Max",
+    "machine_model": "MacBookPro18,4",
+    "cpu_count": 10,
+    "memory_bytes": 68719476736,
+    "os_version": "26.3.1"
+  },
+  "note": "Warm-cache timings: the image is already resident in the page cache, so these isolate compute cost from storage latency. They are a lower bound on first-touch cost. Stage breakdown and totals come from the same runs.",
+  "per_dump": [
+    {
+      "dump_id": "alma-8_4.18.0-553.16.1.el8_10",
+      "ok": true,
+      "size_bytes": 8589373534,
+      "kernel_version": "4.18.0-553.16.1.el8_10.x86_64",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 11.675,
+      "wall_min_s": 11.464,
+      "wall_max_s": 12.102,
+      "wall_stdev_s": 0.325,
+      "wall_all_s": [
+        11.464,
+        11.675,
+        12.102
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.513,
+        "btf_parse": 0.336,
+        "kallsyms": 0.567,
+        "isf_generate": 0.218,
+        "discovery_wave": 2.779,
+        "total": 10.58
+      }
+    },
+    {
+      "dump_id": "alma-9_5.14.0-427.el9",
+      "ok": true,
+      "size_bytes": 8589373534,
+      "kernel_version": "5.14.0-611.45.1.el9_7.x86_64",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 66.48,
+      "wall_min_s": 66.131,
+      "wall_max_s": 66.672,
+      "wall_stdev_s": 0.274,
+      "wall_all_s": [
+        66.131,
+        66.672,
+        66.48
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.349,
+        "btf_parse": 0.4,
+        "kallsyms": 53.309,
+        "isf_generate": 0.28,
+        "discovery_wave": 2.861,
+        "total": 65.141
+      }
+    },
+    {
+      "dump_id": "arch_6.19.10-arch1-1",
+      "ok": true,
+      "size_bytes": 4294409312,
+      "kernel_version": "6.19.11-arch1-1",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 17.323,
+      "wall_min_s": 16.944,
+      "wall_max_s": 17.369,
+      "wall_stdev_s": 0.233,
+      "wall_all_s": [
+        17.369,
+        17.323,
+        16.944
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.498,
+        "btf_parse": 1.199,
+        "kallsyms": 1.344,
+        "isf_generate": 0.427,
+        "discovery_wave": 2.708,
+        "total": 15.488
+      }
+    },
+    {
+      "dump_id": "centos-7_3.10.0-1160.el7",
+      "ok": true,
+      "size_bytes": 8589365344,
+      "kernel_version": "3.10.0-1160.el7.x86_64",
+      "used_fallback": true,
+      "profile_selected": "CentOS_3.10.0-1160.el7_x86_64.json",
+      "n": 3,
+      "wall_median_s": 289.773,
+      "wall_min_s": 289.204,
+      "wall_max_s": 290.405,
+      "wall_stdev_s": 0.601,
+      "wall_all_s": [
+        289.204,
+        289.773,
+        290.405
+      ],
+      "stage_medians_s": {
+        "btf_scan": 10.165,
+        "no_btf_init_task": 7.806,
+        "no_btf_profile_select": 0.262,
+        "discovery_wave": 5.554,
+        "total": 288.742
+      }
+    },
+    {
+      "dump_id": "debian-10_4.19.0-27-amd64",
+      "ok": true,
+      "size_bytes": 8589373534,
+      "kernel_version": "4.19.0-27-cloud-amd64",
+      "used_fallback": true,
+      "profile_selected": "Debian_4.19.0-27-cloud-amd64_4.19.316-1_amd64.json.xz",
+      "n": 3,
+      "wall_median_s": 25.451,
+      "wall_min_s": 23.743,
+      "wall_max_s": 25.665,
+      "wall_stdev_s": 1.053,
+      "wall_all_s": [
+        23.743,
+        25.665,
+        25.451
+      ],
+      "stage_medians_s": {
+        "btf_scan": 11.695,
+        "no_btf_init_task": 9.244,
+        "no_btf_profile_select": 0.302,
+        "discovery_wave": 2.698,
+        "total": 24.728
+      }
+    },
+    {
+      "dump_id": "debian-11_5.10.0-36-amd64",
+      "ok": true,
+      "size_bytes": 4294409312,
+      "kernel_version": "5.10.0-39-cloud-amd64",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 7.133,
+      "wall_min_s": 7.11,
+      "wall_max_s": 7.142,
+      "wall_stdev_s": 0.017,
+      "wall_all_s": [
+        7.142,
+        7.11,
+        7.133
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.067,
+        "btf_parse": 0.254,
+        "kallsyms": 0.557,
+        "isf_generate": 0.187,
+        "discovery_wave": 1.338,
+        "total": 6.21
+      }
+    },
+    {
+      "dump_id": "debian-12_6.1.0-28-amd64",
+      "ok": true,
+      "size_bytes": 8589376608,
+      "kernel_version": "6.1.0-44-cloud-amd64",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 11.597,
+      "wall_min_s": 11.556,
+      "wall_max_s": 11.645,
+      "wall_stdev_s": 0.045,
+      "wall_all_s": [
+        11.556,
+        11.597,
+        11.645
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.178,
+        "btf_parse": 0.755,
+        "kallsyms": 0.894,
+        "isf_generate": 0.258,
+        "discovery_wave": 2.782,
+        "total": 10.687
+      }
+    },
+    {
+      "dump_id": "debian-12_6.1.0-28-arm64",
+      "ok": true,
+      "size_bytes": 8584102048,
+      "kernel_version": "6.1.0-44-cloud-arm64",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 24.523,
+      "wall_min_s": 24.357,
+      "wall_max_s": 24.864,
+      "wall_stdev_s": 0.258,
+      "wall_all_s": [
+        24.357,
+        24.523,
+        24.864
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.117,
+        "btf_parse": 0.335,
+        "kallsyms": 1.384,
+        "isf_generate": 0.199,
+        "data_symbol_synthesis": 2.826,
+        "init_task_synthesis": 3.598,
+        "discovery_wave": 3.622,
+        "total": 23.593
+      }
+    },
+    {
+      "dump_id": "fedora-40_6.8.5-301.fc40.aarch64",
+      "ok": true,
+      "size_bytes": 8584036544,
+      "kernel_version": "6.8.5-301.fc40.aarch64",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 24.668,
+      "wall_min_s": 23.773,
+      "wall_max_s": 28.741,
+      "wall_stdev_s": 2.648,
+      "wall_all_s": [
+        23.773,
+        24.668,
+        28.741
+      ],
+      "stage_medians_s": {
+        "btf_scan": 1.128,
+        "btf_parse": 2.15,
+        "kallsyms": 8.373,
+        "isf_generate": 0.244,
+        "discovery_wave": 3.692,
+        "total": 23.049
+      }
+    },
+    {
+      "dump_id": "fedora-40_6.8.5-301.fc40.x86_64",
+      "ok": true,
+      "size_bytes": 8589376608,
+      "kernel_version": "6.8.5-301.fc40.x86_64",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 15.126,
+      "wall_min_s": 14.738,
+      "wall_max_s": 15.686,
+      "wall_stdev_s": 0.477,
+      "wall_all_s": [
+        14.738,
+        15.126,
+        15.686
+      ],
+      "stage_medians_s": {
+        "btf_scan": 1.259,
+        "btf_parse": 1.087,
+        "kallsyms": 0.748,
+        "isf_generate": 0.359,
+        "discovery_wave": 2.897,
+        "total": 13.803
+      }
+    },
+    {
+      "dump_id": "fedora-41_6.11.4-301.fc41.x86_64",
+      "ok": true,
+      "size_bytes": 4294409312,
+      "kernel_version": "6.11.4-301.fc41.x86_64",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 12.833,
+      "wall_min_s": 12.795,
+      "wall_max_s": 12.915,
+      "wall_stdev_s": 0.061,
+      "wall_all_s": [
+        12.833,
+        12.795,
+        12.915
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.516,
+        "btf_parse": 0.518,
+        "kallsyms": 0.871,
+        "isf_generate": 0.41,
+        "discovery_wave": 1.458,
+        "total": 11.424
+      }
+    },
+    {
+      "dump_id": "opensuse-leap-15.6_6.4.0-150600.23-default",
+      "ok": true,
+      "size_bytes": 8589376608,
+      "kernel_version": "6.4.0-150600.23.92-default",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 15.152,
+      "wall_min_s": 15.015,
+      "wall_max_s": 15.161,
+      "wall_stdev_s": 0.082,
+      "wall_all_s": [
+        15.161,
+        15.152,
+        15.015
+      ],
+      "stage_medians_s": {
+        "btf_scan": 1.132,
+        "btf_parse": 0.402,
+        "kallsyms": 1.239,
+        "isf_generate": 0.266,
+        "discovery_wave": 4.281,
+        "total": 13.857
+      }
+    },
+    {
+      "dump_id": "opensuse-tumbleweed_6.14.0-1-default",
+      "ok": true,
+      "size_bytes": 8589376608,
+      "kernel_version": "6.19.12-1-default",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 18.504,
+      "wall_min_s": 18.438,
+      "wall_max_s": 18.529,
+      "wall_stdev_s": 0.047,
+      "wall_all_s": [
+        18.438,
+        18.504,
+        18.529
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.945,
+        "btf_parse": 0.498,
+        "kallsyms": 0.815,
+        "isf_generate": 0.3,
+        "discovery_wave": 4.254,
+        "total": 17.074
+      }
+    },
+    {
+      "dump_id": "rocky-9_5.14.0-427.el9",
+      "ok": true,
+      "size_bytes": 8589373534,
+      "kernel_version": "5.14.0-611.5.1.el9_7.x86_64",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 14.111,
+      "wall_min_s": 14.099,
+      "wall_max_s": 14.319,
+      "wall_stdev_s": 0.124,
+      "wall_all_s": [
+        14.099,
+        14.111,
+        14.319
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.526,
+        "btf_parse": 0.411,
+        "kallsyms": 1.806,
+        "isf_generate": 0.279,
+        "discovery_wave": 2.825,
+        "total": 12.788
+      }
+    },
+    {
+      "dump_id": "ubuntu-18.04_4.15.0-213-generic",
+      "ok": true,
+      "size_bytes": 8589373534,
+      "kernel_version": "4.15.0-212-generic",
+      "used_fallback": true,
+      "profile_selected": "Ubuntu_4.15.0-212-generic_4.15.0-212.223_amd64.json.xz",
+      "n": 3,
+      "wall_median_s": 23.883,
+      "wall_min_s": 23.878,
+      "wall_max_s": 24.292,
+      "wall_stdev_s": 0.238,
+      "wall_all_s": [
+        24.292,
+        23.878,
+        23.883
+      ],
+      "stage_medians_s": {
+        "btf_scan": 10.419,
+        "no_btf_init_task": 8.75,
+        "no_btf_profile_select": 0.347,
+        "discovery_wave": 2.75,
+        "total": 22.936
+      }
+    },
+    {
+      "dump_id": "ubuntu-20.04_5.4.0-216-generic",
+      "ok": true,
+      "size_bytes": 8589373534,
+      "kernel_version": "5.4.0-216-generic",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 11.741,
+      "wall_min_s": 11.717,
+      "wall_max_s": 11.808,
+      "wall_stdev_s": 0.047,
+      "wall_all_s": [
+        11.808,
+        11.717,
+        11.741
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.425,
+        "btf_parse": 0.363,
+        "kallsyms": 0.562,
+        "isf_generate": 0.289,
+        "discovery_wave": 2.773,
+        "total": 10.651
+      }
+    },
+    {
+      "dump_id": "ubuntu-22.04-x86_5.15.0-173-generic",
+      "ok": true,
+      "size_bytes": 3220668479,
+      "kernel_version": "5.15.0-173-generic",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 11.399,
+      "wall_min_s": 11.374,
+      "wall_max_s": 11.529,
+      "wall_stdev_s": 0.083,
+      "wall_all_s": [
+        11.399,
+        11.374,
+        11.529
+      ],
+      "stage_medians_s": {
+        "btf_scan": 1.976,
+        "btf_parse": 1.629,
+        "kallsyms": 0.805,
+        "isf_generate": 0.199,
+        "discovery_wave": 1.022,
+        "total": 10.129
+      }
+    },
+    {
+      "dump_id": "ubuntu-22.04_5.15.0-131-generic",
+      "ok": true,
+      "size_bytes": 8584036544,
+      "kernel_version": "5.15.0-173-generic",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 14.403,
+      "wall_min_s": 14.352,
+      "wall_max_s": 14.426,
+      "wall_stdev_s": 0.038,
+      "wall_all_s": [
+        14.426,
+        14.403,
+        14.352
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.425,
+        "btf_parse": 0.481,
+        "kallsyms": 1.343,
+        "isf_generate": 0.287,
+        "discovery_wave": 3.583,
+        "total": 13.058
+      }
+    },
+    {
+      "dump_id": "ubuntu-24.04-arm64_6.8.0-106-generic",
+      "ok": true,
+      "size_bytes": 2141585600,
+      "kernel_version": "6.8.0-106-generic",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 10.575,
+      "wall_min_s": 10.526,
+      "wall_max_s": 10.602,
+      "wall_stdev_s": 0.039,
+      "wall_all_s": [
+        10.526,
+        10.575,
+        10.602
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.826,
+        "btf_parse": 2.112,
+        "kallsyms": 0.807,
+        "isf_generate": 0.227,
+        "discovery_wave": 0.799,
+        "total": 9.187
+      }
+    },
+    {
+      "dump_id": "ubuntu-24.04_6.8.0-52-generic",
+      "ok": true,
+      "size_bytes": 8589376608,
+      "kernel_version": "6.8.0-106-generic",
+      "used_fallback": false,
+      "profile_selected": null,
+      "n": 3,
+      "wall_median_s": 13.722,
+      "wall_min_s": 13.715,
+      "wall_max_s": 13.739,
+      "wall_stdev_s": 0.012,
+      "wall_all_s": [
+        13.739,
+        13.715,
+        13.722
+      ],
+      "stage_medians_s": {
+        "btf_scan": 0.756,
+        "btf_parse": 0.494,
+        "kallsyms": 1.153,
+        "isf_generate": 0.377,
+        "discovery_wave": 2.793,
+        "total": 12.432
+      }
+    }
+  ],
+  "summary": {
+    "btf_path": {
+      "n_dumps": 17,
+      "median_s": 14.11,
+      "iqr_low_s": 11.68,
+      "iqr_high_s": 17.32,
+      "min_s": 7.13,
+      "max_s": 66.48
+    },
+    "fallback_path": {
+      "n_dumps": 3,
+      "median_s": 25.45,
+      "iqr_low_s": 24.67,
+      "iqr_high_s": 157.61,
+      "min_s": 23.88,
+      "max_s": 289.77
+    }
+  }
+}

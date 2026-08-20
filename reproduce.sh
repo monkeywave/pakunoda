@@ -7,12 +7,28 @@
 # Usage:
 #   ./reproduce.sh           # Fast mode: uses pre-trained models (~7 min)
 #   ./reproduce.sh --full    # Full mode: retrains from scratch (~10h)
+#   ./reproduce.sh bench     # Bench mode: times extraction only (no CV, no
+#                            # tables, no golden diff) and compares against
+#                            # the committed experiments/tier1_results/pub/
+#                            # timing.json baseline. Report-only: hardware
+#                            # differences never fail this mode.
 #
 # Environment:
 #   PYTHONHASHSEED=0 (set automatically)
 #   OPENBLAS_NUM_THREADS=1 (set automatically)
+#   PAKUNODA_DUMPS_DIR          bench mode: dumps directory
+#                               (default: experiments/dumps/acquired)
+#   PAKUNODA_BENCH_ITERATIONS   bench mode: timed iterations per dump
+#                               (default: 2 -- a reviewer smoke run, not a
+#                               publication-quality distribution)
+#   PAKUNODA_BENCH_SCRATCH      bench mode: scratch dir for extraction
+#                               outputs (default: /tmp/pakunoda_bench_scratch)
+#   PAKUNODA_BENCH_EXE          bench mode: pakunoda executable to benchmark,
+#                               honoured directly by benchmark_timing.py
+#                               (default: env/bin/pakunoda if present, else
+#                               plain "pakunoda" resolved from PATH)
 #
-# Exit: 0 on PASS, 1 on FAIL
+# Exit: 0 on PASS, 1 on FAIL (bench mode always exits 0 on a successful run)
 
 set -euo pipefail
 
@@ -39,6 +55,55 @@ echo "Mode:      ${MODE}"
 echo "Results:   ${RESULTS_DIR}"
 echo "Golden:    ${GOLDEN_REF}"
 echo ""
+
+# ── Bench mode: timing only, no CV/tables/golden-diff ──────────────────
+# Runs experiments/benchmark_timing.py and compares it against the committed
+# baseline via --compare-to, then exits. Does not touch the CV pipeline,
+# table generation, or the golden diff at all -- those are unrelated to a
+# timing claim and this mode must stay cheap enough for a reviewer to run.
+if [[ "${MODE}" == "bench" ]]; then
+    echo "[bench] Running timing benchmark only (no CV, no tables, no golden diff)..."
+
+    # Dumps ship via Zenodo, not git (see docker/golden/ and the paper's data
+    # availability statement), so a reviewer's checkout will not have them at
+    # the default path; let PAKUNODA_DUMPS_DIR override it.
+    BENCH_DUMPS_DIR="${PAKUNODA_DUMPS_DIR:-${SCRIPT_DIR}/experiments/dumps/acquired}"
+    # The paper's own sweep uses --iterations 5 for a tight distribution; a
+    # reviewer smoke run only needs enough repeats for a stable median
+    # without an hours-long commitment, so default low and let them raise it.
+    BENCH_ITERATIONS="${PAKUNODA_BENCH_ITERATIONS:-2}"
+    BENCH_SCRATCH="${PAKUNODA_BENCH_SCRATCH:-/tmp/pakunoda_bench_scratch}"
+    # Never write to the committed reference file: that is the paper's
+    # recorded baseline, and a reviewer's run must not clobber it.
+    BENCH_OUTPUT="/tmp/pakunoda_bench_timing.json"
+    BENCH_BASELINE="${RESULTS_DIR}/pub/timing.json"
+
+    echo "  Dumps:      ${BENCH_DUMPS_DIR}"
+    echo "  Iterations: ${BENCH_ITERATIONS}"
+    echo "  Output:     ${BENCH_OUTPUT} (scratch; the committed baseline is untouched)"
+
+    # benchmark_timing.py resolves the executable itself (--exe, then
+    # $PAKUNODA_BENCH_EXE, then env/bin/pakunoda, then PATH) and logs which
+    # one it picked to stderr, so this script no longer needs to know it.
+    # _load_baseline() already degrades a missing/unreadable baseline to a
+    # printed notice and a skipped comparison, so passing --compare-to
+    # unconditionally is safe even when no baseline is committed.
+    if [[ -f "${BENCH_BASELINE}" ]]; then
+        echo "  Baseline:   ${BENCH_BASELINE}"
+    else
+        echo "  NOTE: no committed baseline at ${BENCH_BASELINE}; skipping comparison."
+    fi
+    python3 "${SCRIPT_DIR}/experiments/benchmark_timing.py" \
+        --dumps-dir "${BENCH_DUMPS_DIR}" \
+        --iterations "${BENCH_ITERATIONS}" \
+        --output "${BENCH_OUTPUT}" \
+        --scratch "${BENCH_SCRATCH}" \
+        --compare-to "${BENCH_BASELINE}"
+
+    echo ""
+    echo "=== REPRODUCE (bench): DONE ==="
+    exit 0
+fi
 
 # ── Timeout ─────────────────────────────────────────────────────────
 # Fast mode: 25 min (pre-trained models, just re-score + tables)

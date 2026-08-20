@@ -24,12 +24,21 @@ one run quoted alongside a distribution measured separately.
 Usage:
     python3 experiments/benchmark_timing.py --dumps-dir experiments/dumps/acquired \
         --iterations 5 --output experiments/tier1_results/pub/timing.json
+
+    Add ``--compare-to <baseline.json>`` to print a report-only per-dump
+    comparison against a previous run (e.g. the committed reference record)
+    after writing this run's own output.
+
+    The executable to benchmark is resolved by ``_resolve_exe``: an explicit
+    ``--exe``, then ``$PAKUNODA_BENCH_EXE``, then ``env/bin/pakunoda`` next to
+    this repo checkout if it exists, then plain ``pakunoda`` from ``PATH``.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import statistics
 import subprocess
@@ -175,6 +184,205 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _run_short(cmd: list[str]) -> str | None:
+    """Run *cmd*, returning stripped stdout, or ``None`` on any failure.
+
+    A short, never-raising subprocess wrapper used by the ``sysctl`` probe
+    (``_sysctl``): a missing binary, a permission error, or a hang degrades
+    to a fallback value instead of raising. This backs the paper's hardware
+    statement, and a benchmark run that dies after 1-2 hours because a
+    ``sysctl`` was missing would be a disaster.
+    """
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=5, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() or None
+
+
+def _sysctl(name: str) -> str | None:
+    """``sysctl -n <name>``, or ``None`` if it fails or this is not macOS."""
+    return _run_short(["sysctl", "-n", name])
+
+
+def _proc_field(path: str, *keys: str) -> str | None:
+    """First ``key: value`` line in *path* whose key matches one of *keys*."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key.strip() in keys:
+            return value.strip() or None
+    return None
+
+
+def _proc_meminfo_bytes() -> int | None:
+    """``MemTotal`` from ``/proc/meminfo``, converted from kB to bytes."""
+    raw = _proc_field("/proc/meminfo", "MemTotal")
+    fields = raw.split() if raw else []
+    return int(fields[0]) * 1024 if fields and fields[0].isdigit() else None
+
+
+def _describe_platform_macos() -> dict[str, Any]:
+    """CPU/RAM identity via ``sysctl``, the only reliable source on macOS."""
+    ncpu = _sysctl("hw.ncpu")
+    memsize = _sysctl("hw.memsize")
+    return {
+        "cpu_brand": _sysctl("machdep.cpu.brand_string"),
+        "machine_model": _sysctl("hw.model"),
+        "cpu_count": int(ncpu) if ncpu and ncpu.isdigit() else None,
+        "memory_bytes": int(memsize) if memsize and memsize.isdigit() else None,
+        "os_version": platform.mac_ver()[0] or None,
+    }
+
+
+def _describe_platform_linux() -> dict[str, Any]:
+    """CPU/RAM identity via ``/proc``, avoiding an ``lscpu`` dependency."""
+    cpu_brand = _proc_field("/proc/cpuinfo", "model name") or _proc_field(
+        "/proc/cpuinfo", "Hardware", "Model",
+    )
+    return {
+        "cpu_brand": cpu_brand,
+        "machine_model": None,
+        "cpu_count": None,
+        "memory_bytes": _proc_meminfo_bytes(),
+        "os_version": None,
+    }
+
+
+def _describe_platform() -> dict[str, Any]:
+    """The benchmark report's ``"platform"`` block.
+
+    Keeps every ``platform.*`` field the report already had and adds a real
+    CPU/RAM identification, so the paper's hardware sentence and this
+    reproducibility artifact cannot drift apart. Never raises: each
+    OS-specific probe swallows its own failures, and ``cpu_count`` falls back
+    to ``os.cpu_count()`` here if the OS-specific probe came up empty.
+    """
+    system = platform.system()
+    try:
+        if system == "Darwin":
+            extra = _describe_platform_macos()
+        elif system == "Linux":
+            extra = _describe_platform_linux()
+        else:
+            extra = {}
+    except Exception:
+        extra = {}
+
+    return {
+        "system": system,
+        "release": platform.release(),
+        "machine": platform.machine(),
+        "processor": platform.processor(),
+        "cpu_brand": extra.get("cpu_brand"),
+        "machine_model": extra.get("machine_model"),
+        "cpu_count": extra.get("cpu_count") or os.cpu_count(),
+        "memory_bytes": extra.get("memory_bytes"),
+        "os_version": extra.get("os_version"),
+    }
+
+
+def _load_baseline(path: Path) -> dict[str, Any] | None:
+    """Load a ``--compare-to`` baseline report, or ``None`` if that fails.
+
+    Comparison against a baseline is report-only -- see
+    ``_format_timing_comparison`` for why absolute wall-clock cannot be a
+    pass/fail gate across reviewer hardware. A missing, unreadable, or
+    malformed baseline is therefore a printed notice here, never an
+    exception, and the caller must not let it change the exit code.
+    """
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"--compare-to: could not read baseline {path}: {exc}", file=sys.stderr)
+        return None
+    if not isinstance(loaded, dict):
+        print(f"--compare-to: baseline {path} is not a JSON object, ignoring", file=sys.stderr)
+        return None
+    return loaded
+
+
+def _dump_rows_by_id(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Index a report's ``per_dump`` list by ``dump_id``, tolerating absence."""
+    rows = report.get("per_dump") or []
+    return {r["dump_id"]: r for r in rows if isinstance(r, dict) and "dump_id" in r}
+
+
+def _platform_summary(platform_block: Any) -> str:
+    """Compact one-line platform identity; tolerates missing/malformed input."""
+    p = platform_block if isinstance(platform_block, dict) else {}
+    bits = [p.get("system"), p.get("machine"), p.get("cpu_brand")]
+    return " / ".join(str(b) for b in bits if b) or "unknown"
+
+
+def _format_dump_row(dump_id: str, base: dict[str, Any] | None, cur: dict[str, Any] | None) -> str:
+    """One comparison line; falls back to explicit placeholders, never raises."""
+    if base is None:
+        return f"{dump_id:<40} {'--':>12} {'--':>12} {'--':>10}  only in current run"
+    if cur is None:
+        return f"{dump_id:<40} {'--':>12} {'--':>12} {'--':>10}  only in baseline"
+    bw, cw = base.get("wall_median_s"), cur.get("wall_median_s")
+    if not isinstance(bw, (int, float)) or not isinstance(cw, (int, float)):
+        return f"{dump_id:<40} {'n/a':>12} {'n/a':>12} {'--':>10}  no wall_median_s"
+    delta, ratio = cw - bw, (cw / bw if bw else float("nan"))
+    return f"{dump_id:<40} {bw:>12.3f} {cw:>12.3f} {delta:>+10.3f}  {ratio:.2f}x"
+
+
+def _format_timing_comparison(baseline: dict[str, Any], current: dict[str, Any]) -> str:
+    """Human-readable per-dump timing table for ``--compare-to``.
+
+    Pure and total: takes two report dicts, returns a string, does no I/O,
+    and never raises regardless of how incomplete either dict is. Carries no
+    pass/fail threshold on purpose -- absolute wall-clock varies with
+    reviewer hardware, so this is a table a human reads, not a gate a script
+    trips. Do not "helpfully" add one; see ``_load_baseline``.
+    """
+    base_rows, cur_rows = _dump_rows_by_id(baseline), _dump_rows_by_id(current)
+    lines = [
+        "",
+        "=== Timing comparison vs baseline (--compare-to) ===",
+        f"baseline platform: {_platform_summary(baseline.get('platform'))}",
+        f"current  platform: {_platform_summary(current.get('platform'))}",
+        "",
+        f"{'dump_id':<40} {'baseline_s':>12} {'current_s':>12} {'delta_s':>10}  ratio/note",
+    ]
+    for dump_id in sorted(set(base_rows) | set(cur_rows)):
+        lines.append(_format_dump_row(dump_id, base_rows.get(dump_id), cur_rows.get(dump_id)))
+    return "\n".join(lines)
+
+
+def _resolve_exe(explicit: str | None) -> str:
+    """Resolve the pakunoda executable to benchmark.
+
+    Precedence: an explicit ``--exe`` value, then ``$PAKUNODA_BENCH_EXE``,
+    then ``env/bin/pakunoda`` next to this repo checkout (derived from
+    ``__file__`` so it is correct regardless of the caller's cwd), then
+    plain ``"pakunoda"`` resolved from ``PATH``. This mirrors what the
+    reproducibility container actually has: the Dockerfile installs the
+    package with ``pip install -e ".[reproduce]"``, putting the entry point
+    on ``PATH`` as plain ``pakunoda``, and ``.dockerignore`` excludes
+    ``env/``, so ``env/bin/pakunoda`` never exists there.
+    """
+    if explicit:
+        return explicit
+
+    env_exe = os.environ.get("PAKUNODA_BENCH_EXE", "").strip()
+    if env_exe:
+        return env_exe
+
+    repo_root = Path(__file__).resolve().parent.parent
+    dev_venv_exe = repo_root / "env" / "bin" / "pakunoda"
+    if dev_venv_exe.is_file() and os.access(dev_venv_exe, os.X_OK):
+        return str(dev_venv_exe)
+
+    return "pakunoda"
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dumps-dir", type=Path, required=True)
@@ -182,11 +390,20 @@ def parse_args() -> argparse.Namespace:
                    help="Timed iterations per dump (a warm-up run is added and discarded)")
     p.add_argument("--output", type=Path,
                    default=Path("experiments/tier1_results/pub/timing.json"))
-    p.add_argument("--exe", default="env/bin/pakunoda")
+    p.add_argument("--exe", default=None,
+                   help="Executable to benchmark. Default resolution order: "
+                        "$PAKUNODA_BENCH_EXE, then env/bin/pakunoda next to "
+                        "this checkout if present, then plain 'pakunoda' "
+                        "from PATH (see _resolve_exe).")
     p.add_argument("--scratch", type=Path, default=Path("/tmp/pakunoda_timing"))
     p.add_argument("--cache-condition", choices=["warm", "cold"], default="warm",
                    help="Recorded in the output. 'cold' requires external cache "
                         "dropping (Linux/root); this script does not drop caches.")
+    p.add_argument("--compare-to", type=Path, default=None,
+                   help="Baseline timing.json to compare this run against. Prints "
+                        "a report-only per-dump table to stdout; never affects "
+                        "the exit code, even if the baseline is missing or "
+                        "malformed (see _load_baseline).")
     return p.parse_args()
 
 
@@ -202,20 +419,18 @@ def main() -> None:
         print(f"No dumps in {args.dumps_dir}", file=sys.stderr)
         sys.exit(1)
 
+    exe = _resolve_exe(args.exe)
     print(f"Timing {len(dumps)} dump(s), {args.iterations} iteration(s) each "
-          f"(+1 discarded warm-up), cache={args.cache_condition}", file=sys.stderr)
+          f"(+1 discarded warm-up), cache={args.cache_condition}, exe={exe}",
+          file=sys.stderr)
 
-    rows = benchmark(args.exe, dumps, args.iterations, args.scratch)
+    rows = benchmark(exe, dumps, args.iterations, args.scratch)
     report = {
+        "exe": exe,
         "cache_condition": args.cache_condition,
         "iterations_per_dump": args.iterations,
         "warmup_runs_discarded": 1,
-        "platform": {
-            "system": platform.system(),
-            "release": platform.release(),
-            "machine": platform.machine(),
-            "processor": platform.processor(),
-        },
+        "platform": _describe_platform(),
         "note": (
             "Warm-cache timings: the image is already resident in the page "
             "cache, so these isolate compute cost from storage latency. They "
@@ -231,6 +446,11 @@ def main() -> None:
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"\nWrote {args.output}", file=sys.stderr)
     print(json.dumps(report["summary"], indent=2))
+
+    if args.compare_to is not None:
+        baseline = _load_baseline(args.compare_to)
+        if baseline is not None:
+            print(_format_timing_comparison(baseline, report))
 
 
 if __name__ == "__main__":
