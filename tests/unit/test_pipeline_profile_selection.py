@@ -359,6 +359,91 @@ class TestExtractAndDeshiftKallsyms:
 
 
 # ------------------------------------------------------------------
+# _inject_live_kallsyms timing (R57 residual)
+# ------------------------------------------------------------------
+
+
+class TestInjectLiveKallsymsTiming:
+    """The no-BTF kallsyms scan used to burn 256s on failure with zero trace
+    in the timing report, because nothing wrapped the call in a timer."""
+
+    def test_records_timing_on_success(self) -> None:
+        dump = MagicMock()
+        arch = MagicMock()
+        config = PakunodaConfig()
+        result = _StubResult(scan_results=[])
+        isf_dict: dict[str, Any] = {"symbols": {}}
+        live_syms = {"_stext": 0xFFFF_1000}
+
+        with patch(
+            "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+            return_value=(live_syms, 0x1000),
+        ):
+            syms, shift = _ps._inject_live_kallsyms(
+                dump, arch, config, result, isf_dict,
+            )
+
+        assert syms == live_syms
+        assert shift == 0x1000
+        assert "no_btf_live_kallsyms" in result.timings
+        assert result.timings["no_btf_live_kallsyms"] >= 0.0
+
+    def test_records_timing_even_when_extraction_raises(self) -> None:
+        """The R57 scenario itself: a failing scan must still be attributable.
+
+        This is the test that actually protects against the regression --
+        256s spent inside a kallsyms scan that returned nothing, invisible in
+        the timing report because the exception path recorded no timing at
+        all. It fails if the timer is ever moved back inside the try block's
+        happy path only.
+        """
+        dump = MagicMock()
+        arch = MagicMock()
+        config = PakunodaConfig()
+        result = _StubResult(scan_results=[])
+        isf_dict: dict[str, Any] = {"symbols": {}}
+
+        with patch(
+            "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+            side_effect=RuntimeError("scan failed"),
+        ):
+            syms, shift = _ps._inject_live_kallsyms(
+                dump, arch, config, result, isf_dict,
+            )
+
+        assert syms == {}
+        assert shift == 0
+        assert "no_btf_live_kallsyms" in result.timings
+        assert result.timings["no_btf_live_kallsyms"] >= 0.0
+
+    def test_tail_errors_propagate_and_are_still_timed(self) -> None:
+        """The inner except stays narrow: it must not swallow an error raised by
+        the symbol-replacement tail, only by the kallsyms scan itself."""
+        dump = MagicMock()
+        arch = MagicMock()
+        config = PakunodaConfig()
+        result = _StubResult(scan_results=[])
+        isf_dict: dict[str, Any] = {"symbols": {}}
+        live_syms = {"_stext": 0xFFFF_1000}
+
+        with (
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=(live_syms, 0x1000),
+            ),
+            patch(
+                "pakunoda.profile_selector.get_symbol_type",
+                side_effect=RuntimeError("tail failure"),
+            ),
+        ):
+            with pytest.raises(RuntimeError, match="tail failure"):
+                _ps._inject_live_kallsyms(dump, arch, config, result, isf_dict)
+
+        assert "no_btf_live_kallsyms" in result.timings
+        assert result.timings["no_btf_live_kallsyms"] >= 0.0
+
+
+# ------------------------------------------------------------------
 # select_closest_profile
 # ------------------------------------------------------------------
 

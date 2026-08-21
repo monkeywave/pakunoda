@@ -560,32 +560,41 @@ def _inject_live_kallsyms(
         if sr.scanner_name == "linux_banner"
     ]
     reports: list[DeshiftReport] = []
+    t0 = time.monotonic()
     try:
-        syms, kaslr_shift = extract_and_deshift_kallsyms(
-            dump, arch, config, banner_hints,
-            kernel_version=getattr(result, "kernel_version", "") or "",
-            report_sink=reports,
-        )
-    except Exception as exc:
-        logger.warning("Kallsyms extraction in profile path failed: %s", exc)
-        return {}, 0
+        try:
+            syms, kaslr_shift = extract_and_deshift_kallsyms(
+                dump, arch, config, banner_hints,
+                kernel_version=getattr(result, "kernel_version", "") or "",
+                report_sink=reports,
+            )
+        except Exception as exc:
+            logger.warning("Kallsyms extraction in profile path failed: %s", exc)
+            return {}, 0
 
-    # This path has no later layout check of its own, so it reports the
-    # anomalies the de-shift found.
-    if reports:
-        apply_report(result, reports[0], report_anomalies=True)
+        # This path has no later layout check of its own, so it reports the
+        # anomalies the de-shift found.
+        if reports:
+            apply_report(result, reports[0], report_anomalies=True)
 
-    if syms:
-        isf_dict["symbols"] = {
-            name: {"address": addr, "type": get_symbol_type(name)}
-            for name, addr in syms.items()
-        }
-        logger.info(
-            "No-BTF profile: %d live kallsyms symbols injected "
-            "(replacing profile addresses)",
-            len(syms),
-        )
-    return syms, kaslr_shift
+        if syms:
+            isf_dict["symbols"] = {
+                name: {"address": addr, "type": get_symbol_type(name)}
+                for name, addr in syms.items()
+            }
+            logger.info(
+                "No-BTF profile: %d live kallsyms symbols injected "
+                "(replacing profile addresses)",
+                len(syms),
+            )
+        return syms, kaslr_shift
+    finally:
+        # Covers both returns and the symbol-replacement tail: the scenario this
+        # timer exists for was a 256 s scan that FAILED and returned ({}, 0),
+        # and the tail runs get_symbol_type over every recovered symbol (85,426
+        # on the pre-BTF dump). The inner except stays narrow on purpose so it
+        # cannot swallow errors from that tail.
+        result.timings["no_btf_live_kallsyms"] = time.monotonic() - t0
 
 
 def _banner_phys(result: Any) -> int | None:
