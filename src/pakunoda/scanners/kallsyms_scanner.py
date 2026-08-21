@@ -1655,19 +1655,42 @@ class KallsymsScanner(Scanner):
                             candidate_rb, "backward_stored_relative_base", "runtime"
                         )
 
+        # Both absolute strategies below sample the same middle window of
+        # `num_syms` entries (see `_mid_sample_window`'s docstring for why
+        # the middle, not the head); compute it once and reuse it. `num_syms`
+        # is a parameter and is not reassigned anywhere in this method, so
+        # the window is identical for both branches.
+        abs_start, abs_count = self._mid_sample_window(num_syms)
+
         # Try absolute u64 format (pre-4.6 kernels, no BASE_RELATIVE)
         if pointer_size == 8:
             abs64_table_size = num_syms * 8
             abs64_table_start = num_syms_offset - abs64_table_size
             if abs64_table_start >= 0:
+                # Sample the middle, not the head: pre-4.6 x86_64 SMP kernels
+                # built with CONFIG_KALLSYMS_ABSOLUTE_PERCPU pack a run of
+                # small, positive percpu addresses ahead of the real kernel
+                # VAs, so head-sampling sees nothing but percpu entries and
+                # rejects a table that is otherwise almost entirely valid.
                 if self._check_address_format(
-                    data, abs64_table_start, sample_count, endian,
+                    data, abs64_table_start, abs_count, endian,
                     "Q", 8, lambda v: v >= va_min,
+                    start_index=abs_start,
                 ):
+                    # No post-decode validation needed here: the mid-window
+                    # check above already ran over the exact values this
+                    # returns. For an absolute format the decoded value
+                    # *is* the sampled value (no base arithmetic), and the
+                    # `abs64_table_start >= 0` guard means
+                    # `abs64_table_start + num_syms * 8 == num_syms_offset
+                    # <= len(data)`, so `_read_typed_array` reads the full,
+                    # untruncated table -- the same `num_syms`-length array
+                    # `_check_address_format` just sampled.
+                    resolved = self._read_typed_array(
+                        data, abs64_table_start, num_syms, endian, "Q", 8
+                    )
                     return (
-                        self._read_typed_array(
-                            data, abs64_table_start, num_syms, endian, "Q", 8
-                        ),
+                        resolved,
                         ResolvedBase(None, "backward_absolute_u64", "runtime"),
                     )
 
@@ -1676,14 +1699,22 @@ class KallsymsScanner(Scanner):
         abs32_table_start = num_syms_offset - abs32_table_size
         if abs32_table_start >= 0:
             va_min_32 = va_min if pointer_size == 4 else _KERNEL_VA_MIN_32
+            # Same ABSOLUTE_PERCPU rationale as the abs64 branch above:
+            # sample the middle so a percpu-headed table is not rejected.
             if self._check_address_format(
-                data, abs32_table_start, sample_count, endian,
+                data, abs32_table_start, abs_count, endian,
                 "I", 4, lambda v: v >= va_min_32,
+                start_index=abs_start,
             ):
+                # See the abs64 branch above: the mid-window check just ran
+                # over these same values, and the `abs32_table_start >= 0`
+                # guard means the table read below is the full, untruncated
+                # `num_syms`-length array, not a shorter one.
+                resolved = self._read_typed_array(
+                    data, abs32_table_start, num_syms, endian, "I", 4
+                )
                 return (
-                    self._read_typed_array(
-                        data, abs32_table_start, num_syms, endian, "I", 4
-                    ),
+                    resolved,
                     ResolvedBase(None, "backward_absolute_u32", "runtime"),
                 )
 
@@ -1952,20 +1983,31 @@ class KallsymsScanner(Scanner):
     # ------------------------------------------------------------------
 
     @staticmethod
+    def _mid_sample_window(n: int, cap: int = 32) -> tuple[int, int]:
+        """Return `(start_index, count)` for a sample window centered on `n`.
+
+        Centering on the middle rather than the head matters wherever a
+        table's head is not representative of the whole: on x86_64 with
+        CONFIG_KALLSYMS_ABSOLUTE_PERCPU, the first few hundred entries are
+        percpu symbols with small positive addresses that would fail a
+        kernel-VA check even though the table is otherwise valid.
+        """
+        mid = n // 2
+        count = min(cap, n)
+        start = max(0, mid - count // 2)
+        return start, count
+
+    @staticmethod
     def _mostly_in_kernel(resolved: list[int], va_min: int) -> bool:
         """Return True if a mid-array sample of *resolved* lands in kernel VA space.
 
-        Samples the middle rather than the head because on x86_64 with
-        ABSOLUTE_PERCPU the first few hundred entries are percpu symbols with
-        small positive addresses that would fail the test spuriously.
+        Samples the middle rather than the head; see `_mid_sample_window`.
 
         This is a sanity check on the *offsets*, not on the base: on ARM64
         every link-base candidate is itself a kernel VA, so any of them passes.
         Discriminating between bases is `_is_acceptable_base`'s job.
         """
-        mid = len(resolved) // 2
-        sample_n = min(32, len(resolved))
-        sample_start = max(0, mid - sample_n // 2)
+        sample_start, sample_n = KallsymsScanner._mid_sample_window(len(resolved))
         sample = resolved[sample_start:sample_start + sample_n]
         return sum(1 for a in sample if a >= va_min) >= sample_n * 3 // 4
 
@@ -1974,13 +2016,20 @@ class KallsymsScanner(Scanner):
         data: bytes, table_start: int, sample_count: int, endian: str,
         fmt_char: str, elem_size: int,
         predicate: Callable[[int], bool],
+        start_index: int = 0,
     ) -> bool:
-        """Check if sampled values match the given address format predicate."""
-        if table_start + sample_count * elem_size > len(data):
+        """Check if sampled values match the given address format predicate.
+
+        Sampling begins at `table_start + start_index * elem_size`, so a
+        caller can validate a window elsewhere than the head (see
+        `_mid_sample_window`) without shifting `table_start` itself.
+        """
+        window_start = table_start + start_index * elem_size
+        if window_start + sample_count * elem_size > len(data):
             return False
         plausible = 0
         for i in range(sample_count):
-            val = struct.unpack_from(f"{endian}{fmt_char}", data, table_start + i * elem_size)[0]
+            val = struct.unpack_from(f"{endian}{fmt_char}", data, window_start + i * elem_size)[0]
             if predicate(val):
                 plausible += 1
         return plausible >= sample_count * 3 // 4
