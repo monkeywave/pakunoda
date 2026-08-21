@@ -11,15 +11,21 @@ an uncaught exception there would discard the whole run.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import subprocess
-    from pathlib import Path
 
     import pytest
 
 import benchmark_timing
+
+#: Matches ``result.timings["some_key"]`` / ``self.timings["some_key"]``, i.e.
+#: any ``timings["<key>"]`` subscript, regardless of the attribute it hangs
+#: off of.
+_TIMINGS_KEY_RE = re.compile(r'timings\["([a-z0-9_]+)"\]')
 
 REQUIRED_PLATFORM_KEYS = (
     "system",
@@ -36,11 +42,97 @@ REQUIRED_PLATFORM_KEYS = (
 def test_stage_order_includes_no_btf_live_kallsyms() -> None:
     """R57 residual: this stage's timer must actually reach the timing report.
 
-    STAGE_ORDER is a filter -- a key not listed here never reaches the
-    per-dump ``stage_medians_s`` output, no matter what the pipeline records
-    into ``result.timings``.
+    Partly redundant with ``test_stage_order_matches_every_pipeline_timing_key``
+    below (R61): STAGE_ORDER is now an ordering key, not a gate, so this
+    specific key no longer needs a dedicated test to reach the report -- but
+    it is kept because it pins the original regression by name.
     """
     assert "no_btf_live_kallsyms" in benchmark_timing.STAGE_ORDER
+
+
+# ── R61: STAGE_ORDER must order, never gate ─────────────────────────────────
+#
+# R61 found that STAGE_ORDER was being used as a *filter* at the
+# stage_medians_s call site: a key the pipeline actually recorded into
+# ``result.timings`` but that STAGE_ORDER did not list (``vmcoreinfo``,
+# ``system_map``) was silently dropped from the report, and that omission
+# reached the paper. The fix makes STAGE_ORDER purely an ordering key; the
+# tests below pin that property so it cannot regress silently again.
+
+
+def test_stage_order_matches_every_pipeline_timing_key() -> None:
+    """Every ``result.timings["<key>"]`` key assigned under ``src/pakunoda/``
+    must appear in STAGE_ORDER.
+
+    This is the durable part of the R61 fix: if a future timer is added to
+    the pipeline without touching this file, this test fails and names the
+    missing key, instead of the key silently reaching the report unordered
+    (harmless) or -- pre-fix -- being silently dropped (the actual bug).
+    """
+    repo_root = Path(__file__).resolve().parents[3]
+    src_dir = repo_root / "src" / "pakunoda"
+    assert src_dir.is_dir(), f"expected {src_dir} to exist"
+
+    found_keys: set[str] = set()
+    for path in src_dir.rglob("*.py"):
+        found_keys.update(_TIMINGS_KEY_RE.findall(path.read_text(encoding="utf-8")))
+
+    # A regex that silently matches nothing is worse than no test: it would
+    # pass vacuously forever, including if the pattern itself ever drifted
+    # out of sync with the source (e.g. after a rename to `.timing[...]`).
+    assert found_keys, (
+        "no `timings[\"...\"]` assignments found under src/pakunoda/ -- "
+        "the scan regex is broken, not the pipeline"
+    )
+
+    missing = found_keys - set(benchmark_timing.STAGE_ORDER)
+    assert not missing, (
+        f"stage(s) {sorted(missing)} are recorded into result.timings under "
+        "src/pakunoda/ but missing from STAGE_ORDER in benchmark_timing.py"
+    )
+
+
+def test_unknown_observed_stage_still_reaches_the_report() -> None:
+    """A stage key absent from STAGE_ORDER must still reach ``stage_medians_s``.
+
+    Pins the anti-silent-drop property directly: this is exactly the failure
+    mode R61 found (vmcoreinfo/system_map dropped because STAGE_ORDER was
+    used as a filter), reproduced here with a synthetic key so the test does
+    not depend on which real stages happen to be listed.
+    """
+    runs = [
+        {"stages": {"btf_scan": 1.0, "totally_new_stage": 5.0}},
+        {"stages": {"btf_scan": 2.0, "totally_new_stage": 7.0}},
+    ]
+
+    stage_medians = benchmark_timing._stage_medians(runs)
+
+    assert "totally_new_stage" in stage_medians
+    assert stage_medians["totally_new_stage"] == 6.0
+    assert stage_medians["btf_scan"] == 1.5
+
+
+def test_stage_medians_orders_known_stages_by_stage_order_then_unknowns() -> None:
+    """Known stages come out in STAGE_ORDER order; unknown stages follow, sorted."""
+    runs = [
+        {
+            "stages": {
+                "total": 9.0,
+                "btf_scan": 1.0,
+                "zebra_stage": 3.0,
+                "kallsyms": 2.0,
+                "apple_stage": 4.0,
+            },
+        },
+    ]
+
+    stage_medians = benchmark_timing._stage_medians(runs)
+
+    # dicts preserve insertion order in Python 3.7+, and _stage_medians must
+    # insert in STAGE_ORDER order for known keys, then unknowns sorted.
+    assert list(stage_medians) == [
+        "btf_scan", "kallsyms", "total", "apple_stage", "zebra_stage",
+    ]
 
 
 def test_describe_platform_has_all_required_keys() -> None:

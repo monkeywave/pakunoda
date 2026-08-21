@@ -47,16 +47,59 @@ import time
 from pathlib import Path
 from typing import Any
 
-#: Stage keys the pipeline actually records (``result.timings``), in pipeline
-#: order. Verified against ``timings[...]`` assignments in ``pipeline.py`` and
-#: ``profile_selector.py`` -- the paper's "banner scan" line corresponds to
-#: ``btf_scan``, and there is no separate banner stage to quote.
+#: Stage keys the pipeline records into ``result.timings``, in true pipeline
+#: execution order. This tuple orders the report's ``stage_medians_s`` -- it
+#: does NOT gate it (see the consumer in ``benchmark``, which emits every
+#: observed key). ``discovery_wave`` *is* the banner scan: ``pipeline.py``
+#: documents ``_discovery_wave`` as "banner + DTB + arch detection". The
+#: ``no_btf_*`` trio is the mutually-exclusive fallback branch taken when
+#: ``btf_scan`` finds nothing (executed by ``profile_selector.py``), not a
+#: step that runs alongside the BTF path. The three ``research_*`` keys only
+#: appear when research mode is enabled, which this harness never does (it
+#: invokes ``extract ... --json`` with no research flag) -- they are listed
+#: here for ordering completeness, not because a run is expected to produce
+#: them.
 STAGE_ORDER = (
-    "btf_scan", "btf_parse", "kallsyms", "isf_generate",
+    "discovery_wave",
+    "research_accelerate",
+    "btf_scan",
     "no_btf_init_task", "no_btf_profile_select", "no_btf_live_kallsyms",
-    "data_symbol_synthesis", "init_task_synthesis", "ws8_structural_recovery",
-    "discovery_wave", "total",
+    "btf_parse",
+    "research_mode_c",
+    "kallsyms",
+    "vmcoreinfo",
+    "research",
+    "init_task_synthesis",
+    "data_symbol_synthesis",
+    "system_map",
+    "isf_generate",
+    "ws8_structural_recovery",
+    "total",
 )
+
+
+def _stage_order_key(stage: str) -> tuple[int, str]:
+    """Sort key: known stages by their ``STAGE_ORDER`` position, then unknowns
+    alphabetically after all known ones."""
+    if stage in STAGE_ORDER:
+        return (STAGE_ORDER.index(stage), stage)
+    return (len(STAGE_ORDER), stage)
+
+
+def _stage_medians(runs: list[dict[str, Any]]) -> dict[str, float]:
+    """Median per stage across *runs*, for every stage key actually observed.
+
+    Unlike a filter over ``STAGE_ORDER``, this never drops a stage the
+    pipeline reported: a timer added to ``src/`` without touching this file
+    still reaches the report, merely ordered after the known stages instead
+    of appearing here by name.
+    """
+    observed = {stage for r in runs for stage in r["stages"]}
+    stage_medians = {}
+    for stage in sorted(observed, key=_stage_order_key):
+        vals = [r["stages"][stage] for r in runs if stage in r["stages"]]
+        stage_medians[stage] = round(statistics.median(vals), 3)
+    return stage_medians
 
 
 def _quantile(values: list[float], q: float) -> float:
@@ -138,11 +181,7 @@ def benchmark(
             continue
 
         walls = [r["wall_s"] for r in runs]
-        stage_medians = {}
-        for stage in STAGE_ORDER:
-            vals = [r["stages"][stage] for r in runs if stage in r["stages"]]
-            if vals:
-                stage_medians[stage] = round(statistics.median(vals), 3)
+        stage_medians = _stage_medians(runs)
 
         rows.append({
             "dump_id": name,

@@ -389,13 +389,10 @@ class TestInjectLiveKallsymsTiming:
         assert result.timings["no_btf_live_kallsyms"] >= 0.0
 
     def test_records_timing_even_when_extraction_raises(self) -> None:
-        """The R57 scenario itself: a failing scan must still be attributable.
+        """Pins the exception path specifically: the timer lives in ``finally``.
 
-        This is the test that actually protects against the regression --
-        256s spent inside a kallsyms scan that returned nothing, invisible in
-        the timing report because the exception path recorded no timing at
-        all. It fails if the timer is ever moved back inside the try block's
-        happy path only.
+        Fails if the timer is ever moved into the happy path only -- which is
+        precisely what made the incident in the class docstring invisible.
         """
         dump = MagicMock()
         arch = MagicMock()
