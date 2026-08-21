@@ -267,6 +267,7 @@ paper/
 
 # Superseded plugin-coverage runs; keep only what the paper and
 # run_gt_ablation.py depend on
+!experiments/tier1_results/pub/timing.json
 experiments/plugin_coverage_results/*/
 !experiments/plugin_coverage_results/gt_v2/
 !experiments/plugin_coverage_results/pakunoda_final10/

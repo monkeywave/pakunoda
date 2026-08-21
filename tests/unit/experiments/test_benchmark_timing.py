@@ -33,6 +33,16 @@ REQUIRED_PLATFORM_KEYS = (
 )
 
 
+def test_stage_order_includes_no_btf_live_kallsyms() -> None:
+    """R57 residual: this stage's timer must actually reach the timing report.
+
+    STAGE_ORDER is a filter -- a key not listed here never reaches the
+    per-dump ``stage_medians_s`` output, no matter what the pipeline records
+    into ``result.timings``.
+    """
+    assert "no_btf_live_kallsyms" in benchmark_timing.STAGE_ORDER
+
+
 def test_describe_platform_has_all_required_keys() -> None:
     """Every existing key survives, and all four new keys are present."""
     result = benchmark_timing._describe_platform()

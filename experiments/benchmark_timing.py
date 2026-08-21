@@ -53,7 +53,7 @@ from typing import Any
 #: ``btf_scan``, and there is no separate banner stage to quote.
 STAGE_ORDER = (
     "btf_scan", "btf_parse", "kallsyms", "isf_generate",
-    "no_btf_init_task", "no_btf_profile_select",
+    "no_btf_init_task", "no_btf_profile_select", "no_btf_live_kallsyms",
     "data_symbol_synthesis", "init_task_synthesis", "ws8_structural_recovery",
     "discovery_wave", "total",
 )
