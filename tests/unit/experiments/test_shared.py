@@ -22,6 +22,7 @@ from _shared import (
     get_isf_section,
     git_commit,
     ratio,
+    sanitize_path,
     tex_escape,
     utc_timestamp,
 )
@@ -253,3 +254,47 @@ class TestUnchangedHelpers:
 
     def test_utc_timestamp_is_aware_and_utc(self) -> None:
         assert utc_timestamp().endswith("+00:00")
+
+
+class TestSanitizePath:
+    """R63: generators write ``isf_path``/``dump_path``/``gt_path``/``pak_path``
+    into committed JSON, and those must never carry the author's home
+    directory in a double-blind artifact. ``benchmark_timing._display_exe``
+    (R62) already pinned this behaviour for one call site; this is the
+    generalised helper other generators are meant to delegate to.
+
+    Every path built here comes from ``Path(__file__)`` or ``Path.home()``,
+    never a hardcoded username or real absolute path, so these tests cannot
+    themselves become the leak they are testing for.
+    """
+
+    def test_a_relative_path_is_returned_unchanged(self) -> None:
+        assert (
+            sanitize_path("experiments/dumps/acquired/x.lime")
+            == "experiments/dumps/acquired/x.lime"
+        )
+
+    def test_an_in_repo_absolute_path_becomes_repo_relative(self) -> None:
+        """The order requirement: this must resolve to a repo-relative path,
+        not a ``~/...`` one, even though $HOME is a prefix of REPO_ROOT here."""
+        in_repo = Path(__file__).resolve()
+
+        assert sanitize_path(in_repo) == str(in_repo.relative_to(_shared.REPO_ROOT))
+
+    def test_a_home_path_outside_the_repo_becomes_tilde_relative(self) -> None:
+        under_home = Path.home() / "some_other_dir_not_the_repo" / "bin" / "pakunoda"
+
+        assert sanitize_path(under_home) == "~/some_other_dir_not_the_repo/bin/pakunoda"
+
+    def test_a_system_path_outside_home_and_repo_is_returned_unchanged(self) -> None:
+        assert sanitize_path("/usr/local/bin/pakunoda") == "/usr/local/bin/pakunoda"
+
+    def test_accepts_both_str_and_path_and_always_returns_str(self) -> None:
+        in_repo = Path(__file__).resolve()
+
+        as_str = sanitize_path(str(in_repo))
+        as_path = sanitize_path(in_repo)
+
+        assert as_str == as_path
+        assert isinstance(as_str, str)
+        assert isinstance(as_path, str)

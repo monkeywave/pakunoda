@@ -47,6 +47,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from _shared import sanitize_path
+
 #: Stage keys the pipeline records into ``result.timings``, in true pipeline
 #: execution order. This tuple orders the report's ``stage_medians_s`` -- it
 #: does NOT gate it (see the consumer in ``benchmark``, which emits every
@@ -430,25 +432,10 @@ def _display_exe(exe: str) -> str:
     ``timing.json`` is an anonymity break. This function is display-only: it
     never affects what gets executed (see ``_resolve_exe`` and the
     ``subprocess.run`` call site, which must keep using the real absolute
-    path regardless of cwd).
+    path regardless of cwd). Delegates to ``_shared.sanitize_path``, the
+    shared helper every path-recording generator uses (R63).
     """
-    path = Path(exe)
-    if not path.is_absolute():
-        return exe
-
-    repo_root = Path(__file__).resolve().parent.parent
-    try:
-        return str(path.relative_to(repo_root))
-    except ValueError:
-        pass
-
-    home = Path.home()
-    try:
-        return f"~/{path.relative_to(home)}"
-    except ValueError:
-        pass
-
-    return exe
+    return sanitize_path(exe)
 
 
 def parse_args() -> argparse.Namespace:

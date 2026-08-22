@@ -47,6 +47,40 @@ def sha256_file(path: Path, *, chunk_bytes: int = HASH_CHUNK_BYTES) -> str:
     return cached
 
 
+def sanitize_path(value: str | Path) -> str:
+    """Strip author-identifying path prefixes from a value that will be recorded or displayed.
+
+    This project targets a double-blind artifact submission: a path such as
+    ``/Users/<author>/.../env/bin/pakunoda`` written into a committed JSON
+    artifact (e.g. under the ``isf_path``, ``dump_path``, ``gt_path`` or
+    ``pak_path`` keys the experiment generators emit) is an anonymity break.
+    This function is for recorded/displayed values only -- never use its
+    return value to open a file or spawn a process; callers must keep using
+    the original, real path for I/O.
+
+    Order matters: an in-repo path is checked before a ``$HOME`` path, because
+    on a machine where ``$HOME`` is a prefix of the repo root, checking
+    ``$HOME`` first would render an in-repo path as a home-relative path
+    (``~/research/.../env/bin/pakunoda``) instead of the cleaner repo-relative
+    form (``env/bin/pakunoda``).
+    """
+    path = Path(value)
+    if not path.is_absolute():
+        return str(value)
+
+    try:
+        return str(path.relative_to(REPO_ROOT))
+    except ValueError:
+        pass
+
+    try:
+        return f"~/{path.relative_to(Path.home())}"
+    except ValueError:
+        pass
+
+    return str(value)
+
+
 def tex_escape(s: str) -> str:
     """Escape LaTeX special characters."""
     return s.replace("_", r"\_").replace("&", r"\&").replace("%", r"\%")
