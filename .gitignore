@@ -222,6 +222,15 @@ experiments/dumps/acquired/
 *.lime
 *.tex
 .tex
+
+# Editor/pipeline backup copies. `*.tex` above does not match a file whose
+# name *ends* in .bak (e.g. `cv.tex.pre-a2.bak`), so without these a backup
+# stays re-addable after it is untracked. Note gitignore never untracks an
+# already-tracked file -- these only take effect once `git rm --cached` has
+# removed it from the index.
+*.bak
+*.bak.json
+
 .lime
 experiments/dumps/*
 !experiments/dumps/acquire_dump.sh
