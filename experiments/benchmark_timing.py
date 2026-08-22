@@ -422,6 +422,35 @@ def _resolve_exe(explicit: str | None) -> str:
     return "pakunoda"
 
 
+def _display_exe(exe: str) -> str:
+    """Sanitize ``exe`` for display/recording so it never carries an author's home directory.
+
+    This project targets a double-blind artifact submission, so a path like
+    ``/Users/<author>/.../env/bin/pakunoda`` written into the committed
+    ``timing.json`` is an anonymity break. This function is display-only: it
+    never affects what gets executed (see ``_resolve_exe`` and the
+    ``subprocess.run`` call site, which must keep using the real absolute
+    path regardless of cwd).
+    """
+    path = Path(exe)
+    if not path.is_absolute():
+        return exe
+
+    repo_root = Path(__file__).resolve().parent.parent
+    try:
+        return str(path.relative_to(repo_root))
+    except ValueError:
+        pass
+
+    home = Path.home()
+    try:
+        return f"~/{path.relative_to(home)}"
+    except ValueError:
+        pass
+
+    return exe
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dumps-dir", type=Path, required=True)
@@ -459,13 +488,14 @@ def main() -> None:
         sys.exit(1)
 
     exe = _resolve_exe(args.exe)
+    exe_display = _display_exe(exe)
     print(f"Timing {len(dumps)} dump(s), {args.iterations} iteration(s) each "
-          f"(+1 discarded warm-up), cache={args.cache_condition}, exe={exe}",
+          f"(+1 discarded warm-up), cache={args.cache_condition}, exe={exe_display}",
           file=sys.stderr)
 
     rows = benchmark(exe, dumps, args.iterations, args.scratch)
     report = {
-        "exe": exe,
+        "exe": exe_display,
         "cache_condition": args.cache_condition,
         "iterations_per_dump": args.iterations,
         "warmup_runs_discarded": 1,

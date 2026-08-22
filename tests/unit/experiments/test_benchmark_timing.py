@@ -378,3 +378,67 @@ def test_resolve_exe_falls_back_to_path_when_nothing_else_resolves(
     )
 
     assert benchmark_timing._resolve_exe(None) == "pakunoda"
+
+
+# ── _display_exe (R62: double-blind artifact must not leak an author path) ──
+#
+# _resolve_exe returns an absolute path in the normal dev case
+# (env/bin/pakunoda next to the checkout), and that value used to be written
+# verbatim into the committed timing.json and printed to stderr -- both an
+# anonymity break for a double-blind submission. _display_exe sanitizes the
+# value for display/recording only; it must never be used for the actual
+# subprocess invocation (that stays on the untouched _resolve_exe result).
+
+
+def test_display_exe_leaves_relative_paths_unchanged() -> None:
+    """A relative input (e.g. bare "pakunoda" from PATH, or a relative --exe) is untouched."""
+    assert benchmark_timing._display_exe("pakunoda") == "pakunoda"
+    assert benchmark_timing._display_exe("./local/pakunoda") == "./local/pakunoda"
+
+
+def test_display_exe_collapses_in_repo_path_to_repo_relative() -> None:
+    """An absolute in-repo path (the dev default) becomes exactly env/bin/pakunoda."""
+    repo_root = Path(__file__).resolve().parents[3]
+    in_repo_exe = repo_root / "env" / "bin" / "pakunoda"
+
+    assert benchmark_timing._display_exe(str(in_repo_exe)) == "env/bin/pakunoda"
+
+
+def test_display_exe_collapses_in_home_path_to_tilde() -> None:
+    """A path under $HOME but outside the repo has the home prefix replaced by ~/."""
+    in_home_exe = Path.home() / "some_other_dir_not_the_repo" / "bin" / "pakunoda"
+
+    assert (
+        benchmark_timing._display_exe(str(in_home_exe))
+        == "~/some_other_dir_not_the_repo/bin/pakunoda"
+    )
+
+
+def test_display_exe_leaves_system_path_unchanged() -> None:
+    """A system path outside both the repo and $HOME carries no identity and is untouched."""
+    assert benchmark_timing._display_exe("/usr/local/bin/pakunoda") == "/usr/local/bin/pakunoda"
+
+
+def test_display_exe_pins_r62_no_home_leak_in_default_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R62: the default dev-venv resolution must never leak the author's home directory name."""
+    monkeypatch.delenv("PAKUNODA_BENCH_EXE", raising=False)
+    displayed = benchmark_timing._display_exe(benchmark_timing._resolve_exe(None))
+    assert Path.home().name not in displayed
+
+
+def test_committed_timing_json_artifact_has_no_author_home_path() -> None:
+    """R62: the committed benchmark artifact itself must not carry an author path.
+
+    Analogous to the STAGE_ORDER guard tests above, but guarding a data file
+    rather than a source-code invariant: whoever regenerates timing.json, the
+    result must still be safe for a double-blind artifact.
+    """
+    repo_root = Path(__file__).resolve().parents[3]
+    timing_json = repo_root / "experiments" / "tier1_results" / "pub" / "timing.json"
+    assert timing_json.is_file(), f"expected {timing_json} to exist"
+
+    text = timing_json.read_text(encoding="utf-8")
+    assert "/Users/" not in text
+    assert Path.home().name not in text
