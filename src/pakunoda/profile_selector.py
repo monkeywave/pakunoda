@@ -541,19 +541,26 @@ def stamp_banner_constant_data(
         ).decode("ascii")
 
 
-def _inject_live_kallsyms(
+#: Descriptor ``get_symbol_type`` returns for any name with no curated entry
+#: in ``KNOWN_SYMBOL_TYPES`` -- the "we know nothing about this one" marker
+#: that ``_apply_live_kallsyms`` treats as worse than a donor's own type.
+_VOID_TYPE: dict[str, Any] = {"kind": "base", "name": "void"}
+
+
+def _scan_live_kallsyms(
     dump: MemoryDump,
     arch: ArchDefinition | None,
     config: PakunodaConfig,
     result: Any,
-    isf_dict: dict[str, Any],
 ) -> tuple[dict[str, int], int]:
-    """Replace a donor profile's static symbols with the dump's own.
+    """Scan the dump for live kallsyms and de-shift KASLR.
 
-    Profile symbols carry addresses from the reference vmlinux they were built
-    from, which differ from the running kernel under KASLR or a different patch
-    level. Returns ``({}, 0)`` when extraction fails, leaving the donor's
-    symbols in place.
+    Split from ``_apply_live_kallsyms`` (R60) so the recovered symbol table
+    can serve as the kallsyms anchor for ``find_init_task_blind`` *before* a
+    donor profile has even been chosen -- ``disambiguate_init_task_candidates``
+    Rule 3 needs this table to avoid falling through to the lowest-VA guess
+    and flagging a false "container_host". Returns ``({}, 0)`` when
+    extraction fails.
     """
     banner_hints = [
         sr.offset for sr in result.scan_results
@@ -577,24 +584,89 @@ def _inject_live_kallsyms(
         if reports:
             apply_report(result, reports[0], report_anomalies=True)
 
-        if syms:
-            isf_dict["symbols"] = {
-                name: {"address": addr, "type": get_symbol_type(name)}
-                for name, addr in syms.items()
-            }
-            logger.info(
-                "No-BTF profile: %d live kallsyms symbols injected "
-                "(replacing profile addresses)",
-                len(syms),
-            )
         return syms, kaslr_shift
     finally:
-        # Covers both returns and the symbol-replacement tail: the scenario this
-        # timer exists for was a 256 s scan that FAILED and returned ({}, 0),
-        # and the tail runs get_symbol_type over every recovered symbol (85,426
-        # on the pre-BTF dump). The inner except stays narrow on purpose so it
-        # cannot swallow errors from that tail.
+        # Covers both the failure return above and the success path below it:
+        # the scenario this timer exists for was a 256 s scan that FAILED and
+        # returned ({}, 0) with zero trace in the timing report. The inner
+        # except stays narrow on purpose (it wraps only the extraction call)
+        # so it cannot swallow an error raised by apply_report or by a caller
+        # further down the chain.
         result.timings["no_btf_live_kallsyms"] = time.monotonic() - t0
+
+
+def _apply_live_kallsyms(
+    isf_dict: dict[str, Any],
+    syms: dict[str, int],
+    result: Any,
+) -> None:
+    """Replace a donor profile's static symbols with the dump's own.
+
+    Profile symbols carry addresses from the reference vmlinux they were built
+    from, which differ from the running kernel under KASLR or a different patch
+    level. Mutates ``isf_dict`` in place; leaves the donor's symbols untouched
+    when ``syms`` is empty (extraction failed upstream, in
+    ``_scan_live_kallsyms``).
+
+    Keeps the donor's own dwarf2json type for a name when it is more
+    informative than the curated map: dwarf2json types most kallsyms entries
+    (mostly function symbols) as ``void``, while ``KNOWN_SYMBOL_TYPES`` only
+    has real types for ~32 Vol3-critical names. Preferring a non-void donor
+    type and falling back to the curated map for everything else is strictly
+    more informative than either source alone.
+
+    Only the donor's ``type`` field is copied, never the whole entry: a donor
+    entry may carry ``constant_data`` from the donor kernel (notably
+    ``linux_banner``), and shipping the wrong kernel's banner bytes would be a
+    correctness regression. ``stamp_banner_constant_data`` re-stamps
+    ``linux_banner`` afterwards, but nothing re-stamps any other symbol.
+
+    The emitted key set is exactly ``syms.keys()``, never the donor's: a
+    donor-only name re-added here would carry the donor's stale address,
+    which is exactly the defect this live-kallsyms replacement exists to fix.
+    """
+    if not syms:
+        return
+
+    donor_symbols = isf_dict.get("symbols", {})
+    new_symbols: dict[str, Any] = {}
+    for name, addr in syms.items():
+        donor_type = donor_symbols.get(name, {}).get("type")
+        symbol_type = (
+            donor_type
+            if donor_type is not None and donor_type != _VOID_TYPE
+            else get_symbol_type(name)
+        )
+        new_symbols[name] = {"address": addr, "type": symbol_type}
+    isf_dict["symbols"] = new_symbols
+
+    logger.info(
+        "No-BTF profile: %d live kallsyms symbols injected (addresses "
+        "replaced; types kept from the donor where informative, else "
+        "from the curated known-symbols map)",
+        len(syms),
+    )
+
+
+def _inject_live_kallsyms(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: Any,
+    isf_dict: dict[str, Any],
+) -> tuple[dict[str, int], int]:
+    """Scan for live kallsyms and apply them to a donor profile in one call.
+
+    Thin back-compat wrapper around ``_scan_live_kallsyms`` +
+    ``_apply_live_kallsyms`` (R60 split them so the scan could run before a
+    donor profile exists). Kept because existing callers and tests depend on
+    scan-then-apply being available as a single callable; new code that needs
+    the kallsyms table before a donor is chosen should call the two halves
+    separately instead.
+    """
+    syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result)
+    _apply_live_kallsyms(isf_dict, syms, result)
+    return syms, kaslr_shift
 
 
 def _banner_phys(result: Any) -> int | None:
@@ -693,9 +765,21 @@ def no_btf_fallback(
     Returns the selected ISF JSON dict, or None on failure.
     """
     logger.info("No BTF found — attempting no-BTF fallback via profile selection")
-    t0 = time.monotonic()
 
-    init_task_phys = find_init_task_blind(dump, arch, result=result)
+    # R60: scan for live kallsyms before init_task selection, so
+    # find_init_task_blind has a kallsyms anchor available (Rule 3 of
+    # disambiguate_init_task_candidates) instead of falling through to the
+    # lowest-VA guess and flagging a false "container_host" warning. This
+    # means the scan now runs even on a path that later bails out before a
+    # profile is chosen (no kernel_version, or no manifest match) -- that is
+    # an acceptable trade: the scan costs 0.69 s on centos-7 after the
+    # R46/R50 fix, and running it once here is cheaper overall than the
+    # second full scan no_btf_best_effort_fallback used to run on its own
+    # (see its ``syms``/``kaslr_shift`` parameters below).
+    syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result)
+
+    t0 = time.monotonic()
+    init_task_phys = find_init_task_blind(dump, arch, syms, result=result)
     if init_task_phys is None:
         logger.warning("No-BTF fallback: could not locate init_task")
         result.warnings.append(
@@ -728,9 +812,12 @@ def no_btf_fallback(
         tier_sink=matched_tiers,
     )
     if profile is None:
-        # Secondary fallback: try closest profile + live kallsyms
+        # Secondary fallback: try closest profile + live kallsyms. The scan
+        # already ran above, so hand its result down instead of scanning
+        # a second time.
         return no_btf_best_effort_fallback(
             dump, arch, config, result, dump_version,
+            syms=syms, kaslr_shift=kaslr_shift,
         )
 
     logger.info(
@@ -750,7 +837,7 @@ def no_btf_fallback(
 
     result.timings["no_btf_profile_select"] = time.monotonic() - t0
 
-    syms, kaslr_shift = _inject_live_kallsyms(dump, arch, config, result, isf_dict)
+    _apply_live_kallsyms(isf_dict, syms, result)
 
     # Stamp the dump's actual banner as constant_data so Vol3 can
     # match this ISF to the dump via linux_banner.
@@ -784,13 +871,24 @@ def no_btf_best_effort_fallback(
     config: PakunodaConfig,
     result: Any,
     dump_version: str,
+    *,
+    syms: dict[str, int] | None = None,
+    kaslr_shift: int = 0,
 ) -> dict[str, Any] | None:
     """Secondary no-BTF fallback: closest profile types + live kallsyms.
 
     When exact profile selection fails, this method:
     1. Finds the closest profile (relaxed version matching)
-    2. Extracts live kallsyms symbols from the dump
+    2. Extracts live kallsyms symbols from the dump (unless already scanned)
     3. Combines: profile types + live symbols + dump banner
+
+    ``syms``/``kaslr_shift``, when given, are a kallsyms scan the caller
+    already performed -- ``no_btf_fallback`` scans once up front so
+    ``find_init_task_blind`` has a kallsyms anchor (R60), and passing that
+    result here avoids a second full kallsyms scan *and* a second
+    ``no_btf_live_kallsyms`` timing entry that would overwrite the real cost
+    with a near-zero one. When omitted, this function scans for itself, so it
+    keeps working for any other caller.
     """
     logger.warning(
         "No exact profile match for '%s' — attempting best-effort ISF",
@@ -812,7 +910,9 @@ def no_btf_best_effort_fallback(
     if isf_dict is None:
         return None
 
-    syms, kaslr_shift = _inject_live_kallsyms(dump, arch, config, result, isf_dict)
+    if syms is None:
+        syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result)
+    _apply_live_kallsyms(isf_dict, syms, result)
 
     # Stamp banner
     if result.banner_bytes and "symbols" in isf_dict:

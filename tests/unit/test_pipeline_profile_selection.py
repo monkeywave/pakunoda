@@ -1008,3 +1008,289 @@ class TestBannerPhys:
 
     def test_returns_none_without_any_banner(self) -> None:
         assert _ps._banner_phys(_StubResult(scan_results=[])) is None
+
+
+# ------------------------------------------------------------------
+# R60: kallsyms scan split from application, so init_task selection can use
+# the scan's output as a disambiguation anchor before a donor profile exists.
+# ------------------------------------------------------------------
+
+
+class TestScanLiveKallsymsTiming:
+    """``_scan_live_kallsyms`` is the half of the old ``_inject_live_kallsyms``
+    that owns the timer -- it must record ``no_btf_live_kallsyms`` on both the
+    success and the failure path, same as the pre-split function did."""
+
+    def test_records_timing_on_success(self) -> None:
+        dump = MagicMock()
+        arch = MagicMock()
+        config = PakunodaConfig()
+        result = _StubResult(scan_results=[])
+        live_syms = {"_stext": 0xFFFF_1000}
+
+        with patch(
+            "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+            return_value=(live_syms, 0x1000),
+        ):
+            syms, shift = _ps._scan_live_kallsyms(dump, arch, config, result)
+
+        assert syms == live_syms
+        assert shift == 0x1000
+        assert "no_btf_live_kallsyms" in result.timings
+        assert result.timings["no_btf_live_kallsyms"] >= 0.0
+
+    def test_records_timing_on_failure(self) -> None:
+        dump = MagicMock()
+        arch = MagicMock()
+        config = PakunodaConfig()
+        result = _StubResult(scan_results=[])
+
+        with patch(
+            "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+            side_effect=RuntimeError("scan failed"),
+        ):
+            syms, shift = _ps._scan_live_kallsyms(dump, arch, config, result)
+
+        assert syms == {}
+        assert shift == 0
+        assert "no_btf_live_kallsyms" in result.timings
+        assert result.timings["no_btf_live_kallsyms"] >= 0.0
+
+
+class TestApplyLiveKallsyms:
+    """``_apply_live_kallsyms`` merges a live kallsyms scan into a donor
+    profile's symbol table: live addresses always win, but a donor's own
+    dwarf2json type is kept when it beats the curated ``KNOWN_SYMBOL_TYPES``
+    fallback (R68)."""
+
+    def test_keeps_donor_non_void_type_with_live_address(self) -> None:
+        """The donor's real dwarf2json type for a name outside the curated
+        map must survive -- this is R68's actual regression."""
+        isf_dict: dict[str, Any] = {
+            "symbols": {
+                "jiffies": {"type": {"kind": "base", "name": "long"}, "address": 1},
+            },
+        }
+        syms = {"jiffies": 0xFFFF_9999}
+
+        _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
+
+        assert isf_dict["symbols"]["jiffies"] == {
+            "address": 0xFFFF_9999,
+            "type": {"kind": "base", "name": "long"},
+        }
+
+    def test_falls_back_to_curated_type_when_donor_lacks_name(self) -> None:
+        isf_dict: dict[str, Any] = {"symbols": {}}
+        syms = {"init_task": 0xFFFF_1000}
+
+        _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
+
+        assert isf_dict["symbols"]["init_task"]["type"] == _ps.get_symbol_type(
+            "init_task"
+        )
+        assert isf_dict["symbols"]["init_task"]["address"] == 0xFFFF_1000
+
+    def test_falls_back_to_curated_type_when_donor_type_is_void(self) -> None:
+        """dwarf2json types most function symbols as void; that is worse
+        information than the curated map's real type for a known name."""
+        isf_dict: dict[str, Any] = {
+            "symbols": {
+                "init_task": {
+                    "type": {"kind": "base", "name": "void"},
+                    "address": 1,
+                },
+            },
+        }
+        syms = {"init_task": 0xFFFF_2000}
+
+        _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
+
+        assert isf_dict["symbols"]["init_task"]["type"] == _ps.get_symbol_type(
+            "init_task"
+        )
+        assert isf_dict["symbols"]["init_task"]["type"] != {
+            "kind": "base", "name": "void",
+        }
+
+    def test_copies_only_type_never_constant_data(self) -> None:
+        """A donor entry may carry the donor kernel's own linux_banner bytes
+        as constant_data -- shipping those alongside the dump's live address
+        would silently claim the wrong kernel identity."""
+        isf_dict: dict[str, Any] = {
+            "symbols": {
+                "linux_banner": {
+                    "type": {
+                        "kind": "array",
+                        "subtype": {"kind": "base", "name": "char"},
+                        "count": 0,
+                    },
+                    "address": 1,
+                    "constant_data": "ZG9ub3Ita2VybmVsLWJhbm5lcg==",
+                },
+            },
+        }
+        syms = {"linux_banner": 0xFFFF_3000}
+
+        _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
+
+        assert "constant_data" not in isf_dict["symbols"]["linux_banner"]
+        assert isf_dict["symbols"]["linux_banner"]["address"] == 0xFFFF_3000
+
+    def test_emitted_keys_equal_syms_keys_exactly(self) -> None:
+        """A donor-only name must never reappear: re-adding it would carry
+        the donor's stale address, which is the defect this replacement
+        exists to fix in the first place."""
+        isf_dict: dict[str, Any] = {
+            "symbols": {
+                "donor_only": {"type": {"kind": "base", "name": "int"}, "address": 0xDEAD},
+            },
+        }
+        syms = {"live_only": 0xFFFF_4000}
+
+        _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
+
+        assert set(isf_dict["symbols"].keys()) == {"live_only"}
+
+    def test_empty_syms_leaves_donor_symbols_untouched(self) -> None:
+        donor_symbols = {
+            "init_task": {"type": {"kind": "struct", "name": "task_struct"}, "address": 1},
+        }
+        isf_dict: dict[str, Any] = {"symbols": dict(donor_symbols)}
+
+        _ps._apply_live_kallsyms(isf_dict, {}, _StubResult())
+
+        assert isf_dict["symbols"] == donor_symbols
+
+
+class TestInjectLiveKallsymsWrapperBackCompat:
+    """``_inject_live_kallsyms`` must still scan-then-apply in one call."""
+
+    def test_wrapper_scans_and_applies_preferring_donor_type(self) -> None:
+        dump = MagicMock()
+        arch = MagicMock()
+        config = PakunodaConfig()
+        result = _StubResult(scan_results=[])
+        isf_dict: dict[str, Any] = {
+            "symbols": {
+                "jiffies": {"type": {"kind": "base", "name": "long"}, "address": 1},
+            },
+        }
+        live_syms = {"jiffies": 0xFFFF_5000}
+
+        with patch(
+            "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+            return_value=(live_syms, 0),
+        ):
+            syms, shift = _ps._inject_live_kallsyms(
+                dump, arch, config, result, isf_dict,
+            )
+
+        assert syms == live_syms
+        assert shift == 0
+        assert isf_dict["symbols"]["jiffies"] == {
+            "address": 0xFFFF_5000,
+            "type": {"kind": "base", "name": "long"},
+        }
+        assert "no_btf_live_kallsyms" in result.timings
+
+
+class TestNoBtfFallbackKallsymsAnchor:
+    """R60's actual regression: ``find_init_task_blind`` must receive the
+    scanned kallsyms table, not ``None``, so Rule 3 of
+    ``disambiguate_init_task_candidates`` can fire instead of falling
+    through to the lowest-VA guess and a false ``container_host`` flag."""
+
+    def test_init_task_lookup_receives_the_scanned_symbols(self) -> None:
+        dump = MagicMock()
+        arch = MagicMock()
+        config = PakunodaConfig()
+        result = _StubResult(kernel_version="5.4.0-42-generic", scan_results=[])
+        live_syms = {"init_task": 0xFFFF_1000}
+        captured: dict[str, Any] = {}
+
+        def _spy(dump_: Any, arch_: Any, symbols: Any, *, result: Any = None) -> int:
+            captured["symbols"] = symbols
+            return 0x100_0000
+
+        with (
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=(live_syms, 0),
+            ),
+            patch("pakunoda.profile_selector.find_init_task_blind", side_effect=_spy),
+            patch(
+                "pakunoda.profile_selector.select_profile_from_manifest",
+                return_value=None,
+            ),
+            patch(
+                "pakunoda.profile_selector.no_btf_best_effort_fallback",
+                return_value={"symbols": {}},
+            ),
+        ):
+            no_btf_fallback(dump, arch, config, result)
+
+        assert captured["symbols"] == live_syms
+        assert captured["symbols"] is not None
+
+
+class TestBestEffortAvoidsDoubleScan:
+    """``no_btf_fallback`` already scans once (for the R60 anchor) before
+    delegating to ``no_btf_best_effort_fallback`` on a manifest miss -- the
+    latter must not scan a second time when handed that result."""
+
+    def test_does_not_rescan_when_syms_are_supplied(self) -> None:
+        dump = MagicMock()
+        arch = MagicMock()
+        config = PakunodaConfig()
+        result = _StubResult(scan_results=[])
+        closest = _profile("5.4.0-40-generic")
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+        live_syms = {"_stext": 0xFFFF_1000}
+
+        with (
+            patch("pakunoda.profile_selector.select_closest_profile", return_value=closest),
+            patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+            ) as mock_extract,
+        ):
+            isf = no_btf_best_effort_fallback(
+                dump, arch, config, result, "5.4.0-42-generic",
+                syms=live_syms, kaslr_shift=0x2000,
+            )
+
+        mock_extract.assert_not_called()
+        assert isf is not None
+        assert isf["symbols"]["_stext"]["address"] == 0xFFFF_1000
+        # No re-scan means no second (near-zero) timing entry overwriting the
+        # real cost the caller already recorded for its own scan.
+        assert "no_btf_live_kallsyms" not in result.timings
+
+    def test_scans_for_itself_when_called_standalone(self) -> None:
+        """Any other caller (or a direct test) must still get a working
+        scan-for-itself when it does not supply ``syms``."""
+        dump = MagicMock()
+        arch = MagicMock()
+        config = PakunodaConfig()
+        result = _StubResult(scan_results=[])
+        closest = _profile("5.4.0-40-generic")
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+        live_syms = {"_stext": 0xFFFF_6000}
+
+        with (
+            patch("pakunoda.profile_selector.select_closest_profile", return_value=closest),
+            patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=(live_syms, 0),
+            ) as mock_extract,
+        ):
+            isf = no_btf_best_effort_fallback(
+                dump, arch, config, result, "5.4.0-42-generic",
+            )
+
+        mock_extract.assert_called_once()
+        assert isf is not None
+        assert isf["symbols"]["_stext"]["address"] == 0xFFFF_6000
+        assert "no_btf_live_kallsyms" in result.timings

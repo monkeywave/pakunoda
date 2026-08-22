@@ -65,7 +65,7 @@ STAGE_ORDER = (
     "discovery_wave",
     "research_accelerate",
     "btf_scan",
-    "no_btf_init_task", "no_btf_profile_select", "no_btf_live_kallsyms",
+    "no_btf_live_kallsyms", "no_btf_init_task", "no_btf_profile_select",
     "btf_parse",
     "research_mode_c",
     "kallsyms",
