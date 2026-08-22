@@ -29,12 +29,14 @@ from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 from pakunoda.recovery.kobject import (
     _MAX_RING_KOBJECTS,
+    _MAX_TRUSTED_SPAN,
     _SCAN_SPAN,
     MODULE_KSET_AMBIGUOUS_WARNING,
     MODULE_KSET_NO_BTF_WARNING,
     MODULE_KSET_NO_WALKER_WARNING,
     MODULE_KSET_NOT_FOUND_WARNING,
     MODULE_KSET_RING_OPEN_WARNING,
+    _resolve_span,
     recover_module_kset,
 )
 
@@ -91,6 +93,10 @@ _TRUE_SLOT_PHYS = _INIT_TASK_PHYS + 0x100
 _SECOND_SLOT_PHYS = _INIT_TASK_PHYS + 0x180
 _DECOY_SLOT_PHYS = _INIT_TASK_PHYS + 0x280
 _STRAY_SLOT_PHYS = _INIT_TASK_PHYS + 0x300
+#: Near the far edge of the default 1 KiB window, but nowhere near either
+#: existing slot -- used only by the `max_span`-override tests below, which
+#: need an offset the default window reaches but a shrunk `max_span` does not.
+_OVERRIDE_SLOT_PHYS = _INIT_TASK_PHYS + 0x380
 
 #: Everything the window points at lives below it, and inside the dump.
 _KSET_PHYS = 0x0020_0000
@@ -271,8 +277,14 @@ def _recover(
     *,
     btf_table: BTFTypeTable | None = None,
     with_walker: bool = True,
+    max_span: int | None = None,
 ) -> tuple[int | None, str]:
-    """Run the recovery against dicts standing in for a dump and its page tables."""
+    """Run the recovery against dicts standing in for a dump and its page tables.
+
+    *max_span* defaults to None, matching every test written before this
+    parameter existed: the recovery falls back to `_SCAN_SPAN` exactly as it
+    did when the parameter did not exist.
+    """
     return recover_module_kset(
         _Dump(world),  # type: ignore[arg-type]
         X86_64Arch(),
@@ -283,6 +295,7 @@ def _recover(
         va_to_phys=world.va_to_phys,
         regime_of=world.regime,
         walk=world.walk if with_walker else None,
+        max_span=max_span,
     )
 
 
@@ -432,7 +445,9 @@ class TestAbstention:
         found, refusal = _recover(world)
 
         assert found is None
-        assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(_SCAN_SPAN // (1024 * 1024))
+        assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
+            _SCAN_SPAN // (1024 * 1024), "default",
+        )
 
     def test_an_untranslatable_name_pointer_is_skipped_not_raised(self) -> None:
         """A kset-shaped object whose name is in unmapped memory must not crash."""
@@ -443,7 +458,9 @@ class TestAbstention:
         found, refusal = _recover(world)
 
         assert found is None
-        assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(_SCAN_SPAN // (1024 * 1024))
+        assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
+            _SCAN_SPAN // (1024 * 1024), "default",
+        )
 
     def test_a_name_the_dump_cannot_read_is_skipped_not_raised(self) -> None:
         """The name translates and the read still fails; the dump is not complete."""
@@ -454,7 +471,9 @@ class TestAbstention:
         found, refusal = _recover(world)
 
         assert found is None
-        assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(_SCAN_SPAN // (1024 * 1024))
+        assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
+            _SCAN_SPAN // (1024 * 1024), "default",
+        )
 
     def test_an_open_ring_is_a_refusal_not_an_empty_ring(self) -> None:
         """Non-membership was never established, so no candidate is proven."""
@@ -534,3 +553,172 @@ def test_any_missing_btf_offset_declines(missing: str) -> None:
 
     assert found is None
     assert refusal == MODULE_KSET_NO_BTF_WARNING
+
+
+class TestSpanBounding:
+    """`max_span` bounds the window, not just the refusal's wording.
+
+    The fixture's own dump is 1 KiB (`_WINDOW_BYTES`), dwarfed by both
+    `_SCAN_SPAN` (20 MiB) and any realistic `max_span` -- so with neither
+    parameter shrunk below `_WINDOW_BYTES`, `_read_window`'s segment clamp is
+    what stops the read, and every candidate in the fixture is "in the window"
+    regardless of `max_span`. These tests pass a `max_span` smaller than
+    `_WINDOW_BYTES`, so the measured bound -- not the segment clamp -- is what
+    binds, and slot placement either side of it is what the window actually
+    reads.
+
+    `max_span` replaces `_SCAN_SPAN` outright, in both directions. The fixture
+    dump is a KiB, so no offset in it can literally sit past the real 20 MiB
+    default the way ``ubuntu-22.04-x86``'s 20.02 MiB `.bss` does -- what is
+    provable here is the mechanism. The same slot, at a fixed offset the
+    un-shrunk default already reaches, is found when `max_span` also covers
+    that offset and missed when a smaller `max_span` does not -- and the
+    covering `max_span` in
+    `test_a_span_larger_than_the_default_still_finds_the_slot` is itself
+    larger than `_SCAN_SPAN`, which is the actual shape of the corpus fix.
+    """
+
+    _MAX_SPAN = 0x200
+
+    def test_a_slot_just_inside_the_measured_span_is_found(self) -> None:
+        """The last pointer-aligned offset the scan loop reaches at this span.
+
+        `_named_kset_slots` walks `range(0, len(window) - ptr_size + 1,
+        ptr_size)`, so with an 0x200-byte window and an 8-byte pointer the
+        final offset visited is 0x1F8 -- placing the slot there, rather than
+        at 0x1FF or another unaligned byte, is what makes this a boundary test
+        of the span and not of pointer alignment.
+        """
+        world = _world_with_a_kset()
+        slot_va = _place_slot(world, _INIT_TASK_PHYS + 0x1F8)
+        _close_ring(world, [_SLAB_KOBJ_VA])
+
+        found, refusal = _recover(world, max_span=self._MAX_SPAN)
+
+        assert found == slot_va
+        assert refusal == ""
+
+    def test_a_slot_at_the_measured_span_boundary_is_not_found(self) -> None:
+        """One pointer-width past the last offset `test_..._is_found` reaches.
+
+        `dump.read` is asked for exactly `max_span` bytes, so a slot placed at
+        `init_task_phys + max_span` is not merely rejected by the scan -- it
+        never appears in the window at all. If `_read_window` ignored
+        `max_span` in favour of the segment clamp, this slot (well inside the
+        1 KiB fixture dump) would be found, and this test would fail.
+        """
+        world = _world_with_a_kset()
+        _place_slot(world, _INIT_TASK_PHYS + self._MAX_SPAN)
+        _close_ring(world, [_SLAB_KOBJ_VA])
+
+        found, refusal = _recover(world, max_span=self._MAX_SPAN)
+
+        assert found is None
+        assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
+            self._MAX_SPAN // (1024 * 1024), "measured",
+        )
+
+    def test_a_span_larger_than_the_default_still_finds_the_slot(self) -> None:
+        """A `max_span` bigger than `_SCAN_SPAN` is honoured, not clamped to it."""
+        world = _world_with_a_kset()
+        slot_va = _place_slot(world, _OVERRIDE_SLOT_PHYS)
+        _close_ring(world, [_SLAB_KOBJ_VA])
+
+        found, refusal = _recover(world, max_span=_SCAN_SPAN * 2)
+
+        assert found == slot_va
+        assert refusal == ""
+
+    def test_a_span_smaller_than_the_slots_offset_misses_it(self) -> None:
+        """The same slot, with only `max_span` shrunk below its offset.
+
+        `_SCAN_SPAN` alone -- the pre-existing default -- would have found this
+        slot; only a `max_span` that is actually enforced, rather than
+        silently overridden by the default, can make this refuse. If
+        `_read_window` fell back to `_SCAN_SPAN` whenever it was larger than
+        `max_span`, this slot (at offset 0x380, comfortably below both) would
+        still be found, and this test would fail.
+        """
+        world = _world_with_a_kset()
+        _place_slot(world, _OVERRIDE_SLOT_PHYS)
+        _close_ring(world, [_SLAB_KOBJ_VA])
+        max_span = 0x200
+
+        found, refusal = _recover(world, max_span=max_span)
+
+        assert found is None
+        assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
+            max_span // (1024 * 1024), "measured",
+        )
+
+    def test_max_span_none_is_explicitly_the_default_bound(self) -> None:
+        """``None`` reads as "no measurement was available", not a bad one.
+
+        Distinct from `TestResolveSpan`'s sanity-cap fallback, which reaches
+        the same `_SCAN_SPAN`/"default" pair by rejecting a measurement that
+        *was* supplied. Nothing is placed in the window at all here, because
+        what is pinned is the refusal's wording, not the search around it.
+        """
+        world = _world_with_a_kset()
+
+        found, refusal = _recover(world, max_span=None)
+
+        assert found is None
+        assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
+            _SCAN_SPAN // (1024 * 1024), "default",
+        )
+
+
+class TestResolveSpan:
+    """`_resolve_span`'s sanity cap, tested directly at its boundary values.
+
+    Driven against the helper itself rather than through `_recover`, because
+    what is under test is exact boundary arithmetic -- `_MAX_TRUSTED_SPAN`
+    itself, one below, one above, and the two non-positive cases -- which a
+    scan-level test would only obscure behind window reads and slot placement.
+    """
+
+    @pytest.mark.parametrize("bad_span", [0, -1])
+    def test_a_non_positive_span_falls_back_to_default(self, bad_span: int) -> None:
+        """Neither zero nor a negative distance can bound a window above init_task."""
+        assert _resolve_span(bad_span) == (_SCAN_SPAN, "default")
+
+    def test_a_span_above_the_cap_falls_back_to_default(self) -> None:
+        """One byte past the cap is treated as corrupt, not clamped to it."""
+        assert _resolve_span(_MAX_TRUSTED_SPAN + 1) == (_SCAN_SPAN, "default")
+
+    def test_the_cap_itself_is_still_trusted(self) -> None:
+        """The cap is inclusive: exactly `_MAX_TRUSTED_SPAN` is measured, not default."""
+        assert _resolve_span(_MAX_TRUSTED_SPAN) == (_MAX_TRUSTED_SPAN, "measured")
+
+    def test_an_oversized_measurement_reaches_the_scan_as_default_via_recover(
+        self,
+    ) -> None:
+        """The wiring, not just the helper: `recover_module_kset` calls
+        `_resolve_span` itself rather than trusting `max_span` directly, so an
+        oversized value driven all the way through `recover_module_kset` still
+        falls back to `_SCAN_SPAN`/"default". If `_resolve_span`'s cap check
+        were removed, the refusal would report ``"measured"`` and a span far
+        larger than `_SCAN_SPAN` // (1024 * 1024), and this assertion would
+        fail.
+        """
+        world = _world_with_a_kset()
+        world.strings[_NAME_PHYS] = b"bus"
+        _place_slot(world, _TRUE_SLOT_PHYS)
+        _close_ring(world, [_SLAB_KOBJ_VA])
+
+        found, refusal = _recover(world, max_span=_MAX_TRUSTED_SPAN + 1)
+
+        assert found is None
+        assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
+            _SCAN_SPAN // (1024 * 1024), "default",
+        )
+
+    def test_the_cap_is_never_tighter_than_the_default(self) -> None:
+        """`_MAX_TRUSTED_SPAN` exists to reject corrupt measurements, not to
+        second-guess a good one -- so it must never sit below `_SCAN_SPAN`. If
+        it ever did, a measured span in ``(_SCAN_SPAN, _MAX_TRUSTED_SPAN)``
+        would be impossible and the fallback `_resolve_span` reaches on
+        rejection would itself already be out of range.
+        """
+        assert _MAX_TRUSTED_SPAN > _SCAN_SPAN

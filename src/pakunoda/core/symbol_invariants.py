@@ -140,6 +140,27 @@ def _classify_one(letter: str, address: int, arch: ArchDefinition) -> AddressCla
     return AddressClass.UNKNOWN
 
 
+def symbol_span(symbols: Mapping[str, int], start: str, end: str) -> int | None:
+    """Return the distance from *start* to *end*, or None when it is not sound.
+
+    Both names are read from the same symbol table, so whatever base a profile
+    is expressed in -- runtime, de-shifted link, or a KASLR shift not yet known
+    -- applies equally to both and cancels in the subtraction. The result is a
+    frame-independent distance, never itself a runtime VA or a link-frame VA,
+    which is what lets it stand in for a physical distance when the two symbols
+    are also known to be mapped linearly relative to each other.
+
+    None means the pair cannot bound anything: one or both names are absent
+    from *symbols*, or *end* does not come after *start* -- a guessed distance
+    used as grounds for a bound would be worse than no bound at all.
+    """
+    start_address = symbols.get(start)
+    end_address = symbols.get(end)
+    if start_address is None or end_address is None or end_address <= start_address:
+        return None
+    return end_address - start_address
+
+
 def percpu_offset_span(symbols: Mapping[str, int]) -> int | None:
     """Return the width of `.data..percpu`, or None when it cannot be read.
 
@@ -152,11 +173,7 @@ def percpu_offset_span(symbols: Mapping[str, int]) -> int | None:
     Once Phase 1.8 parses BTF `DATASEC` members, the 290 `.data..percpu` VARs
     name the per-CPU variables directly and this becomes recoverable by name.
     """
-    start = symbols.get("__per_cpu_start")
-    end = symbols.get("__per_cpu_end")
-    if start is None or end is None or end <= start:
-        return None
-    return end - start
+    return symbol_span(symbols, "__per_cpu_start", "__per_cpu_end")
 
 
 def find_layout_anomalies(

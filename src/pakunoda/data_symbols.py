@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.pagetable import PageTableWalker
+from pakunoda.core.symbol_invariants import symbol_span
 from pakunoda.core.translate import VirtualTranslator
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.init_task import InitTaskResult, btf_member_offset
@@ -302,8 +303,11 @@ def synthesize_data_symbols(
     *symbols*, when given, are the de-shifted addresses kallsyms already
     resolved. The pointer chains do not need them, but the table fingerprints
     do: they are what supply the ``_etext`` bound and the address every
-    signature member must hold. Without it the fingerprints are skipped, which
-    is why it is optional rather than required.
+    signature member must hold. They also let the ``module_kset`` scan measure
+    its own window from ``__bss_stop - init_task`` instead of using the
+    corpus-fitted default. Without *symbols* the fingerprints are skipped and
+    the window falls back to the default, which is why it is optional rather
+    than required.
     """
     import struct as _struct
 
@@ -609,6 +613,19 @@ def synthesize_data_symbols(
     # in the profile points at a .bss global; what identifies it among the many
     # slots holding the same kset address is that it is not itself a member of
     # any kobject on that kset's ring.
+    #
+    # The scan window is bounded by _SCAN_SPAN unless kallsyms also carries
+    # __bss_stop, in which case __bss_stop - init_task is a tighter,
+    # dump-specific bound: module_kset always lies inside
+    # [__bss_start, __bss_stop). Because the kernel image is mapped linearly,
+    # that distance equals the physical distance above init_task.phys, which is
+    # the frame recover_module_kset needs -- see `symbol_span` for why the
+    # subtraction is sound in the first place. That is also why the two
+    # operands are read from the same `symbols` dict rather than mixed with
+    # init_task.phys or a runtime VA.
+    module_kset_max_span = (
+        symbol_span(symbols, "init_task", "__bss_stop") if symbols is not None else None
+    )
     kset_slot_va, refusal = recover_module_kset(
         dump, arch, init_task.phys,
         image_delta=delta,
@@ -617,6 +634,7 @@ def synthesize_data_symbols(
         va_to_phys=walking_translator.translate,
         regime_of=walking_translator.regime,
         walk=None if walker is None else walker.walk,
+        max_span=module_kset_max_span,
     )
     if kset_slot_va is not None:
         synthesized["module_kset"] = _de_shift(kset_slot_va)

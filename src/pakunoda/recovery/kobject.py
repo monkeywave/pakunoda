@@ -62,7 +62,7 @@ from __future__ import annotations
 import logging
 import struct
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pakunoda.core.translate import MapRegime
 from pakunoda.init_task import btf_member_offset
@@ -77,16 +77,38 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: How far above ``init_task`` the slot scan reaches.
+#: How far above ``init_task`` the slot scan reaches, when no better bound is
+#: available.
 #:
 #: One-sided, because ``module_kset`` is above ``init_task`` on all sixteen
 #: ground-truth dumps -- ``.bss`` follows ``.data`` and the sign never varies.
-#: The measured spread is 1.94 MB (``debian-12`` ARM64) to 17.53 MB
-#: (``ubuntu-20.04``), so 20 MB clears the corpus with margin while costing half
-#: of what a symmetric window covering the same distance would read.  The
-#: ±4 MB window the other scans in `pakunoda.data_symbols` use reaches the ARM64
-#: case and none of the larger x86-64 ones.
+#: This used to be the only bound, sized off the corpus's worst case, but the
+#: true corpus spread is 1.94 MiB (``debian-12`` ARM64) to 20.02 MiB
+#: (``ubuntu-22.04-x86``) -- and that maximum needs 20,993,064 B, 21,544 B more
+#: than a fixed 20 MiB window holds, so the recovery abstained on it. Enlarging
+#: the constant is not the fix: a wider window admits more same-typed
+#: candidates, which is exactly the failure mode `_is_the_global`'s two
+#: predicates exist to police. So the bound is now measured per dump instead,
+#: from ``__bss_stop - init_task`` in the pipeline's own kallsyms table --
+#: ``module_kset`` always lies inside ``[__bss_start, __bss_stop)``, so that
+#: distance is a sound, dump-specific upper bound, and it is tighter than this
+#: constant on every corpus dump but the one it fixes. `_resolve_span` is where
+#: the measured value (threaded in as ``max_span``) is validated and combined
+#: with this constant; the constant itself is now reached only when a dump's
+#: kallsyms does not carry ``__bss_stop``.
 _SCAN_SPAN: int = 20 * 1024 * 1024
+
+#: Ceiling on a *measured* span before it is trusted as the window bound.
+#:
+#: The measurement is ``__bss_stop - init_task``, read out of the pipeline's
+#: own kallsyms table by the caller -- so a misparsed or corrupt symbol could
+#: hand this function a negative or wildly oversized value instead of a real
+#: one. 256 MiB is roughly 10x the corpus maximum `_SCAN_SPAN`'s comment
+#: identifies, comfortable margin for a debug-heavy kernel's larger ``.bss``
+#: without weakening what the cap actually guards against, which is corruption
+#: rather than window size -- `_read_window`'s segment clamp already handles
+#: the "don't read past mapped RAM" job, at the gigabyte scale.
+_MAX_TRUSTED_SPAN: int = 256 * 1024 * 1024
 
 #: Ceiling on the kset ring walk.
 #:
@@ -131,11 +153,16 @@ MODULE_KSET_NO_WALKER_WARNING = (
 )
 
 #: Recorded when the window held no slot pointing at a kset named "module".
+#:
+#: The bound is named alongside its provenance because the two read very
+#: differently: a "measured" bound is ``__bss_stop - init_task``, so "outside
+#: the window" means outside ``.bss`` itself -- a much stronger statement than
+#: "default", where the window is just this module's corpus-fitted guess.
 MODULE_KSET_NOT_FOUND_WARNING = (
     "'module_kset' was not recovered: no pointer-aligned slot in the {} MB "
-    "above init_task holds the address of a 'struct kset' whose kobj.name "
-    "reads \"module\". Either the kset is outside the scanned window or its "
-    "name string could not be translated."
+    "above init_task (the {} bound) holds the address of a 'struct kset' "
+    "whose kobj.name reads \"module\". Either the kset is outside that range "
+    "or its name string could not be translated."
 )
 
 #: Recorded when the ring walk did not close.
@@ -219,6 +246,7 @@ def recover_module_kset(
     va_to_phys: Callable[[int], int | None],
     regime_of: Callable[[int], MapRegime | None],
     walk: Callable[[int], int | None] | None,
+    max_span: int | None = None,
 ) -> tuple[int | None, str]:
     """Return the slot's runtime VA, or None and the reason it was refused.
 
@@ -227,6 +255,11 @@ def recover_module_kset(
     passed separately because the translator consults its walker only for
     vmalloc -- an image address takes the delta formula, which would make the
     round-trip test compare a value against itself and pass unconditionally.
+
+    *max_span*, when given, bounds the window by a value measured from the
+    dump itself -- ``__bss_stop - init_task`` -- rather than the corpus-fitted
+    `_SCAN_SPAN`.  None means no measurement was available.  See
+    `_resolve_span` for the sanity check applied before either value is used.
     """
     layout = _read_layout(btf_table)
     if layout is None:
@@ -234,13 +267,16 @@ def recover_module_kset(
     if walk is None:
         return None, MODULE_KSET_NO_WALKER_WARNING
 
+    span, provenance = _resolve_span(max_span)
     resolve = _walk_first(walk, va_to_phys)
     candidates = _named_kset_slots(
         dump, arch, init_task_phys, image_delta, layout, read_ptr, resolve,
-        regime_of,
+        regime_of, span,
     )
     if not candidates:
-        return None, MODULE_KSET_NOT_FOUND_WARNING.format(_SCAN_SPAN // (1024 * 1024))
+        return None, MODULE_KSET_NOT_FOUND_WARNING.format(
+            span // (1024 * 1024), provenance,
+        )
 
     named = {slot.kset_va for slot in candidates}
     if len(named) != 1:
@@ -351,6 +387,7 @@ def _named_kset_slots(
     read_ptr: Callable[[int], int | None],
     va_to_phys: Callable[[int], int | None],
     regime_of: Callable[[int], MapRegime | None],
+    span: int,
 ) -> list[_Slot]:
     """Every slot in the window whose target is a kset named "module".
 
@@ -369,7 +406,7 @@ def _named_kset_slots(
     ``debian-12`` ARM64 dump hold the same kset, and each miss costs two
     translations and a string read.
     """
-    window = _read_window(dump, init_task_phys)
+    window = _read_window(dump, init_task_phys, span)
     if window is None:
         return []
     ptr_size = arch.pointer_size
@@ -398,15 +435,45 @@ def _named_kset_slots(
     return slots
 
 
-def _read_window(dump: MemoryDump, init_task_phys: int) -> bytes | None:
+#: Whether a window span came from a dump-specific measurement or the
+#: corpus-fitted fallback. Named alongside the span because the two read very
+#: differently in the log line and the refusal message -- see
+#: `MODULE_KSET_NOT_FOUND_WARNING`.
+SpanProvenance = Literal["measured", "default"]
+
+
+def _resolve_span(max_span: int | None) -> tuple[int, SpanProvenance]:
+    """The window span to use, and whether it is measured or the fallback.
+
+    *max_span* is trusted only when it is a plausible distance: non-positive
+    values cannot bound a window above `init_task`, and a value above
+    `_MAX_TRUSTED_SPAN` is more likely a corrupt symbol than a real ``.bss``.
+    Both fall back to the corpus-fitted `_SCAN_SPAN` rather than being clamped
+    to the cap, because a silently truncated measurement would be mistaken for
+    a real bound in the log line and the refusal message.
+    """
+    if max_span is not None and 0 < max_span <= _MAX_TRUSTED_SPAN:
+        return max_span, "measured"
+    return _SCAN_SPAN, "default"
+
+
+def _read_window(
+    dump: MemoryDump, init_task_phys: int, span: int,
+) -> bytes | None:
     """Read the scan window, clamped to the physical range holding *init_task*.
+
+    *span* is the already-resolved window size; this function only clamps it to
+    the segment, it does not decide what the span should be.
 
     The window cannot usefully cross a segment boundary -- the read would fail
     at the gap -- so stopping at the end of ``init_task``'s own range is both
-    correct and the most that could have been read anyway.
+    correct and the most that could have been read anyway.  That clamp is
+    orders of magnitude larger than *span* is expected to be -- it stops at the
+    edge of mapped RAM, gigabytes away -- so it is a backstop against reading
+    past the dump, never a substitute for bounding the window.
     """
     segment = containing_segment(dump, init_task_phys)
-    span = min(_SCAN_SPAN, segment[1] - init_task_phys) if segment is not None else 0
+    span = min(span, segment[1] - init_task_phys) if segment is not None else 0
     if span <= 0:
         return None
     try:

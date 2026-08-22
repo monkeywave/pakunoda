@@ -16,6 +16,7 @@ from pakunoda.core.symbol_invariants import (
     is_plausible_relative_base,
     omit_anomalous_symbols,
     percpu_offset_span,
+    symbol_span,
 )
 from pakunoda.pipeline import _research_symbol_class
 
@@ -172,6 +173,32 @@ class TestClassifyKallsymsSymbols:
 
     def test_a_symbol_with_no_address_is_omitted(self) -> None:
         assert classify_kallsyms_symbols({"gone": "T"}, {}, X86_64Arch()) == {}
+
+
+class TestSymbolSpan:
+    """`symbol_span`'s own contract, independent of `percpu_offset_span`'s use of it."""
+
+    def test_both_names_present_and_ordered_give_their_difference(self) -> None:
+        symbols = {"a": 0x1000, "b": 0x9000}
+        assert symbol_span(symbols, "a", "b") == 0x8000
+
+    def test_a_missing_name_is_no_opinion(self) -> None:
+        assert symbol_span({"a": 0x1000}, "a", "b") is None
+        assert symbol_span({}, "a", "b") is None
+
+    def test_an_inverted_pair_is_no_opinion_rather_than_a_negative_span(
+        self,
+    ) -> None:
+        assert symbol_span({"a": 0x1000, "b": 0}, "a", "b") is None
+
+    def test_equal_addresses_are_no_opinion_rather_than_a_zero_span(self) -> None:
+        """`end` must come strictly after `start`; a zero span bounds nothing."""
+        assert symbol_span({"a": 0x1000, "b": 0x1000}, "a", "b") is None
+
+    def test_names_are_positional_not_hardcoded(self) -> None:
+        """The pair is generic: any two symbol names bound the same way."""
+        symbols = {"__bss_stop": 0x9000, "init_task": 0x1000}
+        assert symbol_span(symbols, "init_task", "__bss_stop") == 0x8000
 
 
 class TestPercpuOffsetSpan:

@@ -15,6 +15,8 @@ fingerprint half of it is derived from the signatures rather than restated.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from pakunoda.arch.x86_64 import X86_64Arch
@@ -31,7 +33,31 @@ from pakunoda.recovery.fingerprints import TABLE_SIGNATURES
 # reuse them rather than laying out a second synthetic address space.
 from tests.unit.test_pipeline_pointer_following import _build_btf_table, _StubDump
 
+if TYPE_CHECKING:
+    from pakunoda.parsers.btf.parser import BTFTypeTable
+
 _REFUSAL = "'thing' was withheld, not merely absent: reasons."
+
+
+def _synthetic_address_space() -> tuple[_StubDump, X86_64Arch, InitTaskResult, BTFTypeTable]:
+    """Build the synthetic x86_64 image the synthesis test classes below share.
+
+    `TestFingerprintsReachTheSink` and `TestModuleKsetMaxSpanDerivation` each
+    drive `synthesize_data_symbols` over the same well-formed, data-free image
+    -- an all-zero stub dump, a fixed KASLR delta, `init_task` at a fixed
+    physical address, and no BTF types -- and differ only in which keyword
+    arguments they pass and what they assert on afterwards. Building it once
+    here applies this file's own reuse policy (see the import comment above)
+    to its own fixtures, not just to the ones borrowed from
+    `test_pipeline_pointer_following`.
+    """
+    delta = 0xFFFF_FFFF_8000_0000
+    return (
+        _StubDump(data=b"\x00" * 0x2000),
+        X86_64Arch(),
+        InitTaskResult(va=delta + 0x1000, phys=0x1000, va_to_pa_delta=delta),
+        _build_btf_table([]),
+    )
 
 
 class TestSynthesizableSymbols:
@@ -166,15 +192,14 @@ class TestFingerprintsReachTheSink:
         *refusal_sink* is filled in place when given, so a caller can assert on
         both channels from one run rather than driving the stub twice.
         """
-        arch = X86_64Arch()
-        delta = 0xFFFF_FFFF_8000_0000
+        dump, arch, init_task, btf_table = _synthetic_address_space()
         sink: list[str] = []
         synthesize_data_symbols(
-            _StubDump(data=b"\x00" * 0x2000),
+            dump,
             arch,
-            InitTaskResult(va=delta + 0x1000, phys=0x1000, va_to_pa_delta=delta),
+            init_task,
             0,
-            _build_btf_table([]),
+            btf_table,
             warning_sink=sink,
             refusal_sink=refusal_sink,
             needed=needed,
@@ -318,3 +343,87 @@ class TestRefusalTotality:
         assert generic, "this stub should still leave some gaps unattributed"
         for name in generic:
             assert "gap in this module's own reporting" in refusals[name]
+
+
+class TestModuleKsetMaxSpanDerivation:
+    """The window bound `synthesize_data_symbols` measures for `module_kset`.
+
+    `recover_module_kset`'s `max_span` is `__bss_stop - init_task`, read out of
+    the same de-shifted `symbols` dict the table fingerprints already depend
+    on -- a tighter, dump-specific bound than the corpus-fitted `_SCAN_SPAN`,
+    but only when both operands are present and ordered the way every real
+    kernel's `.bss` is. Driven by patching `recover_module_kset` itself rather
+    than by re-deriving the arithmetic separately: what is under test is
+    whether the right value reaches the call, not whether subtraction works.
+    """
+
+    @staticmethod
+    def _max_span(
+        monkeypatch: pytest.MonkeyPatch, symbols: dict[str, int] | None,
+    ) -> int | None:
+        """Synthesize once and return the `max_span` `recover_module_kset` saw."""
+        captured: dict[str, int | None] = {}
+
+        def _spy(*_args: object, **kwargs: object) -> tuple[None, str]:
+            captured["max_span"] = kwargs["max_span"]  # type: ignore[assignment]
+            return None, "declined"
+
+        monkeypatch.setattr("pakunoda.data_symbols.recover_module_kset", _spy)
+        dump, arch, init_task, btf_table = _synthetic_address_space()
+        synthesize_data_symbols(
+            dump,
+            arch,
+            init_task,
+            0,
+            btf_table,
+            symbols=symbols,
+        )
+        return captured["max_span"]
+
+    def test_both_ends_present_and_ordered_yields_their_difference(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The ordinary case: `__bss_stop - init_task`, unchanged by KASLR.
+
+        If the derivation were deleted and `max_span=None` were always passed
+        instead, this would see `None` here rather than `0x8000` and fail.
+        """
+        symbols = {"init_task": 0x1000, "__bss_stop": 0x9000}
+        assert self._max_span(monkeypatch, symbols) == 0x8000
+
+    def test_no_symbol_table_means_no_measurement(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """`symbols` is optional; omitting it must skip the measurement, not raise."""
+        assert self._max_span(monkeypatch, None) is None
+
+    def test_missing_bss_stop_means_no_measurement(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Without `__bss_stop` the subtraction has only one operand.
+
+        A derivation that dropped the presence check would call
+        ``None - 0x1000`` and raise, rather than pass `None` through -- either
+        way this fails if the guard is missing.
+        """
+        assert self._max_span(monkeypatch, {"init_task": 0x1000}) is None
+
+    def test_missing_init_task_means_no_measurement(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The symmetric gap: `__bss_stop` alone is not a distance either."""
+        assert self._max_span(monkeypatch, {"__bss_stop": 0x9000}) is None
+
+    def test_bss_stop_at_or_below_init_task_means_no_measurement(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A non-positive span cannot bound a window above init_task.
+
+        This is the call site's own `span > 0` guard, distinct from
+        `_resolve_span`'s non-positive check on the callee side (see
+        ``tests/unit/recovery/test_kobject.py::TestResolveSpan``) -- dropping
+        this guard would forward `0` instead of `None`, which `_max_span`
+        would see and this assertion would catch.
+        """
+        symbols = {"init_task": 0x9000, "__bss_stop": 0x9000}
+        assert self._max_span(monkeypatch, symbols) is None

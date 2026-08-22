@@ -8,7 +8,9 @@ import struct
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.generators.isf_generator import ISFGenerator
 from pakunoda.generators.isf_validator import validate_isf
-from pakunoda.parsers.btf.parser import BTFParser
+from pakunoda.generators.known_symbols import CPU_COUNT_SENTINEL
+from pakunoda.parsers.btf.kinds import BTFKind
+from pakunoda.parsers.btf.parser import BTFParser, BTFType, BTFTypeTable
 
 
 def _make_btf_blob(types_data: bytes, strings_data: bytes) -> bytes:
@@ -30,6 +32,19 @@ def _minimal_table():
     strings = b"\x00int\x00"
     type_data = _make_btf_type(1, 1, 0, 4)
     type_data += struct.pack("<I", (0x01 << 24) | 32)
+    blob = _make_btf_blob(type_data, strings)
+    return BTFParser().parse(blob)
+
+
+def _make_cpumask_table(size: int, kind: int = 4):
+    """Return a BTFTypeTable containing a single type named 'cpumask'.
+
+    `kind` defaults to 4 (STRUCT); pass a different BTF kind constant
+    (e.g. 5 = UNION) to build a non-STRUCT 'cpumask' entry for negative
+    path tests of _derive_nr_cpus_from_btf.
+    """
+    strings = b"\x00cpumask\x00"
+    type_data = _make_btf_type(1, kind, 0, size)
     blob = _make_btf_blob(type_data, strings)
     return BTFParser().parse(blob)
 
@@ -627,6 +642,105 @@ class TestEmitSymbols:
         sym_type = store.symbols["my_func"]["type"]
         assert sym_type["kind"] == "base"
         assert sym_type["name"] == "void"
+
+
+class TestPerCpuOffsetNrCpusDerivation:
+    """Tests for _derive_nr_cpus_from_btf / _resolve_cpu_dimensioned_array.
+
+    __per_cpu_offset's real array length is NR_CPUS, derived from
+    sizeof(struct cpumask) * 8 (DECLARE_BITMAP rounds up to a whole
+    unsigned long, i.e. a multiple of 64).
+    """
+
+    def test_derives_nr_cpus_from_cpumask_struct_size(self) -> None:
+        """A cpumask STRUCT of size 1024 derives NR_CPUS=8192."""
+        table = _make_cpumask_table(size=1024)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        assert gen._derive_nr_cpus_from_btf() == 8192
+
+    def test_no_cpumask_struct_returns_none(self) -> None:
+        """No 'cpumask' entry at all in BTF -> None (fallback path)."""
+        table = _minimal_table()
+        gen = ISFGenerator(table, X86_64Arch())
+
+        assert gen._derive_nr_cpus_from_btf() is None
+
+    def test_non_struct_cpumask_rejected(self) -> None:
+        """A 'cpumask' that isn't a STRUCT (e.g. a UNION) is rejected."""
+        table = _make_cpumask_table(size=1024, kind=5)  # kind=5=UNION
+        gen = ISFGenerator(table, X86_64Arch())
+
+        assert gen._derive_nr_cpus_from_btf() is None
+
+    def test_zero_size_cpumask_rejected(self) -> None:
+        """A zero-size 'cpumask' STRUCT is rejected."""
+        table = _make_cpumask_table(size=0)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        assert gen._derive_nr_cpus_from_btf() is None
+
+    def test_negative_size_cpumask_rejected(self) -> None:
+        """A negative-size 'cpumask' STRUCT is rejected.
+
+        The BTF wire format cannot encode a negative size (it's an
+        unsigned dword in the on-disk format), so this path is exercised
+        via direct construction of the production BTFType/BTFTypeTable
+        classes rather than through the wire-format helpers used
+        elsewhere in this file.
+        """
+        table = BTFTypeTable([BTFType(id=0, kind=BTFKind.STRUCT, name="cpumask", size=-8)])
+        gen = ISFGenerator(table, X86_64Arch())
+
+        assert gen._derive_nr_cpus_from_btf() is None
+
+    def test_absurd_size_cpumask_rejected(self) -> None:
+        """A cpumask size implying an absurd NR_CPUS is rejected."""
+        # size=100_000 -> nr_cpus=800_000, far past the 65536 sanity bound.
+        table = _make_cpumask_table(size=100_000)
+        gen = ISFGenerator(table, X86_64Arch())
+
+        assert gen._derive_nr_cpus_from_btf() is None
+
+    def test_per_cpu_offset_gets_derived_count(self) -> None:
+        """End-to-end: __per_cpu_offset's emitted count uses the derived NR_CPUS."""
+        table = _make_cpumask_table(size=1024)
+        symbols = {"__per_cpu_offset": 0xABCD0000}
+        store = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
+
+        sym_type = store.symbols["__per_cpu_offset"]["type"]
+        assert sym_type["kind"] == "array"
+        assert sym_type["count"] == 8192
+
+    def test_per_cpu_offset_falls_back_to_sentinel_without_cpumask(self) -> None:
+        """End-to-end: no cpumask in BTF -> count stays at CPU_COUNT_SENTINEL (1).
+
+        This is the no-regression case: every dump that previously emitted
+        count=1 for __per_cpu_offset must keep doing so when its BTF has
+        no cpumask struct to derive from.
+        """
+        table = _minimal_table()
+        symbols = {"__per_cpu_offset": 0xABCD0000}
+        store = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
+
+        sym_type = store.symbols["__per_cpu_offset"]["type"]
+        assert sym_type["kind"] == "array"
+        assert sym_type["count"] == CPU_COUNT_SENTINEL
+        assert sym_type["count"] == 1
+
+    def test_corpus_cpumask_sizes_derive_expected_nr_cpus(self) -> None:
+        """Table-driven: real ground-truth (cpumask_size, NR_CPUS) pairs from the corpus."""
+        corpus = [
+            (1024, 8192),  # ten dumps
+            (640, 5120),   # centos-7
+            (512, 4096),   # one dump
+            (64, 512),     # two dumps
+            (32, 256),     # two dumps
+        ]
+        for cpumask_size, expected_nr_cpus in corpus:
+            table = _make_cpumask_table(size=cpumask_size)
+            gen = ISFGenerator(table, X86_64Arch())
+            assert gen._derive_nr_cpus_from_btf() == expected_nr_cpus
 
 
 class TestAnonTypeName:

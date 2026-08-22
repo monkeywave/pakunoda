@@ -9,6 +9,20 @@ from __future__ import annotations
 
 from typing import Any
 
+# Marks known-symbol array descriptors whose true element count is NR_CPUS
+# rather than a fixed number (currently just __per_cpu_offset). isf_generator
+# recognizes an array descriptor whose "count" equals this sentinel and
+# substitutes the real per-dump CPU count, derived from the size of BTF's
+# `cpumask` struct (see ISFGenerator._derive_nr_cpus_from_btf) — see that
+# method's docstring for the derivation and its one known imprecision.
+#
+# It is deliberately defined as 1, today's placeholder value: get_symbol_type()
+# has no BTF access and cannot derive anything, so any caller that consumes
+# its return value directly without a derivation step (e.g. profile_selector.
+# py's no-BTF donor path) reproduces the current count-of-1 behavior exactly,
+# byte for byte. Only isf_generator, which does have BTF access, upgrades it.
+CPU_COUNT_SENTINEL: int = 1
+
 # Full ISF type descriptors — supports pointer subtypes
 KNOWN_SYMBOL_TYPES: dict[str, dict[str, Any]] = {
     # Process management
@@ -51,8 +65,14 @@ KNOWN_SYMBOL_TYPES: dict[str, dict[str, Any]] = {
     "log_next_idx": {"kind": "base", "name": "unsigned int"},
     "clear_idx": {"kind": "base", "name": "unsigned int"},
     "prb": {"kind": "pointer", "subtype": {"kind": "struct", "name": "printk_ringbuffer"}},
-    # CPU
-    "__per_cpu_offset": {"kind": "array", "subtype": {"kind": "base", "name": "long unsigned int"}, "count": 1},
+    # CPU. Real array is `unsigned long __per_cpu_offset[NR_CPUS]`; count is
+    # CPU_COUNT_SENTINEL, resolved by isf_generator (see that constant's
+    # docstring above).
+    "__per_cpu_offset": {
+        "kind": "array",
+        "subtype": {"kind": "base", "name": "long unsigned int"},
+        "count": CPU_COUNT_SENTINEL,
+    },
     # Kernel text
     "linux_banner": {"kind": "array", "subtype": {"kind": "base", "name": "char"}, "count": 0},
     "_text": {"kind": "base", "name": "void"},

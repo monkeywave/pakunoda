@@ -23,7 +23,7 @@ from typing import Any
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.constants import ISF_FORMAT_VERSION, producer_metadata
 from pakunoda.core.type_store import TypeStore
-from pakunoda.generators.known_symbols import get_symbol_type
+from pakunoda.generators.known_symbols import CPU_COUNT_SENTINEL, get_symbol_type
 from pakunoda.parsers.btf.kinds import (
     BTF_INT_BOOL,
     BTF_INT_CHAR,
@@ -36,6 +36,14 @@ logger = logging.getLogger(__name__)
 
 MAX_RESOLVE_DEPTH = 32
 _VOID_TYPE: dict[str, str] = {"kind": "base", "name": "void"}
+
+# Corruption guard for _derive_nr_cpus_from_btf: the largest CONFIG_NR_CPUS
+# across the entire evaluation corpus (16 dumps, all architectures) is 8192,
+# which is also mainline Linux's Kconfig ceiling for CONFIG_NR_CPUS on
+# x86_64. This bound is set at 8x that headroom purely to reject a garbage
+# BTF `cpumask` size (e.g. from a corrupted or misidentified struct)
+# producing an absurd array length -- it is not itself a kernel limit.
+_MAX_SANE_NR_CPUS = 65536
 
 
 class ISFGenerator:
@@ -290,6 +298,45 @@ class ISFGenerator:
                 return self._make_type_descriptor(entry.type_id)
         return None
 
+    def _derive_nr_cpus_from_btf(self) -> int | None:
+        """Derive NR_CPUS from the size of BTF's `cpumask` struct.
+
+        `struct cpumask` is `DECLARE_BITMAP(bits, NR_CPUS)`, i.e.
+        `unsigned long bits[BITS_TO_LONGS(NR_CPUS)]`, so
+        `sizeof(struct cpumask) * 8 == NR_CPUS` rounded up to a multiple of
+        64 (BITS_TO_LONGS rounds up to a whole `unsigned long`). Every
+        measurement across the 21-dump evaluation corpus is itself a
+        multiple of 64, so this is exact on all of them (1024->8192,
+        640->5120, 512->4096, 64->512, 32->256) -- but a kernel built with,
+        e.g., CONFIG_NR_CPUS=100 would derive 128, not 100. Callers must
+        not assume this is exact in general, only that it is an upper
+        bound rounded to the nearest 64.
+
+        Returns None if no `cpumask` STRUCT is present in this dump's BTF,
+        or if its size fails the sanity bound.
+        """
+        for entry in self._btf.get_by_name("cpumask"):
+            if entry.kind != BTFKind.STRUCT or entry.size <= 0:
+                continue
+            nr_cpus = entry.size * 8
+            if nr_cpus > _MAX_SANE_NR_CPUS:
+                continue
+            return nr_cpus
+        return None
+
+    def _resolve_cpu_dimensioned_array(self, sym_type: dict[str, Any]) -> dict[str, Any]:
+        """Substitute the real NR_CPUS into a CPU_COUNT_SENTINEL-counted array.
+
+        Returns `sym_type` unchanged when BTF has no usable `cpumask`
+        struct, which leaves CPU_COUNT_SENTINEL's own value (1) in place --
+        today's placeholder -- so an unavailable derivation cannot regress
+        the emitted count below its pre-fix baseline.
+        """
+        nr_cpus = self._derive_nr_cpus_from_btf()
+        if nr_cpus is None:
+            return sym_type
+        return {**sym_type, "count": nr_cpus}
+
     def _emit_symbols(self, store: TypeStore) -> None:
         """Emit symbols from kallsyms with type descriptors."""
         for name, addr in self._symbols.items():
@@ -298,6 +345,8 @@ class ISFGenerator:
                 btf_type = self._resolve_symbol_type_from_btf(name)
                 if btf_type is not None:
                     sym_type = btf_type
+            elif sym_type.get("kind") == "array" and sym_type.get("count") == CPU_COUNT_SENTINEL:
+                sym_type = self._resolve_cpu_dimensioned_array(sym_type)
             entry: dict[str, Any] = {
                 "address": addr,
                 "type": sym_type,
