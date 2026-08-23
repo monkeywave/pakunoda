@@ -78,6 +78,91 @@ INIT_MM_WITHDRAWN_WARNING = (
     "Volatility read a live process's page tables as the kernel's."
 )
 
+#: Appended to `_scan_for_init_mm`'s own *refusal_sink* when it could not even
+#: read its scan window from the dump.
+#:
+#: Distinct from a scan that read successfully and rejected every candidate:
+#: an exception here means the window this function wants to examine is not
+#: part of the dump at all, so no candidate mm_struct was ever inspected. R39.
+INIT_MM_SCAN_UNREADABLE_WARNING = (
+    "the {}-byte .data window around init_task at physical {:#x} could not "
+    "be read from the dump"
+)
+
+#: Appended to `_scan_for_init_mm`'s own *refusal_sink* when the dump answered
+#: the read but supplied fewer bytes than the scan's own field layout needs.
+#:
+#: A short read has the same consequence as
+#: :data:`INIT_MM_SCAN_UNREADABLE_WARNING` -- no candidate was inspected --
+#: but a different cause: the window exists, it is simply too close to a
+#: physical boundary to hold every field the filters read. Production
+#: `MemoryDump.read` always raises rather than truncating, so this path is a
+#: defensive one, exercised directly rather than through a real dump. R39.
+INIT_MM_SCAN_TRUNCATED_WARNING = (
+    "the .data scan around init_task read only {} of the {} bytes its field "
+    "layout requires"
+)
+
+#: Appended to `_scan_for_init_mm`'s own *refusal_sink* when candidates passed
+#: the structural filters but none, or more than one, carried the
+#: independently-known ``swapper_pg_dir``.
+#:
+#: Also what `logger.warning` reports, under its own "init_mm not confirmed"
+#: headline, so the log and the refusal cannot drift apart on the evidence --
+#: the failure this constant exists to fix was one string reaching `logger`
+#: and a different, generic one (or none) reaching the refusal.
+#:
+#: Phrased as a bare evidence clause, like its three siblings above, because
+#: both consumers embed it in a sentence that has already named the symbol.
+#: Carrying its own "init_mm not confirmed:" headline made the composed
+#: refusals read "'init_mm' was not identified: init_mm not confirmed: ..."
+#: -- the headline belongs to the log line, which has no other subject. R39.
+INIT_MM_SCAN_NOT_CONFIRMED_WARNING = (
+    "{} of {} candidates in the window carry pgd {:#x}, so the window does "
+    "not identify it"
+)
+
+#: Appended to `_scan_for_init_mm`'s own *refusal_sink* when the scan ran to
+#: completion and no slot in the window passed the structural filters at all,
+#: with no independently-known ``swapper_pg_dir`` available to confirm a
+#: nearest guess against even if one had. R39.
+INIT_MM_SCAN_NO_CANDIDATE_WARNING = (
+    "no mm_struct in the .data scan's {}-byte window around init_task had a "
+    "page-aligned, kernel-image pgd with plausible mm_count and mm_users, "
+    "and no independently-known swapper_pg_dir was available to confirm a "
+    "nearest guess against"
+)
+
+#: Filed against ``swapper_pg_dir`` when `_scan_for_init_mm` returned None,
+#: which means this recovery has no ``init_mm.pgd`` to report
+#: ``swapper_pg_dir`` from.
+#:
+#: ``swapper_pg_dir`` is derived here from ``init_mm.pgd``; it is never looked
+#: up on its own, so the honest claim is narrower than "swapper_pg_dir is
+#: missing". ``expected_pgd_va`` is read from vmcoreinfo's own published
+#: ``swapper_pg_dir``, so on exactly the dumps where this fires, vmcoreinfo
+#: *does* know the value, and ``pipeline.py`` adopts it there through a
+#: separate, independent path. This text therefore says only that this
+#: *route* produced nothing -- it must never assert the symbol is absent from
+#: the profile, which is the whole point of R39.
+SWAPPER_PG_DIR_DECLINED_WARNING = (
+    "'swapper_pg_dir' was not produced by this recovery: it is derived from "
+    "init_mm.pgd, and init_mm could not be identified here because {}. This "
+    "says only that this route produced nothing, not that swapper_pg_dir is "
+    "absent from the profile -- vmcoreinfo, when it publishes the symbol, "
+    "reaches the ISF through a separate path."
+)
+
+#: Filed against ``init_mm`` when `_scan_for_init_mm` returned None and there
+#: was no borrowed ``active_mm`` value in ``synthesized`` to withdraw -- i.e.
+#: init_task had no readable ``mm``/``active_mm`` pointer at all, so this scan
+#: was the only route that could have named ``init_mm``. Distinct from
+#: :data:`INIT_MM_WITHDRAWN_WARNING`, which covers the other shape: a borrowed
+#: value existed and had to be retracted. R39.
+INIT_MM_NOT_IDENTIFIED_WARNING = (
+    "'init_mm' was not identified: {}."
+)
+
 #: Appended to *warning_sink* when the ``modules`` scan ran with a verified
 #: page-table walk and still proved nothing.
 #:
@@ -472,12 +557,18 @@ def synthesize_data_symbols(
         mm_count_off = btf_member_offset(btf_table, "mm_struct", "mm_count")
         mm_users_off = btf_member_offset(btf_table, "mm_struct", "mm_users")
 
+        # Collects the scan's own reason for returning None, so the two
+        # refusals below can name a cause instead of falling through to the
+        # generic backstop. R39: `_scan_for_init_mm` used to compute exactly
+        # this and hand it only to `logger`, where no artifact could read it.
+        init_mm_scan_causes: list[str] = []
         candidate = _scan_for_init_mm(
             dump, arch, init_task.phys, pgd_off,
             image_delta=delta,
             mm_count_off=mm_count_off,
             mm_users_off=mm_users_off,
             expected_pgd_va=expected_pgd_va,
+            refusal_sink=init_mm_scan_causes,
         )
         if candidate is not None:
             swapper_pgd_va = candidate.pgd_va
@@ -489,22 +580,47 @@ def synthesize_data_symbols(
                 if candidate.confirmed
                 else "nearest candidate, unconfirmed",
             )
-        elif "init_mm" in synthesized:
-            # The scan ran because active_mm was a user mm, and it could not
-            # identify init_mm either. Keeping the borrowed slab address would
-            # publish a linear-map value as a static kernel symbol, which is
-            # what `find_layout_anomalies` exists to catch. Withdraw it: absent
-            # is a clean failure, wrong is Volatility reading garbage.
-            withdrawn = synthesized.pop("init_mm")
-            logger.warning(
-                "Withdrawing init_mm=%#x: it is init_task.active_mm, a "
-                "borrowed user mm_struct, and the .data scan could not "
-                "identify the real init_mm",
-                withdrawn,
+        else:
+            # `_scan_for_init_mm` always appends exactly one cause on a None
+            # return, so this is never empty here.
+            scan_cause = init_mm_scan_causes[0]
+
+            # swapper_pg_dir is derived from init_mm.pgd and nothing else, so
+            # a failure to identify init_mm here means this recovery -- not
+            # necessarily the profile -- has nothing for swapper_pg_dir.
+            # `swapper_pgd_va` is still None at this point (R40 stays closed:
+            # nothing below assigns it from `expected_pgd_va` or anywhere
+            # else), so the symbol genuinely is not produced by this route.
+            reporter.refuse(
+                "swapper_pg_dir",
+                SWAPPER_PG_DIR_DECLINED_WARNING.format(scan_cause),
             )
-            reporter.withdraw(
-                "init_mm", INIT_MM_WITHDRAWN_WARNING.format(withdrawn),
-            )
+            if "init_mm" in synthesized:
+                # The scan ran because active_mm was a user mm, and it could
+                # not identify init_mm either. Keeping the borrowed slab
+                # address would publish a linear-map value as a static kernel
+                # symbol, which is what `find_layout_anomalies` exists to
+                # catch. Withdraw it: absent is a clean failure, wrong is
+                # Volatility reading garbage. A withdrawal is semantically
+                # distinct from a decline, so it keeps its own wording rather
+                # than the scan's cause.
+                withdrawn = synthesized.pop("init_mm")
+                logger.warning(
+                    "Withdrawing init_mm=%#x: it is init_task.active_mm, a "
+                    "borrowed user mm_struct, and the .data scan could not "
+                    "identify the real init_mm",
+                    withdrawn,
+                )
+                reporter.withdraw(
+                    "init_mm", INIT_MM_WITHDRAWN_WARNING.format(withdrawn),
+                )
+            else:
+                # Nothing was ever borrowed -- active_mm/mm did not resolve at
+                # all -- so this scan was the only route that could have named
+                # init_mm, and it just said why it could not.
+                reporter.refuse(
+                    "init_mm", INIT_MM_NOT_IDENTIFIED_WARNING.format(scan_cause),
+                )
 
     if swapper_pgd_va is not None:
         synthesized["swapper_pg_dir"] = _de_shift(swapper_pgd_va)
@@ -929,6 +1045,7 @@ def _scan_for_init_mm(
     mm_count_off: int | None = None,
     mm_users_off: int | None = None,
     expected_pgd_va: int | None = None,
+    refusal_sink: list[str] | None = None,
 ) -> InitMmCandidate | None:
     """Find ``init_mm`` by scanning ``.data`` near ``init_task``.
 
@@ -956,6 +1073,15 @@ def _scan_for_init_mm(
     Scans ±4 MB around *init_task_phys* at pointer alignment. *image_delta*
     converts a physical slot back to its runtime VA; ``init_mm`` is a static
     ``.data`` symbol, so the kernel-image regime is the right one.
+
+    *refusal_sink*, when given, receives the specific reason on every ``None``
+    return -- one of :data:`INIT_MM_SCAN_UNREADABLE_WARNING`,
+    :data:`INIT_MM_SCAN_TRUNCATED_WARNING`,
+    :data:`INIT_MM_SCAN_NOT_CONFIRMED_WARNING`, or
+    :data:`INIT_MM_SCAN_NO_CANDIDATE_WARNING`. Optional, and appending is the
+    only thing it is used for: this function's own return value is unchanged
+    by whether a sink was given, so the one existing caller that does not need
+    the cause (:func:`_scan_for_kernel_pgd`) is untouched. R39.
     """
     import struct as _struct
 
@@ -980,8 +1106,16 @@ def _scan_for_init_mm(
     try:
         window = dump.read(scan_start, need)
     except Exception:
+        if refusal_sink is not None:
+            refusal_sink.append(
+                INIT_MM_SCAN_UNREADABLE_WARNING.format(need, scan_start),
+            )
         return None
     if len(window) < max_field:
+        if refusal_sink is not None:
+            refusal_sink.append(
+                INIT_MM_SCAN_TRUNCATED_WARNING.format(len(window), max_field),
+            )
         return None
 
     confirmed: list[InitMmCandidate] = []
@@ -1036,11 +1170,16 @@ def _scan_for_init_mm(
                 confirmed[0].mm_va, expected_pgd_va, passing,
             )
             return confirmed[0]
-        logger.warning(
-            "init_mm not confirmed: %d of %d candidates carry pgd %#x, "
-            "so the window does not identify it",
+        # Single source of truth for both audiences: `logger` and
+        # `refusal_sink` must never be able to drift apart on why this
+        # declined. R39.
+        cause = INIT_MM_SCAN_NOT_CONFIRMED_WARNING.format(
             len(confirmed), passing, expected_pgd_va,
         )
+        # The log line carries the headline the refusals supply themselves.
+        logger.warning("init_mm not confirmed: %s", cause)
+        if refusal_sink is not None:
+            refusal_sink.append(cause)
         return None
 
     if nearest is not None:
@@ -1049,7 +1188,11 @@ def _scan_for_init_mm(
             "nearest of %d candidates -- no swapper_pg_dir to confirm against)",
             nearest.mm_va, nearest.pgd_va, nearest.distance, passing,
         )
-    return nearest
+        return nearest
+
+    if refusal_sink is not None:
+        refusal_sink.append(INIT_MM_SCAN_NO_CANDIDATE_WARNING.format(scan_size))
+    return None
 
 
 def _scan_for_kernel_pgd(

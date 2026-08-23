@@ -15,15 +15,26 @@ fingerprint half of it is derived from the signatures rather than restated.
 
 from __future__ import annotations
 
+import struct
 from typing import TYPE_CHECKING
 
 import pytest
 
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.constants import PLUGIN_REQUIRED_SYMBOLS, VOL3_REQUIRED_SYMBOLS
+from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.data_symbols import (
+    INIT_MM_NOT_IDENTIFIED_WARNING,
+    INIT_MM_SCAN_NO_CANDIDATE_WARNING,
+    INIT_MM_SCAN_NOT_CONFIRMED_WARNING,
+    INIT_MM_SCAN_TRUNCATED_WARNING,
+    INIT_MM_SCAN_UNREADABLE_WARNING,
+    INIT_MM_WITHDRAWN_WARNING,
+    SWAPPER_PG_DIR_DECLINED_WARNING,
     SYNTHESIZABLE_SYMBOLS,
+    UNEXPLAINED_ABSENCE_WARNING,
     _RefusalReporter,
+    _scan_for_init_mm,
     synthesize_data_symbols,
 )
 from pakunoda.init_task import InitTaskResult
@@ -31,7 +42,13 @@ from pakunoda.recovery.fingerprints import TABLE_SIGNATURES
 
 # The stub and BTF builder already exist for the pointer-following tests;
 # reuse them rather than laying out a second synthetic address space.
-from tests.unit.test_pipeline_pointer_following import _build_btf_table, _StubDump
+from tests.unit.test_pipeline_pointer_following import (
+    _MM_PGD_OFF,
+    _TASK_ACTIVE_MM_OFF,
+    _build_btf_table,
+    _make_standard_btf_table,
+    _StubDump,
+)
 
 if TYPE_CHECKING:
     from pakunoda.parsers.btf.parser import BTFTypeTable
@@ -427,3 +444,277 @@ class TestModuleKsetMaxSpanDerivation:
         """
         symbols = {"init_task": 0x9000, "__bss_stop": 0x9000}
         assert self._max_span(monkeypatch, symbols) is None
+
+
+class TestScanForInitMmRefusalSink:
+    """R39: `_scan_for_init_mm` must say why it returned None, not just that it did.
+
+    Four return-`None` paths, four distinct causes -- read directly off the
+    function, which is what `TestSwapperPgDirAndInitMmDeclineWording` below
+    relies on to turn a generic scan failure into the two specific refusals a
+    caller actually needs.
+    """
+
+    ARCH = X86_64Arch()
+    IMAGE_DELTA = 0xFFFF_FFFF_8000_0000
+    PGD_OFF = _MM_PGD_OFF
+    MM_COUNT_OFF = 80
+    MM_USERS_OFF = 84
+    #: 32 MiB in, so a buffer sized `INIT_TASK_PHYS + a few MB` comfortably
+    #: contains the +/-4 MB window the scan reads.
+    INIT_TASK_PHYS = 0x0200_0000
+
+    def test_unreadable_window_appends_its_own_cause(self) -> None:
+        """`dump.read` raising is a cause distinct from every other path."""
+        dump = _StubDump(data=b"\x00" * 0x100)  # far smaller than the scan window
+        sink: list[str] = []
+        scan_radius = 4 * 1024 * 1024
+        max_field = self.PGD_OFF + self.ARCH.pointer_size
+        scan_start = max(0, self.INIT_TASK_PHYS - scan_radius)
+        need = 2 * scan_radius + max_field
+
+        found = _scan_for_init_mm(
+            dump, self.ARCH, self.INIT_TASK_PHYS, self.PGD_OFF,
+            image_delta=self.IMAGE_DELTA, refusal_sink=sink,
+        )
+
+        assert found is None
+        assert sink == [INIT_MM_SCAN_UNREADABLE_WARNING.format(need, scan_start)]
+
+    def test_truncated_window_appends_its_own_cause(self) -> None:
+        """A short read (never raises, just too little data) is a distinct cause.
+
+        Production `MemoryDump.read` always raises rather than truncating (see
+        `core/memory_dump.py`), so this exercises the defensive branch with a
+        stub built specifically to truncate instead of raising.
+        """
+
+        class _TruncatingDump:
+            """Always returns fewer bytes than asked, without raising."""
+
+            def read(self, phys_offset: int, size: int) -> bytes:
+                return b"\x00" * min(size, 10)
+
+        sink: list[str] = []
+        max_field = self.PGD_OFF + self.ARCH.pointer_size
+
+        found = _scan_for_init_mm(
+            _TruncatingDump(),  # type: ignore[arg-type]
+            self.ARCH, self.INIT_TASK_PHYS, self.PGD_OFF,
+            image_delta=self.IMAGE_DELTA, refusal_sink=sink,
+        )
+
+        assert found is None
+        assert sink == [INIT_MM_SCAN_TRUNCATED_WARNING.format(10, max_field)]
+
+    def test_not_confirmed_appends_its_own_cause(self) -> None:
+        """A candidate exists, but does not carry the expected pgd."""
+        size = self.INIT_TASK_PHYS + 5 * 1024 * 1024
+        buf = bytearray(size)
+        decoy_phys = self.INIT_TASK_PHYS + 0x1_0000
+        decoy_pgd = 0xFFFF_FFFF_8100_0000
+        expected_pgd_va = 0xFFFF_FFFF_8200_0000  # matches nothing in the window
+        struct.pack_into("<Q", buf, decoy_phys + self.PGD_OFF, decoy_pgd)
+        struct.pack_into("<i", buf, decoy_phys + self.MM_COUNT_OFF, 1)
+        struct.pack_into("<i", buf, decoy_phys + self.MM_USERS_OFF, 2)
+        dump = _StubDump(data=bytes(buf))
+        sink: list[str] = []
+
+        found = _scan_for_init_mm(
+            dump, self.ARCH, self.INIT_TASK_PHYS, self.PGD_OFF,
+            image_delta=self.IMAGE_DELTA,
+            mm_count_off=self.MM_COUNT_OFF, mm_users_off=self.MM_USERS_OFF,
+            expected_pgd_va=expected_pgd_va,
+            refusal_sink=sink,
+        )
+
+        assert found is None
+        assert sink == [
+            INIT_MM_SCAN_NOT_CONFIRMED_WARNING.format(0, 1, expected_pgd_va),
+        ]
+
+    def test_no_candidate_appends_its_own_cause(self) -> None:
+        """No slot in the window passes the structural filters at all."""
+        size = self.INIT_TASK_PHYS + 5 * 1024 * 1024
+        dump = _StubDump(data=b"\x00" * size)  # no mm_struct anywhere in the window
+        sink: list[str] = []
+        scan_size = 2 * 4 * 1024 * 1024
+
+        found = _scan_for_init_mm(
+            dump, self.ARCH, self.INIT_TASK_PHYS, self.PGD_OFF,
+            image_delta=self.IMAGE_DELTA,
+            mm_count_off=self.MM_COUNT_OFF, mm_users_off=self.MM_USERS_OFF,
+            refusal_sink=sink,
+        )
+
+        assert found is None
+        assert sink == [INIT_MM_SCAN_NO_CANDIDATE_WARNING.format(scan_size)]
+
+    def test_refusal_sink_is_optional(self) -> None:
+        """Every path above must keep working with the default `refusal_sink=None`."""
+        dump = _StubDump(data=b"\x00" * 0x100)
+
+        found = _scan_for_init_mm(
+            dump, self.ARCH, self.INIT_TASK_PHYS, self.PGD_OFF,
+            image_delta=self.IMAGE_DELTA,
+        )  # must not raise for lack of a sink
+
+        assert found is None
+
+
+class TestSwapperPgDirAndInitMmDeclineWording:
+    """R39: the specific cause from `_scan_for_init_mm` must reach both symbols.
+
+    `swapper_pg_dir` is derived from `init_mm.pgd`, so when the .data scan
+    cannot identify `init_mm`, neither symbol used to have a reason of its
+    own -- both fell through to the generic backstop
+    (`UNEXPLAINED_ABSENCE_WARNING`), which says nothing about why, on 8 of the
+    corpus's x86_64 dumps.
+    """
+
+    ARCH = X86_64Arch()
+    DELTA = 0xFFFF_FFFF_8000_0000
+    INIT_TASK_PHYS = 0x0200_0000
+    #: What vmcoreinfo claims `swapper_pg_dir` is -- nothing in the window
+    #: below carries it, which is what makes the scan decline as "not
+    #: confirmed" rather than "no candidate".
+    PUBLISHED_PGD = 0xFFFF_FFFF_8200_0000
+    #: Page-aligned, kernel-image, passes every structural filter -- but the
+    #: wrong value, so it cannot confirm the expected pgd above.
+    DECOY_PGD = 0xFFFF_FFFF_8100_0000
+
+    def _synthesize(self) -> tuple[dict[str, int], dict[str, str]]:
+        """Run the synthesis with active_mm/mm both NULL and a decoy in the window.
+
+        Neither `mm` nor `active_mm` resolves, so `synthesized` never gets a
+        borrowed `init_mm` to withdraw -- this is the "nothing to withdraw"
+        shape, covered separately from
+        `TestWithdrawalSurvivesAlongsideTheNewDecline` below.
+        """
+        size = self.INIT_TASK_PHYS + 8 * 1024 * 1024
+        buf = bytearray(size)
+        decoy_phys = self.INIT_TASK_PHYS + 0x1_0000
+        struct.pack_into("<Q", buf, decoy_phys + _MM_PGD_OFF, self.DECOY_PGD)
+        dump = _StubDump(data=bytes(buf))
+        init_result = InitTaskResult(
+            va=self.INIT_TASK_PHYS + self.DELTA,
+            phys=self.INIT_TASK_PHYS,
+            va_to_pa_delta=self.DELTA,
+        )
+        vmcoreinfo = VMCoreinfoFacts(
+            osrelease="6.1.0-test", kernel_offset=0,
+            symbols={"swapper_pg_dir": self.PUBLISHED_PGD},
+            numbers={}, page_size=None, cross_validated=True, compared_symbols=1,
+        )
+        refusals: dict[str, str] = {}
+        syms = synthesize_data_symbols(
+            dump, self.ARCH, init_result, 0, _make_standard_btf_table(),
+            vmcoreinfo=vmcoreinfo, refusal_sink=refusals,
+        )
+        return syms, refusals
+
+    def _expected_scan_cause(self) -> str:
+        """The exact cause `_scan_for_init_mm` must hand up: 0 of 1 confirm."""
+        return INIT_MM_SCAN_NOT_CONFIRMED_WARNING.format(0, 1, self.PUBLISHED_PGD)
+
+    def test_swapper_pg_dir_gets_the_specific_decline_not_the_backstop(self) -> None:
+        _, refusals = self._synthesize()
+
+        assert refusals["swapper_pg_dir"] == SWAPPER_PG_DIR_DECLINED_WARNING.format(
+            self._expected_scan_cause(),
+        )
+        # The one thing this text must never say -- see R39's brief on why.
+        assert "not that swapper_pg_dir is absent from the profile" in (
+            refusals["swapper_pg_dir"]
+        )
+        assert refusals["swapper_pg_dir"] != UNEXPLAINED_ABSENCE_WARNING.format(
+            "swapper_pg_dir",
+        )
+
+    def test_init_mm_gets_the_specific_decline_with_nothing_to_withdraw(self) -> None:
+        _, refusals = self._synthesize()
+
+        assert refusals["init_mm"] == INIT_MM_NOT_IDENTIFIED_WARNING.format(
+            self._expected_scan_cause(),
+        )
+        assert "was withdrawn" not in refusals["init_mm"]  # this is the no-borrow branch
+        assert refusals["init_mm"] != UNEXPLAINED_ABSENCE_WARNING.format("init_mm")
+
+    def test_r40_stays_closed_even_though_vmcoreinfo_published_a_value(self) -> None:
+        """Withholding the *value* is by design; R39 only threads out the cause.
+
+        `expected_pgd_va` is available here -- vmcoreinfo published it -- and
+        the guard is that it must never be written into `synthesized` on this
+        path regardless.
+        """
+        syms, _ = self._synthesize()
+        assert "swapper_pg_dir" not in syms
+
+
+class TestWithdrawalSurvivesAlongsideTheNewDecline:
+    """The withdrawal path is semantically distinct and must keep its own wording.
+
+    Unlike `TestSwapperPgDirAndInitMmDeclineWording`, `active_mm` here resolves
+    to a real (if unreachable) kernel pointer, so `synthesized["init_mm"]`
+    holds a borrowed value the scan below must retract rather than merely
+    decline.
+    """
+
+    def test_withdrawal_text_is_not_replaced_by_the_new_decline_text(self) -> None:
+        arch = X86_64Arch()
+        delta = 0xFFFF_FFFF_8000_0000
+        init_task_phys = 0x0200_0000
+        # A kernel VA that is neither image nor linear-map range, so it is
+        # classified VMALLOC by elimination and `_va_to_phys` declines to
+        # translate it -- `active_mm` is borrowed into `synthesized["init_mm"]`
+        # at the read itself, before any translation is attempted.
+        active_mm_va = 0xFFFF_D000_0000_0000
+
+        size = init_task_phys + 8 * 1024 * 1024
+        buf = bytearray(size)
+        struct.pack_into("<Q", buf, init_task_phys + _TASK_ACTIVE_MM_OFF, active_mm_va)
+        # Deliberately nothing else in the window: the .data scan must find no
+        # candidate at all, forcing `_scan_for_init_mm`'s "no candidate" path.
+        dump = _StubDump(data=bytes(buf))
+        init_result = InitTaskResult(
+            va=init_task_phys + delta, phys=init_task_phys, va_to_pa_delta=delta,
+        )
+
+        refusals: dict[str, str] = {}
+        syms = synthesize_data_symbols(
+            dump, arch, init_result, 0, _make_standard_btf_table(),
+            refusal_sink=refusals,
+        )
+
+        scan_size = 2 * 4 * 1024 * 1024
+        scan_cause = INIT_MM_SCAN_NO_CANDIDATE_WARNING.format(scan_size)
+
+        assert "init_mm" not in syms
+        assert "swapper_pg_dir" not in syms
+        assert refusals["init_mm"] == INIT_MM_WITHDRAWN_WARNING.format(active_mm_va)
+        assert refusals["swapper_pg_dir"] == SWAPPER_PG_DIR_DECLINED_WARNING.format(
+            scan_cause,
+        )
+
+
+class TestSpecificRefusalSurvivesBackstop:
+    """R26's backstop must defer to a refusal `_scan_for_init_mm` already filed.
+
+    Exercises `_RefusalReporter.refuse_if_unexplained` directly -- the
+    mechanism this module's own docstring says a specific reason always beats
+    -- with the R39 wording rather than a placeholder, so a regression that
+    made the two drift could not slip through unnoticed.
+    """
+
+    def test_refuse_if_unexplained_does_not_overwrite_a_specific_refusal(self) -> None:
+        refusals: dict[str, str] = {}
+        reporter = _RefusalReporter(None, None, refusals)
+        specific = SWAPPER_PG_DIR_DECLINED_WARNING.format("the window was empty")
+
+        reporter.refuse("swapper_pg_dir", specific)
+        reporter.refuse_if_unexplained(
+            "swapper_pg_dir", UNEXPLAINED_ABSENCE_WARNING.format("swapper_pg_dir"),
+        )
+
+        assert refusals["swapper_pg_dir"] == specific
+        assert "no step recorded why" not in refusals["swapper_pg_dir"]
