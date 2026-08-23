@@ -31,6 +31,17 @@ ARM64_INIT_TASK_PHYS = 0x1D5458C80
 #: without a page-table walk.
 ARM64_MODULE_ENTRY_VA = 0xFFFF_8000_2018_00C8
 
+#: Measured on `alma-8_4.18.0-553.16.1.el8_10.lime`, an x86_64 kernel with
+#: `CONFIG_RANDOMIZE_MEMORY`, whose real `page_offset_base` is
+#: `0xffff893580000000` -- 726 GiB above the architecture's link-time default.
+#: `ALMA8_LINEAR_VA` is a real linear-map VA seen during the `module_kset`
+#: recovery and `ALMA8_LINEAR_PHYS` is where the page-table walk places it.
+#: What makes the formula's answer *provably* wrong needs no walk: alma-8 has
+#: 8 GiB of RAM, and the formula puts this object at physical 736 GiB.
+ALMA8_LINEAR_VA = 0xFFFF_8937_0000_0000
+ALMA8_LINEAR_PHYS = 0x1_8000_0000
+ALMA8_LINEAR_MAP_DISPLACEMENT = 726 * 1024**3
+
 
 def _arm64() -> VirtualTranslator:
     return VirtualTranslator(
@@ -217,6 +228,19 @@ class TestFromVmcoreinfo:
         assert translator.image_delta == 0x1234
         assert translator.phys_offset == 0x5678
 
+    def test_for_dump_never_claims_a_measured_linear_base(self) -> None:
+        """vmcoreinfo publishes the *address* of `page_offset_base`, never its value.
+
+        Nothing on this path dereferences that address, so `for_dump` cannot
+        prove `linear_map_base` no matter what the note contains -- absent,
+        or present with unrelated facts.
+        """
+        with_note = VirtualTranslator.for_dump(AARCH64, vmcoreinfo=self._Facts())
+        without = VirtualTranslator.for_dump(X86_64, vmcoreinfo=None)
+
+        assert with_note.linear_map_measured is False
+        assert without.linear_map_measured is False
+
 
 class _StubWalker:
     """A walker that answers one address, so the wiring is what is under test."""
@@ -264,7 +288,7 @@ class TestWalkerMakesVmallocAnswerable:
             _arm64(), image_va_range=(0xFFFF_8000_0800_0000, 0xFFFF_8000_1800_0000)
         ).with_walker(walker)
 
-        assert translator.image_va_range is not None  # the provenance under test
+        assert translator.image_va_measured is True  # the provenance under test
         assert translator.translate(ARM64_INIT_TASK_VA) == ARM64_INIT_TASK_PHYS
         assert walker.calls == []
 
@@ -274,18 +298,35 @@ class TestWalkerMakesVmallocAnswerable:
         assert walker.calls == []
 
     def test_with_walker_keeps_every_other_field(self) -> None:
-        translator = _arm64().with_walker(_StubWalker({}))
+        """Including provenance: the only translators that can walk come from here.
+
+        `linear_map_measured` riding along matters as much as the numbers do: a
+        copy that dropped it would silently re-enable the walk preference for a
+        caller that had proven its base. `replace` makes that structurally
+        impossible today, so this asserts the property rather than catching a
+        live bug -- it exists to fail if anyone reinstates the hand-written copy
+        the sibling test below describes.
+        """
+        translator = replace(_arm64(), linear_map_measured=True).with_walker(
+            _StubWalker({})
+        )
 
         assert translator.image_delta == ARM64_KIMAGE_VOFFSET
         assert translator.phys_offset == ARM64_PHYS_OFFSET
+        assert translator.linear_map_measured is True
 
     def test_with_image_delta_keeps_the_walker(self) -> None:
         """The hand-written copy used to drop any field added after it."""
         walker = _StubWalker({})
-        translator = _arm64().with_walker(walker).with_image_delta(0x1234)
+        translator = (
+            replace(_arm64(), linear_map_measured=True)
+            .with_walker(walker)
+            .with_image_delta(0x1234)
+        )
 
         assert translator.walker is walker
         assert translator.image_delta == 0x1234
+        assert translator.linear_map_measured is True
 
 
 class TestInferredImageDefersToTheWalker:
@@ -302,7 +343,7 @@ class TestInferredImageDefersToTheWalker:
         """The walk wins: it is the MMU's own answer, the arithmetic a guess."""
         walker = _StubWalker({ARM64_INIT_TASK_VA: 0x1_0382_E0C8})
         translator = _arm64().with_walker(walker)
-        assert translator.image_va_range is None  # the provenance under test
+        assert translator.image_va_measured is False  # the provenance under test
 
         walked = translator.translate(ARM64_INIT_TASK_VA)
         assert walked == 0x1_0382_E0C8
@@ -312,7 +353,7 @@ class TestInferredImageDefersToTheWalker:
         """Reach is never removed: an unmapped walk still yields the old answer."""
         walker = _StubWalker({})
         translator = _arm64().with_walker(walker)
-        assert translator.image_va_range is None  # the provenance under test
+        assert translator.image_va_measured is False  # the provenance under test
 
         assert translator.translate(ARM64_INIT_TASK_VA) == ARM64_INIT_TASK_PHYS
 
@@ -320,14 +361,101 @@ class TestInferredImageDefersToTheWalker:
         """Unchanged for every dump that has not attached a walker at all."""
         assert _arm64().translate(ARM64_INIT_TASK_VA) == ARM64_INIT_TASK_PHYS
 
-    def test_a_linear_address_never_consults_the_walker(self) -> None:
-        """The new IMAGE clause touches only IMAGE; LINEAR is untouched."""
+
+class TestUnprovenLinearDefersToTheWalker:
+    """The x86_64 mirror of the IMAGE fix, now for LINEAR.
+
+    `translate` already declined to trust an inferred `image_va_range` at face
+    value. `linear_map_base` has the same problem and needed its own flag
+    rather than reusing `None`, because `None` there already means "this
+    architecture has no linear map at all", and `default_linear_map_base`
+    returns a concrete int wherever `linear_map_va_range` does -- so a
+    translator built with no provenance information looks identical to one
+    whose base was actually measured, unless something says otherwise.
+
+    The no-walker baseline for this regime is
+    `TestTheDefect.test_x86_64_direct_map_does_not_take_the_image_delta`, and
+    the propagation guard is `test_with_walker_keeps_every_other_field`.
+    """
+
+    def test_a_walked_answer_overrides_the_linear_arithmetic(self) -> None:
+        """The walk wins, and by exactly the amount `CONFIG_RANDOMIZE_MEMORY` moved."""
+        walker = _StubWalker({ALMA8_LINEAR_VA: ALMA8_LINEAR_PHYS})
+        translator = _x86_64().with_walker(walker)
+        assert translator.linear_map_measured is False  # the provenance under test
+
+        assert translator.regime(ALMA8_LINEAR_VA) is MapRegime.LINEAR
+        assert translator.translate(ALMA8_LINEAR_VA) == ALMA8_LINEAR_PHYS
+
+        formula_answer = ALMA8_LINEAR_VA - X86_64.default_linear_map_base
+        assert formula_answer - ALMA8_LINEAR_PHYS == ALMA8_LINEAR_MAP_DISPLACEMENT
+
+    def test_a_walk_that_declines_falls_back_to_the_linear_arithmetic(self) -> None:
+        """Reach is never removed: an unmapped walk still yields the old answer.
+
+        The `walker.calls` assertion is what makes this about the fallback
+        rather than about the arithmetic. Without it the test would pass just as
+        happily if the LINEAR walk preference were deleted outright, because the
+        arithmetic answer is the same either way.
+        """
         walker = _StubWalker({})
-        translator = _arm64().with_walker(walker)
+        translator = _x86_64().with_walker(walker)
+
+        va = X86_64.default_linear_map_base + 0x1000
+        assert translator.translate(va) == 0x1000
+        assert walker.calls == [va]  # attempted and declined, not skipped
+
+    def test_no_walker_still_uses_the_linear_arithmetic(self) -> None:
+        """Unchanged for every dump that has not attached a walker at all."""
+        va = X86_64.default_linear_map_base + 0x1000
+        assert _x86_64().translate(va) == 0x1000
+
+    def test_a_measured_linear_base_never_consults_the_walker(self) -> None:
+        """Arithmetic where arithmetic works: a proven base needs no MMU check.
+
+        This is the narrowed form of a test that used to assert the no-walk
+        guarantee for LINEAR unconditionally, before an unproven base gained its
+        own walk preference. AArch64 rather than x86_64 because its
+        `phys_offset` is non-zero, so the arithmetic being preserved here is the
+        full `(va - base) + phys_offset`, not the x86_64 special case where the
+        offset term vanishes.
+        """
+        walker = _StubWalker({})
+        translator = replace(_arm64(), linear_map_measured=True).with_walker(walker)
         va = AARCH64.default_linear_map_base + 0x1234_5000
 
         assert translator.translate(va) == 0x1234_5000 + ARM64_PHYS_OFFSET
         assert walker.calls == []
+
+    def test_an_unknown_base_with_a_walker_now_answers_instead_of_declining(
+        self,
+    ) -> None:
+        """The reordering's one behavioural side effect, pinned deliberately.
+
+        The walk is attempted *before* the `linear_map_base is None` decline, so
+        a translator that has no base at all but does have a verified walker now
+        returns the walked address where it used to return None. That is added
+        reach rather than a guess -- a walk is the MMU's own answer, not an
+        arithmetic fallback -- and it mirrors what the IMAGE branch has done
+        since it gained the same ordering. Unreachable from the pipeline, which
+        only ever builds translators through `for_dump`, but the dataclass is
+        public and `replace` can produce it.
+        """
+        va = X86_64.default_linear_map_base + 0x1000
+        walker = _StubWalker({va: 0xDEAD_000})
+        translator = replace(_x86_64(), linear_map_base=None).with_walker(walker)
+
+        assert translator.regime(va) is MapRegime.LINEAR
+        assert translator.translate(va) == 0xDEAD_000
+
+    def test_an_unknown_base_still_declines_when_the_walk_declines(self) -> None:
+        """Reach is added, never removed -- and never invented."""
+        va = X86_64.default_linear_map_base + 0x1000
+        walker = _StubWalker({})
+        translator = replace(_x86_64(), linear_map_base=None).with_walker(walker)
+
+        assert translator.translate(va) is None
+        assert walker.calls == [va]
 
 
 class _Note:
@@ -391,7 +519,23 @@ class TestVaBitsSelectsTheLevelCount:
 
 
 class TestLegacyWrapper:
-    """`translate_va_to_pa` keeps its five callers working."""
+    """`translate_va_to_pa` keeps its non-test call sites working.
+
+    Six of them, in four files: `src/pakunoda/research/cross_discipline/
+    compressed_sensing.py`, `src/pakunoda/research/cross_discipline/
+    bayesian_em.py`, `experiments/calibrate_thresholds.py`, and three sites in
+    `experiments/struct_locator.py`. Naming the files rather than a count: the
+    count already drifted once, from five to six, and a name cannot.
+
+    This signature attaches no walker, so `linear_map_measured` is defaulted
+    unproven at that construction site and provably cannot matter -- the walk
+    preference needs a walker. Unproven is nonetheless the honest default,
+    because provenance there belongs to the caller and the callers disagree:
+    the two research sites pass a value `DirectMappingCalibrator` voted on from
+    sampled dump pointers, while `calibrate_thresholds.py` falls back to a
+    hardcoded link-time default. The cases below therefore also serve as the
+    proof that the linear walk preference left this path alone.
+    """
 
     POB = 0xFFFF_8880_0000_0000
     PHYS_BASE = 0x100_0000

@@ -252,9 +252,11 @@ def recover_module_kset(
 
     *va_to_phys* must be the walker-backed translator: the kset is ``kmalloc``ed
     and unreachable by formula on x86-64.  *walk* is the raw page-table walk,
-    passed separately because the translator consults its walker only for
-    vmalloc -- an image address takes the delta formula, which would make the
-    round-trip test compare a value against itself and pass unconditionally.
+    passed separately for the round-trip test: the translator itself now
+    prefers a verified walk over the formula for both IMAGE and LINEAR wherever
+    that regime's constants are unproven, so asking it for both halves of the
+    comparison would make the test compare its own answer against itself and
+    pass unconditionally.
 
     *max_span*, when given, bounds the window by a value measured from the
     dump itself -- ``__bss_stop - init_task`` -- rather than the corpus-fitted
@@ -306,17 +308,21 @@ def _walk_first(
 ) -> Callable[[int], int | None]:
     """Resolve by page-table walk, falling back to the translator's formulas.
 
-    The translator consults its walker only for vmalloc, and takes a formula for
-    everything else -- which is right in general and wrong for both objects this
-    recovery reads.  Measured, the formula answer is incorrect on two of the
-    seven corpus dumps a walker can be built for, for two unrelated reasons:
+    The translator used to consult its walker only for vmalloc, taking a
+    formula for everything else -- which was right in general and wrong for
+    both objects this recovery reads.  Measured, the formula answer was
+    incorrect on two of the seven corpus dumps a walker can be built for, for
+    two unrelated reasons:
 
     * ``alma-8`` (x86-64): the kset is ``kmalloc``ed and classifies as
       ``LINEAR``, but ``CONFIG_RANDOMIZE_MEMORY`` has moved ``page_offset_base``
       away from the architecture's default, so the linear formula returns an
-      address 6 GB from the object.  The 5-level-paging kernels escape this only
-      by accident: their kset addresses fall outside the 4-level linear range,
-      classify as ``VMALLOC``, and are therefore already routed to the walker.
+      address a constant 726 GiB from the object -- see
+      ``VirtualTranslator.translate`` for the full measurement, which is now
+      that method's own justification.  The 5-level-paging kernels escape this
+      only by accident: their kset addresses fall outside the 4-level linear
+      range, classify as ``VMALLOC``, and are therefore already routed to the
+      walker.
     * ``ubuntu-22.04`` (AArch64): the ring runs through ``module_kobject``s
       embedded in ``struct module``, which lives in module space -- and module
       space sits *inside* ``kernel_image_va_floor``, so a dump whose vmcoreinfo
@@ -324,12 +330,41 @@ def _walk_first(
       delta to it.  The ring diverged at node 98 of 149 and stalled two hops
       later, which the ring-open guard correctly reported as a refusal.
 
-    Preferring the walk fixes both and changes no dump's answer where the
-    formula was already right: 7 of 7 correct, against 5 of 7.  It is applied
-    here rather than to the shared translator because that second cause is a
-    regime-classification defect affecting every consumer of the translator on
-    such a dump -- ``_recover_modules`` reads the same region -- and routing
-    around it here must not be mistaken for having fixed it.
+    Preferring the walk fixes both and changed no dump's answer where the
+    formula was already right: 7 of 7 correct, against 5 of 7.  Both causes are
+    now also handled by the shared translator itself, not only here:
+    ``translate()`` prefers a verified walk over the formula wherever a
+    regime's constants are unproven -- for ``IMAGE`` when ``image_va_range``
+    was inferred rather than measured, and for ``LINEAR`` when
+    ``linear_map_base`` is only the architecture's link-time default, which in
+    this pipeline is always, since nothing measures it.  So the *answer*
+    ``translate`` hands back for both causes measured above is now correct
+    without this helper's help.  ``regime()`` still labels IMAGE by the old,
+    unverified rule, and that residual is tracked separately.  An unmeasured
+    *base* cannot contribute to it: ``regime()`` classifies LINEAR off
+    ``arch.linear_map_va_range``, never off ``linear_map_base``, so the base can
+    only ever mis-*answer*.  Do not read that as "LINEAR labels are sound",
+    though -- they are not, for an unrelated reason tracked separately: the
+    x86_64 direct-map window is deliberately wide enough for
+    ``CONFIG_RANDOMIZE_MEMORY``, wide enough that on most 4-level dumps here the
+    real ``vmalloc_base`` falls *inside* it, and ``regime()`` tests LINEAR
+    first.  So vmalloc addresses on those dumps are labelled LINEAR.
+
+    What is not redundant is the *unconditional* part of this helper: it
+    prefers the walk on every call, including a regime whose constants are
+    proven, which ``translate`` deliberately does not do, on the reasoning that
+    where provenance is measured a walk would be slower rather than safer.  So
+    two mechanisms now express one rule on different conditions, and will drift
+    apart the moment either changes without the other.  Retiring this helper in
+    favour of the shared rule is filed separately rather than folded in here,
+    because it would change behaviour -- reverting to the formula -- on the
+    three AArch64 dumps whose vmcoreinfo publishes a module range and so gives
+    ``image_va_range`` a measured value.  ``linear_map_base`` is not the reason:
+    nothing measures it, so there is no dump on which the LINEAR half of this
+    helper differs from ``translate``.  A second, smaller reason to retire it:
+    when its own walk declines, the fallback re-enters ``translate``, which
+    walks the identical address with the identical walker and provably declines
+    again.
 
     The round-trip predicate deliberately does not go through this: it takes the
     raw *walk*, because its whole question is whether the image mapping resolves,

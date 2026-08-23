@@ -110,11 +110,37 @@ class VirtualTranslator:
     unknown declines. That is deliberate: a translator missing its linear-map
     base must not fall back to the image delta, which is precisely the defect
     this module replaces.
+
+    *Unknown* and *unproven* are different. A ``None`` field is unknown, and
+    its regime declines unless a verified walk can answer it anyway. A field
+    carrying the architecture's link-time default is known but unproven, which
+    declining cannot express and arithmetic cannot detect -- so a walk is
+    preferred over it instead. ``linear_map_measured`` and
+    ``image_va_measured`` are what say which.
     """
 
     arch: ArchDefinition
     image_delta: int | None = None
     linear_map_base: int | None = None
+    #: Whether ``linear_map_base`` was measured for this boot, or is only the
+    #: architecture's link-time default. ``None`` cannot carry this distinction:
+    #: it already means "this architecture describes no separate linear map"
+    #: (see ``ArchDefinition.linear_map_va_range``), so an architecture that
+    #: *does* describe one has no spare value left with which to say
+    #: "unproven". See ``translate`` for what the default costs when it is
+    #: wrong.
+    #:
+    #: **Nothing sets this ``True`` today, and that is a to-do rather than a
+    #: limit.** vmcoreinfo publishes only ``page_offset_base_symbol_va``, the
+    #: *address* of the variable -- but the address is what a reader needs: the
+    #: variable lives in ``.data`` at an IMAGE address, reachable through the
+    #: image delta, and one 8-byte read yields the running value. So the base is
+    #: measurable and simply is not measured yet; do not read this field's
+    #: default as a claim that it cannot be. Whatever eventually sets it ``True``
+    #: must do so from the same step that produced ``linear_map_base``: nothing
+    #: structurally ties the two, so a measured-looking flag over a defaulted
+    #: base would make ``translate`` trust arithmetic that has earned nothing.
+    linear_map_measured: bool = False
     phys_offset: int = 0
     #: Explicit ``[start, end)`` for the kernel image, when something measured
     #: it. Otherwise derived from the architecture -- and an inferred window is
@@ -200,6 +226,13 @@ class VirtualTranslator:
             arch=arch,
             image_delta=image_delta,
             linear_map_base=linear_base,
+            # Never measured on this path: vmcoreinfo publishes
+            # `page_offset_base_symbol_va`, the *address* of the variable and
+            # not its value, so the base above is always
+            # `arch.default_linear_map_base`. Written out rather than left to
+            # the field default because this is where the base is chosen -- it
+            # documents that choice, it cannot enforce it.
+            linear_map_measured=False,
             phys_offset=phys_offset,
             image_va_range=image_va_range,
             vmalloc_va_range=vmalloc_range,
@@ -231,6 +264,38 @@ class VirtualTranslator:
             return self.image_va_range
         floor = self.arch.kernel_image_va_floor
         return (floor, floor + self.arch.kernel_image_va_span)
+
+    @property
+    def image_va_measured(self) -> bool:
+        """Whether ``image_va_range`` was measured rather than derived from *arch*.
+
+        The image regime carries its provenance in the range's own
+        ``Optional``-ness rather than in a flag, because ``None`` there is
+        load-bearing beyond provenance: ``_image_range`` derives the window from
+        the architecture when it is absent, so replacing the field with a flag
+        would mean always materialising a window and would change what
+        ``regime`` classifies on. Naming the question is what lets the two
+        regimes read alike at the one place that asks it.
+
+        Read-only, unlike its sibling ``linear_map_measured``: to make a window
+        measured, set ``image_va_range``, not this.
+        """
+        return self.image_va_range is not None
+
+    def _walked_unless_proven(self, va: int, *, proven: bool) -> int | None:
+        """The MMU's own answer, wherever a regime's constants are unproven.
+
+        One rule serving both regimes, because both fail the same way: a
+        confidently wrong number rather than a decline, undetectable from the
+        address alone. ``translate`` documents the two measured failures. So
+        where a *verified* walker is attached, it goes first.
+
+        ``None`` means "no walked answer", and both callers fall back to their
+        arithmetic, so reach is only ever added.
+        """
+        if proven or self.walker is None:
+            return None
+        return self.walker.walk(va)
 
     def regime(self, va: int) -> MapRegime | None:
         """Classify *va*, or None when it is not a kernel address at all.
@@ -269,31 +334,52 @@ class VirtualTranslator:
         -- and callers that need to tell them apart should ask :meth:`regime`
         first.
 
-        ``regime`` and ``translate`` deliberately part ways on IMAGE when
-        ``image_va_range`` is inferred rather than measured. ``regime`` still
-        labels it IMAGE -- callers such as ``recovery/kobject.py`` and
-        ``recovery/list_sentinels.py`` key real decisions on that label, and
-        changing it out from under them is not this fix's job. But *answering*
-        an inferred-IMAGE address by arithmetic risks the AArch64 case this
-        module was built to catch: the inferred floor is ``MODULES_VADDR``,
-        below ``KIMAGE_VADDR``, so a real module address in that gap reads as
-        IMAGE and the image delta hands back a confidently wrong physical
-        address instead of declining. A verified page-table walk is the MMU's
-        own answer, so where one is attached it goes first; its ``None`` falls
-        back to the arithmetic exactly as before, so reach is never removed.
+        ``regime`` and ``translate`` deliberately part ways whenever a regime's
+        constants are known but unproven -- on IMAGE when ``image_va_range`` is
+        inferred rather than measured, and on LINEAR when ``linear_map_base`` is
+        the architecture's link-time default rather than something measured for
+        this boot. ``regime`` still labels the address by its regime -- callers
+        such as ``recovery/kobject.py`` and ``recovery/list_sentinels.py`` key
+        real decisions on that label, and changing it out from under them is not
+        this fix's job. But *answering* an unproven regime by arithmetic risks a
+        confidently wrong number, and both regimes have been measured doing it.
+
+        On AArch64 an inferred image floor is ``MODULES_VADDR``, below
+        ``KIMAGE_VADDR``, so a real module address in that gap reads as IMAGE
+        and the image delta hands back the wrong physical address. On
+        x86_64 ``CONFIG_RANDOMIZE_MEMORY`` moves ``page_offset_base`` away from
+        the link-time default by a per-dump amount -- 726 GiB on ``alma-8``, and
+        elsewhere in this corpus anywhere from 3288 GiB to 18781 GiB -- so the
+        formula is wrong about the direct map on every 4-level x86_64 dump here.
+
+        What makes that wrongness worth a walk is that arithmetic cannot see it:
+        the formula returns a number, and the number looks like an address. What
+        *does* see it needs no walk at all, and is the honest argument to make.
+        ``alma-8`` is an 8 GiB machine; the formula places a direct-map object
+        at physical **736 GiB**, the walk at 6 GiB. A physical address two
+        orders of magnitude past installed memory is the tell, and unlike the
+        walk's own self-consistency it does not assume the walker is right.
+
+        A verified page-table walk is the MMU's own answer, so where one is
+        attached it goes first; its ``None`` falls back to the arithmetic
+        exactly as before, so reach is never removed.
         """
         masked = self.arch.mask_pointer(va)
         regime = self.regime(masked)
 
         if regime is MapRegime.LINEAR:
+            walked = self._walked_unless_proven(
+                masked, proven=self.linear_map_measured
+            )
+            if walked is not None:
+                return walked
             if self.linear_map_base is None:
                 return None
             phys = (masked - self.linear_map_base) + self.phys_offset
         elif regime is MapRegime.IMAGE:
-            if self.walker is not None and self.image_va_range is None:
-                walked = self.walker.walk(masked)
-                if walked is not None:
-                    return walked
+            walked = self._walked_unless_proven(masked, proven=self.image_va_measured)
+            if walked is not None:
+                return walked
             if self.image_delta is None:
                 return None
             phys = masked - self.image_delta
@@ -349,6 +435,12 @@ def translate_va_to_pa(
             X86_64_START_KERNEL_MAP - phys_base if arch_name == "x86_64" else None
         ),
         linear_map_base=page_offset_base,
+        # Provenance belongs to the caller, and the callers disagree: two pass a
+        # value `DirectMappingCalibrator` voted on from sampled dump pointers,
+        # while `experiments/calibrate_thresholds.py` falls back to a hardcoded
+        # link-time default. Unproven is the safe reading of a mixed set, and it
+        # is inert regardless -- this site attaches no walker.
+        linear_map_measured=False,
         phys_offset=0,
     )
     return translator.translate(va)
