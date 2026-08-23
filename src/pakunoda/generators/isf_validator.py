@@ -5,20 +5,33 @@ from __future__ import annotations
 import copy
 import json
 import logging
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
 
 from pakunoda.core.constants import (
     DTB_SYMBOLS,
+    PROFILE_MODE_KEY,
+    PROFILE_MODE_RECONSTRUCTED,
     SYMBOL_ALTERNATIVE_GROUPS,
     VOL3_REQUIRED_SYMBOLS,
     group_deficit,
     group_is_answered,
 )
+from pakunoda.core.isf_descriptors import (
+    ALWAYS_RESOLVABLE_BASE_TYPES,
+    DESCRIPTOR_SECTIONS,
+    MAX_RESOLVE_DEPTH,
+    SECTION_NAMES,
+    descriptor_targets,
+    missing_targets,
+)
 from pakunoda.core.isf_flatten import flatten_isf_fields
+from pakunoda.generators.known_symbols import KNOWN_SYMBOL_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -288,6 +301,7 @@ def validate_isf(isf: dict[str, Any], *, check_schema: bool = True) -> Validatio
     3. Pointer base type exists (critical for arch detection)
     4. Critical structs and symbols are present
     5. task_struct has essential fields
+    6. Every type descriptor resolves to a definition in the same profile
 
     Pass ``check_schema=False`` for profiles whose schema conformance is already
     established -- a borrowed dwarf2json profile, say -- where only the
@@ -360,6 +374,232 @@ def _check_isf_schema(isf: dict[str, Any], result: ValidationResult) -> None:
     _record_schema_error(result, f"JSON schema violation: {violation.message}")
 
 
+#: Which ISF section a terminal type descriptor's ``name`` must be a key of.
+#: Aliased to the shared grammar in `core.isf_descriptors`, which the emitter
+#: reads from the same place so that what it refuses to write and what this
+#: module refuses to accept cannot drift apart.
+_DESCRIPTOR_SECTIONS = DESCRIPTOR_SECTIONS
+
+#: Descriptor nesting the walk will follow. Aliased to -- not merely equal to --
+#: `isf_generator.MAX_RESOLVE_DEPTH`, which is the depth the emitter itself
+#: stops building at, so nothing Pakunoda writes can be deeper than this.
+#: A donor profile is not bound by that, hence the cap is a guard against
+#: unbounded walking on a hostile or cyclic descriptor, not a correctness knob.
+#: Restating the literal here let the two drift; the local name is kept because
+#: the rationale above is the validator's, not the emitter's.
+_MAX_DESCRIPTOR_DEPTH = MAX_RESOLVE_DEPTH
+
+#: How many missing target names the single inherited-dangle warning names
+#: before it elides the rest. Donor profiles carry up to 97, and one warning
+#: per dangle would bury every other diagnostic in the result.
+_DANGLING_WARNING_LIMIT = 10
+
+#: Base-type names excused from resolution; see `core.isf_descriptors` for why.
+_ALWAYS_RESOLVABLE_BASE_TYPES = ALWAYS_RESOLVABLE_BASE_TYPES
+
+#: The key under `metadata.producer` beneath which
+#: `pipeline.stamp_selected_donor_provenance` nests the donor's own producer
+#: block. Kept in step with `pipeline.DONOR_PROVENANCE_KEY` by
+#: `test_isf_validator_dangling_types.py`, which asserts the two are equal.
+_DONOR_PROVENANCE_KEY = "donor_profile"
+
+
+@dataclass(frozen=True)
+class DanglingReport:
+    """Type references that resolve to no definition in the same ISF.
+
+    Split by *attribution*, because the fact of a dangle says nothing about
+    whose defect it is. A borrowed dwarf2json profile routinely references
+    types its own `user_types` omits, and rejecting those would reject the
+    entire donor path; a descriptor Pakunoda wrote itself has no such excuse.
+    """
+
+    #: Symbol name -> the missing target names its own descriptor references,
+    #: for descriptors Pakunoda authored. These are defects.
+    authored: dict[str, list[str]] = field(default_factory=dict)
+    #: Missing target name -> the sites referring to it, for everything else.
+    #: Reported as one summarised warning.
+    inherited: dict[str, list[str]] = field(default_factory=dict)
+    #: `metadata.producer.name`, when the profile declares one. On an emitted
+    #: donor profile this reads `pakunoda`, because Pakunoda takes the producer
+    #: slot when it stamps provenance -- see `donor_producer`.
+    producer: str | None = None
+    #: The donor's *own* producer name, recorded only when this profile was
+    #: stamped as a selected donor. Whoever this names is who the `inherited`
+    #: dangles belong to, so the summary warning quotes it in preference to
+    #: `producer` above.
+    donor_producer: str | None = None
+
+
+#: The shared descriptor walk. Local names are kept so this module's own call
+#: sites (and the tests that pin the grammar) read unchanged after the walk
+#: moved to `core.isf_descriptors` to break the import cycle with the emitter.
+_descriptor_targets = descriptor_targets
+_missing_targets = missing_targets
+
+
+def _nested_str(root: Any, *keys: str) -> str | None:
+    """Follow *keys* through nested dicts, yielding a string or ``None``.
+
+    Every metadata read below has to tolerate a malformed document at each
+    level, and spelling that tolerance out once per accessor is exactly what
+    lets two readers of the same block drift apart.
+    """
+    for key in keys:
+        if not isinstance(root, dict):
+            return None
+        root = root.get(key)
+    return root if isinstance(root, str) else None
+
+
+def _producer_field(isf: Mapping[str, Any], key: str) -> str | None:
+    """One string out of ``metadata.producer``, or ``None`` if absent.
+
+    Serves both the producer *name*, which the summary warning quotes so a
+    reader can see whose danglers these are, and the *mode*, which decides
+    severity. Reading them through one accessor keeps the two from drifting
+    apart on the malformed-metadata paths every branch here has to tolerate.
+    """
+    return _nested_str(isf, "metadata", "producer", key)
+
+
+def _donor_producer_name(isf: Mapping[str, Any]) -> str | None:
+    """The donor's *own* producer name, when this ISF was stamped as selected.
+
+    `pipeline.stamp_selected_donor_provenance` takes the top-level producer
+    slot for Pakunoda and nests the donor's original block underneath, so on
+    an emitted donor profile `metadata.producer.name` reads `pakunoda` for a
+    document whose types are overwhelmingly dwarf2json's. Naming that as the
+    origin of an inherited dangle tells the reader the opposite of the truth,
+    so the summary prefers this when it is recorded.
+
+    The key is restated rather than imported from `pipeline`: `pipeline`
+    imports `validate_isf` from this module, and the dependency runs one way.
+    """
+    return _nested_str(
+        isf, "metadata", "producer", _DONOR_PROVENANCE_KEY, "producer", "name"
+    )
+
+
+def _is_authored(sym_name: str, desc: Any, mode: str | None) -> bool:
+    """Whether Pakunoda, rather than a donor, wrote this symbol's descriptor.
+
+    Two ways to be sure: the whole profile was *reconstructed* by us, or the
+    emitted descriptor is byte-identical to the curated entry in
+    `KNOWN_SYMBOL_TYPES`. The comparison is against what the ISF *actually
+    carries*, never against what the curated map would have produced --
+    `profile_selector` keeps a donor's own non-void spelling in preference to
+    ours, and re-deriving would call `centos-7`'s perfectly resolvable
+    `gate_desc` a defect merely because the curated map says `gate_struct`.
+
+    The first test keys on the profile *mode*, not on the producer name, and
+    that distinction is the whole correctness of this function. Pakunoda stamps
+    its own name into `metadata.producer.name` on **both** paths -- a selected
+    donor is still a Pakunoda emission and is stamped as one, deliberately, so
+    that a run stays auditable. Reading the name alone therefore says "ours"
+    about a profile whose types are overwhelmingly dwarf2json's, which turns
+    that donor's own long-standing dangling references into errors against the
+    pre-BTF leg. Measured before this was separated out: `centos-7` produced 14
+    such errors and `is_valid=False`, for references like
+    `__key_reference_with_attributes` that are present identically in the donor
+    and in the dwarf2json ground truth. Only `PROFILE_MODE_RECONSTRUCTED` means
+    every type in the document came from the dump's own metadata.
+
+    A profile carrying no mode at all is treated as not-reconstructed. That is
+    the fail-open direction on purpose: the key's absence is ambiguous between
+    "reconstructed" and "written by a Pakunoda predating the stamp", and a
+    missed error costs coverage while a false one costs the donor path.
+    """
+    if mode == PROFILE_MODE_RECONSTRUCTED:
+        return True
+    curated = KNOWN_SYMBOL_TYPES.get(sym_name)
+    return curated is not None and desc == curated
+
+
+def dangling_type_references(isf: dict[str, Any]) -> DanglingReport:
+    """Find type references in ``isf`` that no definition in ``isf`` satisfies.
+
+    Walks every symbol's descriptor and every `user_types` field descriptor.
+    Field-position dangles are always inherited: no field descriptor comes from
+    `KNOWN_SYMBOL_TYPES`, which types symbols only.
+    """
+    sections: dict[str, Any] = {
+        name: isf.get(name) or {} for name in SECTION_NAMES
+    }
+    producer = _producer_field(isf, "name")
+    mode = _producer_field(isf, PROFILE_MODE_KEY)
+    authored: dict[str, list[str]] = {}
+    inherited: dict[str, list[str]] = {}
+
+    def record_inherited(names: list[str], site: str) -> None:
+        for name in names:
+            inherited.setdefault(name, []).append(site)
+
+    symbols = isf.get("symbols") or {}
+    for sym_name, symbol in symbols.items():
+        if not isinstance(symbol, dict):
+            continue
+        desc = symbol.get("type")
+        missing = _missing_targets(desc, sections)
+        if not missing:
+            continue
+        if _is_authored(sym_name, desc, mode):
+            authored[sym_name] = missing
+        else:
+            record_inherited(missing, f"symbol {sym_name}")
+
+    for type_name, definition in sections["user_types"].items():
+        if not isinstance(definition, dict):
+            continue
+        for field_name, field_def in (definition.get("fields") or {}).items():
+            if not isinstance(field_def, dict):
+                continue
+            record_inherited(
+                _missing_targets(field_def.get("type"), sections),
+                f"{type_name}.{field_name}",
+            )
+
+    return DanglingReport(
+        authored=authored,
+        inherited=inherited,
+        producer=producer,
+        donor_producer=_donor_producer_name(isf),
+    )
+
+
+def _summarise_inherited(report: DanglingReport) -> str:
+    """One line for every inherited dangle, naming at most a few of them."""
+    names = sorted(report.inherited)
+    shown = ", ".join(names[:_DANGLING_WARNING_LIMIT])
+    if len(names) > _DANGLING_WARNING_LIMIT:
+        shown += ", ..."
+    # The donor's name when one is recorded: these references are the donor's,
+    # and Pakunoda merely holds the producer slot on a profile it selected.
+    # Naming ourselves there sends the reader hunting our own emitter for a
+    # defect that is not in it.
+    attributable_to = report.donor_producer or report.producer
+    origin = repr(attributable_to) if attributable_to else "unknown"
+    return (
+        f"{len(names)} type references resolve to no definition "
+        f"(inherited from producer {origin}): {shown}"
+    )
+
+
+def _check_dangling_type_references(
+    isf: dict[str, Any], result: ValidationResult
+) -> None:
+    """Record dangling type references, severity split by attribution."""
+    report = dangling_type_references(isf)
+    for sym_name, missing in sorted(report.authored.items()):
+        result.errors.append(
+            f"Symbol '{sym_name}' is typed against undefined type(s): "
+            f"{', '.join(missing)}"
+        )
+        result.is_valid = False
+    if report.inherited:
+        result.warnings.append(_summarise_inherited(report))
+
+
 def _validate_isf_structure(
     isf: dict[str, Any], result: ValidationResult
 ) -> ValidationResult:
@@ -430,6 +670,11 @@ def _validate_isf_structure(
     for field_name in TASK_STRUCT_ESSENTIAL_FIELDS:
         if field_name not in task_fields:
             result.warnings.append(f"task_struct missing field: {field_name}")
+
+    # Every type descriptor must resolve inside this same profile. Sited here
+    # rather than in the pipeline so it covers both the BTF branch and the
+    # donor branch without either having to ask for it.
+    _check_dangling_type_references(isf, result)
 
     # Check linux_banner constant_data
     banner_sym = symbols.get("linux_banner", {})

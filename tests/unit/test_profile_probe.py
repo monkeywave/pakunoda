@@ -10,14 +10,17 @@ enumerated no processes.
 from __future__ import annotations
 
 import struct
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import OutOfBoundsError
 from pakunoda.profile_probe import (
     CheckOutcome,
+    max_physical_address,
     probe_profile,
     resolve_init_task_phys,
 )
@@ -208,6 +211,134 @@ class TestResolveInitTaskPhys:
     def test_returns_none_when_arithmetic_underflows(self) -> None:
         symbols = {"linux_banner": BANNER_VA, "init_task": BANNER_VA - 0x9999}
         assert resolve_init_task_phys(0, symbols) is None
+
+
+class TestResolveInitTaskPhysUpperBound:
+    """R78(c): ``max_phys`` is the only thing rejecting an in-arithmetic anchor.
+
+    Each test pairs the bounded call with the identical unbounded call, so a
+    passing assertion cannot be satisfied by some other rejection path: the
+    unbounded half proves the anchor is otherwise perfectly acceptable.
+    """
+
+    @staticmethod
+    def _symbols_landing_at(phys: int) -> dict[str, int]:
+        """Symbols whose banner-relative displacement resolves to ``phys``."""
+        return {
+            "linux_banner": BANNER_VA,
+            "init_task": BANNER_VA + (phys - BANNER_PHYS),
+        }
+
+    def test_anchor_at_max_phys_is_rejected(self) -> None:
+        """Exactly at the bound is out: the range is half-open."""
+        max_phys = DUMP_SIZE
+        symbols = self._symbols_landing_at(max_phys)
+
+        assert resolve_init_task_phys(BANNER_PHYS, symbols, max_phys=max_phys) is None
+        # Same call without the bound: the anchor is accepted, so the bound is
+        # demonstrably the only reason the first assertion returned None.
+        assert resolve_init_task_phys(BANNER_PHYS, symbols) == max_phys
+
+    def test_anchor_one_below_max_phys_is_returned(self) -> None:
+        """One byte under the bound is in, pinning the comparison exclusive."""
+        max_phys = DUMP_SIZE
+        symbols = self._symbols_landing_at(max_phys - 1)
+
+        assert (
+            resolve_init_task_phys(BANNER_PHYS, symbols, max_phys=max_phys)
+            == max_phys - 1
+        )
+
+    def test_anchor_far_past_the_dump_is_rejected(self) -> None:
+        """A page-cached banner copy displaces the anchor past end-of-RAM."""
+        symbols = self._symbols_landing_at(DUMP_SIZE * 4)
+
+        assert (
+            resolve_init_task_phys(BANNER_PHYS, symbols, max_phys=DUMP_SIZE) is None
+        )
+        assert resolve_init_task_phys(BANNER_PHYS, symbols) == DUMP_SIZE * 4
+
+
+class TestMaxPhysicalAddress:
+    def test_prefers_the_declared_ranges_over_the_file_length(self) -> None:
+        """A dump with a memory hole describes addresses past its own size."""
+        dump = _make_dump()
+        dump.format = _StubFormat(DUMP_SIZE)  # type: ignore[assignment]
+        dump.format.physical_ranges = lambda: [  # type: ignore[method-assign]
+            (0, 0x1000), (DUMP_SIZE * 2, DUMP_SIZE * 3)
+        ]
+
+        assert max_physical_address(dump) == DUMP_SIZE * 3  # type: ignore[arg-type]
+
+    def test_falls_back_to_the_file_length_when_ranges_raise(self) -> None:
+        dump = _make_dump()
+
+        def _boom() -> list[tuple[int, int]]:
+            raise RuntimeError("no range table")
+
+        dump.format.physical_ranges = _boom  # type: ignore[method-assign]
+
+        assert max_physical_address(dump) == DUMP_SIZE  # type: ignore[arg-type]
+
+
+class TestProductionCallSitesPassTheBound:
+    """R78(c) reaches both callers, not just the function it was added to.
+
+    Both tests spy on the real ``resolve_init_task_phys`` and assert the caller
+    supplied a concrete ``max_phys``; a caller that forgot the keyword would
+    still work and still pass every other test in this file, so nothing else
+    here can catch the omission.
+    """
+
+    def test_probe_profile_passes_the_dump_bound(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import pakunoda.profile_probe as pp
+
+        seen: list[int | None] = []
+        real = pp.resolve_init_task_phys
+
+        def spy(banner_phys: int, symbols: dict[str, int], **kw: Any) -> int | None:
+            seen.append(kw.get("max_phys"))
+            return real(banner_phys, symbols, **kw)
+
+        monkeypatch.setattr(pp, "resolve_init_task_phys", spy)
+        verdict = _run(_profile())
+
+        assert verdict.accepted
+        assert seen == [DUMP_SIZE]
+
+    def test_no_btf_fallback_passes_the_dump_bound(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import pakunoda.profile_selector as ps
+
+        seen: list[int | None] = []
+        monkeypatch.setattr(
+            ps,
+            "resolve_init_task_phys",
+            lambda banner_phys, symbols, **kw: (
+                seen.append(kw.get("max_phys")), None
+            )[1],
+        )
+        # Stop the run right after the anchor is derived: the scan and the
+        # finder are not what this test is about.
+        monkeypatch.setattr(
+            ps, "_scan_live_kallsyms", lambda *a, **k: (dict(SYMBOLS), 0)
+        )
+        monkeypatch.setattr(ps, "_banner_phys", lambda result: BANNER_PHYS)
+        monkeypatch.setattr(ps, "find_init_task_blind", lambda *a, **k: None)
+
+        result = SimpleNamespace(
+            warnings=[], metadata={}, timings={}, scan_results=[]
+        )
+        assert ps.no_btf_fallback(
+            _make_dump(),  # type: ignore[arg-type]
+            X86_64Arch(),
+            PakunodaConfig(),
+            result,
+        ) is None
+        assert seen == [DUMP_SIZE]
 
 
 class TestProbeAcceptsCorrectProfiles:

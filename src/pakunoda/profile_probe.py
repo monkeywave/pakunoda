@@ -151,6 +151,8 @@ class _Probe:
 def resolve_init_task_phys(
     banner_phys: int,
     symbols: dict[str, int],
+    *,
+    max_phys: int | None = None,
 ) -> int | None:
     """Physical address of ``init_task``, independent of any candidate profile.
 
@@ -158,6 +160,16 @@ def resolve_init_task_phys(
     distance between ``linux_banner`` and ``init_task`` as the displacement.
     Both symbols sit in the kernel-image mapping, so that distance is identical
     in virtual and physical space and any KASLR shift cancels.
+
+    ``max_phys`` bounds the result above, half-open, matching the convention of
+    ``dump.format.physical_ranges()``; pass ``max_physical_address(dump)``.
+    The upper bound is the only part of this function that discriminates on
+    *physical* evidence: a ``linux_banner`` copy belonging to a never-booted
+    kernel image sitting in page cache displaces the derived anchor by that
+    copy's own distance from the running image, which can push it past
+    end-of-RAM. A plausibility test on the derived value itself cannot catch
+    that, because the banner-to-init_task displacement is identical for every
+    copy of the banner.
 
     Returns None when kallsyms lacks either symbol, or when the arithmetic
     lands outside the dump.
@@ -167,7 +179,11 @@ def resolve_init_task_phys(
     if banner_va is None or init_task_va is None:
         return None
     phys = banner_phys + (init_task_va - banner_va)
-    return phys if phys >= 0 else None
+    if phys < 0:
+        return None
+    if max_phys is not None and phys >= max_phys:
+        return None
+    return phys
 
 
 def probe_profile(
@@ -209,7 +225,9 @@ def probe_profile(
             ),
         )
 
-    base = resolve_init_task_phys(banner_phys, symbols)
+    base = resolve_init_task_phys(
+        banner_phys, symbols, max_phys=max_physical_address(dump)
+    )
     if base is None:
         return ProbeVerdict(
             accepted=True,
@@ -217,7 +235,8 @@ def probe_profile(
                 ProbeCheck(
                     "anchor",
                     CheckOutcome.INCONCLUSIVE,
-                    "kallsyms lacks init_task and/or linux_banner",
+                    "kallsyms lacks init_task and/or linux_banner, or the "
+                    "derived anchor falls outside the dump",
                 ),
             ),
         )
@@ -390,7 +409,7 @@ def _check_tasks_cycle(probe: _Probe) -> None:
     probe.record("tasks_cycle", CheckOutcome.PASSED, f"closed after {walked} tasks")
 
 
-def _max_physical_address(dump: MemoryDump) -> int:
+def max_physical_address(dump: MemoryDump) -> int:
     """Highest physical address the dump covers.
 
     Uses the format's declared ranges rather than the file length: a dump with
@@ -428,7 +447,7 @@ def _calibrate_direct_map(
 
     lo = max(
         _X86_64_DIRECT_MAP_LO,
-        (first_va - _max_physical_address(probe.dump)) & ~(_GIB - 1),
+        (first_va - max_physical_address(probe.dump)) & ~(_GIB - 1),
     )
     hi = min(_X86_64_DIRECT_MAP_SEARCH_END, first_va + _GIB)
 

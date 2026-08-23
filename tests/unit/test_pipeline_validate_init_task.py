@@ -12,12 +12,15 @@ compute_banner_va, and synthesize_init_task_va.
 
 from __future__ import annotations
 
+import random
 import struct
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
+import pytest
+
 from pakunoda.arch.aarch64 import AArch64Arch
-from pakunoda.arch.base import ScanRegion
+from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.init_task import (
@@ -367,12 +370,17 @@ class TestDisambiguateInitTaskCandidates:
 
         assert chosen == at_limit, "the span is inclusive, and beats lowest-address"
 
-    def test_lowest_va_wins_without_anchor(self) -> None:
-        """No anchor at all: lowest VA wins, flagged container_host.
+    def test_lowest_physical_wins_without_anchor(self) -> None:
+        """No anchor at all: lowest PHYSICAL address wins, container_host.
 
         This is the one state where that reading is still genuinely open,
         so the assertion is pinned to the specific "no kallsyms anchor
         available" wording rather than any mention of "container_host".
+
+        The candidates rule 4 sorts are physical addresses -- the same ones
+        ``validate_init_task_at`` returns -- so the emitted warning must not
+        call them virtual. That label was wrong until R78; the second
+        assertion block keeps it from silently reverting.
         """
         result = self._make_result()
         candidates = [0x8270_0000, 0x8200_0000, 0x82FF_0000]
@@ -385,6 +393,10 @@ class TestDisambiguateInitTaskCandidates:
             "no kallsyms anchor available" in w
             for w in result.warnings  # type: ignore[attr-defined]
         )
+        for warning in result.warnings:  # type: ignore[attr-defined]
+            lowered = warning.lower()
+            assert "lowest-va" not in lowered
+            assert "virtual" not in lowered
 
     def test_anchor_miss_falls_through_without_container_host(self) -> None:
         """Anchor present but no candidate falls inside its window: falls
@@ -1257,3 +1269,285 @@ class TestModernKernelTie:
             btf_table=_make_btf_table([void, ts]),
         )
         assert result is None or result.phys != self._TASK_BASE - 256
+
+
+# ---------------------------------------------------------------------------
+# R79: pointer width in `validate_init_task_at` comes from the architecture.
+#
+# The pipeline admits only x86_64 and aarch64 today (pipeline.py), both 64-bit,
+# so the parameterisation must be byte-identical on 64 bits. There is no 32-bit
+# architecture to run a regression against, so byte-identity is proven
+# differentially: `_validate_init_task_at_v0` below is the pre-R79 body,
+# verbatim, and the two are asserted to agree over thousands of windows.
+#
+# NOTE: `_validate_init_task_at_v0` is a ONE-RELEASE differential fixture.
+# Delete it (and `TestPointerWidthByteIdentity`) once R79 has shipped and the
+# 64-bit behaviour is no longer in question.
+# ---------------------------------------------------------------------------
+
+
+def _validate_init_task_at_v0(
+    dump: Any,
+    comm_phys: int,
+    arch: ArchDefinition | None,
+) -> int | None:
+    """The pre-R79 body of `validate_init_task_at`, copied verbatim.
+
+    Hardcodes an 8-byte pointer in pass 2 (`& ~7`, stride 8, ``Q``) and a
+    literal 16-byte end margin in both passes.
+    """
+    window_size = min(VALIDATOR_BACKWARD_SPAN, comm_phys)
+    if window_size < 56:
+        return None
+    window_start = comm_phys - window_size
+    try:
+        window = dump.read(window_start, window_size)
+    except Exception:
+        return None
+    if len(window) != window_size:
+        return None
+
+    endian = "<"
+    if arch is not None and arch.endianness.value == ">":
+        endian = ">"
+
+    def is_kernel_va(value: int) -> bool:
+        if arch is not None:
+            return arch.is_kernel_va(value)
+        return 0xFFFF_8000_0000_0000 <= value <= 0xFFFF_FFFF_FFFF_FFFF
+
+    pid_candidates: list[int] = []
+    for off in range(0, window_size - 16, 4):
+        val = struct.unpack_from(f"{endian}I", window, off)[0]
+        if val == 0:
+            pid_candidates.append(off)
+    if not pid_candidates:
+        return None
+
+    for pid_off in pid_candidates:
+        search_start = ((pid_off + 4) + 7) & ~7  # round up to 8
+        for lh_off in range(search_start, window_size - 16, 8):
+            p1 = struct.unpack_from(f"{endian}Q", window, lh_off)[0]
+            p2 = struct.unpack_from(f"{endian}Q", window, lh_off + 8)[0]
+            if is_kernel_va(p1) and is_kernel_va(p2):
+                return window_start + pid_off
+    return None
+
+
+#: Window sizes sampled by the differential. Includes sizes below
+#: `VALIDATOR_BACKWARD_SPAN` so the `min()` clamp and the `< 56` early return
+#: are exercised too, and a few full-span windows for realism.
+_DIFFERENTIAL_SIZES = (56, 57, 60, 64, 96, 200, 512, 1024, 2400)
+
+#: Kernel-VA generators. The second lands in x86_64's LA57 range, which the
+#: `arch is None` fallback rejects -- both implementations share the predicate,
+#: so they must still agree, but via the other branch.
+_VA_RANGES = (
+    (0xFFFF_8000_0000_0000, 0xFFFF_FFFF_FFFF_FFF8),
+    (0xFF00_0000_0000_0000, 0xFFFF_7FFF_FFFF_FFF8),
+)
+
+
+def _random_window(rng: random.Random, size: int) -> bytes:
+    """A window of mostly-nonzero noise with planted zeros and VA pairs."""
+    buf = bytearray(bytes(rng.randrange(1, 256) for _ in range(size)))
+    for _ in range(rng.randrange(0, 5)):
+        off = rng.randrange(0, size // 4) * 4
+        buf[off : off + 4] = b"\x00\x00\x00\x00"
+    for _ in range(rng.randrange(0, 4)):
+        # 8-aligned pairs, as a real 64-bit list_head would be.
+        off = rng.randrange(0, max(1, size // 8 - 1)) * 8
+        lo, hi = rng.choice(_VA_RANGES)
+        for slot in (off, off + 8):
+            if slot + 8 <= size:
+                buf[slot : slot + 8] = struct.pack("<Q", rng.randrange(lo, hi))
+    for _ in range(rng.randrange(0, 3)):
+        # 4-aligned-but-not-8-aligned pairs: invisible to an 8-byte stride,
+        # visible to a 4-byte one. This is the case the parameterisation is
+        # for, and on 64-bit it must stay invisible.
+        off = rng.randrange(0, max(1, size // 4 - 1)) * 4 | 4
+        lo, hi = rng.choice(_VA_RANGES)
+        for slot in (off, off + 8):
+            if slot + 8 <= size:
+                buf[slot : slot + 8] = struct.pack("<Q", rng.randrange(lo, hi))
+    return bytes(buf)
+
+
+def _adversarial_windows() -> list[tuple[str, bytes, int]]:
+    """(name, dump bytes, comm_phys) triples that sit on the edge cases."""
+    span = VALIDATOR_BACKWARD_SPAN
+    va = struct.pack("<Q", _KVA_X86) + struct.pack("<Q", _KVA_X86_2)
+
+    all_zero = bytes(span)
+
+    no_zeros = bytes((i % 255) + 1 for i in range(span))
+
+    # A zero u32 plus a list_head pair starting exactly at the pass-2 stop
+    # bound `window_size - 16`: out of reach for both implementations.
+    at_margin = bytearray(no_zeros)
+    at_margin[span - 32 : span - 28] = b"\x00\x00\x00\x00"
+    at_margin[span - 16 : span] = va
+
+    # The same pair one slot earlier, at `window_size - 24`: in reach.
+    inside_margin = bytearray(no_zeros)
+    inside_margin[span - 40 : span - 36] = b"\x00\x00\x00\x00"
+    inside_margin[span - 24 : span - 8] = va
+
+    return [
+        ("all_zero", all_zero, span),
+        ("no_zeros", no_zeros, span),
+        ("pair_at_margin", bytes(at_margin), span),
+        ("pair_inside_margin", bytes(inside_margin), span),
+        ("comm_phys_below_56", no_zeros, 55),
+        ("comm_phys_below_56_zero", all_zero, 40),
+        ("comm_phys_below_span", no_zeros[:1024] + va, 1024 + 16),
+        ("comm_phys_zero", b"", 0),
+    ]
+
+
+class TestPointerWidthByteIdentity:
+    """R79: the parameterised reader agrees with the pre-R79 one on 64 bits."""
+
+    _ARCHES: tuple[ArchDefinition | None, ...] = (None, X86_64Arch())
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=["arch_none", "x86_64"])
+    def test_agrees_on_seeded_random_windows(
+        self, arch: ArchDefinition | None
+    ) -> None:
+        rng = random.Random(79_2026)  # fixed seed: reproducible corpus
+        disagreements: list[tuple[int, int, int | None, int | None]] = []
+        for i in range(2000):
+            size = rng.choice(_DIFFERENTIAL_SIZES)
+            window = _random_window(rng, size)
+            dump = _StubDump(window)
+            got = validate_init_task_at(dump, size, arch)  # type: ignore[arg-type]
+            want = _validate_init_task_at_v0(dump, size, arch)
+            if got != want:
+                disagreements.append((i, size, want, got))
+        assert disagreements == []
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=["arch_none", "x86_64"])
+    @pytest.mark.parametrize(
+        "case", _adversarial_windows(), ids=lambda c: c[0]
+    )
+    def test_agrees_on_adversarial_windows(
+        self,
+        arch: ArchDefinition | None,
+        case: tuple[str, bytes, int],
+    ) -> None:
+        _name, data, comm_phys = case
+        dump = _StubDump(data)
+        assert validate_init_task_at(
+            dump, comm_phys, arch  # type: ignore[arg-type]
+        ) == _validate_init_task_at_v0(dump, comm_phys, arch)
+
+    @pytest.mark.parametrize("ptr_size", [4, 8])
+    def test_pass_one_tail_candidates_can_never_return(self, ptr_size: int) -> None:
+        """Why pass 1's margin may stay at `2 * ptr_size`.
+
+        The principled margin is `4 + 2 * ptr_size`; the looser one in the
+        code admits four extra bytes of PID candidates. Those candidates are
+        unreachable: each rounds up to a `search_start` at or past pass 2's
+        stop bound, so pass 2's range is empty and they return nothing. The
+        equality is therefore a property of pass 2's bound, not of pass 1 --
+        which is exactly why the code keeps the literal value rather than
+        relying on this.
+        """
+        for window_size in _DIFFERENTIAL_SIZES:
+            stop = window_size - 2 * ptr_size
+            tail = range(max(0, stop - 4), stop)
+            for pid_off in (o for o in tail if o % 4 == 0):
+                search_start = ((pid_off + 4) + ptr_size - 1) & ~(ptr_size - 1)
+                assert len(range(search_start, stop, ptr_size)) == 0
+
+    def test_the_margin_case_is_not_vacuous(self) -> None:
+        """The two margin windows must actually differ, or they prove nothing."""
+        cases = {name: (data, cp) for name, data, cp in _adversarial_windows()}
+        at_data, at_cp = cases["pair_at_margin"]
+        in_data, in_cp = cases["pair_inside_margin"]
+        arch = X86_64Arch()
+        assert validate_init_task_at(
+            _StubDump(at_data), at_cp, arch  # type: ignore[arg-type]
+        ) is None
+        assert validate_init_task_at(
+            _StubDump(in_data), in_cp, arch  # type: ignore[arg-type]
+        ) == VALIDATOR_BACKWARD_SPAN - 40
+
+
+class _Stub32BitArch(ArchDefinition):
+    """A 32-bit little-endian architecture, for R79's positive case only.
+
+    `ArchDefinition` is a plain ABC, so this needs no registry entry.
+    `pointer_format` and `is_kernel_va` are inherited and derive themselves
+    from `pointer_size` / `endianness` / `kernel_text_vaddr_range`.
+    """
+
+    @property
+    def name(self) -> str:
+        return "stub32"
+
+    @property
+    def pointer_size(self) -> int:
+        return 4
+
+    @property
+    def endianness(self) -> Endianness:
+        return Endianness.LITTLE
+
+    @property
+    def page_size(self) -> int:
+        return 4096
+
+    @property
+    def btf_scan_regions(self) -> tuple[ScanRegion, ...]:
+        return ()
+
+    @property
+    def kallsyms_scan_regions(self) -> tuple[ScanRegion, ...]:
+        return ()
+
+    @property
+    def kernel_text_vaddr_range(self) -> tuple[int, int]:
+        return (0xC000_0000, 0xFFFF_FFFF)
+
+
+class TestThirtyTwoBitListHead:
+    """R79's payload: a 32-bit `list_head` that the 8-byte reader cannot see."""
+
+    _PID_OFF = 1000
+    _VA1 = 0xC000_1000
+    _VA2 = 0xC000_2000
+
+    def _window(self) -> bytes:
+        # 0x5A filler: no zero u32 anywhere else, and no qword in
+        # `0xC000_0000..0xFFFF_FFFF` either.
+        buf = bytearray(b"\x5a" * VALIDATOR_BACKWARD_SPAN)
+        buf[self._PID_OFF : self._PID_OFF + 4] = b"\x00\x00\x00\x00"
+        buf[self._PID_OFF + 4 : self._PID_OFF + 8] = struct.pack("<I", self._VA1)
+        buf[self._PID_OFF + 8 : self._PID_OFF + 12] = struct.pack("<I", self._VA2)
+        return bytes(buf)
+
+    def test_stub_arch_derives_a_32_bit_pointer_format(self) -> None:
+        assert _Stub32BitArch().pointer_format == "<I"
+
+    def test_a_32_bit_list_head_is_found(self) -> None:
+        arch = _Stub32BitArch()
+        dump = _StubDump(self._window())
+        found = validate_init_task_at(
+            dump, VALIDATOR_BACKWARD_SPAN, arch  # type: ignore[arg-type]
+        )
+        assert found == self._PID_OFF
+
+    def test_the_pre_r79_reader_misses_it(self) -> None:
+        """The 8-byte stride straddles the pair; neither qword is a kernel VA.
+
+        `((1000 + 4) + 7) & ~7 == 1008`, so the first qword read spans
+        bytes 1008..1015 -- the second 32-bit pointer glued to filler.
+        """
+        arch = _Stub32BitArch()
+        dump = _StubDump(self._window())
+        straddled = struct.unpack_from("<Q", self._window(), 1008)[0]
+        assert not arch.is_kernel_va(straddled)
+        assert _validate_init_task_at_v0(
+            dump, VALIDATOR_BACKWARD_SPAN, arch
+        ) is None

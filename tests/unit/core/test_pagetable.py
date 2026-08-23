@@ -113,6 +113,116 @@ class TestPagingFormat:
         assert not fmt.is_leaf(1, 2)
 
 
+class TestPagingFormatRejectsUnwalkableConstants:
+    """The address field must start at ``page_shift``, and it is checked.
+
+    ``leaf_pa_mask(levels - 1) == pa_mask`` -- the identity the final level
+    depends on -- holds only while ``pa_mask`` is clear under ``page_shift``. A
+    format that breaks it mistranslates one leaf at a time instead of failing,
+    so it is refused at construction.
+    """
+
+    def test_both_declared_formats_construct(self) -> None:
+        """Taken from the arch definitions so the test tracks the real data."""
+        assert _aarch64_fmt().pa_mask == 0x0000_FFFF_FFFF_F000
+        assert _x86_64_fmt(48).pa_mask == 0x000F_FFFF_FFFF_F000
+        assert _x86_64_fmt(57).pa_mask == 0x000F_FFFF_FFFF_F000
+
+    def test_the_final_level_mask_is_the_whole_mask(self) -> None:
+        """The identity the invariant exists to protect, on the real formats."""
+        for fmt in (_aarch64_fmt(), _x86_64_fmt(48), _x86_64_fmt(57)):
+            assert fmt.leaf_pa_mask(fmt.levels - 1) == fmt.pa_mask
+
+    def test_an_address_bit_below_the_page_shift_is_refused(self) -> None:
+        """Bit 8 set under a 12-bit shift: the AArch64 FEAT_LPA 64 KiB shape."""
+        with pytest.raises(ValueError, match=r"pa_mask 0xffffffffff100 ") as excinfo:
+            PagingFormat(
+                levels=4,
+                page_shift=12,
+                index_bits=9,
+                descriptor_size=8,
+                pa_mask=0x000F_FFFF_FFFF_F100,
+                leaf_flag_mask=0x80,
+                leaf_when_set=True,
+            )
+        assert "0x100" in str(excinfo.value)
+        assert "page_shift 12" in str(excinfo.value)
+
+    def test_a_larger_granule_is_legal_when_the_mask_agrees(self) -> None:
+        """The check must bound the mask, not the page size."""
+        fmt = PagingFormat(
+            levels=3,
+            page_shift=16,
+            index_bits=13,
+            descriptor_size=8,
+            pa_mask=0x0000_FFFF_FFFF_0000,
+            leaf_flag_mask=0b10,
+            leaf_when_set=False,
+        )
+        assert fmt.leaf_pa_mask(fmt.levels - 1) == fmt.pa_mask
+
+    @pytest.mark.parametrize(
+        ("levels", "page_shift", "descriptor_size"),
+        [(0, 12, 8), (4, 0, 8), (4, 12, 0)],
+    )
+    def test_a_degenerate_count_is_refused(
+        self, levels: int, page_shift: int, descriptor_size: int
+    ) -> None:
+        """A zero here makes every derived quantity meaningless, not merely odd."""
+        with pytest.raises(ValueError, match="at least one level"):
+            PagingFormat(
+                levels=levels,
+                page_shift=page_shift,
+                index_bits=9,
+                descriptor_size=descriptor_size,
+                pa_mask=0x000F_FFFF_FFFF_F000,
+                leaf_flag_mask=0x80,
+                leaf_when_set=True,
+            )
+
+    def test_the_real_formats_satisfy_the_width_rules(self) -> None:
+        """The guards below must not exclude any format actually declared."""
+        for fmt in (_aarch64_fmt(), _x86_64_fmt(48), _x86_64_fmt(57)):
+            assert fmt.descriptor_size in (4, 8)
+            assert fmt.index_bits >= 1
+
+    @pytest.mark.parametrize("descriptor_size", [1, 2, 3, 5, 6, 7, 12, 16])
+    def test_a_descriptor_width_struct_cannot_read_is_refused(
+        self, descriptor_size: int
+    ) -> None:
+        """Any width but 4 or 8 declines every address, not merely some.
+
+        ``_descriptor_format`` degrades an unrecognised width to ``"I"`` while
+        ``_read_descriptor`` still reads ``descriptor_size`` bytes, so
+        ``struct.unpack`` raises on every descriptor and ``walk`` returns None
+        for the whole address space -- a total failure indistinguishable from a
+        dump with no page tables in it.
+        """
+        with pytest.raises(ValueError, match="neither 4 nor 8"):
+            PagingFormat(
+                levels=4,
+                page_shift=12,
+                index_bits=9,
+                descriptor_size=descriptor_size,
+                pa_mask=0x000F_FFFF_FFFF_F000,
+                leaf_flag_mask=0x80,
+                leaf_when_set=True,
+            )
+
+    def test_a_zero_index_width_is_refused(self) -> None:
+        """Zero index bits read entry 0 at every level, for every address."""
+        with pytest.raises(ValueError, match="index_bits 0"):
+            PagingFormat(
+                levels=4,
+                page_shift=12,
+                index_bits=0,
+                descriptor_size=8,
+                pa_mask=0x000F_FFFF_FFFF_F000,
+                leaf_flag_mask=0x80,
+                leaf_when_set=True,
+            )
+
+
 class TestArchDeclinesWhatItCannotState:
     def test_the_base_definition_declines_entirely(self) -> None:
         """An architecture that models no paging must fail the walk closed.

@@ -32,7 +32,13 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts, select_vmcoreinfo
-from pakunoda.core.constants import MAX_BANNER_HINTS_PER_VERSION, PRODUCER_NAME
+from pakunoda.core.constants import (
+    MAX_BANNER_HINTS_PER_VERSION,
+    PRODUCER_NAME,
+    PROFILE_MODE_KEY,
+    PROFILE_MODE_RECONSTRUCTED,
+    PROFILE_MODE_SELECTED,
+)
 from pakunoda.core.deshift import (
     apply_report,
     base_provenance,
@@ -126,12 +132,6 @@ class PipelineResult:
     system_map: SystemMapFacts | None = None
 
 
-#: ``metadata.producer`` key naming how the emitted profile was obtained.
-#: Provenance lives inside ``producer`` rather than beside it because ISF 6.2.0
-#: closes ``metadata`` itself (``additionalProperties: false``) while leaving
-#: ``metadata.producer`` open, so this is the only schema-conformant place for it.
-PROFILE_MODE_KEY = "profile_mode"
-
 #: ``PipelineResult.metadata`` key holding every data symbol recovered from
 #: memory content, before the merge that lets kallsyms win.
 #:
@@ -205,11 +205,10 @@ VMCOREINFO_PROVENANCE = "vmcoreinfo"
 #: mechanism column needs to tell them apart.
 VMCOREINFO_ADOPTED_KEY = "vmcoreinfo_adopted"
 
-#: A donor profile from the harvested profile database was selected and emitted.
-PROFILE_MODE_SELECTED = "selected"
-
-#: Types were reconstructed from metadata found in the dump itself.
-PROFILE_MODE_RECONSTRUCTED = "reconstructed"
+# PROFILE_MODE_SELECTED and PROFILE_MODE_RECONSTRUCTED are re-exported from
+# `core.constants`, where they had to move so `generators.isf_validator` could
+# read them without importing this module back. Kept importable from here
+# because that is where every existing caller looks for them.
 
 #: ``metadata.producer`` key holding the donor's identity and original producer.
 DONOR_PROVENANCE_KEY = "donor_profile"
@@ -430,11 +429,25 @@ class Pipeline:
                     # byte-for-byte the dict that gets emitted.
                     stamp_selected_donor_provenance(result, isf_json)
                     # Validate borrowed profiles too: they are the ones most
-                    # likely to be missing something Vol3 needs. Structural
-                    # checks only — a donor profile's schema conformance is
-                    # already established by whoever published it, and
-                    # re-checking it costs seconds per run for no new signal.
-                    self._record_validation(result, isf_json, check_schema=False)
+                    # likely to be missing something Vol3 needs. Schema checks
+                    # included (R80). This is the pre-BTF leg, one of the
+                    # thesis's three, and its schema conformance was previously
+                    # asserted rather than measured: neither the pipeline nor
+                    # the corpus gate ever ran schema 6.2.0 against a donor.
+                    # Measured on all three donor dumps, not just the cheapest:
+                    # the `isf_validate` stage costs +1.64 s on debian-10,
+                    # +2.37 s on ubuntu-18.04 and +2.71 s on centos-7, against
+                    # whole-run totals of 23-35 s. That is 5 % at the low end
+                    # and about 10.5 % on centos-7, whose 25.8 s run is the
+                    # fallback maximum the paper quotes -- so "single-digit
+                    # percent", which an earlier version of this comment
+                    # claimed from the debian-10 number alone, is wrong. The
+                    # cost is worth it either way: this leg emitted profiles
+                    # whose schema conformance nothing had ever checked.
+                    # Note `experiments/tier1_results/pub/timing.json` and the
+                    # paper's fallback timings predate this stage and need
+                    # regenerating before they are quoted again.
+                    self._record_validation(result, isf_json)
                     result.isf_json = isf_json
                     result.success = True
                     return
@@ -969,7 +982,9 @@ class Pipeline:
         check_schema: bool = True,
     ) -> None:
         """Run ISF validation and surface both warnings and errors."""
+        t0 = time.monotonic()
         validation = validate_isf(isf, check_schema=check_schema)
+        result.timings["isf_validate"] = time.monotonic() - t0
         for warning in validation.warnings:
             result.warnings.append(f"Validation: {warning}")
         for error in validation.errors:
@@ -999,6 +1014,15 @@ class Pipeline:
         result.scan_results.extend(banner_results)
 
         if banner_results:
+            # Redundant against the real scanner -- LinuxBannerScanner._scan
+            # applies a byte-identical key and ``Scanner.scan`` returns that
+            # list untouched, so on the production path this re-sort provably
+            # cannot move element 0 (verified empirically, R78). It is kept
+            # because it is NOT redundant against the interface: nothing in
+            # ``Scanner`` obliges an implementation to return sorted results,
+            # and _discovery_wave is exercised against stubs that do not.
+            # Note it does NOT reorder ``result.scan_results``, which was
+            # extended above and holds its own references.
             banner_results.sort(
                 key=lambda r: (
                     r.confidence,
@@ -1224,7 +1248,10 @@ class Pipeline:
         serve as ground-truth .rodata anchors. If the highest-confidence
         banner is >128 MB from every anchor AND another banner candidate
         is closer, switch to that candidate and update the result's
-        banner_bytes, kernel_version, and scan_results ordering.
+        banner_bytes and kernel_version, and append a warning naming both
+        addresses. ``result.scan_results`` is deliberately NOT reordered,
+        so a later reader of that list still sees the confidence-sorted
+        order the scanner produced, not this method's pick.
 
         When all banners are equally isolated (e.g. no BTF / no kallsyms),
         the original selection stands — this filter only acts when
@@ -1295,6 +1322,15 @@ class Pipeline:
         if isf_json is not None:
             # Structural recovery borrows no donor: it is a reconstruction.
             stamp_reconstructed_provenance(isf_json)
+            # Stamp first, then validate, so the dict that gets checked is
+            # byte-for-byte the dict that gets emitted -- and so the dangling
+            # check reads `reconstructed` and holds WS8 to authorship. This is
+            # the third emission path and the one the check bites hardest on:
+            # every type here was inferred rather than read, so there is no
+            # donor to inherit an unresolvable reference from. It went
+            # unvalidated while the other two were checked, which also left
+            # `isf_validate` missing from `result.timings` on WS8 runs.
+            self._record_validation(result, isf_json)
             result.isf_json = isf_json
             result.success = True
             return True

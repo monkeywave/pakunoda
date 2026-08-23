@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from pakunoda.arch.base import ArchDefinition, ScanRegion
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.parsers.btf.parser import BTFTypeTable
+from pakunoda.profile_probe import max_physical_address
 
 if TYPE_CHECKING:
     from pakunoda.core.scan_result import ScanResult
@@ -161,8 +162,7 @@ def find_init_task_blind(
     # Scan the full physical address space. On systems with >4 GB RAM,
     # the PCI hole (typically 2-4 GB) pushes kernel .data above 4 GB
     # physical, so a 6 GB cap misses init_task on large-RAM systems.
-    phys_ranges = dump.format.physical_ranges()
-    max_phys = max(end for _, end in phys_ranges) if phys_ranges else len(dump)
+    max_phys = max_physical_address(dump)
     regions = [ScanRegion(start=0, end=max_phys, alignment=1, description="init_task")]
 
     candidates: list[int] = []
@@ -210,7 +210,11 @@ def disambiguate_init_task_candidates(
        measured kernel). Exactly one candidate must land inside the
        window; two or more is ambiguous, not a win, and falls through
        to rule 4 with a distinct cause.
-    4. Otherwise pick the candidate with the LOWEST virtual address.
+    4. Otherwise pick the candidate with the LOWEST physical address.
+       (Every candidate here is a physical address -- see the return
+       note below -- so this rule, and every log line naming it, is
+       ``min()`` over physical addresses. It was labelled "lowest VA"
+       until R78; the label was wrong, never the behaviour.)
        ``container_host=True`` + a warning is attached ONLY when no
        anchor was available at all -- that is the one case where "this
        might be some other, unrelated kernel entirely" is still an open
@@ -254,18 +258,18 @@ def disambiguate_init_task_candidates(
             logger.info(
                 "A12: %d candidates fell inside the task_struct window "
                 "anchored at %#x -- ambiguous, falling through to "
-                "lowest-VA rule", len(in_window), anchor_phys,
+                "lowest-physical rule", len(in_window), anchor_phys,
             )
         else:
             logger.info(
                 "A12: no candidate fell inside the task_struct window "
-                "anchored at %#x, falling through to lowest-VA rule",
+                "anchored at %#x, falling through to lowest-physical rule",
                 anchor_phys,
             )
 
-    # Rule 4: lowest kernel VA wins -- but among the corroborated candidates
-    # when the anchor produced any. Two candidates within 16 KB of a verified
-    # anchor are both in or beside the real `task_struct`; a third decoy
+    # Rule 4: lowest physical address wins -- but among the corroborated
+    # candidates when the anchor produced any. Two candidates within 16 KB of
+    # a verified anchor are both in or beside the real `task_struct`; a decoy
     # gigabytes lower is not, and letting it win because it sorts first would
     # discard the one piece of evidence this function actually has. Ambiguity
     # means "the anchor cannot choose between these", not "ignore the anchor".
@@ -274,7 +278,7 @@ def disambiguate_init_task_candidates(
     selected = min(in_window) if in_window else min(candidates)
     if anchor_phys is None:
         logger.warning(
-            "A12: no kallsyms anchor available, selecting lowest-VA "
+            "A12: no kallsyms anchor available, selecting lowest-physical "
             "candidate %#x from %d candidates (container_host=True)",
             selected, len(candidates),
         )
@@ -283,14 +287,14 @@ def disambiguate_init_task_candidates(
             result.metadata["container_host"] = True  # type: ignore[attr-defined]
             result.warnings.append(  # type: ignore[attr-defined]
                 f"Multiple init_task candidates detected ({len(candidates)}); "
-                f"no kallsyms anchor available; selected lowest-VA candidate "
+                f"no kallsyms anchor available; selected lowest-physical candidate "
                 f"{selected:#x}. Result may be a containerized guest rather "
                 f"than the bootstrap host kernel."
             )
     elif in_window:
         logger.warning(
             "A12: %d candidates matched the kallsyms-derived anchor %#x "
-            "ambiguously, selecting lowest-VA candidate %#x",
+            "ambiguously, selecting lowest-physical candidate %#x",
             len(in_window), anchor_phys, selected,
         )
         if result is not None:
@@ -298,20 +302,20 @@ def disambiguate_init_task_candidates(
                 f"Multiple init_task candidates detected ({len(candidates)}); "
                 f"{len(in_window)} fell inside the kallsyms-derived "
                 f"task_struct window at {anchor_phys:#x}, which is ambiguous "
-                f"rather than corroborating; selected lowest-VA candidate "
+                f"rather than corroborating; selected lowest-physical candidate "
                 f"{selected:#x}."
             )
     else:
         logger.warning(
             "A12: kallsyms-derived anchor %#x matched none of %d "
-            "candidates, selecting lowest-VA candidate %#x",
+            "candidates, selecting lowest-physical candidate %#x",
             anchor_phys, len(candidates), selected,
         )
         if result is not None:
             result.warnings.append(  # type: ignore[attr-defined]
                 f"Multiple init_task candidates detected ({len(candidates)}); "
                 f"the kallsyms-derived task_struct anchor {anchor_phys:#x} "
-                f"matched none of them; selected lowest-VA candidate "
+                f"matched none of them; selected lowest-physical candidate "
                 f"{selected:#x}."
             )
     return selected
@@ -336,8 +340,8 @@ def validate_init_task_at(
     2. Pass 1: scan every 4-byte aligned position for ``u32 == 0``
        (PID candidates).
     3. Pass 2: for each PID candidate, search forward (toward comm)
-       for a ``list_head`` pair — two consecutive 8-byte aligned
-       values that both pass ``arch.is_kernel_va`` (which masks
+       for a ``list_head`` pair — two consecutive pointer-aligned,
+       pointer-wide values that both pass ``arch.is_kernel_va`` (which masks
        ARM64 KASAN/MTE top-byte tags via A7).
     4. The first PID candidate that has BOTH zero AND a downstream
        list_head wins. Return its physical address.
@@ -368,6 +372,14 @@ def validate_init_task_at(
     if arch is not None and arch.endianness.value == ">":
         endian = ">"
 
+    # Pointer width and its struct format come from the architecture, not from
+    # a hardcoded 8. `pointer_format` already carries endianness, so it is used
+    # bare -- never concatenated onto `endian`. On the two 64-bit
+    # architectures the pipeline currently admits this is the same "<Q"/">Q"
+    # and the same stride as before.
+    ptr_size = arch.pointer_size if arch is not None else 8
+    ptr_fmt = arch.pointer_format if arch is not None else "<Q"
+
     def is_kernel_va(value: int) -> bool:
         if arch is not None:
             return arch.is_kernel_va(value)
@@ -375,25 +387,37 @@ def validate_init_task_at(
         return 0xFFFF_8000_0000_0000 <= value <= 0xFFFF_FFFF_FFFF_FFFF
 
     # Pass 1: collect PID=0 candidates (4-byte aligned u32 == 0).
-    # Skip the last 8 bytes of the window; PID must sit before any
+    # Skip the tail of the window; PID must sit before any
     # following list_head and well before comm.
+    #
+    # The margin is deliberately `2 * ptr_size` -- exactly today's literal 16
+    # at ptr_size == 8 -- and not the principled `4 + 2 * ptr_size` (a PID
+    # needs a whole list_head to still fit after it). The two happen to be
+    # observationally equal, because the candidates the tighter bound drops
+    # all satisfy `search_start >= window_size - 2 * ptr_size`, which makes
+    # pass 2's range empty and so they could never have returned anything.
+    # That equality is an argument about pass 2's stop bound, not about pass 1,
+    # so it stops holding the moment pass 2 changes. Keeping the literal value
+    # keeps this a refactor; tightening the reach is a separate, measured
+    # change that has to re-derive the argument.
     pid_candidates: list[int] = []
-    for off in range(0, window_size - 16, 4):
+    for off in range(0, window_size - 2 * ptr_size, 4):
         val = struct.unpack_from(f"{endian}I", window, off)[0]
         if val == 0:
             pid_candidates.append(off)
     if not pid_candidates:
         return None
 
-    # Pass 2: validate via a list_head pair (two consecutive 8-byte
-    # aligned kernel VA pointers) appearing AFTER the PID and BEFORE
-    # comm. The tasks list_head sits between pid and comm in every
+    # Pass 2: validate via a list_head pair (two consecutive
+    # pointer-aligned kernel VA pointers) appearing AFTER the PID and
+    # BEFORE comm. The tasks list_head sits between pid and comm in every
     # known task_struct layout (kernel 3.x through 6.x).
     for pid_off in pid_candidates:
-        search_start = ((pid_off + 4) + 7) & ~7  # round up to 8
-        for lh_off in range(search_start, window_size - 16, 8):
-            p1 = struct.unpack_from(f"{endian}Q", window, lh_off)[0]
-            p2 = struct.unpack_from(f"{endian}Q", window, lh_off + 8)[0]
+        # Round the first probe up to a pointer boundary.
+        search_start = ((pid_off + 4) + ptr_size - 1) & ~(ptr_size - 1)
+        for lh_off in range(search_start, window_size - 2 * ptr_size, ptr_size):
+            p1 = struct.unpack_from(ptr_fmt, window, lh_off)[0]
+            p2 = struct.unpack_from(ptr_fmt, window, lh_off + ptr_size)[0]
             if is_kernel_va(p1) and is_kernel_va(p2):
                 # PID=0 + tasks list_head confirmed.
                 return window_start + pid_off
@@ -456,6 +480,9 @@ def synthesize_init_task_va(
     )
 
     patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
+    # Deliberately not `profile_probe.max_physical_address`: that helper falls
+    # back to `len(dump)` when the format declares no ranges, whereas synthesis
+    # declines outright. Do not unify the two.
     phys_ranges = dump.format.physical_ranges()
     if not phys_ranges:
         return None

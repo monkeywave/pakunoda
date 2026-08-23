@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import base64
+import logging
 import struct
 
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.generators.isf_generator import ISFGenerator
-from pakunoda.generators.isf_validator import validate_isf
+from pakunoda.generators.isf_validator import dangling_type_references, validate_isf
 from pakunoda.generators.known_symbols import CPU_COUNT_SENTINEL
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFParser, BTFType, BTFTypeTable
@@ -34,6 +35,28 @@ def _minimal_table():
     type_data += struct.pack("<I", (0x01 << 24) | 32)
     blob = _make_btf_blob(type_data, strings)
     return BTFParser().parse(blob)
+
+
+def _table_with_structs(*names: str):
+    """A BTFTypeTable holding INT 'int' plus one empty named STRUCT per name.
+
+    `_emit_symbols` refuses to type a symbol against a struct this profile
+    does not define, so any test asserting a curated struct descriptor
+    survives has to supply the struct as well -- which is the point: the
+    curated map's targets are not free-floating names.
+    """
+    strings = b"\x00int\x00" + b"".join(n.encode() + b"\x00" for n in names)
+    name_offsets: list[int] = []
+    offset = len(b"\x00int\x00")
+    for name in names:
+        name_offsets.append(offset)
+        offset += len(name) + 1
+
+    type_data = _make_btf_type(1, 1, 0, 4)  # type 1: INT "int"
+    type_data += struct.pack("<I", (0x01 << 24) | 32)
+    for name_off in name_offsets:  # STRUCT, no members
+        type_data += _make_btf_type(name_off, 4, 0, 8)
+    return BTFParser().parse(_make_btf_blob(type_data, strings))
 
 
 def _make_cpumask_table(size: int, kind: int = 4):
@@ -90,12 +113,7 @@ class TestISFGenerator:
 
     def test_symbol_types_not_void(self) -> None:
         """Symbols should use known_symbols types, not void."""
-        strings = b"\x00int\x00"
-        type_data = _make_btf_type(1, 1, 0, 4)
-        type_data += struct.pack("<I", (0x01 << 24) | 32)
-        blob = _make_btf_blob(type_data, strings)
-        parser = BTFParser()
-        table = parser.parse(blob)
+        table = _table_with_structs("task_struct", "list_head")
         symbols = {"init_task": 0xFFFF0000, "modules": 0xFFFF1000}
         gen = ISFGenerator(table, X86_64Arch(), symbols=symbols)
         store = gen.generate()
@@ -559,7 +577,7 @@ class TestEmitSymbols:
 
     def test_known_symbol_type_resolution(self) -> None:
         """Symbols in known_symbols.py should get their known type."""
-        table = _minimal_table()
+        table = _table_with_structs("task_struct", "list_head")
         symbols = {"init_task": 0xDEAD0000, "modules": 0xDEAD1000}
         store = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
 
@@ -642,6 +660,154 @@ class TestEmitSymbols:
         sym_type = store.symbols["my_func"]["type"]
         assert sym_type["kind"] == "base"
         assert sym_type["name"] == "void"
+
+
+class TestCuratedTypesMustResolveInThisProfile:
+    """`_emit_symbols` never writes a type reference this profile cannot
+    satisfy.
+
+    `KNOWN_SYMBOL_TYPES` is a static, corpus-derived map, so it names types
+    the dump in hand need not carry -- `printk_ringbuffer` did not exist
+    before 5.10, and a partially recovered BTF string section can drop any
+    name at all. On this path `metadata.producer.profile_mode` is
+    `reconstructed`, so every such reference is a hard validation error, not
+    a warning.
+    """
+
+    def test_curated_type_is_withheld_when_the_profile_lacks_the_struct(
+        self,
+    ) -> None:
+        """The guard fires: `prb`'s curated pointer-to-`printk_ringbuffer`
+        becomes void on a profile whose BTF never mentions that struct."""
+        table = _table_with_structs("task_struct")
+        store = ISFGenerator(
+            table, X86_64Arch(), symbols={"prb": 0xFFFF_4000}
+        ).generate()
+
+        assert "printk_ringbuffer" not in store.user_types
+        assert store.symbols["prb"]["type"] == {"kind": "base", "name": "void"}
+        assert store.symbols["prb"]["address"] == 0xFFFF_4000
+
+    def test_curated_type_survives_when_the_profile_defines_the_struct(
+        self,
+    ) -> None:
+        """The non-vacuous negative: the same symbol on a profile that *does*
+        define `printk_ringbuffer` keeps the curated pointer type."""
+        table = _table_with_structs("printk_ringbuffer")
+        store = ISFGenerator(
+            table, X86_64Arch(), symbols={"prb": 0xFFFF_4000}
+        ).generate()
+
+        assert store.symbols["prb"]["type"] == {
+            "kind": "pointer",
+            "subtype": {"kind": "struct", "name": "printk_ringbuffer"},
+        }
+
+    def test_guard_looks_through_pointers_arrays_and_enums(self) -> None:
+        """Three curated shapes at once: a bare struct (`init_task`), a
+        pointer (`module_kset`) and an array of structs (`taint_flags`). None
+        of their targets is defined, so all three fall back."""
+        table = _table_with_structs("unrelated")
+        symbols = {"init_task": 1, "module_kset": 2, "taint_flags": 3}
+        store = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
+
+        void = {"kind": "base", "name": "void"}
+        assert [store.symbols[n]["type"] for n in symbols] == [void, void, void]
+
+    def test_base_typed_curated_symbols_are_untouched(self) -> None:
+        """A curated descriptor naming a base type Pakunoda always emits must
+        never be caught by the guard -- otherwise it voids nearly everything."""
+        table = _table_with_structs()
+        symbols = {"jiffies": 1, "cap_last_cap": 2, "swapper_pg_dir": 3}
+        store = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
+
+        assert store.symbols["jiffies"]["type"] == {
+            "kind": "base", "name": "long unsigned int",
+        }
+        assert store.symbols["cap_last_cap"]["type"] == {
+            "kind": "base", "name": "int",
+        }
+        assert store.symbols["swapper_pg_dir"]["type"] == {
+            "kind": "base", "name": "long unsigned int",
+        }
+
+    def test_btf_answer_is_preferred_over_void_when_curated_is_withheld(
+        self,
+    ) -> None:
+        """Fallback order: BTF first, void only when BTF has nothing either.
+
+        `iomem_resource` is curated as `struct resource`. Here the profile
+        defines no `resource`, but BTF types the symbol as a VAR pointing at
+        `struct io_region` -- so that, not void, is what gets emitted.
+        """
+        strings = b"\x00int\x00io_region\x00iomem_resource\x00"
+        # type 1: INT "int"
+        type_data = _make_btf_type(1, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        # type 2: STRUCT "io_region", no members
+        type_data += _make_btf_type(5, 4, 0, 8)
+        # type 3: VAR "iomem_resource" -> type 2
+        type_data += _make_btf_type(15, 14, 0, 2)
+        type_data += struct.pack("<I", 1)  # linkage: global
+
+        table = BTFParser().parse(_make_btf_blob(type_data, strings))
+        store = ISFGenerator(
+            table, X86_64Arch(), symbols={"iomem_resource": 0x7000}
+        ).generate()
+
+        assert "resource" not in store.user_types
+        assert store.symbols["iomem_resource"]["type"] == {
+            "kind": "struct", "name": "io_region",
+        }
+
+    def test_emitted_profile_has_no_authored_dangling_references(self) -> None:
+        """The invariant the guard exists to make true by construction, read
+        back off a whole emitted profile by the validator that checks it."""
+        table = _table_with_structs("task_struct")
+        symbols = {
+            "init_task": 1, "prb": 2, "taint_flags": 3, "ftrace_ops_list": 4,
+            "module_kset": 5, "iomem_resource": 6, "jiffies": 7,
+        }
+        isf = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate(
+        ).to_isf_dict()
+
+        assert isf["symbols"]["init_task"]["type"] == {
+            "kind": "struct", "name": "task_struct",
+        }
+        assert dangling_type_references(isf).authored == {}
+
+    def test_fallbacks_are_reported_once_not_per_symbol(self, caplog) -> None:
+        """One aggregated line naming every symbol, not one line each."""
+        table = _table_with_structs()
+        symbols = {"prb": 1, "taint_flags": 2, "module_kset": 3}
+        with caplog.at_level(
+            logging.DEBUG, logger="pakunoda.generators.isf_generator"
+        ):
+            ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
+
+        fallback_lines = [
+            r.getMessage() for r in caplog.records
+            if "fell back from their curated type" in r.getMessage()
+        ]
+        assert len(fallback_lines) == 1
+        assert "module_kset, prb, taint_flags" in fallback_lines[0]
+
+    def test_nothing_is_logged_when_every_curated_type_resolves(
+        self, caplog
+    ) -> None:
+        """The negative for the log: a clean run says nothing at all."""
+        table = _table_with_structs("task_struct")
+        with caplog.at_level(
+            logging.DEBUG, logger="pakunoda.generators.isf_generator"
+        ):
+            ISFGenerator(
+                table, X86_64Arch(), symbols={"init_task": 1}
+            ).generate()
+
+        assert not [
+            r for r in caplog.records
+            if "fell back from their curated type" in r.getMessage()
+        ]
 
 
 class TestPerCpuOffsetNrCpusDerivation:
@@ -1108,7 +1274,14 @@ class TestMakeTypeDescriptor:
         assert desc["name"].startswith("unnamed_")
 
     def test_anonymous_fwd_descriptor(self) -> None:
-        """Anonymous FWD descriptor uses __fwd_{type_id} fallback name."""
+        """A nameless FWD becomes void, not a reference nothing defines.
+
+        The old ``__fwd_{type_id}`` spelling named a type the tombstone loop
+        in ``_emit_user_types`` never emitted -- it requires a truthy name --
+        so every nameless FWD was a guaranteed dangling reference, and a hard
+        validation error on the pure-BTF path where the profile mode is
+        ``reconstructed``.
+        """
         strings = b"\x00"
         type_data = b""
         # type 1: FWD with name_off=0 (anonymous)
@@ -1118,9 +1291,51 @@ class TestMakeTypeDescriptor:
         table = BTFParser().parse(blob)
         gen = ISFGenerator(table, X86_64Arch())
 
-        desc = gen._make_type_descriptor(1)
-        assert desc["kind"] == "struct"
-        assert desc["name"] == "__fwd_1"
+        assert gen._make_type_descriptor(1) == {"kind": "base", "name": "void"}
+
+    def test_nameless_fwd_leaves_no_dangling_reference(self) -> None:
+        """End-to-end: a struct member typed by a nameless FWD validates.
+
+        The regression this pins is not the descriptor's shape but its
+        consequence -- a whole emitted profile in which the member's type
+        resolves to a definition that exists.
+        """
+        strings = b"\x00holder\x00opaque\x00"
+        # type 1: FWD, no name
+        type_data = _make_btf_type(0, 7, 0, 0, kflag=0)
+        # type 2: PTR to the nameless FWD
+        type_data += _make_btf_type(0, 2, 0, 1)
+        # type 3: STRUCT "holder" { "opaque": ptr }
+        type_data += _make_btf_type(1, 4, 1, 8)
+        type_data += struct.pack("<III", 8, 2, 0)
+
+        table = BTFParser().parse(_make_btf_blob(type_data, strings))
+        isf = ISFGenerator(table, X86_64Arch()).generate().to_isf_dict()
+
+        member = isf["user_types"]["holder"]["fields"]["opaque"]["type"]
+        assert member == {
+            "kind": "pointer", "subtype": {"kind": "base", "name": "void"},
+        }
+        assert not [n for n in isf["user_types"] if n.startswith("__fwd_")]
+        assert dangling_type_references(isf).authored == {}
+
+    def test_named_fwd_still_gets_a_reference_and_a_tombstone(self) -> None:
+        """The negative: a FWD that *has* a name keeps its struct reference,
+        because the tombstone loop defines it. The nameless fix must not void
+        every forward declaration."""
+        strings = b"\x00opaque_thing\x00"
+        type_data = _make_btf_type(1, 7, 0, 0, kflag=0)
+
+        table = BTFParser().parse(_make_btf_blob(type_data, strings))
+        gen = ISFGenerator(table, X86_64Arch())
+        store = gen.generate()
+
+        assert gen._make_type_descriptor(1) == {
+            "kind": "struct", "name": "opaque_thing",
+        }
+        assert store.user_types["opaque_thing"] == {
+            "kind": "struct", "size": 0, "fields": {},
+        }
 
 
 class TestEmitTypedefUserTypes:

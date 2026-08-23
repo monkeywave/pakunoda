@@ -22,6 +22,7 @@ from typing import Any
 
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.constants import ISF_FORMAT_VERSION, producer_metadata
+from pakunoda.core.isf_descriptors import MAX_RESOLVE_DEPTH, descriptor_resolves
 from pakunoda.core.type_store import TypeStore
 from pakunoda.generators.known_symbols import CPU_COUNT_SENTINEL, get_symbol_type
 from pakunoda.parsers.btf.kinds import (
@@ -34,7 +35,12 @@ from pakunoda.parsers.btf.parser import BTFTypeTable
 
 logger = logging.getLogger(__name__)
 
-MAX_RESOLVE_DEPTH = 32
+#: Re-exported from `core.isf_descriptors`, which owns it so that the emitter
+#: and `isf_validator`'s descriptor walk can share one number without the
+#: validator's existing import of this module becoming a cycle. Kept as a
+#: module attribute here because that is where every caller already reads it.
+__all__ = ["MAX_RESOLVE_DEPTH", "ISFGenerator"]
+
 _VOID_TYPE: dict[str, str] = {"kind": "base", "name": "void"}
 
 # Corruption guard for _derive_nr_cpus_from_btf: the largest CONFIG_NR_CPUS
@@ -338,15 +344,21 @@ class ISFGenerator:
         return {**sym_type, "count": nr_cpus}
 
     def _emit_symbols(self, store: TypeStore) -> None:
-        """Emit symbols from kallsyms with type descriptors."""
+        """Emit symbols from kallsyms with type descriptors.
+
+        No symbol leaves here typed against a type this same profile does not
+        define. `known_symbols` is a static, corpus-derived map, so it names
+        types the *dump in hand* need not carry: `printk_ringbuffer` does not
+        exist before 5.10, and a partially recovered BTF string section can
+        drop any name at all. Emitting such a reference anyway produces a
+        profile that Volatility accepts at load time and then fails on inside
+        whichever plugin reads that symbol.
+        """
+        sections = self._emitted_sections(store)
+        unresolvable: list[str] = []
+
         for name, addr in self._symbols.items():
-            sym_type = get_symbol_type(name)
-            if sym_type == _VOID_TYPE:
-                btf_type = self._resolve_symbol_type_from_btf(name)
-                if btf_type is not None:
-                    sym_type = btf_type
-            elif sym_type.get("kind") == "array" and sym_type.get("count") == CPU_COUNT_SENTINEL:
-                sym_type = self._resolve_cpu_dimensioned_array(sym_type)
+            sym_type = self._symbol_type(name, sections, unresolvable)
             entry: dict[str, Any] = {
                 "address": addr,
                 "type": sym_type,
@@ -358,6 +370,90 @@ class ISFGenerator:
                 ).decode("ascii")
 
             store.symbols[name] = entry
+
+        self._log_unresolvable_curated_types(unresolvable)
+
+    @staticmethod
+    def _emitted_sections(store: TypeStore) -> dict[str, Any]:
+        """The three ISF sections a type descriptor can name, as emitted so far.
+
+        Symbols are emitted last (`generate` step 4), so every type this
+        profile will ever define is already in the store by the time the guard
+        consults it.
+        """
+        return {
+            "base_types": store.base_types,
+            "user_types": store.user_types,
+            "enums": store.enums,
+        }
+
+    def _symbol_type(
+        self, name: str, sections: dict[str, Any], unresolvable: list[str]
+    ) -> dict[str, Any]:
+        """The descriptor to emit for ``name``, guaranteed to resolve.
+
+        Precedence is unchanged where the curated answer holds up: curated
+        first, BTF only when curated says void. The guard adds one fallback
+        step below the curated entry -- BTF's answer, then void -- taken only
+        when the curated type names something this profile does not define.
+        Names of symbols that fell back are appended to ``unresolvable`` for a
+        single aggregated log line; one line per symbol would be up to seven.
+        """
+        sym_type = get_symbol_type(name)
+        if sym_type == _VOID_TYPE:
+            return self._resolvable_btf_type(name, sections) or sym_type
+
+        if sym_type.get("kind") == "array" and sym_type.get("count") == CPU_COUNT_SENTINEL:
+            sym_type = self._resolve_cpu_dimensioned_array(sym_type)
+
+        if descriptor_resolves(sym_type, sections):
+            return sym_type
+
+        unresolvable.append(name)
+        return self._resolvable_btf_type(name, sections) or _VOID_TYPE
+
+    def _resolvable_btf_type(
+        self, name: str, sections: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """A symbol's BTF type, or ``None`` when it names an undefined type.
+
+        The same guard the curated map gets, applied to BTF's answer, so the
+        "every reference resolves" property holds for whichever source wins
+        rather than only for the one that happens to be checked. A BTF VAR
+        should never name a type its own BTF table omits -- every STRUCT,
+        UNION, ENUM and named FWD in the table is emitted -- so this is
+        expected to be inert; it is here because the *expectation* is what a
+        partially recovered BTF section is allowed to break.
+        """
+        btf_type = self._resolve_symbol_type_from_btf(name)
+        if btf_type is None or not descriptor_resolves(btf_type, sections):
+            return None
+        return btf_type
+
+    @staticmethod
+    def _log_unresolvable_curated_types(unresolvable: list[str]) -> None:
+        """Report, once, every symbol whose curated type this profile lacks."""
+        if not unresolvable:
+            return
+        logger.debug(
+            "%d symbol(s) fell back from their curated type because this "
+            "profile defines no such type: %s",
+            len(unresolvable),
+            ", ".join(sorted(unresolvable)),
+        )
+
+    @staticmethod
+    def _fwd_descriptor(name: str, *, kflag: bool) -> dict[str, Any]:
+        """A reference to a forward-declared type, or void when it has no name.
+
+        Paired with the tombstone loop in `_emit_user_types`, which emits a
+        size-0 definition for exactly the named case. The two must agree: a
+        reference this returns with a name that loop does not define is a
+        dangling reference, and on the pure-BTF path that is a hard error.
+        """
+        if not name:
+            return dict(_VOID_TYPE)
+        return {"kind": "union" if kflag else "struct", "name": name}
 
     def _anon_type_name(self, type_id: int) -> str:
         """Generate a deterministic name for an anonymous struct/union/enum."""
@@ -415,8 +511,20 @@ class ISFGenerator:
         elif t.kind in (BTFKind.ENUM, BTFKind.ENUM64):
             result = {"kind": "enum", "name": t.name or self._anon_type_name(type_id)}
         elif t.kind == BTFKind.FWD:
-            fwd_kind = "union" if t.kflag else "struct"
-            result = {"kind": fwd_kind, "name": t.name or f"__fwd_{type_id}"}
+            # A *named* FWD gets a size-0 tombstone from `_emit_user_types`, so
+            # referring to it by name resolves. A nameless one gets nothing:
+            # that loop requires a truthy name, and rightly so. A FWD carries
+            # no members and no size, so unlike an anonymous struct there is no
+            # content to hash into a stable identity -- every nameless FWD in
+            # the table would hash alike -- and a per-type_id `__fwd_7` would
+            # be an entry nothing can ever refer to twice, differing between
+            # two dumps of the same kernel whenever the BTF ordering does.
+            # Void is what a nameless forward declaration actually tells us:
+            # nothing. Emitting the reference without the definition is the one
+            # option ruled out, because on the pure-BTF path the profile mode
+            # is `reconstructed` and every dangling reference is a hard
+            # validation error.
+            result = self._fwd_descriptor(t.name, kflag=bool(t.kflag))
         elif t.kind == BTFKind.FUNC_PROTO:
             result = {"kind": "function"}
         else:

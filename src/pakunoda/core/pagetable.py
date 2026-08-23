@@ -71,6 +71,73 @@ class PagingFormat:
     leaf_when_set: bool
     leaf_required_bits: int = 0
 
+    def __post_init__(self) -> None:
+        """Reject constants the walker would silently misread.
+
+        The address field has to begin at ``page_shift``. Everything below it is
+        page offset, which :meth:`PageTableWalker._leaf_address` supplies from
+        the virtual address, and the final-level identity
+        ``leaf_pa_mask(levels - 1) == pa_mask`` holds only while that is true. A
+        format carrying address bits under ``page_shift`` -- see
+        :meth:`leaf_pa_mask` for the three real layouts that do -- cannot be
+        expressed by a single contiguous mask, so it must fail here at
+        declaration rather than mistranslate one leaf at a time.
+
+        Two further constants fail the same way, silently and totally, rather
+        than one leaf at a time. A ``descriptor_size`` outside ``{4, 8}`` is
+        degraded to ``"I"`` by :attr:`PageTableWalker._descriptor_format`, and
+        then ``struct.unpack`` rejects every buffer
+        :meth:`PageTableWalker._read_descriptor` hands it, so ``walk`` declines
+        every address. ``index_bits`` below one selects entry 0 at every level.
+        Neither is distinguishable, from the caller's side, from a dump whose
+        page tables are simply not present.
+
+        ``ValueError``, not a :class:`PakunodaError`, because a
+        ``PagingFormat`` is written in an ``ArchDefinition``, not read out of a
+        dump: this is a bug in the architecture table rather than a fact about
+        the image, and it should not be eligible for the degradation paths that
+        exist to survive bad *dump* data.
+
+        What that buys is narrower than an earlier version of this docstring
+        claimed. It said the pipeline's ``except PakunodaError`` handlers "must
+        not absorb it" -- but the pipeline also has a catch-all ``except
+        Exception`` that turns this into a generic ``Unexpected error`` on the
+        result, so the raise is genericised rather than propagated. The type
+        choice still separates the two failure classes for every *other*
+        reader, and the message still names the offending constant; it does not
+        guarantee a loud crash. Note also that these guards fire when an
+        ``ArchDefinition`` first builds a format -- at walk time, not at import
+        -- so a mistyped arch table is caught on the first dump that needs a
+        walker, not at startup.
+        """
+        if self.levels < 1 or self.page_shift < 1 or self.descriptor_size < 1:
+            raise ValueError(
+                "PagingFormat needs at least one level and a non-zero "
+                f"page_shift and descriptor_size; got levels={self.levels}, "
+                f"page_shift={self.page_shift}, "
+                f"descriptor_size={self.descriptor_size}"
+            )
+        if self.descriptor_size not in (4, 8):
+            raise ValueError(
+                f"descriptor_size {self.descriptor_size} is neither 4 nor 8: "
+                "the walker unpacks a descriptor as one 32- or 64-bit word, so "
+                "any other width fails every read and declines every address."
+            )
+        if self.index_bits < 1:
+            raise ValueError(
+                f"index_bits {self.index_bits} leaves every level reading its "
+                "own entry 0: a format must spend at least one virtual address "
+                "bit per level."
+            )
+        sub_page_bits = self.pa_mask & ((1 << self.page_shift) - 1)
+        if sub_page_bits:
+            raise ValueError(
+                f"pa_mask {self.pa_mask:#x} sets bits {sub_page_bits:#x} below "
+                f"page_shift {self.page_shift}: a PagingFormat's address field "
+                "must start at page_shift, because every bit under it is page "
+                "offset that the walker takes from the virtual address instead."
+            )
+
     @property
     def va_bits(self) -> int:
         """Virtual address width this format resolves."""
@@ -112,7 +179,9 @@ class PagingFormat:
         ``[51:48]`` are carried in descriptor bits ``[15:12]`` -- below a
         16-bit ``page_shift`` -- so this method would strip four real address
         bits, and the final-level identity below would break too, since
-        ``pa_mask`` would no longer be clear under ``page_shift``.
+        ``pa_mask`` would no longer be clear under ``page_shift``. That last
+        condition is no longer merely documented: :meth:`__post_init__` enforces
+        it, so such a format raises at construction rather than mistranslating.
         ``AArch64Arch.paging_format`` declines every granule but 4 KiB, which is
         what keeps this sound; anyone admitting 64 KiB must revisit both.
 
@@ -121,10 +190,14 @@ class PagingFormat:
         descriptor bits ``[20:13]``, and ARM32 **supersections** carry
         ``PA[39:36]`` at bits ``[8:5]`` and ``PA[35:32]`` at ``[23:20]`` -- both
         below their level's shift. So if `x86_32` or `arm32` ever declares a
-        ``paging_format``, this method is one of the places that must change. It
-        does not create that limitation (a single contiguous ``pa_mask`` already
-        cannot express those layouts) but it does carry the assumption into a
-        second place.
+        ``paging_format``, this method is one of the places that must change.
+        :meth:`__post_init__` catches only the ARM32 half of that: its ``[8:5]``
+        bits fall under a 12-bit ``page_shift``, whereas PSE-36's ``[20:13]``
+        sit above one and are stray only relative to a 4 MiB leaf's shift.
+        The constructor guards the final-level identity, not every layout this
+        method cannot express. It does not create that limitation (a single
+        contiguous ``pa_mask`` already cannot express those layouts) but it does
+        carry the assumption into a second place.
 
         Measured across the eight dumps sampled -- six x86_64 (14,310 huge
         leaves, including one LA57 5-level kernel) and two AArch64 (437 block

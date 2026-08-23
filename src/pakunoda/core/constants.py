@@ -239,6 +239,29 @@ ISF_FORMAT_VERSION: str = "6.2.0"
 # The name Pakunoda writes into ``metadata.producer.name``.
 PRODUCER_NAME: str = "pakunoda"
 
+#: ``metadata.producer`` key naming how the emitted profile was obtained.
+#: Provenance lives inside ``producer`` rather than beside it because ISF 6.2.0
+#: closes ``metadata`` itself (``additionalProperties: false``) while leaving
+#: ``metadata.producer`` open, so this is the only schema-conformant place for it.
+PROFILE_MODE_KEY: str = "profile_mode"
+
+#: A donor profile from the harvested profile database was selected and emitted.
+PROFILE_MODE_SELECTED: str = "selected"
+
+#: Types were reconstructed from metadata found in the dump itself.
+PROFILE_MODE_RECONSTRUCTED: str = "reconstructed"
+
+# These three live here rather than in ``pipeline`` because the ISF *validator*
+# has to read them, and it cannot import ``pipeline`` -- ``pipeline`` imports it.
+# The distinction they carry is load-bearing there rather than merely
+# descriptive: Pakunoda stamps ``PRODUCER_NAME`` into the producer slot on BOTH
+# paths, so "did we write this profile" cannot be answered from the name alone.
+# On the donor path the types are overwhelmingly the donor's, and treating them
+# as ours turns dwarf2json's own long-standing dangling references into errors
+# against the pre-BTF leg -- measured at 14 errors on ``centos-7`` before this
+# was separated out. Only ``PROFILE_MODE_RECONSTRUCTED`` means "every type here
+# is ours".
+
 
 def producer_metadata() -> dict[str, str]:
     """Build the ``metadata.producer`` block every emission path shares.

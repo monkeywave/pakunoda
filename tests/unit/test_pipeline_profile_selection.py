@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +21,7 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.deshift import DeshiftReport
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.generators.isf_validator import dangling_type_references
 from pakunoda.profile_selector import (
     extract_and_deshift_kallsyms,
     load_profile_isf,
@@ -1081,7 +1083,10 @@ class TestApplyLiveKallsyms:
         }
 
     def test_falls_back_to_curated_type_when_donor_lacks_name(self) -> None:
-        isf_dict: dict[str, Any] = {"symbols": {}}
+        isf_dict: dict[str, Any] = {
+            "symbols": {},
+            "user_types": {"task_struct": {"kind": "struct", "size": 8, "fields": {}}},
+        }
         syms = {"init_task": 0xFFFF_1000}
 
         _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
@@ -1101,6 +1106,7 @@ class TestApplyLiveKallsyms:
                     "address": 1,
                 },
             },
+            "user_types": {"task_struct": {"kind": "struct", "size": 8, "fields": {}}},
         }
         syms = {"init_task": 0xFFFF_2000}
 
@@ -1161,6 +1167,149 @@ class TestApplyLiveKallsyms:
         _ps._apply_live_kallsyms(isf_dict, {}, _StubResult())
 
         assert isf_dict["symbols"] == donor_symbols
+
+
+def _donor_isf(
+    user_types: dict[str, Any] | None = None,
+    symbols: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A donor profile shaped like the ones on disk, minus the 90k symbols.
+
+    ``metadata.producer.name`` is Pakunoda's own because a selected donor is
+    still stamped as a Pakunoda emission; the *mode* is what tells the
+    validator this profile's types are dwarf2json's.
+    """
+    return {
+        "metadata": {
+            "format": "6.2.0",
+            "producer": {"name": "pakunoda", "profile_mode": "donor"},
+        },
+        "base_types": {
+            "void": {"size": 0, "signed": False, "kind": "void", "endian": "little"},
+            "pointer": {"size": 8, "signed": False, "kind": "int", "endian": "little"},
+        },
+        "user_types": user_types if user_types is not None else {},
+        "enums": {},
+        "symbols": symbols if symbols is not None else {},
+    }
+
+
+def _empty_struct(size: int = 8) -> dict[str, Any]:
+    return {"kind": "struct", "size": size, "fields": {}}
+
+
+class TestCuratedTypesMustResolveInTheDonor:
+    """A curated type is never written into a donor namespace that cannot
+    define it.
+
+    ``KNOWN_SYMBOL_TYPES`` is derived from the ground-truth corpus, not from
+    the donor in hand. Across a 150-donor sample of
+    ``~/.cache/pakunoda/isf_profiles``, 49 % define no ``printk_ringbuffer``,
+    17 % no ``taint_flag`` and 9 % no ``ftrace_ops``, so this is the common
+    case rather than a corner. Volatility tolerates a void-typed symbol; a
+    dangling struct reference loads fine and then raises inside the plugin.
+    """
+
+    def test_ubuntu_20_04_donor_with_5_10_era_kallsyms(self) -> None:
+        """The real reproduction: a 5.4 donor has no ``printk_ringbuffer``,
+        but the dump's own kallsyms carries ``prb`` (5.10+). This produced
+        ``authored={"prb": ["printk_ringbuffer"]}`` and ``is_valid=False``."""
+        isf_dict = _donor_isf(user_types={"task_struct": _empty_struct(4096)})
+        syms = {"init_task": 0xFFFF_1000, "prb": 0xFFFF_2000}
+
+        _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
+
+        assert isf_dict["symbols"]["prb"]["type"] == {
+            "kind": "base", "name": "void",
+        }
+        assert isf_dict["symbols"]["prb"]["address"] == 0xFFFF_2000
+        assert dangling_type_references(isf_dict).authored == {}
+
+    def test_corpus_shaped_donor_keeps_the_curated_pointer_for_prb(self) -> None:
+        """The non-vacuous negative, and the corpus-shaped case: a donor that
+        *does* define ``printk_ringbuffer`` still gets the curated pointer."""
+        isf_dict = _donor_isf(
+            user_types={
+                "task_struct": _empty_struct(4096),
+                "printk_ringbuffer": _empty_struct(128),
+            }
+        )
+        syms = {"prb": 0xFFFF_2000}
+
+        _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
+
+        assert isf_dict["symbols"]["prb"]["type"] == {
+            "kind": "pointer",
+            "subtype": {"kind": "struct", "name": "printk_ringbuffer"},
+        }
+        assert dangling_type_references(isf_dict).authored == {}
+
+    def test_a_donor_defining_nothing_voids_every_curated_struct_type(
+        self,
+    ) -> None:
+        isf_dict = _donor_isf()
+        syms = {"init_task": 1, "modules": 2, "taint_flags": 3, "module_kset": 4}
+
+        _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
+
+        void = {"kind": "base", "name": "void"}
+        assert [isf_dict["symbols"][n]["type"] for n in syms] == [void] * 4
+
+    def test_curated_base_types_are_never_withheld(self) -> None:
+        """The guard must not fire on a curated descriptor naming a base type
+        the donor declares -- otherwise it voids nearly every curated entry."""
+        isf_dict = _donor_isf()
+        isf_dict["base_types"]["long unsigned int"] = {
+            "size": 8, "signed": False, "kind": "int", "endian": "little",
+        }
+        syms = {"jiffies": 0xFFFF_6000}
+
+        _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
+
+        assert isf_dict["symbols"]["jiffies"]["type"] == {
+            "kind": "base", "name": "long unsigned int",
+        }
+
+    def test_a_donors_own_type_is_still_preferred_and_never_guarded(self) -> None:
+        """Precedence is unchanged: the donor's non-void type wins outright,
+        and the guard does not second-guess it. A donor referencing a type it
+        does not define is that donor's long-standing defect, reported as an
+        inherited warning -- turning it into a fallback here would rewrite
+        types Pakunoda did not author."""
+        isf_dict = _donor_isf(
+            symbols={
+                "init_task": {
+                    "type": {"kind": "struct", "name": "task_struct_v2"},
+                    "address": 1,
+                },
+            }
+        )
+        syms = {"init_task": 0xFFFF_7000}
+
+        _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
+
+        assert isf_dict["symbols"]["init_task"]["type"] == {
+            "kind": "struct", "name": "task_struct_v2",
+        }
+        report = dangling_type_references(isf_dict)
+        assert report.authored == {}
+        assert report.inherited == {"task_struct_v2": ["symbol init_task"]}
+
+    def test_withheld_types_are_reported_once_not_per_symbol(
+        self, caplog
+    ) -> None:
+        isf_dict = _donor_isf()
+        syms = {"prb": 1, "taint_flags": 2, "module_kset": 3}
+
+        with caplog.at_level(logging.INFO, logger="pakunoda.profile_selector"):
+            _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
+
+        withheld_lines = [
+            r.getMessage() for r in caplog.records
+            if "withheld as void" in r.getMessage()
+        ]
+        assert len(withheld_lines) == 1
+        assert "module_kset, prb, taint_flags" in withheld_lines[0]
 
 
 class TestInjectLiveKallsymsWrapperBackCompat:

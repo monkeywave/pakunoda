@@ -108,13 +108,18 @@ KNOWN_SYMBOL_TYPES: dict[str, dict[str, Any]] = {
     # on AArch64 and relative-kallsyms x86 builds a per-CPU symbol's kallsyms
     # address is itself a kernel VA, so the address alone cannot confirm the
     # universal. What matters here is narrower and is measured: **none of the
-    # nine below collides with a BTF VAR on any dump**. They are ordinary
+    # ten below collides with a BTF VAR on any dump**. They are ordinary
     # globals, which is why they fall to void on *every* dump -- including those
     # carrying 355+ VARs -- and not merely on the three whose BTF yields no
     # usable VARs at all (`debian-11`, `debian-12`-arm64, `opensuse-tumbleweed`).
     # Each type below is byte-identical across all 16 dwarf2json ground-truth
-    # profiles, and each target name is already present in the emitted
-    # `user_types`, so none of these dangles.
+    # profiles. Whether each target name actually resolves in the emitted
+    # `user_types` is no longer a hand-check: `isf_validator`.
+    # `dangling_type_references` walks every emitted descriptor and reports an
+    # unresolvable one authored from this map as a validation *error*. That
+    # matters most on the donor path, where `profile_selector.
+    # _apply_live_kallsyms` writes these types into a borrowed profile's
+    # namespace, which need not define them at all.
     #
     # Deliberately absent, and worth not "completing" later without measuring:
     # `runqueues` is per-CPU, so BTF *does* type it (verified non-void on

@@ -75,6 +75,7 @@ STAGE_ORDER = (
     "data_symbol_synthesis",
     "system_map",
     "isf_generate",
+    "isf_validate",
     "ws8_structural_recovery",
     "total",
 )

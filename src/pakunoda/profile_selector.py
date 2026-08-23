@@ -22,6 +22,7 @@ from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.registry import canonical_arch_name
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.deshift import DeshiftReport, apply_report, deshift_and_report
+from pakunoda.core.isf_descriptors import SECTION_NAMES, descriptor_resolves
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.version_utils import (
     abi_distance,
@@ -31,7 +32,11 @@ from pakunoda.core.version_utils import (
 )
 from pakunoda.generators.known_symbols import get_symbol_type
 from pakunoda.init_task import find_init_task_blind
-from pakunoda.profile_probe import probe_profile, resolve_init_task_phys
+from pakunoda.profile_probe import (
+    max_physical_address,
+    probe_profile,
+    resolve_init_task_phys,
+)
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 
 logger = logging.getLogger(__name__)
@@ -547,6 +552,35 @@ def stamp_banner_constant_data(
 _VOID_TYPE: dict[str, Any] = {"kind": "base", "name": "void"}
 
 
+def _curated_type_for_donor(
+    name: str, donor_sections: dict[str, Any], withheld: list[str]
+) -> dict[str, Any]:
+    """The curated type for ``name``, or void when the donor cannot define it.
+
+    ``KNOWN_SYMBOL_TYPES`` is derived from the ground-truth corpus, not from
+    the donor in hand, so it names types a borrowed profile need not carry --
+    and writing one into that profile's namespace produces a reference nothing
+    resolves. The concrete case: a ubuntu-20.04 5.4 donor paired with 5.10-era
+    kallsyms gets ``prb``, whose curated type points at ``printk_ringbuffer``,
+    a struct that did not exist in 5.4. Across a 150-donor sample of
+    ``~/.cache/pakunoda/isf_profiles`` this is not a corner: 49 % define no
+    ``printk_ringbuffer``, 17 % no ``taint_flag``, 9 % no ``ftrace_ops``.
+
+    Void is the honest answer and Volatility tolerates it -- a plugin reading
+    the symbol gets an untyped address, which is what we actually know. A
+    dangling struct reference instead loads fine and raises inside the plugin.
+
+    Withheld names are appended to ``withheld`` rather than logged here: this
+    runs once per live kallsyms symbol, which is tens of thousands of calls,
+    and the caller summarises them in a single line.
+    """
+    curated = get_symbol_type(name)
+    if descriptor_resolves(curated, donor_sections):
+        return curated
+    withheld.append(name)
+    return dict(_VOID_TYPE)
+
+
 def _scan_live_kallsyms(
     dump: MemoryDump,
     arch: ArchDefinition | None,
@@ -561,7 +595,7 @@ def _scan_live_kallsyms(
     it takes an ``anchor_phys`` computed from it, by pairing this table's
     ``linux_banner``/``init_task`` displacement with the banner's own physical
     location (``resolve_init_task_phys``). Either way, without this table that
-    rule falls through to the lowest-VA guess and flags a false
+    rule falls through to the lowest-physical guess and flags a false
     "container_host". Returns ``({}, 0)`` when extraction fails.
     """
     banner_hints = [
@@ -631,16 +665,26 @@ def _apply_live_kallsyms(
         return
 
     donor_symbols = isf_dict.get("symbols", {})
+    donor_sections = {name: isf_dict.get(name) or {} for name in SECTION_NAMES}
+    withheld: list[str] = []
     new_symbols: dict[str, Any] = {}
     for name, addr in syms.items():
         donor_type = donor_symbols.get(name, {}).get("type")
         symbol_type = (
             donor_type
             if donor_type is not None and donor_type != _VOID_TYPE
-            else get_symbol_type(name)
+            else _curated_type_for_donor(name, donor_sections, withheld)
         )
         new_symbols[name] = {"address": addr, "type": symbol_type}
     isf_dict["symbols"] = new_symbols
+
+    if withheld:
+        logger.info(
+            "No-BTF profile: %d curated symbol type(s) withheld as void "
+            "because this donor defines no such type: %s",
+            len(withheld),
+            ", ".join(sorted(withheld)),
+        )
 
     logger.info(
         "No-BTF profile: %d live kallsyms symbols injected (addresses "
@@ -771,7 +815,7 @@ def no_btf_fallback(
     # R60: scan for live kallsyms before init_task selection, so
     # find_init_task_blind has a kallsyms anchor available (Rule 3 of
     # disambiguate_init_task_candidates) instead of falling through to the
-    # lowest-VA guess and flagging a false "container_host" warning. This
+    # lowest-physical guess and flagging a false "container_host" warning. This
     # means the scan now runs even on a path that later bails out before a
     # profile is chosen (no kernel_version, or no manifest match) -- that is
     # an acceptable trade: the scan costs 0.69 s on centos-7 after the
@@ -787,10 +831,16 @@ def no_btf_fallback(
     # (or more than one unmatched) linux_banner copy, and
     # resolve_init_task_phys returns None when ``syms`` lacks
     # ``linux_banner``/``init_task`` (including the ({}, 0) it gets on a
-    # failed scan).
+    # failed scan), and -- R78(c) -- when the derived anchor lands outside the
+    # dump's physical extent, which is what a page-cached banner copy from a
+    # never-booted kernel image produces.
     banner_phys = _banner_phys(result)
     anchor_phys = (
-        resolve_init_task_phys(banner_phys, syms) if banner_phys is not None else None
+        resolve_init_task_phys(
+            banner_phys, syms, max_phys=max_physical_address(dump)
+        )
+        if banner_phys is not None
+        else None
     )
 
     t0 = time.monotonic()
