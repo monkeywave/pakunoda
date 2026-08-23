@@ -22,6 +22,7 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.init_task import (
     MAX_STEXT_TO_INIT_TASK,
+    VALIDATOR_BACKWARD_SPAN,
     InitTaskResult,
     _implausibility_reason,
     _is_plausible_init_task_va,
@@ -233,16 +234,26 @@ class TestValidateInitTaskAtAcrossKernels:
 
 
 class TestDisambiguateInitTaskCandidates:
-    """A12: container-host init_task disambiguation.
+    """A12: init_task disambiguation, anchor-based since R69.
 
-    When multiple ``swapper/0`` windows validate, pick the bootstrap host
-    kernel's init_task deterministically:
+    When multiple ``swapper/0`` windows validate, pick the real init_task
+    deterministically:
 
     1. empty list → None
     2. single candidate → that candidate (no change)
-    3. kallsyms has init_task → candidate whose low 12 bits (page offset)
-       match the kallsyms VA
-    4. no kallsyms → lowest VA wins and result is flagged container_host
+    3. an ``anchor_phys`` is given (the task_struct base's physical address,
+       derived independently of any candidate -- see
+       ``profile_probe.resolve_init_task_phys``) → the one candidate
+       falling inside ``[anchor_phys - VALIDATOR_BACKWARD_SPAN, anchor_phys +
+       MAX_TASK_STRUCT_SIZE)`` wins -- the window reaches backwards too,
+       because the validator returns a proxy that usually precedes the base.
+       Zero or several candidates inside that window is not a win and
+       falls through to rule 4 with a distinct, truthful cause.
+    4. rule 3 didn't settle it → lowest VA wins. ``container_host`` is
+       flagged ONLY when there was no anchor at all: that is the one case
+       where "this might be an unrelated kernel entirely" is still open.
+       An anchor that existed but didn't resolve things already rules that
+       out, so it must not be mislabeled a container guest.
     """
 
     def _make_result(self) -> object:
@@ -265,23 +276,104 @@ class TestDisambiguateInitTaskCandidates:
         # Single-candidate path must NOT flag container_host.
         assert "container_host" not in result.metadata  # type: ignore[attr-defined]
 
-    def test_kallsyms_match_wins_over_lowest_va(self) -> None:
-        """Candidate whose page offset matches kallsyms init_task must win
-        even if a different candidate sits lower in memory."""
+    def test_anchor_match_wins_over_lowest_va(self) -> None:
+        """The one candidate inside the anchor's task_struct window must
+        win, even if a decoy candidate sits lower in memory but outside it.
+
+        Uses a realistic ``offsetof(task_struct, pid)`` gap (1192, the 5.4
+        layout from ``_LAYOUTS`` above) between the anchor and the winning
+        candidate -- the R69 defect this replaces compared a PID-field
+        physical address's low 12 bits against a struct-base virtual
+        address's low 12 bits, which only agree when that offset is a
+        multiple of 4096, true of no measured kernel.
+        """
         result = self._make_result()
-        # Kallsyms says init_task is at 0xffffffff82613940 (low bits 0x940).
-        symbols = {"init_task": 0xFFFF_FFFF_8261_3940}
-        # Two candidates: 0x82000000 sits lower but low bits don't match.
-        # 0x82700940 sits higher but page offset matches.
-        candidates = [0x8200_0000, 0x8270_0940]
+        anchor_phys = 0x8270_0000  # task_struct base (resolve_init_task_phys)
+        pid_offset = 1192
+        in_window = anchor_phys + pid_offset
+        decoy = 0x8200_0000  # lower address, but nowhere near this struct
         chosen = disambiguate_init_task_candidates(
-            candidates, symbols, None, result,  # type: ignore[arg-type]
+            [decoy, in_window], None, None, result,  # type: ignore[arg-type]
+            anchor_phys=anchor_phys,
         )
-        assert chosen == 0x8270_0940
-        # kallsyms-matching branch must NOT set container_host.
+        assert chosen == in_window
+        # A resolved anchor match must NOT set container_host.
         assert "container_host" not in result.metadata  # type: ignore[attr-defined]
 
-    def test_lowest_va_wins_without_kallsyms(self) -> None:
+    def test_a_candidate_below_the_anchor_still_corroborates(self) -> None:
+        """The real-world case, and the one a non-negative window rejected.
+
+        `validate_init_task_at` returns the first zero word with a downstream
+        `list_head`, reading *backwards* from `comm` -- so the address it hands
+        back can precede the struct base, and in practice does. Measured on
+        both no-BTF x86_64 dumps that reach this rule, the correct candidate
+        sits 744 bytes below its anchor -- though note that figure is an
+        artifact of `VALIDATOR_BACKWARD_SPAN`, not a layout fact: both dumps
+        have `offsetof(comm) == 1656` and `1656 - 2400 == -744`, i.e. the
+        window's own start reached with `pid_off == 0`. The direction is what
+        this test pins; the magnitude would move if the constant did.
+
+            centos-7    anchor 0x1e6418480, candidate 0x1e6418198
+            debian-10   anchor 0x4b413740,  candidate 0x4b413458
+
+        A window admitting only non-negative offsets therefore rejected the
+        right answer on both dumps that reach this rule -- though not on
+        every no-BTF dump: `ubuntu-18.04` has `offsetof(comm) = 2640 > 2400`, so
+        its candidate sits at +240 and a non-negative window would have taken
+        it. That is why `VALIDATOR_BACKWARD_SPAN`
+        bounds how far back the search may legitimately have reached. The
+        decoys on those dumps are 2.5 GB and 5.7 GB away, so reaching backwards
+        costs no discrimination.
+
+        The decoy is placed *below* the winner on purpose. Rule 4 breaks ties by
+        lowest address, so if the window rejected the negative offset this test
+        would still see the right answer by accident -- which is exactly how the
+        first version of it passed against a window that could not work.
+        """
+        result = self._make_result()
+        anchor_phys = 0x1E64_1848_0
+        below = anchor_phys - 744
+        decoy = anchor_phys - 0x1000_0000  # LOWER than the winner, outside the window
+
+        chosen = disambiguate_init_task_candidates(
+            [decoy, below], None, None, result,  # type: ignore[arg-type]
+            anchor_phys=anchor_phys,
+        )
+
+        assert chosen == below, "the anchor must beat Rule 4's lowest-address tiebreak"
+        assert "container_host" not in result.metadata  # type: ignore[attr-defined]
+
+    def test_a_candidate_further_back_than_the_validator_could_reach_is_refused(
+        self,
+    ) -> None:
+        """The backward reach is bounded, not unlimited.
+
+        One byte beyond `VALIDATOR_BACKWARD_SPAN` cannot be a zero word the
+        validator found while scanning back from this struct's `comm`, so it is
+        not corroborated by this anchor. The candidate exactly *at* the span is,
+        and it is the higher of the two, so Rule 4's lowest-address tiebreak
+        would pick the other one -- which is what makes this discriminating in
+        both directions at once.
+        """
+        result = self._make_result()
+        anchor_phys = 0x8270_0000
+        at_limit = anchor_phys - VALIDATOR_BACKWARD_SPAN
+        too_far = at_limit - 1
+
+        chosen = disambiguate_init_task_candidates(
+            [too_far, at_limit], None, None, result,  # type: ignore[arg-type]
+            anchor_phys=anchor_phys,
+        )
+
+        assert chosen == at_limit, "the span is inclusive, and beats lowest-address"
+
+    def test_lowest_va_wins_without_anchor(self) -> None:
+        """No anchor at all: lowest VA wins, flagged container_host.
+
+        This is the one state where that reading is still genuinely open,
+        so the assertion is pinned to the specific "no kallsyms anchor
+        available" wording rather than any mention of "container_host".
+        """
         result = self._make_result()
         candidates = [0x8270_0000, 0x8200_0000, 0x82FF_0000]
         chosen = disambiguate_init_task_candidates(
@@ -289,24 +381,46 @@ class TestDisambiguateInitTaskCandidates:
         )
         assert chosen == 0x8200_0000
         assert result.metadata["container_host"] is True  # type: ignore[attr-defined]
-        # Warning surfaced so downstream operators can investigate.
         assert any(
-            "container_host" in w.lower() or "multiple init_task" in w.lower()
+            "no kallsyms anchor available" in w
             for w in result.warnings  # type: ignore[attr-defined]
         )
 
-    def test_kallsyms_miss_falls_through_to_lowest_va(self) -> None:
-        """Kallsyms present but none of the candidates match → lowest VA
-        + container_host flag (same as no-kallsyms path)."""
+    def test_anchor_miss_falls_through_without_container_host(self) -> None:
+        """Anchor present but no candidate falls inside its window: falls
+        through to lowest VA, but must NOT claim container_host -- the
+        anchor already rules out "this is some unrelated kernel"."""
         result = self._make_result()
-        symbols = {"init_task": 0xFFFF_FFFF_8261_3940}
-        # None of these have low bits 0x940.
-        candidates = [0x8270_0000, 0x8200_0100, 0x82FF_0000]
+        anchor_phys = 0x8270_0000
+        # Neither candidate lands in [anchor, anchor + MAX_TASK_STRUCT_SIZE).
+        candidates = [0x8200_0100, 0x9000_0000]
         chosen = disambiguate_init_task_candidates(
-            candidates, symbols, None, result,  # type: ignore[arg-type]
+            candidates, None, None, result,  # type: ignore[arg-type]
+            anchor_phys=anchor_phys,
         )
         assert chosen == 0x8200_0100  # lowest
-        assert result.metadata["container_host"] is True  # type: ignore[attr-defined]
+        assert "container_host" not in result.metadata  # type: ignore[attr-defined]
+        assert any(
+            "matched none of them" in w
+            for w in result.warnings  # type: ignore[attr-defined]
+        )
+
+    def test_anchor_ambiguous_when_multiple_fall_inside_window(self) -> None:
+        """Two candidates both fall inside the anchor's window: ambiguous,
+        not a win. Falls through to lowest VA without container_host."""
+        result = self._make_result()
+        anchor_phys = 0x8270_0000
+        in_window_a = anchor_phys + 200
+        in_window_b = anchor_phys + 1192
+        chosen = disambiguate_init_task_candidates(
+            [in_window_b, in_window_a], None, None, result,  # type: ignore[arg-type]
+            anchor_phys=anchor_phys,
+        )
+        assert chosen == in_window_a  # lower of the two ambiguous candidates
+        assert "container_host" not in result.metadata  # type: ignore[attr-defined]
+        assert any(
+            "ambiguous" in w for w in result.warnings  # type: ignore[attr-defined]
+        )
 
 
 # ---------------------------------------------------------------------------

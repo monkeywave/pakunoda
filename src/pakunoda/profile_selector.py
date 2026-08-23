@@ -31,7 +31,7 @@ from pakunoda.core.version_utils import (
 )
 from pakunoda.generators.known_symbols import get_symbol_type
 from pakunoda.init_task import find_init_task_blind
-from pakunoda.profile_probe import probe_profile
+from pakunoda.profile_probe import probe_profile, resolve_init_task_phys
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 
 logger = logging.getLogger(__name__)
@@ -555,12 +555,14 @@ def _scan_live_kallsyms(
 ) -> tuple[dict[str, int], int]:
     """Scan the dump for live kallsyms and de-shift KASLR.
 
-    Split from ``_apply_live_kallsyms`` (R60) so the recovered symbol table
-    can serve as the kallsyms anchor for ``find_init_task_blind`` *before* a
-    donor profile has even been chosen -- ``disambiguate_init_task_candidates``
-    Rule 3 needs this table to avoid falling through to the lowest-VA guess
-    and flagging a false "container_host". Returns ``({}, 0)`` when
-    extraction fails.
+    Split from ``_apply_live_kallsyms`` (R60) so the recovered symbol table is
+    available *before* a donor profile has even been chosen. Rule 3 of
+    ``disambiguate_init_task_candidates`` no longer consumes the table itself:
+    it takes an ``anchor_phys`` computed from it, by pairing this table's
+    ``linux_banner``/``init_task`` displacement with the banner's own physical
+    location (``resolve_init_task_phys``). Either way, without this table that
+    rule falls through to the lowest-VA guess and flags a false
+    "container_host". Returns ``({}, 0)`` when extraction fails.
     """
     banner_hints = [
         sr.offset for sr in result.scan_results
@@ -611,7 +613,7 @@ def _apply_live_kallsyms(
     Keeps the donor's own dwarf2json type for a name when it is more
     informative than the curated map: dwarf2json types most kallsyms entries
     (mostly function symbols) as ``void``, while ``KNOWN_SYMBOL_TYPES`` only
-    has real types for ~32 Vol3-critical names. Preferring a non-void donor
+    has real types for a curated set of Vol3-critical names. Preferring a non-void donor
     type and falling back to the curated map for everything else is strictly
     more informative than either source alone.
 
@@ -778,8 +780,23 @@ def no_btf_fallback(
     # (see its ``syms``/``kaslr_shift`` parameters below).
     syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result)
 
+    # R69: derive a commensurable anchor -- the physical address of the
+    # task_struct base itself -- for Rule 3 of
+    # disambiguate_init_task_candidates. Both None cases below fall through
+    # to anchor_phys=None: banner_phys is None when the banner scan found no
+    # (or more than one unmatched) linux_banner copy, and
+    # resolve_init_task_phys returns None when ``syms`` lacks
+    # ``linux_banner``/``init_task`` (including the ({}, 0) it gets on a
+    # failed scan).
+    banner_phys = _banner_phys(result)
+    anchor_phys = (
+        resolve_init_task_phys(banner_phys, syms) if banner_phys is not None else None
+    )
+
     t0 = time.monotonic()
-    init_task_phys = find_init_task_blind(dump, arch, syms, result=result)
+    init_task_phys = find_init_task_blind(
+        dump, arch, syms, result=result, anchor_phys=anchor_phys,
+    )
     if init_task_phys is None:
         logger.warning("No-BTF fallback: could not locate init_task")
         result.warnings.append(

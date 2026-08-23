@@ -86,6 +86,55 @@ class PagingFormat:
             return True
         return bool(descriptor & self.leaf_flag_mask) is self.leaf_when_set
 
+    def leaf_pa_mask(self, level: int) -> int:
+        """Which bits of a *leaf* descriptor at *level* are physical address.
+
+        ``pa_mask`` describes a final-level entry, where the address field
+        reaches down to ``page_shift``. A leaf at a higher level maps a larger
+        page, so the low bits it vacated are re-used for attributes -- and the
+        caller supplies them from the virtual address instead. Keeping them from
+        the descriptor as well means OR-ing an attribute into a physical
+        address.
+
+        On x86_64 the bit that matters is 12: in a 4 KiB PTE it is a genuine
+        address bit, but in a 2 MiB or 1 GiB entry bit 7 is ``PS``, so ``PAT``
+        has to move to bit 12 -- the slot the larger page just freed. A
+        write-combining huge mapping would therefore resolve 4 KiB too high. On
+        AArch64 the analogue is the ``nT`` bit at 16 in a block descriptor.
+        Neither is architecture-specific to *state*: for every format this
+        module declares, "bits below this level's granularity are not address
+        bits" follows from ``level_shift`` alone, which is why this lives here
+        and needs no per-architecture data.
+
+        That is not a universal truth, only a true one here, and the exception
+        is worth naming because it is the same one the granule check guards.
+        Under AArch64 FEAT_LPA with a **64 KiB** granule, output-address bits
+        ``[51:48]`` are carried in descriptor bits ``[15:12]`` -- below a
+        16-bit ``page_shift`` -- so this method would strip four real address
+        bits, and the final-level identity below would break too, since
+        ``pa_mask`` would no longer be clear under ``page_shift``.
+        ``AArch64Arch.paging_format`` declines every granule but 4 KiB, which is
+        what keeps this sound; anyone admitting 64 KiB must revisit both.
+
+        The same caution applies to architectures this module does not yet
+        describe. x86-32 **PSE-36** carries ``PA[39:32]`` in a 4 MiB leaf's
+        descriptor bits ``[20:13]``, and ARM32 **supersections** carry
+        ``PA[39:36]`` at bits ``[8:5]`` and ``PA[35:32]`` at ``[23:20]`` -- both
+        below their level's shift. So if `x86_32` or `arm32` ever declares a
+        ``paging_format``, this method is one of the places that must change. It
+        does not create that limitation (a single contiguous ``pa_mask`` already
+        cannot express those layouts) but it does carry the assumption into a
+        second place.
+
+        Measured across the eight dumps sampled -- six x86_64 (14,310 huge
+        leaves, including one LA57 5-level kernel) and two AArch64 (437 block
+        leaves) -- no descriptor carried any such stray bit, so this changes no
+        answer on those. It closes the path, not a live defect. The other twelve
+        dumps were not sampled, so read this as "not observed" rather than
+        "cannot happen".
+        """
+        return self.pa_mask & ~((1 << self.level_shift(level)) - 1)
+
 
 @dataclass(frozen=True)
 class PageTableWalker:
@@ -145,7 +194,7 @@ class PageTableWalker:
         ) != self.fmt.leaf_required_bits:
             return None
         shift = self.fmt.level_shift(level)
-        return (descriptor & self.fmt.pa_mask) | (va & ((1 << shift) - 1))
+        return (descriptor & self.fmt.leaf_pa_mask(level)) | (va & ((1 << shift) - 1))
 
     def self_test(self, va: int, expected_phys: int) -> bool:
         """Whether the walk reproduces a mapping already known by other means.

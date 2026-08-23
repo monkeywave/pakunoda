@@ -113,7 +113,7 @@
       "sockfs_dentry_operations": "reproduced"
     },
     "ubuntu-22.04-x86_5.15.0-173-generic": {
-      "module_kset": "abstained",
+      "module_kset": "reproduced",
       "modules": "reproduced",
       "net_namespace_list": "reproduced",
       "socket_file_ops": "reproduced",
@@ -142,7 +142,7 @@
     }
   },
   "min_reproduced": {
-    "module_kset": 13,
+    "module_kset": 14,
     "net_namespace_list": 10,
     "socket_file_ops": 15,
     "sockfs_dentry_operations": 15

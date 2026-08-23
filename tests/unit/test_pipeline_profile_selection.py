@@ -1209,7 +1209,10 @@ class TestNoBtfFallbackKallsymsAnchor:
         live_syms = {"init_task": 0xFFFF_1000}
         captured: dict[str, Any] = {}
 
-        def _spy(dump_: Any, arch_: Any, symbols: Any, *, result: Any = None) -> int:
+        def _spy(
+            dump_: Any, arch_: Any, symbols: Any,
+            *, result: Any = None, anchor_phys: Any = None,
+        ) -> int:
             captured["symbols"] = symbols
             return 0x100_0000
 

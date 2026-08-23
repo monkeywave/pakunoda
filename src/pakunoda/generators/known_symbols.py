@@ -1,8 +1,19 @@
 """Symbol-to-type descriptor mapping for Volatility 3 ISF.
 
-Maps ~32 critical kernel symbols to their ISF type descriptors.
-Used by ISFGenerator to assign correct types to kallsyms symbols
-(instead of the prototype's bug of assigning void to everything).
+Maps critical kernel symbols to their ISF type descriptors. Used by
+ISFGenerator to assign correct types to kallsyms symbols (instead of the
+prototype's bug of assigning void to everything).
+
+This map takes **precedence over BTF**: `isf_generator._emit_symbols` consults
+`_resolve_symbol_type_from_btf` only when the lookup here returns void. So an
+entry added on a hunch does not merely fill a gap -- it overrides whatever BTF
+would have said. Add a name only when its type is stable across the
+ground-truth corpus *and* BTF does not already supply it.
+
+On the no-BTF donor path the precedence is **reversed**:
+`profile_selector._apply_live_kallsyms` keeps a non-void dwarf2json type from
+the selected donor and consults this map only otherwise. That is why an entry
+here cannot displace a donor's better answer -- the hazard is BTF, not donors.
 """
 
 from __future__ import annotations
@@ -89,6 +100,52 @@ KNOWN_SYMBOL_TYPES: dict[str, dict[str, Any]] = {
         "subtype": {"kind": "struct", "name": "taint_flag"},
         "count": 32,
     },
+    # Data symbols Volatility 3 asks for by name that BTF can never supply.
+    #
+    # pahole encodes `.data..percpu` variables as BTF VARs, and every VAR name
+    # observed in this corpus (631 distinct, across 17 profiles) is per-CPU
+    # shaped. Read that as a strong regularity rather than a proven invariant:
+    # on AArch64 and relative-kallsyms x86 builds a per-CPU symbol's kallsyms
+    # address is itself a kernel VA, so the address alone cannot confirm the
+    # universal. What matters here is narrower and is measured: **none of the
+    # nine below collides with a BTF VAR on any dump**. They are ordinary
+    # globals, which is why they fall to void on *every* dump -- including those
+    # carrying 355+ VARs -- and not merely on the three whose BTF yields no
+    # usable VARs at all (`debian-11`, `debian-12`-arm64, `opensuse-tumbleweed`).
+    # Each type below is byte-identical across all 16 dwarf2json ground-truth
+    # profiles, and each target name is already present in the emitted
+    # `user_types`, so none of these dangles.
+    #
+    # Deliberately absent, and worth not "completing" later without measuring:
+    # `runqueues` is per-CPU, so BTF *does* type it (verified non-void on
+    # `debian-12` and `alma-8`) -- and because this map takes precedence over
+    # BTF in `isf_generator._emit_symbols`, adding it here would shadow a
+    # correct answer with a static guess. `tk_core` is an anonymous struct
+    # before 6.13 -- its ground-truth name is a content hash there -- and a real
+    # `struct tk_data` from 6.13 on, so no single spelling is stable across the
+    # corpus. `net_families`, `ia32_sys_call_table`, `mem_section`, `node_data`
+    # and `idt_desc` all vary across kernels in count or spelling too.
+    "iomem_resource": {"kind": "struct", "name": "resource"},
+    "ftrace_ops_list": {
+        "kind": "pointer",
+        "subtype": {"kind": "struct", "name": "ftrace_ops"},
+    },
+    "cap_last_cap": {"kind": "base", "name": "int"},
+    "num_registered_fb": {"kind": "base", "name": "int"},
+    "prog_idr": {"kind": "struct", "name": "idr"},
+    "init_user_ns": {"kind": "struct", "name": "user_namespace"},
+    "proc_root": {"kind": "struct", "name": "proc_dir_entry"},
+    "jiffies": {"kind": "base", "name": "long unsigned int"},
+    # `jiffies_64` is the same storage as `jiffies` on these kernels -- the two
+    # resolve to one address via the linker-script alias -- but a *different*
+    # declared width, and dwarf2json says so consistently: `long long unsigned
+    # int` in all 16 ground-truth profiles against `long unsigned int` for
+    # `jiffies`. Both are 8 bytes on LP64, so the distinction only matters to a
+    # reader; typing one and leaving the other void would be an asymmetry with
+    # no justification behind it. Verified non-shadowing: `jiffies_64` is void
+    # in every pakunoda-produced profile, so BTF supplies it nowhere.
+    "jiffies_64": {"kind": "base", "name": "long long unsigned int"},
+    "nr_threads": {"kind": "base", "name": "int"},
 }
 
 

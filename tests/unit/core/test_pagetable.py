@@ -217,6 +217,69 @@ class TestWalk:
 
         assert _walker(dump, fmt, root).walk(va) == 0x4000_0000 | (va & 0x3FFF_FFFF)
 
+    def test_a_two_megabyte_leaf_ignores_the_pat_bit(self) -> None:
+        """Bit 12 is an address bit in a PTE and the `PAT` bit in a `PS` entry.
+
+        The 3-bit page-attribute index is `{PAT, PCD, PWT}`. `PCD`/`PWT` are
+        always bits 4 and 3; in a 4 KiB PTE the third fits at bit 7, which is
+        free because `PS` is meaningless at the last level. In a 2 MiB or 1 GiB
+        entry bit 7 *is* `PS`, so `PAT` moves to bit 12 -- the slot the larger
+        page just vacated from the address field. Keeping it would resolve a
+        write-combining huge mapping exactly 4 KiB too high.
+
+        No descriptor in the corpus sets it (0 of 14,310 huge leaves measured),
+        so this pins a path rather than a live defect -- and before this test
+        nothing would have caught it.
+        """
+        dump = _TableDump()
+        fmt = _x86_64_fmt()
+        va = 0xFFFF_FFFF_8120_00C8
+        root = 0x1_0000
+        table = root
+        for level in range(2):
+            index = (va >> fmt.level_shift(level)) & 0x1FF
+            dump.write_entry(table, index, (table + _PAGE) | 0b1)
+            table += _PAGE
+        # Same leaf as the 2 MiB test above, plus PAT set.
+        dump.write_entry(table, (va >> 21) & 0x1FF, 0x0120_0000 | 0x1000 | 0x80 | 0b1)
+
+        assert _walker(dump, fmt, root).walk(va) == 0x0120_0000 | (va & 0x1F_FFFF)
+
+    def test_a_one_gigabyte_leaf_ignores_the_pat_bit(self) -> None:
+        """Same rule one level up, where 30 bits come from the virtual address."""
+        dump = _TableDump()
+        fmt = _x86_64_fmt()
+        va = 0xFFFF_8880_4020_00C8
+        root = 0x1_0000
+        index = (va >> fmt.level_shift(0)) & 0x1FF
+        dump.write_entry(root, index, (root + _PAGE) | 0b1)
+        dump.write_entry(
+            root + _PAGE, (va >> 30) & 0x1FF, 0x4000_0000 | 0x1000 | 0x80 | 0b1
+        )
+
+        assert _walker(dump, fmt, root).walk(va) == 0x4000_0000 | (va & 0x3FFF_FFFF)
+
+    def test_an_aarch64_block_leaf_ignores_the_nt_bit(self) -> None:
+        """The AArch64 analogue, fixed by the same generic rule.
+
+        AArch64 puts its memory-type selector at bits 2-4, so there is no PAT at
+        bit 12. What it does have is `nT` at bit 16 of a block descriptor
+        (FEAT_BBM level 2), which sits below a level-2 block's 21-bit
+        granularity and would otherwise be OR-ed into the address.
+        """
+        dump = _TableDump()
+        fmt = _aarch64_fmt()
+        va = 0xFFFF_8000_4020_00C8
+        root = 0x1_0000
+        table = root
+        for level in range(2):
+            index = (va >> fmt.level_shift(level)) & 0x1FF
+            dump.write_entry(table, index, (table + _PAGE) | 0b11)
+            table += _PAGE
+        dump.write_entry(table, (va >> 21) & 0x1FF, 0x4020_0000 | 0x1_0000 | 0b01)
+
+        assert _walker(dump, fmt, root).walk(va) == 0x4020_0000 | (va & 0x1F_FFFF)
+
     def test_a_five_level_walk_uses_the_extra_index(self) -> None:
         """LA57 arrives as a 57-bit VA, so the level count follows from it."""
         dump = _TableDump()

@@ -131,15 +131,24 @@ class VirtualTranslator:
     #: wrong.
     #:
     #: **Nothing sets this ``True`` today, and that is a to-do rather than a
-    #: limit.** vmcoreinfo publishes only ``page_offset_base_symbol_va``, the
-    #: *address* of the variable -- but the address is what a reader needs: the
-    #: variable lives in ``.data`` at an IMAGE address, reachable through the
-    #: image delta, and one 8-byte read yields the running value. So the base is
-    #: measurable and simply is not measured yet; do not read this field's
-    #: default as a claim that it cannot be. Whatever eventually sets it ``True``
-    #: must do so from the same step that produced ``linear_map_base``: nothing
-    #: structurally ties the two, so a measured-looking flag over a defaulted
-    #: base would make ``translate`` trust arithmetic that has earned nothing.
+    #: limit.** The base is measurable: ``page_offset_base`` is an ordinary
+    #: global in ``.data``, so it sits at an IMAGE address reachable through the
+    #: image delta, and one 8-byte read there yields the running value. Do not
+    #: read this field's default as a claim that it cannot be measured.
+    #:
+    #: Two traps for whoever does it. The address must come from **kallsyms**,
+    #: not from vmcoreinfo: measured across all 20 corpus dumps, **no x86_64
+    #: note publishes ``SYMBOL(page_offset_base)`` at all**, so the
+    #: ``page_offset_base_symbol_va`` branch in the vmcoreinfo scanner is dead
+    #: code here. And a kallsyms address arrives **de-shifted**, so it must be
+    #: put back through ``ArchDefinition.reshift_va`` before it names anything
+    #: in the dump -- reading the de-shifted address returns ``0`` on six of the
+    #: sixteen x86_64 dumps and plausible garbage on the rest.
+    #:
+    #: Whatever eventually sets this ``True`` must do so from the same step that
+    #: produced ``linear_map_base``: nothing structurally ties the two, so a
+    #: measured-looking flag over a defaulted base would make ``translate``
+    #: trust arithmetic that has earned nothing.
     linear_map_measured: bool = False
     phys_offset: int = 0
     #: Explicit ``[start, end)`` for the kernel image, when something measured
@@ -226,12 +235,13 @@ class VirtualTranslator:
             arch=arch,
             image_delta=image_delta,
             linear_map_base=linear_base,
-            # Never measured on this path: vmcoreinfo publishes
-            # `page_offset_base_symbol_va`, the *address* of the variable and
-            # not its value, so the base above is always
-            # `arch.default_linear_map_base`. Written out rather than left to
-            # the field default because this is where the base is chosen -- it
-            # documents that choice, it cannot enforce it.
+            # Never measured on this path: nothing here reads the running
+            # `page_offset_base`, so the base above is always
+            # `arch.default_linear_map_base`. See the field's own comment for
+            # why that is a to-do rather than a limit, and for the two traps
+            # (kallsyms not vmcoreinfo; de-shifted not runtime). Written out
+            # rather than left to the field default because this is where the
+            # base is chosen -- it documents that choice, it cannot enforce it.
             linear_map_measured=False,
             phys_offset=phys_offset,
             image_va_range=image_va_range,

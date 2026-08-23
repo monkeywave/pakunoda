@@ -46,6 +46,49 @@ logger = logging.getLogger(__name__)
 #: which is why that bound is not merely loose, it was inoperative.
 MAX_STEXT_TO_INIT_TASK = 128 * 1024 * 1024
 
+#: Upper bound on ``task_struct`` size, in bytes.
+#:
+#: Used by ``_resolve_init_task_base``'s Strategy 2 to test whether a
+#: self-referential list_head field is close enough to a candidate base to
+#: belong to the same struct, and, since R69, by
+#: ``disambiguate_init_task_candidates`` to test whether a candidate falls
+#: inside the ``task_struct`` window starting at an independently-derived
+#: anchor (``profile_probe.resolve_init_task_phys``). Kernel task_struct size
+#: ranges from ~3 KB (3.10) to ~14 KB (6.14) across the corpus; this bound
+#: covers that with headroom.
+MAX_TASK_STRUCT_SIZE = 14336
+
+#: How far *before* a ``task_struct`` base a candidate returned by
+#: ``validate_init_task_at`` can legitimately lie.
+#:
+#: The validator reads backwards from the ``comm`` string and returns the first
+#: 4-byte-aligned zero word that has a downstream ``list_head`` -- which is a
+#: proxy for the ``pid`` field, not the field itself, and by its own docstring
+#: "may hit a zero in an adjacent struct". Since the window starts at
+#: ``comm_phys - min(this, comm_phys)`` and ``comm`` sits inside the struct, a
+#: returned candidate can precede the base by at most this much.
+#:
+#: **The safety of using it as an admissibility bound is tautological, which is
+#: the strongest form available here.** The candidate is
+#: ``window_start + pid_off`` with ``pid_off >= 0``, and ``comm`` lies inside
+#: the struct, so ``candidate - base >= -SPAN`` for *any* layout on *any*
+#: architecture. The bound is the same constant that bounds the scan producing
+#: the candidate, so it can never reject a true candidate -- no measurement
+#: required, and none that could invalidate it.
+#:
+#: A caution about the empirical figure, because it reads like evidence and is
+#: not: on ``centos-7`` and ``debian-10`` the winning candidate sits 744 bytes
+#: below its anchor, but both have ``offsetof(task_struct, comm) == 1656`` and
+#: ``1656 - 2400 == -744``. That is the window's own start reached with
+#: ``pid_off == 0`` -- an artifact of this constant, not a fact about
+#: ``task_struct``. Change the constant and the "measurement" moves with it. What
+#: *is* a layout fact, measured across all 16 ground-truth profiles, is the
+#: ``comm``-to-``pid`` distance: **424 to 560 bytes**, so 2400 carries over 4x
+#: headroom, and the arm64 range sits inside the x86_64 range -- there is no
+#: architectural signal in the number. What matters for discrimination is that
+#: the decoys on those two dumps are 2.5 GB and 5.7 GB away.
+VALIDATOR_BACKWARD_SPAN = 2400
+
 
 @dataclass(frozen=True)
 class InitTaskResult:
@@ -92,6 +135,8 @@ def find_init_task_blind(
     arch: ArchDefinition | None,
     symbols: dict[str, int] | None = None,
     result: object | None = None,
+    *,
+    anchor_phys: int | None = None,
 ) -> int | None:
     """Find init_task via swapper/0 string scan (no BTF required).
 
@@ -105,6 +150,12 @@ def find_init_task_blind(
     ``disambiguate_init_task_candidates``. Containerized hosts expose
     the host-kernel init_task plus one per guest VM — the first hit
     is not reliably the host.
+
+    ``anchor_phys`` (R69) is the physical address of the task_struct base,
+    derived independently of any candidate here -- see
+    ``profile_probe.resolve_init_task_phys``. Passed straight through to
+    ``disambiguate_init_task_candidates``; keyword-only with a default of
+    None so every existing caller keeps working unchanged.
     """
     patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
     # Scan the full physical address space. On systems with >4 GB RAM,
@@ -123,7 +174,7 @@ def find_init_task_blind(
                 candidates.append(task_phys)
 
     return disambiguate_init_task_candidates(
-        candidates, symbols, arch, result
+        candidates, symbols, arch, result, anchor_phys=anchor_phys,
     )
 
 
@@ -132,21 +183,43 @@ def disambiguate_init_task_candidates(
     symbols: dict[str, int] | None,
     arch: ArchDefinition | None,
     result: object | None,
+    *,
+    anchor_phys: int | None = None,
 ) -> int | None:
     """Pick the host init_task from a list of validated candidates.
 
-    Ranking rules (A12):
+    Ranking rules (A12, revised by R69):
 
     1. If zero candidates -> None.
     2. If exactly one candidate -> that candidate.
-    3. If ``symbols`` contains a kallsyms ``init_task`` VA and one
-       candidate's virtual address matches, prefer that candidate.
-       (Kallsyms is the ground truth when available.)
-    4. Otherwise pick the candidate with the LOWEST virtual address
-       and tag the result with ``container_host=True`` + a warning.
-       Rationale: the bootstrap host kernel loads at the lowest
-       kernel VA; guest kernels under containers/virtualization sit
-       above it in memory.
+    3. If ``anchor_phys`` is given -- the physical address of the
+       task_struct base, derived independently of any candidate here
+       (see ``profile_probe.resolve_init_task_phys``) -- prefer the
+       candidate that falls inside ``[anchor_phys -
+       VALIDATOR_BACKWARD_SPAN, anchor_phys + MAX_TASK_STRUCT_SIZE)``.
+       The window reaches *backwards* as well, and that half is the
+       point: ``validate_init_task_at`` scans back from ``comm`` and
+       returns a proxy that in practice sits **below** the base -- 744
+       bytes below it on both no-BTF dumps measured. Both operands are
+       physical, absolute addresses,
+       so this is commensurable, unlike the low-12-bit VA/phys
+       aliasing check this replaced (that compared a PID-field
+       physical address's page offset against a struct-base virtual
+       address's page offset, which only agree when
+       ``offsetof(task_struct, pid) % 4096 == 0`` -- true of no
+       measured kernel). Exactly one candidate must land inside the
+       window; two or more is ambiguous, not a win, and falls through
+       to rule 4 with a distinct cause.
+    4. Otherwise pick the candidate with the LOWEST virtual address.
+       ``container_host=True`` + a warning is attached ONLY when no
+       anchor was available at all -- that is the one case where "this
+       might be some other, unrelated kernel entirely" is still an open
+       question. When an anchor exists but rule 3 could not settle on
+       it (no candidate inside its window, or several), the anchor
+       already answers that question -- the real init_task's physical
+       neighbourhood is known -- so calling the result a container
+       guest would stack a second wrong guess on top of whatever made
+       rule 3 miss.
 
     Returns the selected physical address (candidates already hold
     physical addresses from ``validate_init_task_at``).
@@ -160,42 +233,87 @@ def disambiguate_init_task_candidates(
         "A12: %d init_task candidates validated, disambiguating", len(candidates)
     )
 
-    # Rule 3: prefer kallsyms-matching candidate when kallsyms is present.
-    # The scan returned physical addresses, so compare against kallsyms'
-    # init_task VA only when we can translate — in practice the phys/VA
-    # relation is preserved by the low bits (page offset), so match on
-    # the low 12 bits as a conservative proxy.
-    if symbols is not None and "init_task" in symbols:
-        kallsyms_va = symbols["init_task"]
-        page_mask = 0xFFF
-        for cand_phys in candidates:
-            if (cand_phys & page_mask) == (kallsyms_va & page_mask):
-                logger.info(
-                    "A12: selected candidate %#x matching kallsyms init_task %#x",
-                    cand_phys, kallsyms_va,
-                )
-                return cand_phys
-        logger.info(
-            "A12: no candidate matched kallsyms init_task page offset, "
-            "falling through to lowest-VA rule",
-        )
+    # Rule 3: prefer the candidate inside the anchor's task_struct window.
+    in_window: list[int] = []
+    if anchor_phys is not None:
+        in_window = [
+            cand_phys
+            for cand_phys in candidates
+            if -VALIDATOR_BACKWARD_SPAN
+            <= cand_phys - anchor_phys
+            < MAX_TASK_STRUCT_SIZE
+        ]
+        if len(in_window) == 1:
+            selected = in_window[0]
+            logger.info(
+                "A12: selected candidate %#x inside task_struct window "
+                "anchored at %#x", selected, anchor_phys,
+            )
+            return selected
+        if in_window:
+            logger.info(
+                "A12: %d candidates fell inside the task_struct window "
+                "anchored at %#x -- ambiguous, falling through to "
+                "lowest-VA rule", len(in_window), anchor_phys,
+            )
+        else:
+            logger.info(
+                "A12: no candidate fell inside the task_struct window "
+                "anchored at %#x, falling through to lowest-VA rule",
+                anchor_phys,
+            )
 
-    # Rule 4: lowest kernel VA wins, flag container_host.
-    selected = min(candidates)
-    logger.warning(
-        "A12: no kallsyms anchor available, selecting lowest-VA "
-        "candidate %#x from %d candidates (container_host=True)",
-        selected, len(candidates),
-    )
-    if result is not None:
-        # result is a PipelineResult; access metadata/warnings duck-typed.
-        result.metadata["container_host"] = True  # type: ignore[attr-defined]
-        result.warnings.append(  # type: ignore[attr-defined]
-            f"Multiple init_task candidates detected ({len(candidates)}); "
-            f"no kallsyms anchor available; selected lowest-VA candidate "
-            f"{selected:#x}. Result may be a containerized guest rather "
-            f"than the bootstrap host kernel."
+    # Rule 4: lowest kernel VA wins -- but among the corroborated candidates
+    # when the anchor produced any. Two candidates within 16 KB of a verified
+    # anchor are both in or beside the real `task_struct`; a third decoy
+    # gigabytes lower is not, and letting it win because it sorts first would
+    # discard the one piece of evidence this function actually has. Ambiguity
+    # means "the anchor cannot choose between these", not "ignore the anchor".
+    # Not reachable on today's corpus, where no dump puts two candidates in the
+    # window, so this is a correctness argument rather than a measured fix.
+    selected = min(in_window) if in_window else min(candidates)
+    if anchor_phys is None:
+        logger.warning(
+            "A12: no kallsyms anchor available, selecting lowest-VA "
+            "candidate %#x from %d candidates (container_host=True)",
+            selected, len(candidates),
         )
+        if result is not None:
+            # result is a PipelineResult; access metadata/warnings duck-typed.
+            result.metadata["container_host"] = True  # type: ignore[attr-defined]
+            result.warnings.append(  # type: ignore[attr-defined]
+                f"Multiple init_task candidates detected ({len(candidates)}); "
+                f"no kallsyms anchor available; selected lowest-VA candidate "
+                f"{selected:#x}. Result may be a containerized guest rather "
+                f"than the bootstrap host kernel."
+            )
+    elif in_window:
+        logger.warning(
+            "A12: %d candidates matched the kallsyms-derived anchor %#x "
+            "ambiguously, selecting lowest-VA candidate %#x",
+            len(in_window), anchor_phys, selected,
+        )
+        if result is not None:
+            result.warnings.append(  # type: ignore[attr-defined]
+                f"Multiple init_task candidates detected ({len(candidates)}); "
+                f"{len(in_window)} fell inside the kallsyms-derived "
+                f"task_struct window at {anchor_phys:#x}, which is ambiguous "
+                f"rather than corroborating; selected lowest-VA candidate "
+                f"{selected:#x}."
+            )
+    else:
+        logger.warning(
+            "A12: kallsyms-derived anchor %#x matched none of %d "
+            "candidates, selecting lowest-VA candidate %#x",
+            anchor_phys, len(candidates), selected,
+        )
+        if result is not None:
+            result.warnings.append(  # type: ignore[attr-defined]
+                f"Multiple init_task candidates detected ({len(candidates)}); "
+                f"the kallsyms-derived task_struct anchor {anchor_phys:#x} "
+                f"matched none of them; selected lowest-VA candidate "
+                f"{selected:#x}."
+            )
     return selected
 
 
@@ -228,10 +346,14 @@ def validate_init_task_at(
     every ``task_struct`` size from kernel 3.10 (~3 KB) through 6.14
     (~14 KB) without requiring per-version offset tables.
     """
-    # Conservative: covers comm offsets 1200..3200 (research.md)
-    # plus older kernels' ~600-byte task_struct pre-comm region.
-    SEARCH_WINDOW = 2400
-    window_size = min(SEARCH_WINDOW, comm_phys)
+    # The requirement is NOT "reach the struct base" -- 11 of the 16
+    # ground-truth profiles have `offsetof(comm) >= 2400`, so the window does
+    # not reach it there and does not need to. What the window must span is
+    # `comm` back past `pid`, measured at 424..560 bytes across those same 16
+    # profiles, so 2400 carries over 4x headroom. (An earlier comment here
+    # justified the constant by "comm offsets 1200..3200", which is the wrong
+    # quantity and would invite shrinking it toward a value that breaks.)
+    window_size = min(VALIDATOR_BACKWARD_SPAN, comm_phys)
     if window_size < 56:  # smallest plausible task_struct prefix
         return None
     window_start = comm_phys - window_size
@@ -623,7 +745,7 @@ def _resolve_init_task_base(
         # both tighter and directional, since .data cannot precede .text.
         if not _is_plausible_init_task_va(de_shifted, symbols, arch):
             continue
-        if not all(0 < (p - base) < 14336 for p, _ in agreeing):
+        if not all(0 < (p - base) < MAX_TASK_STRUCT_SIZE for p, _ in agreeing):
             continue
 
         score = 0

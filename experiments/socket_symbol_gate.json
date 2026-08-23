@@ -334,8 +334,8 @@
       "pipeline_success": true,
       "recovery_ran": true,
       "symbol_refusals": {
-        "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
-        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+        "init_mm": "'init_mm' was not identified: 2 of 2 candidates in the window carry pgd 0xffffffffb9a0a000, so the window does not identify it.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not produced by this recovery: it is derived from init_mm.pgd, and init_mm could not be identified here because 2 of 2 candidates in the window carry pgd 0xffffffffb9a0a000, so the window does not identify it. This says only that this route produced nothing, not that swapper_pg_dir is absent from the profile -- vmcoreinfo, when it publishes the symbol, reaches the ISF through a separate path."
       },
       "symbols": {
         "module_kset": {
@@ -404,7 +404,7 @@
       "recovery_ran": true,
       "symbol_refusals": {
         "init_mm": "'init_mm' was withdrawn, not merely absent: init_task.active_mm held 0xff1eb3fda52e6400, which is the mm_struct of the last process to run rather than the static init_mm, and the .data scan near init_task could not identify the real one. Emitting a slab address under a static symbol's name would make Volatility read a live process's page tables as the kernel's.",
-        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+        "swapper_pg_dir": "'swapper_pg_dir' was not produced by this recovery: it is derived from init_mm.pgd, and init_mm could not be identified here because 2 of 2 candidates in the window carry pgd 0xffffffff9e010000, so the window does not identify it. This says only that this route produced nothing, not that swapper_pg_dir is absent from the profile -- vmcoreinfo, when it publishes the symbol, reaches the ISF through a separate path."
       },
       "symbols": {
         "module_kset": {
@@ -671,8 +671,8 @@
       "pipeline_success": true,
       "recovery_ran": true,
       "symbol_refusals": {
-        "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
-        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+        "init_mm": "'init_mm' was not identified: 2 of 28 candidates in the window carry pgd 0xffffffffb142a000, so the window does not identify it.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not produced by this recovery: it is derived from init_mm.pgd, and init_mm could not be identified here because 2 of 28 candidates in the window carry pgd 0xffffffffb142a000, so the window does not identify it. This says only that this route produced nothing, not that swapper_pg_dir is absent from the profile -- vmcoreinfo, when it publishes the symbol, reaches the ISF through a separate path."
       },
       "symbols": {
         "module_kset": {
@@ -740,9 +740,9 @@
       "pipeline_success": true,
       "recovery_ran": true,
       "symbol_refusals": {
-        "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
+        "init_mm": "'init_mm' was not identified: 2 of 2 candidates in the window carry pgd 0xffffffff8f034000, so the window does not identify it.",
         "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
-        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+        "swapper_pg_dir": "'swapper_pg_dir' was not produced by this recovery: it is derived from init_mm.pgd, and init_mm could not be identified here because 2 of 2 candidates in the window carry pgd 0xffffffff8f034000, so the window does not identify it. This says only that this route produced nothing, not that swapper_pg_dir is absent from the profile -- vmcoreinfo, when it publishes the symbol, reaches the ISF through a separate path."
       },
       "symbols": {
         "module_kset": {
@@ -807,7 +807,7 @@
       "symbol_refusals": {
         "init_mm": "'init_mm' was withdrawn, not merely absent: init_task.active_mm held 0xff1cac0110485b00, which is the mm_struct of the last process to run rather than the static init_mm, and the .data scan near init_task could not identify the real one. Emitting a slab address under a static symbol's name would make Volatility read a live process's page tables as the kernel's.",
         "net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
-        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+        "swapper_pg_dir": "'swapper_pg_dir' was not produced by this recovery: it is derived from init_mm.pgd, and init_mm could not be identified here because 2 of 3 candidates in the window carry pgd 0xffffffffb2e38000, so the window does not identify it. This says only that this route produced nothing, not that swapper_pg_dir is absent from the profile -- vmcoreinfo, when it publishes the symbol, reaches the ISF through a separate path."
       },
       "symbols": {
         "module_kset": {
@@ -995,8 +995,8 @@
       "pipeline_success": true,
       "recovery_ran": true,
       "symbol_refusals": {
-        "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
-        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+        "init_mm": "'init_mm' was not identified: 2 of 2 candidates in the window carry pgd 0xffffffffa7a0a000, so the window does not identify it.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not produced by this recovery: it is derived from init_mm.pgd, and init_mm could not be identified here because 2 of 2 candidates in the window carry pgd 0xffffffffa7a0a000, so the window does not identify it. This says only that this route produced nothing, not that swapper_pg_dir is absent from the profile -- vmcoreinfo, when it publishes the symbol, reaches the ISF through a separate path."
       },
       "symbols": {
         "module_kset": {
@@ -1064,18 +1064,17 @@
       "pipeline_success": true,
       "recovery_ran": true,
       "symbol_refusals": {
-        "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
-        "module_kset": "'module_kset' was not recovered: no pointer-aligned slot in the 20 MB above init_task holds the address of a 'struct kset' whose kobj.name reads \"module\". Either the kset is outside the scanned window or its name string could not be translated.",
-        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+        "init_mm": "'init_mm' was not identified: 2 of 2 candidates in the window carry pgd 0xffffffff8b610000, so the window does not identify it.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not produced by this recovery: it is derived from init_mm.pgd, and init_mm could not be identified here because 2 of 2 candidates in the window carry pgd 0xffffffff8b610000, so the window does not identify it. This says only that this route produced nothing, not that swapper_pg_dir is absent from the profile -- vmcoreinfo, when it publishes the symbol, reaches the ISF through a separate path."
       },
       "symbols": {
         "module_kset": {
-          "classification": "abstained",
+          "classification": "reproduced",
           "emitted_address": "0xffffffff842208e8",
           "gt_address": null,
           "kallsyms_address": "0xffffffff842208e8",
-          "refusal": "'module_kset' was not recovered: no pointer-aligned slot in the 20 MB above init_task holds the address of a 'struct kset' whose kobj.name reads \"module\". Either the kset is outside the scanned window or its name string could not be translated.",
-          "synthesized_address": null
+          "refusal": null,
+          "synthesized_address": "0xffffffff842208e8"
         },
         "modules": {
           "classification": "reproduced",
@@ -1261,8 +1260,8 @@
       "pipeline_success": true,
       "recovery_ran": true,
       "symbol_refusals": {
-        "init_mm": "'init_mm' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself.",
-        "swapper_pg_dir": "'swapper_pg_dir' was not recovered and no step recorded why. This is a gap in this module's own reporting rather than a statement about the dump: some precondition -- a BTF member that is absent, a pointer that did not translate -- declined without naming itself."
+        "init_mm": "'init_mm' was not identified: 2 of 29 candidates in the window carry pgd 0xffffffffb683c000, so the window does not identify it.",
+        "swapper_pg_dir": "'swapper_pg_dir' was not produced by this recovery: it is derived from init_mm.pgd, and init_mm could not be identified here because 2 of 29 candidates in the window carry pgd 0xffffffffb683c000, so the window does not identify it. This says only that this route produced nothing, not that swapper_pg_dir is absent from the profile -- vmcoreinfo, when it publishes the symbol, reaches the ISF through a separate path."
       },
       "symbols": {
         "module_kset": {
@@ -1314,7 +1313,7 @@
       "unexplained_absences": []
     }
   },
-  "generated": "2026-08-17T23:30:05.145504+00:00",
+  "generated": "2026-08-23T14:37:14.410671+00:00",
   "note": "Reproduction gate for the memory-content recovery of socket_file_ops, sockfs_dentry_operations, and net_namespace_list (src/pakunoda/recovery/fingerprints.py, list_sentinels.py), run with PakunodaConfig(verify_data_symbol_recovery=True) so the recoveries execute even on dumps whose kallsyms already has the answer -- without that flag they only run when kallsyms is missing the symbol, which is the one case a reproduction gate cannot use. Compares the pre-merge synthesized address against kallsyms' own merged answer on every acquired dump, and against dwarf2json ground truth where available. Classification reads kallsyms' pre-merge address (metadata.kallsyms_symbols_pre_merge), not the emitted one, so a reproduction and a merge fill are separate verdicts -- 'reproduced' and 'recovered_new' -- rather than one equality the artifact had to flag 'ambiguous_kallsyms_attribution' because it could not tell them apart (roadmap R24(c); before it, every verdict on debian-12-arm64, the one dump whose kallsyms carries none of these symbols, compared the recovery against a copy of its own answer). A dump whose synthesis block never ran at all is 'not_attempted' rather than 'abstained'. Every abstention carries the recovery's own recorded reason in its 'refusal' field (metadata.symbol_refusals, roadmap R24(b)); that channel is deliberately unfiltered, because the warning channel suppresses refusals about symbols the caller already has and under this flag that is all of them. Each dump also carries the pipeline's own 'Symbol base disagreement' warnings verbatim (base_disagreement_warnings) plus a cross_check_agrees_with_pipeline_warnings flag, an independent corroboration of this script's own DISAGREED calls. A fourth symbol, modules, rides along for visibility into the page-table-walker recovery's blast radius across the corpus; it belongs to different work and is reported but never fails the exit code -- only socket_file_ops, sockfs_dentry_operations, and net_namespace_list do.",
   "summary": {
     "abstentions": {
@@ -1332,16 +1331,15 @@
       "opensuse-leap-15.6_6.4.0-150600.23-default/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
       "opensuse-tumbleweed_6.14.0-1-default/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
       "rocky-9_5.14.0-427.el9/modules": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense.",
-      "rocky-9_5.14.0-427.el9/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol.",
-      "ubuntu-22.04-x86_5.15.0-173-generic/module_kset": "'module_kset' was not recovered: no pointer-aligned slot in the 20 MB above init_task holds the address of a 'struct kset' whose kobj.name reads \"module\". Either the kset is outside the scanned window or its name string could not be translated."
+      "rocky-9_5.14.0-427.el9/net_namespace_list": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
     },
     "abstentions_without_recorded_cause": [],
     "counts_by_symbol": {
       "module_kset": {
-        "abstained": 3,
+        "abstained": 2,
         "not_attempted": 3,
         "recovered_new": 1,
-        "reproduced": 13
+        "reproduced": 14
       },
       "modules": {
         "abstained": 5,
