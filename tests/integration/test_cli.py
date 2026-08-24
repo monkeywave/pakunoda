@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
+from pakunoda import __version__
 from pakunoda.cli import main
 from pakunoda.core.type_store import TypeStore
 from pakunoda.pipeline import PipelineResult
@@ -116,7 +117,7 @@ class TestGlobalFlags:
         result = runner.invoke(main, ["--version"])
         assert result.exit_code == 0
         assert "pakunoda" in result.output
-        assert "0.3.0" in result.output
+        assert __version__ in result.output
 
     def test_help_flag(self, runner: CliRunner) -> None:
         result = runner.invoke(main, ["--help"])
