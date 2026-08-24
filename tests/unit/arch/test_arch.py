@@ -395,6 +395,114 @@ class TestAArch64KimageVaddrSelection:
         assert arch.kimage_vaddr_candidates == AArch64Arch._KIMAGE_VADDR_CANDIDATES
 
 
+class TestLinearMapIsWidthAware:
+    """`linear_map_va_range` and `default_linear_map_base` answer per address width.
+
+    Both used to be constants, and both were 4-level x86_64 / VA_BITS=48
+    AArch64 constants. On an LA57 dump that made a genuine direct-map address
+    -- one below the 4-level floor -- match no modelled region, so `regime`
+    reached `MapRegime.VMALLOC` by elimination. Six of the sixteen x86_64 dumps
+    in this corpus are LA57.
+    """
+
+    #: Documentation/arch/x86/x86_64/mm.rst, 5-level table: the direct map runs
+    #: from `__PAGE_OFFSET_BASE_L5` for 32 PiB.
+    LA57_WINDOW = (0xFF11_0000_0000_0000, 0xFF90_FFFF_FFFF_FFFF)
+    #: A width neither architecture models, used as the "declines" case. x86_64
+    #: has no 39-bit paging at all; AArch64's exists but has never been measured
+    #: here, and `paging_format` already declines it.
+    UNMODELLED_VA_BITS = 39
+
+    def test_the_la57_window_is_exactly_32_pib_from_the_documented_floor(self) -> None:
+        """The upper bound is arithmetic, not a transcription: 32 PiB is 2**55."""
+        low, high = self.LA57_WINDOW
+        assert high - low + 1 == 2**55
+        assert X86_64Arch().linear_map_va_range(va_bits=57) == self.LA57_WINDOW
+
+    def test_the_two_x86_64_windows_are_disjoint(self) -> None:
+        """LA57 sits 119.5 PB *below* the 4-level map, so a union would be wrong.
+
+        `0xffff888000000000` is the 4-level direct-map default and KASAN shadow
+        on a 5-level kernel. Unioning the windows would translate the latter
+        with the former's formula.
+        """
+        arch = X86_64Arch()
+        four_level = arch.linear_map_va_range(va_bits=48)
+        five_level = arch.linear_map_va_range(va_bits=57)
+        assert four_level is not None and five_level is not None
+        assert five_level[1] < four_level[0]
+
+    def test_x86_64_defaults_to_the_four_level_window(self) -> None:
+        """An unstated width is 4-level, and the default is pinned to it."""
+        arch = X86_64Arch()
+        assert arch.linear_map_va_range() == arch.linear_map_va_range(va_bits=48)
+        assert arch.linear_map_va_range() == (
+            0xFFFF_8800_0000_0000,
+            0xFFFF_C87F_FFFF_FFFF,
+        )
+
+    def test_x86_64_declines_a_width_it_does_not_model(self) -> None:
+        arch = X86_64Arch()
+        assert arch.linear_map_va_range(va_bits=self.UNMODELLED_VA_BITS) is None
+        assert arch.default_linear_map_base(va_bits=self.UNMODELLED_VA_BITS) is None
+
+    def test_x86_64_defaults_to_the_four_level_base(self) -> None:
+        arch = X86_64Arch()
+        assert arch.default_linear_map_base() == arch.default_linear_map_base(
+            va_bits=48
+        )
+        assert arch.default_linear_map_base() == 0xFFFF_8880_0000_0000
+
+    def test_la57_offers_a_window_but_no_default_base(self) -> None:
+        """The safety crux of the change, and it must not be "improved" away.
+
+        Every LA57 kernel is 4.14 or newer, so `CONFIG_RANDOMIZE_MEMORY` is
+        always in play, and all sixteen `page_offset_base` values measured in
+        this corpus differ from their link-time default. Returning
+        `__PAGE_OFFSET_BASE_L5` here would be a number that is wrong on every
+        dump that can reach the branch, and arithmetic cannot detect a wrong
+        base. `None` means unknown, and the LINEAR regime then declines.
+        """
+        arch = X86_64Arch()
+        assert arch.linear_map_va_range(va_bits=57) is not None
+        assert arch.default_linear_map_base(va_bits=57) is None
+
+    def test_aarch64_answers_only_for_the_width_it_has_measured(self) -> None:
+        """All four ARM64 dumps publish `NUMBER(VA_BITS)=48`, so 48 is the corpus.
+
+        52 declines rather than computing `-(1 << 52)`: `ARM64_VA_BITS_52`
+        falls back to 48 at runtime on hardware without LVA, so the published
+        width and the live layout can disagree.
+        """
+        arch = AArch64Arch()
+        assert arch.linear_map_va_range() == arch.linear_map_va_range(va_bits=48)
+        assert arch.linear_map_va_range() == (
+            0xFFFF_0000_0000_0000,
+            0xFFFF_7FFF_FFFF_FFFF,
+        )
+        assert arch.linear_map_va_range(va_bits=52) is None
+        assert arch.linear_map_va_range(va_bits=self.UNMODELLED_VA_BITS) is None
+
+    def test_aarch64_default_base_moves_with_the_width_by_declining(self) -> None:
+        arch = AArch64Arch()
+        assert arch.default_linear_map_base() == arch.default_linear_map_base(
+            va_bits=48
+        )
+        assert arch.default_linear_map_base() == 0xFFFF_0000_0000_0000
+        assert arch.default_linear_map_base(va_bits=52) is None
+        assert arch.default_linear_map_base(va_bits=self.UNMODELLED_VA_BITS) is None
+
+    @pytest.mark.parametrize("va_bits", [None, 39, 48, 52, 57])
+    def test_an_architecture_that_models_no_linear_map_says_so_at_every_width(
+        self, va_bits: int | None
+    ) -> None:
+        """MIPS32 inherits the base class, whose answer is None regardless."""
+        arch = get_arch("mips32")
+        assert arch is not None
+        assert arch.linear_map_va_range(va_bits=va_bits) is None
+        assert arch.default_linear_map_base(va_bits=va_bits) is None
+
+
 class TestArchRegistry:
     def test_get_x86_64(self) -> None:
         arch = get_arch("x86_64")

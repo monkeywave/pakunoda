@@ -60,12 +60,17 @@ MAX_TASK_WALK = 16384
 # 1 GiB, so the candidate set is small enough to enumerate. x86_64 only; see
 # _calibrate_direct_map.
 #
-# The bounds come from `core.translate`, which is now the single place the
-# x86_64 direct map is described. This module used to carry its own copy whose
-# upper bound was written as 0xFFFF_C880_0000_0000 against the shared
-# 0xFFFF_C87F_FFFF_FFFF -- the same boundary expressed exclusively rather than
-# inclusively, so the two never actually disagreed in effect. `+ 1` below makes
-# that equivalence explicit instead of leaving it to be re-derived.
+# The bounds come from `core.translate`, so the *numbers* are no longer this
+# module's own. This module used to carry its own copy whose upper bound was
+# written as 0xFFFF_C880_0000_0000 against the shared 0xFFFF_C87F_FFFF_FFFF --
+# the same boundary expressed exclusively rather than inclusively, so the two
+# never actually disagreed in effect. `+ 1` below makes that equivalence
+# explicit instead of leaving it to be re-derived.
+#
+# What is *not* shared is the choice of which window to use. `core.translate`
+# describes two x86_64 direct maps and `X86_64Arch.linear_map_va_range` selects
+# between them by `va_bits`; the pair named here is the 4-level one, hardcoded.
+# See `_calibrate_direct_map` for what that costs.
 _X86_64_DIRECT_MAP_LO = X86_64_DIRECT_MAP_LO
 _X86_64_DIRECT_MAP_SEARCH_END = X86_64_DIRECT_MAP_HI + 1
 _GIB = 1 << 30
@@ -441,6 +446,21 @@ def _calibrate_direct_map(
     physical address past the end, so only ``len(dump) / 1 GiB`` candidates can
     possibly succeed. Without that bound the 64 TiB range is 65536 candidates,
     nearly all of which raise on the read.
+
+    **The searched window is 4-level only, and this probe therefore cannot
+    calibrate an LA57 dump.** A 5-level kernel's direct map starts at
+    ``__PAGE_OFFSET_BASE_L5`` (0xff11000000000000), 119.5 PB *below* the
+    4-level floor used here, so ``first_va - candidate`` is never the right
+    physical address for one and the loop falls off the end returning None --
+    silently, as an inconclusive cycle check rather than a failure. Six of the
+    sixteen x86_64 dumps in this corpus are LA57. Widening the search is
+    deliberately left undone here because it would change this gate's answer on
+    those six, and is filed separately.
+
+    Whoever does it needs no new input to decide which window to search: the
+    two windows are disjoint, so ``first_va`` alone disambiguates -- an address
+    at or above ``X86_64_DIRECT_MAP_LO`` is 4-level, one below it is LA57.
+    ``X86_64Arch.linear_map_va_range(va_bits=...)`` already holds both pairs.
     """
     if probe.arch.name != "x86_64":
         return None

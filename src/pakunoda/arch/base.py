@@ -168,24 +168,38 @@ class ArchDefinition(ABC):
         low, high = self.kernel_text_vaddr_range
         return high - low
 
-    @property
-    def linear_map_va_range(self) -> tuple[int, int] | None:
+    def linear_map_va_range(
+        self, *, va_bits: int | None = None
+    ) -> tuple[int, int] | None:
         """Inclusive VA bounds of the linear/direct map, or None if unmodelled.
 
-        None means "this architecture does not describe a separate linear map",
-        which makes translation decline rather than fall through to the image
-        delta -- the fall-through being the defect that let an x86_64
-        direct-map pointer take the kernel-image path.
+        None means "this architecture does not describe a separate linear map
+        *at this address width*", which makes translation decline rather than
+        fall through to the image delta -- the fall-through being the defect
+        that let an x86_64 direct-map pointer take the kernel-image path.
+
+        *va_bits* is the virtual address width the kernel published, or None
+        when it said nothing. It is a parameter and not a constant because the
+        window moves with the width: an x86_64 kernel built with LA57 maps all
+        of physical memory 119.5 PB lower than a 4-level one does, so answering
+        with the 4-level window on a 5-level dump puts a genuine direct-map
+        address outside every modelled region and leaves it classified by
+        elimination. Mirrors `paging_format`, which takes the width for the same
+        reason and declines widths it cannot state.
         """
         return None
 
-    @property
-    def default_linear_map_base(self) -> int | None:
+    def default_linear_map_base(self, *, va_bits: int | None = None) -> int | None:
         """Link-time VA the linear map starts at, before `CONFIG_RANDOMIZE_MEMORY`.
 
         A default, not a measurement: on x86_64 `page_offset_base` is
         randomised independently of the kernel text, so a caller that can read
         the running value must prefer it.
+
+        *va_bits* selects the layout, exactly as in `linear_map_va_range`. An
+        architecture that has a window at some width but no trustworthy default
+        base there must answer None here and a range there -- the two questions
+        are separate, and None means *unknown* rather than *no such mapping*.
         """
         return None
 

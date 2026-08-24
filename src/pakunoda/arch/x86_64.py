@@ -6,7 +6,12 @@ from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
 from pakunoda.core.pagetable import PagingFormat
-from pakunoda.core.translate import X86_64_DIRECT_MAP_HI, X86_64_DIRECT_MAP_LO
+from pakunoda.core.translate import (
+    X86_64_DIRECT_MAP_HI,
+    X86_64_DIRECT_MAP_LO,
+    X86_64_LA57_DIRECT_MAP_HI,
+    X86_64_LA57_DIRECT_MAP_LO,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -19,6 +24,17 @@ _X86_64_PAGE_SIZE = 4096
 _X86_64_LEVELS_BY_VA_BITS = {48: 4, 57: 5}
 _X86_64_DEFAULT_VA_BITS = 48
 _X86_64_LA57_VA_BITS = 57
+#: Direct-map window per width. Both widths are modelled, because a window is
+#: a layout constant that KASLR moves the base *within* rather than away from.
+_X86_64_DIRECT_MAP_BY_VA_BITS = {
+    _X86_64_DEFAULT_VA_BITS: (X86_64_DIRECT_MAP_LO, X86_64_DIRECT_MAP_HI),
+    _X86_64_LA57_VA_BITS: (X86_64_LA57_DIRECT_MAP_LO, X86_64_LA57_DIRECT_MAP_HI),
+}
+#: Link-time `page_offset_base` per width -- and deliberately **only 48**. The
+#: missing 57 entry is not an omission to be filled in; see
+#: `X86_64Arch.default_linear_map_base` for why LA57 must answer None. A width
+#: with a window but no base is the intended asymmetry between these two tables.
+_X86_64_LINEAR_BASE_BY_VA_BITS = {_X86_64_DEFAULT_VA_BITS: 0xFFFF_8880_0000_0000}
 
 
 class X86_64Arch(ArchDefinition):
@@ -99,27 +115,66 @@ class X86_64Arch(ArchDefinition):
         """Full x86_64 kernel VA range covering 4-level and LA57 5-level paging."""
         return (0xFF00_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
-    @property
-    def linear_map_va_range(self) -> tuple[int, int] | None:
-        """Direct map, wide enough for `CONFIG_RANDOMIZE_MEMORY` and pre-4.15.
+    def linear_map_va_range(
+        self, *, va_bits: int | None = None
+    ) -> tuple[int, int] | None:
+        """Direct map for the stated address width, or None for a width unmodelled.
 
-        The low bound is the pre-4.15 fixed `PAGE_OFFSET`, not the post-4.15
-        default, so CentOS 7 / RHEL 7 (kernel 3.10) is covered -- the pre-BTF
-        case the profile gate most needs to protect.
+        Four-level is the default and the unstated case, and its low bound is
+        the pre-4.15 fixed `PAGE_OFFSET` rather than the post-4.15 default, so
+        CentOS 7 / RHEL 7 (kernel 3.10) is covered -- the pre-BTF case the
+        profile gate most needs to protect.
 
-        The bounds are imported at module scope rather than per call. This
-        property sits under `VirtualTranslator.regime`, which the `module_kset`
-        window scan asks about a million times per dump, and a function-local
-        import costs 510 ns against 52 ns for a plain attribute read -- measured
-        at 0.46 s over one scan, most of the time `regime` spent. AArch64's
-        equivalent was already a plain constant.
+        LA57 is a different window, not a wider one: it starts 119.5 PB *below*
+        the 4-level floor, so the two do not overlap and must not be unioned.
+        `0xffff888000000000` is the 4-level direct map and KASAN shadow on a
+        5-level kernel; a union would translate the latter as though it were the
+        former. Six of the sixteen x86_64 dumps in this corpus are LA57, and
+        before this switch each of their direct-map addresses fell below the
+        4-level window, missed the image, and reached `MapRegime.VMALLOC` by
+        elimination.
+
+        The bounds are imported at module scope rather than per call. This sits
+        under `VirtualTranslator.regime`, which the `module_kset` window scan
+        asks about a million times per dump, and a function-local import costs
+        510 ns against 52 ns for a plain attribute read -- measured at 0.46 s
+        over one scan, most of the time `regime` spent.
+
+        `VirtualTranslator` also resolves this once at construction rather than
+        calling it per address, but that is a smaller and separate saving, not
+        the same order: `regime` costs 295 ns calling here against 248 ns
+        reading its cached `linear_map_window`, so 16 % and about 0.12 s over
+        the same scan. Worth keeping, not worth overstating.
         """
-        return (X86_64_DIRECT_MAP_LO, X86_64_DIRECT_MAP_HI)
+        width = _X86_64_DEFAULT_VA_BITS if va_bits is None else va_bits
+        return _X86_64_DIRECT_MAP_BY_VA_BITS.get(width)
 
-    @property
-    def default_linear_map_base(self) -> int | None:
-        """`page_offset_base` as linked. Randomised at 1 GiB granularity at boot."""
-        return 0xFFFF_8880_0000_0000
+    def default_linear_map_base(self, *, va_bits: int | None = None) -> int | None:
+        """`page_offset_base` as linked, and only where linking still predicts it.
+
+        Four-level: `0xffff888000000000`, randomised upward at 1 GiB granularity
+        at boot by `CONFIG_RANDOMIZE_MEMORY`.
+
+        **LA57: None, deliberately, and this must not be "improved" into
+        returning `__PAGE_OFFSET_BASE_L5`.** Every LA57 kernel is 4.14 or newer,
+        so `CONFIG_RANDOMIZE_MEMORY` is always available to move the base, and
+        all sixteen x86_64 `page_offset_base` values measured in this corpus
+        differ from their link-time default -- none of the six LA57 ones is the
+        constant. Returning it would be a number that is wrong on every dump
+        that can reach this branch, and `translate` cannot tell a wrong base
+        from a right one. None means unknown, the LINEAR regime declines, and
+        the caller learns nothing false. Measuring the running value is a
+        separate job (see `VirtualTranslator.linear_map_measured`).
+
+        The decline is the absence of a 57 key in
+        `_X86_64_LINEAR_BASE_BY_VA_BITS`, which is where a future editor would
+        "fix" this. It has a 48 entry only, against
+        `_X86_64_DIRECT_MAP_BY_VA_BITS`, which has both: **that asymmetry is the
+        point, and adding `_X86_64_LA57_VA_BITS: __PAGE_OFFSET_BASE_L5` there
+        would undo everything the paragraph above argues for.**
+        """
+        width = _X86_64_DEFAULT_VA_BITS if va_bits is None else va_bits
+        return _X86_64_LINEAR_BASE_BY_VA_BITS.get(width)
 
     @property
     def default_stext(self) -> int:

@@ -104,7 +104,7 @@ def _translator(arch: AArch64Arch | None = None) -> VirtualTranslator:
     return VirtualTranslator(
         arch=arch or AArch64Arch(),
         image_delta=_KIMAGE_VOFFSET,
-        linear_map_base=AArch64Arch().default_linear_map_base,
+        linear_map_base=AArch64Arch().default_linear_map_base(),
         phys_offset=0x4000_0000,
         va_bits=48,
     )

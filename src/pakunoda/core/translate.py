@@ -33,7 +33,7 @@ it.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING
 
@@ -48,6 +48,15 @@ if TYPE_CHECKING:
 #: protect -- is covered.
 X86_64_DIRECT_MAP_LO = 0xFFFF_8800_0000_0000
 X86_64_DIRECT_MAP_HI = 0xFFFF_C87F_FFFF_FFFF
+#: The same window on an LA57 kernel, where the wider virtual address moves the
+#: direct map 119.5 PB down and grows it from 64 TB to 32 PiB.
+#: ``__PAGE_OFFSET_BASE_L5`` is ``0xff11000000000000`` and the region runs
+#: ``2**55 - 1`` bytes above it, which is exactly ``0xff90ffffffffffff``
+#: (Documentation/arch/x86/x86_64/mm.rst). Every ``page_offset_base`` measured
+#: on the six LA57 dumps in this corpus, and each of those plus that machine's
+#: installed RAM, lands inside these bounds; the widest consumes 44.8 % of them.
+X86_64_LA57_DIRECT_MAP_LO = 0xFF11_0000_0000_0000
+X86_64_LA57_DIRECT_MAP_HI = 0xFF90_FFFF_FFFF_FFFF
 #: ``__START_KERNEL_map``: where the kernel text/data mapping begins.
 X86_64_START_KERNEL_MAP = 0xFFFF_FFFF_8000_0000
 
@@ -128,7 +137,10 @@ class VirtualTranslator:
     #: (see ``ArchDefinition.linear_map_va_range``), so an architecture that
     #: *does* describe one has no spare value left with which to say
     #: "unproven". See ``translate`` for what the default costs when it is
-    #: wrong.
+    #: wrong. LA57 x86_64 is the case where the two readings of ``None`` come
+    #: apart: the architecture publishes a 5-level window but no trustworthy
+    #: default base for it, so the base is ``None`` -- unknown -- while
+    #: ``linear_map_window`` is a real range.
     #:
     #: **Nothing sets this ``True`` today, and that is a to-do rather than a
     #: limit.** The base is measurable: ``page_offset_base`` is an ordinary
@@ -173,6 +185,36 @@ class VirtualTranslator:
     #: because an unverified walk returning a plausible wrong address is the
     #: failure mode this module exists to prevent.
     walker: PageTableWalker | None = None
+    #: The architecture's linear-map window for *this* translator's `va_bits`,
+    #: resolved once at construction. Derived, never passed: it is the single
+    #: answer `arch.linear_map_va_range(va_bits=...)` gives, cached because
+    #: `regime` reads it inside the `module_kset` window scan's documented 2.6
+    #: million iterations. The saving is real and worth keeping, but it is
+    #: modest and the size is worth stating rather than assuming: measured over
+    #: 300k iterations, min of 7, `regime` costs **248 ns** reading the cached
+    #: field against **295 ns** calling `arch.linear_map_va_range(va_bits=...)`
+    #: -- 16 %, or about 0.12 s over the full scan. Stripped of everything else
+    #: `regime` does, the call is 62.7 ns against 22.7 ns for a bare attribute
+    #: read, so 2.8x on the call and 16 % on the method that contains it. An
+    #: earlier draft of this comment said "an order of magnitude", which is the
+    #: ratio of neither measurement.
+    #:
+    #: `init=False` is what keeps it honest rather than merely fast.
+    #: `dataclasses.replace` -- which `with_walker` and `with_image_delta` both
+    #: go through -- does not forward `init=False` fields and does re-run
+    #: `__post_init__`, so a copy that changes `va_bits` recomputes the window
+    #: and a stale one cannot exist. Making it an ordinary field would let a
+    #: caller pass a window that contradicts the width.
+    linear_map_window: tuple[int, int] | None = field(
+        init=False, compare=False, repr=False, default=None
+    )
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "linear_map_window",
+            self.arch.linear_map_va_range(va_bits=self.va_bits),
+        )
 
     @classmethod
     def for_dump(
@@ -191,13 +233,17 @@ class VirtualTranslator:
         inferred arguments, because a value the kernel printed beats one this
         codebase reconstructed.
         """
-        linear_base = arch.default_linear_map_base
+        # The width is read first because the linear-map default depends on it:
+        # x86_64's link-time `page_offset_base` is a 4-level answer, and an LA57
+        # kernel maps physical memory somewhere else entirely. Asking for the
+        # base before knowing the width is how a 5-level dump would be handed a
+        # 4-level constant.
+        va_bits = None if vmcoreinfo is None else _published_va_bits(arch, vmcoreinfo)
+        linear_base = arch.default_linear_map_base(va_bits=va_bits)
         vmalloc_range: tuple[int, int] | None = None
         image_va_range: tuple[int, int] | None = None
-        va_bits: int | None = None
 
         if vmcoreinfo is not None:
-            va_bits = _published_va_bits(arch, vmcoreinfo)
             published_delta = getattr(vmcoreinfo, "kimage_voffset", None)
             if published_delta is None:
                 phys_base = getattr(vmcoreinfo, "phys_base", None)
@@ -314,12 +360,18 @@ class VirtualTranslator:
         image, while on x86_64 it sits *above* the direct-map floor and below
         the image -- ordering by range rather than by architecture is what lets
         one implementation serve both.
+
+        The window comes from `linear_map_window`, resolved once at
+        construction for this translator's `va_bits`, so an LA57 dump is
+        classified against the 5-level direct map rather than the 4-level one.
+        Reading the resolved field rather than re-asking the architecture keeps
+        this loop-body free of a method call.
         """
         masked = self.arch.mask_pointer(va)
         if not self.arch.is_kernel_va(masked):
             return None
 
-        linear = self.arch.linear_map_va_range
+        linear = self.linear_map_window
         if linear is not None and linear[0] <= masked <= linear[1]:
             return MapRegime.LINEAR
 
@@ -430,13 +482,21 @@ def translate_va_to_pa(
     ``0xffff7fff_ffffffff`` is in the image or in vmalloc, and this signature
     carries no ``kimage_voffset`` with which to translate either, so it
     declines instead of subtracting the linear base from an image address.
+
+    Four-level x86_64 only, and structurally so: there is no parameter here in
+    which to state the address width, so the architecture answers with its
+    default window and an LA57 dump would be classified against the wrong one.
+    Callers that might see a 5-level kernel must build a
+    :class:`VirtualTranslator` with ``va_bits`` instead -- which is what the
+    pipeline does, and why this legacy signature is left as it is rather than
+    grown a seventh parameter.
     """
     from pakunoda.arch.registry import get_arch
 
     arch = get_arch(arch_name)
     # An architecture with no modelled linear map cannot answer this signature
     # at all: `page_offset_base` would have nothing to be the base of.
-    if arch is None or arch.linear_map_va_range is None:
+    if arch is None or arch.linear_map_va_range() is None:
         return None
 
     translator = VirtualTranslator(

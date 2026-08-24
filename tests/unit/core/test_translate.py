@@ -16,6 +16,7 @@ import pytest
 
 from pakunoda.arch.registry import AARCH64, MIPS32, X86_64
 from pakunoda.core.translate import (
+    X86_64_LA57_DIRECT_MAP_LO,
     X86_64_START_KERNEL_MAP,
     MapRegime,
     VirtualTranslator,
@@ -42,12 +43,32 @@ ALMA8_LINEAR_VA = 0xFFFF_8937_0000_0000
 ALMA8_LINEAR_PHYS = 0x1_8000_0000
 ALMA8_LINEAR_MAP_DISPLACEMENT = 726 * 1024**3
 
+#: `__PAGE_OFFSET_BASE_L5`, the floor of the 5-level direct map. Imported
+#: rather than restated because every use below is a *seed* address -- a place
+#: to start from inside the window -- and never a pinned expected value, so
+#: importing pins nothing tautologically. (`tests/unit/arch/test_arch.py` keeps
+#: its own literal for the opposite reason: there it is the assertion.)
+LA57_DIRECT_MAP_LO = X86_64_LA57_DIRECT_MAP_LO
+#: The real `page_offset_base` of every LA57 dump in this corpus: alma-9,
+#: debian-12 amd64, fedora-40 x86_64, opensuse-leap, opensuse-tumbleweed and
+#: rocky-9 -- six of the sixteen x86_64 dumps. Measured, not synthesised, which
+#: is what makes them evidence that the 5-level window is drawn in the right
+#: place. All six are 1 GiB aligned and none is the link-time default.
+LA57_MEASURED_PAGE_OFFSET_BASES = (
+    0xFF1C_AC00_4000_0000,
+    0xFF1D_B3E2_0000_0000,
+    0xFF1E_ABBA_4000_0000,
+    0xFF1E_B3FC_C000_0000,
+    0xFF42_4DB5_C000_0000,
+    0xFF4A_5BAD_4000_0000,
+)
+
 
 def _arm64() -> VirtualTranslator:
     return VirtualTranslator(
         arch=AARCH64,
         image_delta=ARM64_KIMAGE_VOFFSET,
-        linear_map_base=AARCH64.default_linear_map_base,
+        linear_map_base=AARCH64.default_linear_map_base(),
         phys_offset=ARM64_PHYS_OFFSET,
     )
 
@@ -56,8 +77,24 @@ def _x86_64(phys_base: int = 0) -> VirtualTranslator:
     return VirtualTranslator(
         arch=X86_64,
         image_delta=X86_64_START_KERNEL_MAP - phys_base,
-        linear_map_base=X86_64.default_linear_map_base,
+        linear_map_base=X86_64.default_linear_map_base(),
         phys_offset=0,
+    )
+
+
+def _la57() -> VirtualTranslator:
+    """An x86_64 translator for a 5-level kernel, base included on the arch's terms.
+
+    Built directly rather than as `replace(_x86_64(), va_bits=57)` so the base
+    comes from the architecture at the *stated* width -- which is `None` -- and
+    not from the 4-level helper. A translator carrying a 4-level base and a
+    57-bit width is exactly the inconsistency this change removes.
+    """
+    return VirtualTranslator(
+        arch=X86_64,
+        image_delta=X86_64_START_KERNEL_MAP,
+        linear_map_base=X86_64.default_linear_map_base(va_bits=57),
+        va_bits=57,
     )
 
 
@@ -70,7 +107,7 @@ class TestTheDefect:
         answer is `va - page_offset_base`.
         """
         translator = _x86_64()
-        va = X86_64.default_linear_map_base + 0x1000
+        va = X86_64.default_linear_map_base() + 0x1000
 
         assert translator.regime(va) is MapRegime.LINEAR
         assert translator.translate(va) == 0x1000
@@ -83,6 +120,69 @@ class TestTheDefect:
         assert translator.translate(va) == 0x0100_0000 + 0x0100_0000
 
 
+class TestTheLA57Defect:
+    """The second regime-by-elimination defect, and the width that closes it.
+
+    An LA57 direct-map address such as `0xff11000000000000` passes
+    `is_kernel_va` -- x86_64's range starts at `0xff00...` -- but sits *below*
+    the 4-level direct map, is not in the image, and finds no published vmalloc
+    bounds (no x86_64 note publishes both). It therefore reached
+    `MapRegime.VMALLOC` by elimination, the same shape of mistake as the
+    original direct-map-takes-the-image-delta bug.
+    """
+
+    def test_a_five_level_direct_map_address_is_linear(self) -> None:
+        """Fails before the width reaches `linear_map_va_range`: it read VMALLOC."""
+        assert _la57().regime(LA57_DIRECT_MAP_LO + 0x1000) is MapRegime.LINEAR
+
+    def test_the_four_level_floor_stays_vmalloc_on_a_five_level_kernel(self) -> None:
+        """The switch must be a switch, not a union.
+
+        `0xffff888000000000` is the 4-level direct map, but on a 5-level kernel
+        it is KASAN shadow. A "fix" that accepted both windows at once would
+        hand this address the linear formula and a confidently wrong answer.
+        """
+        assert _la57().regime(0xFFFF_8880_0000_0000) is MapRegime.VMALLOC
+
+    def test_every_measured_la57_base_classifies_linear(self) -> None:
+        """The corpus evidence for where the 5-level window is drawn.
+
+        Six real `page_offset_base` values, not a synthetic constant. Their
+        1 GiB alignment is asserted alongside because it is the granularity
+        `CONFIG_RANDOMIZE_MEMORY` moves the base at, and their inequality with
+        the link-time default is why `default_linear_map_base` declines at 57.
+        """
+        translator = _la57()
+        for base in LA57_MEASURED_PAGE_OFFSET_BASES:
+            assert translator.regime(base) is MapRegime.LINEAR
+            assert base % (1024**3) == 0
+            assert base != LA57_DIRECT_MAP_LO
+
+    def test_a_five_level_kernel_gets_no_number_it_has_not_earned(self) -> None:
+        """Relabelling adds no wrong answer: LINEAR with no base still declines.
+
+        This is what licenses the relabel as answer-identical. The address is
+        now LINEAR rather than VMALLOC, and both routes return None -- VMALLOC
+        because no walker is attached, LINEAR because the base is unknown.
+        """
+        translator = _la57()
+        assert translator.linear_map_base is None
+        assert translator.translate(LA57_MEASURED_PAGE_OFFSET_BASES[0] + 0x1000) is None
+
+    def test_a_five_level_kernel_with_a_walker_answers_from_the_mmu(self) -> None:
+        """Reach is added where it is earned: the walk is the MMU's own answer."""
+        va = LA57_MEASURED_PAGE_OFFSET_BASES[0] + 0x1000
+        walker = _StubWalker({va: 0x1000})
+        translator = replace(_la57(), walker=walker)
+
+        assert translator.regime(va) is MapRegime.LINEAR
+        assert translator.translate(va) == 0x1000
+
+    def test_a_width_the_architecture_cannot_state_leaves_no_window(self) -> None:
+        """39-bit x86_64 does not exist, so there is nothing to classify against."""
+        assert replace(_la57(), va_bits=39).linear_map_window is None
+
+
 class TestAArch64:
     def test_image_address_uses_kimage_voffset(self) -> None:
         """init_task, measured: VA and physical both from the real dump."""
@@ -90,7 +190,7 @@ class TestAArch64:
 
     def test_linear_map_address_uses_page_offset_and_phys_offset(self) -> None:
         """`phys = (va - PAGE_OFFSET) + PHYS_OFFSET`, and PHYS_OFFSET is not zero here."""
-        va = AARCH64.default_linear_map_base + 0x1234_5000
+        va = AARCH64.default_linear_map_base() + 0x1234_5000
         assert _arm64().translate(va) == 0x1234_5000 + ARM64_PHYS_OFFSET
 
     def test_a_vmalloc_address_is_named_and_declined(self) -> None:
@@ -110,7 +210,7 @@ class TestAArch64:
         translator = VirtualTranslator(
             arch=AARCH64,
             image_delta=ARM64_KIMAGE_VOFFSET,
-            linear_map_base=AARCH64.default_linear_map_base,
+            linear_map_base=AARCH64.default_linear_map_base(),
             phys_offset=ARM64_PHYS_OFFSET,
             vmalloc_va_range=(0xFFFF_8000_0800_0000, 0xFFFF_FBFF_F000_0000),
         )
@@ -163,7 +263,7 @@ class TestDeclining:
         translator = VirtualTranslator(
             arch=X86_64, image_delta=X86_64_START_KERNEL_MAP, linear_map_base=None
         )
-        va = X86_64.default_linear_map_base + 0x1000
+        va = X86_64.default_linear_map_base() + 0x1000
         assert translator.regime(va) is MapRegime.LINEAR
         assert translator.translate(va) is None
 
@@ -179,7 +279,7 @@ class TestDeclining:
         assert translator.translate(0xFFFF_FFFF_8000_1000) is None
 
     def test_an_architecture_without_a_linear_map_declines(self) -> None:
-        assert MIPS32.linear_map_va_range is None
+        assert MIPS32.linear_map_va_range() is None
 
 
 class TestTaggedPointers:
@@ -369,9 +469,12 @@ class TestUnprovenLinearDefersToTheWalker:
     value. `linear_map_base` has the same problem and needed its own flag
     rather than reusing `None`, because `None` there already means "this
     architecture has no linear map at all", and `default_linear_map_base`
-    returns a concrete int wherever `linear_map_va_range` does -- so a
-    translator built with no provenance information looks identical to one
-    whose base was actually measured, unless something says otherwise.
+    returns a concrete int wherever it has one to offer -- 4-level x86_64 here
+    -- so a translator built with no provenance information looks identical to
+    one whose base was actually measured, unless something says otherwise. LA57
+    is the exception that proves the flag is still needed: there the base is
+    `None` because no default is trustworthy, and `None` cannot also say
+    "defaulted but present", which is the case every test below exercises.
 
     The no-walker baseline for this regime is
     `TestTheDefect.test_x86_64_direct_map_does_not_take_the_image_delta`, and
@@ -387,7 +490,7 @@ class TestUnprovenLinearDefersToTheWalker:
         assert translator.regime(ALMA8_LINEAR_VA) is MapRegime.LINEAR
         assert translator.translate(ALMA8_LINEAR_VA) == ALMA8_LINEAR_PHYS
 
-        formula_answer = ALMA8_LINEAR_VA - X86_64.default_linear_map_base
+        formula_answer = ALMA8_LINEAR_VA - X86_64.default_linear_map_base()
         assert formula_answer - ALMA8_LINEAR_PHYS == ALMA8_LINEAR_MAP_DISPLACEMENT
 
     def test_a_walk_that_declines_falls_back_to_the_linear_arithmetic(self) -> None:
@@ -401,13 +504,13 @@ class TestUnprovenLinearDefersToTheWalker:
         walker = _StubWalker({})
         translator = _x86_64().with_walker(walker)
 
-        va = X86_64.default_linear_map_base + 0x1000
+        va = X86_64.default_linear_map_base() + 0x1000
         assert translator.translate(va) == 0x1000
         assert walker.calls == [va]  # attempted and declined, not skipped
 
     def test_no_walker_still_uses_the_linear_arithmetic(self) -> None:
         """Unchanged for every dump that has not attached a walker at all."""
-        va = X86_64.default_linear_map_base + 0x1000
+        va = X86_64.default_linear_map_base() + 0x1000
         assert _x86_64().translate(va) == 0x1000
 
     def test_a_measured_linear_base_never_consults_the_walker(self) -> None:
@@ -422,7 +525,7 @@ class TestUnprovenLinearDefersToTheWalker:
         """
         walker = _StubWalker({})
         translator = replace(_arm64(), linear_map_measured=True).with_walker(walker)
-        va = AARCH64.default_linear_map_base + 0x1234_5000
+        va = AARCH64.default_linear_map_base() + 0x1234_5000
 
         assert translator.translate(va) == 0x1234_5000 + ARM64_PHYS_OFFSET
         assert walker.calls == []
@@ -441,7 +544,7 @@ class TestUnprovenLinearDefersToTheWalker:
         only ever builds translators through `for_dump`, but the dataclass is
         public and `replace` can produce it.
         """
-        va = X86_64.default_linear_map_base + 0x1000
+        va = X86_64.default_linear_map_base() + 0x1000
         walker = _StubWalker({va: 0xDEAD_000})
         translator = replace(_x86_64(), linear_map_base=None).with_walker(walker)
 
@@ -450,7 +553,7 @@ class TestUnprovenLinearDefersToTheWalker:
 
     def test_an_unknown_base_still_declines_when_the_walk_declines(self) -> None:
         """Reach is added, never removed -- and never invented."""
-        va = X86_64.default_linear_map_base + 0x1000
+        va = X86_64.default_linear_map_base() + 0x1000
         walker = _StubWalker({})
         translator = replace(_x86_64(), linear_map_base=None).with_walker(walker)
 
@@ -516,6 +619,102 @@ class TestVaBitsSelectsTheLevelCount:
     def test_a_declined_granule_yields_no_format(self) -> None:
         translator = VirtualTranslator.for_dump(AARCH64, vmcoreinfo=None)
         assert translator.walk_anchor_format(page_size=65536) is None
+
+
+class TestForDumpResolvesTheWidthFirst:
+    """The width has to be read before the linear-map default is asked for.
+
+    `for_dump` used to assign `linear_base = arch.default_linear_map_base`
+    before computing `va_bits`, so the base could not depend on the width even
+    once the architecture was able to answer per width.
+    """
+
+    def test_a_five_level_note_yields_the_width_the_window_and_no_base(self) -> None:
+        translator = VirtualTranslator.for_dump(
+            X86_64, vmcoreinfo=_Note(pgtable_l5_enabled=1)
+        )
+
+        assert translator.va_bits == 57
+        assert translator.linear_map_base is None
+        assert translator.regime(LA57_DIRECT_MAP_LO + 0x1000) is MapRegime.LINEAR
+
+    def test_a_four_level_note_is_unchanged(self) -> None:
+        """The 10 non-LA57 x86_64 dumps must see exactly what they saw before."""
+        translator = VirtualTranslator.for_dump(
+            X86_64, vmcoreinfo=_Note(pgtable_l5_enabled=0)
+        )
+
+        assert translator.va_bits == 48
+        assert translator.linear_map_base == 0xFFFF_8880_0000_0000
+        assert translator.regime(0xFFFF_8880_0000_1000) is MapRegime.LINEAR
+
+    def test_a_silent_note_keeps_the_width_none_and_the_default_base(self) -> None:
+        """`va_bits` stays None on the no-vmcoreinfo path, and None means 4-level."""
+        without = VirtualTranslator.for_dump(X86_64, vmcoreinfo=None)
+        silent = VirtualTranslator.for_dump(X86_64, vmcoreinfo=_Note())
+
+        for translator in (without, silent):
+            assert translator.va_bits is None
+            assert translator.linear_map_base == 0xFFFF_8880_0000_0000
+
+    def test_aarch64_at_39_bits_declines_rather_than_answering(self) -> None:
+        """A published width this codebase has never measured buys no arithmetic.
+
+        All four ARM64 dumps publish `VA_BITS=48`, so nothing in the corpus
+        reaches this. A dump that did would previously have been handed the
+        48-bit `PAGE_OFFSET` and a number computed from the wrong layout.
+        """
+        translator = VirtualTranslator.for_dump(
+            AARCH64,
+            image_delta=ARM64_KIMAGE_VOFFSET,
+            phys_offset=ARM64_PHYS_OFFSET,
+            vmcoreinfo=_Note(VA_BITS=39),
+        )
+
+        assert translator.va_bits == 39
+        assert translator.linear_map_base is None
+        assert translator.linear_map_window is None
+        assert translator.translate(0xFFFF_0000_1234_5000) is None
+
+
+class TestTheResolvedWindowCannotGoStale:
+    """`linear_map_window` is derived at construction, and `init=False` keeps it so.
+
+    Resolving once is a performance saving worth keeping, though a modest one:
+    `regime` runs inside the `module_kset` window scan's 2.6 million iterations,
+    and costs 295 ns calling the architecture against 248 ns reading the cached
+    field -- 16 %, or about 0.12 s over the scan. The bare call is 2.8x the bare
+    attribute read (62.7 ns against 22.7 ns); `regime`'s other work dilutes it
+    to 16 %. Neither figure is the order of magnitude an earlier draft claimed.
+    `init=False` is what makes the cache safe -- `dataclasses.replace` does not
+    forward the field and does re-run `__post_init__`, so every copy recomputes.
+    """
+
+    def test_the_window_matches_the_architecture_at_the_translators_width(self) -> None:
+        assert _x86_64().linear_map_window == X86_64.linear_map_va_range()
+        assert _la57().linear_map_window == X86_64.linear_map_va_range(va_bits=57)
+
+    def test_with_walker_keeps_the_window(self) -> None:
+        translator = _la57().with_walker(_StubWalker({}))
+        assert translator.linear_map_window == X86_64.linear_map_va_range(va_bits=57)
+
+    def test_with_image_delta_keeps_the_window(self) -> None:
+        translator = _la57().with_image_delta(0x1234)
+        assert translator.linear_map_window == X86_64.linear_map_va_range(va_bits=57)
+
+    def test_changing_the_width_moves_the_window(self) -> None:
+        """The test that pins `init=False`: a stale cache would fail here."""
+        four_level = _x86_64()
+        five_level = replace(four_level, va_bits=57)
+
+        assert five_level.linear_map_window == X86_64.linear_map_va_range(va_bits=57)
+        assert five_level.linear_map_window != four_level.linear_map_window
+        assert five_level.regime(LA57_DIRECT_MAP_LO + 0x1000) is MapRegime.LINEAR
+
+    def test_the_derived_window_is_not_a_constructor_argument(self) -> None:
+        """A caller must not be able to state a window the width contradicts."""
+        with pytest.raises(TypeError):
+            VirtualTranslator(arch=X86_64, linear_map_window=(0, 1))  # type: ignore[call-arg]
 
 
 class TestLegacyWrapper:

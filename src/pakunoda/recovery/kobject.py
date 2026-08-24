@@ -319,10 +319,19 @@ def _walk_first(
       away from the architecture's default, so the linear formula returns an
       address a constant 726 GiB from the object -- see
       ``VirtualTranslator.translate`` for the full measurement, which is now
-      that method's own justification.  The 5-level-paging kernels escape this
-      only by accident: their kset addresses fall outside the 4-level linear
-      range, classify as ``VMALLOC``, and are therefore already routed to the
-      walker.
+      that method's own justification.  The 5-level-paging kernels used to
+      escape this only by accident: their kset addresses fell outside the
+      4-level linear range, classified as ``VMALLOC``, and were therefore
+      already routed to the walker.  That is no longer what happens.  Since
+      R82 taught ``regime()`` the LA57 window they classify ``LINEAR``, and the
+      escape is no longer accidental: ``default_linear_map_base`` answers None
+      for 57 bits, so ``translate`` walks first and then declines rather than
+      subtracting a base drawn from the wrong layout -- the same two outcomes,
+      in the same order, as the VMALLOC-without-a-formula path they used to
+      take.  Nothing downstream moved, because the slot filter tests only
+      ``is MapRegime.IMAGE``.  Read this bullet as a record of why the walk is
+      preferred, not as a description of a classification the corpus still
+      produces.
     * ``ubuntu-22.04`` (AArch64): the ring runs through ``module_kobject``s
       embedded in ``struct module``, which lives in module space -- and module
       space sits *inside* ``kernel_image_va_floor``, so a dump whose vmcoreinfo
@@ -341,9 +350,9 @@ def _walk_first(
     ``translate`` hands back for both causes measured above is now correct
     without this helper's help.  ``regime()`` still labels IMAGE by the old,
     unverified rule, and that residual is tracked separately.  An unmeasured
-    *base* cannot contribute to it: ``regime()`` classifies LINEAR off
-    ``arch.linear_map_va_range``, never off ``linear_map_base``, so the base can
-    only ever mis-*answer*.  Do not read that as "LINEAR labels are sound",
+    *base* cannot contribute to it: ``regime()`` classifies LINEAR off the
+    translator's resolved ``linear_map_window``, never off ``linear_map_base``,
+    so the base can only ever mis-*answer*.  Do not read that as "LINEAR labels are sound",
     though -- they are not, for an unrelated reason tracked separately: the
     x86_64 direct-map window is deliberately wide enough for
     ``CONFIG_RANDOMIZE_MEMORY``, wide enough that on most 4-level dumps here the

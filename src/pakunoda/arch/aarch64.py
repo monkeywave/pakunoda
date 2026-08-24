@@ -15,6 +15,18 @@ _AARCH64_4K_GRANULE = 4096
 _AARCH64_VA_BITS = 48
 
 
+def _states_another_width(va_bits: int | None) -> bool:
+    """True when the caller published a width this file does not model.
+
+    None is not another width -- it is silence, and silence takes the measured
+    default. Three layout answers below turn on exactly this question, and each
+    of them declines rather than approximating; keeping the rule in one place
+    is what stops a new architecture copied from this file inheriting three
+    chances to get it subtly different.
+    """
+    return va_bits is not None and va_bits != _AARCH64_VA_BITS
+
+
 class AArch64Arch(ArchDefinition):
     """ARM64 (AArch64) architecture.
 
@@ -127,7 +139,7 @@ class AArch64Arch(ArchDefinition):
         """
         if page_size is not None and page_size != _AARCH64_4K_GRANULE:
             return None
-        if va_bits is not None and va_bits != _AARCH64_VA_BITS:
+        if _states_another_width(va_bits):
             return None
         return PagingFormat(
             levels=4,
@@ -189,18 +201,34 @@ class AArch64Arch(ArchDefinition):
         """
         return 256 * 1024 * 1024
 
-    @property
-    def linear_map_va_range(self) -> tuple[int, int] | None:
-        """VA_BITS=48 linear map: `PAGE_OFFSET` to `_PAGE_END(48)` inclusive."""
+    def linear_map_va_range(
+        self, *, va_bits: int | None = None
+    ) -> tuple[int, int] | None:
+        """VA_BITS=48 linear map: `PAGE_OFFSET` to `_PAGE_END(48)` inclusive.
+
+        Any other published width declines, by the same rule `paging_format`
+        already applies: `VA_BITS=48` is the whole corpus -- all four ARM64
+        dumps publish `NUMBER(VA_BITS)=48` -- and no other layout has been
+        measured here. Note that `-(1 << va_bits)` would *compute* a plausible
+        window for 52, and computing it would be a mistake: `ARM64_VA_BITS_52`
+        falls back to 48 at runtime when the hardware lacks LVA, so the
+        published width and the live layout can disagree.
+        """
+        if _states_another_width(va_bits):
+            return None
         return (0xFFFF_0000_0000_0000, 0xFFFF_7FFF_FFFF_FFFF)
 
-    @property
-    def default_linear_map_base(self) -> int | None:
+    def default_linear_map_base(self, *, va_bits: int | None = None) -> int | None:
         """`PAGE_OFFSET = -(1 << VA_BITS)` for VA_BITS=48.
 
         Unlike x86_64 this is not randomised, but it does move with `VA_BITS`,
         so a dump whose vmcoreinfo publishes a different width must override it.
+        *va_bits* is that override: a width other than 48 answers None, which
+        makes the LINEAR regime decline rather than subtract a base drawn from
+        the wrong layout.
         """
+        if _states_another_width(va_bits):
+            return None
         return 0xFFFF_0000_0000_0000
 
     # Known KIMAGE_VADDR values (link-time _text address, no KASLR)

@@ -147,8 +147,12 @@ def _get_direct_map_range(arch_name: str) -> tuple[int, int] | None:
     Reads the range off the `ArchDefinition` rather than branching on the
     name, so a new architecture becomes a new `ArchDefinition` and this stays
     untouched. None means the architecture does not model a linear map.
+
+    No address width is available at this signature, so the architecture's
+    default window is what comes back -- 4-level on x86_64. An LA57 dump needs
+    the width, and the caller that has it builds a `VirtualTranslator`.
     """
     from pakunoda.arch.registry import get_arch
 
     arch = get_arch(arch_name)
-    return None if arch is None else arch.linear_map_va_range
+    return None if arch is None else arch.linear_map_va_range()
