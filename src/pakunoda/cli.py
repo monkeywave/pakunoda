@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -19,8 +21,52 @@ import click
 from pakunoda import __version__
 from pakunoda.arch.registry import list_archs
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.dump_viability import DumpViability
 from pakunoda.generators.isf_validator import validate_isf
-from pakunoda.pipeline import Pipeline
+from pakunoda.pipeline import Pipeline, PipelineResult
+
+
+#: Shared by ``extract`` and ``probe``: both run the pre-flight, so both need
+#: the same escape hatch, and one definition keeps the help text from drifting
+#: the way the duplicated ``--research`` blocks already have.
+_skip_viability_option = click.option(
+    "--skip-viability-check",
+    "skip_viability_check",
+    is_flag=True,
+    default=False,
+    help=(
+        "Skip the pre-flight that rejects dumps whose pages are all identical "
+        "(a failed acquisition). Use to force a scan of such a capture."
+    ),
+)
+
+
+def _echo_unviable(viability: DumpViability, json_output: bool) -> None:
+    """Report a dump that holds no content, and say how to override."""
+    if json_output:
+        click.echo(json.dumps({
+            "viable": False,
+            "reason": viability.reason,
+            "pages_examined": viability.pages_examined,
+            "distinct_pages": viability.distinct_pages,
+        }, indent=2))
+        return
+    click.echo(viability.reason)
+    click.echo("Scanners not run. Use --skip-viability-check to force.")
+
+
+def _echo_detected_arch(arch: str, result: PipelineResult) -> None:
+    """Name the architecture, but only when the run had to work it out.
+
+    With an explicit ``--arch`` the pre-run banner already named it, so only
+    auto-detection has something new to report. On a failing run the pipeline
+    still sets ``architecture`` before the step that failed, so this also tells
+    the user which arch the failing run assumed -- which is why the condition
+    is shared rather than duplicated: it is the condition, not the message,
+    that drifts.
+    """
+    if arch == "auto" and result.architecture:
+        click.echo(f"Detected arch: {result.architecture.name}", err=True)
 
 
 def _setup_logging(verbose: bool, debug: bool = False) -> None:
@@ -39,6 +85,27 @@ def _setup_logging(verbose: bool, debug: bool = False) -> None:
         datefmt="%H:%M:%S",
         stream=sys.stderr,
     )
+
+
+def _default_isf_name(dump: Path) -> str:
+    """Return the ISF filename pakunoda picks when the user names no file."""
+    return f"{dump.stem}_profile.isf.json"
+
+
+def _resolve_output_path(dump: Path, spec: str | None) -> Path:
+    """Turn the raw ``-o`` string into the file to write.
+
+    ``spec`` stays a ``str`` rather than a ``Path`` because ``pathlib``
+    discards a trailing separator (``Path("out/")`` stringifies as ``"out"``),
+    and that separator is the only signal that a not-yet-existing ``out/`` was
+    meant as a directory.
+    """
+    if spec is None:
+        return dump.with_name(_default_isf_name(dump))
+    path = Path(spec)
+    if path.is_dir() or spec.endswith((os.sep, "/")):
+        return path / _default_isf_name(dump)
+    return path
 
 
 def _parse_research(
@@ -64,8 +131,10 @@ def main() -> None:
 
 @main.command()
 @click.argument("dump", type=click.Path(exists=True, path_type=Path))
-@click.option("-o", "--output", type=click.Path(path_type=Path), default=None,
-              help="Output ISF JSON path (default: <dump>_profile.isf.json)")
+@click.option("-o", "--output", "output_spec", type=str, default=None,
+              help="Output ISF path. A directory writes "
+                   "<dumpname>_profile.isf.json inside it "
+                   "(default: <dump>_profile.isf.json next to the dump)")
 @click.option("--arch", default="auto",
               type=click.Choice(["auto"] + list_archs(), case_sensitive=False),
               help="Target architecture (default: auto)")
@@ -119,9 +188,10 @@ def main() -> None:
         "inspect a near-miss match."
     ),
 )
+@_skip_viability_option
 def extract(
     dump: Path,
-    output: Path | None,
+    output_spec: str | None,
     arch: str,
     json_output: bool,
     verbose: bool,
@@ -131,6 +201,7 @@ def extract(
     research_list: bool,
     skip_btf: bool,
     allow_unvalidated_profile: bool,
+    skip_viability_check: bool,
 ) -> None:
     """Generate Volatility 3 ISF JSON from a raw memory dump."""
     _setup_logging(verbose, debug=debug)
@@ -148,12 +219,12 @@ def extract(
             click.echo(f"  {group:20s} {', '.join(sorted(members))}", err=True)
         return
 
-    if output is None:
-        output = dump.with_name(f"{dump.stem}_profile.isf.json")
+    output = _resolve_output_path(dump, output_spec)
 
     config = PakunodaConfig(
         arch=arch, research_algorithms=research_algorithms, skip_btf=skip_btf,
         allow_unvalidated_profile=allow_unvalidated_profile,
+        skip_viability_check=skip_viability_check,
     )
     pipeline = Pipeline()
 
@@ -175,10 +246,14 @@ def extract(
         with open(output, "w") as f:
             json.dump(result.isf_json, f, indent=config.output_indent, sort_keys=True)
 
+        # Report an absolute path: the -s argument the user pastes into
+        # Volatility 3 has to work from whatever directory they run it in.
+        final_path = output.resolve()
+
         if json_output:
             info = {
                 "success": True,
-                "output_path": str(output),
+                "output_path": str(final_path),
                 "kernel_version": result.kernel_version,
                 "architecture": result.architecture.name if result.architecture else None,
                 "type_count": result.type_store.type_count if result.type_store else 0,
@@ -194,7 +269,9 @@ def extract(
             click.echo(json.dumps(info, indent=2, default=str))
         elif not quiet:
             ts = result.type_store
-            click.echo(f"\nISF generated: {output}", err=True)
+            click.echo("", err=True)  # separate the summary from the scan log
+            _echo_detected_arch(arch, result)
+            click.echo(f"ISF generated: {final_path}", err=True)
             if ts:
                 click.echo(
                     f"  Types: {ts.type_count}  Symbols: {ts.symbol_count}  "
@@ -208,14 +285,18 @@ def extract(
             total = result.timings.get("total", 0)
             click.echo(f"  Time: {total:.2f}s", err=True)
 
-            symbols_dir = output.parent
+            # Shell-quoted: these lines exist to be pasted, and a dump kept
+            # under a path with a space in it produced two commands that
+            # silently parsed as the wrong arguments.
+            symbols_dir = shlex.quote(str(final_path.parent))
+            dump_arg = shlex.quote(str(dump))
             click.echo("\nReady to use with Volatility 3:", err=True)
             click.echo(
-                f"  vol -f {dump} -s {symbols_dir} linux.pslist",
+                f"  vol -f {dump_arg} -s {symbols_dir} linux.pslist",
                 err=True,
             )
             click.echo(
-                f"  vol -f {dump} -s {symbols_dir} linux.lsmod",
+                f"  vol -f {dump_arg} -s {symbols_dir} linux.lsmod",
                 err=True,
             )
             click.echo(
@@ -239,6 +320,7 @@ def extract(
             }
             click.echo(json.dumps(info, indent=2))
         elif not quiet:
+            _echo_detected_arch(arch, result)
             click.echo("Extraction failed:", err=True)
             for e in result.errors:
                 click.echo(f"  Error: {e}", err=True)
@@ -282,6 +364,7 @@ def extract(
     default=False,
     help="List available research algorithms and exit.",
 )
+@_skip_viability_option
 def probe(
     dump: Path,
     arch: str,
@@ -291,6 +374,7 @@ def probe(
     debug: bool,
     research_algorithms: frozenset[str],
     research_list: bool,
+    skip_viability_check: bool,
 ) -> None:
     """Probe a memory dump for artifacts without generating ISF."""
     _setup_logging(verbose, debug=debug)
@@ -309,13 +393,18 @@ def probe(
         return
 
     from pakunoda.arch.registry import get_arch as get_arch_fn
+    from pakunoda.core.dump_viability import assess_dump_viability
     from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.scanners.btf_scanner import BTFScanner
     from pakunoda.scanners.dtb_scanner import DTBScanner
     from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
     from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
 
-    config = PakunodaConfig(arch=arch, research_algorithms=research_algorithms)
+    config = PakunodaConfig(
+        arch=arch,
+        research_algorithms=research_algorithms,
+        skip_viability_check=skip_viability_check,
+    )
     arch_def = get_arch_fn(arch) if arch != "auto" else None
     scanners_to_run = scanner or ("banner", "dtb", "btf", "kallsyms")
 
@@ -329,6 +418,15 @@ def probe(
     all_results: list[dict[str, object]] = []
 
     with MemoryDump(dump) as md:
+        # Running four scanners across a dump with one distinct page takes
+        # minutes to reach "No artifacts found." -- a message about the kernel
+        # when the problem is the capture. Say what was measured instead.
+        if not skip_viability_check:
+            viability = assess_dump_viability(md)
+            if not viability.is_viable:
+                _echo_unviable(viability, json_output)
+                return
+
         for name in scanners_to_run:
             cls = scanner_map.get(name)
             if cls is None:
@@ -353,10 +451,13 @@ def probe(
     else:
         if not all_results:
             click.echo("No artifacts found.")
-        for r in all_results:
+        # Named `entry`, not `r`: the scan loop above binds `r` to a
+        # ScanResult, and reusing the name here for the flattened dict made
+        # mypy read every subscript against ScanResult.
+        for entry in all_results:
             click.echo(
-                f"[{r['scanner']}] offset={r['offset']}  "
-                f"confidence={r['confidence']}  evidence={r['evidence']}"
+                f"[{entry['scanner']}] offset={entry['offset']}  "
+                f"confidence={entry['confidence']}  evidence={entry['evidence']}"
             )
 
 

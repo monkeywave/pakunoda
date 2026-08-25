@@ -145,6 +145,14 @@ INIT_MM_SCAN_NO_CANDIDATE_WARNING = (
 #: separate, independent path. This text therefore says only that this
 #: *route* produced nothing -- it must never assert the symbol is absent from
 #: the profile, which is the whole point of R39.
+#:
+#: There are now two such separate paths, not one. Beside vmcoreinfo,
+#: `ArchDefinition.required_symbol_aliases` supplies the value on x86_64
+#: straight from ``init_top_pgt``, because ``#define swapper_pg_dir
+#: init_top_pgt`` makes them one object; `pipeline.py` applies that in the
+#: kallsyms block, before this recovery runs. So on x86_64 the profile
+#: normally *already* carries the symbol when this warning is filed, which
+#: makes the narrow wording more load-bearing rather than less.
 SWAPPER_PG_DIR_DECLINED_WARNING = (
     "'swapper_pg_dir' was not produced by this recovery: it is derived from "
     "init_mm.pgd, and init_mm could not be identified here because {}. This "

@@ -179,6 +179,78 @@ class TestAArch64Arch:
         assert X86_64Arch().inapplicable_required_symbols == frozenset()
 
 
+class TestRequiredSymbolAliases:
+    """The complement of `inapplicable_required_symbols`, and not a variant of it.
+
+    That set *excuses* a gap. This mapping *closes* one: the target is a
+    genuine requirement whose value is another symbol's value because the
+    kernel defines it that way. Confusing the two is the failure these tests
+    exist to make visible, in both directions -- x86_64 must supply
+    `swapper_pg_dir` rather than excuse it, and ARM64 must do neither.
+    """
+
+    def test_x86_64_aliases_swapper_pg_dir_to_both_spellings_in_order(self) -> None:
+        """`#define swapper_pg_dir init_top_pgt`, with the 4.13 rename behind it.
+
+        A hardcoded literal rather than a re-read of the property, for the
+        reason the sibling `inapplicable_required_symbols` test states: a
+        silent reordering of the tuple changes which kernel release the
+        profile describes, and nothing self-referential would notice.
+
+        The tuple equality pins the order too, which is the load-bearing half:
+        `init_top_pgt` first because it is the modern spelling, and the two
+        never coexist, so "first present wins" selects a version rather than
+        breaking a tie.
+        """
+        assert X86_64Arch().required_symbol_aliases == {
+            "swapper_pg_dir": ("init_top_pgt", "init_level4_pgt")
+        }
+
+    def test_aarch64_declares_none(self) -> None:
+        """ARM64's `swapper_pg_dir` is a real, separately linked symbol: all
+        four ARM64 corpus profiles carry it and the ARM64 Vol3 fork reads it
+        directly for TTBR1, so aliasing it would publish a value under a name
+        that already has a different one."""
+        assert AArch64Arch().required_symbol_aliases == {}
+
+    def test_the_base_default_is_empty(self) -> None:
+        """An architecture that has declared nothing aliases nothing -- which
+        is the absence of a declaration, never a measurement that no such
+        symbol exists."""
+        arch = get_arch("mips32")
+        assert arch is not None
+        assert arch.required_symbol_aliases == {}
+
+    def test_the_default_cannot_be_mutated_by_a_caller(self) -> None:
+        """A property that handed out a plain dict would acquire an entry from
+        one caller and surprise the next, since every stage of the pipeline
+        reads these declarations."""
+        aliases = AArch64Arch().required_symbol_aliases
+        with pytest.raises(TypeError):
+            aliases["swapper_pg_dir"] = ("init_top_pgt",)  # type: ignore[index]
+
+    def test_every_alias_source_and_target_is_a_required_symbol(self) -> None:
+        """An alias whose target Vol3 never asks for closes no gap, and one
+        whose source is not in the required tuple can never be recovered to
+        fill it -- either way the entry is a typo dressed as a declaration."""
+        from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
+
+        required = set(VOL3_REQUIRED_SYMBOLS)
+        for arch in DISTINCT_ARCHS:
+            for target, sources in arch.required_symbol_aliases.items():
+                assert target in required, (arch.name, target)
+                assert set(sources) <= required, (arch.name, target)
+
+    def test_no_architecture_both_excuses_and_aliases_the_same_name(self) -> None:
+        """Excusing says "there is no such symbol"; aliasing says "here is its
+        value". A name in both would assert both at once."""
+        for arch in DISTINCT_ARCHS:
+            overlap = arch.inapplicable_required_symbols & set(
+                arch.required_symbol_aliases
+            )
+            assert overlap == frozenset(), (arch.name, overlap)
+
+
 class TestAArch64KaslrShift:
     """Pins the ARM64 KASLR-shift defect that mis-based four profiles.
 

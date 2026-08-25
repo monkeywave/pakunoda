@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
+from pakunoda.arch.base import (
+    ArchDefinition,
+    Endianness,
+    ScanRegion,
+)
 from pakunoda.core.pagetable import PagingFormat
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
 
@@ -359,6 +363,19 @@ class AArch64Arch(ArchDefinition):
         debian-12-arm64, is the `CONFIG_KALLSYMS_ALL=n` case and reports 35
         -- these six plus 29 it genuinely lacks -- which is why it is not
         evidence about this set either way.
+
+        ARM64 declares no `required_symbol_aliases` either -- it inherits the
+        base default rather than restating it -- so `swapper_pg_dir` here is
+        both required and unaliasable: neither excused by this set nor
+        supplied by another symbol's value, it has to be recovered as itself.
+        That is not an oversight to be "fixed" by copying x86_64's alias over,
+        which is the natural-looking move and would be wrong in the one
+        direction nothing downstream can detect. ARM64 has no ``#define
+        swapper_pg_dir ...``: the symbol is genuinely, separately linked, all
+        four ARM64 corpus profiles carry it, and the ARM64 Vol3 fork reads it
+        directly for TTBR1 (`volatility3-arm64/.../automagic/linux.py:331`).
+        Aliasing it would publish one address under a name that already has a
+        different one -- a silent wrong answer rather than a visible gap.
         """
         return frozenset(
             {

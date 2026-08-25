@@ -18,7 +18,7 @@ from pakunoda.core.symbol_invariants import (
     percpu_offset_span,
     symbol_span,
 )
-from pakunoda.pipeline import _research_symbol_class
+from pakunoda.pipeline import _apply_symbol_aliases, _research_symbol_class
 
 # --- debian-12_6.1.0-28-arm64, as actually emitted -------------------------
 DEBIAN_12_ARM64 = {
@@ -374,6 +374,29 @@ class TestOmitAnomalousSymbols:
         kept, dropped = omit_anomalous_symbols(dict(FEDORA_40_AARCH64), ())
         assert kept == FEDORA_40_AARCH64
         assert dropped == ()
+
+    def test_an_aliased_swapper_pg_dir_survives_the_drop(self) -> None:
+        """x86_64's `swapper_pg_dir` is `init_top_pgt`'s value under a second
+        name, and this is the last stage that can delete it.
+
+        It carries no entry in `classes`, so `find_layout_anomalies` reads it
+        through the `AddressClass.KERNEL_IMAGE` default; `init_top_pgt` has
+        kallsyms type `D`, which `_classify_one` maps to the same class. Same
+        class, same address, so the alias can only be dropped if its source is
+        -- which is the correct coupling, not a coincidence, and this pins it.
+        """
+        symbols = {"_stext": 0xFFFF_FFFF_8100_0000, "init_top_pgt": 0xFFFF_FFFF_8202_2000}
+        aliased = _apply_symbol_aliases(symbols, X86_64Arch())
+        classes = classify_kallsyms_symbols(
+            {"_stext": "T", "init_top_pgt": "D"}, symbols, X86_64Arch()
+        )
+
+        anomalies = find_layout_anomalies(symbols, X86_64Arch(), classes=classes)
+        kept, dropped = omit_anomalous_symbols(symbols, anomalies)
+
+        assert aliased == {"swapper_pg_dir": "init_top_pgt"}
+        assert dropped == ()
+        assert kept["swapper_pg_dir"] == kept["init_top_pgt"]
 
 
 class TestBaseDisagreements:

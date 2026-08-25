@@ -9,7 +9,11 @@ adding a Vol3-required symbol makes it critical unless a reason is written down.
 """
 from __future__ import annotations
 
-from pakunoda.core.constants import DTB_SYMBOLS, VOL3_REQUIRED_SYMBOLS
+from pakunoda.core.constants import (
+    DTB_SYMBOLS,
+    SYMBOL_RELEASE_RANGES,
+    VOL3_REQUIRED_SYMBOLS,
+)
 from pakunoda.generators.isf_validator import (
     _NON_CRITICAL_SYMBOLS,
     CRITICAL_STRUCTS,
@@ -35,8 +39,17 @@ class TestCriticalSymbolsAreDerived:
         assert "init_mm" in CRITICAL_SYMBOLS
 
     def test_the_four_original_names_are_still_critical(self) -> None:
-        for name in ("init_task", "modules", "init_net", "linux_banner"):
-            assert name in CRITICAL_SYMBOLS
+        assert set(CRITICAL_SYMBOLS) >= {
+            "init_task", "modules", "init_net", "linux_banner",
+            # Not original, but named here for the same reason: every key of
+            # `SYMBOL_RELEASE_RANGES` is excluded wholesale, so a future entry
+            # added to that table for documentation would mute one of these
+            # without failing anything else. `_stext` anchors KASLR and
+            # `init_pid_ns` roots process enumeration. (`node_online_map`
+            # cannot be pinned here: it is not in `VOL3_REQUIRED_SYMBOLS`, so
+            # it was never critical to begin with.)
+            "_stext", "init_pid_ns",
+        }
 
     def test_dtb_symbols_are_excluded_because_one_of_three_suffices(self) -> None:
         """Requiring all three would warn on every correct profile."""
@@ -50,6 +63,35 @@ class TestCriticalSymbolsAreDerived:
     def test_the_printk_alternatives_are_excluded(self) -> None:
         """A kernel carries `prb` or the log_buf cursors, never both."""
         for name in ("prb", "log_first_idx", "clear_idx"):
+            assert name not in CRITICAL_SYMBOLS
+
+    def test_every_release_scoped_name_is_excluded(self) -> None:
+        """The releases live in `SYMBOL_RELEASE_RANGES`, never in two places.
+
+        This exclusion and `unsatisfied_required_symbols`'s range check answer
+        the same question with different information (an ISF off disk carries
+        no release the validator derives today, a dump carries a banner), so
+        the two must not come to name different symbols. Restating the list
+        here is what would let a name be added to the gate and forgotten here,
+        reinstating the false warning the exclusion exists to suppress.
+
+        Stated as an inclusion rather than by rebuilding the implementation's
+        own comprehension, which the two tests this replaces did -- asserting
+        a derived set equalled itself pinned nothing.
+        """
+        assert frozenset(SYMBOL_RELEASE_RANGES) <= set(_NON_CRITICAL_SYMBOLS)
+
+    def test_the_post_6_9_vmalloc_names_are_excluded(self) -> None:
+        """`validate_isf` is release-blind, and these arrived in 6.9.
+
+        Making them critical would emit a false warning on every ground-truth
+        ISF for a kernel older than 6.9 -- the same failure mode
+        `_DTB_ALTERNATIVES` avoids, from the other side of the boundary. The
+        vmalloc question is still asked of a *dump*, where the release is
+        known, by `unsatisfied_required_symbols`.
+        """
+        for name in ("vmap_nodes", "nr_vmap_nodes"):
+            assert name in VOL3_REQUIRED_SYMBOLS
             assert name not in CRITICAL_SYMBOLS
 
 

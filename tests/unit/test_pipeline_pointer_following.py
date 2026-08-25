@@ -18,12 +18,14 @@ from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 from pakunoda.data_symbols import (
+    SYNTHESIZABLE_SYMBOLS,
     _follow_nsproxy_to_init_net,
     _scan_for_kernel_pgd,
     _scan_for_modules_list,
     synthesize_data_symbols,
 )
 from pakunoda.init_task import InitTaskResult, btf_member_offset
+from pakunoda.pipeline import _apply_symbol_aliases, _symbols_needing_recovery
 
 
 # ---------------------------------------------------------------------------
@@ -1065,3 +1067,74 @@ class TestScanForModulesList:
             va_pa_delta=0xFFFF_8880_0000_0000,
         )
         assert result is None
+
+
+class TestAliasDoesNotSuppressThisRecovery:
+    """An alias is not a recovery, and `needed` must keep saying so.
+
+    On x86_64 `swapper_pg_dir` arrives in `symbols` from
+    `ArchDefinition.required_symbol_aliases`, which restates `init_top_pgt`'s
+    value under a second name. Counting that as "already have" would drop the
+    symbol out of `needed` and suppress the only *independent* derivation of
+    it -- the `init_task.active_mm -> init_mm.pgd` walk this module performs --
+    and with it the cross-check `find_base_disagreements` runs over the two.
+
+    These call `_symbols_needing_recovery`, the named helper `_execute` itself
+    calls. An earlier `inspect.getsource` test existed only to pin the inlined
+    set expression to the one production ran; naming the predicate makes that
+    unnecessary, so it was deleted rather than kept alongside.
+    """
+
+    def test_needed_still_contains_swapper_pg_dir_after_the_alias_fires(
+        self,
+    ) -> None:
+        symbols = {
+            "_stext": 0xFFFF_FFFF_8100_0000,
+            "init_top_pgt": 0xFFFF_FFFF_8202_2000,
+        }
+        aliased = _apply_symbol_aliases(symbols, X86_64Arch())
+
+        needed = _symbols_needing_recovery(symbols, aliased)
+
+        assert symbols["swapper_pg_dir"] == 0xFFFF_FFFF_8202_2000
+        assert "swapper_pg_dir" in needed
+
+    def test_a_genuinely_recovered_swapper_pg_dir_drops_out_of_needed(
+        self,
+    ) -> None:
+        """The complement: only an *alias* is exempted, not the symbol.
+
+        Without this, an implementation that simply never subtracts
+        `swapper_pg_dir` would pass the test above while re-running a recovery
+        the dump had no need of.
+        """
+        symbols = {
+            "_stext": 0xFFFF_FFFF_8100_0000,
+            "swapper_pg_dir": 0xFFFF_FFFF_8202_2000,
+        }
+        aliased = _apply_symbol_aliases(symbols, X86_64Arch())
+
+        needed = _symbols_needing_recovery(symbols, aliased)
+
+        assert aliased == {}
+        assert "swapper_pg_dir" not in needed
+
+    def test_an_aliased_name_is_excluded_from_the_pre_merge_stamp(self) -> None:
+        """`KALLSYMS_PRE_MERGE_KEY` records what kallsyms already had.
+
+        The stamp is `SYNTHESIZABLE_SYMBOLS - needed`, which with the new
+        `needed` is `S & (K - A)` -- aliased names excluded by construction.
+        Recording one there would invert the provenance the stamp exists to
+        make legible, since an alias is precisely what kallsyms did not have.
+        """
+        symbols = {
+            "_stext": 0xFFFF_FFFF_8100_0000,
+            "init_top_pgt": 0xFFFF_FFFF_8202_2000,
+            "init_files": 0xFFFF_FFFF_8300_0000,
+        }
+        aliased = _apply_symbol_aliases(symbols, X86_64Arch())
+
+        needed = _symbols_needing_recovery(symbols, aliased)
+        pre_merge = SYNTHESIZABLE_SYMBOLS - needed
+
+        assert pre_merge == {"init_files"}

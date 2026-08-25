@@ -22,6 +22,7 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.dump_viability import PAGE_SIZE
 from pakunoda.pipeline import Pipeline, PipelineResult
 
 
@@ -312,8 +313,12 @@ class TestArchDetection:
         The pipeline defaults to x86_64 with a warning (not a hard
         abort) when no banner is found and arch=auto.
         """
-        # Small empty dump - no banner
-        dump = b"\x00" * (4 * 1024 * 1024)
+        # Small dump with content but no banner. Not all-zero: a file with
+        # no distinct pages at all is refused by the viability pre-flight
+        # before arch detection is ever reached.
+        dump = b"".join(
+            struct.pack("<I", i + 1) * 1024 for i in range(1024)
+        )
         result = _run_pipeline(
             dump,
             PakunodaConfig(arch="auto", min_btf_size_bytes=32),
@@ -422,3 +427,102 @@ class TestResearchAlgorithmSafety:
         assert result.success
         assert result.isf_json is not None
         assert "user_types" in result.isf_json
+
+
+# ---------------------------------------------------------------------------
+# Dump viability pre-flight: a failed acquisition must not be reported as a
+# kernel without BTF. The Fortinet aarch64 capture that motivated this check
+# was 2 GB of one repeated page, and the pipeline blamed CONFIG_DEBUG_INFO_BTF.
+# ---------------------------------------------------------------------------
+
+
+def _sentinel_dump(path: Path, pages: int = 64) -> Path:
+    """A capture whose tool wrote the same placeholder for every frame."""
+    page = b"rogue\x00" + b"\x00" * (PAGE_SIZE - 6)
+    path.write_bytes(page * pages)
+    return path
+
+
+@pytest.fixture(scope="module")
+def content_free_result(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> PipelineResult:
+    """One pipeline run over a placeholder-only dump, shared by its assertions."""
+    dump = _sentinel_dump(tmp_path_factory.mktemp("rogue") / "rogue.raw")
+    return Pipeline().run(dump, PakunodaConfig(arch="aarch64"))
+
+
+def test_content_free_dump_aborts_with_viability_reason(
+    content_free_result: PipelineResult,
+) -> None:
+    assert content_free_result.success is False
+    assert len(content_free_result.errors) == 1
+    assert "no recoverable memory content" in content_free_result.errors[0]
+    assert "rogue" in content_free_result.errors[0]
+
+
+def test_content_free_dump_does_not_blame_btf_config(
+    content_free_result: PipelineResult,
+) -> None:
+    """The old message named a kernel option; the capture was the problem."""
+    assert "CONFIG_DEBUG_INFO_BTF" not in " ".join(content_free_result.errors)
+
+
+def test_content_free_dump_records_the_evidence(
+    content_free_result: PipelineResult,
+) -> None:
+    assert content_free_result.viability is not None
+    assert content_free_result.viability.is_viable is False
+    assert content_free_result.viability.distinct_pages == 1
+    assert content_free_result.viability.pages_examined == 64
+
+
+def test_viability_check_can_be_skipped(tmp_path: Path) -> None:
+    """The escape hatch reaches the scanners, which then report their own miss."""
+    dump = _sentinel_dump(tmp_path / "rogue.raw")
+    result = Pipeline().run(
+        dump, PakunodaConfig(arch="aarch64", skip_viability_check=True)
+    )
+
+    assert result.success is False
+    assert result.viability is None
+    assert "no recoverable memory content" not in " ".join(result.errors)
+
+
+# ---------------------------------------------------------------------------
+# The no-BTF diagnosis reports what the run saw instead of asserting a cause.
+# A placeholder that varies per frame passes the pre-flight and lands here, so
+# this message -- not the gate -- is what has to stay honest.
+# ---------------------------------------------------------------------------
+
+
+def test_no_btf_message_blames_the_capture_when_nothing_was_found(
+    tmp_path: Path,
+) -> None:
+    dump = tmp_path / "varied.raw"
+    dump.write_bytes(b"".join(
+        struct.pack("<I", i + 1) * 1024 for i in range(1024)
+    ))
+    result = Pipeline().run(dump, PakunodaConfig(arch="aarch64"))
+
+    message = " ".join(result.errors)
+    assert result.success is False
+    assert "located nothing" in message
+    assert "points at the capture" in message
+    assert "CONFIG_DEBUG_INFO_BTF" not in message
+
+
+def test_no_btf_message_names_what_was_located(tmp_path: Path) -> None:
+    """With a banner present, a missing BTF really can be the kernel build."""
+    dump = tmp_path / "banner.raw"
+    body = bytearray(b"".join(
+        struct.pack("<I", i + 1) * 1024 for i in range(1024)
+    ))
+    body[0x1000:0x1000 + len(_BANNER)] = _BANNER
+    dump.write_bytes(bytes(body))
+    result = Pipeline().run(dump, PakunodaConfig(arch="x86_64"))
+
+    message = " ".join(result.errors)
+    assert result.success is False
+    assert "located linux_banner" in message
+    assert "CONFIG_DEBUG_INFO_BTF" in message

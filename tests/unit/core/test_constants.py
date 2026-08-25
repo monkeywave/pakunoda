@@ -2,14 +2,23 @@
 
 The function under test folds `SYMBOL_ALTERNATIVE_GROUPS` into the plain
 "is this name present" check: a name absent from `present` is only reported
-if no *complete* alternative answer in its group is fully present. Two groups
-exist today -- the x86_64 top-level page table pair (`init_top_pgt` /
+if no *complete* alternative answer in its group is fully present. Three
+groups exist today -- the x86_64 top-level page table pair (`init_top_pgt` /
 `init_level4_pgt`, split by the 4.13 boundary), where each answer is a single
-name, and the printk ring-buffer group (`prb` vs. the legacy
+name; the printk ring-buffer group (`prb` vs. the legacy
 `log_first_idx`/`log_next_idx`/`clear_idx` trio, split by the 3.11 boundary),
-where the two answers are different sizes -- and the tests below exercise
-both directions of each pair/group rather than trusting a single direction,
-since a one-directional membership bug would still pass a one-sided test.
+where the two answers are different sizes; and the vmalloc group
+(`vmap_area_list` vs. the `vmap_nodes`/`nr_vmap_nodes` pair, split by the 6.9
+boundary), which has the printk group's asymmetric shape -- and the tests
+below exercise both directions of each pair/group rather than trusting a
+single direction, since a one-directional membership bug would still pass a
+one-sided test.
+
+The function also folds in `SYMBOL_RELEASE_RANGES`, which answers the same
+kind of question from the other end: not "did some other name stand in for
+this one" but "does the kernel this dump came from have this symbol at all".
+`TestSymbolReleaseRanges` covers that half, including the fail-closed
+behaviour on a release that cannot be parsed.
 
 R33 (`TestPartialAnswerNeverSubstitutes`) pins the bug this file exists to
 catch: an earlier shape modelled the printk group as one flat set of four
@@ -35,6 +44,7 @@ from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.constants import (
     SYMBOL_ALTERNATIVE_GROUPS,
+    SYMBOL_RELEASE_RANGES,
     VOL3_REQUIRED_SYMBOLS,
     group_deficit,
     unsatisfied_required_symbols,
@@ -218,9 +228,15 @@ class TestSwapperPgDirIsNeverSubstituted:
 class TestEmptyPresentReportsEverything:
     """With nothing present, every required symbol -- and only those -- comes back."""
 
-    def test_required_symbol_count_is_37(self) -> None:
-        """Sanity check on the count the other assertions in this class assume."""
-        assert len(VOL3_REQUIRED_SYMBOLS) == 37
+    def test_required_symbol_count_is_39(self) -> None:
+        """Sanity check on the count the other assertions in this class assume.
+
+        Was 37 until `vmap_nodes` and `nr_vmap_nodes` joined the tuple: they
+        are the >= 6.9 replacement for `vmap_area_list`, present and already
+        emitted on the 6.12.48 x86_64 dump but previously invisible to every
+        derivation over this tuple.
+        """
+        assert len(VOL3_REQUIRED_SYMBOLS) == 39
 
     def test_returns_every_required_symbol_sorted(self) -> None:
         result = unsatisfied_required_symbols(set())
@@ -354,3 +370,168 @@ class TestGroupDeficit:
         """
         result = group_deficit(self._PRB_GROUP, frozenset())
         assert result == frozenset({"prb"})
+
+
+class TestSymbolReleaseRanges:
+    """R38: a name outside its upstream release window is not "missing".
+
+    Five names were reported as missing on every modern dump before this: the
+    four `*_seq_afinfo` tables (gone in 4.18) and `vmap_area_list` (replaced
+    in 6.9 by the per-node `vmap_nodes` array). Both halves of that were
+    always-fires warnings, and the `vmap_area_list` half also kept the
+    System.map scan gate in `pipeline` from ever short-circuiting, forcing a
+    full-dump scan on every >= 6.9 x86_64 run.
+
+    The boundary cases are checked on both sides because the window is
+    half-open, ``[introduced, removed)``: a name removed in 6.9 must be
+    excused *at* 6.9 and required at 6.8, and its replacement must be
+    required *at* 6.9 and excused at 6.8. An off-by-one in either direction
+    would pass a one-sided test.
+    """
+
+    #: Both vmalloc spellings absent, so neither alternative answer can mask
+    #: the release check being tested.
+    _NO_VMALLOC_ANSWER = _ALL_PRESENT - {
+        "vmap_area_list",
+        "vmap_nodes",
+        "nr_vmap_nodes",
+    }
+
+    #: The four per-protocol seq_file tables folded into the generic
+    #: `seq_operations` path in 4.18. Named once because three tests below
+    #: subtract exactly this set and then assert on exactly this set.
+    _SEQ_AFINFO_QUARTET = frozenset({
+        "tcp4_seq_afinfo",
+        "tcp6_seq_afinfo",
+        "udp4_seq_afinfo",
+        "udp6_seq_afinfo",
+    })
+
+    def test_vmap_area_list_excused_on_a_6_12_dump(self) -> None:
+        """The measured case: 6.12.48 x86_64, where the symbol does not exist."""
+        present = _ALL_PRESENT - {"vmap_area_list"}
+        result = unsatisfied_required_symbols(
+            present, kernel_version="6.12.48+deb13-amd64"
+        )
+        assert result == []
+
+    def test_vmap_area_list_excused_exactly_at_6_9(self) -> None:
+        """The removal release itself is outside the window (half-open)."""
+        present = _ALL_PRESENT - {"vmap_area_list"}
+        result = unsatisfied_required_symbols(present, kernel_version="6.9.0")
+        assert "vmap_area_list" not in result
+
+    def test_vmap_area_list_still_required_at_6_8(self) -> None:
+        """One release below the boundary the symbol genuinely exists."""
+        result = unsatisfied_required_symbols(
+            self._NO_VMALLOC_ANSWER, kernel_version="6.8.0-52-generic"
+        )
+        assert result == ["vmap_area_list"]
+
+    def test_vmap_nodes_pair_required_on_a_6_12_dump(self) -> None:
+        """Both names, not one: the count is what makes the array iterable.
+
+        `vmap_area_list` is excused by the same release check here, so the
+        only names left are the two the modern answer needs.
+        """
+        result = unsatisfied_required_symbols(
+            self._NO_VMALLOC_ANSWER, kernel_version="6.12.48"
+        )
+        assert result == sorted(["vmap_nodes", "nr_vmap_nodes"])
+
+    def test_vmap_nodes_pair_excused_at_6_8(self) -> None:
+        """Mirror of the above: 6.8 predates them, so their absence is correct."""
+        present = _ALL_PRESENT - {"vmap_nodes", "nr_vmap_nodes"}
+        result = unsatisfied_required_symbols(present, kernel_version="6.8.0")
+        assert result == []
+
+    def test_seq_afinfo_quartet_excused_at_4_18(self) -> None:
+        result = unsatisfied_required_symbols(
+            _ALL_PRESENT - self._SEQ_AFINFO_QUARTET, kernel_version="4.18"
+        )
+        assert result == []
+
+    def test_seq_afinfo_quartet_still_required_at_4_17(self) -> None:
+        result = unsatisfied_required_symbols(
+            _ALL_PRESENT - self._SEQ_AFINFO_QUARTET, kernel_version="4.17"
+        )
+        assert result == sorted(self._SEQ_AFINFO_QUARTET)
+
+    def test_an_unparseable_release_excuses_nothing_by_range(self) -> None:
+        """Fail closed: `""`, None and a garbage string all behave alike.
+
+        `parse_kernel_version` returns `VERSION_UNAVAILABLE` for all three,
+        and the range check compares against that constant *before* any
+        ordering comparison -- so every ranged name is reported rather than
+        silently excused by a `(0, 0)` release sorting below every boundary.
+        """
+        for unknown in ("", None, "not-a-version"):
+            result = unsatisfied_required_symbols(
+                self._NO_VMALLOC_ANSWER, kernel_version=unknown
+            )
+            assert "vmap_area_list" in result
+            assert "vmap_nodes" in result
+            assert "nr_vmap_nodes" in result
+
+    def test_seq_afinfo_quartet_reported_when_the_release_is_unknown(self) -> None:
+        """The other half of failing closed: over-report, never under-report."""
+        result = unsatisfied_required_symbols(
+            _ALL_PRESENT - self._SEQ_AFINFO_QUARTET
+        )
+        assert result == sorted(self._SEQ_AFINFO_QUARTET)
+
+    def test_unknown_release_reports_at_most_one_vmalloc_spelling(self) -> None:
+        """Why the alternative group exists even though ranges discriminate.
+
+        With the release unparseable the range check cannot fire at all, so
+        without a group BOTH spellings would be reported on every such dump --
+        the always-fires trap `SYMBOL_ALTERNATIVE_GROUPS`'s comment argues
+        against. A dump that recovered the modern pair must not be told to go
+        find `vmap_area_list`, and one that recovered the legacy name must not
+        be told to go find a pair its kernel predates.
+        """
+        modern = _ALL_PRESENT - {"vmap_area_list"}
+        assert "vmap_area_list" not in unsatisfied_required_symbols(
+            modern, kernel_version="not-a-version"
+        )
+
+        legacy = _ALL_PRESENT - {"vmap_nodes", "nr_vmap_nodes"}
+        legacy_result = unsatisfied_required_symbols(
+            legacy, kernel_version="not-a-version"
+        )
+        assert "vmap_nodes" not in legacy_result
+        assert "nr_vmap_nodes" not in legacy_result
+
+    def test_a_partial_modern_answer_never_substitutes(self) -> None:
+        """`vmap_nodes` alone is not an answer: the count is missing.
+
+        Same shape as the printk trio's partial-answer case -- the array
+        pointer without `nr_vmap_nodes` cannot be iterated, so it must not
+        excuse `vmap_area_list`.
+        """
+        present = self._NO_VMALLOC_ANSWER | {"vmap_nodes"}
+        result = unsatisfied_required_symbols(present)
+        assert "vmap_area_list" in result
+        assert "nr_vmap_nodes" in result
+
+    def test_kernel_version_none_matches_omitting_the_argument(self) -> None:
+        """Both spellings mean "release unknown, excuse nothing".
+
+        Mirrors `test_arch_none_matches_the_two_argument_call_with_no_exclusions`:
+        every pre-existing test in this file calls the form without
+        `kernel_version`, so if this equivalence breaks, this is the test that
+        says so rather than the whole file drifting onto a new default.
+        """
+        present = self._NO_VMALLOC_ANSWER
+        assert unsatisfied_required_symbols(present) == unsatisfied_required_symbols(
+            present, kernel_version=None
+        )
+
+    def test_every_ranged_name_is_actually_required(self) -> None:
+        """A range on a name nothing requires would be excusing nothing.
+
+        The same invariant `test_inapplicable_required_symbols_is_a_subset_of_
+        the_required_tuple` pins for the arch exclusions: a misspelling here is
+        invisible without it.
+        """
+        assert set(SYMBOL_RELEASE_RANGES) <= set(VOL3_REQUIRED_SYMBOLS)

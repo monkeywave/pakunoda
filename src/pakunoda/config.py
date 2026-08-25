@@ -53,6 +53,11 @@ class PakunodaConfig:
     # kallsyms knows the answer?
     verify_data_symbol_recovery: bool = False
 
+    # Skip the viability pre-flight. Escape hatch for the deliberately
+    # degenerate dumps used in testing, and for anyone who wants to see the
+    # scanners run over a capture the pre-flight rejects.
+    skip_viability_check: bool = False
+
     # Research mode: frozenset of enabled algorithm CLI names.
     # Empty frozenset = research mode disabled.
     research_algorithms: frozenset[str] = frozenset()

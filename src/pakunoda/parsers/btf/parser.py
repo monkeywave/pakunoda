@@ -237,7 +237,12 @@ class BTFParser:
                         f"kind_val={kind_val}. "
                         f"This blob is likely not vmlinux BTF."
                     )
-                logger.warning(
+                # Debug, not warning: scanning offers up candidates that are
+                # not vmlinux BTF, so an isolated unknown kind fires on healthy
+                # runs and is not actionable. The actionable signal is the
+                # three-consecutive-unknowns CorruptedDataError above, which
+                # rejects the candidate outright.
+                logger.debug(
                     "Unknown BTF kind %d at type_id %d "
                     "(vlen=%d, pos=%d), attempting heuristic skip",
                     kind_val, type_id, vlen, pos,

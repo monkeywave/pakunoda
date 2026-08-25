@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
@@ -20,6 +21,7 @@ import pytest
 
 from pakunoda import __version__
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.constants import LIME_HEADER_SIZE, LIME_MAGIC
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.type_store import TypeStore
 
@@ -206,3 +208,14 @@ def mock_dump_context() -> MagicMock:
     mock_dump.__enter__ = lambda self: self
     mock_dump.__exit__ = lambda self, *a: None
     return mock_dump
+
+
+def lime_header(phys_start: int, phys_end: int, version: int = 1) -> bytes:
+    """One LiME segment header, for suites that build synthetic dumps.
+
+    ``phys_end`` is inclusive, as the on-disk format has it. Kept here rather
+    than re-derived per suite because the layout is spelled in several places
+    already and a format change should be one edit.
+    """
+    header = struct.pack("<IIQQ", LIME_MAGIC, version, phys_start, phys_end)
+    return header + b"\x00" * (LIME_HEADER_SIZE - len(header))

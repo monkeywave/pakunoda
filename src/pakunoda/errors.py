@@ -44,6 +44,9 @@ class UnsupportedFormatError(ParseError):
 
 
 # --- Memory access errors (fatal: abort pipeline) ---
+# Grouped by disposition, not by cause: every member aborts the run. That
+# includes a dump every read of which succeeded and none of which held
+# anything, which is unusable for a different reason than it is unreadable.
 
 class MemoryAccessError(PakunodaError):
     """Fatal error accessing the memory dump."""
@@ -55,6 +58,16 @@ class MemoryMapError(MemoryAccessError):
 
 class OutOfBoundsError(MemoryAccessError):
     """Read attempt outside dump boundaries."""
+
+
+class UnusableDumpError(MemoryAccessError):
+    """The dump holds no memory content, so no extraction can succeed.
+
+    Raised by the viability pre-flight when every one of the dump's pages is
+    byte-identical -- an all-zero file, or a capture whose tool wrote the same
+    placeholder for every frame. Fatal by design: continuing produces a
+    scan-found-nothing message that blames the kernel for a broken acquisition.
+    """
 
 
 # --- Generation errors ---

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import re
+from typing import TypeAlias
 
 _ARCH_SUFFIX_RE = re.compile(
     r"[-_.](amd64|arm64|x86_64|x86|i[36]86|aarch64|mips\d*\w*|ppc64\w*|s390x?)$",
@@ -95,11 +96,18 @@ def parse_kernel_version_full(version_str: str) -> tuple[int, int, int]:
     return (major, minor, patch)
 
 
+#: A ``(major, minor)`` kernel release. Named so that the places which reason
+#: about release *boundaries* -- `constants.SYMBOL_RELEASE_RANGES` and
+#: `constants._is_outside_release_window` -- do not each spell the tuple out
+#: again, and so that a ``Release | None`` in a window reads as "open-ended"
+#: rather than as an unexplained optional.
+Release: TypeAlias = tuple[int, int]
+
 #: What :func:`parse_kernel_version` returns when it cannot parse its input --
 #: an absent banner and an unrecognisable one are deliberately indistinguishable.
 #: Lives here, next to the function that produces it, so callers testing for
 #: "version unknown" do not each re-encode the tuple.
-VERSION_UNAVAILABLE: tuple[int, int] = (0, 0)
+VERSION_UNAVAILABLE: Release = (0, 0)
 
 
 def parse_kernel_version(version_str: str) -> tuple[int, int]:

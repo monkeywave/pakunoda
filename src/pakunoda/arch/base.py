@@ -14,10 +14,19 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum, IntEnum
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pakunoda.core.pagetable import PagingFormat
+
+#: The "this architecture aliases nothing" answer, shared rather than rebuilt
+#: per call so `required_symbol_aliases` cannot hand a caller something it
+#: could mutate. Immutable for the same reason `SYMBOL_RELEASE_RANGES` is: an
+#: architecture's declarations are read by every stage of the pipeline, and a
+#: dict handed out by a property is exactly the shape that acquires an entry
+#: from one caller and surprises the next.
+_NO_SYMBOL_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType({})
 
 
 class Endianness(Enum):
@@ -237,6 +246,37 @@ class ArchDefinition(ABC):
         measured, never as a guess.
         """
         return frozenset()
+
+    @property
+    def required_symbol_aliases(self) -> Mapping[str, tuple[str, ...]]:
+        """Target name -> ordered source names whose value *is* the target's value.
+
+        The exact complement of `inapplicable_required_symbols`, and the two
+        must not be confused. That set *excuses* a gap: the architecture has no
+        such symbol, so its absence is not a deficiency. This mapping *closes*
+        one: the target is a genuine requirement, its value is genuinely
+        recoverable, and it is another symbol's value because the kernel
+        defines it that way -- ``#define swapper_pg_dir init_top_pgt`` in
+        ``arch/x86/include/asm/pgtable_64.h``. A preprocessor alias emits no
+        kallsyms entry, so no amount of better scanning will ever find the
+        name; the value, however, is sitting right there under the other one.
+
+        The tuple is ordered and the first source present wins. Ordering
+        encodes a version boundary, not a preference: the sources are the same
+        object under the spellings different kernel releases give it, so at
+        most one of them can exist in any single kernel, and "first present"
+        is version selection rather than a tie-break among rivals.
+
+        Returns ``{target: (source, ...)}``. The default is empty, which means
+        "this architecture aliases nothing" -- never "this architecture has no
+        such symbols". Silence here is the absence of a declaration, not a
+        measurement, exactly as it is for `inapplicable_required_symbols`.
+        Subclasses override only when the identity has been read out of kernel
+        source or measured on real dumps, never as a guess: publishing a value
+        under a name the kernel gives to something else is a silent wrong
+        answer, and nothing downstream can tell it from a right one.
+        """
+        return _NO_SYMBOL_ALIASES
 
     def va_bits_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
         """Read the virtual address width out of vmcoreinfo's ``NUMBER()`` map.

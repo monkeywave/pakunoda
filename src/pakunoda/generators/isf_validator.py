@@ -18,6 +18,7 @@ from pakunoda.core.constants import (
     PROFILE_MODE_KEY,
     PROFILE_MODE_RECONSTRUCTED,
     SYMBOL_ALTERNATIVE_GROUPS,
+    SYMBOL_RELEASE_RANGES,
     VOL3_REQUIRED_SYMBOLS,
     group_deficit,
     group_is_answered,
@@ -241,18 +242,51 @@ _PRINTK_GROUP = next(
 )
 _PRINTK_GROUP_NAMES = frozenset().union(*_PRINTK_GROUP)
 
-#: Gone from the kernels the corpus covers: the `*_seq_afinfo` tables were
-#: removed in 4.18 and `vmap_area_list` in 6.9.
-_REMOVED_UPSTREAM = frozenset({
-    "tcp4_seq_afinfo", "tcp6_seq_afinfo", "udp4_seq_afinfo", "udp6_seq_afinfo",
-    "vmap_area_list",
-})
+#: Every name whose existence `SYMBOL_RELEASE_RANGES` ties to a release --
+#: both sides of a boundary at once, because every entry in that table has at
+#: least one non-`None` bound and the two derived halves therefore reunite to
+#: exactly its key set. Taking the key set directly says that in one line
+#: instead of computing the same answer twice.
+#:
+#: The removed side: `vmap_area_list` went in 6.9 and the four
+#: ``*_seq_afinfo`` tables in 4.18, so a modern profile correctly lacks them.
+#: The introduced side: `vmap_nodes`/`nr_vmap_nodes` arrived in 6.9, so every
+#: one of the 16 ground-truth ISFs predating it correctly lacks *those* --
+#: the same false-warning-on-a-correct-profile failure `_DTB_ALTERNATIVES`
+#: avoids, just from the other side of the boundary.
+#:
+#: The releases themselves are not restated here, because the shape of the
+#: check differs rather than the facts: `unsatisfied_required_symbols` is given
+#: the dump's own banner and can ask "does *this* kernel have the symbol",
+#: while `validate_isf` is handed an arbitrary ISF off disk and does not
+#: currently derive a release from the banner it already reads, so it stays
+#: release-blind and excuses these names unconditionally. Deriving one (the
+#: `constant_data` of ``symbols["linux_banner"]`` is right there, and
+#: `_validate_isf_structure` already reads it) would collapse this
+#: unconditional exclusion into the same window check
+#: `unsatisfied_required_symbols` uses -- worth doing rather than arguing
+#: away. Until then this is the same asymmetry `_DTB_ALTERNATIVES` documents
+#: at :184-201 -- over-reporting is the safe direction for a cost gate and the
+#: wrong direction for a quality warning.
+#:
+#: Derived rather than restated so the two cannot come to name different
+#: symbols: the earlier literal already had to be edited in lockstep with the
+#: gate, and a `vmap_area_list` added to one and not the other would have
+#: reinstated the false warning this exclusion exists to suppress.
+#:
+#: WARNING: this makes `SYMBOL_RELEASE_RANGES` a lever on `CRITICAL_SYMBOLS`.
+#: Any name added to that table is silently demoted out of `CRITICAL_SYMBOLS`
+#: and the validator goes quiet about it -- a purely documentary entry like
+#: ``"init_task": ((2, 6), None)`` would be inert in the window check and
+#: would still mute the single most important symbol here. Only add a name
+#: whose existence genuinely depends on the release.
+_RELEASE_SCOPED = frozenset(SYMBOL_RELEASE_RANGES)
 
 _NON_CRITICAL_SYMBOLS = (
     _DTB_ALTERNATIVES
     | _ARCH_SPECIFIC_SYMBOLS
     | _PRINTK_ALTERNATIVES
-    | _REMOVED_UPSTREAM
+    | _RELEASE_SCOPED
 )
 
 #: Symbols whose absence is a plugin failure attributable to the profile. This

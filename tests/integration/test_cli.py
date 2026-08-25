@@ -17,7 +17,8 @@ import pytest
 from click.testing import CliRunner
 
 from pakunoda import __version__
-from pakunoda.cli import main
+from pakunoda.arch.registry import get_arch
+from pakunoda.cli import _resolve_output_path, main
 from pakunoda.core.type_store import TypeStore
 from pakunoda.pipeline import PipelineResult
 from tests.conftest import isf
@@ -37,8 +38,12 @@ def dummy_dump(tmp_path: Path) -> Path:
     return p
 
 
-def _make_successful_result() -> PipelineResult:
-    """Build a PipelineResult that looks like a successful extraction."""
+def _make_successful_result(arch_name: str | None = None) -> PipelineResult:
+    """Build a PipelineResult that looks like a successful extraction.
+
+    ``arch_name`` populates ``architecture`` the way the pipeline does when it
+    auto-detects; the default of None keeps older callers unchanged.
+    """
     ts = TypeStore()
     ts.user_types["task_struct"] = {"kind": "struct", "fields": {}, "size": 8}
     ts.symbols["init_task"] = {"address": 0x1000}
@@ -52,15 +57,17 @@ def _make_successful_result() -> PipelineResult:
         type_store=ts,
         kernel_version="6.14.0-test",
         timings={"total": 2.7},
+        architecture=get_arch(arch_name) if arch_name else None,
     )
 
 
-def _make_failed_result() -> PipelineResult:
+def _make_failed_result(arch_name: str | None = None) -> PipelineResult:
     """Build a PipelineResult representing a failed extraction."""
     return PipelineResult(
         success=False,
         errors=["BTF scan found no candidates", "Extraction aborted"],
         warnings=["Banner not found"],
+        architecture=get_arch(arch_name) if arch_name else None,
     )
 
 
@@ -266,6 +273,213 @@ class TestExtractCommand:
         info = json.loads(result.output)
         assert info["success"] is False
         assert len(info["errors"]) > 0
+
+
+# ──────────────────────────────────────────────────────────
+# -o resolution
+# ──────────────────────────────────────────────────────────
+
+
+class TestResolveOutputPath:
+    """Unit tests for the four branches of _resolve_output_path."""
+
+    def test_none_spec_writes_next_to_dump(self, tmp_path: Path) -> None:
+        dump = tmp_path / "test.lime"
+        assert _resolve_output_path(dump, None) == (
+            tmp_path / "test_profile.isf.json"
+        )
+
+    def test_existing_directory_gets_default_name(self, tmp_path: Path) -> None:
+        outdir = tmp_path / "out"
+        outdir.mkdir()
+        dump = tmp_path / "test.lime"
+        assert _resolve_output_path(dump, str(outdir)) == (
+            outdir / "test_profile.isf.json"
+        )
+
+    def test_trailing_separator_implies_directory(self, tmp_path: Path) -> None:
+        """A not-yet-existing dir is only recognisable by its trailing sep."""
+        outdir = tmp_path / "nope"
+        dump = tmp_path / "test.lime"
+        assert _resolve_output_path(dump, f"{outdir}/") == (
+            outdir / "test_profile.isf.json"
+        )
+
+    def test_plain_file_spec_is_used_literally(self, tmp_path: Path) -> None:
+        dump = tmp_path / "test.lime"
+        target = tmp_path / "custom.json"
+        assert _resolve_output_path(dump, str(target)) == target
+
+
+class TestExtractOutputPath:
+    """Tests for how 'extract' turns -o into the file it writes."""
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_output_existing_directory(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        outdir = tmp_path / "profiles"
+        outdir.mkdir()
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(outdir)],
+        )
+
+        assert result.exit_code == 0, f"output: {result.output}"
+        assert (outdir / "test_profile.isf.json").exists()
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_output_trailing_slash_creates_directory(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        outdir = tmp_path / "not-yet"
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", f"{outdir}/"],
+        )
+
+        assert result.exit_code == 0, f"output: {result.output}"
+        assert (outdir / "test_profile.isf.json").exists()
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_output_file_is_used_verbatim(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        target = tmp_path / "custom.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(target)],
+        )
+
+        assert result.exit_code == 0
+        assert target.exists()
+        assert not (tmp_path / "test_profile.isf.json").exists()
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_no_output_writes_next_to_dump(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(main, ["extract", str(dummy_dump)])
+
+        assert result.exit_code == 0
+        assert (tmp_path / "test_profile.isf.json").exists()
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_success_message_reports_absolute_path(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(main, ["extract", str(dummy_dump)])
+
+        expected = (tmp_path / "test_profile.isf.json").resolve()
+        assert f"ISF generated: {expected}" in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_json_output_path_is_absolute(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(main, ["extract", str(dummy_dump), "--json"])
+
+        info = json.loads(result.output)
+        assert Path(info["output_path"]).is_absolute()
+        assert info["output_path"] == str(
+            (tmp_path / "test_profile.isf.json").resolve()
+        )
+
+
+# ──────────────────────────────────────────────────────────
+# detected architecture reporting
+# ──────────────────────────────────────────────────────────
+
+
+class TestDetectedArchReporting:
+    """'Detected arch:' is only news when the user asked for auto-detection."""
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_auto_arch_reports_detection(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result(
+            "x86_64",
+        )
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "--arch", "auto"],
+        )
+
+        assert result.exit_code == 0
+        assert "Detected arch: x86_64" in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_explicit_arch_reports_nothing_extra(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result(
+            "x86_64",
+        )
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "--arch", "x86_64"],
+        )
+
+        assert result.exit_code == 0
+        assert "Detected arch:" not in result.output
+        assert "Arch: x86_64" in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_failure_path_reports_detection(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = _make_failed_result(
+            "aarch64",
+        )
+
+        result = runner.invoke(main, ["extract", str(dummy_dump)])
+
+        assert result.exit_code != 0
+        assert "Detected arch: aarch64" in result.output
+        assert "Extraction failed:" in result.output
 
 
 # ──────────────────────────────────────────────────────────

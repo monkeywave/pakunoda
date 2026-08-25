@@ -5,7 +5,8 @@ NOT threaded (mmap is not thread-safe; scanning is CPU-bound).
 
 Error handling follows abort/skip/degrade decision table:
 - MemoryMapError: ABORT
-- ArchDetectionError + no override: ABORT
+- ArchDetectionError + no override: ABORT (checked first, before any I/O)
+- UnusableDumpError (every page identical): ABORT (the capture holds nothing)
 - BTF scan no candidates: ABORT (ISF without types is useless)
 - BTF parse corrupted: SKIP candidate, try next
 - Kallsyms not found: DEGRADE (types-only ISF + warning)
@@ -18,6 +19,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -26,8 +28,12 @@ if TYPE_CHECKING:
 from pakunoda import __version__
 from pakunoda.arch.base import ArchDefinition, Endianness
 from pakunoda.arch.detection import detect_arch_from_banner
-from pakunoda.arch.registry import get_arch
+from pakunoda.arch.registry import get_arch, list_archs
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.dump_viability import (
+    DumpViability,
+    assess_dump_viability,
+)
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.type_store import TypeStore
@@ -58,6 +64,7 @@ from pakunoda.errors import (
     MemoryAccessError,
     PakunodaError,
     ParseError,
+    UnusableDumpError,
 )
 from pakunoda.generators.isf_generator import ISFGenerator
 from pakunoda.generators.isf_validator import validate_isf
@@ -130,6 +137,10 @@ class PipelineResult:
     #: -- data no ISF field has room for, but exactly what a reader needs to
     #: judge how much to trust the data symbols it filled in.
     system_map: SystemMapFacts | None = None
+    #: What the pre-flight found in the dump's own pages. Present on success as
+    #: well as failure: a distinct-page count is the evidence that a run which
+    #: recovered nothing was at least looking at a real image.
+    viability: DumpViability | None = None
 
 
 #: ``PipelineResult.metadata`` key holding every data symbol recovered from
@@ -204,6 +215,26 @@ VMCOREINFO_PROVENANCE = "vmcoreinfo"
 #: meaningful state from one that was rejected outright, and Phase 2's
 #: mechanism column needs to tell them apart.
 VMCOREINFO_ADOPTED_KEY = "vmcoreinfo_adopted"
+
+#: ``PipelineResult.metadata`` key holding ``{target: source}`` for every name
+#: `_apply_symbol_aliases` materialised from `ArchDefinition.required_symbol_aliases`.
+#:
+#: Without it an x86_64 profile's ``swapper_pg_dir`` is indistinguishable from
+#: one kallsyms genuinely supplied: both land at the same address, and on
+#: x86_64 the first is the only case that can occur, because ``#define
+#: swapper_pg_dir init_top_pgt`` emits no kallsyms entry at all. A reader
+#: comparing the emitted profile against ground truth would otherwise credit
+#: the scan for a name the scan can never see. Recorded even when empty, for
+#: the reason `VMCOREINFO_ADOPTED_KEY` is: "this architecture aliased nothing"
+#: is a distinct, meaningful state from "aliasing never ran".
+#:
+#: The *shape*, though, deliberately differs from those siblings. They store
+#: ``{"provenance": ..., "symbols": sorted(...)}``; this stores a bare
+#: ``{target: source}``, which carries strictly more -- one provenance for the
+#: whole tier cannot say which symbol each target's value came from, and on
+#: x86_64 the source names a kernel version (``init_top_pgt`` from 4.13,
+#: ``init_level4_pgt`` before it) that the target's value alone cannot.
+SYMBOL_ALIASES_KEY = "symbol_aliases"
 
 # PROFILE_MODE_SELECTED and PROFILE_MODE_RECONSTRUCTED are re-exported from
 # `core.constants`, where they had to move so `generators.isf_validator` could
@@ -325,6 +356,114 @@ def _adopt_gap_symbols(
     return adopted
 
 
+def _apply_symbol_aliases(
+    symbols: dict[str, int], arch: ArchDefinition | None
+) -> dict[str, str]:
+    """Materialise `arch.required_symbol_aliases` into *symbols*, filling gaps only.
+
+    Enforces the same invariant `_adopt_gap_symbols` does, and for the same
+    reason: an alias that overrode an existing entry would make the profile's
+    two halves disagree invisibly. A target already present is left exactly as
+    it stands and is not reported, so running this twice is a no-op -- the
+    second pass finds every target filled and takes nothing.
+
+    Returns ``{target: source_name_it_came_from}``, which is strictly more than
+    a list of targets: on x86_64 the source names a version (``init_top_pgt``
+    from 4.13, ``init_level4_pgt`` before it), and the value alone cannot say
+    which spelling the kernel actually carried.
+
+    Checked and safe against `omit_anomalous_symbols`, which runs much later
+    over the assembled table. The alias name is absent from `symbol_classes`,
+    so `find_layout_anomalies` reads it through its
+    ``classes.get(name, AddressClass.KERNEL_IMAGE)`` default; ``init_top_pgt``
+    carries kallsyms type ``D``, which `_classify_one` also maps to
+    ``KERNEL_IMAGE``. Same class, same value, and `deshift_and_report` moves
+    both in lockstep because the alias is written before it runs -- so the
+    alias can be dropped only if its source is dropped too, which is the
+    correct coupling rather than a coincidence.
+    """
+    if arch is None:
+        return {}
+    # Resolve first, adopt second. `_adopt_gap_symbols` is what makes the
+    # gap-fill-only invariant enforceable rather than restated here, so the
+    # only thing left for this function is deciding which source spelling each
+    # target takes its value from. Targets already present are resolved too and
+    # then declined by the adoption, which is why running this twice is a no-op
+    # and why an already-present target never appears in the return value.
+    resolved = {
+        target: source
+        for target, sources in arch.required_symbol_aliases.items()
+        if (source := next((n for n in sources if n in symbols), None)) is not None
+    }
+    adopted = _adopt_gap_symbols(
+        symbols,
+        {target: symbols[source] for target, source in resolved.items()},
+        f"{arch.name} symbol aliases",
+    )
+    return {target: resolved[target] for target in adopted}
+
+
+def _symbols_needing_recovery(
+    symbols: Mapping[str, int], aliased: Mapping[str, str]
+) -> frozenset[str]:
+    """Which `SYNTHESIZABLE_SYMBOLS` still want an independent derivation.
+
+    Aliased names stay in the set. An alias is not a recovery: it restates a
+    value kallsyms already holds under another name. Counting it as "already
+    have" would suppress the only *independent* derivation of that value --
+    `data_symbols.py` walking ``init_task.active_mm -> init_mm.pgd`` -- and
+    with it the cross-check between the two. Keeping it is free, because
+    `find_base_disagreements` compares every name present in both and warns on
+    a mismatch, and the merge after it still lets the existing value win.
+
+    Named rather than inlined because three tests and one metadata stamp all
+    have to agree on the same predicate, and a set expression re-derived at
+    four sites is one edit away from four different answers.
+    """
+    return SYNTHESIZABLE_SYMBOLS - (symbols.keys() - aliased.keys())
+
+
+def _no_btf_diagnosis(result: PipelineResult) -> str:
+    """Explain an empty BTF scan from what the rest of the run actually saw.
+
+    A missing BTF blob has several causes and the scan cannot tell them apart
+    alone. What the other stages found can: a dump with a banner and symbols is
+    a kernel built without BTF, while one where nothing at all was located is
+    far more likely a capture that holds nothing this pipeline can read.
+    """
+    found = sorted({sr.scanner_name for sr in result.scan_results})
+    observed = f"located {', '.join(found)}" if found else "located nothing"
+    content = ""
+    if result.viability is not None:
+        content = (
+            f"; {result.viability.distinct_pages} distinct pages in "
+            f"{result.viability.pages_examined} examined"
+        )
+    hint = (
+        "The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y."
+        if found
+        else "No kernel artifact was found at all, which points at the "
+        "capture rather than the kernel: verify the dump holds real memory."
+    )
+    return (
+        f"No BTF blob found and all fallbacks failed. This run {observed}"
+        f"{content}. {hint}"
+    )
+
+
+def _resolve_explicit_arch(config: PakunodaConfig) -> ArchDefinition | None:
+    """The architecture the user named, or None when they asked for auto."""
+    if config.arch == "auto":
+        return None
+    arch = get_arch(config.arch)
+    if arch is None:
+        raise ArchDetectionError(
+            f"Unknown architecture: {config.arch}. "
+            f"Supported: {', '.join(list_archs())}"
+        )
+    return arch
+
+
 class Pipeline:
     """Sequential extraction pipeline: scan -> parse -> generate."""
 
@@ -363,9 +502,32 @@ class Pipeline:
     ) -> None:
         """Internal pipeline execution."""
 
+        # Step 0: Reject an unknown --arch before any I/O. It is a statement
+        # about the request, not about the file, so it should not queue behind
+        # checks that read gigabytes to reach the same verdict.
+        # The return is deliberately discarded: `_discovery_wave` owns arch
+        # resolution and resolves it again from the same pure function. This
+        # call exists only so a name that does not exist fails here, before
+        # the pre-flight reads the dump, rather than after.
+        _resolve_explicit_arch(config)
+
         # Step 1: Open dump
         with MemoryDump(dump_path) as dump:
             logger.info("Opened dump: %s (%d bytes)", dump_path, len(dump))
+
+            # Step 1.5: Does this dump hold any memory content? A capture whose
+            # read path failed is the right size and covers the right physical
+            # range, so every later stage treats it as a real image and reports
+            # the artifact it could not find. Asking first turns "this kernel
+            # may not have CONFIG_DEBUG_INFO_BTF=y" back into the true
+            # statement: this file has no kernel in it. Real dumps answer in
+            # milliseconds; only a dump that is one repeated page reads to the
+            # end, and there the full pass is the whole point.
+            if not config.skip_viability_check:
+                result.viability = assess_dump_viability(dump)
+                if not result.viability.is_viable:
+                    assert result.viability.reason is not None
+                    raise UnusableDumpError(result.viability.reason)
 
             # Step 2: Discovery wave — banner + DTB + arch detection
             t0 = time.monotonic()
@@ -453,10 +615,15 @@ class Pipeline:
                     return
                 if self._try_ws8_recovery(dump, arch, config, result):
                     return
-                result.errors.append(
-                    "No BTF blob found and all fallbacks failed. "
-                    "The kernel may not have CONFIG_DEBUG_INFO_BTF=y."
-                )
+                # State what was observed, not a cause nothing measured.
+                # "The kernel may not have CONFIG_DEBUG_INFO_BTF=y" was
+                # asserted from a single fact -- no BTF blob -- and was wrong
+                # for every dump whose capture, not whose kernel, was the
+                # problem. The pre-flight catches the one repeated page; a
+                # placeholder that varies per frame still arrives here, and so
+                # does any BTF-less kernel the fallbacks miss for an unrelated
+                # reason. The surrounding evidence separates them, so report it.
+                result.errors.append(_no_btf_diagnosis(result))
                 return
 
             # Step 4: Parse BTF — try candidates in confidence order
@@ -583,6 +750,14 @@ class Pipeline:
             # absolute symbols, and the research merge, which reports one
             # physical address, need to write here.
             symbol_classes: dict[str, AddressClass] = {}
+            # `{target: source}` for every name the architecture defines as
+            # another symbol's value (x86_64's `#define swapper_pg_dir
+            # init_top_pgt`). Initialised out here rather than in the kallsyms
+            # block below because three later sites read it -- the vmcoreinfo
+            # merge, the `needed` computation, and the metadata record -- and a
+            # dump whose kallsyms scan finds nothing or raises must still reach
+            # all three with a defined value.
+            aliased: dict[str, str] = {}
             kaslr_shift = 0
             kallsyms_results: list[ScanResult] = []
             t0 = time.monotonic()
@@ -608,7 +783,18 @@ class Pipeline:
                         best = kallsyms_results[0]
                         syms = best.metadata.get("symbols", {})
                         if isinstance(syms, dict):
-                            symbols = syms
+                            # Copied, not aliased. `syms` *is* the scan
+                            # result's own metadata dict, and the alias step
+                            # below is the first thing in this pipeline that
+                            # would write into `symbols` before
+                            # `deshift_and_report` replaces it with a fresh
+                            # dict. Writing `swapper_pg_dir` back into the scan
+                            # result would make `ScanResult.metadata["symbols"]`
+                            # -- the record of what kallsyms actually decoded --
+                            # claim a name kallsyms cannot contain, which is the
+                            # same provenance inversion `KALLSYMS_PRE_MERGE_KEY`
+                            # exists to prevent one level up.
+                            symbols = dict(syms)
                             logger.info("Found %d kallsyms symbols", len(symbols))
                             # Check that critical Vol3 symbols are present.
                             # Uses unsatisfied_required_symbols(), not the raw
@@ -619,10 +805,42 @@ class Pipeline:
                             # single dump, since no kernel can ever have both.
                             # A warning that always fires trains the reader to
                             # ignore it, which is worse than not warning.
+                            #
+                            # The reported count is now narrower than the raw
+                            # difference for four separate reasons, and a
+                            # reader comparing against an older run should know
+                            # which one applies: `SYMBOL_ALTERNATIVE_GROUPS`
+                            # (mutually-exclusive spellings, above),
+                            # `arch.inapplicable_required_symbols` (names this
+                            # architecture has no such symbol for -- an
+                            # excuse), `SYMBOL_RELEASE_RANGES` (names outside
+                            # the release window in which they exist upstream),
+                            # and `arch.required_symbol_aliases` immediately
+                            # below, which is not an excuse at all -- it
+                            # *supplies* the value before the question is
+                            # asked.
                             from pakunoda.core.constants import (
                                 unsatisfied_required_symbols,
                             )
-                            missing = unsatisfied_required_symbols(symbols, arch=arch)
+                            # Supply the names the kernel defines as other
+                            # symbols before asking what is still missing --
+                            # otherwise x86_64 reports `swapper_pg_dir` on
+                            # every dump, since `#define swapper_pg_dir
+                            # init_top_pgt` emits no kallsyms entry and no
+                            # scan can ever find it.
+                            #
+                            # Here specifically, and not a line later: at this
+                            # point `symbols` is still the raw pre-de-shift
+                            # table, and the very next block hands the whole
+                            # dict to `deshift_and_report`. Alias and source
+                            # therefore go through one de-shift with one
+                            # shift, and cannot end up expressed in different
+                            # frames -- which is exactly what would happen if
+                            # the alias were written after that call.
+                            aliased = _apply_symbol_aliases(symbols, arch)
+                            missing = unsatisfied_required_symbols(
+                                symbols, arch=arch, kernel_version=result.kernel_version
+                            )
                             if missing:
                                 logger.warning(
                                     "%d Vol3-required symbols missing: %s",
@@ -649,6 +867,11 @@ class Pipeline:
                 result.warnings.append(f"Kallsyms scan failed: {e}")
                 logger.warning("Kallsyms failed: %s", e)
             result.timings["kallsyms"] = time.monotonic() - t0
+            # Written unconditionally, including the empty case: see
+            # SYMBOL_ALIASES_KEY. Out here rather than beside the call above so
+            # a run whose kallsyms scan found nothing still records the state
+            # explicitly, the way `VMCOREINFO_ADOPTED_KEY` does.
+            result.metadata[SYMBOL_ALIASES_KEY] = aliased
 
             # Step 5.4b: consult the note the kernel wrote about itself.
             #
@@ -660,7 +883,9 @@ class Pipeline:
             # not symbols. See `_merge_vmcoreinfo`'s docstring for the
             # measured collapse that gating it caused. Roadmap R34.
             if arch is not None:
-                self._merge_vmcoreinfo(result, dump, arch, config, symbols)
+                self._merge_vmcoreinfo(
+                    result, dump, arch, config, symbols, aliases=aliased
+                )
 
             # Step 5.5 (A10): Revalidate banner against BTF/kallsyms anchors.
             # On ARM64 or when stale banners are in page cache, the
@@ -758,9 +983,16 @@ class Pipeline:
                 result.timings["init_task_synthesis"] = time.monotonic() - t0
 
             # Synthesize data symbols via pointer-following from init_task.
-            # When CONFIG_KALLSYMS_ALL=n, data symbols like init_files and
-            # swapper_pg_dir are absent from kallsyms. Vol3 ARM64 automagic
+            # When CONFIG_KALLSYMS_ALL=n, data symbols like init_files are
+            # absent from kallsyms. Vol3 ARM64 automagic
             # requires init_files (ASLR shift) and swapper_pg_dir (DTB).
+            #
+            # `swapper_pg_dir` is a special case and the older wording here got
+            # it wrong: on x86_64 it is absent from kallsyms *always*, not only
+            # under CONFIG_KALLSYMS_ALL=n, because `#define swapper_pg_dir
+            # init_top_pgt` is a preprocessor alias and emits no entry at any
+            # config. The alias above supplies its value; the `needed`
+            # exclusion below is what keeps this recovery deriving it anyway.
             # We follow pointers: init_task.files -> init_files,
             # init_task.active_mm -> init_mm -> pgd -> swapper_pg_dir,
             # init_task.nsproxy -> nsproxy.net_ns -> init_net.
@@ -771,7 +1003,12 @@ class Pipeline:
                 # symbols and was never updated when the synthesis learned
                 # three more, so those three were skipped on every dump whose
                 # kallsyms already carried the older five.
-                needed = SYNTHESIZABLE_SYMBOLS - symbols.keys()
+                # Aliased names stay in `needed` -- see
+                # `_symbols_needing_recovery` for why. It also keeps
+                # `KALLSYMS_PRE_MERGE_KEY` ("what kallsyms already had")
+                # honest: recording an alias there would invert the provenance
+                # that stamp exists to make legible.
+                needed = _symbols_needing_recovery(symbols, aliased)
                 if needed or config.verify_data_symbol_recovery:
                     assert arch is not None  # guaranteed by init_task gate
                     t0 = time.monotonic()
@@ -783,6 +1020,11 @@ class Pipeline:
                     # are what a comparison needs, and reconstructing them from
                     # the emitted profile requires trusting the merge rule that
                     # is itself under test.
+                    #
+                    # Aliased names cannot leak in here: `S - needed` is
+                    # `S & (K - A)`, which excludes them by construction. That
+                    # is the required behaviour, since an alias is precisely
+                    # what kallsyms did *not* have.
                     kallsyms_pre_merge = {
                         name: symbols[name]
                         for name in SYNTHESIZABLE_SYMBOLS - needed
@@ -923,6 +1165,26 @@ class Pipeline:
                     result, dump, arch, config, symbols
                 )
 
+            # Not redundant with the call inside the kallsyms branch above,
+            # which is the only place aliasing used to happen. That branch is
+            # skipped entirely when the kallsyms scan finds nothing or returns
+            # a non-dict -- and on exactly that path the two tiers since then
+            # can still supply `init_top_pgt` (x86_64 kernels emit
+            # `VMCOREINFO_SYMBOL(init_top_pgt)`, and a /boot/System.map carries
+            # it as a real `nm` entry) while NEITHER can ever supply
+            # `swapper_pg_dir`, for the same reason kallsyms cannot: a
+            # `#define` emits no symbol. Without this second pass the page
+            # table walker is starved on precisely the dumps that need it most.
+            #
+            # On the normal path this is a no-op: `_apply_symbol_aliases` fills
+            # gaps only, so every target is already present and nothing is
+            # reported. Merged in place rather than reassigned because
+            # `result.metadata[SYMBOL_ALIASES_KEY]` above holds a *reference*
+            # to this same dict -- verified: it is stored, never copied -- so
+            # `.update()` keeps the published record correct and a rebinding
+            # would silently leave it stale.
+            aliased.update(_apply_symbol_aliases(symbols, arch))
+
             # Step 5.9: Check the assembled table against the layout each
             # symbol's own class implies. A uniform base error is invisible from
             # inside the profile, but an address in the linear map is not: it
@@ -997,16 +1259,8 @@ class Pipeline:
         result: PipelineResult,
     ) -> ArchDefinition | None:
         """Run discovery scanners: banner + DTB -> arch detection."""
-        arch: ArchDefinition | None = None
-
         # User-specified architecture
-        if config.arch != "auto":
-            arch = get_arch(config.arch)
-            if arch is None:
-                raise ArchDetectionError(
-                    f"Unknown architecture: {config.arch}. "
-                    f"Supported: x86_64, aarch64"
-                )
+        arch: ArchDefinition | None = _resolve_explicit_arch(config)
 
         # Always run banner scan (needed for kernel_version and banner_bytes)
         banner_scanner = LinuxBannerScanner()
@@ -1070,8 +1324,14 @@ class Pipeline:
         arch: ArchDefinition,
         config: PakunodaConfig,
         symbols: dict[str, int],
+        *,
+        aliases: Mapping[str, str] = MappingProxyType({}),
     ) -> None:
         """Find, validate and merge the kernel's own vmcoreinfo note.
+
+        *aliases* is `_apply_symbol_aliases`' report, and the names in it are
+        withheld from the note's consistency check below. See the comment at
+        that call for why, and for the agreement check that replaces it.
 
         Mutates *symbols* in place, filling gaps only -- kallsyms outranks the
         note wherever both speak, because kallsyms is the table Volatility's
@@ -1122,7 +1382,30 @@ class Pipeline:
             candidates,
             arch=arch,
             kernel_release=result.kernel_version or "",
-            kallsyms_symbols=symbols,
+            # Aliased names withheld. PRECAUTIONARY, not a fix for an observed
+            # failure: `_resolve_kernel_offset` (`core/vmcoreinfo.py:147-183`)
+            # computes one delta per shared name and rejects the whole note
+            # when `len(deltas) > 1`, and in the expected case the alias's
+            # delta equals `init_top_pgt`'s, so nothing changes.
+            #
+            # The reason to withhold anyway is a category error rather than a
+            # measured break. That parameter is documented as observations
+            # *from kallsyms*, and an alias is a restatement of another entry
+            # in the same table, not an independent observation. Feeding a
+            # derived value into a check whose premise is independence lets our
+            # own derivation veto a real note -- and losing the note is
+            # measured: see this method's docstring, where gating the scan took
+            # `module_kset`, `modules` and `net_namespace_list` from a correct
+            # address to None and lost `node_online_map` outright.
+            #
+            # Withholding one name cannot cost cross-validation:
+            # `cross_validated` is `compared > 0`, and a vmcoreinfo note shares
+            # many symbols with kallsyms.
+            kallsyms_symbols={
+                name: address
+                for name, address in symbols.items()
+                if name not in aliases
+            },
         )
         # Surfaced rather than logged away: a note that is plainly present in
         # the dump and still unused is the kind of thing a reader will ask
@@ -1134,6 +1417,31 @@ class Pipeline:
         if facts is None:
             return
         result.vmcoreinfo = facts
+
+        # The check the withholding above gave up, restored where it costs
+        # nothing. The note is already accepted, so a disagreement here is
+        # loud but non-fatal: it names one symbol instead of discarding every
+        # layout fact the note carries, which is the tier collapse the
+        # withholding exists to avoid.
+        #
+        # `find_base_disagreements` rather than a hand-rolled loop: this is
+        # structurally the same question the kallsyms-vs-pointer-following
+        # check asks, down to the skip-if-absent, skip-if-equal and
+        # `secondary - primary` sign convention. The alias values are the
+        # primary because they are what the emitted profile keeps.
+        alias_values = {t: symbols[t] for t in aliases if t in symbols}
+        published = {t: a for t, a in facts.symbols.items() if t in aliases}
+        for anomaly in find_base_disagreements(
+            alias_values,
+            published,
+            # Names the source spelling the value came from, which is the one
+            # thing the symbol name itself cannot say (`init_top_pgt` from
+            # 4.13, `init_level4_pgt` before it).
+            primary_source=f"the {', '.join(sorted(set(aliases.values())))} alias",
+            secondary_source="vmcoreinfo",
+        ):
+            result.warnings.append(f"Symbol alias disagreement: {anomaly}")
+            logger.warning("Symbol alias disagreement: %s", anomaly)
 
         if not facts.cross_validated:
             result.warnings.append(
@@ -1167,12 +1475,18 @@ class Pipeline:
         run, not on a snapshot taken before that call: a dump whose only gap
         was `swapper_pg_dir`, which vmcoreinfo supplies, has nothing left
         unsatisfied by the time this gate is checked, so it skips the scan.
+        On x86_64 that gap now closes earlier still -- in the kallsyms block,
+        where `_apply_symbol_aliases` supplies it from `init_top_pgt` -- so
+        vmcoreinfo is the fallback there rather than the first answer, and
+        this gate sees it already filled either way.
         That is also the cost gate -- the region this module looks for has no
         bounded location, so finding it costs a full-dump scan when it fires.
         """
         from pakunoda.core.constants import unsatisfied_required_symbols
 
-        missing = unsatisfied_required_symbols(symbols, arch=arch)
+        missing = unsatisfied_required_symbols(
+            symbols, arch=arch, kernel_version=result.kernel_version
+        )
         if not missing:
             return
 

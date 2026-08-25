@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
@@ -35,6 +36,15 @@ _X86_64_DIRECT_MAP_BY_VA_BITS = {
 #: `X86_64Arch.default_linear_map_base` for why LA57 must answer None. A width
 #: with a window but no base is the intended asymmetry between these two tables.
 _X86_64_LINEAR_BASE_BY_VA_BITS = {_X86_64_DEFAULT_VA_BITS: 0xFFFF_8880_0000_0000}
+
+#: `swapper_pg_dir` restated as what the kernel actually makes it on x86_64: a
+#: second spelling of the top-level page table, not a symbol of its own. See
+#: `X86_64Arch.required_symbol_aliases` for the evidence and for why this is an
+#: alias rather than an excuse. Immutable because it is a declaration the whole
+#: pipeline reads.
+_X86_64_REQUIRED_SYMBOL_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {"swapper_pg_dir": ("init_top_pgt", "init_level4_pgt")}
+)
 
 
 class X86_64Arch(ArchDefinition):
@@ -187,6 +197,44 @@ class X86_64Arch(ArchDefinition):
     @property
     def has_absolute_percpu(self) -> bool:
         return True
+
+    @property
+    def required_symbol_aliases(self) -> Mapping[str, tuple[str, ...]]:
+        """`swapper_pg_dir` is `init_top_pgt` here, by the kernel's own definition.
+
+        ``arch/x86/include/asm/pgtable_64.h`` carries ``#define swapper_pg_dir
+        init_top_pgt`` -- the name was ``init_level4_pgt`` before 4.13 and was
+        renamed by commit 65ade2f872b4. A preprocessor alias emits no kallsyms
+        entry, so `swapper_pg_dir` can never appear in an x86_64 kallsyms
+        table however well the scan works. Measured, not assumed: it is absent
+        from the 6.12.48 x86_64 dump's raw kallsyms decode (159,050 names),
+        absent from the dwarf2json ground-truth ISF for 6.14, and its count is
+        zero in every x86_64 ISF in the corpus -- present only in
+        `debian-12_6.1.0-28-arm64.isf.json`, where it is a real symbol. On that
+        same 6.12.48 dump `init_top_pgt` *is* present, at 0xffffffff92c22000,
+        kallsyms type ``D``.
+
+        The ordering is the 4.13 rename boundary, and the two spellings never
+        coexist -- a kernel has one or the other, never both -- so "first
+        source present wins" selects a version, it does not break a tie
+        between rival answers.
+
+        Deliberately NOT an `inapplicable_required_symbols` entry, and this is
+        the whole point of the distinction. Volatility's own x86_64 automagic
+        never needs the *name*: it picks the DTB symbol in the order
+        ``init_top_pgt`` -> ``init_level4_pgt`` -> ``swapper_pg_dir``
+        (`volatility3/framework/automagic/linux.py:73-86`, where the last two
+        are the x86-32/PAE path), so excusing the name would satisfy
+        Volatility. This project's own consumers need the *value*: the
+        verified page-table walker and everything gated on it read
+        `swapper_pg_dir` specifically. Excusing it would leave them with
+        nothing while the profile looked complete. Supplying it costs nothing
+        and is exactly what the kernel does -- Vol3's comment at
+        `automagic/linux.py:399-404` notes that on x86_64 vmcoreinfo's
+        ``SYMBOL(swapper_pg_dir)`` always carries the ``init_top_pgt``
+        address, because the kernel itself performs this substitution.
+        """
+        return _X86_64_REQUIRED_SYMBOL_ALIASES
 
     def va_bits_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
         """x86_64 states LA57 rather than a width, and LA57 *is* 57 bits.

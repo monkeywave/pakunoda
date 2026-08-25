@@ -45,6 +45,15 @@ KNOWN_SYMBOL_TYPES: dict[str, dict[str, Any]] = {
     "vmemmap_base": {"kind": "base", "name": "long unsigned int"},
     "vmalloc_base": {"kind": "base", "name": "long unsigned int"},
     "vmap_area_list": {"kind": "struct", "name": "list_head"},
+    # The >= 6.9 replacement for vmap_area_list: `static struct vmap_node
+    # *vmap_nodes` plus `static __read_mostly unsigned int nr_vmap_nodes` in
+    # mm/vmalloc.c, so the pointer shape here mirrors the C declaration rather
+    # than being inferred. Both currently emit as void -- neither has a BTF VAR
+    # entry on the 6.12.48 dump even though `struct vmap_node` itself is in its
+    # BTF (type_id 16254, size 6272) -- so this curated map is the only route
+    # to a real type for them.
+    "vmap_nodes": {"kind": "pointer", "subtype": {"kind": "struct", "name": "vmap_node"}},
+    "nr_vmap_nodes": {"kind": "base", "name": "unsigned int"},
     # DTB / page table base (Vol3 only uses the address)
     "init_top_pgt": {"kind": "base", "name": "long unsigned int"},
     "init_level4_pgt": {"kind": "base", "name": "long unsigned int"},

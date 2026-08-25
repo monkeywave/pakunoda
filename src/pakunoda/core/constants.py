@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from pakunoda.core.version_utils import (
+    VERSION_UNAVAILABLE,
+    Release,
+    parse_kernel_version,
+)
+
 if TYPE_CHECKING:
-    from collections.abc import Container
+    from collections.abc import Container, Mapping
 
     from pakunoda.arch.base import ArchDefinition
 
@@ -67,7 +74,17 @@ DTB_SYMBOLS: tuple[str, ...] = (
     "swapper_pg_dir",     # x86-32 / ARM DTB
 )
 
-# Volatility 3 required symbols
+# Volatility 3 required symbols.
+#
+# Read this as "symbols a complete Linux profile should carry", which is
+# already broader than "symbols Volatility reads today" -- `vmap_area_list`
+# has sat in exactly that position since the tuple was written: no Volatility
+# framework code references it (zero hits across both Vol3 checkouts, outside
+# a bundled sample JSON), yet dwarf2json emits it and a profile that lacks it
+# on a kernel that has it is measurably incomplete. Membership here is what
+# makes a name visible to the preflight warning, to the System.map scan gate,
+# and to every derivation over this tuple, so a name whose absence should be
+# *noticed* belongs here even when no plugin dereferences it yet.
 VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
     "init_task",
     "init_pid_ns",
@@ -103,6 +120,21 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
     "_etext",
     "_stext",
     "vmap_area_list",
+    # The >= 6.9 spelling of the same fact: 6.9 replaced the single global
+    # `vmap_area_list` with a per-node array, `static struct vmap_node
+    # *vmap_nodes` in mm/vmalloc.c, so a modern kernel answers the "where is
+    # the vmalloc bookkeeping" question with these two names and never with
+    # `vmap_area_list`. `nr_vmap_nodes` (`static __read_mostly unsigned int`)
+    # is not decoration -- it is the count needed to iterate the node array,
+    # so `vmap_nodes` without it is an unusable answer, which is why
+    # SYMBOL_ALTERNATIVE_GROUPS takes both together. Both are present in the
+    # 6.12.48 x86_64 dump (`vmap_nodes` at 0xffffffff92d68230, `nr_vmap_nodes`
+    # at 0xffffffff92e67bf8, both kallsyms type `d`) and both are already
+    # emitted -- they were simply invisible to every derivation over this
+    # tuple, the same omission `module_kset` and `sockfs_dentry_operations`
+    # had above.
+    "vmap_nodes",
+    "nr_vmap_nodes",
     "page_offset_base",
     "vmemmap_base",
     "vmalloc_base",
@@ -113,6 +145,56 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
     "sysctl_table_root",
     "idt_table",
     "net_namespace_list",
+)
+
+#: The release window in which each name above actually exists upstream, as
+#: ``(introduced_in, removed_in)`` half-open ``[introduced, removed)`` pairs of
+#: ``(major, minor)``; ``None`` on either side means open-ended. Only names
+#: whose existence depends on the kernel release appear here -- everything
+#: else is required at every release and needs no entry.
+#:
+#: Kept next to `VOL3_REQUIRED_SYMBOLS` so the tuple and the release facts that
+#: qualify it read together: an entry here is not a second list of symbols, it
+#: is a footnote on one of the names above, and `unsatisfied_required_symbols`
+#: is what joins them.
+#:
+#: The measured evidence:
+#:
+#: * The four ``*_seq_afinfo`` tables went away in 4.18 when the per-protocol
+#:   seq_file plumbing was folded into the generic ``seq_operations`` path.
+#: * ``vmap_area_list`` was removed in 6.9 and replaced by the per-node
+#:   ``vmap_nodes`` array. Confirmed four ways on the 6.12.48 x86_64 dump: it
+#:   is absent from the raw kallsyms decode (159,050 names), absent from the
+#:   dwarf2json ground-truth ISF for 6.14, and the in-tree corpus boundary is
+#:   exact -- present in 6.1 and 6.8, absent in 6.11 and 6.19.
+#: * ``vmap_nodes``/``nr_vmap_nodes`` are the other side of that same 6.9
+#:   boundary, so their window opens exactly where ``vmap_area_list``'s closes.
+#:
+#: Before this table, the four ``*_seq_afinfo`` names and ``vmap_area_list``
+#: were reported missing on every modern dump -- five permanent false
+#: positives that also kept the System.map scan gate in `pipeline` from ever
+#: short-circuiting, forcing a full-dump scan on every >= 6.9 x86_64 run.
+#:
+#: WARNING: an entry here is not free, and its second effect is not local.
+#: `isf_validator._RELEASE_SCOPED` is ``frozenset(SYMBOL_RELEASE_RANGES)``, so
+#: every key here is also removed from `isf_validator.CRITICAL_SYMBOLS` --
+#: adding a name mutes the validator about it on every profile, release-blind
+#: and unconditionally. A purely documentary entry such as ``"init_task":
+#: ((2, 6), None)`` would be inert in the window check below and would still
+#: silence the single most important symbol the validator watches. Only add a
+#: name whose existence genuinely depends on the release.
+SYMBOL_RELEASE_RANGES: Mapping[str, tuple[Release | None, Release | None]] = (
+    MappingProxyType({
+        # name: (introduced_in, removed_in); None = open-ended; half-open
+        # [introduced, removed)
+        "tcp4_seq_afinfo": (None, (4, 18)),
+        "tcp6_seq_afinfo": (None, (4, 18)),
+        "udp4_seq_afinfo": (None, (4, 18)),
+        "udp6_seq_afinfo": (None, (4, 18)),
+        "vmap_area_list":  (None, (6, 9)),
+        "vmap_nodes":      ((6, 9), None),
+        "nr_vmap_nodes":   ((6, 9), None),
+    })
 )
 
 #: Names that answer the same question on different kernel versions or
@@ -135,20 +217,56 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
 #:
 #: ``swapper_pg_dir`` is deliberately NOT folded into the
 #: ``init_top_pgt``/``init_level4_pgt`` pair even though all three name a
-#: top-level page table and Volatility accepts any one of them. Unlike the
-#: other two, ``swapper_pg_dir`` is frequently missing from kallsyms and has
-#: to be recovered separately (typically from vmcoreinfo). This project's
-#: verified page-table walker -- and everything gated on it, including
-#: ``module_kset`` and future memory-content recoveries -- depends on
-#: ``swapper_pg_dir`` specifically, not on Volatility's weaker "any one of
-#: the three" requirement. Treating it as interchangeable with
-#: ``init_top_pgt`` would let a vmcoreinfo-recoverable symbol silently stay
-#: missing whenever kallsyms happens to supply ``init_top_pgt`` instead --
-#: satisfying Volatility while starving the walker. Leave it out of every
-#: group so the gate keeps firing until ``swapper_pg_dir`` itself is present.
+#: top-level page table and Volatility accepts any one of them. The
+#: conclusion stands; two premises an earlier version of this comment gave
+#: for it do not, and are corrected here.
+#:
+#: A *group* and an *alias* answer different questions. A group asks "which
+#: spelling answers the DTB question", and any complete answer closes it. An
+#: alias states "the kernel defines this name as that one", so the target's
+#: value is known the moment the source is. ``swapper_pg_dir`` on x86_64 is
+#: the second, not the first: ``#define swapper_pg_dir init_top_pgt``
+#: (``arch/x86/include/asm/pgtable_64.h``) makes the two names one object, so
+#: `ArchDefinition.required_symbol_aliases` supplies the value there and
+#: vmcoreinfo is the fallback rather than the primary route. On ARM64 it is
+#: neither aliased nor excused -- it is a real, separately linked symbol, and
+#: the only route to it is recovery.
+#:
+#: The motivating measurement: because a preprocessor alias emits no kallsyms
+#: entry, this gate fired on 100% of x86_64 dumps -- the always-fires trap
+#: this file argues against two paragraphs above, arrived at from the other
+#: direction. Supplying the value removes the false positive without
+#: weakening the requirement, which folding the name into the group would
+#: have done.
+#:
+#: The requirement itself is unchanged and is why the name stays out of every
+#: group. This project's verified page-table walker -- and everything gated on
+#: it, including ``module_kset`` and future memory-content recoveries --
+#: depends on ``swapper_pg_dir``'s *value* specifically, not on Volatility's
+#: weaker "any one of the three" requirement. That dependency runs through
+#: ``needed`` in `pipeline.py`, which keeps aliased names in the set the
+#: pointer-following recovery is asked for; `_build_verified_walker` in
+#: `data_symbols.py` never reads ``symbols["swapper_pg_dir"]`` itself.
+#: Treating the name as interchangeable with ``init_top_pgt`` would satisfy
+#: Volatility's test while telling this codebase's own consumers that a
+#: question they need answered has been answered, so leave it out of every
+#: group.
+#:
+#: The vmalloc group added third has the printk group's asymmetric shape, and
+#: deliberately so: the modern answer is BOTH ``vmap_nodes`` and
+#: ``nr_vmap_nodes`` (the array and the count needed to iterate it -- either
+#: alone is not an answer), while the legacy answer is the single
+#: ``vmap_area_list``. It exists even though `SYMBOL_RELEASE_RANGES` already
+#: discriminates the two by release, because the range check fails closed:
+#: on a dump whose release could not be parsed it cannot fire at all, and
+#: without this group BOTH spellings would then be reported on every such
+#: dump -- the always-fires trap this file argues against above. With the
+#: group, an unparseable release costs at most one reported name, and only
+#: when neither spelling was recovered.
 SYMBOL_ALTERNATIVE_GROUPS: tuple[tuple[frozenset[str], ...], ...] = (
     (frozenset({"init_top_pgt"}), frozenset({"init_level4_pgt"})),
     (frozenset({"prb"}), frozenset({"log_first_idx", "log_next_idx", "clear_idx"})),
+    (frozenset({"vmap_area_list"}), frozenset({"vmap_nodes", "nr_vmap_nodes"})),
 )
 
 
@@ -196,7 +314,10 @@ def group_deficit(group: tuple[frozenset[str], ...], present: Container[str]) ->
 
 
 def unsatisfied_required_symbols(
-    present: Container[str], arch: ArchDefinition | None = None
+    present: Container[str],
+    arch: ArchDefinition | None = None,
+    *,
+    kernel_version: str | None = None,
 ) -> list[str]:
     """VOL3_REQUIRED_SYMBOLS names still genuinely missing from *present*.
 
@@ -218,19 +339,59 @@ def unsatisfied_required_symbols(
     omitted or unrecognising *arch* over-reports gaps rather than
     under-reporting them -- costing a wasted recovery attempt rather than
     silently accepting a profile that is missing a symbol Volatility needs.
+
+    *kernel_version* is optional and defaults to None, meaning "release
+    unknown, excuse nothing" -- every existing caller that does not pass it
+    keeps its exact prior behaviour. When a parseable release is given, a name
+    outside its `SYMBOL_RELEASE_RANGES` window is skipped entirely: it is not
+    "unsatisfied", because the kernel that produced this dump has no such
+    symbol to give, the way a 6.12 kernel has no ``vmap_area_list`` and a 4.19
+    one has no ``vmap_nodes``. The check fails closed -- an unparseable or
+    absent release over-reports rather than under-reports, the same asymmetry
+    `inapplicable_required_symbols` documents, costing a wasted recovery
+    attempt rather than silently accepting an incomplete profile.
     """
     excused = arch.inapplicable_required_symbols if arch is not None else frozenset()
+    # Hoisted: the release does not vary across the loop, and parsing it once
+    # keeps the per-name check to two tuple comparisons.
+    # `parse_kernel_version` already returns `VERSION_UNAVAILABLE` for an
+    # empty string, so the falsy case needs no ternary of its own -- one would
+    # only re-encode the function's own documented contract.
+    release = parse_kernel_version(kernel_version or "")
     unsatisfied = []
     for name in VOL3_REQUIRED_SYMBOLS:
         if name in present:
             continue
         if name in excused:
             continue
+        if _is_outside_release_window(name, release):
+            continue
         group = next((g for g in SYMBOL_ALTERNATIVE_GROUPS if any(name in a for a in g)), None)
         if group is not None and group_is_answered(group, present):
             continue
         unsatisfied.append(name)
     return sorted(unsatisfied)
+
+
+def _is_outside_release_window(name: str, release: Release) -> bool:
+    """Whether *release* is known to predate or postdate *name*'s existence.
+
+    Compares against `version_utils.VERSION_UNAVAILABLE` before any ordering
+    comparison, exactly as `parse_kernel_version`'s docstring instructs. Not
+    because ``(0, 0) >= (4, 18)`` happens to be False today -- it is, but that
+    is an accident of tuple ordering that breaks the moment a ``(0, N)``
+    boundary is added to `SYMBOL_RELEASE_RANGES` -- but because "release
+    unknown" must excuse nothing by construction rather than by coincidence.
+    """
+    if release == VERSION_UNAVAILABLE:
+        return False
+    window = SYMBOL_RELEASE_RANGES.get(name)
+    if window is None:
+        return False
+    introduced_in, removed_in = window
+    if introduced_in is not None and release < introduced_in:
+        return True
+    return removed_in is not None and release >= removed_in
 
 
 # ISF schema version
