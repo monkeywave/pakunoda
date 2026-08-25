@@ -1,0 +1,431 @@
+"""Tests for core/vol3_contract.py — the Volatility 3 profile contract.
+
+Three properties this file is here to hold:
+
+* the scope machinery picks the right spelling for a given kernel and
+  architecture, and picks *something* when it knows neither,
+* every descriptor in the table is well formed against the grammar
+  `core.isf_descriptors` walks, so nothing in it can produce a reference the
+  emitter's guard cannot even parse,
+* the plugin contracts and the symbol table agree -- no contract names a
+  symbol the table has never heard of.
+
+Corpus agreement is a separate question with a separate test:
+``tests/unit/experiments/test_derive_symbol_types.py`` checks the descriptors
+against the checked-in dwarf2json evidence.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS, group_is_answered
+from pakunoda.core.isf_descriptors import descriptor_targets
+from pakunoda.core.vol3_contract import (
+    ANY_RELEASE,
+    ARCH_AARCH64,
+    ARCH_X86_64,
+    CPU_COUNT_SENTINEL,
+    PLUGIN_CONTRACTS,
+    SYMBOL_REQUIREMENTS,
+    KernelRange,
+    NamedDescriptor,
+    ShapeDescriptor,
+    SymbolRequirement,
+    applicable_descriptors,
+    contract_symbol_names,
+    derive_symbol_type_map,
+    named,
+    resolve_symbol_type,
+    shape,
+    user_type,
+)
+
+#: Every ``kind`` the ISF descriptor grammar defines. Restated rather than
+#: imported because `isf_descriptors` exposes only the naming kinds as a
+#: mapping -- the wrappers and the terminal are implicit there.
+VALID_KINDS = frozenset(
+    {"base", "struct", "union", "enum", "pointer", "array", "bitfield", "function"}
+)
+
+
+def assert_well_formed(descriptor: Any, *, path: str) -> None:
+    """Every node of *descriptor* is a shape the ISF grammar recognises."""
+    assert isinstance(descriptor, dict), f"{path}: not a mapping"
+    kind = descriptor.get("kind")
+    assert kind in VALID_KINDS, f"{path}: unknown kind {kind!r}"
+
+    if kind in ("base", "struct", "union", "enum"):
+        assert isinstance(descriptor.get("name"), str), f"{path}: {kind} needs a name"
+        return
+    if kind == "function":
+        return
+    if kind == "array":
+        assert isinstance(descriptor.get("count"), int), f"{path}: array needs a count"
+    child_key = "type" if kind == "bitfield" else "subtype"
+    assert child_key in descriptor, f"{path}: {kind} needs a {child_key}"
+    assert_well_formed(descriptor[child_key], path=f"{path}.{child_key}")
+
+
+class TestKernelRange:
+    """The half-open release window every scoped answer carries."""
+
+    def test_open_range_contains_everything(self) -> None:
+        """A range with neither bound is the unrestricted window."""
+        assert ANY_RELEASE.contains((3, 10))
+        assert ANY_RELEASE.contains((6, 14))
+
+    def test_introduced_excludes_earlier_releases(self) -> None:
+        """``since`` is inclusive; anything below it is outside."""
+        window = KernelRange(introduced=(5, 10))
+        assert not window.contains((5, 4))
+        assert window.contains((5, 10))
+        assert window.contains((6, 1))
+
+    def test_removed_is_exclusive(self) -> None:
+        """``until`` is the first release *outside* the window."""
+        window = KernelRange(removed=(4, 15))
+        assert window.contains((4, 14))
+        assert not window.contains((4, 15))
+
+    @pytest.mark.parametrize("release", [None, (0, 0)])
+    def test_unknown_release_matches_every_window(self, release: Any) -> None:
+        """An unparseable banner must not cost the profile all its types.
+
+        The fail-open direction: a symbol typed from the wrong window is still
+        caught by the emitter's `descriptor_resolves` guard, whereas refusing
+        to type anything would leave every symbol void.
+        """
+        assert KernelRange((5, 10), (6, 0)).contains(release)
+
+
+class TestScopeFiltering:
+    """Release and architecture filtering, as the descriptor forms apply it."""
+
+    def test_arch_scope_excludes_other_architectures(self) -> None:
+        """A descriptor scoped to one architecture does not apply to another."""
+        descriptor = named({"kind": "base", "name": "int"}, arches=frozenset({ARCH_X86_64}))
+        assert descriptor.applies_to((6, 1), ARCH_X86_64)
+        assert not descriptor.applies_to((6, 1), ARCH_AARCH64)
+
+    def test_unknown_arch_matches_every_scope(self) -> None:
+        """An unknown architecture is treated the way an unknown release is."""
+        descriptor = named({"kind": "base", "name": "int"}, arches=frozenset({ARCH_AARCH64}))
+        assert descriptor.applies_to((6, 1), None)
+
+    def test_symbol_level_scope_is_independent_of_descriptor_scope(self) -> None:
+        """A symbol can exist everywhere and still be spelled differently."""
+        requirement = SYMBOL_REQUIREMENTS["kallsyms_num_syms"]
+        assert requirement.applies_to((3, 10), ARCH_X86_64)
+        assert requirement.applies_to((6, 14), ARCH_X86_64)
+
+
+class TestNamedDescriptor:
+    """The literal spelling, and the copy it hands out."""
+
+    def test_as_isf_returns_a_deep_copy(self) -> None:
+        """Mutating the result cannot reach back into the table."""
+        descriptor = SYMBOL_REQUIREMENTS["module_kset"].alternatives[0]
+        assert isinstance(descriptor, NamedDescriptor)
+        first = descriptor.as_isf()
+        first["subtype"]["name"] = "clobbered"
+        assert descriptor.as_isf() == {
+            "kind": "pointer",
+            "subtype": {"kind": "struct", "name": "kset"},
+        }
+
+
+class TestShapeDescriptor:
+    """The WI-3 placeholder for symbols whose kernel type is anonymous."""
+
+    def test_tk_core_carries_a_shape_alternative(self) -> None:
+        """tk_core's pre-6.13 answer is its member shape, not a name."""
+        alternatives = SYMBOL_REQUIREMENTS["tk_core"].alternatives
+        shapes = [alt for alt in alternatives if isinstance(alt, ShapeDescriptor)]
+        assert [alt.members for alt in shapes] == [("seq", "timekeeper")]
+
+    def test_shape_is_skipped_by_resolution(self) -> None:
+        """Nothing resolves a shape yet, so a pre-6.13 kernel gets no answer."""
+        assert resolve_symbol_type("tk_core", release=(5, 4)) is None
+
+    def test_shape_only_requirement_has_no_default(self) -> None:
+        """A symbol with no literal spelling contributes nothing to the flat map."""
+        requirement = SymbolRequirement("anon", (shape("a", "b"),))
+        assert requirement.default_descriptor is None
+
+
+class TestResolveSymbolType:
+    """Alternative selection: scope first, then what the profile can define."""
+
+    def test_unknown_symbol_resolves_to_none(self) -> None:
+        """A name the table has never heard of has no answer, not a void one."""
+        assert resolve_symbol_type("not_a_real_symbol") is None
+
+    def test_kernel_range_selects_the_right_width(self) -> None:
+        """kallsyms_num_syms narrowed to `unsigned int` at 5.0."""
+        assert resolve_symbol_type("kallsyms_num_syms", release=(4, 19)) == {
+            "kind": "base",
+            "name": "long unsigned int",
+        }
+        assert resolve_symbol_type("kallsyms_num_syms", release=(5, 4)) == {
+            "kind": "base",
+            "name": "unsigned int",
+        }
+
+    def test_arch_scope_selects_the_right_spelling(self) -> None:
+        """vmemmap_base is an integer on x86_64 and a pointer on aarch64."""
+        assert resolve_symbol_type("vmemmap_base", release=(6, 1), arch=ARCH_X86_64) == {
+            "kind": "base",
+            "name": "long unsigned int",
+        }
+        assert resolve_symbol_type("vmemmap_base", release=(6, 1), arch=ARCH_AARCH64) == {
+            "kind": "pointer",
+            "subtype": {"kind": "base", "name": "void"},
+        }
+
+    def test_sections_filter_falls_through_to_the_next_alternative(self) -> None:
+        """A profile that cannot define `pg_data_t` gets `pglist_data` instead."""
+        sections = {
+            "base_types": {},
+            "user_types": {"pglist_data": {}},
+            "enums": {},
+        }
+        assert resolve_symbol_type("node_data", sections=sections) == {
+            "kind": "array",
+            "count": 0,
+            "subtype": {"kind": "pointer", "subtype": {"kind": "struct", "name": "pglist_data"}},
+        }
+
+    def test_sections_filter_can_exhaust_every_alternative(self) -> None:
+        """No spelling the profile can satisfy means no answer at all."""
+        empty = {"base_types": {}, "user_types": {}, "enums": {}}
+        assert resolve_symbol_type("prb", sections=empty) is None
+
+    def test_result_is_not_shared_between_calls(self) -> None:
+        """Two calls hand out two objects, so one caller cannot poison another."""
+        first = resolve_symbol_type("init_task")
+        second = resolve_symbol_type("init_task")
+        assert first == second
+        assert first is not second
+
+
+class TestApplicableDescriptors:
+    """Scope filtering without a profile — what the corpus permits."""
+
+    def test_lists_every_in_scope_spelling(self) -> None:
+        """node_data's two spellings are both unscoped, so both are permitted."""
+        assert len(applicable_descriptors("node_data", release=(6, 1))) == 2
+
+    def test_excludes_out_of_scope_spellings(self) -> None:
+        """idt_table's 5.10 boundary leaves exactly one spelling per release."""
+        assert len(applicable_descriptors("idt_table", release=(5, 4))) == 1
+        assert len(applicable_descriptors("idt_table", release=(6, 1))) == 1
+
+    def test_unknown_symbol_yields_nothing(self) -> None:
+        """An unknown name permits no spelling rather than raising."""
+        assert applicable_descriptors("not_a_real_symbol") == ()
+
+
+class TestSymbolTable:
+    """Invariants over `SYMBOL_REQUIREMENTS` as a whole."""
+
+    def test_every_row_is_keyed_by_its_own_name(self) -> None:
+        """The mapping key and the requirement's name cannot drift apart."""
+        mismatched = [
+            key for key, requirement in SYMBOL_REQUIREMENTS.items() if key != requirement.name
+        ]
+        assert mismatched == []
+
+    def test_every_descriptor_is_well_formed(self) -> None:
+        """Nothing in the table can produce a reference the grammar cannot parse."""
+        for name, requirement in SYMBOL_REQUIREMENTS.items():
+            for position, alternative in enumerate(requirement.alternatives):
+                if isinstance(alternative, NamedDescriptor):
+                    assert_well_formed(alternative.descriptor, path=f"{name}[{position}]")
+
+    def test_every_descriptor_target_is_nameable(self) -> None:
+        """`descriptor_targets` finds a target for every non-terminal descriptor.
+
+        A descriptor whose walk yields nothing is either a bare ``function`` or
+        a shape the grammar does not recognise; only the former is intended.
+        """
+        for name, requirement in SYMBOL_REQUIREMENTS.items():
+            for alternative in requirement.alternatives:
+                if not isinstance(alternative, NamedDescriptor):
+                    continue
+                targets = descriptor_targets(alternative.descriptor)
+                assert len(targets) <= 1, name
+                for section, target in targets:
+                    assert section in ("base_types", "user_types", "enums")
+                    assert isinstance(target, str) and target
+
+    def test_only_per_cpu_offset_carries_the_cpu_sentinel(self) -> None:
+        """A genuine count of 1 would be silently rewritten to NR_CPUS.
+
+        `ISFGenerator._resolve_cpu_dimensioned_array` matches structurally on
+        ``kind == "array" and count == CPU_COUNT_SENTINEL``, and the sentinel is
+        deliberately 1 so BTF-unaware callers keep today's behaviour. That makes
+        it indistinguishable from a real one-element array, so this fails the
+        moment such an array is added -- whoever adds it has to give the
+        sentinel a distinct value rather than discover the bug through a wrong
+        emitted count.
+        """
+        colliding = sorted(
+            name
+            for name, requirement in SYMBOL_REQUIREMENTS.items()
+            for alternative in requirement.alternatives
+            if isinstance(alternative, NamedDescriptor)
+            and alternative.descriptor.get("kind") == "array"
+            and alternative.descriptor.get("count") == CPU_COUNT_SENTINEL
+        )
+        assert colliding == ["__per_cpu_offset"]
+
+    def test_vol3_required_symbols_are_all_covered(self) -> None:
+        """Every name the profile-viability gate demands can also be typed.
+
+        The two lists answer different questions -- `VOL3_REQUIRED_SYMBOLS` asks
+        whether a name was recovered, this table asks what type it takes -- but
+        a required name with no entry here is emitted as void, which is exactly
+        the failure this work item exists to close.
+        """
+        uncovered = [name for name in VOL3_REQUIRED_SYMBOLS if name not in SYMBOL_REQUIREMENTS]
+        assert uncovered == []
+
+
+class TestDerivedMap:
+    """The flat map `generators.known_symbols` publishes."""
+
+    def test_derivation_takes_the_head_literal_alternative(self) -> None:
+        """The preferred spelling is the first literal one, scope ignored."""
+        derived = derive_symbol_type_map()
+        assert derived["vmemmap_base"] == {"kind": "base", "name": "long unsigned int"}
+        assert derived["kallsyms_num_syms"] == {"kind": "base", "name": "unsigned int"}
+
+    def test_shape_only_symbols_are_absent(self) -> None:
+        """A symbol with no literal spelling has no context-free answer."""
+        derived = derive_symbol_type_map()
+        assert "wall_to_monotonic" not in derived
+        assert "wall_to_monotonic" in SYMBOL_REQUIREMENTS
+
+    def test_derivation_is_not_shared_between_calls(self) -> None:
+        """Two derivations share no descriptor object."""
+        first = derive_symbol_type_map()
+        second = derive_symbol_type_map()
+        assert first == second
+        assert first["init_task"] is not second["init_task"]
+
+
+class TestPluginContracts:
+    """Invariants over `PLUGIN_CONTRACTS`."""
+
+    #: Every plugin WI-2 was asked to cover, spelled as the contract keys it.
+    EXPECTED_PLUGINS = (
+        "linux.pslist.PsList",
+        "linux.pstree.PsTree",
+        "linux.psscan.PsScan",
+        "linux.psaux.PsAux",
+        "linux.lsof.Lsof",
+        "linux.elfs.Elfs",
+        "linux.bash.Bash",
+        "linux.lsmod.Lsmod",
+        "linux.check_modules.Check_modules",
+        "linux.hidden_modules.Hidden_modules",
+        "linux.netfilter.Netfilter",
+        "linux.tty_check.tty_check",
+        "linux.check_afinfo.Check_afinfo",
+        "linux.check_syscall.Check_syscall",
+        "linux.check_idt.Check_idt",
+        "linux.keyboard_notifiers.Keyboard_notifiers",
+        "linux.boottime.Boottime",
+        "linux.capabilities.Capabilities",
+        "linux.ip.Addr",
+        "linux.sockstat.Sockstat",
+        "linux.mountinfo.MountInfo",
+        "linux.kmsg.Kmsg",
+        "linux.iomem.IOMem",
+        "linux.ebpf.EBPF",
+        "linux.pidhashtable.PIDHashTable",
+        "linux.tracing.ftrace.CheckFtrace",
+        "linux.tracing.tracepoints.CheckTracepoints",
+        "linux.graphics.fbdev.Fbdev",
+    )
+
+    def test_every_requested_plugin_is_covered(self) -> None:
+        """The 28 plugins WI-2 named all have a contract."""
+        missing = [name for name in self.EXPECTED_PLUGINS if name not in PLUGIN_CONTRACTS]
+        assert missing == []
+
+    def test_the_framework_preconditions_are_contracts_too(self) -> None:
+        """The type-class gate and the automagic layer run before any plugin.
+
+        They are the highest-leverage entries in the file: a profile missing
+        one of the 23 mandatory types fails at symbol-table construction, so
+        every plugin fails at once rather than one.
+        """
+        gate = PLUGIN_CONTRACTS["volatility3.LinuxKernelIntermedSymbols"]
+        required = [requirement.name for requirement in gate.types if not requirement.optional]
+        assert len(required) == 23
+        assert "hlist_head" in required
+        assert "idr" in required
+
+    def test_every_contract_is_keyed_by_its_own_plugin(self) -> None:
+        """The mapping key and the contract's plugin cannot drift apart."""
+        mismatched = [key for key, c in PLUGIN_CONTRACTS.items() if key != c.plugin]
+        assert mismatched == []
+
+    def test_every_named_symbol_has_a_requirement(self) -> None:
+        """No contract names a symbol the typing table has never heard of."""
+        assert sorted(contract_symbol_names() - set(SYMBOL_REQUIREMENTS)) == []
+
+    def test_every_type_requirement_names_something(self) -> None:
+        """A requirement with no alternatives could never be satisfied."""
+        for contract in PLUGIN_CONTRACTS.values():
+            for requirement in contract.types:
+                assert requirement.alternatives, contract.plugin
+                assert requirement.name == requirement.alternatives[0]
+
+    def test_alternative_groups_read_as_answers(self) -> None:
+        """`constants.group_is_answered` reads a contract group unchanged.
+
+        The group shape is deliberately the same as
+        `constants.SYMBOL_ALTERNATIVE_GROUPS`, so the project keeps one
+        definition of "answered" rather than two.
+        """
+        contract = PLUGIN_CONTRACTS["linux.hidden_modules.Hidden_modules"]
+        group = contract.symbol_alternatives[0]
+        assert group_is_answered(group, {"mod_tree"})
+        assert group_is_answered(group, {"module_addr_min", "module_addr_max"})
+        assert not group_is_answered(group, {"module_addr_min"})
+
+    def test_all_symbol_names_spans_every_field(self) -> None:
+        """Hard, optional and alternative names are all reachable in one set."""
+        contract = PLUGIN_CONTRACTS["linux.kmsg.Kmsg"]
+        names = contract.all_symbol_names
+        assert {"log_buf", "log_buf_len", "prb", "log_first_idx", "clear_idx"} <= names
+
+
+class TestFactories:
+    """The three shorthands the table is written with."""
+
+    def test_named_applies_the_scope_it_is_given(self) -> None:
+        """``since``/``until``/``arches`` land on the descriptor's own scope."""
+        descriptor = named(
+            {"kind": "base", "name": "int"},
+            since=(5, 0),
+            until=(6, 0),
+            arches=frozenset({ARCH_X86_64}),
+        )
+        assert descriptor.kernel_range == KernelRange((5, 0), (6, 0))
+        assert descriptor.arch_scope == frozenset({ARCH_X86_64})
+
+    def test_shape_collects_its_members_in_order(self) -> None:
+        """Member order is preserved: it is how a shape is matched."""
+        assert shape("seq", "timekeeper").members == ("seq", "timekeeper")
+
+    def test_user_type_treats_extra_names_as_alternatives(self) -> None:
+        """The first name is preferred; the rest are interchangeable spellings."""
+        requirement = user_type("kernel_cap_t", "kernel_cap_struct", members=("val",))
+        assert requirement.name == "kernel_cap_t"
+        assert requirement.alternatives == ("kernel_cap_t", "kernel_cap_struct")

@@ -17,20 +17,33 @@ from pathlib import Path
 
 import pytest
 from run_plugin_coverage import (
-    _STATUS_CELLS,
+    ARM64_VOL3_PATH,
+    PATH_VOL_LABEL,
+    PLUGINS,
     STDERR_EXCERPT_CHARS,
+    X86_64_VOL3_PATH,
+    _STATUS_CELLS,
     DumpResult,
     PluginRun,
     PluginStatus,
     _clear_vol3_cache,
+    _short_plugin_name,
     _status_cell,
     _vol3_cache_dirs,
     _write_stderr_sidecar,
     classify_failure,
+    contract_plugins,
+    coverage_counts,
     discover_dumps,
+    discover_ground_truth,
     emit_failure_inventory,
+    emit_latex_table,
     evaluate_dump,
+    gt_agreement,
+    normalise_vol3_override,
+    resolve_vol3_path,
     summarise_failures,
+    vol3_label,
 )
 
 from tests.conftest import isf_file
@@ -180,7 +193,8 @@ def test_stack_failure_renders_distinctly_from_a_crash() -> None:
 
 
 def test_ok_cell_shows_the_row_count() -> None:
-    assert _status_cell(_run("ok", row_count=102)) == "102"
+    r"""Wrapped in ``\num{}``: the house style puts every table number in siunitx."""
+    assert _status_cell(_run("ok", row_count=102)) == r"\num{102}"
 
 
 # --- failure inventory ------------------------------------------------------
@@ -444,3 +458,348 @@ def test_clear_is_silent_when_no_cache_exists(
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
 
     _clear_vol3_cache()
+
+
+# --- Contract-derived plugin set --------------------------------------------
+#
+# The harness measured eight plugins while `vol3_contract` described thirty.
+# Deriving the list means a plugin gaining a contract gains a column.
+
+
+def test_plugins_come_from_the_vol3_contract() -> None:
+    from pakunoda.core.vol3_contract import PLUGIN_CONTRACTS
+
+    assert set(PLUGINS) <= set(PLUGIN_CONTRACTS)
+    assert contract_plugins() == PLUGINS
+
+
+def test_framework_pseudo_contracts_are_not_columns() -> None:
+    """`LinuxKernelIntermedSymbols` and `LinuxStacker` are not runnable plugins."""
+    assert not [p for p in PLUGINS if p.startswith("volatility3.")]
+    assert all(p.startswith("linux.") for p in PLUGINS)
+
+
+def test_the_historical_eight_plugins_are_still_measured() -> None:
+    """Extending the set must not silently drop a column the paper already cites."""
+    historical = {
+        "linux.pslist.PsList", "linux.pstree.PsTree", "linux.lsmod.Lsmod",
+        "linux.bash.Bash", "linux.sockstat.Sockstat", "linux.mountinfo.MountInfo",
+        "linux.lsof.Lsof", "linux.check_modules.Check_modules",
+    }
+    assert historical <= set(PLUGINS)
+
+
+def test_subpackaged_plugins_get_distinct_column_headers() -> None:
+    """Both `linux.tracing` plugins had the same header under the old rule."""
+    assert _short_plugin_name("linux.tracing.ftrace.CheckFtrace") == "tracing.ftrace"
+    assert (
+        _short_plugin_name("linux.tracing.tracepoints.CheckTracepoints")
+        == "tracing.tracepoints"
+    )
+    assert len({_short_plugin_name(p) for p in PLUGINS}) == len(PLUGINS)
+
+
+# --- producer_gate / plugin_absent ------------------------------------------
+
+#: `hidden_modules` on a Pakunoda profile. Volatility's CLI wraps it as a
+#: symbol-related issue even though no symbol was ever consulted.
+HIDDEN_MODULES_PRODUCER_GATE = """Volatility experienced a symbol-related issue:
+Invalid symbol table, please ensure the ISF table produced by dwarf2json was \
+created with version 0.8.0 or later
+
+No further results will be produced"""
+
+#: `kmsg`'s older wording, gating on a different version.
+KMSG_PRODUCER_GATE = (
+    "Invalid symbol table, please ensure the ISF table produced by dwarf2json "
+    "was produced using a version > 0.4.1"
+)
+
+#: argparse in the ARM64 fork, which ships no `linux.boottime`.
+BOOTTIME_ABSENT = (
+    "volatility: error: argument plugin: invalid choice linux.boottime.Boottime "
+    "(choose from banners.Banners, linux.bash.Bash, linux.pslist.PsList)"
+)
+
+
+def test_producer_gate_is_not_reported_as_a_profile_defect() -> None:
+    """The gate reads producer metadata, never a symbol, so it is its own class."""
+    assert classify_failure(HIDDEN_MODULES_PRODUCER_GATE) == (
+        "producer_gate",
+        "dwarf2json >= 0.8.0",
+    )
+
+
+def test_producer_gate_records_the_version_each_plugin_demands() -> None:
+    assert classify_failure(KMSG_PRODUCER_GATE) == (
+        "producer_gate",
+        "dwarf2json >= 0.4.1",
+    )
+
+
+def test_an_absent_plugin_is_a_property_of_the_checkout() -> None:
+    """The ARM64 fork ships half the contract's plugins; that is not an ISF defect."""
+    status, cause = classify_failure(BOOTTIME_ABSENT)
+    assert status == "plugin_absent"
+    assert "checkout" in cause
+
+
+def test_absent_plugin_wins_over_every_other_marker() -> None:
+    """No plugin ran, so nothing downstream can have failed."""
+    combined = SOCKSTAT_UNKNOWN_SYMBOL + "\n" + BOOTTIME_ABSENT
+    assert classify_failure(combined)[0] == "plugin_absent"
+
+
+def test_absent_plugins_leave_the_coverage_denominator() -> None:
+    """Scoring them as failures charges a fork's age to the reconstruction."""
+    results = [_result(
+        "arm64-dump",
+        _run("ok", row_count=7),
+        _run("plugin_absent", plugin="linux.boottime.Boottime"),
+    )]
+
+    assert coverage_counts(results) == (1, 1, 1)
+
+
+def test_new_classes_render_distinctly_in_the_table() -> None:
+    cells = {
+        _status_cell(_run(status))
+        for status in ("crash", "stack_fail", "producer_gate", "plugin_absent")
+    }
+    assert len(cells) == 4
+
+
+# --- Vol3 checkout selection -------------------------------------------------
+
+
+@pytest.mark.parametrize("arch", ["arm64", "aarch64"])
+def test_both_aarch64_spellings_select_the_arm64_checkout(arch: str) -> None:
+    """One corpus dump is labelled `aarch64`; matching only `arm64` sent it to
+    the x86_64 checkout, which has no AArch64 translation layer at all."""
+    resolved = resolve_vol3_path(arch)
+    if resolved is None:
+        pytest.skip("no Vol3 checkout available on this machine")
+    assert resolved == ARM64_VOL3_PATH
+
+
+def test_an_override_replaces_the_per_architecture_default() -> None:
+    override = Path("/checkouts/volatility3-working_but_old/vol.py")
+    assert resolve_vol3_path("arm64", override) == override
+    assert resolve_vol3_path("x86_64", override) == override
+
+
+def test_the_checkout_label_names_the_directory_holding_vol_py() -> None:
+    assert vol3_label(Path("/c/volatility3-working_but_old/vol.py")) == (
+        "volatility3-working_but_old"
+    )
+    assert vol3_label(None) == PATH_VOL_LABEL
+    assert vol3_label(X86_64_VOL3_PATH) != vol3_label(ARM64_VOL3_PATH)
+
+
+def test_an_override_may_name_the_checkout_directory(tmp_path: Path) -> None:
+    checkout = tmp_path / "volatility3-fork"
+    checkout.mkdir()
+    assert normalise_vol3_override(checkout) == checkout / "vol.py"
+
+
+def test_an_override_may_name_vol_py_directly(tmp_path: Path) -> None:
+    vol_py = tmp_path / "vol.py"
+    vol_py.write_text("", encoding="utf-8")
+    assert normalise_vol3_override(vol_py) == vol_py
+
+
+def test_evaluate_dump_records_the_checkout_that_measured_it(
+    tmp_path: Path,
+) -> None:
+    """A row's numbers are only reproducible alongside the checkout behind them."""
+    _seed_dump(tmp_path, "attributed-dump")
+    entry = discover_dumps(tmp_path)[0]
+    override = tmp_path / "volatility3-fork" / "vol.py"
+
+    result = evaluate_dump(entry, [], timeout=1, vol3_override=override)
+
+    assert result.vol3_path == str(override)
+
+
+# --- Ground-truth pairing ----------------------------------------------------
+#
+# "Identical to ground truth" is a far stronger claim than "did not crash", so
+# the reference arm has to actually be ground truth. Both gates read the file's
+# contents: two donor-path outputs carry a donor's whole `dwarf2json` producer
+# block, and one `.gt.isf.json` is an aarch64 profile with an x86-looking name.
+
+_AARCH64_SYMBOLS = {"kimage_voffset": {"address": 1}}
+_X86_64_SYMBOLS = {"phys_base": {"address": 1}}
+
+
+def _seed_gt_isf(
+    directory: Path,
+    stem: str,
+    *,
+    producer: dict[str, object] | None = None,
+    symbols: dict[str, object] | None = None,
+) -> Path:
+    path = directory / f"{stem}.gt.isf.json"
+    path.write_text(
+        json.dumps({
+            "metadata": {"producer": producer or {"name": "dwarf2json"}},
+            "symbols": symbols if symbols is not None else _X86_64_SYMBOLS,
+        }),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_verified_dwarf2json_profile_is_accepted(tmp_path: Path) -> None:
+    _seed_dump(tmp_path, "paired")
+    _seed_gt_isf(tmp_path, "paired")
+
+    accepted = discover_ground_truth(tmp_path, discover_dumps(tmp_path))
+
+    assert [e.dump_id for e in accepted] == ["paired"]
+    assert accepted[0].isf_path.name == "paired.gt.isf.json"
+
+
+def test_a_donor_path_output_is_not_ground_truth(tmp_path: Path) -> None:
+    """`producer.name == "dwarf2json"` is inherited, so it cannot be the test."""
+    _seed_dump(tmp_path, "donor-output")
+    _seed_gt_isf(
+        tmp_path, "donor-output",
+        producer={"name": "dwarf2json", "donor_profile": "ubuntu-18.04"},
+    )
+
+    assert discover_ground_truth(tmp_path, discover_dumps(tmp_path)) == []
+
+
+def test_an_architecture_mismatch_is_refused(tmp_path: Path) -> None:
+    """One `.gt.isf.json` is aarch64 despite an x86-looking filename."""
+    _seed_dump(tmp_path, "mislabelled", arch="x86_64")
+    _seed_gt_isf(tmp_path, "mislabelled", symbols=_AARCH64_SYMBOLS)
+
+    assert discover_ground_truth(tmp_path, discover_dumps(tmp_path)) == []
+
+
+def test_the_two_aarch64_spellings_are_not_a_mismatch(tmp_path: Path) -> None:
+    """The meta says `arm64`, the profile's symbols say `aarch64`; same machine."""
+    _seed_dump(tmp_path, "arm-dump", arch="arm64")
+    _seed_gt_isf(tmp_path, "arm-dump", symbols=_AARCH64_SYMBOLS)
+
+    assert len(discover_ground_truth(tmp_path, discover_dumps(tmp_path))) == 1
+
+
+def test_a_dump_with_no_ground_truth_is_simply_absent(tmp_path: Path) -> None:
+    _seed_dump(tmp_path, "unpaired")
+
+    assert discover_ground_truth(tmp_path, discover_dumps(tmp_path)) == []
+
+
+# --- Ground-truth column -----------------------------------------------------
+
+
+class _Cell:
+    def __init__(self, verdict: str) -> None:
+        self.verdict = verdict
+
+
+class _Comparison:
+    def __init__(self, dump_id: str, verdicts: list[str]) -> None:
+        self.dump_id = dump_id
+        self.cells = tuple(_Cell(v) for v in verdicts)
+
+
+def test_agreement_counts_cells_where_both_arms_reached_the_same_verdict() -> None:
+    """A cell dwarf2json also fails is a Vol3 limitation, not an ISF defect."""
+    comparisons = [
+        _Comparison("arm64-dump", ["both_ok", "both_fail", "pak_only", "gt_only"]),
+    ]
+
+    assert gt_agreement(comparisons) == {"arm64-dump": (2, 4)}
+
+
+def test_the_table_gains_a_ground_truth_column_only_when_one_was_measured() -> None:
+    results = [_result("d", _run("ok", row_count=42))]
+    plugins = ["linux.sockstat.Sockstat"]
+
+    without = emit_latex_table(results, plugins)
+    with_gt = emit_latex_table(results, plugins, {"d": (31, 31)})
+
+    assert r"\textbf{vs GT}" not in without
+    assert r"\textbf{vs GT}" in with_gt
+    assert r"\num{31}/\num{31}" in with_gt
+
+
+def test_a_dump_without_ground_truth_reads_n_a_not_zero() -> None:
+    """A missing reference is not a disagreement and must not score as one."""
+    table = emit_latex_table(
+        [_result("paired", _run("ok", row_count=1)),
+         _result("unpaired", _run("ok", row_count=1))],
+        ["linux.sockstat.Sockstat"],
+        {"paired": (8, 8)},
+    )
+
+    assert r"unpaired & \num{1} & \textit{n/a}" in table
+
+
+def test_the_table_uses_booktabs_without_vertical_rules() -> None:
+    table = emit_latex_table([_result("d", _run("ok", row_count=1))],
+                             ["linux.sockstat.Sockstat"])
+
+    assert r"\toprule" in table and r"\bottomrule" in table
+    assert r"\label{tab:plugin-coverage}" in table
+    assert "|" not in table.split(r"\begin{tabular}")[1].split("}")[0]
+
+
+def test_absent_plugins_leave_the_per_plugin_summary_denominator() -> None:
+    """A plugin no checkout ships reads 0/0, never 0/N."""
+    table = emit_latex_table(
+        [_result("d", _run("plugin_absent", plugin="linux.boottime.Boottime"))],
+        ["linux.boottime.Boottime"],
+    )
+
+    assert r"\num{0}/\num{0}" in table
+
+
+def test_a_custom_ground_truth_suffix_is_honoured(tmp_path: Path) -> None:
+    """`--gt-isf-suffix` selects the file; the content gates still decide.
+
+    The provenance helper enforces its own `.gt.isf.json` filename unless told
+    the caller chose the file explicitly, which silently rejected every
+    candidate under any other suffix and blamed it on provenance.
+    """
+    _seed_dump(tmp_path, "custom-suffix")
+    (tmp_path / "custom-suffix.vendor.isf.json").write_text(
+        json.dumps({
+            "metadata": {"producer": {"name": "dwarf2json"}},
+            "symbols": _X86_64_SYMBOLS,
+        }),
+        encoding="utf-8",
+    )
+
+    accepted = discover_ground_truth(
+        tmp_path, discover_dumps(tmp_path), isf_suffix=".vendor.isf.json",
+    )
+
+    assert [e.isf_path.name for e in accepted] == ["custom-suffix.vendor.isf.json"]
+
+
+def test_a_custom_suffix_does_not_waive_the_provenance_gate(tmp_path: Path) -> None:
+    """Naming a file says where it is, not what produced it."""
+    _seed_dump(tmp_path, "custom-donor")
+    (tmp_path / "custom-donor.vendor.isf.json").write_text(
+        json.dumps({
+            "metadata": {
+                "producer": {"name": "dwarf2json", "profile_mode": "donor"},
+            },
+            "symbols": _X86_64_SYMBOLS,
+        }),
+        encoding="utf-8",
+    )
+
+    assert discover_ground_truth(
+        tmp_path, discover_dumps(tmp_path), isf_suffix=".vendor.isf.json",
+    ) == []
+
+
+def test_a_two_component_plugin_path_keeps_its_short_name() -> None:
+    """`banners.Banners` shortens to `banners`, not to the whole dotted path."""
+    assert _short_plugin_name("banners.Banners") == "banners"

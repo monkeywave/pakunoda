@@ -21,8 +21,15 @@ import click
 from pakunoda import __version__
 from pakunoda.arch.registry import list_archs
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.constants import PAKUNODA_PROVENANCE_KEY
 from pakunoda.core.dump_viability import DumpViability
-from pakunoda.generators.isf_validator import validate_isf
+from pakunoda.generators.isf_validator import (
+    PluginReadiness,
+    Verdict,
+    plugin_readiness,
+    readiness_summary,
+    validate_isf,
+)
 from pakunoda.pipeline import Pipeline, PipelineResult
 
 
@@ -67,6 +74,100 @@ def _echo_detected_arch(arch: str, result: PipelineResult) -> None:
     """
     if arch == "auto" and result.architecture:
         click.echo(f"Detected arch: {result.architecture.name}", err=True)
+
+
+#: How many missing items a compact readiness row names before it elides the
+#: rest. One is enough to act on -- the user's next step is the same whether a
+#: plugin wants one type or nine -- and ``-v`` prints all of them.
+_READINESS_ITEMS_SHOWN = 1
+
+#: The verdicts a compact listing prints. READY needs no action and
+#: NOT_APPLICABLE cannot be acted on -- the plugin does not exist on this
+#: kernel or this architecture -- so both are left to ``-v``.
+_ACTIONABLE_VERDICTS = frozenset({Verdict.DEGRADED, Verdict.BROKEN})
+
+
+def _readiness_payload(isf: dict[str, object]) -> dict[str, object]:
+    """The ``--json`` shape: the counts, then a row per plugin."""
+    reports = plugin_readiness(isf)
+    return {
+        "summary": readiness_summary(reports),
+        "plugins": [report.as_dict() for report in reports],
+    }
+
+
+def _echo_verbose_row(report: PluginReadiness, *, err: bool) -> None:
+    """One plugin's verdict with every item behind it spelled out.
+
+    The reason line appears only on a NOT_APPLICABLE row, which carries no
+    missing items by construction: it is the one verdict whose explanation
+    cannot be read off the gaps listed beneath it.
+    """
+    click.echo(f"  {report.verdict.value.upper():<14} {report.plugin}", err=err)
+    if report.reason:
+        click.echo(f"      (not applicable) {report.reason}", err=err)
+    for item in report.missing:
+        click.echo(f"      {item}", err=err)
+    for note in report.indeterminate:
+        click.echo(f"      (not checked) {note}", err=err)
+
+
+def _echo_compact_row(report: PluginReadiness, *, width: int, err: bool) -> None:
+    """One actionable plugin, its verdict, and the first item it wants."""
+    named = report.missing[:_READINESS_ITEMS_SHOWN]
+    head = ", ".join(str(item) for item in named)
+    elided = len(report.missing) - len(named)
+    if elided > 0:
+        head += f" (+{elided} more)"
+    verdict = report.verdict.value.upper()
+    click.echo(f"  {verdict:<9} {report.plugin:<{width}}  {head}", err=err)
+
+
+def _echo_readiness_rows(
+    reports: tuple[PluginReadiness, ...], *, verbose: bool, err: bool
+) -> None:
+    """One line per plugin worth mentioning, widest-name-aligned.
+
+    NOT_APPLICABLE rows are absent from the compact listing on purpose: a
+    plugin that cannot exist on this kernel is not something the user can act
+    on, and it carries no missing items to print beside its name. ``-v`` lists
+    it with the reason it is out of scope.
+    """
+    if verbose:
+        for report in reports:
+            _echo_verbose_row(report, err=err)
+        return
+    actionable = [report for report in reports if report.verdict in _ACTIONABLE_VERDICTS]
+    if not actionable:
+        return
+    width = max(len(report.plugin) for report in actionable)
+    for report in actionable:
+        _echo_compact_row(report, width=width, err=err)
+
+
+def _echo_plugin_readiness(isf: dict[str, object], *, verbose: bool, err: bool) -> None:
+    """Say which Volatility plugins this profile will run, and why not.
+
+    Printed at the end of a run because it is the question the user came with:
+    until this existed, an unusable profile announced itself as
+    ``AttributeError: Unable to find addr_min for type Void`` inside Volatility,
+    with nothing pointing back at the symbol that was never typed.
+
+    Compact by default -- the READY plugins are the ones needing no action --
+    and every missing item under ``-v``.
+    """
+    reports = plugin_readiness(isf)
+    summary = readiness_summary(reports)
+    click.echo(
+        f"\nPlugin readiness: {summary['ready']} ready, "
+        f"{summary['degraded']} degraded, {summary['broken']} broken, "
+        f"{summary['not_applicable']} n/a "
+        f"(of {len(reports)} Volatility 3 plugins)",
+        err=err,
+    )
+    _echo_readiness_rows(reports, verbose=verbose, err=err)
+    if not verbose and summary["ready"] < len(reports):
+        click.echo("  Re-run with -v for the full per-item detail.", err=err)
 
 
 def _setup_logging(verbose: bool, debug: bool = False) -> None:
@@ -265,6 +366,9 @@ def extract(
                 # concluded. Consumers previously had to infer the path by
                 # string-matching warning prose.
                 "metadata": result.metadata,
+                # Per-plugin verdicts, so a consumer can gate on the plugin it
+                # is about to run rather than on the profile as a whole.
+                "plugin_readiness": _readiness_payload(result.isf_json),
             }
             click.echo(json.dumps(info, indent=2, default=str))
         elif not quiet:
@@ -284,6 +388,8 @@ def extract(
                 click.echo(f"  Warning: {w}", err=True)
             total = result.timings.get("total", 0)
             click.echo(f"  Time: {total:.2f}s", err=True)
+
+            _echo_plugin_readiness(result.isf_json, verbose=verbose, err=True)
 
             # Shell-quoted: these lines exist to be pasted, and a dump kept
             # under a path with a space in it produced two commands that
@@ -505,7 +611,11 @@ def info(isf_path: Path, json_output: bool) -> None:
         click.echo(f"ISF: {isf_path}")
         click.echo(f"  Format: {metadata.get('format', 'unknown')}")
         producer = metadata.get("producer", {})
-        click.echo(f"  Producer: {producer.get('name', '?')} v{producer.get('version', '?')}")
+        # Prefer Pakunoda's nested identity: the outer name is the
+        # `VOL3_PRODUCER_NAME` compatibility identity on everything we emit,
+        # so printing it would report `dwarf2json` for our own output.
+        identity = producer.get(PAKUNODA_PROVENANCE_KEY) or producer
+        click.echo(f"  Producer: {identity.get('name', '?')} v{identity.get('version', '?')}")
         click.echo(f"  Base types: {len(base_types)}")
         click.echo(f"  Structs: {structs}")
         click.echo(f"  Unions: {unions}")
@@ -528,7 +638,9 @@ def info(isf_path: Path, json_output: bool) -> None:
 @click.argument("isf_path", type=click.Path(exists=True, path_type=Path))
 @click.option("--json", "json_output", is_flag=True)
 @click.option("--strict", is_flag=True, help="Treat warnings as errors")
-def validate(isf_path: Path, json_output: bool, strict: bool) -> None:
+@click.option("-v", "--verbose", is_flag=True,
+              help="Name every missing item behind each plugin verdict")
+def validate(isf_path: Path, json_output: bool, strict: bool, verbose: bool) -> None:
     """Validate an ISF JSON file for Volatility 3 compatibility."""
     with open(isf_path) as f:
         isf = json.load(f)
@@ -540,6 +652,7 @@ def validate(isf_path: Path, json_output: bool, strict: bool) -> None:
             "valid": result.is_valid,
             "errors": result.errors,
             "warnings": result.warnings,
+            "plugin_readiness": _readiness_payload(isf),
         }, indent=2))
     else:
         if result.is_valid and not result.warnings:
@@ -552,6 +665,9 @@ def validate(isf_path: Path, json_output: bool, strict: bool) -> None:
             click.echo(f"Invalid: {isf_path}")
             for e in result.errors:
                 click.echo(f"  Error: {e}")
+        # A schema-valid profile can still be unusable by half the plugin set,
+        # which is precisely the case `validate` used to report as "Valid".
+        _echo_plugin_readiness(isf, verbose=verbose, err=False)
 
     if not result.is_valid:
         sys.exit(2)

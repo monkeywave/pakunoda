@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-from pakunoda import __version__
 from pakunoda.arch.base import ArchDefinition, Endianness
 from pakunoda.arch.detection import detect_arch_from_banner
 from pakunoda.arch.registry import get_arch, list_archs
@@ -40,10 +39,12 @@ from pakunoda.core.type_store import TypeStore
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts, select_vmcoreinfo
 from pakunoda.core.constants import (
     MAX_BANNER_HINTS_PER_VERSION,
-    PRODUCER_NAME,
+    PAKUNODA_PROVENANCE_KEY,
     PROFILE_MODE_KEY,
     PROFILE_MODE_RECONSTRUCTED,
     PROFILE_MODE_SELECTED,
+    pakunoda_provenance,
+    producer_metadata,
 )
 from pakunoda.core.deshift import (
     apply_report,
@@ -241,7 +242,8 @@ SYMBOL_ALIASES_KEY = "symbol_aliases"
 # read them without importing this module back. Kept importable from here
 # because that is where every existing caller looks for them.
 
-#: ``metadata.producer`` key holding the donor's identity and original producer.
+#: Key inside the `PAKUNODA_PROVENANCE_KEY` block holding the donor's identity
+#: and its original producer.
 DONOR_PROVENANCE_KEY = "donor_profile"
 
 
@@ -306,21 +308,39 @@ def stamp_selected_donor_provenance(
     A donor profile arrives carrying its own ``metadata.producer`` -- usually
     dwarf2json -- and emitting it untouched leaves the run unauditable: no
     downstream gate can tell a Pakunoda selection from a human copying a
-    dwarf2json file into the corpus. Pakunoda therefore takes the producer slot,
-    names the donor file and its sha256, and nests the donor's original producer
-    beneath rather than discarding it.
+    dwarf2json file into the corpus. Pakunoda therefore names the donor file and
+    its sha256, and nests all of that, plus its own identity and mode, under
+    `PAKUNODA_PROVENANCE_KEY`.
+
+    The donor's own producer block is left standing in the outer slot rather
+    than displaced, which is the opposite of what this function used to do. A
+    genuine dwarf2json block already satisfies the producer-name gate several
+    Vol3 plugins apply (see `VOL3_PRODUCER_NAME`), so overwriting it with our
+    own name was what broke `linux.malware.hidden_modules` on selected donors.
+    A copy of it is still nested beneath `DONOR_PROVENANCE_KEY`, because that
+    is where `isf_validator` attributes inherited dangles from and the nesting
+    must survive a donor that carried no producer block at all.
     """
     metadata = isf.setdefault("metadata", {})
     provenance = _donor_provenance(result)
     donor_producer = metadata.get("producer")
     if donor_producer is not None:
-        provenance["producer"] = donor_producer
-    metadata["producer"] = {
-        "name": PRODUCER_NAME,
-        "version": __version__,
-        PROFILE_MODE_KEY: PROFILE_MODE_SELECTED,
-        DONOR_PROVENANCE_KEY: provenance,
-    }
+        # A copy, not the object itself: the nested record must stay the
+        # donor's block as it arrived, and the outer one is about to gain our
+        # own nested provenance.
+        provenance["producer"] = (
+            dict(donor_producer) if isinstance(donor_producer, dict) else donor_producer
+        )
+    if not isinstance(donor_producer, dict):
+        # A donor with no usable producer block would otherwise emit an ISF
+        # that fails the Vol3 producer gate outright, so supply the
+        # compatibility identity in its place.
+        metadata["producer"] = producer_metadata()
+    pakunoda = metadata["producer"].setdefault(
+        PAKUNODA_PROVENANCE_KEY, pakunoda_provenance()
+    )
+    pakunoda[PROFILE_MODE_KEY] = PROFILE_MODE_SELECTED
+    pakunoda[DONOR_PROVENANCE_KEY] = provenance
 
 
 def stamp_reconstructed_provenance(isf: dict[str, Any]) -> None:
@@ -329,9 +349,15 @@ def stamp_reconstructed_provenance(isf: dict[str, Any]) -> None:
     The counterpart of :func:`stamp_selected_donor_provenance`: without it the
     mode key would be present only on the donor path, and its absence would be
     ambiguous between "reconstructed" and "written by an older Pakunoda".
+
+    Both reconstructed legs (BTF and WS8 structural recovery) build their ISF
+    through `TypeStore.to_isf_dict`, so the outer producer block is already
+    `producer_metadata`'s; the ``setdefault`` chain only covers a caller that
+    hands in a bare dict.
     """
-    producer = isf.setdefault("metadata", {}).setdefault("producer", {})
-    producer[PROFILE_MODE_KEY] = PROFILE_MODE_RECONSTRUCTED
+    producer = isf.setdefault("metadata", {}).setdefault("producer", producer_metadata())
+    pakunoda = producer.setdefault(PAKUNODA_PROVENANCE_KEY, pakunoda_provenance())
+    pakunoda[PROFILE_MODE_KEY] = PROFILE_MODE_RECONSTRUCTED
 
 
 def _adopt_gap_symbols(
@@ -1223,6 +1249,7 @@ class Pipeline:
                 arch=arch,
                 symbols=symbols if symbols else None,
                 banner_bytes=result.banner_bytes,
+                kernel_release=result.kernel_version,
             )
             type_store = generator.generate()
             result.type_store = type_store
@@ -1736,6 +1763,7 @@ class Pipeline:
             arch=arch,
             symbols=symbols,
             banner_bytes=result.banner_bytes,
+            kernel_release=result.kernel_version,
         )
         type_store = generator.generate()
         isf_dict = type_store.to_isf_dict()

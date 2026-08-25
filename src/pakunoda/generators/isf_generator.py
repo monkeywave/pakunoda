@@ -4,7 +4,8 @@ Reads BTFTypeTable (internal BTF IR) and kallsyms symbols, and
 writes ISF-shaped data to TypeStore for serialization.
 
 Fixes from prototype:
-- Symbol types use known_symbols.py (not void)
+- Symbol types come from `core.vol3_contract` (not void), resolved against
+  this dump's kernel release, architecture and emitted sections
 - linux_banner gets base64-encoded constant_data
 - RESTRICT and TYPE_TAG handled in qualifier chain
 - Endianness derived from ArchDefinition
@@ -24,7 +25,13 @@ from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.constants import ISF_FORMAT_VERSION, producer_metadata
 from pakunoda.core.isf_descriptors import MAX_RESOLVE_DEPTH, descriptor_resolves
 from pakunoda.core.type_store import TypeStore
-from pakunoda.generators.known_symbols import CPU_COUNT_SENTINEL, get_symbol_type
+from pakunoda.core.version_utils import Release, parse_kernel_version
+from pakunoda.core.vol3_contract import (
+    CPU_COUNT_SENTINEL,
+    ShapeDescriptor,
+    applicable_forms,
+    resolve_symbol_type,
+)
 from pakunoda.parsers.btf.kinds import (
     BTF_INT_BOOL,
     BTF_INT_CHAR,
@@ -61,12 +68,34 @@ class ISFGenerator:
         arch: ArchDefinition,
         symbols: dict[str, int] | None = None,
         banner_bytes: bytes | None = None,
+        kernel_release: str | None = None,
     ) -> None:
+        """``kernel_release`` is the banner's release string, e.g.
+        ``"6.12.0-1-amd64"``.
+
+        It exists so symbol typing can consult `core.vol3_contract` with the
+        release *and* the architecture in hand, which is what lets the
+        contract's scoped alternatives apply: ``kallsyms_num_syms`` narrowed
+        at 5.10, ``idt_table`` changed element type at 5.10, and ``tk_core``
+        stopped being anonymous at 6.13. Parsing is delegated to
+        `core.version_utils.parse_kernel_version`, the project's one version
+        parser.
+
+        Omitting it, or passing something unparseable, is not an error: both
+        land on `version_utils.VERSION_UNAVAILABLE`, which every
+        `KernelRange` contains, so resolution degrades to trying every
+        alternative in declaration order instead of failing.
+        """
         self._btf = btf_table
         self._arch = arch
         self._symbols = symbols or {}
         self._banner_bytes = banner_bytes
+        self._release: Release | None = (
+            parse_kernel_version(kernel_release) if kernel_release else None
+        )
         self._descriptor_cache: dict[int, dict[str, Any]] = {}
+        self._typedef_alias_cache: dict[int, str] | None = None
+        self._shape_cache: dict[tuple[str, ...], str | None] = {}
 
     def generate(self) -> TypeStore:
         """Generate a complete ISF TypeStore."""
@@ -229,6 +258,61 @@ class ISFGenerator:
         "module_sect_attr": "module_sect_attrs",
     }
 
+    def _aggregate_type_names(self) -> set[str]:
+        """Every `user_types` key `_emit_user_types` will create.
+
+        Deduplication there only decides *which* definition wins a name, never
+        whether the key exists, so a single pass over the kinds that own a key
+        reproduces the resulting key set exactly.
+        """
+        names = {
+            t.name or self._anon_type_name(type_id)
+            for type_id, t in enumerate(self._btf.types)
+            if t.kind in (BTFKind.STRUCT, BTFKind.UNION)
+        }
+        names.update(
+            t.name for t in self._btf.types
+            if t.kind == BTFKind.FWD and t.name
+        )
+        return names
+
+    def _compute_typedef_aliases(self) -> dict[int, str]:
+        """Replay `_emit_typedef_user_types`' STRUCT/UNION branch, names only.
+
+        A typedef is skipped for the same two reasons it is skipped there: its
+        name is already taken by a struct, union, forward declaration or an
+        earlier typedef, or the aggregate it resolves to has no entry of its
+        own to copy.
+        """
+        defined = self._aggregate_type_names()
+        aliases: dict[int, str] = {}
+        for type_id, t in enumerate(self._btf.types):
+            if t.kind != BTFKind.TYPEDEF or not t.name or t.name in defined:
+                continue
+            resolved = self._btf.resolve_type(t.type_id)
+            if resolved.kind not in (BTFKind.STRUCT, BTFKind.UNION):
+                continue
+            source_name = resolved.name or self._anon_type_name(resolved.id)
+            if source_name not in defined:
+                continue
+            aliases[type_id] = t.name
+            defined.add(t.name)
+        return aliases
+
+    def _typedef_aliases(self) -> dict[int, str]:
+        """Typedef type_id -> the `user_types` name that typedef will own.
+
+        `_emit_user_types` builds every field descriptor *before*
+        `_emit_typedef_user_types` creates the alias entries, so
+        `_make_type_descriptor` has to know that decision up front: naming a
+        typedef whose entry never materialises leaves a dangling reference,
+        which `isf_validator` reports as an authored error in `reconstructed`
+        mode. Both sides read this one map so the two cannot drift apart.
+        """
+        if self._typedef_alias_cache is None:
+            self._typedef_alias_cache = self._compute_typedef_aliases()
+        return self._typedef_alias_cache
+
     def _emit_typedef_user_types(self, store: TypeStore) -> None:
         """Emit TYPEDEF aliases as separate user_types/enum entries.
 
@@ -237,14 +321,15 @@ class ISFGenerator:
         This matches dwarf2json behavior where both 'atomic' and
         'atomic_t' appear as separate user_types entries.
         """
-        for t in self._btf.types:
+        aliases = self._typedef_aliases()
+        for type_id, t in enumerate(self._btf.types):
             if t.kind != BTFKind.TYPEDEF or not t.name:
                 continue
 
             resolved = self._btf.resolve_type(t.type_id)
 
             if resolved.kind in (BTFKind.STRUCT, BTFKind.UNION):
-                if t.name in store.user_types:
+                if aliases.get(type_id) != t.name:
                     continue
                 resolved_name = resolved.name or self._anon_type_name(resolved.id)
                 source = store.user_types.get(resolved_name)
@@ -347,8 +432,8 @@ class ISFGenerator:
         """Emit symbols from kallsyms with type descriptors.
 
         No symbol leaves here typed against a type this same profile does not
-        define. `known_symbols` is a static, corpus-derived map, so it names
-        types the *dump in hand* need not carry: `printk_ringbuffer` does not
+        define. `core.vol3_contract` is a static, corpus-derived table, so it
+        names types the *dump in hand* need not carry: `printk_ringbuffer` does not
         exist before 5.10, and a partially recovered BTF string section can
         drop any name at all. Emitting such a reference anyway produces a
         profile that Volatility accepts at load time and then fails on inside
@@ -392,25 +477,75 @@ class ISFGenerator:
     ) -> dict[str, Any]:
         """The descriptor to emit for ``name``, guaranteed to resolve.
 
-        Precedence is unchanged where the curated answer holds up: curated
-        first, BTF only when curated says void. The guard adds one fallback
-        step below the curated entry -- BTF's answer, then void -- taken only
-        when the curated type names something this profile does not define.
-        Names of symbols that fell back are appended to ``unresolvable`` for a
-        single aggregated log line; one line per symbol would be up to seven.
+        Precedence is unchanged where the contract has an answer that holds
+        up: contract first, BTF only when the contract offers nothing usable,
+        void last. What changed is how much the contract gets to say. It is
+        asked with this dump's release, architecture and already-emitted
+        sections, so every scoped alternative applies and it hands back the
+        first spelling this profile can actually satisfy -- rather than the
+        one flat corpus-head spelling, which mistypes ``kallsyms_num_syms`` on
+        anything below 5.10 and cannot name ``tk_core`` at all.
+
+        Names of symbols the contract had an applicable answer for and could
+        not satisfy are appended to ``unresolvable`` for a single aggregated
+        log line; one line per symbol would be up to seven.
         """
-        sym_type = get_symbol_type(name)
-        if sym_type == _VOID_TYPE:
-            return self._resolvable_btf_type(name, sections) or sym_type
-
-        if sym_type.get("kind") == "array" and sym_type.get("count") == CPU_COUNT_SENTINEL:
-            sym_type = self._resolve_cpu_dimensioned_array(sym_type)
-
-        if descriptor_resolves(sym_type, sections):
+        sym_type = resolve_symbol_type(
+            name,
+            release=self._release,
+            arch=self._arch.name,
+            sections=sections,
+            shape_resolver=self._resolve_shape,
+        )
+        if sym_type is not None:
+            if sym_type.get("kind") == "array" and sym_type.get("count") == CPU_COUNT_SENTINEL:
+                return self._resolve_cpu_dimensioned_array(sym_type)
             return sym_type
 
-        unresolvable.append(name)
-        return self._resolvable_btf_type(name, sections) or _VOID_TYPE
+        if applicable_forms(name, release=self._release, arch=self._arch.name):
+            unresolvable.append(name)
+        return self._resolvable_btf_type(name, sections) or dict(_VOID_TYPE)
+
+    def _resolve_shape(self, form: ShapeDescriptor) -> dict[str, Any] | None:
+        """The ISF descriptor for the one struct shaped like ``form``.
+
+        A fresh dict every call, for the reason
+        `known_symbols.get_symbol_type` copies: an emitted descriptor is
+        handed to a caller that may rewrite it in place, and two symbols
+        sharing a shape must not become aliases of one object.
+        """
+        name = self._shape_match_name(form.members)
+        return None if name is None else {"kind": "struct", "name": name}
+
+    def _shape_match_name(self, members: tuple[str, ...]) -> str | None:
+        """The `user_types` key of the one struct carrying every named member.
+
+        ``None`` unless the match is unique, because a shape is evidence, not
+        a name: two unrelated structs that both happen to carry ``seq`` and
+        ``timekeeper`` say nothing about which one the symbol points at, and
+        emitting either would be a guess dressed up as a recovered type. The
+        caller degrades to BTF and then to void, which is what the profile
+        looked like before shapes existed.
+
+        Candidates are counted by the name they would be *emitted* under, not
+        by ``type_id``: BTF routinely carries the same anonymous struct twice,
+        and `_anon_type_name` hashes kind, size and every member, so two ids
+        sharing a name are one definition and one unambiguous answer. The
+        result is cached because the search is a full pass over the type
+        table -- 113k entries on a 6.12 x86_64 dump -- and `_emit_symbols`
+        asks once per symbol carrying that shape.
+        """
+        if members in self._shape_cache:
+            return self._shape_cache[members]
+        wanted = frozenset(members)
+        names = {
+            t.name or self._anon_type_name(type_id)
+            for type_id, t in enumerate(self._btf.types)
+            if t.kind == BTFKind.STRUCT and wanted.issubset({m.name for m in t.members})
+        }
+        match = names.pop() if len(names) == 1 else None
+        self._shape_cache[members] = match
+        return match
 
     def _resolvable_btf_type(
         self, name: str, sections: dict[str, Any]
@@ -472,6 +607,26 @@ class ISFGenerator:
             h.update(val_bytes)
         return f"unnamed_{h.hexdigest()[:16]}"
 
+    def _typedef_descriptor(
+        self, type_id: int, target_id: int, depth: int
+    ) -> dict[str, Any]:
+        """The descriptor for a TYPEDEF: its own name, or its target's.
+
+        dwarf2json keeps the typedef edge wherever the typedef names an
+        aggregate -- `task_struct.alloc_lock` is `spinlock_t`, not `spinlock`,
+        even though both exist as user_types -- because Volatility binds its
+        extension classes (`kernel_cap_t`, `cpumask_t`, ...) by ISF type name.
+        Chasing through would leave those classes unbound. Typedefs over
+        scalars, pointers, arrays and enums are chased through as before,
+        matching dwarf2json there too: `task_struct.pid` is plain `int`.
+        """
+        alias = self._typedef_aliases().get(type_id)
+        if alias is None:
+            return self._make_type_descriptor(target_id, depth + 1)
+        resolved = self._btf.resolve_type(target_id)
+        kind = "struct" if resolved.kind == BTFKind.STRUCT else "union"
+        return {"kind": kind, "name": alias}
+
     def _make_type_descriptor(
         self, type_id: int, depth: int = 0
     ) -> dict[str, Any]:
@@ -488,7 +643,12 @@ class ISFGenerator:
         t = self._btf[type_id]
 
         # Resolve qualifiers
-        if t.kind in (BTFKind.TYPEDEF, BTFKind.VOLATILE, BTFKind.CONST,
+        if t.kind == BTFKind.TYPEDEF:
+            result = self._typedef_descriptor(type_id, t.type_id, depth)
+            self._descriptor_cache[type_id] = result
+            return result
+
+        if t.kind in (BTFKind.VOLATILE, BTFKind.CONST,
                        BTFKind.RESTRICT, BTFKind.TYPE_TAG):
             result = self._make_type_descriptor(t.type_id, depth + 1)
             self._descriptor_cache[type_id] = result

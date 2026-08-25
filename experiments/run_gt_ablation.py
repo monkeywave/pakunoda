@@ -56,21 +56,17 @@ from coverage_staleness import (
     audit_to_dict,
     format_staleness_report,
 )
+from run_plugin_coverage import PLUGINS as _COVERAGE_PLUGINS
+from run_plugin_coverage import _short_plugin_name
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
-PLUGINS: list[str] = [
-    "linux.pslist.PsList",
-    "linux.pstree.PsTree",
-    "linux.lsmod.Lsmod",
-    "linux.bash.Bash",
-    "linux.sockstat.Sockstat",
-    "linux.mountinfo.MountInfo",
-    "linux.lsof.Lsof",
-    "linux.check_modules.Check_modules",
-]
+#: Re-exported rather than restated. Both arms are measured by
+#: ``run_plugin_coverage``, so a second list here compared eight columns of a
+#: thirty-column measurement and silently dropped the rest.
+PLUGINS: list[str] = _COVERAGE_PLUGINS
 
 CellVerdict = Literal["both_ok", "both_fail", "pak_only", "gt_only"]
 
@@ -330,9 +326,12 @@ def compute_summary(comparisons: list[DumpComparison]) -> AblationSummary:
 
 
 def _short_plugin(plugin: str) -> str:
-    """'linux.pslist.PsList' -> 'pslist'."""
-    parts = plugin.split(".")
-    return parts[1] if len(parts) >= 2 else plugin
+    """'linux.pslist.PsList' -> 'pslist'.
+
+    Shared with ``run_plugin_coverage`` so the two tables cannot disagree about
+    a column's name; see that function for why the middle components matter.
+    """
+    return _short_plugin_name(plugin)
 
 
 def _verdict_cell(cell: CellComparison) -> str:
@@ -625,6 +624,7 @@ def run_coverage_arm(
     dumps_dir: Path,
     output_dir: Path,
     timeout: int,
+    verify_ground_truth: bool = False,
 ) -> dict[str, Any]:
     """Run one coverage arm from scratch, persisting everything it observed.
 
@@ -638,12 +638,18 @@ def run_coverage_arm(
         isf_suffix: ``.gt.isf.json`` for ground truth, ``.isf.json`` for the
             reconstruction arm. Passed on to ``evaluate_dump`` so the arm records
             the suffix it actually requested rather than that parameter's default.
+        verify_ground_truth: Gate the discovered profiles on provenance and
+            architecture before measuring them. On for the ground-truth arm: a
+            donor-path output carries its donor's whole ``dwarf2json`` producer
+            block, and one corpus profile is aarch64 despite an x86-looking
+            filename, so an ungated reference arm compares against the wrong
+            thing while claiming to be the reference.
     """
     from run_plugin_coverage import (
-        PLUGINS as _PLUGINS,
         _clear_vol3_cache,
         discover_dumps,
-        evaluate_dump,
+        discover_ground_truth,
+        evaluate_corpus,
         results_to_dict as coverage_to_dict,
     )
 
@@ -653,20 +659,22 @@ def run_coverage_arm(
     _clear_vol3_cache()
 
     print(f"Running {label} ISF evaluation ...", file=sys.stderr)
-    entries = discover_dumps(dumps_dir, isf_suffix=isf_suffix)
-    stderr_dir = output_dir / f"stderr_{label}"
-    results = []
-    for entry in entries:
-        print(f"\n[{label}] {entry.dump_id} ...", file=sys.stderr)
-        results.append(evaluate_dump(
-            entry,
-            _PLUGINS,
-            timeout,
-            isf_suffix,
-            stderr_dir=stderr_dir,
-        ))
+    entries = (
+        discover_ground_truth(
+            dumps_dir, discover_dumps(dumps_dir), isf_suffix=isf_suffix,
+        )
+        if verify_ground_truth
+        else discover_dumps(dumps_dir, isf_suffix=isf_suffix)
+    )
+    results = evaluate_corpus(
+        entries,
+        PLUGINS,
+        timeout=timeout,
+        isf_suffix=isf_suffix,
+        stderr_dir=output_dir / f"stderr_{label}",
+    )
 
-    data = coverage_to_dict(results)
+    data = coverage_to_dict(results, plugins=PLUGINS)
     arm_path = output_dir / f"plugin_coverage_{label}.json"
     arm_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     print(f"\n{label} coverage report: {arm_path}", file=sys.stderr)
@@ -826,6 +834,7 @@ def main() -> None:
         gt_data = run_coverage_arm(
             "gt", isf_suffix=".gt.isf.json", dumps_dir=dumps_dir,
             output_dir=output_dir, timeout=args.timeout,
+            verify_ground_truth=True,
         )
         pak_data = run_coverage_arm(
             "pak", isf_suffix=".isf.json", dumps_dir=dumps_dir,

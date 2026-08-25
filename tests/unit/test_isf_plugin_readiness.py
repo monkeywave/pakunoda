@@ -1,0 +1,1021 @@
+"""WI-6: which Volatility plugins a finished profile will actually run.
+
+The measured baseline this suite encodes was taken by running the whole Linux
+plugin set against a real Debian 6.12 x86_64 dump with a Pakunoda profile:
+twenty-one plugins produced rows and ten did not, and every one of the ten
+failed for one of five reasons -- a void-typed ``mod_tree``, a void-typed
+``tk_core``, four void-typed ``*_seq_ops`` tables, a ``cred`` whose capability
+members were absent, and the producer block ``hidden_modules`` refuses.
+
+`test_the_debian_6_12_baseline` reproduces exactly those five defects on a
+synthetic profile and asserts the report names exactly those ten plugins. The
+baseline profile it starts from is generated from the contracts themselves, so
+the *interesting* half of the test is the defects: each is introduced alone in
+`TestEachDefectAlone` to show which plugins it, and only it, takes down.
+
+`TestTheMeasuredProfile` is the same claim from the other end. A later run of
+the whole plugin set against a repaired profile for the same class of kernel
+(Debian 6.12.48 x86_64) had all 31 plugins execute cleanly, so the report must
+find nothing broken in it. It reads that profile, distilled to the parts the
+report consults, out of ``tests/fixtures/isf/debian_6_12_readiness.json``. The
+two halves have to hold together: a checker that passed the real profile by
+having stopped checking would fail the defect tests above.
+
+`TestTheArm64Profile` and `TestTheCentOs7Profile` are the same claim for the
+other two measured regimes, distilled the same way. Both were reported with
+BROKEN plugins that the real Volatility matrix had run: `linux.check_idt` on a
+kernel with no interrupt descriptor table to describe, and four on CentOS 7
+that between them are the pre-4.3 global ``nf_hooks`` table, the pre-3.17
+``ftrace_ops.filter_hash``, a guarded eBPF program type and a plugin Volatility
+refuses to run below 5.8. `TestPluginApplicability` states the mechanism those
+two rest on in isolation.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from pakunoda.core.isf_flatten import flatten_isf_fields
+from pakunoda.core.vol3_contract import (
+    PLUGIN_CONTRACTS,
+    SYMBOL_REQUIREMENTS,
+    VOID_TYPE,
+)
+from pakunoda.generators.isf_validator import (
+    KIND_ENUM,
+    KIND_MEMBER,
+    KIND_PRODUCER,
+    KIND_SYMBOL,
+    KIND_SYMBOL_GROUP,
+    KIND_TYPE,
+    PluginReadiness,
+    Verdict,
+    plugin_readiness,
+    readiness_summary,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from pakunoda.core.version_utils import Release
+    from pakunoda.core.vol3_contract import PluginContract
+
+# ---------------------------------------------------------------------------
+# The dump the baseline was measured on
+# ---------------------------------------------------------------------------
+
+#: A real Debian banner for the kernel the baseline was measured on. Both the
+#: release and the architecture are read back out of this string -- ISF 6.2.0
+#: closes ``metadata`` to additional keys, so the banner is the only place a
+#: profile can record either.
+DEBIAN_6_12_BANNER = (
+    "Linux version 6.12.9-amd64 (debian-kernel@lists.debian.org) "
+    "(x86_64-linux-gnu-gcc-14 (Debian 14.2.0-11) 14.2.0, GNU ld (GNU Binutils "
+    "for Debian) 2.43.1) #1 SMP PREEMPT_DYNAMIC Debian 6.12.9-1 (2025-01-02)"
+)
+
+_RELEASE: Release = (6, 12)
+_ARCH = "x86_64"
+
+#: Any non-``void`` descriptor. The readiness check asks whether a symbol is
+#: usable, not whether it is correctly typed, so the baseline profile does not
+#: need the real dwarf2json spelling of two hundred symbols -- only something
+#: that is not the void fallback.
+_TYPED = {"kind": "base", "name": "long unsigned int"}
+
+
+# ---------------------------------------------------------------------------
+# A profile that satisfies every contract, built from the contracts
+# ---------------------------------------------------------------------------
+
+
+def _first_in_scope_answer(group: Iterable[frozenset[str]]) -> frozenset[str]:
+    """The alternative answer a 6.12 x86_64 kernel is the one that has.
+
+    Answers naming a symbol this kernel does not have are skipped, so the
+    generated profile carries ``mod_tree`` and not ``module_addr_min`` -- which
+    is what makes the ``*_seq_ops`` defect below reach `check_afinfo` instead of
+    being papered over by a ``*_seq_afinfo`` table no 6.12 kernel has.
+    """
+    for answer in group:
+        if all(_symbol_exists(name) for name in answer):
+            return answer
+    return frozenset()
+
+
+def _symbol_exists(name: str) -> bool:
+    """Whether the contract says a 6.12 x86_64 kernel defines *name* at all."""
+    requirement = SYMBOL_REQUIREMENTS.get(name)
+    return requirement is None or requirement.applies_to(_RELEASE, _ARCH)
+
+
+def _add_symbols(symbols: dict[str, Any], contract: PluginContract) -> None:
+    """Every symbol this contract names that a 6.12 x86_64 kernel has."""
+    named = (*contract.symbols, *contract.optional_symbols)
+    answered = (
+        name for group in contract.symbol_alternatives
+        for name in _first_in_scope_answer(group)
+    )
+    for name in (*filter(_symbol_exists, named), *answered):
+        symbols[name] = {"address": 0xFFFF_8000_0000_0000, "type": dict(_TYPED)}
+
+
+def _add_types(user_types: dict[str, Any], contract: PluginContract) -> None:
+    """Every type this contract walks, carrying the members this kernel spells."""
+    for requirement in contract.types:
+        if not requirement.applies_to(_RELEASE, _ARCH):
+            continue
+        fields = user_types.setdefault(
+            requirement.name, {"kind": "struct", "size": 4096, "fields": {}}
+        )["fields"]
+        for member in requirement.members:
+            if member.applies_to(_RELEASE, _ARCH):
+                fields.setdefault(member.name, {"offset": 0, "type": dict(_TYPED)})
+
+
+def _add_enums(enums: dict[str, Any], contract: PluginContract) -> None:
+    """Every enum this contract resolves, with the enumerators it compares against."""
+    for requirement in contract.enums:
+        if not requirement.applies_to(_RELEASE, _ARCH):
+            continue
+        constants = enums.setdefault(
+            requirement.name, {"size": 4, "base": "long", "constants": {}}
+        )["constants"]
+        for index, enumerator in enumerate(requirement.enumerators):
+            constants.setdefault(enumerator, index)
+
+
+def _healthy_isf() -> dict[str, Any]:
+    """A profile that answers every contract in `PLUGIN_CONTRACTS`.
+
+    Generated rather than written out because the union of thirty contracts is
+    roughly two hundred symbols, a hundred and forty types and six enums, and a
+    hand-written fixture of that size documents nothing while going stale
+    silently. What the *tests* assert is never this profile; it is which
+    plugins a named defect against it takes down.
+    """
+    symbols: dict[str, Any] = {}
+    user_types: dict[str, Any] = {}
+    enums: dict[str, Any] = {}
+
+    for contract in PLUGIN_CONTRACTS.values():
+        _add_symbols(symbols, contract)
+        _add_types(user_types, contract)
+        _add_enums(enums, contract)
+
+    symbols["linux_banner"] = {
+        "address": 0xFFFF_8000_0000_0000,
+        "type": {"kind": "array", "count": 256, "subtype": {"kind": "base", "name": "char"}},
+        "constant_data": base64.b64encode(DEBIAN_6_12_BANNER.encode()).decode(),
+    }
+
+    return {
+        "metadata": {
+            "format": "6.2.0",
+            # The identity Volatility's producer gate was written to accept;
+            # `metadata.producer.pakunoda` carries the true provenance.
+            "producer": {
+                "name": "dwarf2json",
+                "version": "0.9.0",
+                "pakunoda": {"name": "pakunoda", "version": "0.0.0-test"},
+            },
+            "linux": {
+                "symbols": [{"kind": "system-map", "name": "kallsyms"}],
+                "types": [{"kind": "dwarf", "name": "vmlinux_btf"}],
+            },
+        },
+        "base_types": {
+            "pointer": {"size": 8, "signed": False, "kind": "int", "endian": "little"},
+            "void": {"size": 0, "signed": False, "kind": "void", "endian": "little"},
+            "long unsigned int": {
+                "size": 8, "signed": False, "kind": "int", "endian": "little"
+            },
+            "char": {"size": 1, "signed": True, "kind": "char", "endian": "little"},
+        },
+        "user_types": user_types,
+        "enums": enums,
+        "symbols": symbols,
+    }
+
+
+# ---------------------------------------------------------------------------
+# The five measured defects
+# ---------------------------------------------------------------------------
+
+#: Symbols the Debian 6.12 profile carried with no BTF type behind them. Each
+#: satisfies `has_symbol`, which is what makes them worse than absent: the
+#: plugin's own guard passes and the dereference one line later does not.
+VOID_MOD_TREE = ("mod_tree",)
+VOID_SEQ_OPS = ("tcp4_seq_ops", "tcp6_seq_ops", "udp_seq_ops", "udp6_seq_ops")
+VOID_TK_CORE = ("tk_core",)
+
+#: `cred`'s capability members, which the profile named ``cap_effective`` etc.
+#: did not carry under the spellings `linux.capabilities` looks up.
+ABSENT_CRED_MEMBERS = (
+    "cap_inheritable", "cap_permitted", "cap_effective", "cap_bset", "cap_ambient",
+)
+
+
+def _void_out(isf: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
+    """Keep each symbol's address but throw its type away."""
+    for name in names:
+        isf["symbols"][name]["type"] = dict(VOID_TYPE)
+    return isf
+
+
+def _drop_cred_capability_members(isf: dict[str, Any]) -> dict[str, Any]:
+    for member in ABSENT_CRED_MEMBERS:
+        isf["user_types"]["cred"]["fields"].pop(member, None)
+    return isf
+
+
+def _truthful_producer(isf: dict[str, Any]) -> dict[str, Any]:
+    """The producer block before WI-4: honest, and refused by `hidden_modules`."""
+    isf["metadata"]["producer"] = {"name": "pakunoda", "version": "0.0.0-test"}
+    return isf
+
+
+def _debian_6_12_profile() -> dict[str, Any]:
+    """The healthy profile with all five measured defects reintroduced."""
+    isf = _healthy_isf()
+    _void_out(isf, (*VOID_MOD_TREE, *VOID_SEQ_OPS, *VOID_TK_CORE))
+    _drop_cred_capability_members(isf)
+    return _truthful_producer(isf)
+
+
+#: The module-bounds question, read out of the contract that states it so this
+#: file and `core.vol3_contract` cannot come to name different symbols.
+MODULE_BOUNDS_GROUP = PLUGIN_CONTRACTS[
+    "linux.hidden_modules.Hidden_modules"
+].symbol_alternatives[0]
+
+#: Every plugin whose contract asks the module-bounds question -- the plugins
+#: that call ``run_modules_scanners`` plus ``hidden_modules`` itself, which is
+#: where the question is stated. Derived rather than listed: a contract that
+#: gains the requirement must gain the expectation with it.
+MODULE_BOUNDS_PLUGINS = frozenset(
+    plugin
+    for plugin, contract in PLUGIN_CONTRACTS.items()
+    if MODULE_BOUNDS_GROUP in contract.symbol_alternatives
+)
+
+#: The ten plugins that produced no rows on the measured Debian 6.12 run.
+BROKEN_ON_DEBIAN_6_12 = frozenset({
+    "linux.hidden_modules.Hidden_modules",
+    "linux.netfilter.Netfilter",
+    "linux.tty_check.tty_check",
+    "linux.check_idt.Check_idt",
+    "linux.keyboard_notifiers.Keyboard_notifiers",
+    "linux.tracing.ftrace.CheckFtrace",
+    "linux.tracing.tracepoints.CheckTracepoints",
+    "linux.check_afinfo.Check_afinfo",
+    "linux.boottime.Boottime",
+    "linux.capabilities.Capabilities",
+})
+
+
+#: What the report must say about the defective profile: the ten plugins that
+#: were seen to produce no rows, plus every other plugin that asks the
+#: module-bounds question. Those extras -- `kthreads` and `modxview` -- were
+#: contracted after the measured run, from the same ``run_modules_scanners``
+#: call the six measured ones make, so the void ``mod_tree`` takes them down
+#: for exactly the same reason; the measured ten do not name them only because
+#: nobody ran them. Derived, so a contract that gains or loses the question
+#: moves this expectation with it.
+EXPECTED_BROKEN = BROKEN_ON_DEBIAN_6_12 | MODULE_BOUNDS_PLUGINS
+
+
+def _broken(reports: Iterable[PluginReadiness]) -> frozenset[str]:
+    return frozenset(r.plugin for r in reports if r.verdict is Verdict.BROKEN)
+
+
+def _named(reports: Iterable[PluginReadiness], plugin: str) -> PluginReadiness:
+    return next(r for r in reports if r.plugin == plugin)
+
+
+def _missing_names(report: PluginReadiness, kind: str) -> frozenset[str]:
+    return frozenset(item.name for item in report.missing if item.kind == kind)
+
+
+# ---------------------------------------------------------------------------
+# The baseline
+# ---------------------------------------------------------------------------
+
+
+class TestTheDebian612Baseline:
+    """The measured run, reproduced defect for defect."""
+
+    def test_exactly_the_ten_measured_plugins_are_broken(self) -> None:
+        reports = plugin_readiness(_debian_6_12_profile())
+
+        assert _broken(reports) >= BROKEN_ON_DEBIAN_6_12
+        assert _broken(reports) == EXPECTED_BROKEN
+
+    def test_every_other_plugin_is_not_broken(self) -> None:
+        """The other half of the claim, stated as the user experiences it."""
+        reports = plugin_readiness(_debian_6_12_profile())
+
+        survivors = [r for r in reports if r.plugin not in EXPECTED_BROKEN]
+        assert [r.plugin for r in survivors if r.verdict is Verdict.BROKEN] == []
+        assert len(survivors) == len(PLUGIN_CONTRACTS) - len(EXPECTED_BROKEN)
+
+    def test_the_undamaged_profile_breaks_nothing(self) -> None:
+        """Non-vacuity: every BROKEN above is caused by a defect, not by the fixture.
+
+        Without this, a generator that simply failed to emit half the contract
+        would produce the same ten names for entirely the wrong reason.
+        """
+        reports = plugin_readiness(_healthy_isf())
+
+        assert _broken(reports) == frozenset()
+        assert readiness_summary(reports)["broken"] == 0
+
+    def test_the_summary_counts_agree_with_the_reports(self) -> None:
+        reports = plugin_readiness(_debian_6_12_profile())
+
+        summary = readiness_summary(reports)
+        assert summary["broken"] == len(EXPECTED_BROKEN)
+        assert sum(summary.values()) == len(PLUGIN_CONTRACTS)
+
+    @pytest.mark.parametrize(
+        ("plugin", "kind", "expected"),
+        [
+            ("linux.boottime.Boottime", KIND_SYMBOL, {"tk_core"}),
+            ("linux.capabilities.Capabilities", KIND_MEMBER, {"cred.cap_permitted"}),
+            ("linux.netfilter.Netfilter", KIND_SYMBOL_GROUP, {"mod_tree"}),
+            (
+                "linux.check_afinfo.Check_afinfo",
+                KIND_SYMBOL_GROUP,
+                {", ".join(sorted(VOID_SEQ_OPS))},
+            ),
+            (
+                "linux.hidden_modules.Hidden_modules",
+                KIND_PRODUCER,
+                {"metadata.producer"},
+            ),
+        ],
+    )
+    def test_the_report_names_the_item_the_traceback_named(
+        self, plugin: str, kind: str, expected: set[str]
+    ) -> None:
+        """A verdict nobody can act on is not worth emitting.
+
+        Each row is the item the corresponding Volatility traceback named --
+        ``Unable to find addr_min for type Void`` on ``mod_tree``, ``Unable to
+        find offs_real for type Void`` on ``tk_core``, and so on.
+        """
+        report = _named(plugin_readiness(_debian_6_12_profile()), plugin)
+
+        assert expected <= _missing_names(report, kind)
+
+    def test_a_void_symbol_is_reported_as_void_not_as_absent(self) -> None:
+        """The distinction the whole feature turns on."""
+        report = _named(
+            plugin_readiness(_debian_6_12_profile()), "linux.boottime.Boottime"
+        )
+
+        detail = next(item.detail for item in report.missing if item.name == "tk_core")
+        assert detail == "typed void"
+
+
+class TestEachDefectAlone:
+    """Which plugins each measured defect takes down by itself."""
+
+    def test_void_mod_tree_takes_down_the_module_scanner_plugins(self) -> None:
+        """Plugins whose own subject is not modules at all.
+
+        They call ``run_modules_scanners`` to attribute their findings, and the
+        scan gatherer raises when neither module-bounds spelling is usable.
+        """
+        reports = plugin_readiness(_void_out(_healthy_isf(), VOID_MOD_TREE))
+
+        assert _broken(reports) == MODULE_BOUNDS_PLUGINS
+
+    def test_void_seq_ops_takes_down_only_check_afinfo(self) -> None:
+        reports = plugin_readiness(_void_out(_healthy_isf(), VOID_SEQ_OPS))
+
+        assert _broken(reports) == {"linux.check_afinfo.Check_afinfo"}
+
+    def test_void_tk_core_takes_down_only_boottime(self) -> None:
+        """An *optional* symbol, and still fatal.
+
+        `tk_core` is guarded with ``has_symbol``, which a void-typed symbol
+        passes -- so the guard the contract records as making it optional does
+        not in fact protect the plugin.
+        """
+        reports = plugin_readiness(_void_out(_healthy_isf(), VOID_TK_CORE))
+
+        assert _broken(reports) == {"linux.boottime.Boottime"}
+
+    def test_absent_cred_members_take_down_only_capabilities(self) -> None:
+        reports = plugin_readiness(_drop_cred_capability_members(_healthy_isf()))
+
+        assert _broken(reports) == {"linux.capabilities.Capabilities"}
+
+    def test_the_truthful_producer_takes_down_only_hidden_modules(self) -> None:
+        """The regression WI-4 fixed, restated as a readiness verdict."""
+        reports = plugin_readiness(_truthful_producer(_healthy_isf()))
+
+        assert _broken(reports) == {"linux.hidden_modules.Hidden_modules"}
+
+
+class TestScoping:
+    """A symbol this kernel never had is not a defect."""
+
+    def test_a_removed_symbol_is_not_reported_missing(self) -> None:
+        """`module_addr_min` went in 4.15; a 6.12 profile correctly lacks it."""
+        reports = plugin_readiness(_healthy_isf())
+
+        every_name = {
+            item.name for report in reports for item in report.missing
+        }
+        assert "module_addr_min" not in every_name
+        assert "tcp4_seq_afinfo" not in every_name
+
+    def test_an_x86_only_symbol_is_not_asked_of_an_arm64_profile(self) -> None:
+        isf = _healthy_isf()
+        isf["symbols"]["linux_banner"]["constant_data"] = base64.b64encode(
+            b"Linux version 6.8.0-106-generic (buildd@bos03-arm64-013) "
+            b"(aarch64-linux-gnu-gcc-13, GNU ld) #1 SMP"
+        ).decode()
+        del isf["symbols"]["idt_table"]
+
+        report = _named(plugin_readiness(isf), "linux.check_idt.Check_idt")
+
+        assert "idt_table" not in _missing_names(report, KIND_SYMBOL)
+
+    def test_an_unreadable_banner_degrades_the_check_instead_of_failing_it(
+        self,
+    ) -> None:
+        """Ignorance about the kernel must not manufacture a BROKEN verdict."""
+        isf = _healthy_isf()
+        del isf["symbols"]["linux_banner"]["constant_data"]
+        del isf["symbols"]["mod_tree"]
+
+        report = _named(
+            plugin_readiness(isf), "linux.hidden_modules.Hidden_modules"
+        )
+
+        assert report.verdict is not Verdict.BROKEN
+        assert any("mod_tree" in note for note in report.indeterminate)
+
+    def test_a_member_this_kernel_never_had_is_not_reported_missing(self) -> None:
+        """``upid.pid_chain`` went with the pid hash table in 4.15."""
+        reports = plugin_readiness(_healthy_isf())
+
+        every_name = {item.name for report in reports for item in report.missing}
+        assert "upid.pid_chain" not in every_name
+        assert "tcp_seq_afinfo.seq_ops" not in every_name
+
+    def test_a_type_this_kernel_never_had_is_not_reported_missing(self) -> None:
+        """``tk_data`` is the 6.13 name for a struct anonymous before it."""
+        reports = plugin_readiness(_healthy_isf())
+
+        every_name = {item.name for report in reports for item in report.missing}
+        assert "tk_data" not in every_name
+
+    def test_an_enum_this_kernel_never_had_is_not_reported_missing(self) -> None:
+        """`mod_mem_type` arrived in 6.4 with ``module.mem[]``.
+
+        A 5.15 profile has neither, and the report must say so about neither.
+        """
+        isf = _healthy_isf()
+        isf["symbols"]["linux_banner"]["constant_data"] = base64.b64encode(
+            b"Linux version 5.15.0-173-generic (buildd@lcy02) "
+            b"(x86_64-linux-gnu-gcc-11, GNU ld) #1 SMP"
+        ).decode()
+        del isf["enums"]["mod_mem_type"]
+
+        report = _named(plugin_readiness(isf), "linux.lsmod.Lsmod")
+
+        assert "mod_mem_type" not in _missing_names(report, KIND_ENUM)
+
+    def test_an_enum_this_kernel_does_have_is_reported_missing(self) -> None:
+        """Non-vacuity for the scope above: on 6.12 the same gap is real."""
+        isf = _healthy_isf()
+        del isf["enums"]["mod_mem_type"]
+
+        report = _named(plugin_readiness(isf), "linux.lsmod.Lsmod")
+
+        assert "mod_mem_type" in _missing_names(report, KIND_ENUM)
+        assert report.verdict is Verdict.BROKEN
+
+    def test_a_scoped_type_on_an_unknown_kernel_is_indeterminate(self) -> None:
+        isf = _healthy_isf()
+        del isf["symbols"]["linux_banner"]["constant_data"]
+
+        report = _named(plugin_readiness(isf), "linux.boottime.Boottime")
+
+        assert "tk_data" not in _missing_names(report, KIND_TYPE)
+        assert any("tk_data" in note for note in report.indeterminate)
+
+    def test_a_scoped_member_on_an_unknown_kernel_is_indeterminate(self) -> None:
+        """Ignorance about the kernel must not manufacture a member gap either."""
+        isf = _healthy_isf()
+        del isf["symbols"]["linux_banner"]["constant_data"]
+
+        report = _named(plugin_readiness(isf), "linux.pidhashtable.PIDHashTable")
+
+        assert "upid.pid_chain" not in _missing_names(report, KIND_MEMBER)
+        assert any("pid_chain" in note for note in report.indeterminate)
+
+    def test_a_scoped_symbol_absent_on_an_unknown_kernel_is_indeterminate(self) -> None:
+        isf = _healthy_isf()
+        del isf["symbols"]["linux_banner"]["constant_data"]
+        del isf["symbols"]["ftrace_mod_maps"]
+
+        report = _named(plugin_readiness(isf), "linux.tracing.ftrace.CheckFtrace")
+
+        assert "ftrace_mod_maps" not in _missing_names(report, KIND_SYMBOL)
+        assert any("ftrace_mod_maps" in note for note in report.indeterminate)
+
+
+#: A real Ubuntu aarch64 banner, and a real CentOS 7 x86_64 one. Both are read
+#: back for the release *and* the architecture, so a test that wants to move a
+#: profile to another kernel only has to swap this string.
+ARM64_6_8_BANNER = (
+    "Linux version 6.8.0-106-generic (buildd@bos03-arm64-013) "
+    "(aarch64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld "
+    "(GNU Binutils for Ubuntu) 2.42) #106-Ubuntu SMP PREEMPT_DYNAMIC"
+)
+CENTOS_7_BANNER = (
+    "Linux version 3.10.0-1160.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org) "
+    "(gcc version 4.8.5 20150623 (Red Hat 4.8.5-44) (GCC) ) #1 SMP "
+    "Mon Oct 19 16:18:59 UTC 2020"
+)
+
+
+def _rebanner(isf: dict[str, Any], banner: str) -> dict[str, Any]:
+    """Move a profile to another kernel by giving it another banner."""
+    isf["symbols"]["linux_banner"]["constant_data"] = base64.b64encode(
+        banner.encode()
+    ).decode()
+    return isf
+
+
+def _not_applicable(reports: Iterable[PluginReadiness]) -> frozenset[str]:
+    return frozenset(r.plugin for r in reports if r.verdict is Verdict.NOT_APPLICABLE)
+
+
+class TestPluginApplicability:
+    """A plugin this kernel cannot host is not a defect in the profile.
+
+    Individual requirements have been scoped since the contract existed, which
+    was enough for a field that came and went inside a plugin's lifetime and
+    not enough for a plugin that never existed here at all. `linux.check_idt`
+    reads an x86 interrupt descriptor table and `linux.ebpf` reads a program
+    IDR no pre-eBPF kernel has: on aarch64 and on 3.10 respectively every
+    requirement they name is legitimately absent, and the report used to bill
+    that to the profile.
+    """
+
+    def test_an_x86_only_plugin_is_not_applicable_on_aarch64(self) -> None:
+        reports = plugin_readiness(_rebanner(_healthy_isf(), ARM64_6_8_BANNER))
+
+        report = _named(reports, "linux.check_idt.Check_idt")
+        assert report.verdict is Verdict.NOT_APPLICABLE
+        assert "aarch64" in report.reason
+
+    def test_an_inapplicable_plugin_reports_no_gaps(self) -> None:
+        """The whole point: no requirement of it is judged, so none is missing."""
+        isf = _rebanner(_healthy_isf(), ARM64_6_8_BANNER)
+        del isf["user_types"]["gate_struct64"]
+
+        report = _named(plugin_readiness(isf), "linux.check_idt.Check_idt")
+
+        assert report.missing == ()
+        assert report.indeterminate == ()
+
+    def test_the_same_plugin_is_still_judged_on_x86_64(self) -> None:
+        """Non-vacuity: the scope excuses an architecture, not the check."""
+        isf = _healthy_isf()
+        del isf["user_types"]["gate_struct64"]
+
+        report = _named(plugin_readiness(isf), "linux.check_idt.Check_idt")
+
+        assert report.verdict is Verdict.BROKEN
+        assert "gate_struct64" in {item.name for item in report.required_missing}
+
+    def test_a_plugin_older_than_its_kernel_feature_is_not_applicable(self) -> None:
+        reports = plugin_readiness(_rebanner(_healthy_isf(), CENTOS_7_BANNER))
+
+        report = _named(reports, "linux.ebpf.EBPF")
+        assert report.verdict is Verdict.NOT_APPLICABLE
+        assert "3.10" in report.reason
+
+    def test_a_modern_profile_puts_nothing_out_of_scope(self) -> None:
+        """The measured 6.12 x86_64 baseline hosts every contracted plugin."""
+        assert _not_applicable(plugin_readiness(_healthy_isf())) == frozenset()
+
+    def test_an_unreadable_banner_judges_the_plugin_rather_than_excusing_it(
+        self,
+    ) -> None:
+        """Ignorance about the kernel must not manufacture an excuse either.
+
+        The fail-open direction that is right for *typing* a symbol is wrong
+        here: a profile whose banner will not parse would otherwise report
+        half the plugin set as inapplicable on no evidence at all.
+        """
+        isf = _healthy_isf()
+        del isf["symbols"]["linux_banner"]["constant_data"]
+
+        report = _named(plugin_readiness(isf), "linux.check_idt.Check_idt")
+
+        assert report.verdict is not Verdict.NOT_APPLICABLE
+        assert any("check_idt" in note for note in report.indeterminate)
+
+    def test_the_headline_count_does_not_bill_inapplicable_plugins_as_broken(
+        self,
+    ) -> None:
+        """The regression this feature exists for, stated as the user sees it.
+
+        Only `check_idt` is claimed here. Rebannering the 6.12 x86_64 profile
+        does not make it a *correct* aarch64 profile -- it still carries the
+        x86 answer to the DTB question, for one -- so "zero broken on aarch64"
+        is claimed by `TestTheArm64Profile` against the measured profile
+        instead, which is where that claim belongs.
+        """
+        reports = plugin_readiness(_rebanner(_healthy_isf(), ARM64_6_8_BANNER))
+        summary = readiness_summary(reports)
+
+        assert "linux.check_idt.Check_idt" not in _broken(reports)
+        assert summary["not_applicable"] > 0
+        assert sum(summary.values()) == len(PLUGIN_CONTRACTS)
+
+    def test_the_reason_is_carried_into_the_json_shape(self) -> None:
+        report = _named(
+            plugin_readiness(_rebanner(_healthy_isf(), ARM64_6_8_BANNER)),
+            "linux.check_idt.Check_idt",
+        )
+
+        payload = report.as_dict()
+        assert payload["verdict"] == "not_applicable"
+        assert payload["reason"] == report.reason
+        assert payload["missing"] == []
+
+
+class TestVerdictGrading:
+    """READY, DEGRADED and BROKEN must mean three different things."""
+
+    def test_a_complete_profile_is_ready(self) -> None:
+        report = _named(plugin_readiness(_healthy_isf()), "linux.pslist.PsList")
+
+        assert report.verdict is Verdict.READY
+        assert report.missing == ()
+
+    def test_only_optional_gaps_grade_as_degraded(self) -> None:
+        isf = _healthy_isf()
+        del isf["symbols"]["taint_flags"]
+
+        report = _named(plugin_readiness(isf), "linux.lsmod.Lsmod")
+
+        assert report.verdict is Verdict.DEGRADED
+        assert [item.name for item in report.required_missing] == []
+        assert "taint_flags" in _missing_names(report, KIND_SYMBOL)
+
+    def test_a_required_gap_outranks_optional_ones(self) -> None:
+        isf = _healthy_isf()
+        del isf["symbols"]["taint_flags"]
+        del isf["symbols"]["modules"]
+
+        report = _named(plugin_readiness(isf), "linux.lsmod.Lsmod")
+
+        assert report.verdict is Verdict.BROKEN
+        assert "modules" in {item.name for item in report.required_missing}
+        assert "taint_flags" in {item.name for item in report.optional_missing}
+
+    def test_a_missing_required_type_breaks_the_plugin(self) -> None:
+        isf = _healthy_isf()
+        del isf["user_types"]["task_struct"]
+
+        report = _named(plugin_readiness(isf), "linux.pslist.PsList")
+
+        assert report.verdict is Verdict.BROKEN
+        assert "task_struct" in {item.name for item in report.required_missing}
+
+    def test_a_missing_enumerator_breaks_the_plugin(self) -> None:
+        isf = _healthy_isf()
+        del isf["enums"]["rt_scope_t"]["constants"]["RT_SCOPE_HOST"]
+
+        report = _named(plugin_readiness(isf), "linux.ip.Addr")
+
+        assert report.verdict is Verdict.BROKEN
+        assert "rt_scope_t.RT_SCOPE_HOST" in {
+            item.name for item in report.required_missing
+        }
+
+    def test_an_alternative_type_spelling_satisfies_the_requirement(self) -> None:
+        """``kernel_cap_t`` and ``kernel_cap_struct`` are one requirement."""
+        isf = _healthy_isf()
+        isf["user_types"]["kernel_cap_struct"] = isf["user_types"].pop("kernel_cap_t")
+
+        report = _named(plugin_readiness(isf), "linux.capabilities.Capabilities")
+
+        assert report.verdict is Verdict.READY
+
+    def test_an_alternative_member_spelling_satisfies_the_requirement(self) -> None:
+        """``module.mem`` and ``module.core_layout`` are one requirement.
+
+        The 6.12 profile carries ``mem``; renaming it to the pre-6.4 spelling
+        must not change the verdict, because Volatility probes for both.
+        """
+        isf = _healthy_isf()
+        fields = isf["user_types"]["module"]["fields"]
+        fields["core_layout"] = fields.pop("mem")
+
+        report = _named(plugin_readiness(isf), "linux.lsmod.Lsmod")
+
+        assert report.verdict is Verdict.READY
+
+    def test_a_member_with_none_of_its_spellings_still_breaks_the_plugin(self) -> None:
+        """Non-vacuity for the alternatives above: they are not a blanket excuse."""
+        isf = _healthy_isf()
+        isf["user_types"]["module"]["fields"].pop("mem")
+
+        report = _named(plugin_readiness(isf), "linux.lsmod.Lsmod")
+
+        assert report.verdict is Verdict.BROKEN
+        assert "module.mem" in {item.name for item in report.required_missing}
+
+    def test_an_empty_profile_breaks_everything(self) -> None:
+        reports = plugin_readiness({})
+
+        assert len(reports) == len(PLUGIN_CONTRACTS)
+        assert all(r.verdict is Verdict.BROKEN for r in reports)
+
+
+class TestTheJsonShape:
+    """`PluginReadiness.as_dict` is what the CLI serialises under ``--json``."""
+
+    def test_it_round_trips_through_json(self) -> None:
+        payload = [r.as_dict() for r in plugin_readiness(_debian_6_12_profile())]
+
+        assert json.loads(json.dumps(payload)) == payload
+
+    def test_it_carries_the_verdict_and_the_items(self) -> None:
+        report = _named(
+            plugin_readiness(_debian_6_12_profile()), "linux.boottime.Boottime"
+        )
+
+        payload = report.as_dict()
+        assert payload["plugin"] == "linux.boottime.Boottime"
+        assert payload["verdict"] == "broken"
+        assert {"kind": "symbol", "name": "tk_core", "detail": "typed void",
+                "optional": False} in payload["missing"]
+
+
+# ---------------------------------------------------------------------------
+# The measured profile itself
+# ---------------------------------------------------------------------------
+
+#: A Pakunoda profile reconstructed from a real Debian 6.12.48 x86_64 dump,
+#: distilled to the parts the report reads by
+#: ``experiments/distill_readiness_fixture.py``. All 31 Linux Volatility
+#: plugins were measured to run cleanly against the full profile this came
+#: from, so the report must find nothing broken in it.
+MEASURED_PROFILE_PATH = (
+    Path(__file__).parent.parent / "fixtures" / "isf" / "debian_6_12_readiness.json"
+)
+
+#: The version-specific spellings the contract asked for before it learned
+#: about kernel drift, and the modern spelling this 6.12 kernel has instead.
+#: Every row is a BROKEN or DEGRADED verdict the report used to emit against a
+#: plugin that was measured to run: the whole point of the fixture is that it
+#: carries the right-hand column and not the left.
+DRIFTED_SPELLINGS = (
+    ("kernel_cap_t", "cap", "val"),
+    ("mm_struct", "mmap", "mm_mt"),
+    ("module", "core_layout", "mem"),
+    ("netns_nf", "hooks", "hooks_ipv4"),
+    ("tcp_seq_afinfo", "seq_ops", "family"),
+    ("upid", "pid_chain", "nr"),
+    ("mnt_namespace", "list", "mounts"),
+)
+
+
+@pytest.fixture
+def measured_profile() -> dict[str, Any]:
+    """A private copy per test: this file's idiom is mutate-then-check."""
+    return json.loads(MEASURED_PROFILE_PATH.read_text(encoding="utf-8"))
+
+
+class TestTheMeasuredProfile:
+    """The acceptance case: a profile 31 of 31 plugins were measured to run."""
+
+    def test_nothing_is_broken(self, measured_profile: dict[str, Any]) -> None:
+        """Zero BROKEN, because zero plugins failed on the real dump."""
+        reports = plugin_readiness(measured_profile)
+
+        assert [r.plugin for r in reports if r.verdict is Verdict.BROKEN] == []
+        assert len(reports) == len(PLUGIN_CONTRACTS)
+
+    @pytest.mark.parametrize(("type_name", "old", "current"), DRIFTED_SPELLINGS)
+    def test_the_fixture_carries_the_drift_it_is_evidence_of(
+        self,
+        measured_profile: dict[str, Any],
+        type_name: str,
+        old: str,
+        current: str,
+    ) -> None:
+        """Non-vacuity: this profile really does lack the old spellings.
+
+        Without this the test above would pass just as happily against a
+        profile that carried both spellings of everything, which would prove
+        nothing about whether the contract understands kernel drift.
+        """
+        members = flatten_isf_fields(measured_profile["user_types"], type_name)
+
+        assert current in members
+        assert old not in members
+
+    def test_the_6_13_timekeeper_struct_is_not_asked_of_a_6_12_profile(
+        self, measured_profile: dict[str, Any]
+    ) -> None:
+        """`tk_data` is the 6.13 name for a struct that is anonymous here.
+
+        ``linux.boottime`` reads ``tk_core.timekeeper`` by member and was
+        measured to return a real timestamp, so the report must not mention
+        the name at all -- not as missing, and not as degraded.
+        """
+        assert "tk_data" not in measured_profile["user_types"]
+
+        report = _named(plugin_readiness(measured_profile), "linux.boottime.Boottime")
+
+        assert report.verdict is Verdict.READY
+        assert "tk_data" not in {item.name for item in report.missing}
+
+    def test_the_banner_is_the_kernel_the_baseline_was_measured_on(
+        self, measured_profile: dict[str, Any]
+    ) -> None:
+        """The scoping above is only right for the kernel it was applied to."""
+        banner = base64.b64decode(
+            measured_profile["symbols"]["linux_banner"]["constant_data"]
+        )
+
+        assert b"Linux version 6.12." in banner
+        assert b"x86_64" in banner
+
+
+# ---------------------------------------------------------------------------
+# The other two measured regimes
+# ---------------------------------------------------------------------------
+
+#: Pakunoda profiles reconstructed from the ARM64 and the pre-BTF CentOS 7
+#: dumps, distilled by ``experiments/distill_readiness_fixture.py`` exactly as
+#: the Debian one above. Both were measured against the real Volatility plugin
+#: matrix, and both used to be reported with BROKEN plugins that had in fact
+#: run -- which is what these two classes exist to stop coming back.
+ARM64_PROFILE_PATH = (
+    Path(__file__).parent.parent
+    / "fixtures" / "isf" / "ubuntu_24_04_arm64_readiness.json"
+)
+CENTOS_7_PROFILE_PATH = (
+    Path(__file__).parent.parent / "fixtures" / "isf" / "centos_7_readiness.json"
+)
+
+
+@pytest.fixture
+def arm64_profile() -> dict[str, Any]:
+    return json.loads(ARM64_PROFILE_PATH.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def centos_7_profile() -> dict[str, Any]:
+    return json.loads(CENTOS_7_PROFILE_PATH.read_text(encoding="utf-8"))
+
+
+class TestTheArm64Profile:
+    """Ubuntu 24.04, kernel 6.8, aarch64: one plugin out of scope, none broken.
+
+    The measured run reported ``1 broken`` here, and the one was
+    ``linux.check_idt`` wanting a ``gate_struct64``. No aarch64 kernel has an
+    interrupt descriptor table to describe, so the profile was right and the
+    question was wrong.
+    """
+
+    def test_nothing_is_broken(self, arm64_profile: dict[str, Any]) -> None:
+        reports = plugin_readiness(arm64_profile)
+
+        assert [r.plugin for r in reports if r.verdict is Verdict.BROKEN] == []
+        assert len(reports) == len(PLUGIN_CONTRACTS)
+
+    def test_check_idt_is_the_one_plugin_out_of_scope(
+        self, arm64_profile: dict[str, Any]
+    ) -> None:
+        reports = plugin_readiness(arm64_profile)
+
+        assert _not_applicable(reports) == {"linux.check_idt.Check_idt"}
+        assert "aarch64" in _named(reports, "linux.check_idt.Check_idt").reason
+
+    def test_the_profile_really_lacks_every_idt_type(
+        self, arm64_profile: dict[str, Any]
+    ) -> None:
+        """Non-vacuity: the verdict is an excuse, not a pass on evidence."""
+        spellings = PLUGIN_CONTRACTS["linux.check_idt.Check_idt"].types[0].alternatives
+
+        assert not any(name in arm64_profile["user_types"] for name in spellings)
+
+    def test_the_banner_is_the_kernel_this_was_measured_on(
+        self, arm64_profile: dict[str, Any]
+    ) -> None:
+        banner = base64.b64decode(
+            arm64_profile["symbols"]["linux_banner"]["constant_data"]
+        )
+
+        assert b"Linux version 6.8.0-" in banner
+        assert b"aarch64" in banner
+
+
+class TestTheCentOs7Profile:
+    """CentOS 7, kernel 3.10.0-1160.el7, x86_64, reconstructed without BTF.
+
+    The measured Volatility run produced 30 of 31 plugins clean and identical
+    to the dwarf2json ground truth for the same kernel, and the readiness
+    report still said ``4 broken``. Three of the four were kernel drift the
+    contract had not been taught -- the pre-4.3 global ``nf_hooks`` table, the
+    pre-3.17 ``ftrace_ops.filter_hash``, and the guarded eBPF program type --
+    and the fourth, ``kthreads``, is a plugin Volatility refuses to run below
+    5.8 in its own words.
+    """
+
+    def test_nothing_is_broken(self, centos_7_profile: dict[str, Any]) -> None:
+        reports = plugin_readiness(centos_7_profile)
+
+        assert [r.plugin for r in reports if r.verdict is Verdict.BROKEN] == []
+        assert len(reports) == len(PLUGIN_CONTRACTS)
+
+    def test_ebpf_is_out_of_scope_rather_than_broken(
+        self, centos_7_profile: dict[str, Any]
+    ) -> None:
+        report = _named(plugin_readiness(centos_7_profile), "linux.ebpf.EBPF")
+
+        assert report.verdict is Verdict.NOT_APPLICABLE
+        assert "4.13" in report.reason
+
+    def test_only_the_two_pre_feature_plugins_are_out_of_scope(
+        self, centos_7_profile: dict[str, Any]
+    ) -> None:
+        reports = plugin_readiness(centos_7_profile)
+
+        assert _not_applicable(reports) == {
+            "linux.ebpf.EBPF",
+            "linux.kthreads.Kthreads",
+        }
+
+    @pytest.mark.parametrize(
+        "plugin",
+        [
+            # Both were reported BROKEN and both executed against the real
+            # dump -- netfilter returning six rows, ftrace returning the same
+            # empty result the ground-truth profile returns.
+            "linux.netfilter.Netfilter",
+            "linux.tracing.ftrace.CheckFtrace",
+        ],
+    )
+    def test_the_plugins_volatility_ran_are_judged_and_not_broken(
+        self, centos_7_profile: dict[str, Any], plugin: str
+    ) -> None:
+        """A plugin that ran is neither broken nor excused from the check."""
+        report = _named(plugin_readiness(centos_7_profile), plugin)
+
+        assert report.verdict is not Verdict.BROKEN
+        assert report.verdict is not Verdict.NOT_APPLICABLE
+
+    def test_the_profile_carries_the_pre_4_3_netfilter_answer(
+        self, centos_7_profile: dict[str, Any]
+    ) -> None:
+        """Non-vacuity: netfilter passes on the old spelling, not on nothing.
+
+        Volatility's ``NetfilterImp_to_4_3`` gates on nothing but
+        ``has_symbol("nf_hooks")`` and walks the global
+        ``list_head[13][8]`` table, which is how the plugin returned six rows
+        against a kernel whose ``netns_nf`` has no hooks member at all.
+        """
+        assert "nf_hooks" in centos_7_profile["symbols"]
+        assert "hooks" not in flatten_isf_fields(
+            centos_7_profile["user_types"], "netns_nf"
+        )
+
+    def test_the_profile_carries_the_pre_3_17_ftrace_answer(
+        self, centos_7_profile: dict[str, Any]
+    ) -> None:
+        """Non-vacuity for the other half: ``func_hash`` really is absent."""
+        members = flatten_isf_fields(centos_7_profile["user_types"], "ftrace_ops")
+
+        assert "filter_hash" in members
+        assert "func_hash" not in members
+
+    def test_the_banner_is_the_kernel_this_was_measured_on(
+        self, centos_7_profile: dict[str, Any]
+    ) -> None:
+        banner = base64.b64decode(
+            centos_7_profile["symbols"]["linux_banner"]["constant_data"]
+        )
+
+        assert b"Linux version 3.10.0-1160.el7" in banner
+        assert b"x86_64" in banner

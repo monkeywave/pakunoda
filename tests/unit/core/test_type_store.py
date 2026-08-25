@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from pakunoda.core.constants import (
+    PAKUNODA_PROVENANCE_KEY,
+    VOL3_PRODUCER_NAME,
+    VOL3_PRODUCER_VERSION,
+)
 from pakunoda.core.type_store import TypeStore
 
 
@@ -71,7 +76,15 @@ class TestTypeStore:
         assert "enums" in isf
         assert "symbols" in isf
         assert isf["metadata"]["format"] == "6.2.0"
-        assert isf["metadata"]["producer"]["name"] == "pakunoda"
+        # `dwarf2json`, not `pakunoda`: several Volatility plugins refuse to
+        # run against any other producer name (see `VOL3_PRODUCER_NAME`), so
+        # the outer slot carries a compatibility identity and Pakunoda's own
+        # name is nested beneath it.
+        assert isf["metadata"]["producer"]["name"] == VOL3_PRODUCER_NAME
+        assert isf["metadata"]["producer"]["version"] == VOL3_PRODUCER_VERSION
+        assert isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY]["name"] == (
+            "pakunoda"
+        )
 
     def test_to_isf_dict_preserves_data(self) -> None:
         store = TypeStore()

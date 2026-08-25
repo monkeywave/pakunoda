@@ -431,7 +431,7 @@ class TestInjectLiveKallsymsTiming:
                 return_value=(live_syms, 0x1000),
             ),
             patch(
-                "pakunoda.profile_selector.get_symbol_type",
+                "pakunoda.profile_selector.applicable_forms",
                 side_effect=RuntimeError("tail failure"),
             ),
         ):
@@ -1091,9 +1091,9 @@ class TestApplyLiveKallsyms:
 
         _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
 
-        assert isf_dict["symbols"]["init_task"]["type"] == _ps.get_symbol_type(
-            "init_task"
-        )
+        assert isf_dict["symbols"]["init_task"]["type"] == {
+            "kind": "struct", "name": "task_struct",
+        }
         assert isf_dict["symbols"]["init_task"]["address"] == 0xFFFF_1000
 
     def test_falls_back_to_curated_type_when_donor_type_is_void(self) -> None:
@@ -1112,9 +1112,9 @@ class TestApplyLiveKallsyms:
 
         _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
 
-        assert isf_dict["symbols"]["init_task"]["type"] == _ps.get_symbol_type(
-            "init_task"
-        )
+        assert isf_dict["symbols"]["init_task"]["type"] == {
+            "kind": "struct", "name": "task_struct",
+        }
         assert isf_dict["symbols"]["init_task"]["type"] != {
             "kind": "base", "name": "void",
         }
@@ -1196,6 +1196,11 @@ def _donor_isf(
 
 def _empty_struct(size: int = 8) -> dict[str, Any]:
     return {"kind": "struct", "size": size, "fields": {}}
+
+
+def _int_base(size: int) -> dict[str, Any]:
+    """A `base_types` entry, so a contract answer naming it can resolve."""
+    return {"size": size, "signed": False, "kind": "int", "endian": "little"}
 
 
 class TestCuratedTypesMustResolveInTheDonor:
@@ -1310,6 +1315,309 @@ class TestCuratedTypesMustResolveInTheDonor:
         ]
         assert len(withheld_lines) == 1
         assert "module_kset, prb, taint_flags" in withheld_lines[0]
+
+
+#: The three answers WI-5 is measured on, spelled once so the donor leg and
+#: the WS8 leg cannot drift onto different readings of them. `mod_tree` and
+#: `tk_core` are symbols; `cred.cap_effective` is a *member* of a user type,
+#: which no leg's symbol table can carry and which therefore has to be read
+#: out of `user_types` on whichever leg supplied the struct.
+MOD_TREE_TYPE = {"kind": "struct", "name": "mod_tree_root"}
+TK_DATA_TYPE = {"kind": "struct", "name": "tk_data"}
+VOID = {"kind": "base", "name": "void"}
+
+
+def _cred_with_capabilities() -> dict[str, Any]:
+    """A donor's ``cred``, carrying the member `linux.capabilities` reads."""
+    return {
+        "kind": "struct",
+        "size": 176,
+        "fields": {
+            "cap_effective": {
+                "offset": 48, "type": {"kind": "struct", "name": "kernel_cap_t"},
+            },
+        },
+    }
+
+
+class TestDonorScopeReachesTheContract:
+    """WI-5: the donor leg types symbols with the donor's own release and
+    architecture in hand, not with the corpus-head spelling.
+
+    `core.vol3_contract` answers the same question differently per kernel and
+    per architecture. The BTF path has asked it that way since WI-3; the donor
+    path asked a flat map, so a 3.10 donor got 5.0's `kallsyms_num_syms` and an
+    aarch64 donor got x86_64's `vmemmap_base`. `DonorScope` is what closes that
+    gap, and `donor_scope` is where the manifest entry becomes one.
+    """
+
+    def test_scope_is_derived_from_the_manifest_entry(self) -> None:
+        scope = _ps.donor_scope(_profile("3.10.0-1160.el7"))
+
+        assert scope.release == (3, 10)
+
+    def test_declared_profile_arch_wins_over_the_dumps(self) -> None:
+        profile = dict(_profile("6.8.0-106-generic"), arch="arm64")
+
+        assert _ps.donor_scope(profile, "x86_64").arch == "aarch64"
+
+    def test_dump_arch_stands_in_for_a_silent_manifest_entry(self) -> None:
+        """`_arch_compatible` already refused any donor declaring a different
+        architecture, so the dump's own is a sound stand-in, not a guess."""
+        assert _ps.donor_scope(_profile("5.4.0-42-generic"), "x86_64").arch == "x86_64"
+
+    def test_an_unparseable_release_scopes_to_unknown(self) -> None:
+        """Fail-open: every `KernelRange` contains an unknown release, so a
+        donor whose version cannot be parsed still gets typed."""
+        assert _ps.donor_scope({"kernel_version": "not-a-version"}).release == (0, 0)
+
+    def test_release_scoped_alternative_is_chosen_for_an_old_donor(self) -> None:
+        """`kallsyms_num_syms` narrowed to `unsigned int` at 5.0. A 3.10 donor
+        must get the wide spelling, which the flat map could never give it."""
+        isf_dict = _donor_isf()
+        isf_dict["base_types"]["long unsigned int"] = _int_base(8)
+        isf_dict["base_types"]["unsigned int"] = _int_base(4)
+
+        _ps._apply_live_kallsyms(
+            isf_dict, {"kallsyms_num_syms": 1}, _StubResult(),
+            scope=_ps.donor_scope(_profile("3.10.0-1160.el7"), "x86_64"),
+        )
+
+        assert isf_dict["symbols"]["kallsyms_num_syms"]["type"] == {
+            "kind": "base", "name": "long unsigned int",
+        }
+
+    def test_the_same_symbol_narrows_on_a_modern_donor(self) -> None:
+        """The non-vacuous counterpart: the scope is read, not ignored."""
+        isf_dict = _donor_isf()
+        isf_dict["base_types"]["long unsigned int"] = _int_base(8)
+        isf_dict["base_types"]["unsigned int"] = _int_base(4)
+
+        _ps._apply_live_kallsyms(
+            isf_dict, {"kallsyms_num_syms": 1}, _StubResult(),
+            scope=_ps.donor_scope(_profile("6.8.0-106-generic"), "x86_64"),
+        )
+
+        assert isf_dict["symbols"]["kallsyms_num_syms"]["type"] == {
+            "kind": "base", "name": "unsigned int",
+        }
+
+    def test_arch_scoped_alternative_is_chosen_for_an_aarch64_donor(self) -> None:
+        """`vmemmap_base` is a `long unsigned int` on x86_64 and a pointer on
+        aarch64. The head spelling is x86_64's, so this is the answer only a
+        scoped call can reach."""
+        isf_dict = _donor_isf()
+        isf_dict["base_types"]["long unsigned int"] = _int_base(8)
+        profile = dict(_profile("6.8.0-106-generic"), arch="arm64")
+
+        _ps._apply_live_kallsyms(
+            isf_dict, {"vmemmap_base": 1}, _StubResult(),
+            scope=_ps.donor_scope(profile),
+        )
+
+        assert isf_dict["symbols"]["vmemmap_base"]["type"] == {
+            "kind": "pointer", "subtype": VOID,
+        }
+
+    def test_a_donors_own_type_still_wins_over_the_scoped_contract(self) -> None:
+        """R68 is not regressed: only the *fallback* changed. A donor's
+        non-void dwarf2json type is still preferred outright."""
+        isf_dict = _donor_isf(
+            symbols={
+                "kallsyms_num_syms": {
+                    "type": {"kind": "base", "name": "donor_spelling"}, "address": 1,
+                },
+            },
+        )
+
+        _ps._apply_live_kallsyms(
+            isf_dict, {"kallsyms_num_syms": 0xFFFF_1000}, _StubResult(),
+            scope=_ps.donor_scope(_profile("3.10.0-1160.el7"), "x86_64"),
+        )
+
+        assert isf_dict["symbols"]["kallsyms_num_syms"] == {
+            "address": 0xFFFF_1000,
+            "type": {"kind": "base", "name": "donor_spelling"},
+        }
+
+
+def _accepting_probe() -> MagicMock:
+    """A `probe_profile` verdict that accepts, so the gate is not the subject."""
+    verdict = MagicMock()
+    verdict.accepted = True
+    verdict.to_metadata.return_value = {}
+    return verdict
+
+
+class TestBothDonorEntryPointsPassTheScope:
+    """The wiring. `_apply_live_kallsyms` accepts a scope, but a leg that
+    never hands it one is back to the corpus-head spelling with no test
+    noticing -- so both entry points are pinned on an answer only a scoped
+    call can produce.
+
+    `kallsyms_num_syms` is the probe: `unsigned int` from 5.0, the wider
+    `long unsigned int` before it, and the wide one is *not* the head
+    alternative.
+    """
+
+    _OLD_DONOR = "3.10.0-1160.el7"
+
+    @staticmethod
+    def _old_donor_isf() -> dict[str, Any]:
+        isf_dict = _donor_isf()
+        isf_dict["base_types"]["long unsigned int"] = _int_base(8)
+        isf_dict["base_types"]["unsigned int"] = _int_base(4)
+        return isf_dict
+
+    def test_no_btf_fallback_scopes_to_the_selected_donor(self) -> None:
+        result = _StubResult(kernel_version=self._OLD_DONOR, scan_results=[])
+        isf_dict = self._old_donor_isf()
+
+        with (
+            patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
+            patch(
+                "pakunoda.profile_selector.select_profile_from_manifest",
+                return_value=_profile(self._OLD_DONOR),
+            ),
+            patch("pakunoda.profile_selector.load_profile_isf", return_value=isf_dict),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=({"kallsyms_num_syms": 0xFFFF_1000}, 0),
+            ),
+            patch(
+                "pakunoda.profile_selector.probe_profile",
+                return_value=_accepting_probe(),
+            ),
+        ):
+            isf = no_btf_fallback(MagicMock(), X86_64Arch(), PakunodaConfig(), result)
+
+        assert isf is not None
+        assert isf["symbols"]["kallsyms_num_syms"]["type"] == {
+            "kind": "base", "name": "long unsigned int",
+        }
+
+    def test_best_effort_fallback_scopes_to_the_closest_donor(self) -> None:
+        """The best-effort leg is where donor and dump diverge *most*, so it
+        is the one that most needs the donor's own release rather than the
+        dump's."""
+        result = _StubResult(scan_results=[])
+        isf_dict = self._old_donor_isf()
+
+        with (
+            patch(
+                "pakunoda.profile_selector.select_closest_profile",
+                return_value=_profile(self._OLD_DONOR),
+            ),
+            patch("pakunoda.profile_selector.load_profile_isf", return_value=isf_dict),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=({"kallsyms_num_syms": 0xFFFF_1000}, 0),
+            ),
+            patch(
+                "pakunoda.profile_selector.probe_profile",
+                return_value=_accepting_probe(),
+            ),
+        ):
+            isf = no_btf_best_effort_fallback(
+                MagicMock(), X86_64Arch(), PakunodaConfig(), result, "6.8.0-106-generic",
+            )
+
+        assert isf is not None
+        assert isf["symbols"]["kallsyms_num_syms"]["type"] == {
+            "kind": "base", "name": "long unsigned int",
+        }
+
+
+class TestDonorLegTypesTheThreeMeasuredAnswers:
+    """The donor leg's half of WI-5's per-leg assertion: `mod_tree`, `tk_core`
+    and `cred.cap_effective`, on the pre-BTF (CentOS 7) regime's own path."""
+
+    def test_mod_tree_is_typed_when_the_donor_defines_the_struct(self) -> None:
+        isf_dict = _donor_isf(user_types={"mod_tree_root": _empty_struct(16)})
+
+        _ps._apply_live_kallsyms(
+            isf_dict, {"mod_tree": 0xFFFF_1000}, _StubResult(),
+            scope=_ps.donor_scope(_profile("6.8.0-106-generic"), "x86_64"),
+        )
+
+        assert isf_dict["symbols"]["mod_tree"]["type"] == MOD_TREE_TYPE
+
+    def test_mod_tree_stays_void_when_the_donor_lacks_the_struct(self) -> None:
+        """A 3.10 donor has no `mod_tree_root`; void beats a dangling
+        reference that raises inside `linux.hidden_modules`."""
+        isf_dict = _donor_isf()
+
+        _ps._apply_live_kallsyms(
+            isf_dict, {"mod_tree": 0xFFFF_1000}, _StubResult(),
+            scope=_ps.donor_scope(_profile("3.10.0-1160.el7"), "x86_64"),
+        )
+
+        assert isf_dict["symbols"]["mod_tree"]["type"] == VOID
+        assert dangling_type_references(isf_dict).authored == {}
+
+    def test_anonymous_tk_core_degrades_to_void_without_a_shape_resolver(
+        self,
+    ) -> None:
+        """The point of WI-5 item 2. `tk_core`'s only pre-6.13 answer is a
+        member shape, and answering a shape needs a type table this leg does
+        not have. It must skip the shape rather than crash or invent a name."""
+        isf_dict = _donor_isf(
+            user_types={"timekeeper": _empty_struct(184), "tk_data": _empty_struct(192)}
+        )
+
+        _ps._apply_live_kallsyms(
+            isf_dict, {"tk_core": 0xFFFF_2000}, _StubResult(),
+            scope=_ps.donor_scope(_profile("5.4.0-42-generic"), "x86_64"),
+        )
+
+        assert isf_dict["symbols"]["tk_core"]["type"] == VOID
+        assert isf_dict["symbols"]["tk_core"]["address"] == 0xFFFF_2000
+
+    def test_no_synthetic_shape_descriptor_ever_reaches_the_json(self) -> None:
+        """Nothing carrying a shape's member tuple may be serialised, and no
+        reference may dangle -- a `tk_data` the 5.4 donor defines is still the
+        wrong answer for a 5.4 kernel and must not be borrowed."""
+        isf_dict = _donor_isf(user_types={"tk_data": _empty_struct(192)})
+
+        _ps._apply_live_kallsyms(
+            isf_dict, {"tk_core": 0xFFFF_2000}, _StubResult(),
+            scope=_ps.donor_scope(_profile("5.4.0-42-generic"), "x86_64"),
+        )
+
+        emitted = json.dumps(isf_dict["symbols"]["tk_core"])
+        assert "seq" not in emitted
+        assert "members" not in emitted
+        assert dangling_type_references(isf_dict).authored == {}
+
+    def test_tk_core_is_typed_on_a_donor_new_enough_to_name_it(self) -> None:
+        """Non-vacuity: from 6.13 the object is a real `struct tk_data`, which
+        is a `NamedDescriptor` and needs no resolver."""
+        isf_dict = _donor_isf(user_types={"tk_data": _empty_struct(192)})
+
+        _ps._apply_live_kallsyms(
+            isf_dict, {"tk_core": 0xFFFF_2000}, _StubResult(),
+            scope=_ps.donor_scope(_profile("6.14.0-37-generic"), "x86_64"),
+        )
+
+        assert isf_dict["symbols"]["tk_core"]["type"] == TK_DATA_TYPE
+
+    def test_cred_cap_effective_survives_the_symbol_replacement(self) -> None:
+        """`cred.cap_effective` is a member, so the donor is its only source
+        on this leg. Replacing the symbol table must not touch `user_types` --
+        `linux.capabilities` reads the member, never a global."""
+        isf_dict = _donor_isf(user_types={"cred": _cred_with_capabilities()})
+
+        _ps._apply_live_kallsyms(
+            isf_dict, {"init_cred": 0xFFFF_3000}, _StubResult(),
+            scope=_ps.donor_scope(_profile("6.8.0-106-generic"), "x86_64"),
+        )
+
+        assert isf_dict["user_types"]["cred"]["fields"]["cap_effective"]["type"] == {
+            "kind": "struct", "name": "kernel_cap_t",
+        }
+        assert isf_dict["symbols"]["init_cred"]["type"] == {
+            "kind": "struct", "name": "cred",
+        }
 
 
 class TestInjectLiveKallsymsWrapperBackCompat:

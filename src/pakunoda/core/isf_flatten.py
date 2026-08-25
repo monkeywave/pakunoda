@@ -79,17 +79,31 @@ def _member_offset(member: Mapping[str, Any]) -> int:
     return offset if isinstance(offset, int) else 0
 
 
-def _anonymous_members(
-    user_types: Mapping[str, Any], member: Mapping[str, Any]
-) -> Mapping[str, Any] | None:
-    """Members of an anonymous aggregate, or None if this is not one."""
-    if not member.get("anonymous", False):
+def anonymous_type_name(member: Mapping[str, Any]) -> str | None:
+    """The type an anonymous aggregate member names, or ``None``.
+
+    The single definition of "this member is hoisted through rather than
+    reported": `_anonymous_members` uses it to find the fields to hoist, and
+    ``experiments/distill_readiness_fixture.py`` uses it to keep exactly the
+    types a distilled profile must retain for that hoisting to still happen.
+    Two readings of anonymity would let the fixture drop a type the flattener
+    still walks, and a test would then pass for the wrong reason.
+    """
+    if not isinstance(member, dict) or not member.get("anonymous", False):
         return None
     descriptor = member.get("type")
     if not isinstance(descriptor, dict):
         return None
     type_name = descriptor.get("name")
-    if not isinstance(type_name, str):
+    return type_name if isinstance(type_name, str) else None
+
+
+def _anonymous_members(
+    user_types: Mapping[str, Any], member: Mapping[str, Any]
+) -> Mapping[str, Any] | None:
+    """Members of an anonymous aggregate, or None if this is not one."""
+    type_name = anonymous_type_name(member)
+    if type_name is None:
         return None
     subtype = user_types.get(type_name)
     if not isinstance(subtype, dict):

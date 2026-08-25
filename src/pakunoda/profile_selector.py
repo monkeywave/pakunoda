@@ -22,15 +22,22 @@ from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.registry import canonical_arch_name
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.deshift import DeshiftReport, apply_report, deshift_and_report
-from pakunoda.core.isf_descriptors import SECTION_NAMES, descriptor_resolves
+from pakunoda.core.isf_descriptors import SECTION_NAMES
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.version_utils import (
+    VERSION_UNAVAILABLE,
+    Release,
     abi_distance,
     extract_abi_build,
     extract_patch_variant,
+    parse_kernel_version,
     strip_arch_suffix,
 )
-from pakunoda.generators.known_symbols import get_symbol_type
+from pakunoda.core.vol3_contract import (
+    VOID_TYPE,
+    applicable_forms,
+    resolve_symbol_type,
+)
 from pakunoda.init_task import find_init_task_blind
 from pakunoda.profile_probe import (
     max_physical_address,
@@ -546,37 +553,118 @@ def stamp_banner_constant_data(
         ).decode("ascii")
 
 
-#: Descriptor ``get_symbol_type`` returns for any name with no curated entry
-#: in ``KNOWN_SYMBOL_TYPES`` -- the "we know nothing about this one" marker
-#: that ``_apply_live_kallsyms`` treats as worse than a donor's own type.
-_VOID_TYPE: dict[str, Any] = {"kind": "base", "name": "void"}
+#: The "we know nothing about this one" marker, which ``_apply_live_kallsyms``
+#: treats as worse than a donor's own type. Taken from `core.vol3_contract`
+#: rather than spelled again here, because the emitter, this path and the
+#: validator all compare against it and three spellings of one constant is how
+#: they come to disagree.
+_VOID_TYPE: dict[str, Any] = dict(VOID_TYPE)
+
+
+@dataclass(frozen=True)
+class DonorScope:
+    """The kernel a donor profile's own types were built for.
+
+    `core.vol3_contract` answers a symbol-typing question differently per
+    release and architecture -- ``kallsyms_num_syms`` narrowed to
+    ``unsigned int`` at 5.0, ``mem_section`` gained a pointer indirection at
+    4.15, ``vmemmap_base`` is an integer on x86_64 and a pointer on aarch64.
+    The answer written into a *donor's* namespace has to be scoped to the
+    donor's kernel rather than the dump's: the two agree on the exact-match
+    tiers and diverge on `SELECTION_TIER_NEAREST_BUILD` and
+    `SELECTION_TIER_CLOSEST_VERSION`, which is exactly where the wrong
+    spelling would land.
+
+    Both fields default to "unknown", which every `KernelRange` and every
+    architecture scope contains, so an unscoped call degrades to trying the
+    alternatives in declaration order rather than to no type at all.
+    """
+
+    release: Release = VERSION_UNAVAILABLE
+    arch: str | None = None
+
+
+#: The scope a caller that knows no donor supplies. A frozen dataclass, so one
+#: shared instance is safe as a default argument.
+UNSCOPED_DONOR = DonorScope()
+
+
+def donor_scope(
+    profile: dict[str, Any], dump_arch: str | None = None
+) -> DonorScope:
+    """The scope of a manifest entry, falling back to the dump's architecture.
+
+    The manifest names the donor's own architecture on most entries and on
+    some not at all, and `_arch_compatible` has already refused every donor
+    whose declared architecture differs from the dump's -- so the dump's
+    architecture is a sound stand-in for a silent entry rather than a guess.
+    """
+    return DonorScope(
+        release=parse_kernel_version(str(profile.get("kernel_version", ""))),
+        arch=_profile_arch(profile) or dump_arch,
+    )
 
 
 def _curated_type_for_donor(
-    name: str, donor_sections: dict[str, Any], withheld: list[str]
+    name: str,
+    donor_sections: dict[str, Any],
+    scope: DonorScope,
+    withheld: list[str],
 ) -> dict[str, Any]:
-    """The curated type for ``name``, or void when the donor cannot define it.
+    """The contract's type for ``name``, or void when the donor cannot define it.
 
-    ``KNOWN_SYMBOL_TYPES`` is derived from the ground-truth corpus, not from
-    the donor in hand, so it names types a borrowed profile need not carry --
-    and writing one into that profile's namespace produces a reference nothing
+    `core.vol3_contract` is asked with the donor's release and architecture in
+    hand, so the same scoped alternatives the BTF path gets apply here: a 3.10
+    donor is told ``kallsyms_num_syms`` is a ``long unsigned int``, an aarch64
+    donor that ``vmemmap_base`` is a pointer. Before this the donor leg saw
+    only the corpus-head spelling, which is right for the mode and silently
+    wrong for every kernel outside it.
+
+    **No shape resolver is passed, deliberately.** A `ShapeDescriptor` names a
+    struct by its member signature, and answering that needs the dump's own
+    type table -- which this path, having no BTF, does not have. Without a
+    resolver `resolve_symbol_type` skips shape alternatives instead of
+    guessing, so ``tk_core`` on a pre-6.13 donor falls through to the donor's
+    own type and then to void. That is the same answer it got before shapes
+    existed, and no synthetic descriptor can reach the emitted JSON.
+
+    The contract is derived from the ground-truth corpus, not from the donor
+    in hand, so it names types a borrowed profile need not carry -- and
+    writing one into that profile's namespace produces a reference nothing
     resolves. The concrete case: a ubuntu-20.04 5.4 donor paired with 5.10-era
-    kallsyms gets ``prb``, whose curated type points at ``printk_ringbuffer``,
-    a struct that did not exist in 5.4. Across a 150-donor sample of
+    kallsyms gets ``prb``, whose type points at ``printk_ringbuffer``, a
+    struct that did not exist in 5.4. Across a 150-donor sample of
     ``~/.cache/pakunoda/isf_profiles`` this is not a corner: 49 % define no
     ``printk_ringbuffer``, 17 % no ``taint_flag``, 9 % no ``ftrace_ops``.
+    Passing ``donor_sections`` lets the contract's own `descriptor_resolves`
+    guard try the *next* alternative before giving up, which one flat
+    descriptor could never do.
 
     Void is the honest answer and Volatility tolerates it -- a plugin reading
     the symbol gets an untyped address, which is what we actually know. A
     dangling struct reference instead loads fine and raises inside the plugin.
 
-    Withheld names are appended to ``withheld`` rather than logged here: this
-    runs once per live kallsyms symbol, which is tens of thousands of calls,
-    and the caller summarises them in a single line.
+    Names are appended to ``withheld`` rather than logged here: this runs once
+    per live kallsyms symbol, which is tens of thousands of calls, and the
+    caller summarises them in a single line. Only a name the contract had an
+    applicable answer for is recorded, so "withheld" keeps meaning "we knew a
+    type and this donor could not satisfy it" rather than "this name is not in
+    the table". The early return is also what keeps the common path -- the
+    ~99 % of kallsyms names the contract says nothing about -- to a single
+    lookup.
     """
-    curated = get_symbol_type(name)
-    if descriptor_resolves(curated, donor_sections):
+    if not applicable_forms(name, release=scope.release, arch=scope.arch):
+        return dict(_VOID_TYPE)
+
+    curated = resolve_symbol_type(
+        name,
+        release=scope.release,
+        arch=scope.arch,
+        sections=donor_sections,
+    )
+    if curated is not None:
         return curated
+
     withheld.append(name)
     return dict(_VOID_TYPE)
 
@@ -635,6 +723,8 @@ def _apply_live_kallsyms(
     isf_dict: dict[str, Any],
     syms: dict[str, int],
     result: Any,
+    *,
+    scope: DonorScope = UNSCOPED_DONOR,
 ) -> None:
     """Replace a donor profile's static symbols with the dump's own.
 
@@ -645,11 +735,18 @@ def _apply_live_kallsyms(
     ``_scan_live_kallsyms``).
 
     Keeps the donor's own dwarf2json type for a name when it is more
-    informative than the curated map: dwarf2json types most kallsyms entries
-    (mostly function symbols) as ``void``, while ``KNOWN_SYMBOL_TYPES`` only
-    has real types for a curated set of Vol3-critical names. Preferring a non-void donor
-    type and falling back to the curated map for everything else is strictly
-    more informative than either source alone.
+    informative than the contract's: dwarf2json types most kallsyms entries
+    (mostly function symbols) as ``void``, while `core.vol3_contract` only has
+    real types for the set of Vol3-critical names. Preferring a non-void donor
+    type and falling back to the contract for everything else is strictly more
+    informative than either source alone.
+
+    ``scope`` is the donor's own release and architecture, which is what lets
+    the contract's scoped alternatives apply here as they already do on the
+    BTF path. Defaulting it to `UNSCOPED_DONOR` keeps every existing caller
+    working unchanged: an unknown release and architecture match every scope,
+    so the fallback degrades to the declaration-order behaviour rather than to
+    no type.
 
     Only the donor's ``type`` field is copied, never the whole entry: a donor
     entry may carry ``constant_data`` from the donor kernel (notably
@@ -673,7 +770,7 @@ def _apply_live_kallsyms(
         symbol_type = (
             donor_type
             if donor_type is not None and donor_type != _VOID_TYPE
-            else _curated_type_for_donor(name, donor_sections, withheld)
+            else _curated_type_for_donor(name, donor_sections, scope, withheld)
         )
         new_symbols[name] = {"address": addr, "type": symbol_type}
     isf_dict["symbols"] = new_symbols
@@ -700,6 +797,8 @@ def _inject_live_kallsyms(
     config: PakunodaConfig,
     result: Any,
     isf_dict: dict[str, Any],
+    *,
+    scope: DonorScope = UNSCOPED_DONOR,
 ) -> tuple[dict[str, int], int]:
     """Scan for live kallsyms and apply them to a donor profile in one call.
 
@@ -711,7 +810,7 @@ def _inject_live_kallsyms(
     separately instead.
     """
     syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result)
-    _apply_live_kallsyms(isf_dict, syms, result)
+    _apply_live_kallsyms(isf_dict, syms, result, scope=scope)
     return syms, kaslr_shift
 
 
@@ -904,7 +1003,10 @@ def no_btf_fallback(
 
     result.timings["no_btf_profile_select"] = time.monotonic() - t0
 
-    _apply_live_kallsyms(isf_dict, syms, result)
+    _apply_live_kallsyms(
+        isf_dict, syms, result,
+        scope=donor_scope(profile, arch.name if arch is not None else None),
+    )
 
     # Stamp the dump's actual banner as constant_data so Vol3 can
     # match this ISF to the dump via linux_banner.
@@ -979,7 +1081,10 @@ def no_btf_best_effort_fallback(
 
     if syms is None:
         syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result)
-    _apply_live_kallsyms(isf_dict, syms, result)
+    _apply_live_kallsyms(
+        isf_dict, syms, result,
+        scope=donor_scope(closest, arch.name if arch is not None else None),
+    )
 
     # Stamp banner
     if result.banner_bytes and "symbols" in isf_dict:

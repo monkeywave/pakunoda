@@ -21,14 +21,22 @@ from unittest.mock import patch
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import (
+    PAKUNODA_PROVENANCE_KEY,
     PRODUCER_NAME,
     PROFILE_MODE_KEY,
     PROFILE_MODE_RECONSTRUCTED,
 )
-from pakunoda.generators.isf_validator import ValidationResult
+from pakunoda.generators.isf_generator import ISFGenerator
+from pakunoda.generators.isf_validator import (
+    PluginReadiness,
+    ValidationResult,
+    plugin_readiness,
+)
 from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.research.research_type_table import ResearchTypeTable
 from tests.conftest import ISF_FORMAT
 from tests.conftest import banner_result as _banner_result
 from tests.conftest import isf as _skeleton_isf
@@ -190,9 +198,11 @@ class TestDonorBranchSchemaValidation:
 class TestDonorBranchDanglingAttribution:
     """The end-to-end half of the `_is_authored` regression.
 
-    `stamp_selected_donor_provenance` writes `PRODUCER_NAME` into the donor's
-    `metadata.producer` on this very branch, so a check that read the name
-    alone would call the donor's own unresolvable references ours. Measured
+    `stamp_selected_donor_provenance` writes Pakunoda's identity into the
+    donor's `metadata.producer` on this very branch -- into the top-level slot
+    before WI-4, into the nested `PAKUNODA_PROVENANCE_KEY` block since -- so a
+    check that read a producer name alone would call the donor's own
+    unresolvable references ours. Measured
     when it did: 14 errors on `centos-7` and `is_valid=False` for the whole
     pre-BTF leg. The unit tests in `test_isf_validator_dangling_types.py` pin
     the rule; this pins that a real branch run still lands on the right side
@@ -204,7 +214,8 @@ class TestDonorBranchDanglingAttribution:
         result = _run_donor_branch(_donor_isf(symbols=DANGLING_SYMBOL))
 
         assert result.isf_json is not None
-        assert result.isf_json["metadata"]["producer"]["name"] == PRODUCER_NAME
+        producer = result.isf_json["metadata"]["producer"]
+        assert producer[PAKUNODA_PROVENANCE_KEY]["name"] == PRODUCER_NAME
 
     def test_an_inherited_dangle_does_not_fail_the_donor_branch(self) -> None:
         result = _run_donor_branch(_donor_isf(symbols=DANGLING_SYMBOL))
@@ -293,9 +304,8 @@ class TestWs8BranchIsValidatedToo:
         result = _run_ws8_branch(_donor_isf())
 
         assert result.isf_json is not None
-        assert result.isf_json["metadata"]["producer"][PROFILE_MODE_KEY] == (
-            PROFILE_MODE_RECONSTRUCTED
-        )
+        pakunoda = result.isf_json["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY]
+        assert pakunoda[PROFILE_MODE_KEY] == PROFILE_MODE_RECONSTRUCTED
 
     def test_a_clean_ws8_profile_reports_no_dangle_error(self) -> None:
         """Non-vacuity's counterpart: the error above is not unconditional."""
@@ -310,6 +320,112 @@ class TestWs8BranchIsValidatedToo:
 
         assert not result.success
         assert "isf_validate" not in result.timings
+
+
+#: A banner the readiness report can parse a release and architecture out of,
+#: so a scoped requirement lands in `missing` rather than in `indeterminate`.
+WS8_BANNER = b"Linux version 6.8.0-106-generic (x86_64) #1 SMP"
+
+
+def _ws8_profile(symbols: dict[str, int]) -> dict[str, Any]:
+    """An ISF built the way `_ws8_structural_recovery` builds one.
+
+    Same three moving parts as the pipeline method: a `ResearchTypeTable` over
+    structurally recovered layouts, `ISFGenerator` with the dump's release and
+    architecture, and `to_isf_dict`. The recovery itself is not re-run -- what
+    is under test is what the WS8 *generator* produces, which is where WI-5's
+    guarantee has to hold.
+
+    The recovered `cred` carries FieldProber's own field naming, which is what
+    a real structural recovery yields: offsets it can classify and names it
+    cannot. That is exactly the state in which `cred.cap_effective` has to be
+    *reported* rather than quietly absent.
+    """
+    table = ResearchTypeTable({
+        "task_struct": {
+            "kind": "struct", "size": 4096, "fields": {0: "pointer", 8: "u32"},
+        },
+        "cred": {"kind": "struct", "size": 176, "fields": {0: "u32", 48: "u64"}},
+    })
+    generator = ISFGenerator(
+        btf_table=table,
+        arch=X86_64Arch(),
+        symbols=symbols,
+        banner_bytes=WS8_BANNER,
+        kernel_release="6.8.0-106-generic",
+    )
+    return generator.generate().to_isf_dict()
+
+
+class TestWs8LegNamesWhatItCannotType:
+    """WI-5 item 4: the leg with no BTF and no donor must *say* what is
+    missing rather than ship a profile that merely looks complete.
+
+    A symbol dropped from the table is indistinguishable, to a reader, from a
+    symbol the kernel does not have. A symbol emitted with ``void`` is a
+    recorded gap the readiness report can name -- and is what Volatility
+    itself reports back as ``Unable to find <member> for type Void``.
+    """
+
+    def test_unresolvable_contract_symbols_are_emitted_void_not_dropped(
+        self,
+    ) -> None:
+        """`mod_tree` and `tk_core` on WS8: structural recovery names neither
+        `mod_tree_root` nor `tk_data`, and there is no donor to borrow from."""
+        result = _run_ws8_branch(_ws8_profile({
+            "linux_banner": 0xFFFF_0000, "mod_tree": 0xFFFF_1000,
+            "tk_core": 0xFFFF_2000,
+        }))
+
+        assert result.isf_json is not None
+        symbols = result.isf_json["symbols"]
+        assert {"mod_tree", "tk_core"} <= set(symbols)
+        assert symbols["mod_tree"]["type"] == {"kind": "base", "name": "void"}
+        assert symbols["tk_core"]["type"] == {"kind": "base", "name": "void"}
+
+    def test_the_addresses_survive_even_though_the_types_do_not(self) -> None:
+        """Non-vacuity: void is a typing verdict, not a dropped symbol. The
+        address is still the one thing WS8 recovered for certain."""
+        result = _run_ws8_branch(_ws8_profile({
+            "linux_banner": 0xFFFF_0000, "mod_tree": 0xFFFF_1000,
+        }))
+
+        assert result.isf_json is not None
+        assert result.isf_json["symbols"]["mod_tree"]["address"] == 0xFFFF_1000
+
+    def test_the_readiness_report_names_the_void_symbols(self) -> None:
+        result = _run_ws8_branch(_ws8_profile({
+            "linux_banner": 0xFFFF_0000, "mod_tree": 0xFFFF_1000,
+            "tk_core": 0xFFFF_2000,
+        }))
+
+        assert result.isf_json is not None
+        named = _missing_names(plugin_readiness(result.isf_json))
+        assert "mod_tree" in named
+        assert "tk_core" in named
+
+    def test_the_readiness_report_names_cred_cap_effective(self) -> None:
+        """The member half. `cred.cap_effective` cannot live in a symbol table
+        at all, so a void-typed global is not available as a marker -- the
+        readiness report is the only place WS8 can admit it."""
+        result = _run_ws8_branch(_ws8_profile({"linux_banner": 0xFFFF_0000}))
+
+        assert result.isf_json is not None
+        assert "cred.cap_effective" in _missing_names(
+            plugin_readiness(result.isf_json)
+        )
+
+    def test_a_ws8_profile_still_emits_and_validates(self) -> None:
+        """The premise for all four: naming the gaps does not fail the run."""
+        result = _run_ws8_branch(_ws8_profile({"linux_banner": 0xFFFF_0000}))
+
+        assert result.success
+        assert not [e for e in result.errors if "undefined type" in e]
+
+
+def _missing_names(reports: tuple[PluginReadiness, ...]) -> set[str]:
+    """Every requirement any plugin contract reports this profile as lacking."""
+    return {item.name for report in reports for item in report.missing}
 
 
 class TestBtfBranchStillValidatesSchema:

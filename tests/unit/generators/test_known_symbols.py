@@ -3,12 +3,18 @@
 BTF-derivation behavior for CPU_COUNT_SENTINEL-marked descriptors (i.e.
 the actual NR_CPUS lookup) lives in ISFGenerator and is covered by
 tests/unit/generators/test_isf_generator.py::TestPerCpuOffsetNrCpusDerivation.
-This file only covers known_symbols.py's own responsibility: the static
-table and the name-only lookup function that has no BTF access.
+
+The table itself now lives in `core.vol3_contract` and is covered by
+tests/unit/core/test_vol3_contract.py. This file covers what is left here and
+is genuinely this module's own: that the published map really is the contract's
+derivation rather than a second copy of it, and that the name-only lookup
+function -- which has no BTF access and no release or architecture context --
+behaves the way its several thousand callers per run assume.
 """
 
 from __future__ import annotations
 
+from pakunoda.core.vol3_contract import derive_symbol_type_map
 from pakunoda.generators.known_symbols import (
     CPU_COUNT_SENTINEL,
     KNOWN_SYMBOL_TYPES,
@@ -44,7 +50,6 @@ class TestCpuCountSentinel:
             "count": 1,
         }
 
-
     def test_no_other_array_collides_with_the_sentinel(self) -> None:
         """Only __per_cpu_offset may carry the sentinel as its count.
 
@@ -57,9 +62,16 @@ class TestCpuCountSentinel:
         whoever adds it has to give the sentinel a distinct value instead of
         discovering the bug through a wrong emitted count.
 
-        The other two array entries today are `linux_banner` (0, filled in
-        from the measured banner length) and `taint_flags` (32, a genuine
-        fixed size), so neither collides.
+        The published map's other array counts are 0 (the majority: extern
+        declarations dwarf2json leaves unsized, plus `taint_flags`, where an
+        over-long count is worse than none), 32 (`registered_fb`, which is
+        FB_MAX and unanimous across the corpus), 256 (`idt_table` from 5.10),
+        383 and 13/8 (the 3.10 compat syscall and netfilter tables) and 12
+        (the radix-tree height tables) -- none of which collides.
+
+        The same invariant is enforced one level up, over every alternative
+        rather than only the published head, by
+        tests/unit/core/test_vol3_contract.py.
         """
         colliding = sorted(
             name
@@ -75,6 +87,44 @@ class TestCpuCountSentinel:
         )
 
 
+class TestDerivedFromContract:
+    """The published map is the contract's derivation, not a second copy."""
+
+    def test_map_equals_the_contract_derivation(self) -> None:
+        """Editing this module cannot make the two disagree, because it is the same call."""
+        assert derive_symbol_type_map() == KNOWN_SYMBOL_TYPES
+
+    def test_map_covers_the_symbols_the_curated_table_always_carried(self) -> None:
+        """The pre-derivation entries survive the move, spelling included.
+
+        A regression here means the contract dropped or retyped a symbol that
+        was already working, which is the one way this refactor could have
+        cost coverage rather than added it.
+        """
+        assert KNOWN_SYMBOL_TYPES["init_task"] == {"kind": "struct", "name": "task_struct"}
+        assert KNOWN_SYMBOL_TYPES["modules"] == {"kind": "struct", "name": "list_head"}
+        assert KNOWN_SYMBOL_TYPES["prb"] == {
+            "kind": "pointer",
+            "subtype": {"kind": "struct", "name": "printk_ringbuffer"},
+        }
+        assert KNOWN_SYMBOL_TYPES["jiffies_64"] == {
+            "kind": "base",
+            "name": "long long unsigned int",
+        }
+
+    def test_map_types_the_globals_btf_can_never_supply(self) -> None:
+        """The symbols that motivated WI-2 are all typed now.
+
+        pahole encodes only ``.data..percpu`` variables as BTF VARs, so an
+        ordinary global such as `init_cred` has no BTF answer at all and falls
+        to void without a curated entry. `linux.netfilter`, `linux.tty_check`
+        and `linux.boottime` were each aborting on one of these.
+        """
+        for name in ("mod_tree", "init_cred", "init_fs", "init_nsproxy", "init_uts_ns",
+                     "tty_drivers", "keyboard_notifier_list", "runqueues"):
+            assert KNOWN_SYMBOL_TYPES[name] != {"kind": "base", "name": "void"}, name
+
+
 class TestGetSymbolType:
     """Baseline coverage for get_symbol_type — the module's public entry point."""
 
@@ -85,3 +135,37 @@ class TestGetSymbolType:
     def test_unknown_symbol_returns_void(self) -> None:
         """An unknown symbol returns the void fallback, not a KeyError."""
         assert get_symbol_type("not_a_real_symbol") == {"kind": "base", "name": "void"}
+
+    def test_each_call_returns_a_fresh_object(self) -> None:
+        """Two callers must not be handed the same dict.
+
+        The function used to return the map's own value, so every emitted
+        symbol aliased the table: one caller writing through its descriptor
+        retyped that symbol for every later profile in the same process.
+        """
+        first = get_symbol_type("init_task")
+        second = get_symbol_type("init_task")
+        assert first == second
+        assert first is not second
+
+    def test_the_copy_reaches_nested_descriptors(self) -> None:
+        """A shallow copy would still share the subtype dict.
+
+        Most curated descriptors nest -- ``prb`` is a pointer to a struct --
+        so the aliasing hazard lives one level below the top-level dict.
+        """
+        first = get_symbol_type("prb")
+        first["subtype"]["name"] = "clobbered"
+        assert get_symbol_type("prb")["subtype"]["name"] == "printk_ringbuffer"
+
+    def test_mutating_a_result_cannot_reach_the_published_map(self) -> None:
+        """The table is what every later run reads; it must stay pristine."""
+        get_symbol_type("modules")["name"] = "clobbered"
+        assert KNOWN_SYMBOL_TYPES["modules"] == {"kind": "struct", "name": "list_head"}
+
+    def test_the_void_fallback_is_also_a_fresh_object(self) -> None:
+        """The miss path is the common one -- most kallsyms names are unknown."""
+        first = get_symbol_type("not_a_real_symbol")
+        second = get_symbol_type("also_not_real")
+        assert first == second
+        assert first is not second

@@ -11,7 +11,12 @@ from pakunoda.generators.isf_generator import ISFGenerator
 from pakunoda.generators.isf_validator import dangling_type_references, validate_isf
 from pakunoda.generators.known_symbols import CPU_COUNT_SENTINEL
 from pakunoda.parsers.btf.kinds import BTFKind
-from pakunoda.parsers.btf.parser import BTFParser, BTFType, BTFTypeTable
+from pakunoda.parsers.btf.parser import (
+    BTFMember,
+    BTFParser,
+    BTFType,
+    BTFTypeTable,
+)
 
 
 def _make_btf_blob(types_data: bytes, strings_data: bytes) -> bytes:
@@ -70,6 +75,123 @@ def _make_cpumask_table(size: int, kind: int = 4):
     type_data = _make_btf_type(1, kind, 0, size)
     blob = _make_btf_blob(type_data, strings)
     return BTFParser().parse(blob)
+
+
+class _BTFBuilder:
+    """Assemble a BTFTypeTable from readable type declarations.
+
+    The hand-computed string offsets the older fixtures use do not scale to the
+    multi-typedef tables the alias tests need, so this interns names and hands
+    back the type_id of each type as it is appended.
+    """
+
+    def __init__(self) -> None:
+        self._strings = bytearray(b"\x00")
+        self._offsets: dict[str, int] = {"": 0}
+        self._types = b""
+        self._last_id = 0
+
+    def _off(self, name: str) -> int:
+        if name not in self._offsets:
+            self._offsets[name] = len(self._strings)
+            self._strings += name.encode() + b"\x00"
+        return self._offsets[name]
+
+    def _append(self, raw: bytes) -> int:
+        self._types += raw
+        self._last_id += 1
+        return self._last_id
+
+    def int_(self, name: str, size: int, *, signed: bool = True) -> int:
+        encoding = 0x01 if signed else 0x00
+        return self._append(
+            _make_btf_type(self._off(name), 1, 0, size)
+            + struct.pack("<I", (encoding << 24) | (size * 8))
+        )
+
+    def aggregate(
+        self,
+        name: str,
+        members: list[tuple[str, int, int]],
+        size: int,
+        *,
+        union: bool = False,
+    ) -> int:
+        raw = _make_btf_type(self._off(name), 5 if union else 4, len(members), size)
+        for member_name, member_type, bit_offset in members:
+            raw += struct.pack("<III", self._off(member_name), member_type, bit_offset)
+        return self._append(raw)
+
+    def bitfield_aggregate(
+        self, name: str, members: list[tuple[str, int, int, int]], size: int
+    ) -> int:
+        """A kflag=1 STRUCT whose members carry (bit_offset, bit_size)."""
+        raw = _make_btf_type(self._off(name), 4, len(members), size, 1)
+        for member_name, member_type, bit_offset, bit_size in members:
+            raw += struct.pack(
+                "<III", self._off(member_name), member_type,
+                ((bit_size & 0xFF) << 24) | (bit_offset & 0x00FFFFFF),
+            )
+        return self._append(raw)
+
+    def enum(self, name: str, values: list[tuple[str, int]], size: int = 4) -> int:
+        raw = _make_btf_type(self._off(name), 6, len(values), size)
+        for value_name, value in values:
+            raw += struct.pack("<II", self._off(value_name), value)
+        return self._append(raw)
+
+    def typedef(self, name: str, target: int) -> int:
+        return self._append(_make_btf_type(self._off(name), 8, 0, target))
+
+    def pointer(self, target: int) -> int:
+        return self._append(_make_btf_type(0, 2, 0, target))
+
+    def const(self, target: int) -> int:
+        return self._append(_make_btf_type(0, 10, 0, target))
+
+    def build(self) -> BTFTypeTable:
+        return BTFParser().parse(
+            _make_btf_blob(self._types, bytes(self._strings))
+        )
+
+
+def _typedef_showcase_table() -> BTFTypeTable:
+    """Every typedef shape the alias rule has to distinguish, in one table.
+
+    Mirrors the real kernel declarations: `kernel_cap_t` over an anonymous
+    struct, `spinlock_t` over a named one, `pid_t` over a scalar, plus the
+    union, enum, pointer and nested-chain variants.
+    """
+    b = _BTFBuilder()
+    int_ = b.int_("int", 4)
+    u64 = b.int_("__u64", 8, signed=False)
+    cap_struct = b.aggregate("", [("val", u64, 0)], 8)
+    kernel_cap_t = b.typedef("kernel_cap_t", cap_struct)
+    spinlock = b.aggregate("spinlock", [("rlock", int_, 0)], 4)
+    spinlock_t = b.typedef("spinlock_t", spinlock)
+    pid_t = b.typedef("pid_t", int_)
+    sigval = b.aggregate("sigval", [("sival_int", int_, 0)], 8, union=True)
+    sigval_t = b.typedef("sigval_t", sigval)
+    color = b.enum("color", [("RED", 0), ("GREEN", 1)])
+    color_t = b.typedef("color_t", color)
+    intptr_t = b.typedef("intptr_t", b.pointer(int_))
+    nested_t = b.typedef("nested_t", spinlock_t)
+    const_cap_t = b.typedef("const_cap_t", b.const(kernel_cap_t))
+    b.aggregate("cred", [("cap_effective", kernel_cap_t, 0)], 8)
+    b.aggregate(
+        "task_struct",
+        [
+            ("alloc_lock", spinlock_t, 0),
+            ("pid", pid_t, 32),
+            ("sig", sigval_t, 64),
+            ("hue", color_t, 128),
+            ("ptr", intptr_t, 192),
+            ("nested", nested_t, 256),
+            ("frozen_caps", const_cap_t, 320),
+        ],
+        64,
+    )
+    return b.build()
 
 
 class TestISFGenerator:
@@ -775,6 +897,22 @@ class TestCuratedTypesMustResolveInThisProfile:
             "kind": "struct", "name": "task_struct",
         }
         assert dangling_type_references(isf).authored == {}
+
+    def test_typedef_named_fields_resolve_to_emitted_definitions(self) -> None:
+        """Naming a typedef at a field site must not dangle the reference.
+
+        Field-position dangles land in `inherited`, not `authored`, so the
+        assertion that actually covers the typedef-alias rule is the one on
+        `inherited`: every `spinlock_t`/`kernel_cap_t` a field names has to have
+        an entry `_emit_typedef_user_types` really created.
+        """
+        isf = ISFGenerator(
+            _typedef_showcase_table(), X86_64Arch(), symbols={"init_task": 1}
+        ).generate().to_isf_dict()
+
+        report = dangling_type_references(isf)
+        assert report.authored == {}
+        assert report.inherited == {}
 
     def test_fallbacks_are_reported_once_not_per_symbol(self, caplog) -> None:
         """One aggregated line naming every symbol, not one line each."""
@@ -1535,3 +1673,168 @@ class TestEdgeCases:
         # Call with depth exceeding MAX_RESOLVE_DEPTH
         desc = gen._make_type_descriptor(1, depth=MAX_RESOLVE_DEPTH + 1)
         assert desc == {"kind": "base", "name": "void"}
+
+
+class TestTypedefFieldDescriptors:
+    """A field whose BTF type is a TYPEDEF over an aggregate keeps the typedef
+    name, because Volatility binds its extension classes by ISF type name."""
+
+    @staticmethod
+    def _field_type(table: BTFTypeTable, struct_name: str, field: str) -> dict:
+        store = ISFGenerator(table, X86_64Arch()).generate()
+        return store.user_types[struct_name]["fields"][field]["type"]
+
+    def test_typedef_over_anonymous_struct_emits_typedef_name(self) -> None:
+        """`cred.cap_effective` is `kernel_cap_t`, not `unnamed_<hash>`."""
+        table = _typedef_showcase_table()
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert store.user_types["cred"]["fields"]["cap_effective"]["type"] == {
+            "kind": "struct", "name": "kernel_cap_t",
+        }
+        assert store.user_types["kernel_cap_t"]["size"] == 8
+
+    def test_anonymous_aggregate_without_typedef_keeps_unnamed_entry(self) -> None:
+        """The `unnamed_<hash>` entries survive; dwarf2json keeps them too."""
+        store = ISFGenerator(_typedef_showcase_table(), X86_64Arch()).generate()
+
+        unnamed = [n for n in store.user_types if n.startswith("unnamed_")]
+        assert len(unnamed) == 1
+        assert store.user_types[unnamed[0]]["fields"]["val"]["offset"] == 0
+
+    def test_typedef_over_named_struct_prefers_the_typedef_name(self) -> None:
+        """`spinlock_t`, not `spinlock`, even though both are user_types."""
+        table = _typedef_showcase_table()
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert store.user_types["task_struct"]["fields"]["alloc_lock"]["type"] == {
+            "kind": "struct", "name": "spinlock_t",
+        }
+        assert "spinlock" in store.user_types
+
+    def test_typedef_over_union_emits_union_kind(self) -> None:
+        """The emitted kind follows the resolved aggregate, not the typedef."""
+        assert self._field_type(_typedef_showcase_table(), "task_struct", "sig") == {
+            "kind": "union", "name": "sigval_t",
+        }
+
+    def test_typedef_over_int_still_chases_through(self) -> None:
+        """`task_struct.pid` is plain `int`, matching dwarf2json."""
+        assert self._field_type(_typedef_showcase_table(), "task_struct", "pid") == {
+            "kind": "base", "name": "int",
+        }
+
+    def test_typedef_over_enum_still_chases_through(self) -> None:
+        """Only STRUCT/UNION targets keep the typedef name."""
+        assert self._field_type(_typedef_showcase_table(), "task_struct", "hue") == {
+            "kind": "enum", "name": "color",
+        }
+
+    def test_typedef_over_pointer_still_chases_through(self) -> None:
+        """A pointer descriptor has no name slot to carry the typedef."""
+        assert self._field_type(_typedef_showcase_table(), "task_struct", "ptr") == {
+            "kind": "pointer", "subtype": {"kind": "base", "name": "int"},
+        }
+
+    def test_nested_typedef_chain_keeps_the_outermost_name(self) -> None:
+        """`nested_t` -> `spinlock_t` -> `spinlock` emits `nested_t`."""
+        table = _typedef_showcase_table()
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert store.user_types["task_struct"]["fields"]["nested"]["type"] == {
+            "kind": "struct", "name": "nested_t",
+        }
+        assert "spinlock_t" in store.user_types
+        assert "nested_t" in store.user_types
+
+    def test_typedef_through_const_to_struct_keeps_the_typedef_name(self) -> None:
+        """CONST between typedef and struct does not break the alias."""
+        assert self._field_type(
+            _typedef_showcase_table(), "task_struct", "frozen_caps"
+        ) == {"kind": "struct", "name": "const_cap_t"}
+
+    def test_typedef_colliding_with_a_struct_name_chases_through(self) -> None:
+        """No alias entry is emitted for a taken name, so none may be named.
+
+        `_emit_typedef_user_types` leaves `alias_name` as the struct that
+        already owns it; naming the typedef here would point the field at the
+        wrong definition.
+        """
+        b = _BTFBuilder()
+        int_ = b.int_("int", 4)
+        b.aggregate("alias_name", [("f", int_, 0)], 4)
+        src = b.aggregate("src", [("g", int_, 0)], 8)
+        collided = b.typedef("alias_name", src)
+        b.aggregate("holder", [("x", collided, 0)], 8)
+        store = ISFGenerator(b.build(), X86_64Arch()).generate()
+
+        assert store.user_types["holder"]["fields"]["x"]["type"] == {
+            "kind": "struct", "name": "src",
+        }
+        assert store.user_types["alias_name"]["size"] == 4
+
+    def test_second_typedef_of_a_name_chases_through(self) -> None:
+        """Only the typedef that actually wins the name may be named."""
+        b = _BTFBuilder()
+        int_ = b.int_("int", 4)
+        first = b.aggregate("first", [("f", int_, 0)], 4)
+        second = b.aggregate("second", [("g", int_, 0)], 8)
+        won = b.typedef("dup_t", first)
+        lost = b.typedef("dup_t", second)
+        b.aggregate("holder", [("a", won, 0), ("b", lost, 64)], 16)
+        store = ISFGenerator(b.build(), X86_64Arch()).generate()
+
+        fields = store.user_types["holder"]["fields"]
+        assert fields["a"]["type"] == {"kind": "struct", "name": "dup_t"}
+        assert fields["b"]["type"] == {"kind": "struct", "name": "second"}
+        assert store.user_types["dup_t"]["size"] == 4
+
+    def test_typedef_alias_map_is_computed_once(self) -> None:
+        """The map is memoised; `_make_type_descriptor` is on the hot path."""
+        gen = ISFGenerator(_typedef_showcase_table(), X86_64Arch())
+
+        assert gen._typedef_aliases() is gen._typedef_aliases()
+
+    def test_bitfield_over_a_typedef_keeps_the_typedef_name(self) -> None:
+        """The alias rule applies inside a bitfield's inner descriptor too."""
+        b = _BTFBuilder()
+        int_ = b.int_("int", 4)
+        inner = b.aggregate("inner", [("f", int_, 0)], 4)
+        alias = b.typedef("inner_t", inner)
+        b.bitfield_aggregate("bits", [("flag", alias, 0, 3)], 4)
+        store = ISFGenerator(b.build(), X86_64Arch()).generate()
+
+        assert store.user_types["bits"]["fields"]["flag"]["type"] == {
+            "kind": "bitfield",
+            "bit_length": 3,
+            "bit_position": 0,
+            "type": {"kind": "struct", "name": "inner_t"},
+        }
+
+    def test_typedef_over_an_aggregate_with_no_entry_chases_through(self) -> None:
+        """The defensive skip: a typedef whose target owns no user_types entry.
+
+        Every STRUCT/UNION the emitter walks does get a key, so this is only
+        reachable once `BTFType.id` disagrees with the type's index -- which is
+        exactly the invariant a partially recovered table is allowed to break.
+        The rule then has to fall back rather than name an entry nobody emits.
+        """
+        types = [
+            BTFType(id=0, kind=BTFKind.VOID, name=""),
+            BTFType(id=1, kind=BTFKind.INT, name="int", size=4, bits=32),
+            BTFType(
+                id=99, kind=BTFKind.STRUCT, name="", size=4,
+                members=[BTFMember(name="v", type_id=1, bit_offset=0)],
+            ),
+            BTFType(id=3, kind=BTFKind.TYPEDEF, name="orphan_t", type_id=2),
+            BTFType(
+                id=4, kind=BTFKind.STRUCT, name="holder", size=4,
+                members=[BTFMember(name="f", type_id=3, bit_offset=0)],
+            ),
+        ]
+        store = ISFGenerator(BTFTypeTable(types), X86_64Arch()).generate()
+
+        assert "orphan_t" not in store.user_types
+        descriptor = store.user_types["holder"]["fields"]["f"]["type"]
+        assert descriptor["kind"] == "struct"
+        assert descriptor["name"].startswith("unnamed_")

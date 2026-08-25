@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import logging
+import re
 from dataclasses import dataclass, field
+from enum import Enum
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Container, Mapping, Sequence
 
+from pakunoda.arch.detection import detect_arch_from_banner
 from pakunoda.core.constants import (
     DTB_SYMBOLS,
+    PAKUNODA_PROVENANCE_KEY,
     PROFILE_MODE_KEY,
     PROFILE_MODE_RECONSTRUCTED,
     SYMBOL_ALTERNATIVE_GROUPS,
@@ -32,7 +37,24 @@ from pakunoda.core.isf_descriptors import (
     missing_targets,
 )
 from pakunoda.core.isf_flatten import flatten_isf_fields
+from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
+from pakunoda.core.vol3_contract import (
+    PLUGIN_CONTRACTS,
+    SYMBOL_REQUIREMENTS,
+    VOID_TYPE,
+)
 from pakunoda.generators.known_symbols import KNOWN_SYMBOL_TYPES
+
+if TYPE_CHECKING:
+    from pakunoda.core.version_utils import Release
+    from pakunoda.core.vol3_contract import (
+        AlternativeGroup,
+        EnumRequirement,
+        MemberRequirement,
+        PluginContract,
+        ScopedRequirement,
+        TypeRequirement,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -431,7 +453,7 @@ _DANGLING_WARNING_LIMIT = 10
 #: Base-type names excused from resolution; see `core.isf_descriptors` for why.
 _ALWAYS_RESOLVABLE_BASE_TYPES = ALWAYS_RESOLVABLE_BASE_TYPES
 
-#: The key under `metadata.producer` beneath which
+#: The key inside the `PAKUNODA_PROVENANCE_KEY` block beneath which
 #: `pipeline.stamp_selected_donor_provenance` nests the donor's own producer
 #: block. Kept in step with `pipeline.DONOR_PROVENANCE_KEY` by
 #: `test_isf_validator_dangling_types.py`, which asserts the two are equal.
@@ -454,9 +476,12 @@ class DanglingReport:
     #: Missing target name -> the sites referring to it, for everything else.
     #: Reported as one summarised warning.
     inherited: dict[str, list[str]] = field(default_factory=dict)
-    #: `metadata.producer.name`, when the profile declares one. On an emitted
-    #: donor profile this reads `pakunoda`, because Pakunoda takes the producer
-    #: slot when it stamps provenance -- see `donor_producer`.
+    #: Who produced this profile, as `_producer_name` resolves it: Pakunoda's
+    #: nested name on anything Pakunoda emitted, otherwise the outer
+    #: `metadata.producer.name`. Never the `VOL3_PRODUCER_NAME` compatibility
+    #: identity that sits in the outer slot on our own emissions. On an emitted
+    #: donor profile this still reads `pakunoda` -- see `donor_producer` for
+    #: whose the *types* are.
     producer: str | None = None
     #: The donor's *own* producer name, recorded only when this profile was
     #: stamped as a selected donor. Whoever this names is who the `inherited`
@@ -486,32 +511,58 @@ def _nested_str(root: Any, *keys: str) -> str | None:
     return root if isinstance(root, str) else None
 
 
-def _producer_field(isf: Mapping[str, Any], key: str) -> str | None:
-    """One string out of ``metadata.producer``, or ``None`` if absent.
+def _pakunoda_field(isf: Mapping[str, Any], key: str) -> str | None:
+    """One string out of Pakunoda's nested provenance block, or ``None``.
 
-    Serves both the producer *name*, which the summary warning quotes so a
-    reader can see whose danglers these are, and the *mode*, which decides
-    severity. Reading them through one accessor keeps the two from drifting
-    apart on the malformed-metadata paths every branch here has to tolerate.
+    Serves both Pakunoda's own *name* and the *mode*, which decides severity.
+    Reading them through one accessor keeps the two from drifting apart on the
+    malformed-metadata paths every branch here has to tolerate.
+
+    Deliberately not ``metadata.producer.<key>``. Pakunoda writes
+    `constants.VOL3_PRODUCER_NAME` -- ``dwarf2json`` -- into the outer slot on
+    every path it emits, because several Volatility plugins refuse to run
+    against any other producer name. That name is a compatibility identity and
+    says nothing about who wrote the types, so every attribution decision in
+    this module reads the nested block instead.
     """
-    return _nested_str(isf, "metadata", "producer", key)
+    return _nested_str(isf, "metadata", "producer", PAKUNODA_PROVENANCE_KEY, key)
+
+
+def _producer_name(isf: Mapping[str, Any]) -> str | None:
+    """Who to name as this profile's producer in a diagnostic.
+
+    Prefers Pakunoda's nested name, so a profile Pakunoda emitted reads
+    ``pakunoda`` rather than the ``dwarf2json`` compatibility identity sitting
+    in the outer slot. Falls back to the outer name, which is what a profile
+    Pakunoda never touched -- a raw dwarf2json file -- carries.
+    """
+    return _pakunoda_field(isf, "name") or _nested_str(
+        isf, "metadata", "producer", "name"
+    )
 
 
 def _donor_producer_name(isf: Mapping[str, Any]) -> str | None:
     """The donor's *own* producer name, when this ISF was stamped as selected.
 
-    `pipeline.stamp_selected_donor_provenance` takes the top-level producer
-    slot for Pakunoda and nests the donor's original block underneath, so on
-    an emitted donor profile `metadata.producer.name` reads `pakunoda` for a
-    document whose types are overwhelmingly dwarf2json's. Naming that as the
-    origin of an inherited dangle tells the reader the opposite of the truth,
-    so the summary prefers this when it is recorded.
+    `pipeline.stamp_selected_donor_provenance` nests a copy of the donor's
+    original producer block here. The outer slot happens to carry the donor's
+    own block too on that path, but it carries the `VOL3_PRODUCER_NAME`
+    compatibility identity on every *other* path, so it cannot be read as an
+    origin. Naming the wrong party as the origin of an inherited dangle tells
+    the reader the opposite of the truth, so the summary prefers this when it
+    is recorded.
 
     The key is restated rather than imported from `pipeline`: `pipeline`
     imports `validate_isf` from this module, and the dependency runs one way.
     """
     return _nested_str(
-        isf, "metadata", "producer", _DONOR_PROVENANCE_KEY, "producer", "name"
+        isf,
+        "metadata",
+        "producer",
+        PAKUNODA_PROVENANCE_KEY,
+        _DONOR_PROVENANCE_KEY,
+        "producer",
+        "name",
     )
 
 
@@ -527,14 +578,18 @@ def _is_authored(sym_name: str, desc: Any, mode: str | None) -> bool:
     `gate_desc` a defect merely because the curated map says `gate_struct`.
 
     The first test keys on the profile *mode*, not on the producer name, and
-    that distinction is the whole correctness of this function. Pakunoda stamps
-    its own name into `metadata.producer.name` on **both** paths -- a selected
-    donor is still a Pakunoda emission and is stamped as one, deliberately, so
-    that a run stays auditable. Reading the name alone therefore says "ours"
-    about a profile whose types are overwhelmingly dwarf2json's, which turns
-    that donor's own long-standing dangling references into errors against the
-    pre-BTF leg. Measured before this was separated out: `centos-7` produced 14
-    such errors and `is_valid=False`, for references like
+    that distinction is the whole correctness of this function. The outer
+    `metadata.producer.name` has never answered it: it was `pakunoda` on both
+    paths before, because a selected donor is still a Pakunoda emission and is
+    stamped as one, and it is now `dwarf2json` on both paths, because several
+    Volatility plugins refuse any other producer name. Reading it therefore
+    says "ours" about a profile whose types are overwhelmingly dwarf2json's --
+    and, since the compatibility identity landed, would say "theirs" about a
+    profile we reconstructed from BTF alone. The first of those is the
+    measured one: it turned the donor's own long-standing dangling references
+    into errors against the pre-BTF leg. Measured before this was separated
+    out: `centos-7` produced 14 such errors and `is_valid=False`, for
+    references like
     `__key_reference_with_attributes` that are present identically in the donor
     and in the dwarf2json ground truth. Only `PROFILE_MODE_RECONSTRUCTED` means
     every type in the document came from the dump's own metadata.
@@ -560,8 +615,8 @@ def dangling_type_references(isf: dict[str, Any]) -> DanglingReport:
     sections: dict[str, Any] = {
         name: isf.get(name) or {} for name in SECTION_NAMES
     }
-    producer = _producer_field(isf, "name")
-    mode = _producer_field(isf, PROFILE_MODE_KEY)
+    producer = _producer_name(isf)
+    mode = _pakunoda_field(isf, PROFILE_MODE_KEY)
     authored: dict[str, list[str]] = {}
     inherited: dict[str, list[str]] = {}
 
@@ -608,9 +663,8 @@ def _summarise_inherited(report: DanglingReport) -> str:
     if len(names) > _DANGLING_WARNING_LIMIT:
         shown += ", ..."
     # The donor's name when one is recorded: these references are the donor's,
-    # and Pakunoda merely holds the producer slot on a profile it selected.
-    # Naming ourselves there sends the reader hunting our own emitter for a
-    # defect that is not in it.
+    # and Pakunoda merely stamped a profile it selected. Naming ourselves there
+    # sends the reader hunting our own emitter for a defect that is not in it.
     attributable_to = report.donor_producer or report.producer
     origin = repr(attributable_to) if attributable_to else "unknown"
     return (
@@ -725,3 +779,687 @@ def _validate_isf_structure(
         )
 
     return result
+
+
+# --------------------------------------------------------------------------
+# Plugin readiness
+#
+# `validate_isf` answers "is this a well-formed profile". This section answers
+# the question a user actually has -- "which Volatility plugins will work" --
+# by evaluating `core.vol3_contract.PLUGIN_CONTRACTS` against a finished ISF.
+# Until it existed the only way to find out was to run Volatility and read
+# `AttributeError: Unable to find addr_min for type Void` out of a traceback.
+# --------------------------------------------------------------------------
+
+
+class Verdict(Enum):
+    """How well a finished profile serves one plugin.
+
+    Ordered worst-last so a summary can sort by severity without a second
+    table: `Verdict.BROKEN` is the only one that means "do not bother running
+    this plugin".
+
+    `Verdict.NOT_APPLICABLE` sits outside that ordering because it is not a
+    judgement of the profile at all. ``linux.check_idt`` reads an x86
+    interrupt descriptor table and ``linux.ebpf`` reads a pre-eBPF kernel's
+    missing program IDR: an aarch64 profile and a 3.10 profile are *right* to
+    carry neither, and grading either BROKEN blamed a correct profile for a
+    plugin that could never have run on that kernel. It is excluded from the
+    broken count for the same reason.
+    """
+
+    NOT_APPLICABLE = "not_applicable"
+    READY = "ready"
+    DEGRADED = "degraded"
+    BROKEN = "broken"
+
+
+#: Every requirement kind a `MissingRequirement` can name, spelled once so the
+#: CLI, the JSON payload and the tests agree on the words.
+KIND_SYMBOL = "symbol"
+KIND_SYMBOL_GROUP = "symbols"
+KIND_TYPE = "type"
+KIND_MEMBER = "member"
+KIND_ENUM = "enum"
+KIND_ENUMERATOR = "enumerator"
+KIND_PRODUCER = "producer"
+
+
+@dataclass(frozen=True)
+class MissingRequirement:
+    """One thing a plugin asks for that this profile does not supply.
+
+    ``name`` is the precise item -- ``mod_tree``, ``cred.cap_permitted``,
+    ``pid_type.PIDTYPE_PID`` -- because "the profile is incomplete" is exactly
+    the message users already get from Volatility and it is what sent them
+    here. ``detail`` says *how* it is missing, which is the half a bare name
+    cannot carry: a symbol typed ``void`` is present in every listing and
+    still fails inside the plugin.
+    """
+
+    kind: str
+    name: str
+    detail: str
+    optional: bool = False
+
+    def __str__(self) -> str:
+        return f"{self.kind} {self.name}: {self.detail}"
+
+
+@dataclass(frozen=True)
+class PluginReadiness:
+    """The verdict on one plugin, and why.
+
+    ``indeterminate`` records checks that were *skipped* rather than passed --
+    a release-scoped symbol on a profile whose banner would not parse. Those
+    are reported separately from `missing` on purpose: reporting them as gaps
+    would manufacture a BROKEN verdict out of our own ignorance, and dropping
+    them silently would let a profile look READY on evidence nobody gathered.
+
+    ``reason`` carries the one thing a NOT_APPLICABLE row cannot say through
+    `missing`, which is empty for it by construction: *why* the plugin is out
+    of scope here. It is derived from the contract's own window rather than
+    written out per plugin, so it cannot disagree with the scope it explains.
+    Every other verdict leaves it empty.
+    """
+
+    plugin: str
+    verdict: Verdict
+    missing: tuple[MissingRequirement, ...] = ()
+    indeterminate: tuple[str, ...] = ()
+    reason: str = ""
+
+    @property
+    def required_missing(self) -> tuple[MissingRequirement, ...]:
+        """The items whose absence stops the plugin working at all."""
+        return tuple(item for item in self.missing if not item.optional)
+
+    @property
+    def optional_missing(self) -> tuple[MissingRequirement, ...]:
+        """The items whose absence only narrows what the plugin reports."""
+        return tuple(item for item in self.missing if item.optional)
+
+    def as_dict(self) -> dict[str, Any]:
+        """The JSON shape the CLI emits under ``--json``."""
+        return {
+            "plugin": self.plugin,
+            "verdict": self.verdict.value,
+            "missing": [
+                {
+                    "kind": item.kind,
+                    "name": item.name,
+                    "detail": item.detail,
+                    "optional": item.optional,
+                }
+                for item in self.missing
+            ],
+            "indeterminate": list(self.indeterminate),
+            "reason": self.reason,
+        }
+
+
+# ---- The Volatility producer gate -----------------------------------------
+#
+# Several plugins gate on `metadata.producer` rather than on the types they
+# need, so a profile can carry every symbol a plugin reads and still be
+# refused. That makes the gate part of readiness, not a separate concern.
+
+
+#: dwarf2json's own name, spelled as another tool's identifier rather than
+#: imported from `constants.VOL3_PRODUCER_NAME`, because what Volatility
+#: matches on is the string dwarf2json writes -- that we happen to declare the
+#: same string is the compatibility trick, not the definition.
+_DWARF2JSON = "dwarf2json"
+
+#: `VOID_TYPE` as a plain dict, hoisted because `_Profile.symbol_state` compares
+#: against it once per symbol and a `MappingProxyType` does not compare equal to
+#: the dict an ISF carries.
+_VOID_DESCRIPTOR = dict(VOID_TYPE)
+
+
+def parsed_producer_version(producer: Mapping[str, Any]) -> tuple[int, ...] | None:
+    """``symbols.metadata.ProducerMetadata.version``, as Volatility parses it.
+
+    Volatility refuses to parse a version string containing anything but
+    digits and dots and treats an unparseable one as absent -- which is the
+    same as declaring nothing at all, so the spelling matters as much as the
+    number.
+    """
+    version = producer.get("version", "")
+    if not version or not isinstance(version, str):
+        return None
+    if all(char in "0123456789." for char in version):
+        return tuple(int(part) for part in version.split("."))
+    return None
+
+
+def verify_table_versions(
+    tables: Sequence[Mapping[str, Any]],
+    producer_name: str,
+    validator: Callable[[tuple[int, ...] | None], bool],
+) -> bool:
+    """`SymbolSpace.verify_table_versions`, reduced to what a profile controls.
+
+    False if some table produced by *producer_name* fails *validator*, True
+    otherwise -- including when no table names that producer at all, which is
+    the trap: "no invalid table found" is what the plugins read as a *failure*
+    to declare the identity they want.
+    """
+    for table in tables:
+        metadata = table.get("metadata")
+        producer = metadata.get("producer") if isinstance(metadata, dict) else None
+        if not isinstance(producer, dict):
+            continue
+        if producer.get("name") != producer_name:
+            continue
+        if not validator(parsed_producer_version(producer)):
+            return False
+    return True
+
+
+def hidden_modules_gate_fails(isf: Mapping[str, Any]) -> bool:
+    """Whether `linux.malware.hidden_modules` would raise on this profile.
+
+    The plugin raises when ``verify_table_versions`` returns True, so the
+    profile passes only by making some dwarf2json-named table *fail* the
+    validator -- that is, by declaring a version >= 0.8.0.
+    """
+    return verify_table_versions(
+        [isf], _DWARF2JSON, lambda version: (not version) or version < (0, 8, 0)
+    )
+
+
+def kmsg_gate_fails(isf: Mapping[str, Any]) -> bool:
+    """Whether `linux.kmsg`/`linux.dmesg` would silently emit no rows."""
+    return not verify_table_versions(
+        [isf], _DWARF2JSON, lambda version: (not version) or version > (0, 4, 1)
+    )
+
+
+#: Plugin -> (predicate, what the user sees when it fires). Only these two
+#: plugins read the producer block; everything else is typed out of the
+#: profile. Kept as a table rather than as branches so adding the next
+#: producer-gated plugin is a line, not a control-flow change.
+_PRODUCER_GATES: Mapping[str, tuple[Callable[[Mapping[str, Any]], bool], str]] = {
+    "linux.hidden_modules.Hidden_modules": (
+        hidden_modules_gate_fails,
+        "metadata.producer must be dwarf2json >= 0.8.0 or the plugin raises "
+        "SymbolSpaceError before reading a single type",
+    ),
+    "linux.kmsg.Kmsg": (
+        kmsg_gate_fails,
+        "metadata.producer must be dwarf2json > 0.4.1 or the plugin silently "
+        "reports nothing",
+    ),
+}
+
+
+# ---- Reading the profile's own scope --------------------------------------
+
+_BANNER_RELEASE_RE = re.compile(r"Linux version (\S+)")
+
+
+def _banner_text(isf: Mapping[str, Any]) -> str | None:
+    """The kernel banner this profile carries, decoded, or ``None``.
+
+    The banner is the only place a Pakunoda ISF records the release and the
+    architecture: ISF 6.2.0 closes ``metadata`` to additional keys, so there is
+    nowhere else to put them.
+    """
+    symbols = isf.get("symbols")
+    symbol = symbols.get("linux_banner") if isinstance(symbols, dict) else None
+    data = symbol.get("constant_data") if isinstance(symbol, dict) else None
+    if not isinstance(data, str):
+        return None
+    try:
+        raw = base64.b64decode(data)
+    except (ValueError, TypeError):
+        return None
+    return raw.split(b"\x00", 1)[0].decode("ascii", errors="replace")
+
+
+def _profile_scope(isf: Mapping[str, Any]) -> tuple[Release | None, str | None]:
+    """The ``(release, architecture)`` this profile describes, as far as known.
+
+    Either half may be ``None``, and the caller must treat that as ignorance
+    rather than as an answer: a scoped requirement whose scope cannot be
+    decided is reported as indeterminate, never as missing.
+    """
+    banner = _banner_text(isf)
+    if banner is None:
+        return None, None
+    match = _BANNER_RELEASE_RE.search(banner)
+    release: Release | None = None
+    if match is not None:
+        parsed = parse_kernel_version(match.group(1))
+        release = None if parsed == VERSION_UNAVAILABLE else parsed
+    arch = detect_arch_from_banner(banner)
+    return release, arch.name if arch is not None else None
+
+
+def _spell_release(release: Release | None) -> str:
+    """A release tuple as a user reads it, ``(3, 18)`` as ``3.18``."""
+    return "unbounded" if release is None else ".".join(str(part) for part in release)
+
+
+class _Scope(Enum):
+    """Whether a scoped requirement is owed, excused, or unknowable here."""
+
+    APPLIES = "applies"
+    EXCLUDED = "excluded"
+    INDETERMINATE = "indeterminate"
+
+
+# ---- Evaluating one contract ----------------------------------------------
+
+
+class _UsableSymbols:
+    """Membership test for "a plugin can actually dereference this symbol".
+
+    A lazy container rather than a set of names. Ten contracts ask this
+    question, but between them they ask it of about fifteen names, while a real
+    profile carries upwards of a hundred thousand symbols -- materialising
+    every usable name to answer fifteen lookups walked the whole table for
+    nothing. `constants.group_is_answered` and `constants.group_deficit` both
+    take a `Container`, so nothing downstream can tell the difference.
+    """
+
+    def __init__(self, profile: _Profile) -> None:
+        self._profile = profile
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and self._profile.symbol_state(name) is None
+
+
+class _Profile:
+    """The finished ISF, indexed the way the readiness checks interrogate it.
+
+    Built once per `plugin_readiness` call because thirty contracts ask the
+    same questions of the same document: flattening ``task_struct`` once
+    rather than seven times is the difference between one walk and seven.
+    """
+
+    def __init__(self, isf: Mapping[str, Any]) -> None:
+        self.isf = isf
+        self.symbols: Mapping[str, Any] = isf.get("symbols") or {}
+        self.user_types: Mapping[str, Any] = isf.get("user_types") or {}
+        self.enums: Mapping[str, Any] = isf.get("enums") or {}
+        self.release, self.arch = _profile_scope(isf)
+        self._members: dict[str, dict[str, dict[str, Any]]] = {}
+        self._usable = _UsableSymbols(self)
+
+    def members(self, type_name: str) -> dict[str, dict[str, Any]]:
+        """A type's members, anonymous aggregates hoisted as Volatility hoists them."""
+        cached = self._members.get(type_name)
+        if cached is None:
+            cached = flatten_isf_fields(self.user_types, type_name)
+            self._members[type_name] = cached
+        return cached
+
+    def symbol_state(self, name: str) -> str | None:
+        """``None`` when the symbol is usable, otherwise why it is not.
+
+        A symbol typed ``void`` is the case this whole feature exists for: it
+        is present in every listing, satisfies every ``has_symbol`` guard, and
+        then fails inside the plugin the moment a member is dereferenced.
+        """
+        symbol = self.symbols.get(name)
+        if not isinstance(symbol, dict):
+            return "absent"
+        if symbol.get("type") == _VOID_DESCRIPTOR:
+            return "typed void"
+        return None
+
+    def usable_symbols(self) -> Container[str]:
+        """Which symbol names a plugin can actually dereference; see `_UsableSymbols`."""
+        return self._usable
+
+    def scope_of(self, name: str) -> _Scope:
+        """Whether this profile's kernel and architecture have *name* at all.
+
+        A symbol the contract does not know is assumed to apply: the contract
+        types the symbols it has ground truth for, and silence there is not
+        evidence of absence.
+        """
+        requirement = SYMBOL_REQUIREMENTS.get(name)
+        if requirement is None:
+            return _Scope.APPLIES
+        return self.scope_of_requirement(requirement)
+
+    def scope_of_requirement(self, requirement: ScopedRequirement) -> _Scope:
+        """The same question for a symbol, a type or a member alike.
+
+        One reading of "applies" for all three, because a struct member drifts
+        between kernels exactly as a global does and a checker that judged the
+        two differently would be wrong about one of them.
+        """
+        if not requirement.applies_to(self.release, self.arch):
+            return _Scope.EXCLUDED
+        # `applies_to` fails *open* on an unknown release or architecture, which
+        # is right for typing a symbol and wrong for judging a profile: it would
+        # report a 4.x-only name as missing from a 6.x profile whose banner we
+        # simply could not read. Bounded scope plus unknown context is therefore
+        # reported as unknowable rather than as owed.
+        window = requirement.kernel_range
+        if self.release is None and (
+            window.introduced is not None or window.removed is not None
+        ):
+            return _Scope.INDETERMINATE
+        if self.arch is None and requirement.arch_scope:
+            return _Scope.INDETERMINATE
+        return _Scope.APPLIES
+
+    def out_of_scope_reason(self, requirement: ScopedRequirement) -> str:
+        """Why this profile falls outside *requirement*'s window, in one line.
+
+        Derived from the window rather than written out beside it, so a scope
+        and the sentence explaining it cannot come to disagree. Only called
+        once `scope_of_requirement` has answered EXCLUDED, which is exactly
+        the condition under which at least one clause below fires.
+        """
+        clauses: list[str] = []
+        window = requirement.kernel_range
+        if self.release is not None and not window.contains(self.release):
+            if window.introduced is not None and self.release < window.introduced:
+                bound = f"needs kernel {_spell_release(window.introduced)} or newer"
+            else:
+                bound = f"gone since kernel {_spell_release(window.removed)}"
+            clauses.append(f"{bound}, and this profile is {_spell_release(self.release)}")
+        if (
+            requirement.arch_scope
+            and self.arch is not None
+            and self.arch not in requirement.arch_scope
+        ):
+            arches = ", ".join(sorted(requirement.arch_scope))
+            clauses.append(f"runs only on {arches}, and this profile is {self.arch}")
+        return "; ".join(clauses)
+
+
+class _ContractCheck:
+    """Accumulates one plugin's findings, then renders the verdict.
+
+    A class rather than a function with six out-parameters: each ``check_*``
+    below appends to the same two lists, and threading them through as
+    arguments is how a check comes to report into the wrong one.
+    """
+
+    def __init__(self, profile: _Profile, contract: PluginContract) -> None:
+        self._profile = profile
+        self._contract = contract
+        self._missing: list[MissingRequirement] = []
+        self._indeterminate: list[str] = []
+
+    def run(self) -> PluginReadiness:
+        """Every check this contract asks for, then the verdict they add up to.
+
+        Applicability is decided first and short-circuits everything else. A
+        plugin this kernel or this architecture cannot host has no gaps to
+        report -- every requirement it names is legitimately absent, and
+        running the checks anyway is precisely how ``linux.check_idt`` came to
+        be reported BROKEN against a correct aarch64 profile.
+        """
+        scope = self._profile.scope_of_requirement(self._contract)
+        if scope is _Scope.EXCLUDED:
+            return PluginReadiness(
+                plugin=self._contract.plugin,
+                verdict=Verdict.NOT_APPLICABLE,
+                reason=self._profile.out_of_scope_reason(self._contract),
+            )
+        if scope is _Scope.INDETERMINATE:
+            # Ignorance about the kernel must not excuse a plugin either: the
+            # checks run, and the reader is told the applicability itself was
+            # undecidable. That keeps an unreadable banner from silently
+            # turning half the plugin set into "n/a".
+            self._note_indeterminate(f"plugin {self._contract.plugin}")
+        self._check_producer_gate()
+        self._check_symbols(self._contract.symbols, optional=False)
+        self._check_symbols(self._contract.optional_symbols, optional=True)
+        for group in self._contract.symbol_alternatives:
+            self._check_symbol_group(group)
+        for type_requirement in self._contract.types:
+            self._check_type(type_requirement)
+        for enum_requirement in self._contract.enums:
+            self._check_enum(enum_requirement)
+        return PluginReadiness(
+            plugin=self._contract.plugin,
+            verdict=self._verdict(),
+            missing=tuple(self._missing),
+            indeterminate=tuple(self._indeterminate),
+        )
+
+    def _note_indeterminate(self, subject: str) -> None:
+        """Record a check this profile does not carry the context to decide.
+
+        One sentence for symbols, types, members and enums alike: the reader's
+        question is the same in all four cases, and three spellings of it were
+        three places for the wording to drift.
+        """
+        self._indeterminate.append(
+            f"{subject} is release- or arch-scoped and this profile's banner "
+            f"did not say which kernel it describes"
+        )
+
+    def _verdict(self) -> Verdict:
+        if any(not item.optional for item in self._missing):
+            return Verdict.BROKEN
+        return Verdict.DEGRADED if self._missing else Verdict.READY
+
+    # -- symbols ---------------------------------------------------------
+
+    def _check_symbols(self, names: tuple[str, ...], *, optional: bool) -> None:
+        for name in names:
+            scope = self._profile.scope_of(name)
+            if scope is _Scope.EXCLUDED:
+                continue
+            state = self._profile.symbol_state(name)
+            if state is None:
+                continue
+            if scope is _Scope.INDETERMINATE and state == "absent":
+                self._note_indeterminate(f"symbol {name}")
+                continue
+            # A *present* symbol typed void is a defect on every kernel that has
+            # it, so an unknown scope does not excuse it: nothing would have
+            # written the name into the profile if the kernel lacked it.
+            #
+            # Nor does the contract's `optional` flag excuse it. That flag
+            # records that the plugin guards the lookup with `has_symbol` --
+            # and `has_symbol` tests the symbol table, not the type, so a
+            # void-typed symbol passes the guard and fails on the very next
+            # dereference. `linux.boottime` is the measured case: `tk_core` is
+            # optional in the contract and still produced `Unable to find
+            # offs_real for type Void`. Absent is degraded; present-and-void is
+            # broken.
+            self._missing.append(
+                MissingRequirement(
+                    KIND_SYMBOL, name, state, optional and state == "absent"
+                )
+            )
+
+    def _check_symbol_group(self, group: AlternativeGroup) -> None:
+        """One question with several whole answers, none of them given.
+
+        Answers whose symbols this kernel does not have are dropped before the
+        question is asked, so a 6.x profile is never told to go find
+        ``module_addr_min``.
+        """
+        scoped = tuple(
+            answer
+            for answer in group
+            if all(
+                self._profile.scope_of(name) is not _Scope.EXCLUDED for name in answer
+            )
+        )
+        if not scoped:
+            return
+        usable = self._profile.usable_symbols()
+        if group_is_answered(scoped, usable):
+            return
+        deficit = sorted(group_deficit(scoped, usable))
+        if all(self._profile.scope_of(name) is _Scope.INDETERMINATE for name in deficit):
+            self._indeterminate.append(
+                f"none of {', '.join(deficit)} is usable, and this profile's banner "
+                f"did not say which of them its kernel has"
+            )
+            return
+        states = {name: self._profile.symbol_state(name) or "absent" for name in deficit}
+        # Four symbols all missing the same way is one fact, not four; naming
+        # each state separately only when they differ keeps the common case --
+        # a whole table of `*_seq_ops` left void together -- on one line.
+        distinct = set(states.values())
+        detail = (
+            distinct.pop()
+            if len(distinct) == 1
+            else "; ".join(f"{name} {state}" for name, state in states.items())
+        )
+        self._missing.append(
+            MissingRequirement(
+                KIND_SYMBOL_GROUP,
+                ", ".join(deficit),
+                f"{detail}, and no alternative answer this kernel has is usable",
+            )
+        )
+
+    # -- types, members, enums -------------------------------------------
+
+    def _check_type(self, requirement: TypeRequirement) -> None:
+        defined = next(
+            (name for name in requirement.alternatives if name in self._profile.user_types),
+            None,
+        )
+        if defined is None:
+            self._report_absent_type(requirement)
+            return
+        for member_requirement in requirement.members:
+            self._check_member(defined, requirement, member_requirement)
+
+    def _report_absent_type(self, requirement: TypeRequirement) -> None:
+        """No alternative spelling of a type is defined. Whose fault that is.
+
+        A type this kernel never had is not a gap, and one whose kernel we
+        could not read is not evidence of a gap either -- ``tk_data`` is the
+        measured case both ways round: it is the 6.13 spelling of an object
+        that is an anonymous struct on 6.12, so a 6.12 profile is right not to
+        carry it and a profile with an unreadable banner cannot be judged.
+        """
+        scope = self._profile.scope_of_requirement(requirement)
+        if scope is _Scope.EXCLUDED:
+            return
+        spellings = ", ".join(requirement.alternatives)
+        if scope is _Scope.INDETERMINATE:
+            self._note_indeterminate(f"type {spellings}")
+            return
+        self._missing.append(
+            MissingRequirement(
+                KIND_TYPE,
+                requirement.name,
+                "no definition"
+                + ("" if len(requirement.alternatives) == 1 else f" under any of {spellings}"),
+                requirement.optional,
+            )
+        )
+
+    def _check_member(
+        self,
+        type_name: str,
+        owner: TypeRequirement,
+        requirement: MemberRequirement,
+    ) -> None:
+        """One field the plugin reads, satisfied by any spelling this kernel has.
+
+        Satisfaction is tested before scope on purpose: a profile that carries
+        an answer has answered, whatever the contract believes about which
+        kernels ask the question. Only an *unanswered* field is worth deciding
+        whether this kernel was ever owed it.
+
+        A member of an optional type is optional whatever the member itself
+        says -- a plugin that guards the whole struct cannot be broken by one
+        of its fields -- so the two flags are OR-ed here rather than baked into
+        the `MemberRequirement`, which several contracts share.
+        """
+        if requirement.satisfied_by(self._profile.members(type_name)):
+            return
+        scope = self._profile.scope_of_requirement(requirement)
+        if scope is _Scope.EXCLUDED:
+            return
+        spellings = ", ".join(requirement.alternatives)
+        if scope is _Scope.INDETERMINATE:
+            self._note_indeterminate(f"member {type_name}.{spellings}")
+            return
+        self._missing.append(
+            MissingRequirement(
+                KIND_MEMBER,
+                f"{type_name}.{requirement.name}",
+                "not a member of the definition this profile carries"
+                if len(requirement.alternatives) == 1
+                else f"the definition this profile carries spells none of {spellings}",
+                owner.optional or requirement.optional,
+            )
+        )
+
+    def _check_enum(self, requirement: EnumRequirement) -> None:
+        definition = self._profile.enums.get(requirement.name)
+        if not isinstance(definition, dict):
+            scope = self._profile.scope_of_requirement(requirement)
+            if scope is _Scope.EXCLUDED:
+                return
+            if scope is _Scope.INDETERMINATE:
+                self._note_indeterminate(f"enum {requirement.name}")
+                return
+            self._missing.append(
+                MissingRequirement(
+                    KIND_ENUM, requirement.name, "no definition", requirement.optional
+                )
+            )
+            return
+        constants = definition.get("constants")
+        constants = constants if isinstance(constants, dict) else {}
+        for enumerator in requirement.enumerators:
+            if enumerator not in constants:
+                self._missing.append(
+                    MissingRequirement(
+                        KIND_ENUMERATOR,
+                        f"{requirement.name}.{enumerator}",
+                        "not an enumerator of the definition this profile carries",
+                        requirement.optional,
+                    )
+                )
+
+    # -- the producer block ----------------------------------------------
+
+    def _check_producer_gate(self) -> None:
+        gate = _PRODUCER_GATES.get(self._contract.plugin)
+        if gate is None:
+            return
+        fails, reason = gate
+        if fails(self._profile.isf):
+            self._missing.append(
+                MissingRequirement(KIND_PRODUCER, "metadata.producer", reason)
+            )
+
+
+def plugin_readiness(isf: dict[str, Any]) -> tuple[PluginReadiness, ...]:
+    """Judge a finished ISF against every Volatility plugin contract.
+
+    One `PluginReadiness` per entry in `core.vol3_contract.PLUGIN_CONTRACTS`,
+    in contract order, so the two pseudo-contracts that gate *every* plugin --
+    the symbol-table constructor and the automagic stacker -- come first and a
+    reader sees the profile-wide failure before its thirty consequences.
+
+    Takes a finished ISF rather than a `core.type_store.TypeStore`: the thing
+    being judged is the document Volatility will load, including the metadata
+    the generator stamps on at the very end, and half these checks read that
+    metadata.
+    """
+    profile = _Profile(isf)
+    return tuple(
+        _ContractCheck(profile, contract).run()
+        for contract in PLUGIN_CONTRACTS.values()
+    )
+
+
+def readiness_summary(reports: Sequence[PluginReadiness]) -> dict[str, int]:
+    """How many plugins landed in each verdict, keyed by verdict value."""
+    counts = {verdict.value: 0 for verdict in Verdict}
+    for report in reports:
+        counts[report.verdict.value] += 1
+    return counts

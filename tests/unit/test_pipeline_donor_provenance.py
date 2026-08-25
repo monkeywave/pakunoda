@@ -23,6 +23,11 @@ import pytest
 from pakunoda import __version__
 from pakunoda.config import PakunodaConfig
 from pakunoda.generators.isf_validator import ValidationResult, validate_isf
+from pakunoda.core.constants import (
+    PAKUNODA_PROVENANCE_KEY,
+    VOL3_PRODUCER_NAME,
+    VOL3_PRODUCER_VERSION,
+)
 from pakunoda.pipeline import (
     DONOR_PROVENANCE_KEY,
     PROFILE_MODE_KEY,
@@ -85,8 +90,21 @@ def donor_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return cache
 
 
-def _producer(isf: dict[str, Any]) -> dict[str, Any]:
+def _outer_producer(isf: dict[str, Any]) -> dict[str, Any]:
+    """``metadata.producer`` as Volatility reads it.
+
+    On an emitted profile this is a compatibility identity, not an authorship
+    claim: several Vol3 plugins gate on ``producer.name == "dwarf2json"`` and
+    refuse to run against anything else, so that is what Pakunoda declares
+    there and `_producer` below is where its real identity lives.
+    """
     producer: dict[str, Any] = isf["metadata"]["producer"]
+    return producer
+
+
+def _producer(isf: dict[str, Any]) -> dict[str, Any]:
+    """Pakunoda's own nested provenance block -- name, version, mode, donor."""
+    producer: dict[str, Any] = _outer_producer(isf)[PAKUNODA_PROVENANCE_KEY]
     return producer
 
 
@@ -103,6 +121,22 @@ class TestSelectedDonorProducer:
         isf = _donor_isf()
         stamp_selected_donor_provenance(_selected_result(), isf)
         assert _producer(isf)["name"] == "pakunoda"
+
+    def test_the_donor_keeps_the_outer_producer_slot(
+        self, donor_cache: Path
+    ) -> None:
+        """WI-4: the stamp no longer displaces the donor's own producer block.
+
+        It used to, and that is what broke `linux.malware.hidden_modules`
+        against selected donors: the plugin raises unless some loaded table
+        declares `producer.name == "dwarf2json"` with a version >= 0.8.0, and
+        a genuine donor block already says exactly that. Overwriting it with
+        our own name destroyed the only thing the plugin looks at.
+        """
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert _outer_producer(isf)["name"] == DONOR_PRODUCER["name"]
+        assert _outer_producer(isf)["version"] == DONOR_PRODUCER["version"]
 
     def test_producer_version_matches_the_package(self, donor_cache: Path) -> None:
         """Same version the BTF path stamps, so the two paths are comparable."""
@@ -126,6 +160,11 @@ class TestSelectedDonorProducer:
         stamp_selected_donor_provenance(_selected_result(), isf)
         assert "producer" not in _provenance(isf)
         assert _producer(isf)["name"] == "pakunoda"
+        # Nothing to preserve, so the compatibility identity is supplied
+        # instead: an emitted profile with no producer at all fails the Vol3
+        # producer gate outright.
+        assert _outer_producer(isf)["name"] == VOL3_PRODUCER_NAME
+        assert _outer_producer(isf)["version"] == VOL3_PRODUCER_VERSION
 
 
 class TestDonorIdentity:
@@ -313,16 +352,27 @@ class TestProfileMode:
         )
 
     def test_reconstruction_stamp_keeps_the_existing_producer_identity(self) -> None:
+        """The stamp records a mode; it never rewrites the outer identity."""
         isf = _donor_isf()
-        isf["metadata"]["producer"] = {"name": "pakunoda", "version": "0.3.0"}
+        isf["metadata"]["producer"] = {"name": VOL3_PRODUCER_NAME, "version": "0.3.0"}
         stamp_reconstructed_provenance(isf)
-        assert _producer(isf)["name"] == "pakunoda"
-        assert _producer(isf)["version"] == "0.3.0"
+        assert _outer_producer(isf)["name"] == VOL3_PRODUCER_NAME
+        assert _outer_producer(isf)["version"] == "0.3.0"
 
     def test_reconstruction_stamp_tolerates_a_missing_producer(self) -> None:
+        """A bare dict gets the full block, compatibility identity included.
+
+        Every real reconstruction path builds its ISF through
+        `TypeStore.to_isf_dict`, which already carries `producer_metadata()`.
+        This covers the caller that does not, and the invariant is that such a
+        caller still ends up with a profile Volatility will accept.
+        """
         isf: dict[str, Any] = {"metadata": {"format": "6.2.0"}}
         stamp_reconstructed_provenance(isf)
-        assert _producer(isf) == {PROFILE_MODE_KEY: PROFILE_MODE_RECONSTRUCTED}
+        assert _outer_producer(isf)["name"] == VOL3_PRODUCER_NAME
+        assert _outer_producer(isf)["version"] == VOL3_PRODUCER_VERSION
+        assert _producer(isf)[PROFILE_MODE_KEY] == PROFILE_MODE_RECONSTRUCTED
+        assert _producer(isf)["name"] == "pakunoda"
 
     def test_donor_mode_is_not_reported_as_a_reconstruction(
         self, donor_cache: Path

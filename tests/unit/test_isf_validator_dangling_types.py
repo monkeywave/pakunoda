@@ -23,10 +23,13 @@ from typing import Any, NamedTuple
 import pytest
 
 from pakunoda.core.constants import (
+    PAKUNODA_PROVENANCE_KEY,
     PRODUCER_NAME,
     PROFILE_MODE_KEY,
     PROFILE_MODE_RECONSTRUCTED,
     PROFILE_MODE_SELECTED,
+    VOL3_PRODUCER_NAME,
+    VOL3_PRODUCER_VERSION,
 )
 from pakunoda.generators.isf_generator import MAX_RESOLVE_DEPTH
 from pakunoda.generators.isf_validator import (
@@ -73,10 +76,27 @@ def _isf(
     error" assertion. It does *not* supply `void`, which is what lets
     `TestVoidIsWhitelisted` below exercise the whitelist without a builder of
     its own.
+
+    `producer == PRODUCER_NAME` builds the shape a Pakunoda emission really
+    has since WI-4: `VOL3_PRODUCER_NAME` in the outer slot, because several
+    Volatility plugins refuse to run against any other producer name, and
+    Pakunoda's own identity nested beneath it. Any other `producer` builds a
+    file Pakunoda never wrote -- a raw dwarf2json donor -- which carries its
+    own name in the outer slot and nests nothing.
     """
-    producer_block: dict[str, Any] = {"name": producer}
+    if producer == PRODUCER_NAME:
+        producer_block: dict[str, Any] = {
+            "name": VOL3_PRODUCER_NAME,
+            "version": VOL3_PRODUCER_VERSION,
+            PAKUNODA_PROVENANCE_KEY: {"name": PRODUCER_NAME},
+        }
+    else:
+        producer_block = {"name": producer}
     if mode is not None:
-        producer_block[PROFILE_MODE_KEY] = mode
+        nested = producer_block.setdefault(
+            PAKUNODA_PROVENANCE_KEY, {"name": PRODUCER_NAME}
+        )
+        nested[PROFILE_MODE_KEY] = mode
     return _skeleton_isf(
         producer=producer_block,
         symbols=symbols,
@@ -220,12 +240,14 @@ class TestAttributionDecidesSeverity:
 class TestModeNotProducerNameDecidesAuthorship:
     """The regression that cost the pre-BTF leg its `is_valid`.
 
-    Pakunoda stamps `PRODUCER_NAME` into `metadata.producer.name` on *both*
-    paths -- a selected donor is still a Pakunoda emission, and is stamped as
-    one deliberately so a run stays auditable. `_is_authored` keyed on that
-    name for a while, which made every one of `centos-7`'s inherited
-    dwarf2json dangles an error: 14 of them, `is_valid=False`, on a profile
-    whose references are identical to the dwarf2json ground truth.
+    Pakunoda stamps the same producer identity on *both* paths -- a selected
+    donor is still a Pakunoda emission, and is stamped as one deliberately so
+    a run stays auditable. `_is_authored` keyed on the producer name for a
+    while, which made every one of `centos-7`'s inherited dwarf2json dangles
+    an error: 14 of them, `is_valid=False`, on a profile whose references are
+    identical to the dwarf2json ground truth. Since WI-4 the outer name is
+    `dwarf2json` on both paths too, so reading it would now fail in the other
+    direction as well.
     """
 
     @staticmethod
@@ -279,7 +301,9 @@ class TestModeNotProducerNameDecidesAuthorship:
         one costs the donor path, so absence resolves to not-ours.
         """
         isf = self._stamped_donor(None)
-        assert PROFILE_MODE_KEY not in isf["metadata"]["producer"]
+        assert PROFILE_MODE_KEY not in (
+            isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY]
+        )
 
         result = validate_isf(isf, check_schema=False)
 
@@ -488,7 +512,9 @@ class TestTheSummaryNamesWhoseTypesTheseAre:
         provenance: dict[str, Any] = {"filename": "donor.json"}
         if donor_name is not None:
             provenance["producer"] = {"name": donor_name}
-        isf["metadata"]["producer"][DONOR_PROVENANCE_KEY] = provenance
+        isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY][
+            DONOR_PROVENANCE_KEY
+        ] = provenance
         return isf
 
     def test_the_nested_donor_producer_is_carried_on_the_report(self) -> None:
@@ -505,12 +531,14 @@ class TestTheSummaryNamesWhoseTypesTheseAre:
         assert f"inherited from producer '{_DONOR}'" in warning
         assert PRODUCER_NAME not in warning
 
-    def test_it_falls_back_to_the_top_level_name_when_no_donor_is_recorded(
+    def test_it_falls_back_to_our_own_name_when_no_donor_is_recorded(
         self,
     ) -> None:
-        """A reconstructed profile nests nothing, and `pakunoda` is then the
-        honest answer. Also covers a donor block that omits `producer`, which
-        `stamp_selected_donor_provenance` writes when the donor declared none.
+        """A reconstructed profile records no donor, and `pakunoda` is then
+        the honest answer. Also covers a donor block that omits `producer`,
+        which `stamp_selected_donor_provenance` writes when the donor declared
+        none. Note the answer is Pakunoda's *nested* name: the outer slot says
+        `dwarf2json` on every profile we emit and would misattribute this.
         """
         report = dangling_type_references(self._stamped(None))
         warning = _summaries(
@@ -524,7 +552,9 @@ class TestTheSummaryNamesWhoseTypesTheseAre:
         """Every metadata read on this path tolerates a broken document."""
         for junk in ("a string", [1, 2], {"producer": "not a dict"}, None):
             isf = self._stamped(_DONOR)
-            isf["metadata"]["producer"][DONOR_PROVENANCE_KEY] = junk
+            isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY][
+                DONOR_PROVENANCE_KEY
+            ] = junk
             assert dangling_type_references(isf).donor_producer is None
 
     def test_the_validator_and_the_pipeline_agree_on_the_key(self) -> None:
@@ -585,6 +615,14 @@ class _CorpusEntry(NamedTuple):
     producer: str | None
     donor_producer: str | None
     mode: str | None
+    #: `metadata.producer.name` exactly as written, with no preference for
+    #: Pakunoda's nested name. On anything Pakunoda emitted this is the
+    #: `VOL3_PRODUCER_NAME` compatibility identity and says nothing about
+    #: authorship; on a file Pakunoda never touched it is the real producer.
+    raw_producer: str | None
+    #: Whether the file carries Pakunoda's nested provenance block at all,
+    #: which is what tells those two cases apart.
+    stamped: bool
     authored: int
     inherited: int
 
@@ -595,30 +633,37 @@ class _CorpusEntry(NamedTuple):
         Three spellings are accepted because the corpus straddles the
         provenance stamp. What the *live* pipeline writes today is the first
         two: `stamp_selected_donor_provenance` sets mode `selected` and nests
-        the donor's own producer block, taking the top-level producer slot for
-        Pakunoda itself. The committed artifacts predate that stamp and are
-        raw donor copies, so they still carry `dwarf2json` in the top-level
-        slot with no mode at all -- which is the third spelling.
+        the donor's own producer block. The committed artifacts predate that
+        stamp and are raw donor copies, so they carry `dwarf2json` in the
+        top-level slot with nothing of ours anywhere -- which is the third
+        spelling.
 
-        Keying on the top-level name alone, as this once did, is what the
-        stamp makes unreachable: after it runs, `producer` reads `pakunoda` on
-        a document whose 43 unresolvable references are entirely the donor's.
-        `TestTheStampDoesNotHideDonorBacking` pins that premise.
+        That third spelling is why `stamped` is part of the test: since WI-4,
+        `dwarf2json` in the top-level slot is *also* what every profile
+        Pakunoda emits declares, deliberately, because several Volatility
+        plugins refuse any other producer name. Reading the raw name alone
+        would therefore call a BTF reconstruction donor-backed. The name only
+        means "a donor wrote this" on a file that carries no Pakunoda block,
+        and `TestTheStampDoesNotHideDonorBacking` pins both halves.
         """
         return (
             self.mode == PROFILE_MODE_SELECTED
             or self.donor_producer is not None
-            or self.producer == _DONOR
+            or (not self.stamped and self.raw_producer == _DONOR)
         )
 
 
 def _corpus_entry(isf: dict[str, Any]) -> _CorpusEntry:
     """Reduce one parsed profile to its `_CorpusEntry`."""
     report = dangling_type_references(isf)
+    producer_block = isf.get("metadata", {}).get("producer", {})
+    pakunoda_block = producer_block.get(PAKUNODA_PROVENANCE_KEY)
     return _CorpusEntry(
         producer=report.producer,
         donor_producer=report.donor_producer,
-        mode=isf.get("metadata", {}).get("producer", {}).get(PROFILE_MODE_KEY),
+        mode=(pakunoda_block or {}).get(PROFILE_MODE_KEY),
+        raw_producer=producer_block.get("name"),
+        stamped=isinstance(pakunoda_block, dict),
         authored=len(report.authored),
         inherited=len(report.inherited),
     )
@@ -748,12 +793,41 @@ class TestTheStampDoesNotHideDonorBacking:
         stamp_selected_donor_provenance(result, isf)
         return isf
 
-    def test_the_stamp_takes_the_top_level_producer_slot(self) -> None:
-        """The premise: our name replaces the donor's, so reading it is wrong."""
+    def test_the_stamp_leaves_the_donor_producer_in_the_outer_slot(self) -> None:
+        """WI-4: the donor's own block stays where Volatility looks for it.
+
+        `linux.malware.hidden_modules` raises unless some loaded table
+        declares `producer.name == "dwarf2json"` at >= 0.8.0, and a genuine
+        donor block already does. The stamp used to overwrite it with our own
+        name, which is what made the plugin refuse selected donors.
+        """
         entry = _corpus_entry(self._stamped_centos())
 
+        assert entry.raw_producer == _DONOR
+
+    def test_the_stamp_records_us_in_the_nested_block(self) -> None:
+        """The premise: `producer` resolves to us even though the outer slot
+        names dwarf2json, so neither name alone attributes the types."""
+        entry = _corpus_entry(self._stamped_centos())
+
+        assert entry.stamped is True
         assert entry.producer == PRODUCER_NAME
         assert entry.producer != _DONOR
+
+    def test_an_emitted_reconstruction_is_not_mistaken_for_a_donor(self) -> None:
+        """The other half of `donor_backed`'s third spelling.
+
+        A BTF reconstruction also declares `dwarf2json` in the outer slot, so
+        a census keyed on that name alone would count it as donor-backed and
+        the corpus invariant below would quietly stop meaning anything.
+        """
+        entry = _corpus_entry(
+            _isf(producer=PRODUCER_NAME, mode=PROFILE_MODE_RECONSTRUCTED)
+        )
+
+        assert entry.raw_producer == VOL3_PRODUCER_NAME
+        assert entry.stamped is True
+        assert entry.donor_backed is False
 
     def test_the_stamped_donor_is_still_recognised_as_donor_backed(self) -> None:
         entry = _corpus_entry(self._stamped_centos())

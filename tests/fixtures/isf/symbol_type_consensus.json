@@ -1,0 +1,3124 @@
+{
+ "profiles": [
+  {
+   "arch": "x86_64",
+   "name": "alma-8_4.18.0-553.16.1.el8_10.gt.isf.json",
+   "release": [
+    4,
+    18
+   ]
+  },
+  {
+   "arch": "x86_64",
+   "name": "alma-9_5.14.0-427.el9.gt.isf.json",
+   "release": [
+    5,
+    14
+   ]
+  },
+  {
+   "arch": "x86_64",
+   "name": "centos-7_3.10.0-1160.el7.gt.isf.json",
+   "release": [
+    3,
+    10
+   ]
+  },
+  {
+   "arch": "x86_64",
+   "name": "debian-10_4.19.0-27-amd64.gt.isf.json",
+   "release": [
+    4,
+    19
+   ]
+  },
+  {
+   "arch": "x86_64",
+   "name": "debian-11_5.10.0-36-amd64.gt.isf.json",
+   "release": [
+    5,
+    10
+   ]
+  },
+  {
+   "arch": "x86_64",
+   "name": "debian-12_6.1.0-28-amd64.gt.isf.json",
+   "release": [
+    6,
+    1
+   ]
+  },
+  {
+   "arch": "aarch64",
+   "name": "debian-12_6.1.0-28-arm64.gt.isf.json",
+   "release": [
+    6,
+    1
+   ]
+  },
+  {
+   "arch": "aarch64",
+   "name": "fedora-40_6.8.5-301.fc40.aarch64.gt.isf.json",
+   "release": [
+    6,
+    8
+   ]
+  },
+  {
+   "arch": "x86_64",
+   "name": "fedora-40_6.8.5-301.fc40.x86_64.gt.isf.json",
+   "release": [
+    6,
+    8
+   ]
+  },
+  {
+   "arch": "x86_64",
+   "name": "fedora-41_6.11.4-301.fc41.x86_64.gt.isf.json",
+   "release": [
+    6,
+    11
+   ]
+  },
+  {
+   "arch": "x86_64",
+   "name": "rocky-9_5.14.0-427.el9.gt.isf.json",
+   "release": [
+    5,
+    14
+   ]
+  },
+  {
+   "arch": "x86_64",
+   "name": "ubuntu-18.04_4.15.0-213-generic.gt.isf.json",
+   "release": [
+    4,
+    15
+   ]
+  },
+  {
+   "arch": "x86_64",
+   "name": "ubuntu-20.04_5.4.0-216-generic.gt.isf.json",
+   "release": [
+    5,
+    4
+   ]
+  },
+  {
+   "arch": "aarch64",
+   "name": "ubuntu-22.04_5.15.0-131-generic.gt.isf.json",
+   "release": [
+    5,
+    15
+   ]
+  },
+  {
+   "arch": "aarch64",
+   "name": "ubuntu-24.04-arm64_6.8.0-106-generic.gt.isf.json",
+   "release": [
+    6,
+    8
+   ]
+  },
+  {
+   "arch": "x86_64",
+   "name": "ubuntu-24.04_6.8.0-52-generic.gt.isf.json",
+   "release": [
+    6,
+    8
+   ]
+  },
+  {
+   "arch": "x86_64",
+   "name": "linux-6.14.0-37-generic-x86-64-vm.json",
+   "release": [
+    6,
+    14
+   ]
+  }
+ ],
+ "schema": 1,
+ "symbols": {
+  "__per_cpu_offset": [
+   {
+    "profiles": [
+     6,
+     13
+    ],
+    "type": {
+     "count": 256,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    }
+   },
+   {
+    "profiles": [
+     7
+    ],
+    "type": {
+     "count": 4096,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    }
+   },
+   {
+    "profiles": [
+     3,
+     14
+    ],
+    "type": {
+     "count": 512,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    }
+   },
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "count": 5120,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    }
+   },
+   {
+    "profiles": [
+     0,
+     1,
+     4,
+     5,
+     8,
+     9,
+     10,
+     11,
+     12,
+     15,
+     16
+    ],
+    "type": {
+     "count": 8192,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    }
+   }
+  ],
+  "__start___tracepoints_ptrs": [
+   {
+    "profiles": [
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "int"
+     }
+    }
+   },
+   {
+    "profiles": [
+     0,
+     2,
+     11
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "tracepoint"
+      }
+     }
+    }
+   }
+  ],
+  "__stop___tracepoints_ptrs": [
+   {
+    "profiles": [
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "int"
+     }
+    }
+   },
+   {
+    "profiles": [
+     0,
+     2,
+     11
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "tracepoint"
+      }
+     }
+    }
+   }
+  ],
+  "_etext": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "char"
+     }
+    }
+   }
+  ],
+  "_stext": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "char"
+     }
+    }
+   }
+  ],
+  "_text": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "char"
+     }
+    }
+   }
+  ],
+  "arp_seq_ops": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "seq_operations"
+    }
+   }
+  ],
+  "bpf_kallsyms": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "list_head"
+    }
+   }
+  ],
+  "cap_last_cap": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "int"
+    }
+   }
+  ],
+  "clear_idx": [
+   {
+    "profiles": [
+     2,
+     3,
+     11,
+     12
+    ],
+    "type": {
+     "kind": "base",
+     "name": "unsigned int"
+    }
+   }
+  ],
+  "cpu_number": [
+   {
+    "profiles": [
+     0,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     11,
+     12,
+     13,
+     14
+    ],
+    "type": {
+     "kind": "base",
+     "name": "int"
+    }
+   }
+  ],
+  "crash_notes": [
+   {
+    "profiles": [
+     6,
+     7,
+     13,
+     14
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "count": 106,
+      "kind": "array",
+      "subtype": {
+       "kind": "base",
+       "name": "unsigned int"
+      }
+     }
+    }
+   },
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     8,
+     9,
+     10,
+     11,
+     12,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "count": 92,
+      "kind": "array",
+      "subtype": {
+       "kind": "base",
+       "name": "unsigned int"
+      }
+     }
+    }
+   }
+  ],
+  "ftrace_list_end": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "ftrace_ops"
+    }
+   }
+  ],
+  "ftrace_mod_maps": [
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "list_head"
+    }
+   }
+  ],
+  "ftrace_ops_list": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "kind": "struct",
+      "name": "ftrace_ops"
+     }
+    }
+   }
+  ],
+  "ftrace_ops_trampoline_list": [
+   {
+    "profiles": [
+     1,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "list_head"
+    }
+   }
+  ],
+  "height_to_maxindex": [
+   {
+    "profiles": [
+     2,
+     3,
+     11
+    ],
+    "type": {
+     "count": 12,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    }
+   }
+  ],
+  "height_to_maxnodes": [
+   {
+    "profiles": [
+     2,
+     3,
+     11
+    ],
+    "type": {
+     "count": 12,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    }
+   }
+  ],
+  "ia32_sys_call_table": [
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     10,
+     11,
+     12
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "function"
+      }
+     }
+    }
+   },
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "count": 383,
+     "kind": "array",
+     "subtype": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "function"
+      }
+     }
+    }
+   }
+  ],
+  "idt_descr": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     8,
+     9,
+     10,
+     11,
+     12,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "desc_ptr"
+    }
+   }
+  ],
+  "idt_table": [
+   {
+    "profiles": [
+     0,
+     2,
+     3,
+     11,
+     12
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "struct",
+      "name": "gate_desc"
+     }
+    }
+   },
+   {
+    "profiles": [
+     1,
+     4,
+     5,
+     8,
+     9,
+     10,
+     15,
+     16
+    ],
+    "type": {
+     "count": 256,
+     "kind": "array",
+     "subtype": {
+      "kind": "struct",
+      "name": "gate_desc"
+     }
+    }
+   }
+  ],
+  "init_cred": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "cred"
+    }
+   }
+  ],
+  "init_files": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "files_struct"
+    }
+   }
+  ],
+  "init_fs": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "fs_struct"
+    }
+   }
+  ],
+  "init_level4_pgt": [
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "struct",
+      "name": "pgd_t"
+     }
+    }
+   }
+  ],
+  "init_mm": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "mm_struct"
+    }
+   }
+  ],
+  "init_net": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "net"
+    }
+   }
+  ],
+  "init_nsproxy": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "nsproxy"
+    }
+   }
+  ],
+  "init_pid_ns": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "pid_namespace"
+    }
+   }
+  ],
+  "init_task": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "task_struct"
+    }
+   }
+  ],
+  "init_top_pgt": [
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     8,
+     9,
+     10,
+     11,
+     12,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "struct",
+      "name": "pgd_t"
+     }
+    }
+   }
+  ],
+  "init_user_ns": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "user_namespace"
+    }
+   }
+  ],
+  "init_uts_ns": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "uts_namespace"
+    }
+   }
+  ],
+  "iomem_resource": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "resource"
+    }
+   }
+  ],
+  "jiffies": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "long unsigned int"
+    }
+   }
+  ],
+  "jiffies_64": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "long long unsigned int"
+    }
+   }
+  ],
+  "kallsyms_addresses": [
+   {
+    "profiles": [
+     0,
+     2,
+     3,
+     11,
+     12
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    }
+   }
+  ],
+  "kallsyms_markers": [
+   {
+    "profiles": [
+     0,
+     2,
+     3,
+     11
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    }
+   },
+   {
+    "profiles": [
+     1,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "unsigned int"
+     }
+    }
+   }
+  ],
+  "kallsyms_names": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "unsigned char"
+     }
+    }
+   }
+  ],
+  "kallsyms_num_syms": [
+   {
+    "profiles": [
+     0,
+     2,
+     3,
+     11
+    ],
+    "type": {
+     "kind": "base",
+     "name": "long unsigned int"
+    }
+   },
+   {
+    "profiles": [
+     1,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "unsigned int"
+    }
+   }
+  ],
+  "kallsyms_offsets": [
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "int"
+     }
+    }
+   }
+  ],
+  "kallsyms_relative_base": [
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "long unsigned int"
+    }
+   }
+  ],
+  "kallsyms_token_index": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "short unsigned int"
+     }
+    }
+   }
+  ],
+  "kallsyms_token_table": [
+   {
+    "profiles": [
+     1,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "char"
+     }
+    }
+   },
+   {
+    "profiles": [
+     0,
+     2,
+     3,
+     11,
+     12
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "unsigned char"
+     }
+    }
+   }
+  ],
+  "keyboard_notifier_list": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "atomic_notifier_head"
+    }
+   }
+  ],
+  "linux_banner": [
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "char"
+     }
+    }
+   },
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "count": 166,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "char"
+     }
+    }
+   }
+  ],
+  "log_buf": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "kind": "base",
+      "name": "char"
+     }
+    }
+   }
+  ],
+  "log_buf_len": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "unsigned int"
+    }
+   }
+  ],
+  "log_first_idx": [
+   {
+    "profiles": [
+     2,
+     3,
+     11,
+     12
+    ],
+    "type": {
+     "kind": "base",
+     "name": "unsigned int"
+    }
+   }
+  ],
+  "log_next_idx": [
+   {
+    "profiles": [
+     2,
+     3,
+     11,
+     12
+    ],
+    "type": {
+     "kind": "base",
+     "name": "unsigned int"
+    }
+   }
+  ],
+  "map_idr": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "idr"
+    }
+   }
+  ],
+  "mem_map": [
+   {
+    "profiles": [
+     0,
+     3,
+     11,
+     12
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "kind": "struct",
+      "name": "page"
+     }
+    }
+   }
+  ],
+  "mem_section": [
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "count": 4096,
+     "kind": "array",
+     "subtype": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "mem_section"
+      }
+     }
+    }
+   },
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "mem_section"
+      }
+     }
+    }
+   }
+  ],
+  "mod_tree": [
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "mod_tree_root"
+    }
+   }
+  ],
+  "module_addr_max": [
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "kind": "base",
+     "name": "long unsigned int"
+    }
+   }
+  ],
+  "module_addr_min": [
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "kind": "base",
+     "name": "long unsigned int"
+    }
+   }
+  ],
+  "module_kset": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "kind": "struct",
+      "name": "kset"
+     }
+    }
+   }
+  ],
+  "modules": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "list_head"
+    }
+   }
+  ],
+  "mount_hashtable": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "kind": "struct",
+      "name": "hlist_head"
+     }
+    }
+   }
+  ],
+  "mountpoint_hashtable": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "kind": "struct",
+      "name": "hlist_head"
+     }
+    }
+   }
+  ],
+  "net_namespace_list": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "list_head"
+    }
+   }
+  ],
+  "nf_hooks": [
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "count": 13,
+     "kind": "array",
+     "subtype": {
+      "count": 8,
+      "kind": "array",
+      "subtype": {
+       "kind": "struct",
+       "name": "list_head"
+      }
+     }
+    }
+   }
+  ],
+  "node_data": [
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "pg_data_t"
+      }
+     }
+    }
+   },
+   {
+    "profiles": [
+     2,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "pglist_data"
+      }
+     }
+    }
+   }
+  ],
+  "nr_threads": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "int"
+    }
+   }
+  ],
+  "nr_vmap_nodes": [
+   {
+    "profiles": [
+     9,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "unsigned int"
+    }
+   }
+  ],
+  "num_registered_fb": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "int"
+    }
+   }
+  ],
+  "packet_seq_ops": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "seq_operations"
+    }
+   }
+  ],
+  "page_offset_base": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     8,
+     9,
+     10,
+     11,
+     12,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "long unsigned int"
+    }
+   }
+  ],
+  "pid_hash": [
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "kind": "struct",
+      "name": "hlist_head"
+     }
+    }
+   }
+  ],
+  "pid_max": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "int"
+    }
+   }
+  ],
+  "pidhash_shift": [
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "kind": "base",
+     "name": "unsigned int"
+    }
+   }
+  ],
+  "prb": [
+   {
+    "profiles": [
+     0,
+     1,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "kind": "struct",
+      "name": "printk_ringbuffer"
+     }
+    }
+   }
+  ],
+  "proc_root": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "proc_dir_entry"
+    }
+   }
+  ],
+  "prog_idr": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "idr"
+    }
+   }
+  ],
+  "raw6_seq_ops": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "seq_operations"
+    }
+   }
+  ],
+  "raw_seq_ops": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "seq_operations"
+    }
+   }
+  ],
+  "registered_fb": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 32,
+     "kind": "array",
+     "subtype": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "fb_info"
+      }
+     }
+    }
+   }
+  ],
+  "runqueues": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "rq"
+    }
+   }
+  ],
+  "shadow_timekeeper": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "timekeeper"
+    }
+   }
+  ],
+  "socket_file_ops": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "file_operations"
+    }
+   }
+  ],
+  "sockfs_dentry_operations": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "dentry_operations"
+    }
+   }
+  ],
+  "super_blocks": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "list_head"
+    }
+   }
+  ],
+  "swapper_pg_dir": [
+   {
+    "profiles": [
+     6,
+     7,
+     13,
+     14
+    ],
+    "type": {
+     "count": 512,
+     "kind": "array",
+     "subtype": {
+      "kind": "struct",
+      "name": "pgd_t"
+     }
+    }
+   }
+  ],
+  "sys_call_table": [
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    }
+   },
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "function"
+      }
+     }
+    }
+   }
+  ],
+  "sysctl_table_root": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "ctl_table_root"
+    }
+   }
+  ],
+  "taint_flags": [
+   {
+    "profiles": [
+     11
+    ],
+    "type": {
+     "count": 17,
+     "kind": "array",
+     "subtype": {
+      "kind": "struct",
+      "name": "taint_flag"
+     }
+    }
+   },
+   {
+    "profiles": [
+     3,
+     4,
+     12,
+     13
+    ],
+    "type": {
+     "count": 18,
+     "kind": "array",
+     "subtype": {
+      "kind": "struct",
+      "name": "taint_flag"
+     }
+    }
+   },
+   {
+    "profiles": [
+     5,
+     6,
+     7,
+     8,
+     9,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "count": 19,
+     "kind": "array",
+     "subtype": {
+      "kind": "struct",
+      "name": "taint_flag"
+     }
+    }
+   },
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     10
+    ],
+    "type": {
+     "count": 32,
+     "kind": "array",
+     "subtype": {
+      "kind": "struct",
+      "name": "taint_flag"
+     }
+    }
+   }
+  ],
+  "tcp4_seq_afinfo": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "tcp_seq_afinfo"
+    }
+   }
+  ],
+  "tcp4_seq_ops": [
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "seq_operations"
+    }
+   }
+  ],
+  "tcp6_seq_afinfo": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "tcp_seq_afinfo"
+    }
+   }
+  ],
+  "tcp6_seq_ops": [
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "seq_operations"
+    }
+   }
+  ],
+  "timekeeper": [
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "timekeeper"
+    }
+   }
+  ],
+  "tk_core": [
+   {
+    "profiles": [
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "tk_data"
+    }
+   },
+   {
+    "profiles": [
+     3,
+     11,
+     12
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "unnamed_b9178efd3035f793"
+    }
+   },
+   {
+    "profiles": [
+     0,
+     1,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     13,
+     14,
+     15
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "unnamed_c389ac66f04ee16a"
+    }
+   }
+  ],
+  "tty_drivers": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "list_head"
+    }
+   }
+  ],
+  "udp4_seq_afinfo": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "udp_seq_afinfo"
+    }
+   }
+  ],
+  "udp6_seq_afinfo": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "udp_seq_afinfo"
+    }
+   }
+  ],
+  "udp6_seq_ops": [
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "seq_operations"
+    }
+   }
+  ],
+  "udp_seq_ops": [
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "seq_operations"
+    }
+   }
+  ],
+  "udplite4_seq_afinfo": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "udp_seq_afinfo"
+    }
+   }
+  ],
+  "udplite6_seq_afinfo": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "udp_seq_afinfo"
+    }
+   }
+  ],
+  "unix_seq_ops": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "seq_operations"
+    }
+   }
+  ],
+  "vmalloc_base": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     8,
+     9,
+     10,
+     11,
+     12,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "long unsigned int"
+    }
+   }
+  ],
+  "vmap_area_list": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "type": {
+     "kind": "struct",
+     "name": "list_head"
+    }
+   }
+  ],
+  "vmap_nodes": [
+   {
+    "profiles": [
+     9,
+     16
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "kind": "struct",
+      "name": "vmap_node"
+     }
+    }
+   }
+  ],
+  "vmcoreinfo_note": [
+   {
+    "profiles": [
+     2
+    ],
+    "type": {
+     "count": 1033,
+     "kind": "array",
+     "subtype": {
+      "kind": "base",
+      "name": "unsigned int"
+     }
+    }
+   },
+   {
+    "profiles": [
+     0,
+     1,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "kind": "base",
+      "name": "unsigned int"
+     }
+    }
+   }
+  ],
+  "vmemmap_base": [
+   {
+    "profiles": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     8,
+     9,
+     10,
+     11,
+     12,
+     15,
+     16
+    ],
+    "type": {
+     "kind": "base",
+     "name": "long unsigned int"
+    }
+   },
+   {
+    "profiles": [
+     6,
+     7,
+     13,
+     14
+    ],
+    "type": {
+     "kind": "pointer",
+     "subtype": {
+      "kind": "base",
+      "name": "void"
+     }
+    }
+   }
+  ],
+  "x32_sys_call_table": [
+   {
+    "profiles": [
+     12
+    ],
+    "type": {
+     "count": 0,
+     "kind": "array",
+     "subtype": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "function"
+      }
+     }
+    }
+   }
+  ]
+ }
+}

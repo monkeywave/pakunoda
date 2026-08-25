@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from pakunoda.core.isf_flatten import flatten_isf_fields
+from pakunoda.core.isf_flatten import anonymous_type_name, flatten_isf_fields
 
 ACQUIRED = (
     pathlib.Path(__file__).resolve().parents[3] / "experiments" / "dumps" / "acquired"
@@ -40,6 +40,30 @@ def _anon(offset: int, type_name: str) -> dict[str, Any]:
         "anonymous": True,
         "type": {"kind": "struct", "name": type_name},
     }
+
+
+class TestAnonymousTypeName:
+    """The shared definition of "hoisted through rather than reported"."""
+
+    def test_it_names_the_type_an_anonymous_member_points_at(self) -> None:
+        assert anonymous_type_name(_anon(64, "inner")) == "inner"
+
+    def test_a_named_member_names_nothing(self) -> None:
+        """Only the ``anonymous`` flag makes a member hoistable."""
+        assert anonymous_type_name(_named(0)) is None
+
+    @pytest.mark.parametrize(
+        "member",
+        [
+            {"offset": 0, "anonymous": True},
+            {"offset": 0, "anonymous": True, "type": "not a descriptor"},
+            {"offset": 0, "anonymous": True, "type": {"kind": "base"}},
+            "not a member at all",
+        ],
+    )
+    def test_a_malformed_member_names_nothing(self, member: Any) -> None:
+        """Malformed input is not an anonymous aggregate, and never raises."""
+        assert anonymous_type_name(member) is None
 
 
 class TestFlattenIsfFields:

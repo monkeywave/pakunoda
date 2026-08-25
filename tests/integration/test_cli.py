@@ -599,3 +599,129 @@ class TestValidateCommand:
 
         # Should exit 1 because of warnings treated as errors
         assert result.exit_code != 0
+
+
+# ──────────────────────────────────────────────────────────
+# plugin readiness reporting
+# ──────────────────────────────────────────────────────────
+
+
+class TestPluginReadinessReporting:
+    """WI-6: the per-plugin verdicts `extract` and `validate` end with.
+
+    The readiness computation is pinned in
+    ``tests/unit/test_isf_plugin_readiness.py``; what these assert is only that
+    each command surfaces it, at the verbosity it promises.
+    """
+
+    def _validate(self, runner: CliRunner, tmp_path: Path, *args: str):
+        isf_file = tmp_path / "readiness.isf.json"
+        isf_file.write_text(json.dumps(_minimal_isf_dict()))
+        return runner.invoke(main, ["validate", str(isf_file), *args])
+
+    def test_validate_prints_the_summary_line(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        result = self._validate(runner, tmp_path)
+
+        assert "Plugin readiness:" in result.output
+        assert "broken, " in result.output
+        assert "n/a (of" in result.output
+
+    def test_validate_names_a_broken_plugin_and_the_item_it_wants(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """A skeleton profile is 'Valid' and still runs almost nothing."""
+        result = self._validate(runner, tmp_path)
+
+        assert "BROKEN" in result.output
+        assert "linux.pslist.PsList" in result.output
+        assert "list_head" in result.output
+
+    def test_compact_output_elides_the_rest_and_says_so(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        result = self._validate(runner, tmp_path)
+
+        assert "more)" in result.output
+        assert "Re-run with -v" in result.output
+
+    def test_verbose_output_names_every_item(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        compact = self._validate(runner, tmp_path)
+        verbose = self._validate(runner, tmp_path, "-v")
+
+        assert "Re-run with -v" not in verbose.output
+        assert len(verbose.output.splitlines()) > len(compact.output.splitlines())
+        # An item the compact row elided behind its "(+N more)" count.
+        assert "fb_bitfield" in verbose.output
+        assert "fb_bitfield" not in compact.output
+
+    def test_validate_json_carries_the_verdicts(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        result = self._validate(runner, tmp_path, "--json")
+
+        payload = json.loads(result.output)["plugin_readiness"]
+        assert set(payload["summary"]) == {
+            "ready", "degraded", "broken", "not_applicable",
+        }
+        assert sum(payload["summary"].values()) == len(payload["plugins"])
+        assert all(
+            {"plugin", "verdict", "missing", "indeterminate", "reason"} <= set(row)
+            for row in payload["plugins"]
+        )
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_extract_ends_with_the_readiness_table(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")]
+        )
+
+        assert result.exit_code == 0
+        assert "Plugin readiness:" in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_quiet_suppresses_the_readiness_table(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json"), "-q"]
+        )
+
+        assert result.exit_code == 0
+        assert "Plugin readiness:" not in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_extract_json_carries_the_verdicts(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(
+            main,
+            ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json"), "--json"],
+        )
+
+        payload = json.loads(result.output)["plugin_readiness"]
+        assert payload["summary"]["broken"] > 0
+        assert any(row["plugin"] == "linux.pslist.PsList" for row in payload["plugins"])

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.version_utils import (
     VERSION_UNAVAILABLE,
@@ -397,13 +398,49 @@ def _is_outside_release_window(name: str, release: Release) -> bool:
 # ISF schema version
 ISF_FORMAT_VERSION: str = "6.2.0"
 
-# The name Pakunoda writes into ``metadata.producer.name``.
+#: Pakunoda's own name. It no longer occupies ``metadata.producer.name`` --
+#: see `VOL3_PRODUCER_NAME` for why -- and now names the nested block under
+#: `PAKUNODA_PROVENANCE_KEY` that carries Pakunoda's true provenance.
 PRODUCER_NAME: str = "pakunoda"
 
-#: ``metadata.producer`` key naming how the emitted profile was obtained.
-#: Provenance lives inside ``producer`` rather than beside it because ISF 6.2.0
-#: closes ``metadata`` itself (``additionalProperties: false``) while leaving
-#: ``metadata.producer`` open, so this is the only schema-conformant place for it.
+#: The producer identity Volatility 3 requires, written into
+#: ``metadata.producer.name``.
+#:
+#: This is a compatibility identity, not a claim of authorship. Several Vol3
+#: plugins gate themselves on the producer block rather than on the types they
+#: need: `linux.malware.hidden_modules` calls
+#: ``symbol_space.verify_table_versions("dwarf2json", ...)`` and *raises*
+#: ``SymbolSpaceError`` unless some loaded table declares
+#: ``producer.name == "dwarf2json"`` with a parseable version >= 0.8.0
+#: (``framework/symbols/__init__.py``), and ``linux.kmsg``/``linux.dmesg``
+#: silently return nothing unless the same block declares > 0.4.1. The check
+#: matches on the *name*, so a truthful ``"pakunoda"`` fails every one of them
+#: no matter how complete the profile is.
+#:
+#: Pakunoda therefore declares the identity those gates were written to accept
+#: and keeps its real provenance nested under `PAKUNODA_PROVENANCE_KEY`, where
+#: every internal consumer reads it. Nothing in Pakunoda keys authorship off
+#: this name -- ``generators.isf_validator`` deliberately reads the nested
+#: block instead -- so the compatibility identity cannot leak into an
+#: attribution decision.
+VOL3_PRODUCER_NAME: str = "dwarf2json"
+
+#: The version declared alongside `VOL3_PRODUCER_NAME`. Above both thresholds
+#: Vol3 tests for (>= 0.8.0 for ``hidden_modules``, > 0.4.1 for ``kmsg``), and
+#: parseable by ``verify_table_versions``' ``int(x) for x in
+#: version.split(".")`` split.
+VOL3_PRODUCER_VERSION: str = "0.9.0"
+
+#: ``metadata.producer`` key beneath which Pakunoda nests its own name,
+#: version and `PROFILE_MODE_KEY`. Nested rather than beside ``producer``
+#: because ISF 6.2.0 closes ``metadata`` itself (``additionalProperties:
+#: false`` in every ``oneOf`` branch of ``element_metadata``) while leaving
+#: ``metadata.producer`` open, so this is the only schema-conformant place for
+#: it.
+PAKUNODA_PROVENANCE_KEY: str = "pakunoda"
+
+#: Key inside the `PAKUNODA_PROVENANCE_KEY` block naming how the emitted
+#: profile was obtained.
 PROFILE_MODE_KEY: str = "profile_mode"
 
 #: A donor profile from the harvested profile database was selected and emitted.
@@ -415,27 +452,68 @@ PROFILE_MODE_RECONSTRUCTED: str = "reconstructed"
 # These three live here rather than in ``pipeline`` because the ISF *validator*
 # has to read them, and it cannot import ``pipeline`` -- ``pipeline`` imports it.
 # The distinction they carry is load-bearing there rather than merely
-# descriptive: Pakunoda stamps ``PRODUCER_NAME`` into the producer slot on BOTH
-# paths, so "did we write this profile" cannot be answered from the name alone.
-# On the donor path the types are overwhelmingly the donor's, and treating them
-# as ours turns dwarf2json's own long-standing dangling references into errors
-# against the pre-BTF leg -- measured at 14 errors on ``centos-7`` before this
-# was separated out. Only ``PROFILE_MODE_RECONSTRUCTED`` means "every type here
-# is ours".
+# descriptive: ``metadata.producer.name`` is now `VOL3_PRODUCER_NAME` on every
+# path Pakunoda emits, and it was `PRODUCER_NAME` on every path before that, so
+# "did we write these types" has never been answerable from the outer name and
+# is less so now. On the donor path the types are overwhelmingly the donor's,
+# and treating them as ours turns dwarf2json's own long-standing dangling
+# references into errors against the pre-BTF leg -- measured at 14 errors on
+# ``centos-7`` before this was separated out. Only
+# ``PROFILE_MODE_RECONSTRUCTED`` means "every type here is ours".
 
 
-def producer_metadata() -> dict[str, str]:
+def pakunoda_provenance(mode: str | None = None) -> dict[str, str]:
+    """Pakunoda's own identity, for nesting under `PAKUNODA_PROVENANCE_KEY`.
+
+    Separate from `producer_metadata` because the two stamping paths in
+    ``pipeline`` need this block without the surrounding Vol3 compatibility
+    identity: the donor path leaves the donor's genuine producer block in the
+    outer slot and adds only this. The import is function-local to keep
+    ``core`` free of a package-level cycle.
+    """
+    from pakunoda import __version__
+
+    block = {"name": PRODUCER_NAME, "version": __version__}
+    if mode is not None:
+        block[PROFILE_MODE_KEY] = mode
+    return block
+
+
+def producer_metadata() -> dict[str, Any]:
     """Build the ``metadata.producer`` block every emission path shares.
 
     One definition, because this field exists to be audited: three sites
     used to spell the name and version out separately, and two of them
     carried a literal version string that a release would have silently
-    left behind.  The import is function-local to keep ``core`` free of a
-    package-level cycle.
-    """
-    from pakunoda import __version__
+    left behind.
 
-    return {"name": PRODUCER_NAME, "version": __version__}
+    The outer ``name``/``version`` are the Vol3 compatibility identity, not an
+    authorship claim -- see `VOL3_PRODUCER_NAME`. ``datetime`` is emitted
+    because dwarf2json emits it and the schema declares ``format: date-time``
+    on it; it is written as a UTC ISO-8601 instant so it satisfies that format
+    even though neither validator backend checks formats (both are configured
+    to match Volatility, which checks none).
+    """
+    return {
+        "name": VOL3_PRODUCER_NAME,
+        "version": VOL3_PRODUCER_VERSION,
+        "datetime": utc_timestamp(),
+        PAKUNODA_PROVENANCE_KEY: pakunoda_provenance(),
+    }
+
+
+def utc_timestamp() -> str:
+    """Now, as an ISO-8601 UTC instant ending in ``Z``.
+
+    ``Z`` rather than ``+00:00`` because that is the spelling dwarf2json emits
+    and the one every reader of these files already expects; both satisfy the
+    schema's ``date-time`` format.
+    """
+    return (
+        datetime.now(timezone.utc)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
 
 
 # Symbols that a Volatility plugin needs by name, mapped to the plugin that
