@@ -344,12 +344,60 @@ class MemberRequirement:
     do", scope states "this kernel was never asked". ``upid.pid_chain`` is the
     second kind -- there is no modern spelling of it, the field is simply gone
     since 4.15 -- and stating it as an alternative would be a lie.
+
+    ``config_dependent`` states a third thing neither of the other two can:
+    that whether this kernel was asked at all depends on how it was *built*,
+    not on which version it is. See the field comment for why it carries a
+    reason rather than a flag.
     """
 
     alternatives: tuple[str, ...]
     kernel_range: KernelRange = ANY_RELEASE
     arch_scope: frozenset[str] = ANY_ARCH
     optional: bool = False
+    #: Non-empty when a *build configuration* decides whether this field
+    #: exists -- not the release, which `kernel_range` states, and not the
+    #: architecture, which `arch_scope` states. Two kernels of the same
+    #: version on the same architecture can disagree about a config-gated
+    #: field, so neither of the other two scopes can express it and a
+    #: `KernelRange` written for one would be wrong on the other.
+    #:
+    #: The value is the reason, and it must name the ``CONFIG_`` option
+    #: responsible; `__post_init__` refuses one that does not. A boolean was
+    #: the obvious shape and is the wrong one. This marker turns a loud
+    #: BROKEN into a quiet "not applicable", so a wrongly-set one would hide a
+    #: real extraction defect forever, and the only defensible form of a
+    #: marker like that is one that cannot be set without stating the evidence
+    #: a reader can go and check.
+    #:
+    #: `generators.isf_validator` reads an unsatisfied one as
+    #: `Verdict.NOT_APPLICABLE` for the whole contract; see
+    #: ``_ContractCheck._note_config_absence`` there for why that verdict
+    #: rather than DEGRADED, and for what stays visible in the report.
+    config_dependent: str = ""
+
+    def __post_init__(self) -> None:
+        """Reject the two shapes of config marker that would excuse too much.
+
+        Both refusals exist because this marker is the one entry in the table
+        that can only ever make a verdict *kinder*. A misuse of it is silent
+        by construction, so the constraints are enforced at construction time
+        rather than left to review.
+        """
+        if not self.config_dependent:
+            return
+        if self.optional:
+            raise ValueError(
+                f"{self.name}: config_dependent and optional make opposite "
+                f"claims -- optional says the plugin runs and reports less, "
+                f"config_dependent says it cannot run at all"
+            )
+        if "CONFIG_" not in self.config_dependent:
+            raise ValueError(
+                f"{self.name}: a config_dependent reason must name the "
+                f"CONFIG_ option the field is gated on, so the excuse can be "
+                f"checked against a kernel .config; got {self.config_dependent!r}"
+            )
 
     @property
     def name(self) -> str:
@@ -431,9 +479,17 @@ def member(
     until: Release | None = None,
     arches: frozenset[str] = ANY_ARCH,
     optional: bool = False,
+    config_dependent: str = "",
 ) -> MemberRequirement:
-    """One field, spelled any of *alternatives*, on ``[since, until)``/*arches*."""
-    return MemberRequirement(alternatives, KernelRange(since, until), arches, optional)
+    """One field, spelled any of *alternatives*, on ``[since, until)``/*arches*.
+
+    *config_dependent* is the reason a correctly-built kernel may not have this
+    field at all; it must name a ``CONFIG_`` option. See
+    `MemberRequirement.config_dependent`.
+    """
+    return MemberRequirement(
+        alternatives, KernelRange(since, until), arches, optional, config_dependent
+    )
 
 
 #: What `user_type` accepts for ``members``. A bare string is the common case
@@ -483,6 +539,19 @@ class PluginContract:
     where the plugin accepts either of two whole answers, such as ``prb``
     against the legacy ``log_first_idx``/``log_next_idx``/``clear_idx`` trio.
 
+    ``optional_symbol_alternatives`` is the second of those crossed with the
+    first: a question with several whole answers that the plugin then *guards*,
+    so no answer at all costs it output rather than the run.
+    ``linux.check_syscall``'s 32-bit table is the case -- it is reached only
+    through a ``try: get_symbol(...) except SymbolError`` and skipped when
+    absent, and it is spelled either ``ia32_sys_call_table`` or
+    ``ia32_sys_call`` depending on the kernel. Stating it in
+    ``symbol_alternatives`` would report a kernel that has neither as broken
+    when the plugin runs fine without it; stating it in ``optional_symbols``
+    could only ever name one of the two spellings. The pairing is deliberately
+    the same one ``symbols``/``optional_symbols`` already make, so the checker
+    parameterises one group routine rather than growing a second.
+
     No consumer reads `types` or `enums` yet; they are declared now so WI-6's
     readiness report has something to read rather than having to re-derive the
     contract from plugin source.
@@ -509,6 +578,7 @@ class PluginContract:
     symbols: tuple[str, ...] = ()
     optional_symbols: tuple[str, ...] = ()
     symbol_alternatives: tuple[AlternativeGroup, ...] = ()
+    optional_symbol_alternatives: tuple[AlternativeGroup, ...] = ()
     types: tuple[TypeRequirement, ...] = ()
     enums: tuple[EnumRequirement, ...] = ()
     kernel_range: KernelRange = ANY_RELEASE
@@ -562,7 +632,7 @@ class PluginContract:
     def all_symbol_names(self) -> frozenset[str]:
         """Every symbol name this plugin might dereference, however guarded."""
         names = set(self.symbols) | set(self.optional_symbols)
-        for group in self.symbol_alternatives:
+        for group in (*self.symbol_alternatives, *self.optional_symbol_alternatives):
             for answer in group:
                 names |= answer
         return frozenset(names)
@@ -844,6 +914,41 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
         arches=_X86_64_ONLY,
         optional=True,
     ),
+    # The 6.9 spelling of the two tables above. Commit 1e3ad78334a6 replaced
+    # the compat dispatch *arrays* with switch-statement *functions*
+    # (`ia32_sys_call()`, `x32_sys_call()`, `x64_sys_call()`), so a kernel that
+    # has the function has no table and vice versa -- they are two spellings of
+    # one capability, not two capabilities. The change was backported into the
+    # 5.15.y and 6.1.y stable trees alongside the BHI mitigations, which is why
+    # the corpus split is *not* a release window and no `since=`/`until=`
+    # appears on either row here:
+    #
+    #   table  3.10 centos-7, 4.15 ubuntu-18.04, 4.18 alma-8, 4.19 debian-10,
+    #          5.4 ubuntu-20.04, 5.10 debian-11, 5.14 alma-9, 5.14 rocky-9,
+    #          6.4 opensuse-leap-15.6
+    #   func   5.15 ubuntu-22.04(-173), 6.1 debian-12, 6.8 fedora-40,
+    #          6.8 ubuntu-24.04, 6.11 fedora-41, 6.14 tumbleweed, 6.19 arch
+    #
+    # openSUSE Leap 15.6 is the row that kills every version-window story: a
+    # frozen SLE 6.4 tree that never took the backport and still carries the
+    # table at a release where mainline has the function. Every x86_64 profile
+    # in the corpus carries exactly one of the two.
+    #
+    # `void` is the *measured* descriptor, not a gap. These are function
+    # symbols, and dwarf2json emits no type for a function: all four x86_64
+    # ground-truth profiles that carry `ia32_sys_call` (debian-12 6.1,
+    # fedora-40 6.8, fedora-41 6.11, ubuntu-24.04 6.8) spell it
+    # ``{"kind": "base", "name": "void"}``. Declaring it here says so, so that
+    # nobody later "fixes" it into the array descriptor its predecessor took.
+    # `linux.check_syscall`'s `address_only_symbols` records the consequence
+    # for the readiness report.
+    #
+    # Neither is scoped by release, but both are x86_64-only: the aarch64
+    # 32-bit compat table is `compat_sys_call_table`, a different symbol on a
+    # different architecture, present on all five aarch64 profiles in the
+    # corpus and never alongside either name here.
+    _sym("ia32_sys_call", named(_VOID), arches=_X86_64_ONLY, optional=True),
+    _sym("x32_sys_call", named(_VOID), arches=_X86_64_ONLY, optional=True),
     # `gate_desc[256]` from 5.10, `gate_desc[0]` before it -- never
     # `gate_struct`, which no ground-truth profile spells. The `gate_struct`
     # this table used to carry came from Pakunoda's own output being read back
@@ -1015,6 +1120,17 @@ _VMAP_ANSWERS: AlternativeGroup = (
     frozenset({"vmap_nodes", "nr_vmap_nodes"}),
 )
 
+#: The 32-bit compat syscall dispatch, in whichever of its two spellings this
+#: kernel builds -- see the `ia32_sys_call` row in the table above for the
+#: corpus split and why it is not a release window. Grouped rather than listed
+#: as two optional names because a kernel has exactly one of them and a
+#: contract that named only the array reported every 6.9-or-backported kernel
+#: as missing something it never had.
+_IA32_SYSCALL_ANSWERS: AlternativeGroup = (
+    frozenset({"ia32_sys_call_table"}),
+    frozenset({"ia32_sys_call"}),
+)
+
 _AFINFO_ANSWERS: AlternativeGroup = (
     frozenset({"tcp4_seq_ops", "tcp6_seq_ops", "udp_seq_ops", "udp6_seq_ops"}),
     frozenset({"tcp4_seq_afinfo", "tcp6_seq_afinfo", "udp4_seq_afinfo", "udp6_seq_afinfo"}),
@@ -1101,6 +1217,18 @@ _MODULE_GATHERER_NOTE = (
     " Attributes its findings to a module, so it also runs the full "
     "ModuleGatherers input set (modules, module_kset, _text/_etext, and the "
     "module address bounds); the scan gatherer raises without the bounds."
+)
+
+#: Why a correct profile can carry no ``fb_info.dev``, in the one sentence the
+#: readiness report prints. The measurement behind it, and the reason it is a
+#: build fact rather than a release window, is at the use site below.
+#: Worded to follow "<type>.<member> is absent from this kernel build:", which
+#: is how `generators.isf_validator` renders it.
+_FB_INFO_DEV_IS_CONFIGURED = (
+    "the field is compiled in only when the kernel is built with "
+    "CONFIG_FB_DEVICE, a config choice since 6.6, so no profile of a kernel "
+    "built without it -- Pakunoda's or dwarf2json's -- can supply the "
+    "fb_info.dev.kobj.name this plugin dereferences"
 )
 
 _CONTRACTS: tuple[PluginContract, ...] = (
@@ -1658,7 +1786,29 @@ _CONTRACTS: tuple[PluginContract, ...] = (
     PluginContract(
         plugin="linux.check_syscall.Check_syscall",
         symbols=("sys_call_table",),
-        optional_symbols=("ia32_sys_call_table", "_text", "_etext"),
+        optional_symbols=("_text", "_etext"),
+        # The 32-bit table is guarded -- `malware/check_syscall.py:161-166` is
+        # `try: get_symbol("ia32_sys_call_table") except SymbolError: None`, and
+        # a kernel without it simply reports one table instead of two -- so the
+        # group is optional and its absence is a DEGRADED, never a BROKEN.
+        optional_symbol_alternatives=(_IA32_SYSCALL_ANSWERS,),
+        # `ia32_sys_call` is void in dwarf2json's own output on every profile
+        # that carries it (it is a function; see the table row), so judging it
+        # by its type would call every correct 6.9-or-backported profile
+        # defective. It clears the address-only bar twice over: Volatility
+        # never looks the name up at all today, and the only thing it could
+        # ever want from a dispatch *function* is the address it already takes
+        # off the table spelling at :126 for the same purpose.
+        #
+        # `sys_call_table` and `ia32_sys_call_table` are deliberately NOT
+        # listed, though :126 reads both as `table_sym.address` and builds the
+        # array itself from `get_type("pointer")` at :168-173. dwarf2json types
+        # *those* as `array of function pointers`, so a void one is a real
+        # typing gap in the profile and the report should keep saying so;
+        # exempting them would silently clear a finding on 8 and 18 of the
+        # corpus's reconstructed profiles respectively, for a bug that is not
+        # this one.
+        address_only_symbols=frozenset({"ia32_sys_call"}),
         notes="Sizes the table by disassembling the syscall entry stub and, failing "
         "that, by counting symbols whose name starts with __syscall_meta__ and "
         "measuring the distance to the next symbol -- so its accuracy degrades with "
@@ -1841,7 +1991,49 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         plugin="linux.graphics.fbdev.Fbdev",
         symbols=("num_registered_fb", "registered_fb"),
         types=(
-            user_type("fb_info", members=("var", "fix", "screen_base", "dev")),
+            user_type(
+                "fb_info",
+                members=(
+                    "var",
+                    "fix",
+                    "screen_base",
+                    # `plugins/linux/graphics/fbdev.py:300` reads
+                    # `fb.fb_info.dev.kobj.name` with no `has_member` guard in
+                    # front of it, so a kernel whose `fb_info` has no `dev`
+                    # stops this plugin dead -- and stops it whatever profile
+                    # it is handed, dwarf2json's included.
+                    #
+                    # Measured 2026-08-26 over the 20 profiles in
+                    # `experiments/dumps/acquired/`. `fb_info.dev` is present
+                    # on CentOS 7 3.10.0, Ubuntu 18.04 4.15.0, Alma 8 4.18.0,
+                    # Debian 10 4.19.0, Ubuntu 20.04 5.4.0, Debian 11 5.10.0,
+                    # Alma 9 and Rocky 9 5.14.0, Ubuntu 22.04 5.15.0,
+                    # Debian 12 6.1.0 (x86_64 and arm64), openSUSE Leap 6.4.0,
+                    # Ubuntu 24.04 6.8.0 (x86_64 and arm64) and Arch 6.19.11 --
+                    # and absent on Fedora 40 6.8.5 (x86_64 *and* aarch64),
+                    # Fedora 41 6.11.4 and openSUSE Tumbleweed 6.19.12.
+                    #
+                    # That is why this is not a `KernelRange`. Two releases
+                    # answer both ways at once: 6.8 has it on Ubuntu 24.04 and
+                    # lacks it on Fedora 40, 6.19 has it on Arch and lacks it
+                    # on Tumbleweed. Any window drawn through those points is
+                    # wrong on one side of it, and drawing one would excuse the
+                    # plugin on kernels that genuinely do carry the field.
+                    # Every absent case is 6.6 or newer, which is where
+                    # `CONFIG_FB_DEVICE` ("fbdev: Make support for userspace
+                    # interfaces configurable") made the field optional; every
+                    # older kernel in the corpus has it unconditionally.
+                    #
+                    # And it is not an extraction defect. On all 16 corpus
+                    # profiles that have a dwarf2json ground-truth twin,
+                    # Pakunoda's `fb_info` matches the twin exactly in size,
+                    # field count and the presence of `dev` and `device` --
+                    # Fedora 41 included, where both are size 1040 with 32
+                    # fields, `device` present and `dev` absent. There is no
+                    # better profile of that kernel to be had.
+                    member("dev", config_dependent=_FB_INFO_DEV_IS_CONFIGURED),
+                ),
+            ),
             user_type(
                 "fb_var_screeninfo",
                 members=("xres_virtual", "yres_virtual", "bits_per_pixel", "grayscale"),

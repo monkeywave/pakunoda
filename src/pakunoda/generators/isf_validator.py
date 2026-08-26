@@ -806,6 +806,14 @@ class Verdict(Enum):
     carry neither, and grading either BROKEN blamed a correct profile for a
     plugin that could never have run on that kernel. It is excluded from the
     broken count for the same reason.
+
+    A `core.vol3_contract.MemberRequirement.config_dependent` field the kernel
+    was built without lands here too, and it is the same fact one level down:
+    ``linux.graphics.fbdev`` dereferences ``fb_info.dev`` on a kernel built
+    without ``CONFIG_FB_DEVICE``. Such a contract keeps every finding it
+    gathered -- see `_ContractCheck._note_config_absence` -- so this is the one
+    NOT_APPLICABLE that can carry `PluginReadiness.missing` alongside its
+    reason.
     """
 
     NOT_APPLICABLE = "not_applicable"
@@ -875,10 +883,13 @@ class PluginReadiness:
     them silently would let a profile look READY on evidence nobody gathered.
 
     ``reason`` carries the one thing a NOT_APPLICABLE row cannot say through
-    `missing`, which is empty for it by construction: *why* the plugin is out
-    of scope here. It is derived from the contract's own window rather than
-    written out per plugin, so it cannot disagree with the scope it explains.
-    Every other verdict leaves it empty.
+    `missing`: *why* the plugin is out of scope here. Where the whole contract
+    is out of scope it is derived from that contract's own window rather than
+    written out per plugin, so it cannot disagree with the scope it explains,
+    and `missing` is empty because no check was run. Where a single
+    config-gated member is what the kernel was built without, the checks did
+    run and `missing` keeps what they found; the reason is the marker's own
+    wording. Every verdict other than NOT_APPLICABLE leaves ``reason`` empty.
     """
 
     plugin: str
@@ -1243,6 +1254,7 @@ class _ContractCheck:
         self._usable = profile.usable_symbols(contract.address_only_symbols)
         self._missing: list[MissingRequirement] = []
         self._indeterminate: list[str] = []
+        self._config_absent: list[str] = []
 
     def run(self) -> PluginReadiness:
         """Every check this contract asks for, then the verdict they add up to.
@@ -1271,6 +1283,8 @@ class _ContractCheck:
         self._check_symbols(self._contract.optional_symbols, optional=True)
         for group in self._contract.symbol_alternatives:
             self._check_symbol_group(group)
+        for group in self._contract.optional_symbol_alternatives:
+            self._check_symbol_group(group, optional=True)
         for type_requirement in self._contract.types:
             self._check_type(type_requirement)
         for enum_requirement in self._contract.enums:
@@ -1280,6 +1294,7 @@ class _ContractCheck:
             verdict=self._verdict(),
             missing=tuple(self._missing),
             indeterminate=tuple(self._indeterminate),
+            reason="; ".join(self._config_absent),
         )
 
     def _note_indeterminate(self, subject: str) -> None:
@@ -1294,7 +1309,57 @@ class _ContractCheck:
             f"did not say which kernel it describes"
         )
 
+    def _note_config_absence(
+        self, type_name: str, requirement: MemberRequirement
+    ) -> None:
+        """Record a field this kernel was *built* without, not one we lost.
+
+        Why NOT_APPLICABLE and not DEGRADED. DEGRADED says the plugin runs and
+        reports less, which is what `MemberRequirement.optional` marks and what
+        a ``has_member`` guard in the plugin would earn. Nothing here is
+        guarded: ``fbdev.py:300`` dereferences ``fb_info.dev`` on the way to
+        every row it prints, so the plugin does not degrade, it does not start.
+        And NOT_APPLICABLE rather than BROKEN because BROKEN is an instruction
+        -- go and fix the profile -- and there is nothing to fix: the field is
+        not in this kernel, so it is in no profile of this kernel either, ours
+        or dwarf2json's. The reader is owed "this plugin cannot run here", not
+        "your profile is bad".
+
+        Why the findings stay. This marker is the only thing in the readiness
+        report that makes a verdict kinder, and from an ISF alone "the kernel
+        was built without it" and "Pakunoda failed to extract it" look
+        identical -- so a marker set on the wrong field would hide a real
+        extraction defect for good. Three things hold that down. The reason
+        must name a ``CONFIG_`` option and is refused otherwise
+        (`MemberRequirement.__post_init__`), the use site must carry the
+        corpus measurement behind it, and the finding itself is still appended
+        to `PluginReadiness.missing` by the caller: ``-v`` prints the reason
+        and the missing member together, so the excused item stays on the page
+        where someone can disagree with it. Nothing else this contract found is
+        dropped either. A profile that is *also* genuinely defective still
+        lists those defects under an n/a verdict, because they are still true.
+
+        Deliberately unlike the whole-contract `_Scope.EXCLUDED` short-circuit
+        in `run`, which returns before any check runs: that one knows the
+        plugin cannot exist before it looks at anything, while this one finds
+        out halfway through, by which time the findings are already gathered
+        and throwing them away would be a choice rather than an economy.
+        """
+        self._config_absent.append(
+            f"{type_name}.{requirement.name} is absent from this kernel build: "
+            f"{requirement.config_dependent}"
+        )
+
     def _verdict(self) -> Verdict:
+        """The worst thing found, except that "cannot apply" outranks "broken".
+
+        A config-gated field the kernel was built without is decided before
+        the gaps are counted, because it answers a different question than
+        they do: the gaps say how good this profile is, and this says the
+        plugin has nothing to run against here whatever the profile says.
+        """
+        if self._config_absent:
+            return Verdict.NOT_APPLICABLE
         if any(not item.optional for item in self._missing):
             return Verdict.BROKEN
         return Verdict.DEGRADED if self._missing else Verdict.READY
@@ -1334,12 +1399,15 @@ class _ContractCheck:
                 )
             )
 
-    def _check_symbol_group(self, group: AlternativeGroup) -> None:
+    def _check_symbol_group(
+        self, group: AlternativeGroup, *, optional: bool = False
+    ) -> None:
         """One question with several whole answers, none of them given.
 
         Answers whose symbols this kernel does not have are dropped before the
         question is asked, so a 6.x profile is never told to go find
-        ``module_addr_min``.
+        ``module_addr_min`` -- except where the profile leaves nothing else to
+        go on, which `_answered_by_backport` decides.
 
         "Given" means usable *to this contract*, which is why the group reads
         `self._usable` and not the profile-wide container. The DTB group is the
@@ -1362,6 +1430,13 @@ class _ContractCheck:
         outstanding, and each name in it is reported with the reason it failed
         for *this* consumer. For an address-only member that reason can only
         ever be ``absent``, because presence is all such a member is asked for.
+
+        *optional* marks a question the plugin guards, exactly as it does on
+        `_check_symbols`: no answer at all costs the plugin output rather than
+        the run. It relaxes only the ``absent`` case, again as
+        `_check_symbols` does -- a *present* name that this consumer cannot use
+        is a defect in the profile on any kernel that has it, and an optional
+        guard does not make a void type readable.
         """
         scoped = tuple(
             answer
@@ -1374,17 +1449,30 @@ class _ContractCheck:
             return
         if group_is_answered(scoped, self._usable):
             return
+        if self._answered_by_backport(group, scoped):
+            return
         deficit = sorted(group_deficit(scoped, self._usable))
-        if all(self._profile.scope_of(name) is _Scope.INDETERMINATE for name in deficit):
+        # Read back through the same container that produced the deficit, so
+        # the reason printed cannot disagree with the reason the name was
+        # listed. An address-only member can only land here as `absent`.
+        states = {name: self._usable.deficit(name) or "absent" for name in deficit}
+        # An unknown kernel excuses an *absent* name and never a present one,
+        # which is the rule `_check_symbols` already applies one name at a
+        # time: nothing would have written the name into the profile if the
+        # kernel lacked it, so a symbol that is there and unusable is a defect
+        # whatever the banner says. Testing the scope alone sent openSUSE Leap
+        # 15.6's void-typed `ia32_sys_call_table` to the indeterminate bucket
+        # -- a real typing gap, silenced because the profile's banner does not
+        # name an architecture and the symbol is x86_64-scoped.
+        if all(
+            state == "absent" and self._profile.scope_of(name) is _Scope.INDETERMINATE
+            for name, state in states.items()
+        ):
             self._indeterminate.append(
                 f"none of {', '.join(deficit)} is usable, and this profile's banner "
                 f"did not say which of them its kernel has"
             )
             return
-        # Read back through the same container that produced the deficit, so
-        # the reason printed cannot disagree with the reason the name was
-        # listed. An address-only member can only land here as `absent`.
-        states = {name: self._usable.deficit(name) or "absent" for name in deficit}
         # Four symbols all missing the same way is one fact, not four; naming
         # each state separately only when they differ keeps the common case --
         # a whole table of `*_seq_ops` left void together -- on one line.
@@ -1399,7 +1487,48 @@ class _ContractCheck:
                 KIND_SYMBOL_GROUP,
                 ", ".join(deficit),
                 f"{detail}, and no alternative answer this kernel has is usable",
+                optional and all(state == "absent" for state in states.values()),
             )
+        )
+
+    def _answered_by_backport(
+        self, group: AlternativeGroup, scoped: AlternativeGroup
+    ) -> bool:
+        """Whether a whole answer this kernel is not *supposed* to have is here.
+
+        Scope predicts whether a kernel was asked a question; the symbol table
+        proves what it answered. The prediction is a statement about mainline,
+        and enterprise distributions falsify it in one direction only, by
+        backporting. AlmaLinux 8's 4.18 kernel is the measured case: it carries
+        ``prb``, ``printk_rb_static`` and ``_printk_rb_static_descs`` from the
+        5.10 lockless ring buffer and none of the
+        ``log_first_idx``/``log_next_idx``/``clear_idx`` trio, so dropping the
+        ring-buffer answer as out of scope left only the legacy answer, and
+        `linux.kmsg` was reported BROKEN against a profile that is exactly
+        right. The window stays on the symbol -- ``prb`` really did arrive
+        upstream at 5.10, and that is what decides the descriptor to emit -- it
+        just does not get the last word over a complete answer in hand.
+
+        Presence alone is deliberately *not* enough, and that is the whole care
+        in this method. It rescues the group only when no name in any in-scope
+        answer is in the symbol table at all, which is the case where the
+        profile offers nothing else to judge and the backported answer is the
+        only evidence there is. The moment an in-scope name *is* present, the
+        kernel does have the modern spelling and any defect in it is a real
+        one: the ``arch`` 6.19 profile carries all four ``*_seq_ops`` typed
+        void *and* a full set of stale ``*_seq_afinfo`` symbols removed from
+        the kernel at 4.18, and a rule that took mere presence as an answer let
+        those four stale names silence a genuine `linux.check_afinfo` finding.
+        """
+        if any(
+            self._profile.symbol_state(name) != "absent"
+            for answer in scoped
+            for name in answer
+        ):
+            return False
+        return any(
+            answer not in scoped and all(name in self._usable for name in answer)
+            for answer in group
         )
 
     # -- types, members, enums -------------------------------------------
@@ -1472,6 +1601,8 @@ class _ContractCheck:
         if scope is _Scope.INDETERMINATE:
             self._note_indeterminate(f"member {type_name}.{spellings}")
             return
+        if requirement.config_dependent:
+            self._note_config_absence(type_name, requirement)
         detail = (
             "not a member of the definition this profile carries"
             if len(requirement.alternatives) == 1

@@ -31,12 +31,14 @@ from pakunoda.core.vol3_contract import (
     PLUGIN_CONTRACTS,
     SYMBOL_REQUIREMENTS,
     KernelRange,
+    MemberRequirement,
     NamedDescriptor,
     ShapeDescriptor,
     SymbolRequirement,
     applicable_descriptors,
     contract_symbol_names,
     derive_symbol_type_map,
+    member,
     named,
     resolve_symbol_type,
     shape,
@@ -517,3 +519,171 @@ class TestFactories:
         requirement = user_type("kernel_cap_t", "kernel_cap_struct", members=("val",))
         assert requirement.name == "kernel_cap_t"
         assert requirement.alternatives == ("kernel_cap_t", "kernel_cap_struct")
+
+
+class TestConfigDependentMembers:
+    """The marker that says "this kernel was *built* without the field".
+
+    It is the one entry in the contract that can only ever make a verdict
+    kinder, so it is also the one that could hide a real extraction defect
+    forever. These tests pin the three things holding that down: the reason
+    must name a ``CONFIG_`` option, it cannot double as ``optional``, and the
+    table uses it in exactly one place.
+    """
+
+    def test_a_plain_member_is_not_config_dependent(self) -> None:
+        """The marker is opt-in; nothing in the table gets it by accident."""
+        assert member("var").config_dependent == ""
+        assert MemberRequirement(("var",)).config_dependent == ""
+
+    def test_the_factory_carries_the_reason_through(self) -> None:
+        reason = "gated on CONFIG_SOMETHING since 6.6"
+        assert member("dev", config_dependent=reason).config_dependent == reason
+
+    def test_a_reason_that_names_no_config_option_is_refused(self) -> None:
+        """A vague excuse is the failure mode, so it cannot be constructed.
+
+        "It depends on the build" is unfalsifiable and would let the marker
+        silence any missing member. Naming the option makes the claim checkable
+        against a kernel ``.config``.
+        """
+        with pytest.raises(ValueError, match="CONFIG_"):
+            member("dev", config_dependent="this one depends on the build")
+
+    def test_it_cannot_be_optional_at_the_same_time(self) -> None:
+        """The two say opposite things about what happens to the plugin."""
+        with pytest.raises(ValueError, match="opposite claims"):
+            member(
+                "dev",
+                optional=True,
+                config_dependent="gated on CONFIG_SOMETHING",
+            )
+
+    def test_fb_info_dev_is_the_only_marked_member_in_the_table(self) -> None:
+        """One use site, deliberately. The rest of the candidates are unaudited.
+
+        Applying the marker without the corpus measurement behind it is how a
+        genuine extraction gap gets excused, so the count is pinned rather than
+        left to grow quietly.
+        """
+        marked = [
+            (contract.plugin, requirement.name, field.name)
+            for contract in PLUGIN_CONTRACTS.values()
+            for requirement in contract.types
+            for field in requirement.members
+            if field.config_dependent
+        ]
+        assert marked == [("linux.graphics.fbdev.Fbdev", "fb_info", "dev")]
+
+    def test_the_fbdev_reason_names_the_option_and_the_consequence(self) -> None:
+        """What the readiness report prints has to be actionable to a reader.
+
+        ``CONFIG_FB_DEVICE`` is the fact they can check; "no profile ... can
+        supply" is the part that tells them not to go looking for a better one.
+        """
+        fb_info = next(
+            requirement
+            for requirement in PLUGIN_CONTRACTS["linux.graphics.fbdev.Fbdev"].types
+            if requirement.name == "fb_info"
+        )
+        dev = next(field for field in fb_info.members if field.name == "dev")
+        assert "CONFIG_FB_DEVICE" in dev.config_dependent
+        assert "no profile" in dev.config_dependent
+
+    def test_the_marked_member_carries_no_release_window(self) -> None:
+        """A build fact must not be smuggled in as a version fact.
+
+        Measured over ``experiments/dumps/acquired/``: 6.8 carries
+        ``fb_info.dev`` on Ubuntu 24.04 and lacks it on Fedora 40, and 6.19
+        carries it on Arch and lacks it on Tumbleweed. Any `KernelRange` drawn
+        through that is wrong on one side of itself.
+        """
+        fb_info = next(
+            requirement
+            for requirement in PLUGIN_CONTRACTS["linux.graphics.fbdev.Fbdev"].types
+            if requirement.name == "fb_info"
+        )
+        dev = next(field for field in fb_info.members if field.name == "dev")
+        assert dev.kernel_range == ANY_RELEASE
+        assert dev.arch_scope == frozenset()
+
+
+class TestTheRenamedSyscallDispatch:
+    """Two spellings of the 32-bit compat syscall dispatch, and no window.
+
+    Kernel 6.9 (commit 1e3ad78334a6) replaced the compat dispatch *arrays* with
+    switch-statement *functions*, and the change was backported into the 5.15.y
+    and 6.1.y stable trees with the BHI mitigations. The corpus therefore
+    splits by presence and not by release, and openSUSE Leap 15.6 is the row
+    that proves it: a frozen SLE 6.4 tree still carrying
+    ``ia32_sys_call_table`` at a release where mainline has the function. A
+    `KernelRange` drawn anywhere through that would excuse the symbol on Leap,
+    where it genuinely exists.
+    """
+
+    CONTRACT = PLUGIN_CONTRACTS["linux.check_syscall.Check_syscall"]
+    GROUP = CONTRACT.optional_symbol_alternatives[0]
+
+    def test_either_spelling_answers_the_question(self) -> None:
+        assert group_is_answered(self.GROUP, {"ia32_sys_call_table"})
+        assert group_is_answered(self.GROUP, {"ia32_sys_call"})
+
+    def test_neither_spelling_leaves_the_question_open(self) -> None:
+        """The guard on the fix: a kernel with neither is still asked."""
+        assert not group_is_answered(self.GROUP, {"sys_call_table"})
+
+    def test_the_question_is_guarded_rather_than_required(self) -> None:
+        """`malware/check_syscall.py:161-166` catches ``SymbolError`` and skips.
+
+        A kernel built without 32-bit emulation reports one table instead of
+        two, so the group belongs with the optional questions; asking it as a
+        hard requirement would call such a profile broken.
+        """
+        assert self.GROUP not in self.CONTRACT.symbol_alternatives
+        assert "ia32_sys_call_table" not in self.CONTRACT.optional_symbols
+
+    def test_both_spellings_are_reachable_as_contract_symbols(self) -> None:
+        assert {"ia32_sys_call_table", "ia32_sys_call"} <= self.CONTRACT.all_symbol_names
+        assert {"ia32_sys_call_table", "ia32_sys_call"} <= contract_symbol_names()
+
+    @pytest.mark.parametrize(
+        "name",
+        ["ia32_sys_call_table", "ia32_sys_call", "x32_sys_call_table", "x32_sys_call"],
+    )
+    def test_no_spelling_carries_a_release_window(self, name: str) -> None:
+        """The backport is why: a window is wrong on one side of itself."""
+        assert SYMBOL_REQUIREMENTS[name].kernel_range == ANY_RELEASE
+
+    @pytest.mark.parametrize("name", ["ia32_sys_call", "x32_sys_call"])
+    def test_the_function_spellings_are_x86_64_only(self, name: str) -> None:
+        """The aarch64 32-bit compat table is ``compat_sys_call_table``.
+
+        A different symbol on a different architecture: it is present on all
+        five aarch64 profiles in the corpus and never alongside either name
+        here. Without this scope the group would report a gap on every ARM64
+        profile.
+        """
+        requirement = SYMBOL_REQUIREMENTS[name]
+        assert requirement.arch_scope == frozenset({ARCH_X86_64})
+        assert not requirement.applies_to((6, 11), ARCH_AARCH64)
+
+    @pytest.mark.parametrize("name", ["ia32_sys_call", "x32_sys_call"])
+    def test_the_function_spellings_are_typed_void_by_measurement(self, name: str) -> None:
+        """Not a gap in the table -- what dwarf2json emits for a function.
+
+        All four x86_64 ground-truth profiles carrying ``ia32_sys_call``
+        (debian-12 6.1, fedora-40 6.8, fedora-41 6.11, ubuntu-24.04 6.8) spell
+        it ``{"kind": "base", "name": "void"}``. Stated here so nobody
+        "corrects" it into the array descriptor its predecessor took.
+        """
+        assert applicable_descriptors(name, release=(6, 11), arch=ARCH_X86_64) == (
+            {"kind": "base", "name": "void"},
+        )
+
+    def test_the_function_spelling_is_read_for_its_address_only(self) -> None:
+        """A void type costs this consumer nothing; an absent symbol still does.
+
+        The table spellings are deliberately not exempt: dwarf2json types those
+        as arrays of function pointers, so a void one is a real typing gap.
+        """
+        assert self.CONTRACT.address_only_symbols == frozenset({"ia32_sys_call"})

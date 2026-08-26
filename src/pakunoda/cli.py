@@ -99,9 +99,17 @@ def _readiness_payload(isf: dict[str, object]) -> dict[str, object]:
 def _echo_verbose_row(report: PluginReadiness, *, err: bool) -> None:
     """One plugin's verdict with every item behind it spelled out.
 
-    The reason line appears only on a NOT_APPLICABLE row, which carries no
-    missing items by construction: it is the one verdict whose explanation
-    cannot be read off the gaps listed beneath it.
+    The reason line appears only on a NOT_APPLICABLE row, and it is printed
+    *before* the missing items rather than instead of them. Two different
+    things reach that verdict and only one of them arrives empty-handed: a
+    contract ruled out by `_Scope.EXCLUDED` short-circuits before any check
+    runs, so it genuinely has no gaps; a contract carrying a
+    `config_dependent` member finds out halfway through, with findings
+    already gathered. Those findings are kept and printed, because a
+    config-gated field must not launder the real defects sitting beside it --
+    a profile missing `fb_info.screen_base` as well still says so under the
+    n/a verdict. The reason is what cannot be read off the gaps; the gaps are
+    still worth reading.
     """
     click.echo(f"  {report.verdict.value.upper():<14} {report.plugin}", err=err)
     if report.reason:
@@ -129,9 +137,12 @@ def _echo_readiness_rows(
     """One line per plugin worth mentioning, widest-name-aligned.
 
     NOT_APPLICABLE rows are absent from the compact listing on purpose: a
-    plugin that cannot exist on this kernel is not something the user can act
-    on, and it carries no missing items to print beside its name. ``-v`` lists
-    it with the reason it is out of scope.
+    plugin that cannot run on this kernel is not something the user can act on
+    -- no profile of that kernel, Pakunoda's or dwarf2json's, would change the
+    answer. That is the whole point of separating it from BROKEN, which *is*
+    an instruction. Such a row may still carry missing items (a
+    `config_dependent` member records the gap it excused), so ``-v`` lists it
+    with both the reason and those items.
     """
     if verbose:
         for report in reports:

@@ -118,7 +118,8 @@ def _add_symbols(symbols: dict[str, Any], contract: PluginContract) -> None:
     """Every symbol this contract names that a 6.12 x86_64 kernel has."""
     named = (*contract.symbols, *contract.optional_symbols)
     answered = (
-        name for group in contract.symbol_alternatives
+        name
+        for group in (*contract.symbol_alternatives, *contract.optional_symbol_alternatives)
         for name in _first_in_scope_answer(group)
     )
     for name in (*filter(_symbol_exists, named), *answered):
@@ -548,6 +549,14 @@ CENTOS_7_BANNER = (
     "(gcc version 4.8.5 20150623 (Red Hat 4.8.5-44) (GCC) ) #1 SMP "
     "Mon Oct 19 16:18:59 UTC 2020"
 )
+#: Read out of ``alma-8_4.18.0-553.16.1.el8_10.isf.json``. The kernel that
+#: makes the backport case concrete: a 4.18 tree carrying the 5.10 printk ring
+#: buffer, used by `TestABackportedAlternative` below.
+ALMA_8_BANNER = (
+    "Linux version 4.18.0-553.16.1.el8_10.x86_64 "
+    "(mockbuild@x64-builder02.almalinux.org) (gcc version 8.5.0 20210514 "
+    "(Red Hat 8.5.0-22) (GCC)) #1 SMP Thu Aug 8 07:11:46 EDT 2024"
+)
 
 
 def _rebanner(isf: dict[str, Any], banner: str) -> dict[str, Any]:
@@ -747,6 +756,124 @@ class TestVerdictGrading:
 
         assert len(reports) == len(PLUGIN_CONTRACTS)
         assert all(r.verdict is Verdict.BROKEN for r in reports)
+
+
+#: The contract carrying the project's one config-gated member.
+FBDEV = "linux.graphics.fbdev.Fbdev"
+
+
+def _without_fb_info_dev(isf: dict[str, Any]) -> dict[str, Any]:
+    """The same profile as a kernel built without ``CONFIG_FB_DEVICE`` yields.
+
+    A deletion, not a rebanner: the whole point is that no version and no
+    architecture distinguishes the two profiles. Measured over
+    ``experiments/dumps/acquired/``, 6.8 answers both ways (Ubuntu 24.04 has
+    the field, Fedora 40 does not) and so does 6.19 (Arch has it, Tumbleweed
+    does not).
+    """
+    del isf["user_types"]["fb_info"]["fields"]["dev"]
+    return isf
+
+
+class TestAConfigGatedMemberIsNotAProfileDefect:
+    """``fb_info.dev`` on a kernel built without ``CONFIG_FB_DEVICE``.
+
+    ``fbdev.py:300`` reads ``fb.fb_info.dev.kobj.name`` unguarded, so a kernel
+    that has no such field stops the plugin dead -- with any profile,
+    dwarf2json's included. Reported as BROKEN that was an instruction to go and
+    fix a profile that was already byte-for-byte its ground truth. The verdict
+    the reader is owed is that the plugin cannot run here.
+
+    The whole feature is the asymmetry these tests hold in one place: the
+    excuse must fire only where the field is genuinely absent, never as a
+    blanket exemption for the plugin.
+    """
+
+    def test_the_field_present_stays_ready_and_the_field_absent_is_n_a(self) -> None:
+        """One contract, two profiles, opposite verdicts. The pin.
+
+        A marker that excused `fbdev` wherever it appeared would pass every
+        other test in this class and fail this one.
+        """
+        with_field = _named(plugin_readiness(_healthy_isf()), FBDEV)
+        without_field = _named(
+            plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV
+        )
+
+        assert with_field.verdict is Verdict.READY
+        assert without_field.verdict is Verdict.NOT_APPLICABLE
+
+    def test_the_reason_names_the_config_option(self) -> None:
+        """An excuse a reader cannot check is the failure mode this risks."""
+        report = _named(
+            plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV
+        )
+
+        assert "CONFIG_FB_DEVICE" in report.reason
+        assert "fb_info.dev" in report.reason
+
+    def test_the_excused_member_is_still_listed(self) -> None:
+        """It is excused, not hidden.
+
+        From an ISF alone "the kernel was built without it" and "Pakunoda
+        failed to extract it" are indistinguishable, so the item stays in
+        `missing` where ``-v`` prints it under the reason and someone can
+        disagree with the marker.
+        """
+        report = _named(
+            plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV
+        )
+
+        assert "fb_info.dev" in _missing_names(report, KIND_MEMBER)
+        payload = report.as_dict()
+        assert payload["verdict"] == "not_applicable"
+        assert payload["reason"] == report.reason
+        assert [item["name"] for item in payload["missing"]] == ["fb_info.dev"]
+
+    def test_other_gaps_on_the_same_contract_survive_the_excuse(self) -> None:
+        """A config-gated field must not launder the profile's real defects.
+
+        The plugin still cannot run -- that verdict is about the kernel -- but
+        a missing ``screen_base`` is a genuine extraction gap and is still
+        true, so it is still printed.
+        """
+        isf = _without_fb_info_dev(_healthy_isf())
+        del isf["user_types"]["fb_info"]["fields"]["screen_base"]
+
+        report = _named(plugin_readiness(isf), FBDEV)
+
+        assert report.verdict is Verdict.NOT_APPLICABLE
+        assert _missing_names(report, KIND_MEMBER) == {
+            "fb_info.dev",
+            "fb_info.screen_base",
+        }
+
+    def test_an_absent_fb_info_is_still_broken(self) -> None:
+        """The excuse is about one field, and needs the type there to be about.
+
+        A profile carrying no ``fb_info`` at all has not shown that this kernel
+        was built without ``CONFIG_FB_DEVICE``; it has shown that the type was
+        never extracted.
+        """
+        isf = _healthy_isf()
+        del isf["user_types"]["fb_info"]
+
+        report = _named(plugin_readiness(isf), FBDEV)
+
+        assert report.verdict is Verdict.BROKEN
+        assert "fb_info" in {item.name for item in report.required_missing}
+
+    def test_the_headline_count_moves_the_plugin_out_of_broken(self) -> None:
+        """What the user sees change, stated as the summary line prints it."""
+        isf = _without_fb_info_dev(_healthy_isf())
+
+        summary = readiness_summary(plugin_readiness(isf))
+        baseline = readiness_summary(plugin_readiness(_healthy_isf()))
+
+        assert baseline["broken"] == 0
+        assert summary["broken"] == 0
+        assert summary["not_applicable"] == baseline["not_applicable"] + 1
+        assert summary["ready"] == baseline["ready"] - 1
 
 
 CONSTRUCTOR = "volatility3.LinuxKernelIntermedSymbols"
@@ -970,6 +1097,159 @@ class TestTheAddressOnlyDtbGroup:
         gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
         assert gap.name == "mod_tree"
         assert gap.detail.startswith("typed void")
+
+
+CHECK_SYSCALL = "linux.check_syscall.Check_syscall"
+KMSG = "linux.kmsg.Kmsg"
+CHECK_AFINFO = "linux.check_afinfo.Check_afinfo"
+
+
+class TestTheRenamedSyscallDispatch:
+    """One capability, two spellings, and a guard around the whole question.
+
+    Kernel 6.9 replaced the compat syscall dispatch *arrays* with
+    switch-statement *functions*, so a kernel carrying ``ia32_sys_call`` has no
+    ``ia32_sys_call_table`` and needs none. Measured on Fedora 41 (6.11):
+    ``ia32_sys_call`` and ``x64_sys_call`` are both in the profile and
+    ``ia32_sys_call_table`` is not, and the report called that a gap.
+
+    ``ia32_sys_call`` is void in dwarf2json's own output -- it is a function,
+    and dwarf2json emits no type for one -- so the contract marks it
+    address-only for this consumer; judging it by its type would report every
+    correct 6.9-or-backported profile as defective.
+    """
+
+    def _with_the_function_spelling(self) -> dict[str, Any]:
+        """The Fedora 41 shape: the function, void-typed, and no table."""
+        isf = _healthy_isf()
+        isf["symbols"].pop("ia32_sys_call_table")
+        isf["symbols"]["ia32_sys_call"] = {"address": 0x1000, "type": dict(VOID_TYPE)}
+        return isf
+
+    def test_the_function_spelling_answers_for_the_table(self) -> None:
+        report = _named(plugin_readiness(self._with_the_function_spelling()), CHECK_SYSCALL)
+
+        assert report.verdict is Verdict.READY
+        assert _missing_names(report, KIND_SYMBOL_GROUP) == frozenset()
+
+    def test_neither_spelling_is_still_reported(self) -> None:
+        """The guard against the fix: a real gap must stay a reported gap.
+
+        A kernel built without 32-bit emulation has neither name, and the
+        plugin then reports one table instead of two -- a loss of output, so
+        the finding is optional and the verdict DEGRADED rather than BROKEN.
+        """
+        isf = _healthy_isf()
+        isf["symbols"].pop("ia32_sys_call_table")
+        assert "ia32_sys_call" not in isf["symbols"]
+
+        report = _named(plugin_readiness(isf), CHECK_SYSCALL)
+
+        assert report.verdict is Verdict.DEGRADED
+        gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
+        assert gap.name == "ia32_sys_call_table"
+        assert gap.detail.startswith("absent")
+        assert gap.optional
+
+    def test_a_void_table_is_not_excused_by_the_group(self) -> None:
+        """Absent is degraded; present-and-void is broken, groups included.
+
+        The measured case is openSUSE Leap 15.6, whose reconstructed profile
+        carries ``ia32_sys_call_table`` with no type behind it. That is a real
+        typing gap and an optional *question* does not make a void answer
+        readable.
+        """
+        isf = _void_out(_healthy_isf(), ("ia32_sys_call_table",))
+
+        report = _named(plugin_readiness(isf), CHECK_SYSCALL)
+
+        assert report.verdict is Verdict.BROKEN
+        gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
+        assert gap.detail.startswith("typed void")
+        assert not gap.optional
+
+    def test_neither_spelling_is_asked_of_an_aarch64_profile(self) -> None:
+        """Both names are x86_64-only; the aarch64 compat table is another symbol."""
+        isf = _rebanner(_healthy_isf(), ARM64_6_8_BANNER)
+        isf["symbols"].pop("ia32_sys_call_table")
+
+        report = _named(plugin_readiness(isf), CHECK_SYSCALL)
+
+        assert _missing_names(report, KIND_SYMBOL_GROUP) == frozenset()
+
+
+class TestABackportedAlternative:
+    """An answer the kernel is not supposed to have, and does.
+
+    AlmaLinux 8's 4.18 kernel carries ``prb``, ``printk_rb_static`` and
+    ``_printk_rb_static_descs`` -- the 5.10 lockless ring buffer, backported --
+    and none of the ``log_first_idx``/``log_next_idx``/``clear_idx`` trio.
+    ``prb``'s ``since=5.10`` window is right about mainline and wrong about
+    this kernel, so dropping the ring-buffer answer as out of scope left only
+    the legacy answer and reported `linux.kmsg` BROKEN against a profile that
+    is exactly right.
+    """
+
+    def test_a_backported_ring_buffer_answers_the_legacy_question(self) -> None:
+        """The generated 6.12 profile is the alma-8 shape once rebannered.
+
+        It carries ``prb`` and no legacy trio, because that is what the
+        contract says a 6.12 kernel has; moving it to 4.18 changes only what
+        the checker believes the kernel *should* have.
+        """
+        isf = _rebanner(_healthy_isf(), ALMA_8_BANNER)
+        assert "prb" in isf["symbols"]
+        assert "log_first_idx" not in isf["symbols"]
+
+        report = _named(plugin_readiness(isf), KMSG)
+
+        assert report.verdict is not Verdict.BROKEN
+        assert _missing_names(report, KIND_SYMBOL_GROUP) == frozenset()
+
+    def test_neither_printk_mechanism_is_still_reported(self) -> None:
+        """The guard against the fix, on the other bug.
+
+        With no ring buffer and no legacy trio the plugin has nothing to read,
+        and the report must still say so -- naming the answer this kernel is
+        supposed to have rather than the one it is not.
+        """
+        isf = _rebanner(_healthy_isf(), ALMA_8_BANNER)
+        isf["symbols"].pop("prb")
+
+        report = _named(plugin_readiness(isf), KMSG)
+
+        assert report.verdict is Verdict.BROKEN
+        gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
+        assert gap.name == "clear_idx, log_first_idx, log_next_idx"
+        assert not gap.optional
+
+    def test_a_void_backported_answer_is_not_an_answer(self) -> None:
+        """Presence is not enough on its own: the plugin dereferences ``prb``."""
+        isf = _void_out(_rebanner(_healthy_isf(), ALMA_8_BANNER), ("prb",))
+
+        report = _named(plugin_readiness(isf), KMSG)
+
+        assert report.verdict is Verdict.BROKEN
+        assert _missing_names(report, KIND_SYMBOL_GROUP) != frozenset()
+
+    def test_stale_symbols_do_not_answer_for_a_defective_modern_table(self) -> None:
+        """The narrowness of the rule, pinned to the profile that needed it.
+
+        The ``arch`` 6.19 corpus profile carries all four ``*_seq_ops`` typed
+        void *and* a full set of ``*_seq_afinfo`` symbols the kernel dropped at
+        4.18. Taking mere presence as an answer let those four stale names
+        silence a genuine `linux.check_afinfo` finding, so a backported answer
+        counts only where no in-scope name is present at all.
+        """
+        isf = _void_out(_healthy_isf(), VOID_SEQ_OPS)
+        for name in ("tcp4_seq_afinfo", "tcp6_seq_afinfo", "udp4_seq_afinfo", "udp6_seq_afinfo"):
+            isf["symbols"][name] = {"address": 0x1000, "type": dict(_TYPED)}
+
+        report = _named(plugin_readiness(isf), CHECK_AFINFO)
+
+        assert report.verdict is Verdict.BROKEN
+        gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
+        assert gap.name == "tcp4_seq_ops, tcp6_seq_ops, udp6_seq_ops, udp_seq_ops"
 
 
 class TestTheJsonShape:
