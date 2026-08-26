@@ -479,3 +479,165 @@ class TestCallGuards:
         assert returned == []
         assert "PakunodaAutomagic failed" in caplog.text
         assert "layer enumeration blew up" in caplog.text
+
+
+class TestDumpPathDecoding:
+    """`__call__` turns a layer `location` into a path via the shared decoder.
+
+    These drive the real loop in `__call__`, but with `find_requirements`
+    monkeypatched -- which is load-bearing, not stylistic. The unpatched call a
+    few lines above the decoding is defective (roadmap R100: it omits an
+    argument and raises `TypeError` into the blanket handler), so a test that
+    let the real one run would never reach the decoding at all and would pass
+    while asserting nothing. `test_r100_keeps_the_real_call_unreachable` below
+    pins that, so the day R100 is fixed this rationale is re-read rather than
+    silently inherited.
+
+    `_try_extract` is a MagicMock throughout: the path it is handed IS the
+    behaviour under test, and running the real one would need a dump.
+    """
+
+    @staticmethod
+    def _drive(
+        monkeypatch: pytest.MonkeyPatch,
+        dependencies: list[str],
+        layers: dict[str, Any],
+    ) -> tuple[Any, Any, Any]:
+        """Run `__call__` over a fake layer stack.
+
+        Returns (context, requirement, _try_extract) -- the three values an
+        assertion on the delegation needs.
+        """
+        all_layers: dict[str, Any] = {
+            "virtual": SimpleNamespace(dependencies=dependencies), **layers,
+        }
+        context = SimpleNamespace(layers=SimpleNamespace(get=all_layers.get))
+        magic = automagic_module.PakunodaAutomagic(
+            context, "automagic.PakunodaAutomagic"
+        )
+        monkeypatch.setattr(magic, "find_requirements", lambda *a, **kw: ["virtual"])
+        extract = MagicMock(return_value=[])
+        monkeypatch.setattr(magic, "_try_extract", extract)
+
+        requirement = TestCallGuards._unsatisfied_symbol_requirement()
+        assert magic(context, CONFIG_PATH, requirement) == []
+        return context, requirement, extract
+
+    def test_a_percent_encoded_location_resolves_to_the_real_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The reported defect: a space in the dump path.
+
+        Volatility builds `location` with `Path.as_uri()`, so the space arrives
+        as `%20`. The old `.replace("file://", "")` handed the pipeline
+        `/dumps/my%20dump.lime`, a file that does not exist.
+        """
+        dump = Path("/dumps/my dump.lime")
+        context, requirement, extract = self._drive(
+            monkeypatch,
+            ["physical"],
+            {"physical": SimpleNamespace(location=dump.as_uri())},
+        )
+
+        extract.assert_called_once_with(context, CONFIG_PATH, requirement, dump)
+        # Spelled out separately because it is the exact residue the old
+        # implementation left behind, and an equality assertion alone would not
+        # say so to a reader.
+        assert "%" not in str(extract.call_args.args[3])
+
+    def test_a_remote_location_is_declined_without_extracting(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An `http://` layer names no file this process can scan."""
+        with caplog.at_level(logging.WARNING):
+            _, _, extract = self._drive(
+                monkeypatch,
+                ["remote"],
+                {"remote": SimpleNamespace(location="http://example.com/dump.lime")},
+            )
+
+        extract.assert_not_called()
+        assert "not a local file" in caplog.text
+
+    def test_a_foreign_host_location_is_declined_without_extracting(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Scanning a same-named local file would be worse than declining."""
+        with caplog.at_level(logging.WARNING):
+            _, _, extract = self._drive(
+                monkeypatch,
+                ["elsewhere"],
+                {"elsewhere": SimpleNamespace(location="file://otherhost/d/x.lime")},
+            )
+
+        extract.assert_not_called()
+        assert "not this machine" in caplog.text
+
+    def test_a_declined_dependency_does_not_hide_a_later_local_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The control-flow decision: `None` continues the search, not ends it.
+
+        Measured against the volatility3 2.27.0 in env/: `Intel.dependencies`
+        is `[self._base_layer] + self._swap_layers`
+        (framework/layers/intel.py:403-406), so a swap layer sits in the same
+        list as the memory image. Returning on the first undecodable location
+        would drop pakunoda out of a run whose real dump is the next entry.
+        """
+        dump = Path("/dumps/x86_64.lime")
+        context, requirement, extract = self._drive(
+            monkeypatch,
+            ["remote_swap", "physical"],
+            {
+                "remote_swap": SimpleNamespace(location="http://example.com/swap"),
+                "physical": SimpleNamespace(location=dump.as_uri()),
+            },
+        )
+
+        extract.assert_called_once_with(context, CONFIG_PATH, requirement, dump)
+
+    def test_a_bare_path_location_is_passed_through_undecoded(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A location with no scheme is a filename, and may hold a literal %."""
+        _, _, extract = self._drive(
+            monkeypatch,
+            ["physical"],
+            {"physical": SimpleNamespace(location="/dumps/literal%20name.lime")},
+        )
+
+        assert extract.call_args.args[3] == Path("/dumps/literal%20name.lime")
+
+    def test_r100_keeps_the_real_call_unreachable(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Why every test above must monkeypatch `find_requirements`.
+
+        `find_requirements` is called with the requirement-type tuple in the
+        `requirement_root` position, so the real call raises `TypeError` before
+        any layer is inspected and the blanket handler swallows it. This is
+        deliberately NOT fixed here -- it needs a Volatility-over-dump run to
+        verify -- but it is pinned, so that a test which merely calls
+        `__call__` cannot pass by never running the code it claims to test.
+
+        When R100 is fixed this test fails, which is the intended prompt to
+        revisit the monkeypatching above.
+        """
+        from volatility3.framework import contexts
+
+        context = contexts.Context()
+        magic = automagic_module.PakunodaAutomagic(
+            context, "automagic.PakunodaAutomagic"
+        )
+
+        with caplog.at_level(logging.ERROR, logger=automagic_module.__name__):
+            returned = magic(
+                context,
+                CONFIG_PATH,
+                TestCallGuards._unsatisfied_symbol_requirement(),
+            )
+
+        assert returned == []
+        assert "PakunodaAutomagic failed" in caplog.text
+        assert "find_requirements()" in caplog.text
+        assert "requirement_type" in caplog.text

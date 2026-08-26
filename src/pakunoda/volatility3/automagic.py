@@ -19,6 +19,12 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+# Imported at module scope, unlike `pakunoda.pipeline` below: `_location`
+# pulls in nothing but `logging`, `pathlib` and `urllib`, so it costs a
+# Volatility run that never reaches `_try_extract` essentially nothing, and it
+# has no Volatility dependency of its own to guard against.
+from pakunoda.volatility3._location import dump_path_from_location
+
 if TYPE_CHECKING:
     # Imported for typing only. `pakunoda.pipeline` pulls in the whole
     # reconstruction stack, and this module is imported by Volatility's plugin
@@ -120,12 +126,51 @@ if HAS_VOLATILITY:
                     # Get physical layer location
                     for dep_name in getattr(layer, "dependencies", []):
                         dep_layer = context.layers.get(dep_name)
-                        if dep_layer and hasattr(dep_layer, "location"):
-                            dump_path = Path(dep_layer.location.replace("file://", ""))
-                            return self._try_extract(
-                                context, config_path, requirement,
-                                dump_path,
-                            )
+                        if not dep_layer or not hasattr(dep_layer, "location"):
+                            continue
+
+                        # `.replace("file://", "")` used to stand here. It is
+                        # not URL decoding: Volatility builds a FileLayer's
+                        # `location` with `Path.as_uri()`, so a dump at
+                        # `/data/my dump.lime` arrives percent-encoded and the
+                        # strip yielded a path with a literal `%20` in it. See
+                        # `_location.dump_path_from_location` for the full
+                        # rationale and the Windows-drive edge case.
+                        dump_path = dump_path_from_location(dep_layer.location)
+                        if dump_path is None:
+                            # DECISION: keep searching, do not abandon.
+                            #
+                            # `None` means this dependency does not name a file
+                            # on this machine (a remote scheme, or a `file://`
+                            # URL naming another host). That is a fact about
+                            # THIS dependency, not about the layer stack, and
+                            # the loop above is a search for a scannable
+                            # backing file rather than a commitment to the
+                            # first candidate.
+                            #
+                            # Multiple dependencies is the normal case, not a
+                            # hypothetical: measured 2026-08-26 against the
+                            # volatility3 2.27.0 in env/, `Intel.dependencies`
+                            # returns `[self._base_layer] + self._swap_layers`
+                            # (framework/layers/intel.py:403-406). A swapfile
+                            # served over a non-local URL therefore sits in the
+                            # same list as the memory image, and returning on
+                            # it would drop pakunoda out of a run whose real
+                            # dump is right there in the next iteration.
+                            #
+                            # It is also the consistent choice: the `continue`
+                            # directly above already skips a dependency with no
+                            # `location` at all, and "location I cannot open"
+                            # belongs in that same category of "not a dump for
+                            # me", not in a category of its own. Nothing is
+                            # lost silently -- the helper has already logged a
+                            # WARNING naming the location and why it declined.
+                            continue
+
+                        return self._try_extract(
+                            context, config_path, requirement,
+                            dump_path,
+                        )
 
             # Left as wide as it was found, deliberately. Volatility's runner
             # calls each automagic bare -- `automagic(context, config_path,
