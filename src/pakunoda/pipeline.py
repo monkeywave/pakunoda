@@ -69,7 +69,12 @@ from pakunoda.errors import (
     UnusableDumpError,
 )
 from pakunoda.generators.isf_generator import ISFGenerator
-from pakunoda.generators.isf_validator import validate_isf
+from pakunoda.generators.isf_validator import (
+    ValidationResult,
+    Verdict,
+    plugin_readiness,
+    validate_isf,
+)
 from pakunoda.init_task import (
     InitTaskResult,
     compute_banner_va,
@@ -112,10 +117,156 @@ def _research_symbol_class(name: str) -> AddressClass:
     return AddressClass.KERNEL_IMAGE
 
 
+#: The two `vol3_contract` entries that name no plugin at all. They are the
+#: gates Volatility passes through *before* any plugin code runs:
+#: `LinuxKernelIntermedSymbols.__init__` calls `set_type_class` for each of its
+#: required types and raises when one is absent (intermed.py:442-447), so the
+#: symbol table never constructs; and `automagic.LinuxStacker` decides the DTB
+#: and the KASLR shift, so a profile it cannot satisfy produces no layer and
+#: therefore no rows, for anything.
+#:
+#: These, and only these, decide whether a profile is *loadable*. Every other
+#: contract in `PLUGIN_CONTRACTS` names one real plugin, and a BROKEN verdict
+#: there describes a profile that loads and runs the other thirty.
+VOL3_LOAD_GATE_CONTRACTS: frozenset[str] = frozenset({
+    "volatility3.LinuxKernelIntermedSymbols",
+    "volatility3.automagic.LinuxStacker",
+})
+
+
+@dataclass(frozen=True)
+class BrokenGate:
+    """One pre-plugin Volatility gate this profile fails, and its first gap.
+
+    `first_missing` is carried rather than the whole `missing` tuple because
+    the prose that quotes it has room for one item and the full list is already
+    in the `--json` payload under `plugin_readiness`. `missing_count` is what
+    tells the reader whether the one they are shown is the only problem.
+    """
+
+    contract: str
+    missing_count: int
+    first_missing: str
+
+
+@dataclass(frozen=True)
+class Vol3Loadability:
+    """Whether Volatility 3 can load a finished profile *at all*.
+
+    Not a quality score. A profile passes here when Volatility will construct a
+    symbol table from it and build a layer over the dump; what fraction of the
+    plugin set then runs is a separate question that `plugin_readiness` already
+    answers per plugin.
+
+    MEASURED over the three profiles the thesis rests on, 2026-08-25:
+
+        leg                        document_valid  ctor       stacker
+        BTF (fedora-41)            True            ready      ready
+        donor (centos-7 --no-btf)  True            DEGRADED   ready
+        WS8 (structural)           True            broken     broken
+
+    That middle row is why only BROKEN counts. The donor leg's constructor
+    contract is DEGRADED -- it is missing optional types -- and that leg
+    measurably produces 101 correct processes under Vol3 `pslist` on CentOS 7.
+    A predicate demanding READY would fail a known-good, thesis-critical leg.
+    """
+
+    #: `validate_isf(...).is_valid`: schema 6.2.0 conformance *and* the
+    #: structural checks, folded into the one verdict that call returns. The
+    #: two are kept together here because they fail the same way from the
+    #: user's side -- Volatility refuses the document -- and are told apart in
+    #: `reason` by the error text itself.
+    document_valid: bool
+    document_errors: tuple[str, ...]
+    broken_gates: tuple[BrokenGate, ...]
+
+    @property
+    def loadable(self) -> bool:
+        """True when nothing stops Volatility 3 from loading this profile."""
+        return self.document_valid and not self.broken_gates
+
+    @property
+    def reason(self) -> str:
+        """Why Volatility cannot load it, in prose. Empty when it can.
+
+        Both causes are spelled out when both apply. "Unusable" has two
+        distinct fixes -- a malformed document is a generator bug, a broken
+        gate is a missing type -- and a reader who is told only that it failed
+        has to guess which one they are looking at.
+        """
+        if self.loadable:
+            return ""
+        causes = [c for c in (self._document_cause(), self._gate_cause()) if c]
+        return "Volatility 3 cannot load this profile: " + "; ".join(causes) + "."
+
+    def _document_cause(self) -> str:
+        """The malformed-document half of `reason`, or empty."""
+        if self.document_valid:
+            return ""
+        head = f"the ISF document fails validation ({len(self.document_errors)} error(s)"
+        if self.document_errors:
+            head += f", first: {self.document_errors[0]}"
+        return head + ")"
+
+    def _gate_cause(self) -> str:
+        """The failed-gate half of `reason`, or empty."""
+        return "; ".join(
+            f"{gate.contract} is BROKEN ({gate.missing_count} required item(s) "
+            f"missing, first: {gate.first_missing})"
+            for gate in self.broken_gates
+        )
+
+
+def assess_vol3_loadability(
+    isf: dict[str, Any], validation: ValidationResult
+) -> Vol3Loadability:
+    """Judge whether Volatility 3 can load `isf`, given its already-run checks.
+
+    Takes `validation` instead of calling `validate_isf` itself. The schema
+    half of that call costs 1.64 s on debian-10, 2.37 s on ubuntu-18.04 and
+    2.71 s on centos-7 (measured; see `Pipeline._record_validation`), and every
+    emitting leg has paid it once already by the time this runs. The
+    `plugin_readiness` half is structural only and costs milliseconds.
+    """
+    broken = tuple(
+        BrokenGate(
+            contract=report.plugin,
+            missing_count=len(report.required_missing),
+            # A BROKEN verdict always carries at least one required gap, but
+            # the fallback keeps a contract-shape change from turning this
+            # into an IndexError inside the error path of all places.
+            first_missing=(
+                str(report.required_missing[0])
+                if report.required_missing
+                else "no item recorded"
+            ),
+        )
+        for report in plugin_readiness(isf)
+        if report.plugin in VOL3_LOAD_GATE_CONTRACTS
+        and report.verdict is Verdict.BROKEN
+    )
+    return Vol3Loadability(
+        document_valid=validation.is_valid,
+        document_errors=tuple(validation.errors),
+        broken_gates=broken,
+    )
+
+
 @dataclass
 class PipelineResult:
     """Result of a complete extraction pipeline run."""
 
+    #: The pipeline reached an emitting leg and produced an ISF document.
+    #:
+    #: Deliberately NOT "the profile is usable": see `loadability` for that.
+    #: The two facts are separate because the unusable profile still has to be
+    #: written -- it is the research artifact the with/without-HMM ablation
+    #: measures type coverage from, and a run that refuses to emit destroys the
+    #: experiment. Folding loadability into this flag would also change the
+    #: meaning of a field the Volatility adapter
+    #: (`volatility3/automagic.py:94`, `volatility3/plugin.py:70`) and
+    #: `experiments/socket_symbol_gate.py:448` already read as "is there a
+    #: profile here", silently, at a distance.
     success: bool = False
     isf_json: dict[str, Any] | None = None
     type_store: TypeStore | None = None
@@ -144,6 +295,16 @@ class PipelineResult:
     #: well as failure: a distinct-page count is the evidence that a run which
     #: recovered nothing was at least looking at a real image.
     viability: DumpViability | None = None
+    #: Whether Volatility 3 can load the emitted profile at all. Set by
+    #: `Pipeline._record_validation`, so every leg that emits an ISF also
+    #: judges it.
+    #:
+    #: `None` means *not assessed*, which is not the same as unusable and must
+    #: not be reported as one: a hand-built `PipelineResult` (a test double, a
+    #: third-party driver) carries no evidence either way, and manufacturing a
+    #: failure out of absent evidence is the mistake `PluginReadiness`
+    #: separates `indeterminate` from `missing` to avoid.
+    loadability: Vol3Loadability | None = None
 
 
 #: ``PipelineResult.metadata`` key holding every data symbol recovered from
@@ -1272,7 +1433,16 @@ class Pipeline:
         *,
         check_schema: bool = True,
     ) -> None:
-        """Run ISF validation and surface both warnings and errors."""
+        """Run ISF validation, surface it, and judge Vol3 loadability.
+
+        The loadability judgement lives here rather than in the CLI for two
+        reasons. It is the only point that already holds a computed
+        `ValidationResult`, so putting it anywhere else pays the schema check
+        twice. And it makes the verdict a property of the *result* rather than
+        of one front end, so the Volatility adapter and the `experiments/`
+        harnesses can read the same answer the CLI exits on instead of each
+        re-deriving it from `isf_json`.
+        """
         t0 = time.monotonic()
         validation = validate_isf(isf, check_schema=check_schema)
         result.timings["isf_validate"] = time.monotonic() - t0
@@ -1280,6 +1450,7 @@ class Pipeline:
             result.warnings.append(f"Validation: {warning}")
         for error in validation.errors:
             result.errors.append(f"Validation: {error}")
+        result.loadability = assess_vol3_loadability(isf, validation)
 
     def _discovery_wave(
         self,

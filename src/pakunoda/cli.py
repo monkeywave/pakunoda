@@ -30,7 +30,7 @@ from pakunoda.generators.isf_validator import (
     readiness_summary,
     validate_isf,
 )
-from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline import Pipeline, PipelineResult, Vol3Loadability
 
 
 #: Shared by ``extract`` and ``probe``: both run the pre-flight, so both need
@@ -168,6 +168,100 @@ def _echo_plugin_readiness(isf: dict[str, object], *, verbose: bool, err: bool) 
     _echo_readiness_rows(reports, verbose=verbose, err=err)
     if not verbose and summary["ready"] < len(reports):
         click.echo("  Re-run with -v for the full per-item detail.", err=err)
+
+
+#: `extract` reached no emitting leg: there is no profile on disk to look at.
+#: Unchanged from before the loadability gate, so a harness that only tests
+#: ``rc != 0`` keeps its old meaning for this case.
+_EXIT_NO_PROFILE = 2
+
+#: `extract` wrote a profile that Volatility 3 cannot load. Distinct from
+#: `_EXIT_NO_PROFILE` on purpose: the two demand different next steps -- one
+#: leaves a file worth inspecting and one does not -- and a sweep that wants to
+#: keep collecting unusable profiles as research artifacts needs to tell them
+#: apart without parsing stderr.
+_EXIT_UNUSABLE_PROFILE = 3
+
+
+def _write_isf(isf: dict[str, object], output: Path, indent: int) -> Path:
+    """Write the profile and return the absolute path to it.
+
+    Called for every run that produced an ISF, loadable or not. Writing used to
+    be conditional on `PipelineResult.success`, which coupled "we made a
+    profile" to "the profile is good"; the structural (WS8) leg is exactly the
+    case where those differ, and its output is the artifact the with/without-HMM
+    ablation measures type coverage from. Refusing to emit it would delete the
+    experiment, so the coupling is broken here deliberately.
+
+    The path is resolved because the ``-s`` argument the user pastes into
+    Volatility 3 has to work from whatever directory they run it in.
+    """
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with open(output, "w") as f:
+        json.dump(isf, f, indent=indent, sort_keys=True)
+    return output.resolve()
+
+
+def _blocking_verdict(loadability: Vol3Loadability | None) -> Vol3Loadability | None:
+    """The verdict that fails this run, or ``None`` when nothing does.
+
+    An unassessed result (``None`` in, ``None`` out) counts as usable. It means
+    no one looked, which is not evidence of a defect: a hand-built
+    `PipelineResult` from a test double or a third-party driver has none of the
+    checks behind it, and turning silence into a failure would report a defect
+    nothing measured. Every leg of `Pipeline` does look -- see
+    `Pipeline._record_validation` -- so this default never applies to a real run.
+
+    Returning the verdict rather than a bool is what lets the caller print
+    `Vol3Loadability.reason` without re-testing for ``None``.
+    """
+    if loadability is None or loadability.loadable:
+        return None
+    return loadability
+
+
+def _echo_ready_to_use(dump: Path, final_path: Path) -> None:
+    """The paste-ready Volatility commands, for a profile Vol3 can load.
+
+    Shell-quoted: these lines exist to be pasted, and a dump kept under a path
+    with a space in it produced two commands that silently parsed as the wrong
+    arguments.
+    """
+    symbols_dir = shlex.quote(str(final_path.parent))
+    dump_arg = shlex.quote(str(dump))
+    click.echo("\nReady to use with Volatility 3:", err=True)
+    click.echo(f"  vol -f {dump_arg} -s {symbols_dir} linux.pslist", err=True)
+    click.echo(f"  vol -f {dump_arg} -s {symbols_dir} linux.lsmod", err=True)
+    click.echo(
+        "\nIf Vol3 shows errors or empty results, clear its symbol cache:",
+        err=True,
+    )
+    click.echo("  rm -f ~/.cache/volatility3/identifier.cache", err=True)
+    click.echo(
+        "Also ensure no other ISF files with the same kernel exist under "
+        "the -s directory.",
+        err=True,
+    )
+
+
+def _echo_unusable_profile(loadability: Vol3Loadability, final_path: Path) -> None:
+    """Say the run failed, say which of the two failures it was, say where.
+
+    Replaces the paste-ready command block rather than joining it: handing
+    someone a ``vol -f ...`` line for a profile that cannot construct a symbol
+    table is how this ended up reported as a success in the first place.
+
+    The reason is printed without ``-v`` and without ``--json`` because it is
+    the whole finding. `Vol3Loadability.reason` names the cause -- malformed
+    document, or a broken pre-plugin gate, or both -- so the reader does not
+    have to infer it from the error list above.
+    """
+    # Heading vocabulary deliberately shared with the no-profile path: both are
+    # "Extraction failed", and the clause after the colon is the only thing that
+    # differs, so a reader who has seen one recognises the other.
+    click.echo("\nExtraction failed: the profile is not usable.", err=True)
+    click.echo(f"  {loadability.reason}", err=True)
+    click.echo(f"  Written anyway for inspection: {final_path}", err=True)
 
 
 def _setup_logging(verbose: bool, debug: bool = False) -> None:
@@ -341,113 +435,124 @@ def extract(
 
     result = pipeline.run(dump, config)
 
-    if result.success and result.isf_json:
-        # Write ISF JSON
-        output.parent.mkdir(parents=True, exist_ok=True)
-        with open(output, "w") as f:
-            json.dump(result.isf_json, f, indent=config.output_indent, sort_keys=True)
+    # Two questions, answered separately, because they have different answers on
+    # the structural leg: "did the pipeline produce an ISF?" (`isf_json`) and
+    # "can Volatility load it?" (`result.loadability`). Gating the *write* on the
+    # first and the *exit status* on the second is the whole change: the
+    # unusable profile still lands on disk for the ablation to measure, and the
+    # run still reports the failure the user asked for.
+    if result.isf_json is None:
+        _echo_extraction_failure(result, arch=arch, json_output=json_output, quiet=quiet)
+        sys.exit(_EXIT_NO_PROFILE)
 
-        # Report an absolute path: the -s argument the user pastes into
-        # Volatility 3 has to work from whatever directory they run it in.
-        final_path = output.resolve()
+    final_path = _write_isf(result.isf_json, output, config.output_indent)
+    blocker = _blocking_verdict(result.loadability)
 
-        if json_output:
-            info = {
-                "success": True,
-                "output_path": str(final_path),
-                "kernel_version": result.kernel_version,
-                "architecture": result.architecture.name if result.architecture else None,
-                "type_count": result.type_store.type_count if result.type_store else 0,
-                "symbol_count": result.type_store.symbol_count if result.type_store else 0,
-                # A profile can be emitted *and* have recorded errors: the
-                # emitting leg of the pipeline sets success=True
-                # unconditionally, while Pipeline._record_validation appends
-                # ISF schema violations to result.errors. Omitting this key
-                # made a schema-invalid (Vol3-unloadable) profile report
-                # "success": true with no trace of the failure anywhere in the
-                # JSON. Emit it here so all three JSON sites -- this one, the
-                # failure path, and `validate` -- agree on the key set.
-                "errors": result.errors,
-                "warnings": result.warnings,
-                "timings": {k: round(v, 3) for k, v in result.timings.items()},
-                # Which reconstruction path ran, and -- on the fallback path --
-                # which donor profile was selected and what the structural gate
-                # concluded. Consumers previously had to infer the path by
-                # string-matching warning prose.
-                "metadata": result.metadata,
-                # Per-plugin verdicts, so a consumer can gate on the plugin it
-                # is about to run rather than on the profile as a whole.
-                "plugin_readiness": _readiness_payload(result.isf_json),
-            }
-            click.echo(json.dumps(info, indent=2, default=str))
-        elif not quiet:
-            ts = result.type_store
-            click.echo("", err=True)  # separate the summary from the scan log
-            _echo_detected_arch(arch, result)
-            click.echo(f"ISF generated: {final_path}", err=True)
-            if ts:
-                click.echo(
-                    f"  Types: {ts.type_count}  Symbols: {ts.symbol_count}  "
-                    f"Enums: {ts.enum_count}  Base types: {ts.base_type_count}",
-                    err=True,
-                )
-            if result.kernel_version:
-                click.echo(f"  Kernel: {result.kernel_version}", err=True)
-            # Same reason as the --json branch above: a written profile can
-            # still carry validation errors, so a terminal user who only ever
-            # sees warnings is told the run was clean when it was not. Errors
-            # first, matching the ordering of the failure path below.
-            for e in result.errors:
-                click.echo(f"  Error: {e}", err=True)
-            for w in result.warnings:
-                click.echo(f"  Warning: {w}", err=True)
-            total = result.timings.get("total", 0)
-            click.echo(f"  Time: {total:.2f}s", err=True)
+    if json_output:
+        click.echo(json.dumps(
+            _extract_payload(result, final_path, blocker=blocker), indent=2, default=str,
+        ))
+    elif not quiet:
+        _echo_extract_summary(result, final_path, arch=arch, verbose=verbose)
+        if blocker is None:
+            _echo_ready_to_use(dump, final_path)
+        else:
+            _echo_unusable_profile(blocker, final_path)
 
-            _echo_plugin_readiness(result.isf_json, verbose=verbose, err=True)
+    if blocker is not None:
+        sys.exit(_EXIT_UNUSABLE_PROFILE)
 
-            # Shell-quoted: these lines exist to be pasted, and a dump kept
-            # under a path with a space in it produced two commands that
-            # silently parsed as the wrong arguments.
-            symbols_dir = shlex.quote(str(final_path.parent))
-            dump_arg = shlex.quote(str(dump))
-            click.echo("\nReady to use with Volatility 3:", err=True)
-            click.echo(
-                f"  vol -f {dump_arg} -s {symbols_dir} linux.pslist",
-                err=True,
-            )
-            click.echo(
-                f"  vol -f {dump_arg} -s {symbols_dir} linux.lsmod",
-                err=True,
-            )
-            click.echo(
-                "\nIf Vol3 shows errors or empty results, clear its symbol cache:",
-                err=True,
-            )
-            click.echo(
-                "  rm -f ~/.cache/volatility3/identifier.cache",
-                err=True,
-            )
-            click.echo(
-                "Also ensure no other ISF files with the same kernel exist under the -s directory.",
-                err=True,
-            )
-    else:
-        if json_output:
-            info = {
-                "success": False,
-                "errors": result.errors,
-                "warnings": result.warnings,
-            }
-            click.echo(json.dumps(info, indent=2))
-        elif not quiet:
-            _echo_detected_arch(arch, result)
-            click.echo("Extraction failed:", err=True)
-            for e in result.errors:
-                click.echo(f"  Error: {e}", err=True)
-            for w in result.warnings:
-                click.echo(f"  Warning: {w}", err=True)
-        sys.exit(2)
+
+def _extract_payload(
+    result: PipelineResult, final_path: Path, *, blocker: Vol3Loadability | None
+) -> dict[str, object]:
+    """The ``--json`` shape for a run that wrote a profile.
+
+    ``success`` is loadability, not emission: a profile Volatility cannot load
+    wins nothing, so calling it a success was the bug this replaces.
+    ``output_path`` is present either way -- the file was written either way,
+    and a consumer that wants the unusable artifact needs to be told where it
+    is.
+    """
+    ts = result.type_store
+    isf = result.isf_json or {}
+    return {
+        "success": blocker is None,
+        "output_path": str(final_path),
+        # Prose for the one failure that is not inferable from `errors`: a
+        # broken pre-plugin gate leaves `errors` empty, because it is not an
+        # ISF validation finding at all. Always present so the key set is the
+        # same on both outcomes; empty string when the profile is loadable.
+        "unusable_reason": "" if blocker is None else blocker.reason,
+        "kernel_version": result.kernel_version,
+        "architecture": result.architecture.name if result.architecture else None,
+        "type_count": ts.type_count if ts else 0,
+        "symbol_count": ts.symbol_count if ts else 0,
+        # A profile can be emitted *and* have recorded errors: the emitting leg
+        # of the pipeline sets success=True unconditionally, while
+        # Pipeline._record_validation appends ISF schema violations to
+        # result.errors. Omitting this key made a schema-invalid
+        # (Vol3-unloadable) profile report "success": true with no trace of the
+        # failure anywhere in the JSON. Emit it here so all three JSON sites --
+        # this one, the failure path, and `validate` -- agree on the key set.
+        "errors": result.errors,
+        "warnings": result.warnings,
+        "timings": {k: round(v, 3) for k, v in result.timings.items()},
+        # Which reconstruction path ran, and -- on the fallback path -- which
+        # donor profile was selected and what the structural gate concluded.
+        # Consumers previously had to infer the path by string-matching warning
+        # prose.
+        "metadata": result.metadata,
+        # Per-plugin verdicts, so a consumer can gate on the plugin it is about
+        # to run rather than on the profile as a whole.
+        "plugin_readiness": _readiness_payload(isf),
+    }
+
+
+def _echo_extract_summary(
+    result: PipelineResult, final_path: Path, *, arch: str, verbose: bool
+) -> None:
+    """The terminal summary for a run that wrote a profile, usable or not."""
+    ts = result.type_store
+    click.echo("", err=True)  # separate the summary from the scan log
+    _echo_detected_arch(arch, result)
+    click.echo(f"ISF generated: {final_path}", err=True)
+    if ts:
+        click.echo(
+            f"  Types: {ts.type_count}  Symbols: {ts.symbol_count}  "
+            f"Enums: {ts.enum_count}  Base types: {ts.base_type_count}",
+            err=True,
+        )
+    if result.kernel_version:
+        click.echo(f"  Kernel: {result.kernel_version}", err=True)
+    # A written profile can still carry validation errors, so a terminal user
+    # who only ever sees warnings is told the run was clean when it was not.
+    # Errors first, matching the ordering of the failure path below.
+    for e in result.errors:
+        click.echo(f"  Error: {e}", err=True)
+    for w in result.warnings:
+        click.echo(f"  Warning: {w}", err=True)
+    click.echo(f"  Time: {result.timings.get('total', 0):.2f}s", err=True)
+    _echo_plugin_readiness(result.isf_json or {}, verbose=verbose, err=True)
+
+
+def _echo_extraction_failure(
+    result: PipelineResult, *, arch: str, json_output: bool, quiet: bool
+) -> None:
+    """Report a run that produced no ISF at all."""
+    if json_output:
+        click.echo(json.dumps({
+            "success": False,
+            "errors": result.errors,
+            "warnings": result.warnings,
+        }, indent=2))
+    elif not quiet:
+        _echo_detected_arch(arch, result)
+        click.echo("Extraction failed:", err=True)
+        for e in result.errors:
+            click.echo(f"  Error: {e}", err=True)
+        for w in result.warnings:
+            click.echo(f"  Warning: {w}", err=True)
 
 
 @main.command()

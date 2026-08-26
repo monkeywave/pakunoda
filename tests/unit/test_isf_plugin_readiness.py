@@ -886,6 +886,92 @@ class TestAddressOnlySymbols:
         assert "linux_banner" in _missing_names(report, KIND_SYMBOL)
 
 
+class TestTheAddressOnlyDtbGroup:
+    """The same exemption, asked of a group instead of a single symbol.
+
+    ``automagic/linux.py:73-86`` picks one of ``init_top_pgt``,
+    ``init_level4_pgt`` and ``swapper_pg_dir`` and consumes it at :89 as
+    ``get_symbol(dtb_symbol_name).address + kaslr_shift`` -- the address and
+    nothing else, identical in 2.27.1 and 2.28.2. The arm64 fork does the same
+    in its Intel sub-stacker (:242-249, address read at :257) and reads
+    ``get_symbol("swapper_pg_dir").address + kaslr_shift`` at :331 for
+    TTBR1_EL1 on AArch64. Measured on all three checkouts by loading a
+    hand-built ISF whose symbol carries Pakunoda's ``VOID_TYPE``:
+    ``get_symbol(name).address`` returns the address in every one of them.
+
+    Before this, the exemption reached the single-symbol path only, so a
+    profile whose only DTB spelling was present-but-void was told
+    ``init_top_pgt: absent, and no alternative answer this kernel has is
+    usable`` -- a finding that names the wrong symbol *and* asks for one the
+    kernel may not have, on a profile the stacker would have run.
+    """
+
+    def test_a_void_dtb_symbol_does_not_report_the_group_as_unanswered(self) -> None:
+        """One member void, the other two absent, and the group is still answered.
+
+        This is the joint reading a group deficit asserts: the question is
+        "does any whole alternative work", not "is every alternative healthy".
+        The baseline profile carries ``init_top_pgt`` alone, so voiding it
+        leaves the other two spellings absent -- exactly the mixed state.
+        """
+        isf = _void_out(_healthy_isf(), ("init_top_pgt",))
+        assert "init_level4_pgt" not in isf["symbols"]
+        assert "swapper_pg_dir" not in isf["symbols"]
+
+        report = _named(plugin_readiness(isf), STACKER)
+
+        assert report.verdict is Verdict.READY
+        assert _missing_names(report, KIND_SYMBOL_GROUP) == frozenset()
+
+    def test_a_void_swapper_pg_dir_answers_the_group_on_its_own(self) -> None:
+        """The measured reconstructed-profile shape, and the AArch64 one.
+
+        ``swapper_pg_dir`` is the spelling a kernel without ``init_top_pgt``
+        carries, and the only one the arm64 fork's AArch64 path reads at all.
+        """
+        isf = _healthy_isf()
+        isf["symbols"].pop("init_top_pgt")
+        isf["symbols"]["swapper_pg_dir"] = {"address": 0x1000, "type": dict(VOID_TYPE)}
+
+        report = _named(plugin_readiness(isf), STACKER)
+
+        assert report.verdict is Verdict.READY
+        assert _missing_names(report, KIND_SYMBOL_GROUP) == frozenset()
+
+    def test_every_dtb_spelling_absent_still_breaks_the_stacker(self) -> None:
+        """Presence is not what the exemption relaxes.
+
+        A symbol that is not in the table has no address either, so an
+        address-only member can only ever land in a group deficit as
+        ``absent`` -- and it must still land there.
+        """
+        isf = _healthy_isf()
+        isf["symbols"].pop("init_top_pgt")
+
+        report = _named(plugin_readiness(isf), STACKER)
+
+        assert report.verdict is Verdict.BROKEN
+        gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
+        assert gap.detail.startswith("absent")
+        assert "no alternative answer this kernel has is usable" in gap.detail
+
+    def test_a_void_group_member_that_is_not_address_only_is_still_broken(self) -> None:
+        """The relaxation is per contract and per name, never global.
+
+        `linux.netfilter.Netfilter` reads the same kind of alternative group
+        and really does dereference ``mod_tree``, so the identical defect must
+        still be reported there. This is the measured Debian 6.12 case.
+        """
+        isf = _void_out(_healthy_isf(), ("mod_tree",))
+
+        report = _named(plugin_readiness(isf), "linux.netfilter.Netfilter")
+
+        assert report.verdict is Verdict.BROKEN
+        gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
+        assert gap.name == "mod_tree"
+        assert gap.detail.startswith("typed void")
+
+
 class TestTheJsonShape:
     """`PluginReadiness.as_dict` is what the CLI serialises under ``--json``."""
 

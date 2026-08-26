@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Container, Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
 from pakunoda.arch.detection import detect_arch_from_banner
 from pakunoda.core.constants import (
@@ -1072,7 +1072,7 @@ class _Scope(Enum):
 
 
 class _UsableSymbols:
-    """Membership test for "a plugin can actually dereference this symbol".
+    """Membership test for "*this contract* can actually use this symbol".
 
     A lazy container rather than a set of names. Ten contracts ask this
     question, but between them they ask it of about fifteen names, while a real
@@ -1080,13 +1080,38 @@ class _UsableSymbols:
     every usable name to answer fifteen lookups walked the whole table for
     nothing. `constants.group_is_answered` and `constants.group_deficit` both
     take a `Container`, so nothing downstream can tell the difference.
+
+    *address_only* carries `PluginContract.address_only_symbols`: the names
+    this particular consumer reads with ``get_symbol(...).address`` and never
+    dereferences. For those, and only those, a ``void`` type costs the consumer
+    nothing and the symbol counts as usable. The relaxation is deliberately
+    narrow in both directions. It covers ``typed void`` and never ``absent``,
+    because a symbol that is not in the table has no address either. And it is
+    keyed off the contract rather than off the name, because ``init_task`` is
+    address-only for the stacker and genuinely fatal for `linux.pslist.PsList`
+    in the very same profile -- see `PluginContract.address_only_symbols` for
+    the measurement.
     """
 
-    def __init__(self, profile: _Profile) -> None:
+    def __init__(
+        self, profile: _Profile, address_only: frozenset[str] = frozenset()
+    ) -> None:
         self._profile = profile
+        self._address_only = address_only
+
+    def deficit(self, name: str) -> str | None:
+        """Why this consumer cannot use *name*, or ``None`` when it can.
+
+        The one place the address-only exemption is applied, so the symbol
+        check, the group check and the wording of both read the same answer.
+        """
+        state = self._profile.symbol_state(name)
+        if state == "typed void" and name in self._address_only:
+            return None
+        return state
 
     def __contains__(self, name: object) -> bool:
-        return isinstance(name, str) and self._profile.symbol_state(name) is None
+        return isinstance(name, str) and self.deficit(name) is None
 
 
 class _Profile:
@@ -1128,9 +1153,20 @@ class _Profile:
             return "typed void"
         return None
 
-    def usable_symbols(self) -> Container[str]:
-        """Which symbol names a plugin can actually dereference; see `_UsableSymbols`."""
-        return self._usable
+    def usable_symbols(
+        self, address_only: frozenset[str] = frozenset()
+    ) -> _UsableSymbols:
+        """Which symbol names a consumer can actually use; see `_UsableSymbols`.
+
+        *address_only* is that consumer's `PluginContract.address_only_symbols`.
+        The default -- nothing exempt -- is the profile-wide reading and is the
+        one instance built per profile, because most contracts name no
+        address-only symbol at all and a shared container is one fewer object
+        per contract.
+        """
+        if not address_only:
+            return self._usable
+        return _UsableSymbols(self, address_only)
 
     def scope_of(self, name: str) -> _Scope:
         """Whether this profile's kernel and architecture have *name* at all.
@@ -1204,6 +1240,7 @@ class _ContractCheck:
     def __init__(self, profile: _Profile, contract: PluginContract) -> None:
         self._profile = profile
         self._contract = contract
+        self._usable = profile.usable_symbols(contract.address_only_symbols)
         self._missing: list[MissingRequirement] = []
         self._indeterminate: list[str] = []
 
@@ -1269,18 +1306,12 @@ class _ContractCheck:
             scope = self._profile.scope_of(name)
             if scope is _Scope.EXCLUDED:
                 continue
-            state = self._profile.symbol_state(name)
+            # `_UsableSymbols.deficit` folds the address-only exemption into
+            # the state: a symbol this contract reads only for its address is
+            # reported as usable when it is present but typed void, and still
+            # as `absent` when it is not there at all.
+            state = self._usable.deficit(name)
             if state is None:
-                continue
-            if state == "typed void" and name in self._contract.address_only_symbols:
-                # This contract reads the symbol's address and nothing else, so
-                # its declared type is never consulted and `void` costs it
-                # nothing. The exemption is narrow on purpose: it covers only
-                # `typed void`, because an *absent* symbol has no address
-                # either and stays fatal, and it is keyed off the contract
-                # rather than the symbol name, because `init_task` is
-                # address-only for the stacker and genuinely fatal for
-                # `linux.pslist.PsList` in the same profile.
                 continue
             if scope is _Scope.INDETERMINATE and state == "absent":
                 self._note_indeterminate(f"symbol {name}")
@@ -1309,6 +1340,28 @@ class _ContractCheck:
         Answers whose symbols this kernel does not have are dropped before the
         question is asked, so a 6.x profile is never told to go find
         ``module_addr_min``.
+
+        "Given" means usable *to this contract*, which is why the group reads
+        `self._usable` and not the profile-wide container. The DTB group is the
+        case that forced it: all three of ``init_top_pgt``,
+        ``init_level4_pgt`` and ``swapper_pg_dir`` are consumed at
+        ``automagic/linux.py:89`` as ``get_symbol(name).address``, so a
+        reconstructed profile carrying a void-typed ``swapper_pg_dir`` and no
+        ``init_top_pgt`` really does hand the stacker a working DTB -- and was
+        told instead to go recover ``init_top_pgt``, a symbol its kernel may
+        not even have. The exemption is per *name*, not per group, so a group
+        that mixed address-only and dereferenced members would relax only the
+        former; the deficit a mixed group reports therefore stays literally
+        true of every name in it.
+
+        What a group deficit asserts is a joint state -- "no whole answer this
+        kernel has is usable" -- so one absent member does not on its own
+        produce a finding, and neither does one void member: the group is
+        satisfied the moment any single alternative is complete. When nothing
+        completes, `constants.group_deficit` names the cheapest answer still
+        outstanding, and each name in it is reported with the reason it failed
+        for *this* consumer. For an address-only member that reason can only
+        ever be ``absent``, because presence is all such a member is asked for.
         """
         scoped = tuple(
             answer
@@ -1319,17 +1372,19 @@ class _ContractCheck:
         )
         if not scoped:
             return
-        usable = self._profile.usable_symbols()
-        if group_is_answered(scoped, usable):
+        if group_is_answered(scoped, self._usable):
             return
-        deficit = sorted(group_deficit(scoped, usable))
+        deficit = sorted(group_deficit(scoped, self._usable))
         if all(self._profile.scope_of(name) is _Scope.INDETERMINATE for name in deficit):
             self._indeterminate.append(
                 f"none of {', '.join(deficit)} is usable, and this profile's banner "
                 f"did not say which of them its kernel has"
             )
             return
-        states = {name: self._profile.symbol_state(name) or "absent" for name in deficit}
+        # Read back through the same container that produced the deficit, so
+        # the reason printed cannot disagree with the reason the name was
+        # listed. An address-only member can only land here as `absent`.
+        states = {name: self._usable.deficit(name) or "absent" for name in deficit}
         # Four symbols all missing the same way is one fact, not four; naming
         # each state separately only when they differ keeps the common case --
         # a whole table of `*_seq_ops` left void together -- on one line.

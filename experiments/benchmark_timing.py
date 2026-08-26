@@ -49,6 +49,10 @@ from typing import Any
 
 from _shared import sanitize_path
 
+# Imported rather than restated: the CLI owns what its exit codes mean, and a
+# literal 3 here would silently stop matching if it ever renumbered them.
+from pakunoda.cli import _EXIT_UNUSABLE_PROFILE
+
 #: Stage keys the pipeline records into ``result.timings``, in true pipeline
 #: execution order. This tuple orders the report's ``stage_medians_s`` -- it
 #: does NOT gate it (see the consumer in ``benchmark``, which emits every
@@ -132,7 +136,16 @@ def run_once(exe: str, dump: Path, out: Path) -> dict[str, Any]:
     kernel = None
     used_fallback = None
     profile = None
-    if proc.returncode == 0:
+    # `_EXIT_UNUSABLE_PROFILE` (3) counts as a measurable run, `_EXIT_NO_PROFILE`
+    # (2) does not. Since the CLI started failing runs whose profile Volatility
+    # cannot load, a bare `== 0` here silently censored every WS8 structural
+    # dump out of `per_dump` and out of both timing buckets -- and this harness
+    # lists `ws8_structural_recovery` in STAGE_ORDER, so it exists partly to
+    # time exactly the leg it was dropping. The distinction the two exit codes
+    # draw is what makes this a one-line fix rather than a weakened gate: a run
+    # that emitted a profile produced timings worth recording, whether or not
+    # Volatility would go on to load it.
+    if proc.returncode in (0, _EXIT_UNUSABLE_PROFILE):
         try:
             info = json.loads(proc.stdout)
             stages = dict(info.get("timings", {}))
@@ -169,7 +182,7 @@ def benchmark(
         runs = []
         for i in range(iterations + 1):   # +1 warm-up, discarded
             r = run_once(exe, dump, out)
-            if r["returncode"] != 0:
+            if r["returncode"] not in (0, _EXIT_UNUSABLE_PROFILE):
                 print(
                     f"  {name}: FAILED rc={r['returncode']} {r['stderr_tail'][:120]}",
                     file=sys.stderr,

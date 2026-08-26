@@ -18,6 +18,8 @@ from pakunoda.research.synthetic_bases import (
     _BASE_USHORT_ID,
     _BASE_VOID_ID,
     _FIRST_USER_TYPE_ID,
+    _LIST_HEAD_ID,
+    _SYNTHETIC_AGGREGATE_IDS,
     build_synthetic_bases,
 )
 
@@ -32,7 +34,14 @@ _FIELD_TYPE_MAP: dict[str, int] = {
     "zero": _BASE_ULONG_ID,
     "string": _BASE_UCHAR_ID,
     "unknown": _BASE_VOID_ID,
-    "list_head": _BASE_PTR_ID,
+    # An embedded `struct list_head`, not a pointer to one -- a `tasks` or
+    # `mnt_list` member *is* the 16-byte pair, and that is how Volatility
+    # walks it. Pointing this at `_BASE_PTR_ID` (R98) claimed 8 bytes and
+    # exposed only `next`, so every backwards walk read the wrong word.
+    # `_LIST_HEAD_ID` is the synthetic struct `build_synthetic_bases` emits;
+    # see its docstring for why asserting that one layout is sound where
+    # inventing any other would not be.
+    "list_head": _LIST_HEAD_ID,
 }
 
 # Descriptive prefixes for generated field names.
@@ -78,7 +87,7 @@ class ResearchTypeTable(BTFTypeTable):
         field_name_overrides: dict[str, dict[int, str]] | None = None,
     ) -> list[BTFType]:
         """Convert discovered_types dict to BTFType list with type inference."""
-        # Synthetic base types (IDs 0-5) that field members reference.
+        # Synthetic scaffolding (IDs 0-7) that field members reference.
         types = build_synthetic_bases()
 
         overrides = field_name_overrides or {}
@@ -137,6 +146,23 @@ class ResearchTypeTable(BTFTypeTable):
             next_type_id += 1
 
         return types
+
+    @property
+    def structs(self) -> list[BTFType]:
+        """Named STRUCTs this adapter *recovered*, excluding scaffolding.
+
+        `build_synthetic_bases` injects a `list_head` that structural analysis
+        did not find, so the inherited property would report one struct for an
+        empty `discovered_types`. Callers in `pipeline` use this count both to
+        report "recovered N types" and to bail out when nothing was recovered;
+        counting the scaffolding would make the second check unreachable.
+        Emission is unaffected -- `ISFGenerator._emit_user_types` walks
+        `self.types`, not this property, so `list_head` still reaches the ISF.
+        """
+        return [
+            t for t in super().structs
+            if t.id not in _SYNTHETIC_AGGREGATE_IDS
+        ]
 
     def get_by_name(self, name: str) -> list[BTFType]:
         """Look up types by name."""

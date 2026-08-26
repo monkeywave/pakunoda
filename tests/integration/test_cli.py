@@ -20,7 +20,7 @@ from pakunoda import __version__
 from pakunoda.arch.registry import get_arch
 from pakunoda.cli import _resolve_output_path, main
 from pakunoda.core.type_store import TypeStore
-from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline import BrokenGate, PipelineResult, Vol3Loadability
 from tests.conftest import isf
 
 
@@ -59,6 +59,43 @@ def _make_successful_result(arch_name: str | None = None) -> PipelineResult:
         timings={"total": 2.7},
         architecture=get_arch(arch_name) if arch_name else None,
     )
+
+
+#: The verdict `Pipeline._record_validation` attaches to a profile Volatility
+#: can load. Spelled out here rather than left as ``None`` because ``None``
+#: means "nobody looked", which is a different case with its own test below.
+_LOADABLE = Vol3Loadability(document_valid=True, document_errors=(), broken_gates=())
+
+#: The WS8 / structural leg as measured on 2026-08-25: schema-valid document,
+#: both pre-plugin gates BROKEN. The exact shape that used to report
+#: ``"success": true`` for a profile Volatility cannot construct a symbol table
+#: from.
+_BROKEN_GATES = Vol3Loadability(
+    document_valid=True,
+    document_errors=(),
+    broken_gates=(
+        BrokenGate(
+            contract="volatility3.LinuxKernelIntermedSymbols",
+            missing_count=23,
+            first_missing="type file: no definition",
+        ),
+    ),
+)
+
+#: The other cause of unusability: the document itself is malformed, so
+#: Volatility rejects it before any contract is consulted.
+_MALFORMED = Vol3Loadability(
+    document_valid=False,
+    document_errors=("JSON schema violation: bad bitfield",),
+    broken_gates=(),
+)
+
+
+def _make_judged_result(loadability: Vol3Loadability) -> PipelineResult:
+    """A result from a leg that emitted an ISF and judged its loadability."""
+    result = _make_successful_result()
+    result.loadability = loadability
+    return result
 
 
 def _make_failed_result(arch_name: str | None = None) -> PipelineResult:
@@ -196,12 +233,12 @@ class TestExtractCommand:
         dummy_dump: Path,
         tmp_path: Path,
     ) -> None:
-        """A profile is emitted with success=True even when validation failed.
+        """Recorded errors reach the JSON payload of a run that still succeeded.
 
-        Pipeline._record_validation appends ISF schema violations to
-        result.errors, but the emitting leg sets success=True unconditionally.
-        Without an "errors" key the JSON consumer had no way to see that the
-        profile it just accepted is unloadable by Volatility.
+        The mocked result carries no loadability verdict, which the CLI reads
+        as "not assessed" and therefore not a failure -- so this exercises the
+        error-reporting path without the loadability gate. A result whose
+        verdict really is unloadable is covered by TestExtractLoadability.
         """
         output = tmp_path / "out.isf.json"
         broken = _make_successful_result()
@@ -218,8 +255,9 @@ class TestExtractCommand:
 
         assert result.exit_code == 0
         info = json.loads(result.output)
-        # Deliberately unchanged: a recorded error does not flip success.
+        # An unassessed result is not a failed one: see cli._blocking_verdict.
         assert info["success"] is True
+        assert info["unusable_reason"] == ''
         assert len(info["errors"]) == 1
         assert "schema violation" in info["errors"][0]
 
@@ -337,6 +375,244 @@ class TestExtractCommand:
 # ──────────────────────────────────────────────────────────
 # -o resolution
 # ──────────────────────────────────────────────────────────
+
+
+@patch("pakunoda.cli.Pipeline")
+class TestExtractLoadability:
+    """`extract` reports failure for a profile Volatility 3 cannot load.
+
+    The user's framing: "when it can't be used by volatility we don't win
+    anything." A profile that fails schema validation, or whose symbol-table
+    constructor or automagic stacker contract is BROKEN, is not a successful
+    extraction -- but it is still written to disk, because it is the research
+    artifact the with/without-HMM ablation measures type coverage from.
+    """
+
+    def test_loadable_profile_succeeds(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """The BTF and donor legs. Both are judged loadable and must stay so."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_judged_result(_LOADABLE)
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+        )
+
+        assert result.exit_code == 0, f"output: {result.output}"
+        info = json.loads(result.output)
+        assert info["success"] is True
+        assert info["unusable_reason"] == ""
+        assert output.exists()
+
+    def test_broken_gate_profile_fails_and_still_writes_the_file(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """The WS8 leg. Non-zero exit, success false, artifact preserved."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_judged_result(
+            _BROKEN_GATES,
+        )
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+        )
+
+        assert result.exit_code != 0
+        info = json.loads(result.output)
+        assert info["success"] is False
+        assert output.exists()
+        assert "user_types" in json.loads(output.read_text())
+        assert info["output_path"] == str(output.resolve())
+
+    def test_malformed_document_profile_fails_and_still_writes_the_file(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_judged_result(_MALFORMED)
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+        )
+
+        assert result.exit_code != 0
+        assert json.loads(result.output)["success"] is False
+        assert output.exists()
+
+    def test_json_names_which_of_the_two_failures_it_was(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """Malformed document and broken gate must be distinguishable."""
+        output = tmp_path / "out.isf.json"
+
+        mock_pipeline_cls.return_value.run.return_value = _make_judged_result(_MALFORMED)
+        malformed = json.loads(runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+        ).output)["unusable_reason"]
+
+        mock_pipeline_cls.return_value.run.return_value = _make_judged_result(
+            _BROKEN_GATES,
+        )
+        broken = json.loads(runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+        ).output)["unusable_reason"]
+
+        assert "fails validation" in malformed
+        assert "volatility3.LinuxKernelIntermedSymbols" not in malformed
+        assert "volatility3.LinuxKernelIntermedSymbols" in broken
+
+    def test_human_output_states_the_reason_without_verbose(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """The reason is the finding; it must not need a -v to appear."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_judged_result(
+            _BROKEN_GATES,
+        )
+
+        result = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(output)])
+
+        assert result.exit_code != 0
+        assert "Extraction failed: the profile is not usable." in result.output
+        assert "volatility3.LinuxKernelIntermedSymbols is BROKEN" in result.output
+        assert "type file: no definition" in result.output
+        assert str(output.resolve()) in result.output
+
+    def test_unusable_run_does_not_offer_the_vol_command(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """Pasting `vol -s ...` for an unloadable profile is what caused this."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_judged_result(
+            _BROKEN_GATES,
+        )
+
+        result = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(output)])
+
+        assert "Ready to use with Volatility 3" not in result.output
+
+    def test_loadable_run_still_offers_the_vol_command(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_judged_result(_LOADABLE)
+
+        result = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(output)])
+
+        assert result.exit_code == 0
+        assert "Ready to use with Volatility 3" in result.output
+
+    def test_unassessed_result_is_not_reported_as_a_failure(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """No verdict means nobody looked, which is not evidence of a defect."""
+        output = tmp_path / "out.isf.json"
+        unjudged = _make_successful_result()
+        assert unjudged.loadability is None
+        mock_pipeline_cls.return_value.run.return_value = unjudged
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+        )
+
+        assert result.exit_code == 0
+        assert json.loads(result.output)["success"] is True
+
+    def test_the_two_failures_have_distinct_exit_codes(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """A sweep must be able to tell "no profile" from "unusable profile".
+
+        The two demand different next steps -- one leaves a file worth keeping
+        and one does not -- and a harness should not have to parse stderr to
+        find out which happened.
+        """
+        output = tmp_path / "out.isf.json"
+
+        mock_pipeline_cls.return_value.run.return_value = _make_failed_result()
+        no_profile = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output)],
+        )
+
+        mock_pipeline_cls.return_value.run.return_value = _make_judged_result(
+            _BROKEN_GATES,
+        )
+        unusable = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(output)])
+
+        assert no_profile.exit_code == 2
+        assert unusable.exit_code == 3
+
+    def test_no_profile_writes_nothing(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """Only "we made an ISF" gates the write -- and here we made none."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_failed_result()
+
+        result = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(output)])
+
+        assert result.exit_code == 2
+        assert not output.exists()
+
+    def test_quiet_unusable_run_still_exits_nonzero(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """--quiet silences the prose, never the verdict."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_judged_result(
+            _BROKEN_GATES,
+        )
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--quiet"],
+        )
+
+        assert result.exit_code == 3
+        assert output.exists()
 
 
 class TestResolveOutputPath:

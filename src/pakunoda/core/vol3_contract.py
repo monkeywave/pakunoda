@@ -528,6 +528,21 @@ class PluginContract:
     #: ``contexts/__init__.py:307-313`` raises ``TypeError`` the moment
     #: ``symbol_val.type`` is ``None``. Same symbol, opposite verdicts, so the
     #: marker belongs to the contract that reads it.
+    #:
+    #: Measured against all three evaluation checkouts (2.27.1, 2.28.2 stock
+    #: develop, 2.10.0 arm64 fork) by loading a hand-built ISF whose symbol
+    #: carries Pakunoda's ``VOID_TYPE`` descriptor: ``get_symbol(name).address``
+    #: returns the address in every one of them, so the address-only half is
+    #: exact. The dereferencing half fails one step later than the line cited
+    #: above rather than at it -- a ``{"kind": "base", "name": "void"}``
+    #: descriptor *is* a ``type`` key, so ``intermed.py:670-675`` builds an
+    #: ``objects.Void`` template rather than leaving ``.type`` at ``None``, and
+    #: ``object_from_symbol`` returns a ``Void`` whose first member access
+    #: raises ``AttributeError: Unable to find pid for type ... Void``. That is
+    #: the same shape as the ``Unable to find offs_real for type Void`` this
+    #: project measured on ``linux.boottime``. Both verdicts stand; only the
+    #: exception's name differs from the ``TypeError`` path, which is what a
+    #: profile that omits the ``type`` key entirely would hit instead.
     address_only_symbols: frozenset[str] = frozenset()
     #: True when the consumer looks the contract's types up *by name* and never
     #: inspects their members, so a member gap cannot break it. Only the
@@ -957,6 +972,28 @@ SYMBOL_REQUIREMENTS: Mapping[str, SymbolRequirement] = MappingProxyType(
 # Plugin contracts
 # --------------------------------------------------------------------------
 
+#: The three spellings of "where is the page global directory", in the order
+#: ``automagic/linux.py:73-86`` tries them. Whichever one the branch selects
+#: is consumed at :89 as ``get_symbol(dtb_symbol_name).address + kaslr_shift``
+#: -- an address and nothing else -- so every member of this group belongs in
+#: the stacker's `address_only_symbols` below. Identical in 2.27.1 and 2.28.2;
+#: the arm64 fork splits the same three-way branch into its Intel sub-stacker
+#: (:242-249, then ``dtb = table.get_symbol(dtb_symbol_name).address`` at :257)
+#: and reads ``get_symbol("swapper_pg_dir").address + kaslr_shift`` at :331 for
+#: TTBR1_EL1 on AArch64. All four sites take the address.
+#:
+#: ``pkmap_count`` is deliberately *not* a fourth alternative, on two counts.
+#: It is not an answer to this question at all: :79-86 reads it to choose
+#: between ``intel.LinuxIntelPAE`` and ``intel.LinuxIntel``, and *both* arms
+#: then set ``dtb_symbol_name = "swapper_pg_dir"``, so a profile that lacks it
+#: loses the PAE layer class, not the DTB. And it would be the one member of
+#: this group that is not address-only: the branch tests
+#: ``get_symbol("pkmap_count").type.count in (512, 2048)``, which on a
+#: void-typed symbol raises ``AttributeError: ObjectTemplate object has no
+#: attribute count`` -- measured on all three checkouts. x86-32 PAE is outside
+#: this project's supported architectures, so the requirement is not modelled;
+#: whoever adds that architecture must add it as a type-consuming requirement
+#: and not as an address-only alternative here.
 _DTB_ANSWERS: AlternativeGroup = (
     frozenset({"init_top_pgt"}),
     frozenset({"init_level4_pgt"}),
@@ -1131,7 +1168,15 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         # consulted. Reporting them as `typed void` here was three false
         # positives on every reconstructed profile. `task_struct` below stays
         # a hard requirement, because that one really is dereferenced.
-        address_only_symbols=frozenset({"init_task", "init_mm", "init_files"}),
+        #
+        # The DTB group joins them, spelled as a union of `_DTB_ANSWERS` rather
+        # than as three more string literals so the group and its marker cannot
+        # drift apart: every alternative in that group is read at
+        # `automagic/linux.py:89` for its address, and adding a fourth spelling
+        # there must carry the exemption with it or deliberately opt out.
+        address_only_symbols=frozenset({"init_task", "init_mm", "init_files"}).union(
+            *_DTB_ANSWERS
+        ),
         symbol_alternatives=(_DTB_ANSWERS,),
         types=(
             user_type(

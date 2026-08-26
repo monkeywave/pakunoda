@@ -28,10 +28,11 @@ class TestISFTypeTable:
             },
         }
         table = ISFTypeTable(user_types)
-        # Only struct/union entries, not enums
-        assert len(table.structs) == 2
+        # Only struct/union entries, not enums -- plus the synthetic
+        # `list_head` every adapter gets from `build_synthetic_bases` (R98).
+        assert len(table.structs) == 3
         names = {s.name for s in table.structs}
-        assert names == {"task_struct", "mm_struct"}
+        assert names == {"task_struct", "mm_struct", "list_head"}
 
     def test_field_offsets_correct(self) -> None:
         """ISF byte offset is converted to BTFMember bit_offset."""
@@ -46,7 +47,7 @@ class TestISFTypeTable:
             },
         }
         table = ISFTypeTable(user_types)
-        structs = table.structs
+        structs = table.get_by_name("cred")
         assert len(structs) == 1
         members = structs[0].members
         offsets = {m.name: m.bit_offset for m in members}
@@ -56,9 +57,10 @@ class TestISFTypeTable:
     def test_empty_isf(self) -> None:
         """Empty user_types produces table with only base types."""
         table = ISFTypeTable({})
-        assert len(table.structs) == 0
-        # Should still have the 6 synthetic base types
-        assert len(table.types) == 6
+        # The 6 synthetic base types, plus the synthetic `struct list_head`
+        # and the pointer to it that `build_synthetic_bases` adds (R98).
+        assert len(table.types) == 8
+        assert [s.name for s in table.structs] == ["list_head"]
 
     def test_base_type_resolution(self) -> None:
         """Pointer and base type fields get correct type_ids."""
@@ -80,7 +82,7 @@ class TestISFTypeTable:
             },
         }
         table = ISFTypeTable(user_types)
-        members = table.structs[0].members
+        members = table.get_by_name("test_struct")[0].members
         type_ids = {m.name: m.type_id for m in members}
         assert type_ids["ptr_field"] == _BASE_PTR_ID
         assert type_ids["int_field"] == _BASE_UINT_ID

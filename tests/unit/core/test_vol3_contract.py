@@ -395,10 +395,49 @@ class TestPluginContracts:
         exactly that reason.
         """
         stacker = PLUGIN_CONTRACTS["volatility3.automagic.LinuxStacker"]
-        assert stacker.address_only_symbols == frozenset(
-            {"init_task", "init_mm", "init_files"}
-        )
+        assert {"init_task", "init_mm", "init_files"} <= stacker.address_only_symbols
         assert not PLUGIN_CONTRACTS["linux.pslist.PsList"].address_only_symbols
+
+    def test_every_dtb_spelling_is_read_for_its_address_only_too(self) -> None:
+        """The DTB group is address-only in whole, not in part.
+
+        ``automagic/linux.py:73-86`` picks one of ``init_top_pgt``,
+        ``init_level4_pgt`` and ``swapper_pg_dir``, and :89 consumes whichever
+        it picked as ``get_symbol(dtb_symbol_name).address + kaslr_shift`` --
+        identical in 2.27.1 and 2.28.2. The arm64 fork splits the same branch
+        across its Intel sub-stacker (:242-249, address read at :257) and reads
+        ``get_symbol("swapper_pg_dir").address + kaslr_shift`` at :331 for
+        TTBR1_EL1 on AArch64. Measured on all three checkouts: ``get_symbol``
+        on a void-typed symbol returns its address without raising.
+
+        Asserted over the group rather than over three literals, because a
+        fourth spelling added to `symbol_alternatives` without the exemption
+        would reintroduce exactly the false positive this pins.
+        """
+        stacker = PLUGIN_CONTRACTS["volatility3.automagic.LinuxStacker"]
+        dtb_group = next(
+            group
+            for group in stacker.symbol_alternatives
+            if "swapper_pg_dir" in set().union(*group)
+        )
+        assert set().union(*dtb_group) <= stacker.address_only_symbols
+
+    def test_the_dtb_group_does_not_claim_pkmap_count(self) -> None:
+        """`pkmap_count` selects a layer class, it is not a DTB answer.
+
+        ``automagic/linux.py:79-86`` reads it to choose between
+        ``intel.LinuxIntelPAE`` and ``intel.LinuxIntel``, and *both* arms then
+        set ``dtb_symbol_name = "swapper_pg_dir"``, so its absence costs the
+        PAE layer class and never the DTB. It would also be the one member of
+        this group that is not address-only -- the branch tests
+        ``get_symbol("pkmap_count").type.count in (512, 2048)``, which on a
+        void-typed symbol raises ``AttributeError: ObjectTemplate object has no
+        attribute count`` on all three checkouts. x86-32 PAE is outside this
+        project's supported architectures; whoever adds it must add
+        ``pkmap_count`` as a type-consuming requirement, not here.
+        """
+        stacker = PLUGIN_CONTRACTS["volatility3.automagic.LinuxStacker"]
+        assert "pkmap_count" not in stacker.all_symbol_names
 
     def test_the_task_walk_asks_for_the_field_the_ppid_column_reads(self) -> None:
         """`get_parent_pid` reads ``real_parent``, not ``parent``.
