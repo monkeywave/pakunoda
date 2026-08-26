@@ -749,6 +749,143 @@ class TestVerdictGrading:
         assert all(r.verdict is Verdict.BROKEN for r in reports)
 
 
+CONSTRUCTOR = "volatility3.LinuxKernelIntermedSymbols"
+STACKER = "volatility3.automagic.LinuxStacker"
+PSLIST = "linux.pslist.PsList"
+
+
+class TestTheConstructorGateReadsNamesOnly:
+    """`set_type_class` raises on a missing *name* and never opens the type.
+
+    ``intermed.py:442-447`` is ``if name not in self.types: raise
+    ValueError(...)`` -- byte-identical across the 2.27.1 evaluation checkout
+    and 2.28.2 stock develop, ``:430-435`` in the arm64 fork. The members this
+    contract names are still worth carrying, because a shapeless
+    ``hlist_head`` really does break ``extensions.hlist_head`` later, but
+    reporting one of them as a construction failure told the reader that no
+    plugin would run at all, which was false.
+    """
+
+    def test_a_shapeless_required_type_does_not_stop_the_table_constructing(
+        self,
+    ) -> None:
+        isf = _healthy_isf()
+        isf["user_types"]["hlist_head"]["fields"].pop("first")
+
+        report = _named(plugin_readiness(isf), CONSTRUCTOR)
+
+        assert report.verdict is Verdict.DEGRADED
+
+    def test_the_member_gap_is_still_reported_with_its_real_consequence(self) -> None:
+        """Downgraded, not deleted: the reader still learns the field is gone."""
+        isf = _healthy_isf()
+        isf["user_types"]["hlist_head"]["fields"].pop("first")
+
+        report = _named(plugin_readiness(isf), CONSTRUCTOR)
+
+        gap = next(item for item in report.missing if item.kind == KIND_MEMBER)
+        assert gap.name == "hlist_head.first"
+        assert gap.optional
+        assert "name presence only" in gap.detail
+
+    def test_the_plugin_that_does_read_that_field_is_still_broken_by_it(self) -> None:
+        """The downgrade is scoped to the gate, not to the field.
+
+        `linux.pidhashtable.PIDHashTable` walks ``hlist_head.first`` for real,
+        so the same defect must still break it -- otherwise the fix would have
+        traded one false report for another.
+        """
+        isf = _healthy_isf()
+        isf["user_types"]["hlist_head"]["fields"].pop("first")
+
+        reports = plugin_readiness(isf)
+
+        assert _named(reports, "linux.pidhashtable.PIDHashTable").verdict is Verdict.BROKEN
+
+    def test_an_absent_required_type_name_still_breaks_the_table(self) -> None:
+        isf = _healthy_isf()
+        isf["user_types"].pop("hlist_head")
+
+        report = _named(plugin_readiness(isf), CONSTRUCTOR)
+
+        assert report.verdict is Verdict.BROKEN
+        gap = next(item for item in report.missing if item.name == "hlist_head")
+        assert gap.kind == KIND_TYPE
+        assert "will not construct" in gap.detail
+
+    def test_an_absent_optional_type_is_not_billed_as_a_construction_failure(
+        self,
+    ) -> None:
+        """The optional entries are `optional_set_type_class`, which swallows it."""
+        isf = _healthy_isf()
+        isf["user_types"].pop("bpf_prog")
+
+        report = _named(plugin_readiness(isf), CONSTRUCTOR)
+
+        gap = next(item for item in report.missing if item.name == "bpf_prog")
+        assert gap.optional
+        assert "will not construct" not in gap.detail
+
+
+class TestAddressOnlySymbols:
+    """One void symbol, two contracts, two correct and opposite verdicts.
+
+    ``automagic/linux.py`` takes ``.address`` off ``init_task`` (:136),
+    ``init_mm`` (:165) and ``init_files`` (:183) and builds the only object it
+    dereferences out of the *type* ``task_struct`` at a scan-derived address
+    (:154-156), so a void-typed symbol costs the stacker nothing.
+    ``plugins/linux/pslist.py:265`` calls
+    ``object_from_symbol(symbol_name="init_task")`` and
+    ``contexts/__init__.py:307-313`` raises ``TypeError`` when
+    ``symbol_val.type`` is ``None``, so the very same defect is fatal there.
+    """
+
+    def test_the_same_void_symbol_is_harmless_to_the_stacker_and_fatal_to_pslist(
+        self,
+    ) -> None:
+        """The asymmetry itself, pinned. Editing either half must fail here."""
+        reports = plugin_readiness(_void_out(_healthy_isf(), ("init_task",)))
+
+        stacker = _named(reports, STACKER)
+        pslist = _named(reports, PSLIST)
+        assert stacker.verdict is Verdict.READY
+        assert "init_task" not in _missing_names(stacker, KIND_SYMBOL)
+        assert pslist.verdict is Verdict.BROKEN
+        assert "init_task" in _missing_names(pslist, KIND_SYMBOL)
+
+    def test_all_three_address_only_symbols_are_exempt_together(self) -> None:
+        """The measured false-positive set on a reconstructed profile."""
+        isf = _void_out(_healthy_isf(), ("init_task", "init_mm", "init_files"))
+
+        report = _named(plugin_readiness(isf), STACKER)
+
+        assert report.verdict is Verdict.READY
+        assert _missing_names(report, KIND_SYMBOL) == frozenset()
+
+    def test_an_absent_address_only_symbol_still_breaks_the_stacker(self) -> None:
+        """Exempting `typed void` is not exempting the symbol.
+
+        A symbol that is not in the table has no address either, and the
+        stacker reads exactly that address.
+        """
+        isf = _healthy_isf()
+        isf["symbols"].pop("init_mm")
+
+        report = _named(plugin_readiness(isf), STACKER)
+
+        assert report.verdict is Verdict.BROKEN
+        assert "init_mm" in _missing_names(report, KIND_SYMBOL)
+
+    def test_a_void_symbol_the_stacker_did_not_mark_is_still_broken(self) -> None:
+        """`linux_banner` is on the same contract and is not address-only."""
+        isf = _void_out(_healthy_isf(), ("linux_banner",))
+
+        report = _named(plugin_readiness(isf), STACKER)
+
+        assert report.verdict is Verdict.BROKEN
+        assert "linux_banner" in _missing_names(report, KIND_SYMBOL)
+
+
 class TestTheJsonShape:
     """`PluginReadiness.as_dict` is what the CLI serialises under ``--json``."""
 

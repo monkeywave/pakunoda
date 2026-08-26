@@ -186,6 +186,65 @@ class TestExtractCommand:
         assert info["success"] is True
         assert "output_path" in info
         assert info["kernel_version"] == "6.14.0-test"
+        assert info["errors"] == []
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_json_success_still_reports_recorded_errors(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """A profile is emitted with success=True even when validation failed.
+
+        Pipeline._record_validation appends ISF schema violations to
+        result.errors, but the emitting leg sets success=True unconditionally.
+        Without an "errors" key the JSON consumer had no way to see that the
+        profile it just accepted is unloadable by Volatility.
+        """
+        output = tmp_path / "out.isf.json"
+        broken = _make_successful_result()
+        broken.errors.append(
+            "Validation: JSON schema violation: "
+            "data.user_types.chain_0x1d78_3nodes.fields.ptr_0x0570.type "
+            "must be valid exactly by one definition",
+        )
+        mock_pipeline_cls.return_value.run.return_value = broken
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+        )
+
+        assert result.exit_code == 0
+        info = json.loads(result.output)
+        # Deliberately unchanged: a recorded error does not flip success.
+        assert info["success"] is True
+        assert len(info["errors"]) == 1
+        assert "schema violation" in info["errors"][0]
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_human_success_still_reports_recorded_errors(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """The terminal summary must not hide errors either."""
+        output = tmp_path / "out.isf.json"
+        broken = _make_successful_result()
+        broken.errors.append("Validation: JSON schema violation: bad bitfield")
+        broken.warnings.append("Banner not found")
+        mock_pipeline_cls.return_value.run.return_value = broken
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output)],
+        )
+
+        assert result.exit_code == 0
+        assert "Error: Validation: JSON schema violation: bad bitfield" in result.output
+        assert "Warning: Banner not found" in result.output
 
     @patch("pakunoda.cli.Pipeline")
     def test_failure_exits_nonzero(

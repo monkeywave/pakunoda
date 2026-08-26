@@ -35,19 +35,6 @@ _FIELD_TYPE_MAP: dict[str, int] = {
     "list_head": _BASE_PTR_ID,
 }
 
-# Bit sizes for inferred field types.
-_FIELD_BIT_SIZE: dict[str, int] = {
-    "pointer": 64,
-    "nullable_pointer": 64,
-    "u32": 32,
-    "u16": 16,
-    "u64": 64,
-    "u8": 8,
-    "string": 8,
-    "zero": 64,
-    "list_head": 128,
-}
-
 # Descriptive prefixes for generated field names.
 _FIELD_NAME_PREFIX: dict[str, str] = {
     "pointer": "ptr",
@@ -116,17 +103,28 @@ class ResearchTypeTable(BTFTypeTable):
                 )
 
                 type_id = _FIELD_TYPE_MAP.get(str(field_type), _BASE_VOID_ID)
-                bit_size = _FIELD_BIT_SIZE.get(str(field_type), 0)
                 type_overrides = overrides.get(name, {})
                 member_name = type_overrides.get(
                     offset, _infer_field_name(offset, str(field_type)),
                 )
 
+                # `bit_size` is BTF's `BTF_MEMBER_BITFIELD_SIZE`, not the width
+                # of the member: it means "this member is a C bitfield of N
+                # bits", and 0 means "not a bitfield at all". A field the
+                # structural prober recovered is never a bitfield -- the prober
+                # classifies whole aligned slots (a pointer, a u32, a string),
+                # and its width is already carried by the base type
+                # `_FIELD_TYPE_MAP` selects. Passing the width here instead
+                # made `ISFGenerator._emit_user_types` wrap *every* recovered
+                # member in an ISF `bitfield` descriptor -- 7,662 of them on a
+                # real dump, pointers included -- which ISF schema 6.2.0
+                # forbids (a bitfield's inner type must be a base type or an
+                # enum), so Volatility refused to load the profile at all.
                 members.append(BTFMember(
                     name=member_name,
                     type_id=type_id,
                     bit_offset=offset * 8,
-                    bit_size=bit_size,
+                    bit_size=0,
                 ))
 
             types.append(BTFType(

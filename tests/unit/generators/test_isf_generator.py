@@ -419,6 +419,86 @@ class TestEmitUserTypes:
         assert mode_field["type"]["bit_position"] == 3
         assert mode_field["offset"] == 0
 
+    def test_bitfield_over_an_enum_keeps_the_wrapper(self) -> None:
+        """Both kinds the schema allows must survive the guard.
+
+        Enum-typed bitfields are real -- 21 of them in a 6.11 x86_64 profile --
+        so a guard that accepted only `base` would silently downgrade them.
+        """
+        b = _BTFBuilder()
+        color = b.enum("color", [("RED", 0), ("GREEN", 1)])
+        b.bitfield_aggregate("holder", [("c", color, 0, 2)], 4)
+        store = ISFGenerator(b.build(), X86_64Arch()).generate()
+
+        assert store.user_types["holder"]["fields"]["c"]["type"] == {
+            "kind": "bitfield",
+            "bit_length": 2,
+            "bit_position": 0,
+            "type": {"kind": "enum", "name": "color"},
+        }
+
+    def test_bitfield_over_a_qualified_scalar_keeps_the_wrapper(self) -> None:
+        """`const int x : 3` resolves to a base descriptor before the guard sees
+        it, so the qualifier does not cost the member its bitfield."""
+        b = _BTFBuilder()
+        int_ = b.int_("int", 4)
+        b.bitfield_aggregate("holder", [("x", b.const(int_), 3, 5)], 4)
+        store = ISFGenerator(b.build(), X86_64Arch()).generate()
+
+        assert store.user_types["holder"]["fields"]["x"]["type"] == {
+            "kind": "bitfield",
+            "bit_length": 5,
+            "bit_position": 3,
+            "type": {"kind": "base", "name": "int"},
+        }
+
+    def test_bitfield_over_a_scalar_typedef_keeps_the_wrapper(self) -> None:
+        """`__u32 x : 3` likewise: scalar typedefs are chased through."""
+        b = _BTFBuilder()
+        u32 = b.typedef("__u32", b.int_("unsigned int", 4, signed=False))
+        b.bitfield_aggregate("holder", [("x", u32, 0, 3)], 4)
+        store = ISFGenerator(b.build(), X86_64Arch()).generate()
+
+        assert store.user_types["holder"]["fields"]["x"]["type"] == {
+            "kind": "bitfield",
+            "bit_length": 3,
+            "bit_position": 0,
+            "type": {"kind": "base", "name": "unsigned int"},
+        }
+
+    def test_bitfield_over_a_pointer_degrades_to_a_plain_field(self) -> None:
+        """Defence in depth for type tables the BTF parser did not build.
+
+        No real BTF encodes a pointer bitfield, but `ResearchTypeTable` used to
+        set `bit_size` on every recovered member, and the resulting
+        `{"kind": "bitfield", "type": {"kind": "pointer", ...}}` matched none of
+        the schema's seven `type_descriptor` alternatives. The offset must
+        survive the degradation -- it is the one fact structural recovery
+        actually established.
+        """
+        b = _BTFBuilder()
+        ptr = b.pointer(b.int_("int", 4))
+        b.bitfield_aggregate("holder", [("p", ptr, 64, 64)], 16)
+        store = ISFGenerator(b.build(), X86_64Arch()).generate()
+
+        field = store.user_types["holder"]["fields"]["p"]
+        assert field["type"] == {
+            "kind": "pointer",
+            "subtype": {"kind": "base", "name": "int"},
+        }
+        assert field["offset"] == 8
+
+    def test_degraded_bitfield_still_validates_against_the_schema(self) -> None:
+        """The end the guard exists to serve: a loadable profile."""
+        b = _BTFBuilder()
+        ptr = b.pointer(b.int_("int", 4))
+        b.bitfield_aggregate("holder", [("p", ptr, 0, 64)], 8)
+        store = ISFGenerator(b.build(), X86_64Arch()).generate()
+
+        result = validate_isf(store.to_isf_dict(), check_schema=True)
+
+        assert not [e for e in result.errors if e.startswith("JSON schema")]
+
     def test_union_type(self) -> None:
         """Union types should be emitted with kind='union'."""
         strings = b"\x00my_union\x00a\x00b\x00int\x00"
@@ -1795,8 +1875,19 @@ class TestTypedefFieldDescriptors:
 
         assert gen._typedef_aliases() is gen._typedef_aliases()
 
-    def test_bitfield_over_a_typedef_keeps_the_typedef_name(self) -> None:
-        """The alias rule applies inside a bitfield's inner descriptor too."""
+    def test_bitfield_over_an_aggregate_typedef_degrades_to_a_plain_field(
+        self,
+    ) -> None:
+        """The alias rule still names the typedef; the wrapper is dropped.
+
+        C has no bitfield of struct type, and ISF 6.2.0 says so too: a
+        `bitfield`'s inner `type` is `oneOf [type_base, type_enum]`, so wrapping
+        `inner_t` here produced a document Volatility refuses to load. This
+        test used to assert the wrapper was emitted. The alias half of its
+        intent -- the typedef keeps its own name inside a bitfield member's
+        descriptor -- is what survives, because that is the part a real profile
+        depends on.
+        """
         b = _BTFBuilder()
         int_ = b.int_("int", 4)
         inner = b.aggregate("inner", [("f", int_, 0)], 4)
@@ -1805,10 +1896,8 @@ class TestTypedefFieldDescriptors:
         store = ISFGenerator(b.build(), X86_64Arch()).generate()
 
         assert store.user_types["bits"]["fields"]["flag"]["type"] == {
-            "kind": "bitfield",
-            "bit_length": 3,
-            "bit_position": 0,
-            "type": {"kind": "struct", "name": "inner_t"},
+            "kind": "struct",
+            "name": "inner_t",
         }
 
     def test_typedef_over_an_aggregate_with_no_entry_chases_through(self) -> None:

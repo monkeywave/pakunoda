@@ -58,6 +58,41 @@ _VOID_TYPE: dict[str, str] = {"kind": "base", "name": "void"}
 # producing an absurd array length -- it is not itself a kernel limit.
 _MAX_SANE_NR_CPUS = 65536
 
+#: The only two descriptor kinds ISF 6.2.0 allows *inside* a `bitfield`. The
+#: schema's `type_bitfield` definition spells its inner `type` as
+#: ``{"oneOf": [type_base, type_enum]}`` -- so a bitfield wrapping a pointer,
+#: an array, a struct or a function matches none of the seven `type_descriptor`
+#: alternatives and Volatility raises `jsonschema.ValidationError` while
+#: constructing the symbol table, before a single plugin runs.
+_BITFIELD_INNER_KINDS = frozenset({"base", "enum"})
+
+
+def _can_be_a_bitfield(descriptor: dict[str, Any]) -> bool:
+    """Whether a C bitfield could legally be based on *descriptor*.
+
+    Defence in depth for `_emit_user_types`, which is fed by any
+    `BTFTypeTable` -- including `research.ResearchTypeTable`, whose members are
+    structurally inferred rather than parsed from real BTF. A type table that
+    sets `bit_size` on a member the schema cannot wrap must degrade to a plain
+    field rather than produce a profile Volatility refuses to load: an
+    approximate field is still useful, an unloadable profile is not.
+
+    Judged on the descriptor `_make_type_descriptor` already returned, not on a
+    freshly resolved one, because that function *is* the resolution: TYPEDEF
+    and the CONST/VOLATILE/RESTRICT/TYPE_TAG qualifiers are chased through
+    before a descriptor is built, so ``unsigned int x : 3``, ``__u32 x : 3``
+    and ``const int x : 3`` all arrive here as ``{"kind": "base", ...}``. The
+    single exception is a typedef the emitter keeps as a named alias, and that
+    exception only fires for typedefs over STRUCT/UNION -- which is not a type
+    C permits a bitfield to have in the first place.
+
+    Both allowed kinds matter: `_Bool` and ``enum``-typed bitfields are both
+    real. Measured on a 6.11 x86_64 profile with 14,707 user types, all
+    3,014 bitfields resolved to `base` (2,993) or `enum` (21) and nothing else,
+    so this guard changes nothing on the BTF leg.
+    """
+    return descriptor.get("kind") in _BITFIELD_INNER_KINDS
+
 
 class ISFGenerator:
     """Convert BTF types + symbols to Volatility 3 ISF TypeStore."""
@@ -217,7 +252,7 @@ class ISFGenerator:
                 field_desc = self._make_type_descriptor(m.type_id)
                 byte_offset = m.bit_offset // 8
 
-                if m.bit_size > 0:
+                if m.bit_size > 0 and _can_be_a_bitfield(field_desc):
                     # Bitfield
                     fields[m.name] = {
                         "type": {

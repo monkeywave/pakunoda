@@ -824,6 +824,24 @@ KIND_ENUM = "enum"
 KIND_ENUMERATOR = "enumerator"
 KIND_PRODUCER = "producer"
 
+#: Appended to a finding raised against a contract whose consumer looks its
+#: types up by name only (`PluginContract.types_checked_by_name_only`), so the
+#: report says which of the two failures the reader is looking at. The
+#: distinction is not cosmetic: `intermed.py:442-447` is
+#: ``if name not in self.types: raise ValueError(...)`` and inspects no
+#: members, so a missing *name* stops the symbol table from constructing and
+#: takes every plugin down with it, while a missing *member* of a name that is
+#: present costs nothing until some extension class reaches for that field.
+_NAME_GATE_TYPE_SUFFIX = (
+    " -- the missing name is what set_type_class raises on, so the symbol "
+    "table will not construct"
+)
+_NAME_GATE_MEMBER_SUFFIX = (
+    " -- advisory: the symbol table still constructs, because set_type_class "
+    "tests name presence only, but the extension class bound to this type will "
+    "fail when it reads the field"
+)
+
 
 @dataclass(frozen=True)
 class MissingRequirement:
@@ -1254,6 +1272,16 @@ class _ContractCheck:
             state = self._profile.symbol_state(name)
             if state is None:
                 continue
+            if state == "typed void" and name in self._contract.address_only_symbols:
+                # This contract reads the symbol's address and nothing else, so
+                # its declared type is never consulted and `void` costs it
+                # nothing. The exemption is narrow on purpose: it covers only
+                # `typed void`, because an *absent* symbol has no address
+                # either and stays fatal, and it is keyed off the contract
+                # rather than the symbol name, because `init_task` is
+                # address-only for the stacker and genuinely fatal for
+                # `linux.pslist.PsList` in the same profile.
+                continue
             if scope is _Scope.INDETERMINATE and state == "absent":
                 self._note_indeterminate(f"symbol {name}")
                 continue
@@ -1348,14 +1376,18 @@ class _ContractCheck:
         if scope is _Scope.INDETERMINATE:
             self._note_indeterminate(f"type {spellings}")
             return
+        detail = "no definition" + (
+            "" if len(requirement.alternatives) == 1 else f" under any of {spellings}"
+        )
+        # Only a *required* name is a construction failure. The optional
+        # entries on this same contract are Volatility's
+        # `optional_set_type_class`, which swallows the ValueError, so telling
+        # the reader the table will not construct because `bpf_prog` is absent
+        # would be the same class of lie this fix exists to remove.
+        if self._contract.types_checked_by_name_only and not requirement.optional:
+            detail += _NAME_GATE_TYPE_SUFFIX
         self._missing.append(
-            MissingRequirement(
-                KIND_TYPE,
-                requirement.name,
-                "no definition"
-                + ("" if len(requirement.alternatives) == 1 else f" under any of {spellings}"),
-                requirement.optional,
-            )
+            MissingRequirement(KIND_TYPE, requirement.name, detail, requirement.optional)
         )
 
     def _check_member(
@@ -1385,14 +1417,20 @@ class _ContractCheck:
         if scope is _Scope.INDETERMINATE:
             self._note_indeterminate(f"member {type_name}.{spellings}")
             return
+        detail = (
+            "not a member of the definition this profile carries"
+            if len(requirement.alternatives) == 1
+            else f"the definition this profile carries spells none of {spellings}"
+        )
+        advisory = self._contract.types_checked_by_name_only
+        if advisory:
+            detail += _NAME_GATE_MEMBER_SUFFIX
         self._missing.append(
             MissingRequirement(
                 KIND_MEMBER,
                 f"{type_name}.{requirement.name}",
-                "not a member of the definition this profile carries"
-                if len(requirement.alternatives) == 1
-                else f"the definition this profile carries spells none of {spellings}",
-                owner.optional or requirement.optional,
+                detail,
+                owner.optional or requirement.optional or advisory,
             )
         )
 

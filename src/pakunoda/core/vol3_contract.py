@@ -514,6 +514,30 @@ class PluginContract:
     kernel_range: KernelRange = ANY_RELEASE
     arch_scope: frozenset[str] = ANY_ARCH
     notes: str = ""
+    #: Symbols this contract reads for their *address* only, never
+    #: dereferencing them as their declared type. A ``void``-typed symbol is
+    #: fatal to a plugin that builds an object out of it and harmless to one
+    #: that takes ``.address`` off it, and the difference is per contract, not
+    #: per symbol: ``automagic/linux.py`` reads
+    #: ``get_symbol("init_task").address`` (:136), ``init_mm`` (:165) and
+    #: ``init_files`` (:183) and builds its task object from the *type*
+    #: instead -- ``module.object(object_type="task_struct", offset=...,
+    #: absolute=True)`` at :154-156, off an address the swapper-signature scan
+    #: produced -- while ``plugins/linux/pslist.py:265`` calls
+    #: ``object_from_symbol(symbol_name="init_task")`` and
+    #: ``contexts/__init__.py:307-313`` raises ``TypeError`` the moment
+    #: ``symbol_val.type`` is ``None``. Same symbol, opposite verdicts, so the
+    #: marker belongs to the contract that reads it.
+    address_only_symbols: frozenset[str] = frozenset()
+    #: True when the consumer looks the contract's types up *by name* and never
+    #: inspects their members, so a member gap cannot break it. Only the
+    #: symbol-table constructor is like this -- ``intermed.py:442-447``
+    #: (byte-identical in 2.27.1 and 2.28.2, :430-435 in the arm64 fork) is
+    #: ``if name not in self.types: raise ValueError(...)`` and reads nothing
+    #: else. The members stay declared below because a shapeless ``hlist_head``
+    #: really does break ``extensions.hlist_head`` later; this flag only stops
+    #: the readiness report from claiming the table will not construct.
+    types_checked_by_name_only: bool = False
 
     def applies_to(self, release: Release | None, arch: str | None) -> bool:
         """Whether this plugin can exist at all on *release* / *arch*."""
@@ -961,7 +985,30 @@ _AFINFO_ANSWERS: AlternativeGroup = (
 
 #: `task_struct` members every process-listing plugin walks, factored out
 #: because seven contracts below name exactly this set.
-_TASK_MEMBERS = ("comm", "pid", "tgid", "tasks", "parent", "mm", "cred", "files")
+#:
+#: `real_parent` is the field the PPID column actually comes from:
+#: `pslist.py:136` calls `task.get_parent_pid()`, and
+#: `extensions/__init__.py:860-861` reads `real_parent` -- on both the 2.27.1
+#: evaluation checkout and 2.28.2 stock develop. Only the arm64 fork's older
+#: `pslist.py:97` reads `parent` directly. Both names are therefore listed,
+#: and `parent` is deliberately left unscoped even though the contract system
+#: does support `arches=` on a member: architecture scope here asserts a fact
+#: about the *kernel* (see the module docstring), and `task_struct.parent`
+#: exists on every kernel on every architecture. What differs is which
+#: Volatility checkout is pointed at the dump, which is not a scope this
+#: module models -- and both fields are present in every real profile anyway,
+#: so naming both costs nothing.
+_TASK_MEMBERS = (
+    "comm",
+    "pid",
+    "tgid",
+    "tasks",
+    "real_parent",
+    "parent",
+    "mm",
+    "cred",
+    "files",
+)
 
 _TASK_TYPE = user_type("task_struct", members=_TASK_MEMBERS)
 _LIST_HEAD_TYPE = user_type("list_head", members=("next", "prev"))
@@ -1064,14 +1111,27 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             user_type("latch_tree_root", optional=True),
             user_type("rb_root", optional=True),
         ),
+        types_checked_by_name_only=True,
         notes="Mandatory set_type_class gate: 23 required types, the rest are "
-        "optional_set_type_class and are skipped silently when absent.",
+        "optional_set_type_class and are skipped silently when absent. The gate "
+        "tests name presence only (intermed.py:442-447), so the members named "
+        "above are advisory here -- they say which extension class will fail "
+        "later, not whether the table constructs.",
     ),
     # The automagic layer runs before plugin selection and decides the DTB and
     # the KASLR shift. A profile that fails here produces no rows for anything.
     PluginContract(
         plugin="volatility3.automagic.LinuxStacker",
         symbols=("linux_banner", "init_task", "init_mm", "init_files"),
+        # The stacker never dereferences these three. It takes
+        # `get_symbol(...).address` off each (automagic/linux.py:136, :165,
+        # :183) and builds the one object it does read out of the *type* name
+        # `task_struct` at an address the swapper-signature scan produced
+        # (:154-156), so the ISF-declared type of the symbols is never
+        # consulted. Reporting them as `typed void` here was three false
+        # positives on every reconstructed profile. `task_struct` below stays
+        # a hard requirement, because that one really is dereferenced.
+        address_only_symbols=frozenset({"init_task", "init_mm", "init_files"}),
         symbol_alternatives=(_DTB_ANSWERS,),
         types=(
             user_type(

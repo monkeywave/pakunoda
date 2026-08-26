@@ -370,6 +370,55 @@ class TestPluginContracts:
         assert "hlist_head" in required
         assert "idr" in required
 
+    def test_the_type_class_gate_is_declared_as_a_name_only_check(self) -> None:
+        """`set_type_class` inspects no members, and only that contract says so.
+
+        ``intermed.py:442-447`` -- byte-identical in the 2.27.1 evaluation
+        checkout and 2.28.2 stock develop, ``:430-435`` in the arm64 fork -- is
+        ``if name not in self.types: raise ValueError(...)`` and reads nothing
+        else. Every other contract names members its plugin really does
+        dereference, so the flag must stay on exactly one entry.
+        """
+        flagged = [
+            key for key, c in PLUGIN_CONTRACTS.items() if c.types_checked_by_name_only
+        ]
+        assert flagged == ["volatility3.LinuxKernelIntermedSymbols"]
+
+    def test_the_stacker_reads_its_task_symbols_for_their_address_only(self) -> None:
+        """`automagic/linux.py` takes ``.address`` off all three and nothing more.
+
+        :136, :165 and :183 respectively. The object it does dereference is
+        built from the *type* ``task_struct`` at a scan-derived address
+        (:154-156), so the declared type of the symbols never matters -- while
+        ``linux.pslist.PsList`` calls ``object_from_symbol`` on the same
+        ``init_task`` and needs the type. The marker is per contract for
+        exactly that reason.
+        """
+        stacker = PLUGIN_CONTRACTS["volatility3.automagic.LinuxStacker"]
+        assert stacker.address_only_symbols == frozenset(
+            {"init_task", "init_mm", "init_files"}
+        )
+        assert not PLUGIN_CONTRACTS["linux.pslist.PsList"].address_only_symbols
+
+    def test_the_task_walk_asks_for_the_field_the_ppid_column_reads(self) -> None:
+        """`get_parent_pid` reads ``real_parent``, not ``parent``.
+
+        ``pslist.py:136`` calls ``task.get_parent_pid()`` and
+        ``extensions/__init__.py:860-861`` reads ``real_parent``. Only the
+        arm64 fork's older ``pslist.py:97`` reads ``parent``, so both names are
+        required and neither is scoped -- every kernel has both fields, and
+        which Volatility checkout is pointed at the dump is not a scope this
+        module models.
+        """
+        task = next(
+            requirement
+            for requirement in PLUGIN_CONTRACTS["linux.pslist.PsList"].types
+            if requirement.name == "task_struct"
+        )
+        spellings = {field.name for field in task.members}
+        assert {"real_parent", "parent"} <= spellings
+        assert all(field.kernel_range is ANY_RELEASE for field in task.members)
+
     def test_every_contract_is_keyed_by_its_own_plugin(self) -> None:
         """The mapping key and the contract's plugin cannot drift apart."""
         mismatched = [key for key, c in PLUGIN_CONTRACTS.items() if key != c.plugin]

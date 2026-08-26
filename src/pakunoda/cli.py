@@ -359,6 +359,15 @@ def extract(
                 "architecture": result.architecture.name if result.architecture else None,
                 "type_count": result.type_store.type_count if result.type_store else 0,
                 "symbol_count": result.type_store.symbol_count if result.type_store else 0,
+                # A profile can be emitted *and* have recorded errors: the
+                # emitting leg of the pipeline sets success=True
+                # unconditionally, while Pipeline._record_validation appends
+                # ISF schema violations to result.errors. Omitting this key
+                # made a schema-invalid (Vol3-unloadable) profile report
+                # "success": true with no trace of the failure anywhere in the
+                # JSON. Emit it here so all three JSON sites -- this one, the
+                # failure path, and `validate` -- agree on the key set.
+                "errors": result.errors,
                 "warnings": result.warnings,
                 "timings": {k: round(v, 3) for k, v in result.timings.items()},
                 # Which reconstruction path ran, and -- on the fallback path --
@@ -384,6 +393,12 @@ def extract(
                 )
             if result.kernel_version:
                 click.echo(f"  Kernel: {result.kernel_version}", err=True)
+            # Same reason as the --json branch above: a written profile can
+            # still carry validation errors, so a terminal user who only ever
+            # sees warnings is told the run was clean when it was not. Errors
+            # first, matching the ordering of the failure path below.
+            for e in result.errors:
+                click.echo(f"  Error: {e}", err=True)
             for w in result.warnings:
                 click.echo(f"  Warning: {w}", err=True)
             total = result.timings.get("total", 0)

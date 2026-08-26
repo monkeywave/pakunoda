@@ -1,6 +1,9 @@
 """Tests for ResearchTypeTable adapter."""
 from __future__ import annotations
 
+from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.generators.isf_generator import ISFGenerator
+from pakunoda.generators.isf_validator import validate_isf
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.research.research_type_table import (
     ResearchTypeTable,
@@ -110,7 +113,14 @@ class TestResearchTypeTable:
         assert members[2].type_id == _BASE_USHORT_ID
         assert members[3].type_id == _BASE_UCHAR_ID
 
-    def test_field_bit_sizes(self) -> None:
+    def test_no_recovered_field_is_a_bitfield(self) -> None:
+        """`bit_size` is BTF_MEMBER_BITFIELD_SIZE, not the member's width.
+
+        A structurally recovered field is a whole aligned slot, never a C
+        bitfield, so every member must carry 0. Passing the width here instead
+        made `ISFGenerator` wrap every recovered member -- pointers included --
+        in an ISF `bitfield` descriptor that schema 6.2.0 rejects.
+        """
         discovered = {
             "test_struct": {
                 "kind": "struct",
@@ -128,13 +138,21 @@ class TestResearchTypeTable:
         }
         table = ResearchTypeTable(discovered)
         members = table[_FIRST_USER_TYPE_ID].members
-        assert members[0].bit_size == 64   # pointer
-        assert members[1].bit_size == 32   # u32
-        assert members[2].bit_size == 16   # u16
-        assert members[3].bit_size == 8    # u8
-        assert members[4].bit_size == 128  # list_head
-        assert members[5].bit_size == 64   # zero
-        assert members[6].bit_size == 0    # unknown
+        assert [m.bit_size for m in members] == [0] * 7
+
+    def test_field_widths_come_from_the_base_type(self) -> None:
+        """The width the removed `_FIELD_BIT_SIZE` table claimed to carry is
+        already on the base type each field references."""
+        discovered = {
+            "test_struct": {
+                "kind": "struct",
+                "size": 32,
+                "fields": {0: "u32", 4: "u16", 6: "u8", 8: "u64"},
+            },
+        }
+        table = ResearchTypeTable(discovered)
+        members = table[_FIRST_USER_TYPE_ID].members
+        assert [table[m.type_id].bits for m in members] == [32, 16, 8, 64]
 
     def test_nullable_pointer_and_string(self) -> None:
         discovered = {
@@ -147,10 +165,10 @@ class TestResearchTypeTable:
         table = ResearchTypeTable(discovered)
         members = table[_FIRST_USER_TYPE_ID].members
         assert members[0].type_id == _BASE_PTR_ID
-        assert members[0].bit_size == 64
+        assert members[0].bit_size == 0
         assert members[0].name == "ptr_0x0000"
         assert members[1].type_id == _BASE_UCHAR_ID
-        assert members[1].bit_size == 8
+        assert members[1].bit_size == 0
         assert members[1].name == "str_0x0008"
 
 
@@ -169,3 +187,51 @@ class TestInferFieldName:
 
     def test_unrecognized_type(self) -> None:
         assert _infer_field_name(0, "bogus") == "field_0x0000"
+
+
+class TestResearchTypeTableProducesLoadableISF:
+    """The research leg's whole point is a profile Volatility can load.
+
+    These reach through `ISFGenerator` on purpose: the defect these pin was
+    invisible at the adapter's own boundary -- a `BTFMember` carrying a width
+    in `bit_size` looks harmless until the emitter reads it as
+    BTF_MEMBER_BITFIELD_SIZE and wraps the member in an ISF `bitfield` that
+    schema 6.2.0 forbids.
+    """
+
+    _DISCOVERED = {
+        "chain_0x1d78_3nodes": {
+            "kind": "struct",
+            "size": 64,
+            "fields": {0: "pointer", 8: "u32", 16: "list_head", 24: "string"},
+        },
+    }
+
+    def _emit(self) -> dict:
+        store = ISFGenerator(
+            ResearchTypeTable(self._DISCOVERED), X86_64Arch()
+        ).generate()
+        return store.to_isf_dict()
+
+    def test_recovered_pointer_is_a_plain_pointer_field(self) -> None:
+        fields = self._emit()["user_types"]["chain_0x1d78_3nodes"]["fields"]
+
+        assert fields["ptr_0x0000"]["type"] == {
+            "kind": "pointer",
+            "subtype": {"kind": "base", "name": "void"},
+        }
+
+    def test_no_recovered_field_is_emitted_as_a_bitfield(self) -> None:
+        fields = self._emit()["user_types"]["chain_0x1d78_3nodes"]["fields"]
+
+        assert [f["type"]["kind"] for f in fields.values()] == [
+            "pointer", "base", "pointer", "base",
+        ]
+
+    def test_emitted_isf_conforms_to_the_schema(self) -> None:
+        """The measured symptom: `data.user_types....type must be valid exactly
+        by one definition (0 matches found)`, which stopped Volatility loading
+        the profile at all."""
+        result = validate_isf(self._emit(), check_schema=True)
+
+        assert result.is_valid, result.errors
