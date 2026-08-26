@@ -76,6 +76,7 @@ STAGE_ORDER = (
     "system_map",
     "isf_generate",
     "isf_validate",
+    "ws8_kallsyms",
     "ws8_structural_recovery",
     "total",
 )

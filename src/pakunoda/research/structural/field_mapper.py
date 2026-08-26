@@ -31,6 +31,36 @@ def _types_compatible(conservation_type: str, field_type: str, field_name: str) 
     return field_type in allowed
 
 
+def extract_conservation_entries(data: Any, path: Path | str) -> list[dict[str, Any]]:
+    """Normalize a conservation document to a list of per-field entry dicts.
+
+    Two shapes are accepted: the document written by
+    ``experiments/train_hmm_models.py`` (``{"struct_name", "scores", "summary"}``,
+    where the entries live under ``scores``) and a bare list of entries.
+
+    This is the one reader of that document. ``experiments/conservation_heatmaps.py``
+    imports it rather than parsing the files a second time, so a future change to the
+    document shape has exactly one place to land. ``path`` is only a label for the
+    warnings -- a file path, or any name identifying the document -- and is never opened.
+    """
+    if isinstance(data, dict):
+        raw = data.get("scores", [])
+    elif isinstance(data, list):
+        raw = data
+    else:
+        logger.warning("Unexpected conservation shape in %s: %s", path, type(data).__name__)
+        return []
+    if not isinstance(raw, list):
+        logger.warning("Conservation entries in %s are not a list", path)
+        return []
+    entries = [entry for entry in raw if isinstance(entry, dict)]
+    if len(entries) != len(raw):
+        logger.warning(
+            "Dropped %d non-dict conservation entries in %s", len(raw) - len(entries), path
+        )
+    return entries
+
+
 class FieldMapper:
     """Map offset-based field placeholders to real names via conservation data."""
 
@@ -39,6 +69,7 @@ class FieldMapper:
         self._cache: dict[str, list[dict[str, Any]]] = {}
 
     def _load_conservation(self, struct_name: str) -> list[dict[str, Any]]:
+        """Return the per-field conservation entries for one struct."""
         if struct_name in self._cache:
             return self._cache[struct_name]
         path = self._conservation_dir / f"{struct_name}_conservation.json"
@@ -47,13 +78,14 @@ class FieldMapper:
             self._cache[struct_name] = []
             return []
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            self._cache[struct_name] = data
-            return data  # type: ignore[no-any-return]
+            entries = extract_conservation_entries(
+                json.loads(path.read_text(encoding="utf-8")), path
+            )
         except (json.JSONDecodeError, OSError) as exc:
             logger.warning("Failed to load %s: %s", path, exc)
-            self._cache[struct_name] = []
-            return []
+            entries = []
+        self._cache[struct_name] = entries
+        return entries
 
     def map_fields(
         self,

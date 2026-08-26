@@ -674,6 +674,8 @@ def _scan_live_kallsyms(
     arch: ArchDefinition | None,
     config: PakunodaConfig,
     result: Any,
+    *,
+    report_sink: list[DeshiftReport] | None = None,
 ) -> tuple[dict[str, int], int]:
     """Scan the dump for live kallsyms and de-shift KASLR.
 
@@ -685,6 +687,14 @@ def _scan_live_kallsyms(
     location (``resolve_init_task_phys``). Either way, without this table that
     rule falls through to the lowest-physical guess and flags a false
     "container_host". Returns ``({}, 0)`` when extraction fails.
+
+    ``report_sink``, when given, also receives the `DeshiftReport` this scan
+    produced -- the same object `apply_report` is fed below. The two-tuple
+    return cannot carry it: the report holds the per-symbol `AddressClass` map
+    and the anomaly list, and a caller that wants to run the pipeline's own
+    layout check over this table needs both. Nothing is appended when the scan
+    finds no kallsyms, which is what lets a caller tell "scanned, found
+    nothing" apart from "found a table with no anomalies".
     """
     banner_hints = [
         sr.offset for sr in result.scan_results
@@ -707,6 +717,8 @@ def _scan_live_kallsyms(
         # anomalies the de-shift found.
         if reports:
             apply_report(result, reports[0], report_anomalies=True)
+            if report_sink is not None:
+                report_sink.extend(reports)
 
         return syms, kaslr_shift
     finally:
@@ -899,6 +911,8 @@ def no_btf_fallback(
     arch: ArchDefinition | None,
     config: PakunodaConfig,
     result: Any,
+    *,
+    kallsyms_sink: list[DeshiftReport] | None = None,
 ) -> dict[str, Any] | None:
     """Fallback when BTF is absent: detect init_task, select profile.
 
@@ -908,6 +922,16 @@ def no_btf_fallback(
     JSON dict.
 
     Returns the selected ISF JSON dict, or None on failure.
+
+    ``kallsyms_sink`` receives the `DeshiftReport` for the symbol table this
+    function scans for below, whether or not a donor profile is found. That
+    matters because *every* return path here can be None while the scan
+    succeeded: the table is a full, de-shifted kallsyms and the caller's next
+    move on a None is WS8 structural recovery, which needs exactly this table
+    and has no other way to obtain it -- before R93 it emitted an ISF with
+    zero symbols, which Volatility cannot load at all. An out-parameter rather
+    than a widened return type because the donor leg works and its callers and
+    tests all depend on the current one-dict return.
     """
     logger.info("No BTF found — attempting no-BTF fallback via profile selection")
 
@@ -921,7 +945,9 @@ def no_btf_fallback(
     # R46/R50 fix, and running it once here is cheaper overall than the
     # second full scan no_btf_best_effort_fallback used to run on its own
     # (see its ``syms``/``kaslr_shift`` parameters below).
-    syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result)
+    syms, kaslr_shift = _scan_live_kallsyms(
+        dump, arch, config, result, report_sink=kallsyms_sink
+    )
 
     # R69: derive a commensurable anchor -- the physical address of the
     # task_struct base itself -- for Rule 3 of

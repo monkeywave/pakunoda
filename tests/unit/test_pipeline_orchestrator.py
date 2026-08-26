@@ -20,6 +20,7 @@ import pytest
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
 from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.deshift import DeshiftReport
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.errors import (
     ArchDetectionError,
@@ -29,6 +30,14 @@ from pakunoda.errors import (
 )
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.pipeline import Pipeline, PipelineResult
+
+# Imported for its side effect of being built. `ResearchTypeTable` subclasses
+# `BTFTypeTable`, and WS8 imports it lazily, inside the recovery -- so the first
+# test that patches `parsers.btf.parser.BTFTypeTable` and reaches that import
+# creates the subclass against the *mock* base, permanently, for the rest of the
+# session. Pinning the class here, before any patch exists, makes the tests
+# below independent of the order they run in.
+from pakunoda.research.research_type_table import ResearchTypeTable  # noqa: F401
 from tests.conftest import banner_result as _banner_result
 from tests.conftest import btf_result as _btf_result
 from tests.conftest import kallsyms_result as _kallsyms_result
@@ -1604,7 +1613,11 @@ class TestExecuteWiring:
         with patch.object(pipeline, "_try_ws8_recovery", return_value=True) as mock_ws8:
             # Make ws8 set the result fields
             def ws8_side_effect(
-                dump: Any, arch: Any, config: Any, result: PipelineResult
+                dump: Any,
+                arch: Any,
+                config: Any,
+                result: PipelineResult,
+                **_kw: Any,
             ) -> bool:
                 result.isf_json = fake_isf
                 result.success = True
@@ -1755,7 +1768,7 @@ class TestExecuteWiring:
         fake_isf: dict[str, Any] = {"base_types": {}, "user_types": {}}
 
         def ws8_side_effect(
-            dump: Any, arch: Any, cfg: Any, res: PipelineResult
+            dump: Any, arch: Any, cfg: Any, res: PipelineResult, **_kw: Any
         ) -> bool:
             res.isf_json = fake_isf
             res.success = True
@@ -2124,8 +2137,18 @@ class TestWs8StructuralRecovery:
         gen_symbols = MockISFGen.call_args.kwargs.get("symbols")
         assert gen_symbols["_stext"] == 0xFFFF_FFFF_8100_0000
         assert gen_symbols["init_task"] == 0xFFFF_FFFF_8200_0000
-        assert gen_symbols["pcpu_hot"] == 0x100
         assert all(value >= 0 for value in gen_symbols.values())
+        # The de-shift itself still leaves `pcpu_hot` at 0x100 -- that is the R3
+        # fix and it is what the two assertions above are really testing. It no
+        # longer reaches the generator, because WS8 now runs the same step 5.9
+        # layout check `_execute` runs, and this fixture carries no kallsyms
+        # type letters, so every symbol classifies as KERNEL_IMAGE and 0x100 is
+        # convicted. That is the intended treatment: a symbol the layout rules
+        # reject is worse inside a profile Volatility can now load than absent
+        # from it. A real per-CPU symbol carries an 'a'/'A' letter and is
+        # classified PERCPU, so it is not convicted on any real dump.
+        assert "pcpu_hot" not in gen_symbols
+        assert any("symbol_dropped: pcpu_hot" in w for w in result.warnings)
         # This site had no layout reporting at all before R3.
         assert any("layout anomaly" in w for w in result.warnings)
         assert result.metadata["kallsyms_base_frame"] is not None
@@ -2167,3 +2190,361 @@ class TestWs8StructuralRecovery:
         assert len(captured_contexts) == 1
         ctx = captured_contexts[0]
         assert "pointer_oracle" in ctx.prior_research
+
+
+# ---------------------------------------------------------------------------
+# WS8 symbol table
+#
+# The leg used to read symbols only from a `kallsyms` ScanResult, which no WS8
+# entry point can ever have produced -- step 5 runs downstream of both of them.
+# It therefore emitted an ISF with zero symbols, which is not a thin profile but
+# an unloadable one: without `init_task`, Volatility automagic cannot build a
+# layer and every plugin fails its requirements check before it starts.
+# ---------------------------------------------------------------------------
+
+
+def _deshift_report(
+    symbols: dict[str, int],
+    *,
+    anomalies: tuple[Any, ...] = (),
+) -> DeshiftReport:
+    """A `DeshiftReport` shaped like the one `profile_selector` hands over."""
+    return DeshiftReport(
+        symbols=dict(symbols),
+        kaslr_shift=0x1A80_0000,
+        kimage_vaddr=0xFFFF_FFFF_8100_0000,
+        base_frame="relative",
+        base_strategy="stored_relative_base",
+        warnings=(),
+        anomalies=anomalies,
+    )
+
+
+def _ws8_research_mocks(
+    MockRunResearch: MagicMock,
+    MockLabeler: MagicMock,
+    MockMapper: MagicMock,
+) -> None:
+    """Stage the structural half of WS8 so a test can be about the symbols.
+
+    The recovered type is named the way WS8 really names them -- an anonymous
+    chain, not a `task_struct` -- because that is the regime this leg emits in
+    and the reason `init_task` will be typed ``void`` in the profile.
+    """
+    from pakunoda.research.base import ResearchResult
+
+    types = {"chain_0x0018_3nodes": {"size": 4096, "fields": {}}}
+    MockRunResearch.return_value = [
+        ResearchResult(
+            algorithm_name="field_prober",
+            confidence=0.7,
+            evidence=(),
+            discovered_types=types,
+        )
+    ]
+    MockLabeler.return_value.label.return_value = types
+    MockMapper.return_value.map_fields.return_value = (types, {})
+
+
+class TestWs8SymbolTable:
+    """WS8 emits the kallsyms table an earlier stage already recovered."""
+
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.research.structural.field_mapper.FieldMapper")
+    @patch("pakunoda.research.structural.type_labeler.TypeLabeler")
+    @patch("pakunoda.research.runner.run_research")
+    def test_a_handed_over_table_reaches_the_generator_unchanged(
+        self,
+        MockRunResearch: MagicMock,
+        MockLabeler: MagicMock,
+        MockMapper: MagicMock,
+        MockISFGen: MagicMock,
+    ) -> None:
+        """The emitted addresses are exactly the ones the scan reported.
+
+        The report arrives already de-shifted, so nothing here may shift it
+        again: a profile that now loads carrying re-shifted addresses is a worse
+        failure than the empty one it replaces.
+        """
+        _ws8_research_mocks(MockRunResearch, MockLabeler, MockMapper)
+        MockISFGen.return_value.generate.return_value = _mock_type_store()
+
+        recovered = {
+            "_stext": 0xFFFF_FFFF_8100_0000,
+            "init_task": 0xFFFF_FFFF_8200_0000,
+            "linux_banner": 0xFFFF_FFFF_8400_0000,
+        }
+        result = PipelineResult()
+        isf = Pipeline()._ws8_structural_recovery(
+            _mock_dump_context(),
+            X86_64,
+            PakunodaConfig(
+                arch="x86_64", research_algorithms=frozenset({"field_prober"})
+            ),
+            result,
+            kallsyms_sink=[_deshift_report(recovered)],
+        )
+
+        assert isf is not None
+        emitted = MockISFGen.call_args.kwargs["symbols"]
+        for name, address in recovered.items():
+            assert emitted[name] == address
+
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.research.structural.field_mapper.FieldMapper")
+    @patch("pakunoda.research.structural.type_labeler.TypeLabeler")
+    @patch("pakunoda.research.runner.run_research")
+    def test_a_ws8_profile_carries_init_task(
+        self,
+        MockRunResearch: MagicMock,
+        MockLabeler: MagicMock,
+        MockMapper: MagicMock,
+        MockISFGen: MagicMock,
+    ) -> None:
+        """Without it Volatility cannot build a layer, let alone list processes.
+
+        The type will be ``void`` until the labeler names a real `task_struct`,
+        and that is the point: the profile becomes loadable, and its type
+        coverage becomes the measured variable rather than a blocker.
+        """
+        _ws8_research_mocks(MockRunResearch, MockLabeler, MockMapper)
+        MockISFGen.return_value.generate.return_value = _mock_type_store()
+
+        Pipeline()._ws8_structural_recovery(
+            _mock_dump_context(),
+            X86_64,
+            PakunodaConfig(
+                arch="x86_64", research_algorithms=frozenset({"field_prober"})
+            ),
+            PipelineResult(),
+            kallsyms_sink=[_deshift_report({
+                "_stext": 0xFFFF_FFFF_8100_0000,
+                "init_task": 0xFFFF_FFFF_8200_0000,
+            })],
+        )
+
+        assert "init_task" in MockISFGen.call_args.kwargs["symbols"]
+
+    @patch("pakunoda.pipeline.VMCoreinfoScanner")
+    def test_x86_64_gets_swapper_pg_dir_from_init_top_pgt(
+        self, MockVmcoreinfo: MagicMock
+    ) -> None:
+        """The alias is what gives Volatility's page-table walker its DTB.
+
+        ``#define swapper_pg_dir init_top_pgt`` emits no kallsyms entry at any
+        config, so no scan can ever find the name and only this aliasing pass
+        can supply it. The BTF path has always run it; WS8 now does too.
+        """
+        MockVmcoreinfo.return_value.can_run.return_value = False
+        result = PipelineResult()
+        symbols = Pipeline()._ws8_symbol_table(
+            _mock_dump_context(),
+            X86_64,
+            PakunodaConfig(arch="x86_64"),
+            result,
+            [_deshift_report({
+                "_stext": 0xFFFF_FFFF_8100_0000,
+                "init_top_pgt": 0xFFFF_FFFF_8300_0000,
+            })],
+        )
+
+        assert symbols["swapper_pg_dir"] == 0xFFFF_FFFF_8300_0000
+        assert result.metadata["symbol_aliases"]["swapper_pg_dir"] == "init_top_pgt"
+
+    @patch("pakunoda.pipeline.VMCoreinfoScanner")
+    def test_an_anomaly_already_reported_is_not_warned_about_twice(
+        self, MockVmcoreinfo: MagicMock
+    ) -> None:
+        """`profile_selector` reports as it de-shifts; the layout check knows."""
+        from pakunoda.core.symbol_invariants import AddressClass, SymbolAnomaly
+
+        MockVmcoreinfo.return_value.can_run.return_value = False
+        anomaly = SymbolAnomaly(
+            symbol="bogus",
+            address=0x100,
+            reason="not a kernel virtual address",
+            address_class=AddressClass.KERNEL_IMAGE,
+        )
+        result = PipelineResult()
+        symbols = Pipeline()._ws8_symbol_table(
+            _mock_dump_context(),
+            X86_64,
+            PakunodaConfig(arch="x86_64"),
+            result,
+            [_deshift_report(
+                {"_stext": 0xFFFF_FFFF_8100_0000, "bogus": 0x100},
+                anomalies=(anomaly,),
+            )],
+        )
+
+        # Convicted and removed, but the anomaly itself is reported once -- by
+        # whoever de-shifted it -- not again here.
+        assert "bogus" not in symbols
+        assert not [w for w in result.warnings if "layout anomaly" in w]
+        assert any("symbol_dropped: bogus" in w for w in result.warnings)
+
+    def test_no_kallsyms_at_all_is_said_out_loud(self) -> None:
+        """The honest empty case stays honest, and now explains itself."""
+        result = PipelineResult()
+        symbols = Pipeline()._ws8_symbol_table(
+            _mock_dump_context(),
+            X86_64,
+            PakunodaConfig(arch="x86_64"),
+            result,
+            [],
+        )
+
+        assert symbols == {}
+        assert any("no kallsyms symbols recovered" in w for w in result.warnings)
+
+
+class TestWs8KallsymsWiring:
+    """Both WS8 entry points sit upstream of step 5, and are fed accordingly."""
+
+    @patch("pakunoda.pipeline.no_btf_fallback")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_the_donor_attempts_kallsyms_scan_reaches_ws8(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockNoBtfFallback: MagicMock,
+    ) -> None:
+        """The table `no_btf_fallback` recovers survives its returning None.
+
+        This is the whole defect: a full, de-shifted kallsyms was recovered
+        during the donor attempt and then dropped on the floor metres from the
+        code that needed it.
+        """
+        MockDump.return_value = _mock_dump_context()
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = []
+
+        report = _deshift_report({"init_task": 0xFFFF_FFFF_8200_0000})
+
+        def _fallback(*_args: Any, **kwargs: Any) -> None:
+            kwargs["kallsyms_sink"].append(report)
+            return None
+
+        MockNoBtfFallback.side_effect = _fallback
+
+        seen: list[Any] = []
+        with patch.object(Pipeline, "_ws8_structural_recovery") as ws8:
+            ws8.side_effect = lambda *a, **kw: seen.append(kw.get("kallsyms_sink"))
+            Pipeline().run(
+                Path("/fake/dump.raw"),
+                PakunodaConfig(
+                    arch="x86_64", research_algorithms=frozenset({"field_prober"})
+                ),
+            )
+
+        assert seen == [[report]]
+
+    @patch("pakunoda.pipeline.no_btf_fallback")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_a_failed_donor_scan_is_not_repeated(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockNoBtfFallback: MagicMock,
+    ) -> None:
+        """An empty sink means "scanned, found nothing", not "not scanned".
+
+        Re-running the single most expensive step in the pipeline cannot change
+        that answer, and one measured failing scan cost 256 s.
+        """
+        MockDump.return_value = _mock_dump_context()
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = []
+        MockNoBtfFallback.return_value = None
+
+        seen: list[Any] = []
+        with patch.object(Pipeline, "_ws8_structural_recovery") as ws8:
+            ws8.side_effect = lambda *a, **kw: seen.append(kw.get("kallsyms_sink"))
+            Pipeline().run(
+                Path("/fake/dump.raw"),
+                PakunodaConfig(
+                    arch="x86_64", research_algorithms=frozenset({"field_prober"})
+                ),
+            )
+
+        # An empty list, not None: "the scan ran and found nothing" is the fact
+        # that stops WS8 running it again. None would mean "nobody scanned".
+        assert seen == [[]]
+
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_the_corrupt_btf_branch_scans_for_itself(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockBTFParser: MagicMock,
+    ) -> None:
+        """Nothing has scanned on that branch, so WS8 pays for the scan itself.
+
+        The BTF offsets go in as hints even though the blob failed to parse: a
+        blob that will not parse still sits in .rodata, which is a far stronger
+        anchor on ARM64 than a page-cached banner copy.
+        """
+        MockDump.return_value = _mock_dump_context()
+        MockBannerScanner.return_value.scan.return_value = [_banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = [_btf_result()]
+        MockBTFParser.return_value.parse.side_effect = ParseError("corrupt")
+
+        seen: list[Any] = []
+        with (
+            patch("pakunoda.pipeline.extract_and_deshift_kallsyms") as scan,
+            patch.object(Pipeline, "_ws8_structural_recovery") as ws8,
+        ):
+            ws8.side_effect = lambda *a, **kw: seen.append(kw.get("kallsyms_sink"))
+            Pipeline().run(
+                Path("/fake/dump.raw"),
+                PakunodaConfig(
+                    arch="x86_64", research_algorithms=frozenset({"field_prober"})
+                ),
+            )
+
+        assert seen == [None]
+        # Deferred: the leg only pays for the scan once it knows it has types,
+        # and `_ws8_structural_recovery` is stubbed out here, so nothing scanned.
+        scan.assert_not_called()
+
+    def test_a_self_scan_anchors_on_the_unparseable_btf_blobs(self) -> None:
+        """A blob that will not parse is still a blob at a known .rodata offset.
+
+        On ARM64 with full physical KASLR that beats every banner copy in the
+        dump, so the offsets go in as hints even though the parse failed.
+        """
+        result = PipelineResult()
+        result.scan_results.extend([_banner_result(), _btf_result()])
+
+        with patch("pakunoda.pipeline.extract_and_deshift_kallsyms") as scan:
+            scan.return_value = ({}, 0)
+            Pipeline()._ws8_symbol_table(
+                _mock_dump_context(),
+                X86_64,
+                PakunodaConfig(arch="x86_64"),
+                result,
+                None,
+            )
+
+        scan.assert_called_once()
+        assert scan.call_args.args[3] == [_banner_result().offset]
+        assert scan.call_args.args[4] == [_btf_result().offset]

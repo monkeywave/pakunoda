@@ -47,6 +47,7 @@ from pakunoda.core.constants import (
     producer_metadata,
 )
 from pakunoda.core.deshift import (
+    DeshiftReport,
     apply_report,
     base_provenance,
     deshift_and_report,
@@ -79,6 +80,7 @@ from pakunoda.profile_selector import (
     ISF_CACHE_DIR,
     PROFILE_SELECTION_TIER_KEY,
     SELECTION_TIER_UNKNOWN,
+    extract_and_deshift_kallsyms,
     no_btf_fallback,
 )
 from pakunoda.recovery.system_map import (
@@ -610,8 +612,20 @@ class Pipeline:
                 logger.info("BTF scanning skipped (--no-btf mode)")
 
             if not btf_results:
-                # No-BTF fallback: try profile selection via struct detection
-                isf_json = no_btf_fallback(dump, arch, config, result)
+                # No-BTF fallback: try profile selection via struct detection.
+                # The sink collects the kallsyms table the donor attempt scans
+                # for. It is filled whether or not a donor is found, and that
+                # is the point: when `no_btf_fallback` returns None the next
+                # move is WS8, which sits upstream of step 5 and so has no
+                # other way to obtain a symbol table. Before this it dropped a
+                # fully recovered, de-shifted kallsyms on the floor metres from
+                # the code that needed it, and emitted an ISF with no symbols
+                # at all -- which Volatility cannot load, since without
+                # `init_task` automagic cannot even build a layer.
+                ks_reports: list[DeshiftReport] = []
+                isf_json = no_btf_fallback(
+                    dump, arch, config, result, kallsyms_sink=ks_reports
+                )
                 if isf_json is not None:
                     # Stamp before validating, so the dict that gets checked is
                     # byte-for-byte the dict that gets emitted.
@@ -639,7 +653,13 @@ class Pipeline:
                     result.isf_json = isf_json
                     result.success = True
                     return
-                if self._try_ws8_recovery(dump, arch, config, result):
+                # The sink goes across as-is, empty or not: an empty one here
+                # means the scan above ran and found nothing, which is a
+                # different fact from "nobody has scanned" and must not be
+                # answered by re-running the most expensive step in the run.
+                if self._try_ws8_recovery(
+                    dump, arch, config, result, kallsyms_sink=ks_reports,
+                ):
                     return
                 # State what was observed, not a cause nothing measured.
                 # "The kernel may not have CONFIG_DEBUG_INFO_BTF=y" was
@@ -733,6 +753,11 @@ class Pipeline:
                             break
 
                 if btf_table is None:
+                    # Nothing has scanned for kallsyms on this branch -- step 5
+                    # is downstream of it -- so WS8 does it here rather than
+                    # emit a symbol-less profile, which is what the no-BTF
+                    # branch used to do. Treated the same way for the same
+                    # reason; it just has to pay for the scan itself.
                     if self._try_ws8_recovery(dump, arch, config, result):
                         return
                     result.errors.append(
@@ -1212,34 +1237,11 @@ class Pipeline:
             aliased.update(_apply_symbol_aliases(symbols, arch))
 
             # Step 5.9: Check the assembled table against the layout each
-            # symbol's own class implies. A uniform base error is invisible from
-            # inside the profile, but an address in the linear map is not: it
-            # means a recovery path returned a heap object instead of a static
-            # symbol. Asking that question of every symbol alike is what flagged
-            # a few hundred correct per-CPU offsets on x86_64; the classes
-            # accumulated above are what make the question specific enough to
-            # act on.
+            # symbol's own class implies, and drop what it convicts.
             assert arch is not None
-            anomalies = find_layout_anomalies(
-                symbols,
-                arch,
-                classes=symbol_classes,
-                physical_ranges=tuple(dump.format.physical_ranges()),
+            symbols = self._check_and_omit_layout_anomalies(
+                result, dump, arch, symbols, classes=symbol_classes,
             )
-            for warning in format_anomaly_warnings(anomalies):
-                result.warnings.append(warning)
-                logger.warning("%s", warning)
-
-            # Omit rather than emit. This is the last point at which the whole
-            # symbol table and the architecture exist together, and every
-            # recovery has already had its turn, so a symbol still violating its
-            # class's range here is one that nothing replaced. Anomalies with no
-            # class are reported above and kept: "one of these two sources is
-            # wrong" does not say which, and is no grounds for deleting either.
-            symbols, dropped = omit_anomalous_symbols(symbols, anomalies)
-            for warning in format_drop_warnings(dropped):
-                result.warnings.append(warning)
-                logger.warning("%s", warning)
 
             # Step 6: Generate ISF (arch guaranteed non-None by _discovery_wave)
             t0 = time.monotonic()
@@ -1645,6 +1647,57 @@ class Pipeline:
             f"to {closest.offset:#x} (closer to .rodata anchors)"
         )
 
+    @staticmethod
+    def _check_and_omit_layout_anomalies(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        symbols: dict[str, int],
+        *,
+        classes: Mapping[str, AddressClass],
+        already_reported: frozenset[str] = frozenset(),
+    ) -> dict[str, int]:
+        """Judge every symbol against its own class's layout; drop the convicted.
+
+        A uniform base error is invisible from inside the profile, but an
+        address in the linear map is not: it means a recovery path returned a
+        heap object instead of a static symbol. Asking that question of every
+        symbol alike is what flagged a few hundred correct per-CPU offsets on
+        x86_64; the per-symbol classes are what make the question specific
+        enough to act on.
+
+        Omit rather than emit. Callers must run this after every recovery has
+        had its turn, so that "still violating" means "nothing replaced it"
+        rather than "not recovered yet". Anomalies with no class are reported
+        and kept: "one of these two sources is wrong" does not say which, and is
+        no grounds for deleting either.
+
+        *already_reported* names the symbols whose anomaly an earlier
+        `apply_report(..., report_anomalies=True)` has already turned into a
+        warning. The WS8 leg is such a caller -- its kallsyms table arrives from
+        `profile_selector`, which reports as it de-shifts -- and without this
+        the same anomaly would be warned about twice in one run. Drop warnings
+        are never suppressed: a symbol being *removed* is new information that
+        whoever reported the anomaly did not have.
+        """
+        anomalies = find_layout_anomalies(
+            symbols,
+            arch,
+            classes=classes,
+            physical_ranges=tuple(dump.format.physical_ranges()),
+        )
+        for warning in format_anomaly_warnings(
+            tuple(a for a in anomalies if a.symbol not in already_reported)
+        ):
+            result.warnings.append(warning)
+            logger.warning("%s", warning)
+
+        kept, dropped = omit_anomalous_symbols(symbols, anomalies)
+        for warning in format_drop_warnings(dropped):
+            result.warnings.append(warning)
+            logger.warning("%s", warning)
+        return kept
+
     # ------------------------------------------------------------------
     # WS8: Structural type recovery (last-resort fallback)
     # ------------------------------------------------------------------
@@ -1655,11 +1708,27 @@ class Pipeline:
         arch: ArchDefinition | None,
         config: PakunodaConfig,
         result: PipelineResult,
+        *,
+        kallsyms_sink: list[DeshiftReport] | None = None,
     ) -> bool:
-        """Attempt WS8 structural recovery; return True if successful."""
+        """Attempt WS8 structural recovery; return True if successful.
+
+        *kallsyms_sink* is the same sink `no_btf_fallback` fills, and its three
+        states are what the two WS8 entry points need to say. `None` means
+        nobody has scanned -- the corrupt-BTF branch, which sits upstream of
+        step 5 like its sibling but has no donor attempt in front of it -- so
+        the leg scans for itself, lazily, once it knows it recovered types. An
+        empty list means a scan already ran and found nothing, and repeating the
+        run's single most expensive step cannot change that answer. A filled
+        list is the recovered table. Encoding all three in one list beats a
+        report plus a "did anyone scan?" boolean, which has two meaningless
+        states, and it reuses the sink this leg already threads.
+        """
         if not config.research_enabled or arch is None:
             return False
-        isf_json = self._ws8_structural_recovery(dump, arch, config, result)
+        isf_json = self._ws8_structural_recovery(
+            dump, arch, config, result, kallsyms_sink=kallsyms_sink
+        )
         if isf_json is not None:
             # Structural recovery borrows no donor: it is a reconstruction.
             stamp_reconstructed_provenance(isf_json)
@@ -1677,12 +1746,189 @@ class Pipeline:
             return True
         return False
 
+    @staticmethod
+    def _scan_kallsyms_for_ws8(
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        result: PipelineResult,
+    ) -> DeshiftReport | None:
+        """Run, for a WS8 entry point, the kallsyms scan step 5 would have run.
+
+        Both WS8 entry points sit upstream of step 5, so on the corrupt-BTF
+        branch no kallsyms scan has happened at all. The banner hints are the
+        ones step 5 uses. The BTF offsets are worth passing too and are
+        available precisely on this branch: a BTF blob that failed to *parse* is
+        still a blob at a known offset, and on ARM64 with full physical KASLR it
+        is a far stronger .rodata anchor than a page-cached banner copy.
+
+        The `except Exception` is deliberately as broad as its sibling in
+        `profile_selector._scan_live_kallsyms`, and for the same reason: this is
+        a last-resort leg, and a scanner that raises must degrade it to "no
+        symbols" rather than abort the run that was already the fallback.
+        """
+        reports: list[DeshiftReport] = []
+        t0 = time.monotonic()
+        try:
+            extract_and_deshift_kallsyms(
+                dump,
+                arch,
+                config,
+                [
+                    sr.offset for sr in result.scan_results
+                    if sr.scanner_name == "linux_banner"
+                ],
+                [
+                    sr.offset for sr in result.scan_results
+                    if sr.scanner_name == "btf"
+                ],
+                kernel_version=result.kernel_version or "",
+                report_sink=reports,
+            )
+        except Exception as exc:  # noqa: BLE001 - see docstring
+            result.warnings.append(f"WS8 kallsyms scan failed: {exc}")
+            logger.warning("WS8 kallsyms scan failed: %s", exc)
+            return None
+        finally:
+            result.timings["ws8_kallsyms"] = time.monotonic() - t0
+
+        if not reports:
+            return None
+        # Flag off, per `apply_report`'s own rule: this report's symbols are a
+        # subset of the table `_ws8_symbol_table` hands to
+        # `_check_and_omit_layout_anomalies`, so the anomalies are reported
+        # there, once, and against the merged and aliased table rather than
+        # this pre-merge one. An anomaly vmcoreinfo goes on to repair is then
+        # not reported at all, which is the right answer.
+        apply_report(result, reports[0])
+        return reports[0]
+
+    @staticmethod
+    def _ws8_kallsyms_from_scan_results(
+        result: PipelineResult, arch: ArchDefinition
+    ) -> DeshiftReport | None:
+        """De-shift a kallsyms `ScanResult` already sitting in *result*, if any.
+
+        No WS8 entry point can have produced one -- step 5 is downstream of both
+        -- so this serves a caller that drove the pipeline differently. Kept
+        because a table already in hand beats no table: this is where WS8's
+        symbols used to come from, exclusively, which is why it emitted none.
+        Anomalies are left for `_check_and_omit_layout_anomalies`, for the
+        reason given in `_scan_kallsyms_for_ws8`.
+        """
+        first = next(
+            (sr for sr in result.scan_results if sr.scanner_name == "kallsyms"),
+            None,
+        )
+        if first is None:
+            return None
+        syms = first.metadata.get("symbols", {})
+        if not isinstance(syms, dict) or not syms:
+            return None
+        report = deshift_and_report(syms, arch, first.metadata)
+        apply_report(result, report)
+        return report
+
+    def _ws8_symbol_table(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        result: PipelineResult,
+        kallsyms_sink: list[DeshiftReport] | None,
+    ) -> dict[str, int]:
+        """The symbol table WS8 emits, post-processed the way any other one is.
+
+        WS8 used to read symbols only from a `kallsyms` `ScanResult`, which no
+        WS8 entry point can ever have produced, so the leg emitted an ISF with
+        zero symbols. That is not a thin profile, it is an unloadable one:
+        without `init_task` Volatility automagic cannot build a layer, and a
+        real run fails before any plugin sees the profile. The table does exist
+        by then -- on the no-BTF branch `no_btf_fallback` recovers a full,
+        de-shifted kallsyms during the donor attempt -- and now reaches here.
+
+        What is applied and what is not matters more here than anywhere else in
+        the pipeline, because a wrong address in a profile that now *loads* is a
+        worse failure than the honest emptiness it replaces.
+
+        Applied: the KASLR de-shift and its anomaly report (both already done by
+        whoever produced *kallsyms*); `_apply_symbol_aliases`, once before the
+        vmcoreinfo merge and once after, exactly as `_execute` does it, which is
+        what supplies x86_64's `swapper_pg_dir` from `init_top_pgt` and so gives
+        the page-table walker its DTB; the vmcoreinfo merge itself, gap-filling
+        only, whose real product is the layout facts a symbol table cannot
+        express; and the step 5.9 layout check with its omissions, over the same
+        classes read off the same kallsyms type letters.
+
+        Not applied, each for a reason about correctness rather than cost.
+        `synthesize_init_task_va`, `synthesize_data_symbols` and
+        `compute_banner_va` all follow pointers using `task_struct` field
+        offsets read out of a real type table, and WS8's type table is precisely
+        the one with no `task_struct`: its types are anonymous
+        ``chain_0x<off>_<n>nodes`` entries whose fields are named
+        ``ptr_0x0018``. Run against that they would either abstain or, worse,
+        read the wrong offsets and produce a confidently wrong address.
+        `_merge_page_cache_system_map` is skipped as well: it is the lowest of
+        the symbol-filling tiers, its only unique contribution is names the
+        tiers above cannot supply, and it costs a full-dump scan on exactly the
+        runs that have already spent one. Its absence costs names, never
+        correctness.
+        """
+        # Deliberately the last thing WS8 does, and the reason the scan is
+        # deferred all the way down here rather than run in `_try_ws8_recovery`:
+        # `_ws8_structural_recovery` has two early exits above this call, and on
+        # a branch where nothing has scanned yet an eager scan would pay for a
+        # full-dump pass and then discard it on the leg most likely to abstain.
+        # `already_reported` has to name what was actually warned about, not
+        # what the report merely contains. The two paths this method scans for
+        # itself leave `apply_report`'s flag off, so their anomalies are still
+        # unreported here and the layout check below must report them. Only the
+        # sink arrives pre-reported: `profile_selector._scan_live_kallsyms`
+        # warns as it de-shifts, unconditionally, because on the donor-success
+        # leg no layout check runs afterwards and it cannot know which leg it
+        # is feeding.
+        already_reported: frozenset[str] = frozenset()
+        if kallsyms_sink is None:
+            kallsyms = self._ws8_kallsyms_from_scan_results(result, arch)
+            if kallsyms is None:
+                kallsyms = self._scan_kallsyms_for_ws8(dump, arch, config, result)
+        else:
+            kallsyms = kallsyms_sink[0] if kallsyms_sink else None
+            if kallsyms is not None:
+                already_reported = frozenset(a.symbol for a in kallsyms.anomalies)
+        if kallsyms is None or not kallsyms.symbols:
+            result.warnings.append(
+                "WS8: no kallsyms symbols recovered, so the emitted profile "
+                "carries no symbol table and Volatility will not load it."
+            )
+            return {}
+
+        symbols = dict(kallsyms.symbols)
+        aliased = _apply_symbol_aliases(symbols, arch)
+        self._merge_vmcoreinfo(
+            result, dump, arch, config, symbols, aliases=aliased
+        )
+        # Second pass, for the reason `_execute` runs one: the note can supply
+        # `init_top_pgt` where kallsyms had none, and nothing but this aliasing
+        # can ever supply `swapper_pg_dir`, which is a `#define` and emits no
+        # symbol at any config.
+        aliased.update(_apply_symbol_aliases(symbols, arch))
+        result.metadata[SYMBOL_ALIASES_KEY] = aliased
+
+        return self._check_and_omit_layout_anomalies(
+            result, dump, arch, symbols,
+            classes=kallsyms.symbol_classes,
+            already_reported=already_reported,
+        )
+
     def _ws8_structural_recovery(
         self,
         dump: MemoryDump,
         arch: ArchDefinition,
         config: PakunodaConfig,
         result: PipelineResult,
+        *,
+        kallsyms_sink: list[DeshiftReport] | None = None,
     ) -> dict[str, Any] | None:
         """Reconstruct types structurally when both BTF and profile fail.
 
@@ -1742,21 +1988,9 @@ class Pipeline:
             result.timings["ws8_structural_recovery"] = time.monotonic() - t0
             return None
 
-        # Extract kallsyms if available from earlier scan results.
-        symbols: dict[str, int] | None = None
-        for sr in result.scan_results:
-            if sr.scanner_name == "kallsyms":
-                syms = sr.metadata.get("symbols", {})
-                if isinstance(syms, dict) and syms:
-                    symbols = syms
-                    if arch is not None:
-                        # Unlike `_execute`, this path feeds the generator
-                        # directly with no later layout check, so it reports its
-                        # own anomalies rather than relying on step 5.9.
-                        report = deshift_and_report(symbols, arch, sr.metadata)
-                        apply_report(result, report, report_anomalies=True)
-                        symbols = report.symbols
-                    break
+        symbols = self._ws8_symbol_table(
+            dump, arch, config, result, kallsyms_sink
+        )
 
         generator = ISFGenerator(
             btf_table=rtt,
@@ -1768,15 +2002,21 @@ class Pipeline:
         type_store = generator.generate()
         isf_dict = type_store.to_isf_dict()
 
+        # Whole-leg, and it now nests `vmcoreinfo` and -- on the corrupt-BTF
+        # branch -- `ws8_kallsyms`, both of which record their own key. A reader
+        # summing `STAGE_ORDER` must not add those to this one, the way `total`
+        # already must not be added to anything. Note also that the same
+        # kallsyms scan is booked under `no_btf_live_kallsyms` on the no-BTF
+        # branch, because there it is the donor attempt that pays for it.
         result.timings["ws8_structural_recovery"] = time.monotonic() - t0
         result.metadata["ws8_recovery"] = True
         result.warnings.append(
-            f"WS8: Structural recovery produced {len(rtt.structs)} types. "
-            "Layouts are approximate."
+            f"WS8: Structural recovery produced {len(rtt.structs)} types and "
+            f"{len(symbols)} symbols. Layouts are approximate."
         )
         logger.info(
-            "WS8: structural recovery produced %d types in %.1fs",
-            len(rtt.structs), time.monotonic() - t0,
+            "WS8: structural recovery produced %d types and %d symbols in %.1fs",
+            len(rtt.structs), len(symbols), time.monotonic() - t0,
         )
         return isf_dict
 

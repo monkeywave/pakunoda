@@ -588,6 +588,59 @@ class TestNoBtfFallback:
         # Banner should be stamped
         assert "constant_data" in isf["symbols"]["linux_banner"]
 
+    def test_the_kallsyms_sink_leaves_the_donor_leg_alone(self) -> None:
+        """Adding the sink must not change what the donor leg returns.
+
+        The sink exists so WS8 can have the table this scan recovers even when
+        this function returns None. That is an addition; the donor leg works
+        (measured: 90/90 processes on the Debian dump, 101 on CentOS 7) and
+        must keep behaving identically with the sink attached.
+        """
+        profile = _profile("5.4.0-42-generic")
+        fake_isf: dict[str, Any] = {
+            "symbols": {"linux_banner": {"address": 1}}, "user_types": {},
+        }
+        report = DeshiftReport(
+            symbols={"init_task": 0xFFFF_FFFF_8200_0000},
+            kaslr_shift=0,
+            kimage_vaddr=None,
+            base_frame="link",
+            base_strategy="link_base",
+            warnings=(),
+            anomalies=(),
+        )
+
+        def _run(sink: list[DeshiftReport] | None) -> dict[str, Any] | None:
+            result = _StubResult(
+                kernel_version="5.4.0-42-generic",
+                banner_bytes=b"Linux version 5.4.0\n\x00",
+                scan_results=[],
+            )
+            with (
+                patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
+                patch("pakunoda.profile_selector.select_profile_from_manifest", return_value=profile),
+                patch("pakunoda.profile_selector.load_profile_isf", return_value=dict(fake_isf)),
+                patch("pakunoda.profile_selector.extract_and_deshift_kallsyms") as scan,
+            ):
+                def _scan(*_a: Any, **kw: Any) -> tuple[dict[str, int], int]:
+                    if kw.get("report_sink") is not None:
+                        kw["report_sink"].append(report)
+                    return dict(report.symbols), 0
+
+                scan.side_effect = _scan
+                return no_btf_fallback(
+                    MagicMock(), MagicMock(), PakunodaConfig(), result,
+                    kallsyms_sink=sink,
+                )
+
+        sink: list[DeshiftReport] = []
+        with_sink = _run(sink)
+        without_sink = _run(None)
+
+        assert with_sink == without_sink
+        assert with_sink is not None
+        assert sink == [report]
+
     def test_returns_none_when_profile_isf_load_fails(self) -> None:
         dump = MagicMock()
         arch = MagicMock()

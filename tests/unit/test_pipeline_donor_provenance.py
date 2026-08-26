@@ -437,7 +437,11 @@ class TestPipelineWiring:
         MockBTFScanner.return_value.scan.return_value = []
 
         def _fallback(
-            _dump: Any, _arch: Any, _config: Any, result: PipelineResult
+            _dump: Any,
+            _arch: Any,
+            _config: Any,
+            result: PipelineResult,
+            **_kw: Any,
         ) -> dict[str, Any]:
             result.metadata["profile_selected"] = DONOR_FILENAME
             result.metadata["profile_version"] = "3.10.0-1160.el7.x86_64"
