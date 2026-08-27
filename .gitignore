@@ -288,3 +288,8 @@ experiments/plugin_coverage_results/*/
 # number the paper's correctness claim rests on -- a disputed 148/160
 # was already lost once to /tmp.
 !experiments/plugin_coverage_results/gate_a5b_2026-08-03/
+
+# Revised paper workspace (v1). Untracked on purpose: it holds the
+# post-audit rewrite plus its regenerated results, and `paper/` stays the
+# frozen v0 reference so every change is diffable against it.
+/paper_v1/

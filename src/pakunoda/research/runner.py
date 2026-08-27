@@ -80,7 +80,11 @@ def _ensure_registry() -> None:
         pass
     # Phase R4
     try:
-        from pakunoda.research.hmm.profile_hmm import ProfileHMM
+        # Quarantined to attic/ (2026-08-27): the search half of the profile-HMM
+        # apparatus is retained but no longer shipped. See attic/README.md.
+        from pakunoda.research.hmm.profile_hmm import (  # type: ignore[import-not-found]
+            ProfileHMM,
+        )
         _ALGORITHM_CLASSES["profile_hmm"] = ProfileHMM
     except ImportError:
         pass
