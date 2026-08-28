@@ -1,0 +1,575 @@
+"""Tests for recovering the ``modules`` list head by carving ``struct module``.
+
+The recovery does the same job as the BTF-driven twin in ``data_symbols`` but
+without BTF: the ``struct module`` head-region offsets come from a versioned
+layout table, and the sentinel is identified as the one ring member that lands
+in the kernel-image VA window rather than in vmalloc.  Two properties carry the
+weight, and each has its own test class below.
+
+First, correctness of discrimination: the head is the image-window pointer, the
+modules themselves are in vmalloc, and only a ring that closes as a
+doubly-linked list of readable ``struct module`` objects confirms a head.
+Second, the abstention discipline: without translation for the vmalloc ring the
+recovery declines with a named refusal rather than emitting a guessed address,
+and it separates "nothing could be read" from "everything was read and
+rejected" the way the rest of the package does.
+
+The layout offsets in every fixture are DELIBERATELY not the ones any real
+kernel uses, so a hardcoded literal in the implementation is a test failure
+rather than a coincidence, and a second differently-shaped layout is exercised
+too.  The physical candidate scan needs real bytes, so a ``_FakeDump`` backed by
+sparse segments stands in for the image; the ring walk needs only translation
+and pointer reads, so those enter through injected dict-backed callables.
+"""
+
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass
+
+import pytest
+
+from pakunoda.arch.aarch64 import AArch64Arch
+from pakunoda.arch.base import ArchDefinition
+from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.config import PakunodaConfig
+from pakunoda.recovery import module_list as _module_list
+from pakunoda.recovery.module_list import (
+    MODULE_LIST_AMBIGUOUS_WARNING,
+    MODULE_LIST_NO_CANDIDATES_WARNING,
+    MODULE_LIST_NO_TRANSLATION_WARNING,
+    MODULE_LIST_RING_UNCONFIRMED_WARNING,
+    PROVENANCE,
+    _looks_like_module_name,
+    _ModuleLayout,
+    recover_modules_symbol,
+    resolve_module_layout,
+)
+
+
+def _install_layout(monkeypatch: pytest.MonkeyPatch, layout: _ModuleLayout) -> None:
+    """Make *layout* the only layout the resolver knows, for this test.
+
+    The public entry point resolves the ``struct module`` offsets from the
+    frozen version table rather than taking them as a parameter, so a fixture
+    with deliberately-non-real offsets can only reach the carve by being the
+    table's sole entry.  Patching it here is what lets these tests prove no
+    real offset is hardcoded while still driving the true public API -- the
+    real table is exercised undisturbed in ``TestLayoutTable``.
+    """
+    from types import MappingProxyType
+
+    monkeypatch.setattr(
+        _module_list, "_MODULE_LAYOUTS", MappingProxyType({"0.0-999.0": layout}),
+    )
+
+#: A layout no real kernel uses, so a literal offset in the impl fails a test.
+#: ``name_off`` is 24 on a real 64-bit kernel and 40 here.
+_LAYOUT = _ModuleLayout(state_off=0, list_off=8, name_off=40, name_len=56)
+
+#: A second, differently-shaped layout, to prove nothing memorised the first.
+_ODD_LAYOUT = _ModuleLayout(state_off=4, list_off=16, name_off=64, name_len=48)
+
+
+# ---------------------------------------------------------------------------
+# A physical image the scan can carve, plus dict-backed translation for the ring
+# ---------------------------------------------------------------------------
+
+
+class _FakeFormat:
+    def __init__(self, ranges: list[tuple[int, int]]) -> None:
+        self._ranges = ranges
+
+    def physical_ranges(self) -> list[tuple[int, int]]:
+        return self._ranges
+
+
+class _FakeDump:
+    """Physical memory as one contiguous byte segment starting at 0.
+
+    ``read`` returns the requested slice and raises the dump's own
+    ``OutOfBoundsError`` past the end, so the scan's edge handling is
+    exercised rather than stubbed away.
+    """
+
+    def __init__(self, image: bytes) -> None:
+        self._image = image
+        self.format = _FakeFormat([(0, len(image))])
+
+    def read(self, phys: int, size: int) -> bytes:
+        from pakunoda.errors import OutOfBoundsError
+
+        if phys < 0 or phys + size > len(self._image):
+            raise OutOfBoundsError(f"read [{phys:#x}, +{size}) outside the dump")
+        return self._image[phys:phys + size]
+
+    def read_u32(self, phys: int, endian: object) -> int:
+        from pakunoda.errors import OutOfBoundsError
+
+        if phys < 0 or phys + 4 > len(self._image):
+            raise OutOfBoundsError(f"read_u32 at {phys:#x} outside the dump")
+        return int(struct.unpack_from(f"{endian.value}I", self._image, phys)[0])  # type: ignore[attr-defined]
+
+
+@dataclass
+class _Placement:
+    """Where a ``struct module`` sits, and what its ``list`` pointers hold."""
+
+    phys: int
+    next_va: int
+    prev_va: int
+    name: bytes = b"testmod"
+    state: int = 0
+
+
+class _ImageBuilder:
+    """Assemble a physical image of ``struct module`` frames for a layout.
+
+    Frames are laid out at pointer-aligned physical offsets; the builder both
+    writes their bytes and records the VA->PA mapping the ring walk needs, so
+    a test states placements once and gets both a dump and a translator that
+    agree.
+    """
+
+    def __init__(self, arch: ArchDefinition, layout: _ModuleLayout) -> None:
+        self._arch = arch
+        self._layout = layout
+        self._frame = max(
+            layout.state_off + 4,
+            layout.list_off + 2 * arch.pointer_size,
+            layout.name_off + layout.name_len,
+        )
+        self._buf = bytearray(0)
+        self._va_at_phys: dict[int, int] = {}
+
+    def place(self, p: _Placement) -> None:
+        end = p.phys + self._frame
+        if end > len(self._buf):
+            self._buf.extend(b"\x00" * (end - len(self._buf)))
+        fmt = self._arch
+        struct.pack_into(fmt.struct_format("I"), self._buf, p.phys + self._layout.state_off, p.state)
+        struct.pack_into(fmt.pointer_format, self._buf, p.phys + self._layout.list_off, p.next_va)
+        struct.pack_into(
+            fmt.pointer_format, self._buf,
+            p.phys + self._layout.list_off + fmt.pointer_size, p.prev_va,
+        )
+        name = p.name[:self._layout.name_len - 1]
+        self._buf[p.phys + self._layout.name_off:p.phys + self._layout.name_off + len(name)] = name
+
+    def pad_to(self, size: int) -> None:
+        if size > len(self._buf):
+            self._buf.extend(b"\x00" * (size - len(self._buf)))
+
+    def dump(self) -> _FakeDump:
+        return _FakeDump(bytes(self._buf))
+
+
+class _Translator:
+    """A VA->PA map plus a physical pointer store, both plain dicts.
+
+    ``list`` entries on the ring are addressed by VA and translated here; the
+    dump's own bytes are what ``_reads_as_module`` checks, so the two must
+    agree on where each module sits -- which `_ring_world` arranges.
+    """
+
+    def __init__(self) -> None:
+        self.phys_of_va: dict[int, int] = {}
+        self.ptr_at_phys: dict[int, int] = {}
+
+    def va_to_phys(self, va: int) -> int | None:
+        return self.phys_of_va.get(va)
+
+    def read_ptr(self, phys: int) -> int | None:
+        return self.ptr_at_phys.get(phys)
+
+
+def _recover(
+    dump: _FakeDump,
+    arch: ArchDefinition,
+    translator: _Translator,
+    *,
+    va_pa_delta: int | None = None,
+    version_hint: str | None = None,
+) -> tuple[int | None, str]:
+    return recover_modules_symbol(
+        dump,  # type: ignore[arg-type]
+        arch,
+        PakunodaConfig(),
+        read_ptr=translator.read_ptr,
+        va_to_phys=translator.va_to_phys,
+        va_pa_delta=va_pa_delta,
+        version_hint=version_hint,
+    )
+
+
+# ---------------------------------------------------------------------------
+# VA windows: a module region and an image region for each architecture
+# ---------------------------------------------------------------------------
+
+
+def _image_va(arch: ArchDefinition) -> int:
+    """A VA comfortably inside the kernel-image window, where the head lives."""
+    return arch.kernel_image_va_floor + 0x1000
+
+
+def _module_va(arch: ArchDefinition) -> int:
+    """A VA outside the image window, standing for vmalloc/module space.
+
+    On both arches the image floor sits above the linear map, so an address
+    one span below the floor is a kernel VA that is not in the image -- exactly
+    the region every real ``module.list`` entry occupies.
+    """
+    return arch.kernel_image_va_floor - 0x10_0000
+
+
+def _ring_world(
+    arch: ArchDefinition,
+    layout: _ModuleLayout,
+    module_count: int,
+) -> tuple[_FakeDump, _Translator, int]:
+    """Build a closed module ring of *module_count* nodes through an image head.
+
+    Returns the dump, the translator, and the head VA.  Each module's frame is
+    carved into the physical image (so the scan finds it) and mapped through
+    the translator by its ``list`` VA (so the ring walk reads it); the ring
+    closes through a head placed in the kernel-image window.
+    """
+    head_va = _image_va(arch)
+    ptr_size = arch.pointer_size
+    builder = _ImageBuilder(arch, layout)
+    translator = _Translator()
+
+    module_bases = [0x2000 + i * 0x1000 for i in range(module_count)]
+    list_vas = [_module_va(arch) + i * 0x1000 for i in range(module_count)]
+
+    for i, (phys, list_va) in enumerate(zip(module_bases, list_vas, strict=True)):
+        next_va = list_vas[(i + 1) % module_count] if i + 1 < module_count else head_va
+        prev_va = list_vas[i - 1] if i > 0 else head_va
+        builder.place(_Placement(
+            phys=phys, next_va=next_va, prev_va=prev_va, name=b"mod%d" % i,
+        ))
+        # The list VA translates to the module's list field: phys + list_off.
+        translator.phys_of_va[list_va] = phys + layout.list_off
+        translator.ptr_at_phys[phys + layout.list_off] = next_va
+        translator.ptr_at_phys[phys + layout.list_off + ptr_size] = prev_va
+
+    builder.pad_to(0x2000 + module_count * 0x1000)
+    dump = builder.dump()
+
+    # The head is a ``list_head``: both its ``next`` (at head_va) and ``prev``
+    # (at head_va + ptr_size) are read by VA, so both slots must translate --
+    # the real walker-backed translator resolves them from one page mapping.
+    head_phys = 0x100
+    translator.phys_of_va[head_va] = head_phys
+    translator.phys_of_va[head_va + ptr_size] = head_phys + ptr_size
+    translator.ptr_at_phys[head_phys] = list_vas[0]
+    translator.ptr_at_phys[head_phys + ptr_size] = list_vas[-1]
+    return dump, translator, head_va
+
+
+_ARCHES = [X86_64Arch(), AArch64Arch()]
+_ARCH_IDS = ["x86_64", "aarch64"]
+
+
+class TestHappyPath:
+    """A carved candidate and a closed ring yield the image-window head VA."""
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_three_module_ring_returns_its_image_window_head(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, head_va = _ring_world(arch, _LAYOUT, module_count=3)
+
+        found, provenance = _recover(dump, arch, translator)
+
+        assert found == head_va
+        assert provenance == PROVENANCE
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_the_head_is_picked_out_from_the_module_window_pointers(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The returned VA is the one ring member inside the image window.
+
+        Every module's ``list`` field is in the module window and only the
+        head is in the image, so the answer must be neither a module's list VA
+        nor its physical base.
+        """
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, head_va = _ring_world(arch, _LAYOUT, module_count=3)
+
+        found, _ = _recover(dump, arch, translator)
+
+        assert found == head_va
+        assert found >= arch.kernel_image_va_floor
+        assert found not in translator.phys_of_va.values()
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_second_layout_shape_is_honoured(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The odd layout moves every member; a memorised offset would miss it.
+
+        Carving, name-gating and the ring walk all read the frame at the odd
+        layout's offsets; a scan that memorised any member would place it
+        wrong and never confirm the ring.
+        """
+        _install_layout(monkeypatch, _ODD_LAYOUT)
+        dump, translator, head_va = _ring_world(arch, _ODD_LAYOUT, module_count=2)
+
+        found, provenance = _recover(dump, arch, translator)
+
+        assert found == head_va
+        assert provenance == PROVENANCE
+
+
+class TestImageDelta:
+    """The head in ``.data`` is reachable by the image delta with no walker."""
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_the_head_is_read_through_the_image_delta_when_translate_declines(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No walker translates the head VA, but the image delta does.
+
+        The head lives in the kernel image, so a kernel-image delta reaches it
+        even when the injected ``va_to_phys`` (which stands for a walker the
+        no-BTF branch lacks) answers None for it.  The ring nodes still need
+        the walker-backed translator; only the head uses the delta.
+        """
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, head_va = _ring_world(arch, _LAYOUT, module_count=3)
+        head_phys = translator.phys_of_va.pop(head_va)  # walker cannot see the head
+        delta = arch.mask_pointer(head_va) - head_phys
+
+        found, provenance = _recover(dump, arch, translator, va_pa_delta=delta)
+
+        assert found == head_va
+        assert provenance == PROVENANCE
+
+
+class TestAbstention:
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_no_candidates_is_an_absence(self, arch: ArchDefinition) -> None:
+        """An all-zero image carves nothing: state passes, the name never does."""
+        dump = _FakeDump(b"\x00" * 0x10000)
+        found, refusal = _recover(dump, arch, _Translator())
+
+        assert found is None
+        assert refusal is MODULE_LIST_NO_CANDIDATES_WARNING
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_garbage_name_is_not_a_candidate(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """State in range but the name is non-identifier bytes: not a module."""
+        _install_layout(monkeypatch, _LAYOUT)
+        builder = _ImageBuilder(arch, _LAYOUT)
+        builder.place(_Placement(
+            phys=0x2000,
+            next_va=_image_va(arch),
+            prev_va=_image_va(arch),
+            name=b"\x01\x02\x03\xff",
+            state=0,
+        ))
+        builder.pad_to(0x8000)
+        found, refusal = _recover(builder.dump(), arch, _Translator())
+
+        assert found is None
+        assert refusal is MODULE_LIST_NO_CANDIDATES_WARNING
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_no_translation_for_the_ring_declines_named(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A candidate nominates an image head, but the ring is untranslatable.
+
+        The modules are carved and nominate a head in the image window, yet no
+        injected translation reaches their vmalloc ``list`` fields -- the
+        no-BTF-without-a-walker case.  It declines with the translation refusal,
+        never a guessed head.
+        """
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, head_va = _ring_world(arch, _LAYOUT, module_count=3)
+        translator.phys_of_va.clear()  # the walker reaches nothing on the ring
+        translator.ptr_at_phys.clear()
+
+        found, refusal = _recover(dump, arch, translator)
+
+        assert found is None
+        assert refusal == MODULE_LIST_NO_TRANSLATION_WARNING.format(3)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_ring_that_does_not_round_trip_declines_named(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Translation works, but ``prev`` does not point back: unconfirmed.
+
+        The first module's ``prev`` is corrupted so the doubly-linked
+        round-trip fails.  The memory was read and the ring did not close as a
+        module list, which is a different finding from "could not read", so the
+        refusal is the unconfirmed one.
+        """
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, head_va = _ring_world(arch, _LAYOUT, module_count=3)
+        # Corrupt the first node's prev so it no longer points at the head.
+        first_list_phys = translator.phys_of_va[_module_va(arch)]
+        translator.ptr_at_phys[first_list_phys + arch.pointer_size] = _module_va(arch)
+
+        found, refusal = _recover(dump, arch, translator)
+
+        assert found is None
+        assert refusal == MODULE_LIST_RING_UNCONFIRMED_WARNING.format(3)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_an_empty_ring_is_not_confirmed(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A head whose ring holds no modules proves nothing about the head.
+
+        Every static ``list_head`` in ``.data`` heads a consistent empty ring,
+        so an empty one must not be accepted as the module list.
+        """
+        _install_layout(monkeypatch, _LAYOUT)
+        arch_ = arch
+        head_va = _image_va(arch_)
+        builder = _ImageBuilder(arch_, _LAYOUT)
+        # One module whose list points at the head, but the head points at
+        # itself (empty ring) rather than at the module.
+        builder.place(_Placement(
+            phys=0x2000, next_va=head_va, prev_va=head_va, name=b"lonely",
+        ))
+        builder.pad_to(0x8000)
+        translator = _Translator()
+        head_phys = 0x100
+        translator.phys_of_va[head_va] = head_phys
+        translator.phys_of_va[head_va + arch_.pointer_size] = head_phys + arch_.pointer_size
+        translator.ptr_at_phys[head_phys] = head_va  # next == head: empty
+        translator.ptr_at_phys[head_phys + arch_.pointer_size] = head_va
+
+        found, refusal = _recover(builder.dump(), arch_, translator)
+
+        assert found is None
+        assert refusal == MODULE_LIST_RING_UNCONFIRMED_WARNING.format(1)
+
+
+class TestModuleNameRule:
+    """The name gate, restated here from the BTF-driven twin's private rule."""
+
+    @pytest.mark.parametrize("name", [b"ext4", b"nf_tables", b"_underscore", b"a"])
+    def test_plausible_names_pass(self, name: bytes) -> None:
+        assert _looks_like_module_name(name + b"\x00")
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            b"\x00rest",          # empty before the NUL
+            b"9leading_digit\x00",  # first byte a digit
+            b"has space\x00",     # space is not an identifier byte
+            b"noterminator",       # never NUL-terminated within the field
+            b"\xff\xfe\x00",       # non-ASCII bytes
+        ],
+    )
+    def test_garbage_names_fail(self, raw: bytes) -> None:
+        assert not _looks_like_module_name(raw)
+
+
+class TestLayoutTable:
+    """The versioned layout table is data, and the resolver selects from it."""
+
+    def test_no_hint_gives_the_modern_default(self) -> None:
+        layout = resolve_module_layout(None)
+        assert layout.name_len == 56
+        assert layout.state_off == 0
+
+    def test_a_version_hint_in_range_resolves(self) -> None:
+        assert resolve_module_layout("6.8.0-106-generic").name_len == 56
+
+    def test_an_unparsable_hint_falls_back_to_default(self) -> None:
+        assert resolve_module_layout("not-a-version") == resolve_module_layout(None)
+
+    def test_an_out_of_range_hint_falls_back_to_default(self) -> None:
+        # No table row covers a 99.x kernel, so the default answers.
+        assert resolve_module_layout("99.1") == resolve_module_layout(None)
+
+
+class _ShortReadDump:
+    """A dump whose ``read`` returns fewer bytes than asked without raising.
+
+    The real ``MemoryDump`` raises past the end rather than truncating, so this
+    edge is only reachable through a stand-in -- which is exactly what makes it
+    worth pinning: the guard exists so a short buffer ends the segment instead
+    of driving the chunk stride negative and walking ``base`` backwards forever.
+    """
+
+    def __init__(self, span_end: int, returned: int) -> None:
+        self._returned = returned
+        self.format = _FakeFormat([(0, span_end)])
+
+    def read(self, phys: int, size: int) -> bytes:
+        return b"\x00" * min(size, self._returned)
+
+
+class TestScanChunkShortRead:
+    def test_a_short_read_ends_the_segment_without_walking_backward(self) -> None:
+        frame_size = 16
+        # The segment claims room for many frames, but every read comes back one
+        # byte short of a single frame: without the guard the stride goes
+        # negative and the loop never terminates.
+        dump = _ShortReadDump(span_end=1 << 20, returned=frame_size - 1)
+        chunks = list(_module_list._iter_scan_chunks(dump, frame_size, alignment=8))  # type: ignore[arg-type]
+        assert chunks == []
+
+
+def _two_ring_world(
+    arch: ArchDefinition, layout: _ModuleLayout
+) -> tuple[_FakeDump, _Translator, tuple[int, int]]:
+    """Two independent closed rings, each through its own image-window head.
+
+    Each head is nominated twice (by its ring's two neighbours) and each ring
+    confirms, so the recovery sees two equally-valid heads -- the ambiguous case
+    it must decline rather than arbitrarily pick between.
+    """
+    ptr_size = arch.pointer_size
+    builder = _ImageBuilder(arch, layout)
+    translator = _Translator()
+    heads = (arch.kernel_image_va_floor + 0x1000, arch.kernel_image_va_floor + 0x2000)
+    head_phys = (0x100, 0x200)
+    module_va_base = arch.kernel_image_va_floor - 0x10_0000
+
+    for ring, (head_va, hphys) in enumerate(zip(heads, head_phys, strict=True)):
+        bases = [0x2000 + (ring * 3 + i) * 0x1000 for i in range(3)]
+        list_vas = [module_va_base + (ring * 3 + i) * 0x1000 for i in range(3)]
+        for i, (phys, list_va) in enumerate(zip(bases, list_vas, strict=True)):
+            next_va = list_vas[i + 1] if i + 1 < 3 else head_va
+            prev_va = list_vas[i - 1] if i > 0 else head_va
+            builder.place(_Placement(
+                phys=phys, next_va=next_va, prev_va=prev_va, name=b"r%dm%d" % (ring, i),
+            ))
+            translator.phys_of_va[list_va] = phys + layout.list_off
+            translator.ptr_at_phys[phys + layout.list_off] = next_va
+            translator.ptr_at_phys[phys + layout.list_off + ptr_size] = prev_va
+        translator.phys_of_va[head_va] = hphys
+        translator.phys_of_va[head_va + ptr_size] = hphys + ptr_size
+        translator.ptr_at_phys[hphys] = list_vas[0]
+        translator.ptr_at_phys[hphys + ptr_size] = list_vas[-1]
+
+    builder.pad_to(0x2000 + 6 * 0x1000)
+    return builder.dump(), translator, heads
+
+
+class TestAmbiguity:
+    """Two equally-valid confirmed heads are declined, not arbitrarily chosen."""
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_two_confirmed_rings_decline_as_ambiguous(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, _heads = _two_ring_world(arch, _LAYOUT)
+
+        found, reason = _recover(dump, arch, translator)
+
+        assert found is None
+        assert reason == MODULE_LIST_AMBIGUOUS_WARNING.format(2)
