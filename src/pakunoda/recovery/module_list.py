@@ -43,9 +43,10 @@ from typing import TYPE_CHECKING
 
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.recovery._reads import containing_segment, read_ptr_at_va
+from pakunoda.recovery._scan import iter_scan_chunks
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Mapping
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.config import PakunodaConfig
@@ -77,10 +78,6 @@ _MAX_CANDIDATES = 8192
 #: dump producing more distinct nominations than this is noise, and walking
 #: all of it would be unbounded work for no additional truth.
 _MAX_HEAD_CANDIDATES = 8
-
-#: Bytes read per physical sweep step.  Large enough that the per-chunk Python
-#: overhead amortises; small enough not to materialise a dump-sized buffer.
-_SCAN_CHUNK = 4 * 1024 * 1024
 
 #: Recorded when the physical sweep carved nothing that reads as a module.
 #: Deliberately not templated: there are no counts to report, and a constant
@@ -312,7 +309,7 @@ def _scan_module_candidates(
     """
     frame = _frame_size(layout, arch.pointer_size)
     candidates: list[_Candidate] = []
-    for base, chunk in _iter_scan_chunks(dump, frame, arch.pointer_size):
+    for base, chunk in iter_scan_chunks(dump, frame, arch.pointer_size):
         if chunk.count(0) == len(chunk):
             continue
         _collect_candidates(candidates, base, chunk, arch, layout, frame)
@@ -323,38 +320,6 @@ def _scan_module_candidates(
             )
             break
     return candidates
-
-
-def _iter_scan_chunks(
-    dump: MemoryDump, frame_size: int, alignment: int
-) -> Iterator[tuple[int, bytes]]:
-    """Yield ``(base, bytes)`` chunks covering every whole frame in the dump.
-
-    The next chunk resumes one alignment step past the last whole frame the
-    current chunk held, so successive chunks tile the segment without a gap
-    and no candidate frame is missed at a boundary, while each chunk base
-    stays aligned so callers step through at *alignment*.  Chunks are clipped
-    to ``physical_ranges`` so a LiME/ELF gap is never read across, and a read
-    failing at a ragged segment edge ends that segment rather than the scan.
-    """
-    for start, end in dump.format.physical_ranges():
-        base = -(-start // alignment) * alignment  # round up to alignment
-        while base + frame_size <= end:
-            size = min(_SCAN_CHUNK, end - base)
-            try:
-                chunk = dump.read(base, size)
-            except OutOfBoundsError:
-                break
-            # `size >= frame_size` holds (the `while` bounds it), and MemoryDump
-            # raises rather than truncating, so a short read is unreachable with
-            # the real type -- but a stand-in dump that returns a short buffer
-            # would drive `last_frame_off` negative and walk `base` backwards, so
-            # end the segment instead of looping.
-            if len(chunk) < frame_size:
-                break
-            yield base, chunk
-            last_frame_off = ((len(chunk) - frame_size) // alignment) * alignment
-            base += last_frame_off + alignment
 
 
 def _collect_candidates(

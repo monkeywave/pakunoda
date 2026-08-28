@@ -102,6 +102,13 @@ from pakunoda.recovery.hardware_anchors import (
     AnchorResult,
     carve_hardware_anchors,
 )
+from pakunoda.recovery.kernel_tables import (
+    PROVENANCE as BUG_TABLE_PROVENANCE,
+)
+from pakunoda.recovery.kernel_tables import (
+    BugTableFacts,
+    carve_bug_table,
+)
 from pakunoda.recovery.ksymtab import (
     PROVENANCE as KSYMTAB_PROVENANCE,
 )
@@ -336,6 +343,13 @@ class PipelineResult:
     #: and extent are still recorded). Carried on the no-BTF branch only. See
     #: recovery/ksymtab.py.
     ksymtab: KsymtabFacts | None = None
+    #: The ``__bug_table`` build fingerprint, when one was carved on the donor
+    #: path. The set of (source_file, line) pairs every BUG()/WARN() site embeds
+    #: -- a build identity sharper than the banner. Present whether or not the
+    #: source paths were readable (a non-verbose table records its existence with
+    #: an empty fingerprint). Not yet consumed by donor selection (donors carry
+    #: no fingerprint); recorded for forensic reporting and future donor ranking.
+    bug_table: BugTableFacts | None = None
     #: What the pre-flight found in the dump's own pages. Present on success as
     #: well as failure: a distinct-page count is the evidence that a run which
     #: recovered nothing was at least looking at a real image.
@@ -470,6 +484,16 @@ HARDWARE_ANCHOR_KEY = "hardware_anchor"
 #: Present whenever the carve found the table, so Phase 2's mechanism column can
 #: tell a located-but-unnamed table apart from a rejected one.
 KSYMTAB_ADOPTED_KEY = "ksymtab_adopted"
+
+#: ``PipelineResult.metadata`` key holding ``{"provenance", "layout",
+#: "entry_count", "digest", "fingerprint_size"}`` for the ``__bug_table`` carve.
+#: Records the build fingerprint's facts whether or not it was buildable: a
+#: non-verbose table located without source paths still has a real layout and
+#: entry count and is recorded with ``fingerprint_size == 0``, a distinct,
+#: meaningful state from a rejected carve -- exactly as `SYSTEM_MAP_ADOPTED_KEY`
+#: keeps a distinct record for its tier. Present only on the donor path, where
+#: the fingerprint's future consumer (donor ranking) lives.
+BUG_TABLE_KEY = "bug_table"
 
 #: ``PipelineResult.metadata`` key recording the module-list recovery's outcome:
 #: ``{"address", "provenance"}`` when the ``modules`` head was adopted, or
@@ -985,6 +1009,15 @@ class Pipeline:
                     dump, arch, config, result, syms, kaslr_shift
                 ):
                     return
+
+                # Ladder A / donor-selection input: carve the __bug_table build
+                # fingerprint before reaching for a donor. Runs only here, on the
+                # donor path -- the sweep is not paid when an exact-metadata leg
+                # above already returned. The fingerprint is sharper than the
+                # banner but donor selection cannot consume it yet (donors carry
+                # none), so today it is recorded for forensics and future ranking.
+                if arch is not None:
+                    self._carve_bug_table(result, dump, arch, config)
 
                 isf_json = no_btf_fallback(
                     dump, arch, config, result,
@@ -2015,6 +2048,69 @@ class Pipeline:
             _attempt_modules_symbol(
                 result, dump, arch, config, symbols, facts.va_pa_delta, kaslr_shift
             )
+
+    @staticmethod
+    def _carve_bug_table(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+    ) -> None:
+        """Carve the ``__bug_table`` build fingerprint on the donor path (N3).
+
+        The fingerprint is the ``(source_file, line)`` set every ``BUG()``/
+        ``WARN()`` site embeds -- a build identity far sharper than the banner,
+        which two differently configured kernels of one release share. It feeds
+        no symbols: this carve records facts, never merges into *symbols*. For
+        the common relative-verbose layout the fingerprint is delta-free, so
+        `va_pa_delta` is passed as None; an absolute-layout kernel declines here
+        for want of a delta, which is itself recorded.
+
+        Records `result.bug_table` and `BUG_TABLE_KEY` whether the fingerprint
+        was buildable (``rel_verbose``) or only the table's existence was
+        (non-verbose, an empty fingerprint) -- both are distinct recorded states,
+        exactly as `SYSTEM_MAP_ADOPTED_KEY` records for its tier. Donor selection
+        cannot consume the fingerprint yet -- donors carry none -- so today it is
+        kept for forensic reporting and future donor ranking.
+        """
+        t0 = time.monotonic()
+        try:
+            facts, reason = carve_bug_table(dump, arch, config, va_pa_delta=None)
+        except PakunodaError as exc:
+            result.warnings.append(f"__bug_table carve failed: {exc}")
+            logger.warning("__bug_table carve failed: %s", exc)
+            return
+        finally:
+            result.timings["bug_table"] = time.monotonic() - t0
+
+        if facts is None:
+            result.warnings.append(f"__bug_table rejected: {reason}")
+            logger.info("__bug_table rejected: %s", reason)
+            return
+
+        result.bug_table = facts
+        # A non-verbose table returns facts AND a warning (the tri-state contract):
+        # the facts record its existence, the warning explains why no fingerprint
+        # could be built. Surface that explanation rather than dropping it -- the
+        # empty fingerprint_size below is the fact, this is the reason.
+        if reason is not None:
+            result.warnings.append(f"__bug_table located but unbuildable: {reason}")
+            logger.info("__bug_table located but unbuildable: %s", reason)
+        # Recorded even when the fingerprint is empty: a non-verbose table located
+        # but unbuildable (its entry_count still real) is a distinct, meaningful
+        # state from a rejected carve, exactly as SYSTEM_MAP_ADOPTED_KEY records
+        # for its tier.
+        result.metadata[BUG_TABLE_KEY] = {
+            "provenance": BUG_TABLE_PROVENANCE,
+            "layout": facts.layout,
+            "entry_count": facts.entry_count,
+            "digest": facts.digest,
+            "fingerprint_size": len(facts.fingerprint),
+        }
+        logger.debug(
+            "__bug_table carved: %d entries, %d fingerprint pairs, digest %s",
+            facts.entry_count, len(facts.fingerprint), facts.digest[:12],
+        )
 
     # ------------------------------------------------------------------
     # Ladder C: profile-free hardware-anchor KASLR (no-BTF branch only)

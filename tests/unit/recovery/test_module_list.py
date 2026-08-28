@@ -494,34 +494,6 @@ class TestLayoutTable:
         assert resolve_module_layout("99.1") == resolve_module_layout(None)
 
 
-class _ShortReadDump:
-    """A dump whose ``read`` returns fewer bytes than asked without raising.
-
-    The real ``MemoryDump`` raises past the end rather than truncating, so this
-    edge is only reachable through a stand-in -- which is exactly what makes it
-    worth pinning: the guard exists so a short buffer ends the segment instead
-    of driving the chunk stride negative and walking ``base`` backwards forever.
-    """
-
-    def __init__(self, span_end: int, returned: int) -> None:
-        self._returned = returned
-        self.format = _FakeFormat([(0, span_end)])
-
-    def read(self, phys: int, size: int) -> bytes:
-        return b"\x00" * min(size, self._returned)
-
-
-class TestScanChunkShortRead:
-    def test_a_short_read_ends_the_segment_without_walking_backward(self) -> None:
-        frame_size = 16
-        # The segment claims room for many frames, but every read comes back one
-        # byte short of a single frame: without the guard the stride goes
-        # negative and the loop never terminates.
-        dump = _ShortReadDump(span_end=1 << 20, returned=frame_size - 1)
-        chunks = list(_module_list._iter_scan_chunks(dump, frame_size, alignment=8))  # type: ignore[arg-type]
-        assert chunks == []
-
-
 def _two_ring_world(
     arch: ArchDefinition, layout: _ModuleLayout
 ) -> tuple[_FakeDump, _Translator, tuple[int, int]]:
