@@ -366,3 +366,172 @@ class TestVmcoreinfoTypesLeg:
         assert self._run(dump, result, {"unrelated": 0xFFFF800008999000}) is False
         assert not result.success
         assert result.isf_json is None
+
+
+class TestVmcoreinfoTypesBlindLeg:
+    """Tier 1b: no BTF, no kallsyms, only a banner and a note.
+
+    The kallsyms-free regime cannot cross-validate the note's KASLR frame, so
+    acceptance rests on a conclusive memory-content check: locate init_task by a
+    symbol-free ``swapper/0`` scan (`find_init_task_blind`, monkeypatched here to
+    the known base), then read ``comm`` and ``pid`` at the note's own offsets and
+    require the kernel's idle-task values. `find_init_task_blind` is patched
+    because scanning a synthetic dump for the string is impractical, but step 3's
+    reads still run against the real dump bytes.
+    """
+
+    _LAYOUT = {
+        "task_struct": {
+            "comm": 3000, "pid": 2464, "tgid": 2468, "tasks": 2000,
+            "mm": 2200, "active_mm": 2208, "real_parent": 2300,
+            "parent": 2308, "cred": 2600, "files": 2700,
+        },
+        "cred": {"uid": 4},
+    }
+    _SIZES = {"task_struct": 9088, "cred": 176}
+
+    #: The note carries the automagic-stacker globals so the emitted profile is
+    #: loadable, but shares NO symbol with kallsyms (empty here), so it does not
+    #: cross-validate and reaches the blind path.
+    _NOTE_SYMBOLS = {
+        "_stext": 0xFFFF800008050000,
+        "swapper_pg_dir": 0xFFFF8000093BA000,
+        "init_task": 0xFFFF800008400000,
+        "init_mm": 0xFFFF800008401000,
+        "init_files": 0xFFFF800008402000,
+        "linux_banner": 0xFFFF800008403000,
+    }
+
+    #: Physical base of init_task in the synthetic dump.
+    _BASE = 0x2000
+    _BANNER = b"Linux version 6.1.0-44-cloud-arm64 (gcc)"
+
+    def _blind_note(self, **overrides: Any) -> ScanResult:
+        metadata: dict[str, Any] = {
+            "osrelease": RELEASE,
+            "kernel_offset": SHIFT,
+            "symbols": dict(self._NOTE_SYMBOLS),
+            "offsets": {k: dict(v) for k, v in self._LAYOUT.items()},
+            "sizes": dict(self._SIZES),
+        }
+        metadata.update(overrides)
+        return ScanResult(
+            offset=0x1002FE018,
+            scanner_name="vmcoreinfo",
+            confidence=0.95,
+            evidence=("osrelease_found",),
+            artifact_type=VMCOREINFO_ARTIFACT,
+            metadata=metadata,
+        )
+
+    def _make_dump(self, tmp_path: Path, *, comm: bytes = b"swapper/0\x00") -> Any:
+        """A dump carrying *comm* at ``base + comm_offset`` and 0 at ``pid``."""
+        comm_off = self._LAYOUT["task_struct"]["comm"]
+        buf = bytearray(0x4000)
+        buf[self._BASE + comm_off : self._BASE + comm_off + len(comm)] = comm
+        path = tmp_path / "blind.raw"
+        path.write_bytes(bytes(buf))
+        return MemoryDump(path)
+
+    def _result(self, *, banner: bytes | None = None, kernel_version: str = RELEASE) -> PipelineResult:
+        result = PipelineResult()
+        result.kernel_version = kernel_version
+        result.banner_bytes = banner if banner is not None else self._BANNER
+        results: list[ScanResult] = [self._blind_note()]
+        if banner is not None or kernel_version:
+            results.append(
+                ScanResult(
+                    offset=0x100,
+                    scanner_name="linux_banner",
+                    confidence=0.9,
+                    evidence=("clean_termination",),
+                    artifact_type="banner",
+                    data=result.banner_bytes,
+                )
+            )
+        result.scan_results = results
+        return result
+
+    def _patch_finder(
+        self, monkeypatch: pytest.MonkeyPatch, base: int | None
+    ) -> None:
+        monkeypatch.setattr(
+            "pakunoda.pipeline.find_init_task_blind",
+            lambda *_a, **_k: base,
+        )
+
+    def _run(self, dump: Any, result: PipelineResult) -> bool:
+        # syms empty: no kallsyms in this regime, so the note cannot
+        # cross-validate and the leg takes the blind path.
+        return Pipeline()._try_vmcoreinfo_types(
+            dump, AARCH64, PakunodaConfig(), result, {}, 0
+        )
+
+    def test_accepts_when_memory_matches_the_notes_offsets(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._patch_finder(monkeypatch, self._BASE)
+        result = self._result()
+        with self._make_dump(tmp_path) as dump:
+            assert self._run(dump, result) is True
+
+        assert result.success
+        assert result.isf_json is not None
+        assert result.loadability is not None and result.loadability.loadable
+        assert result.type_store is not None and result.type_store.type_count > 0
+        marker = result.metadata[VMCOREINFO_TYPES_PROVENANCE_KEY]
+        assert marker["provenance"] == VMCOREINFO_PROVENANCE
+        assert marker["validation"] == "blind_probe"
+        # init_task VA is the note's de-shifted link VA, which Vol3 re-shifts.
+        assert result.isf_json["symbols"]["init_task"]["address"] == (
+            0xFFFF800008400000 - SHIFT
+        )
+
+    def test_declines_when_memory_does_not_match(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Wrong comm at the claimed offset -> the safety gate refuses."""
+        self._patch_finder(monkeypatch, self._BASE)
+        result = self._result()
+        with self._make_dump(tmp_path, comm=b"otherproc\x00") as dump:
+            assert self._run(dump, result) is False
+
+        assert not result.success
+        assert result.isf_json is None
+
+    def test_declines_when_the_anchor_scan_finds_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No init_task base -> nothing to read the offsets against -> decline."""
+        self._patch_finder(monkeypatch, None)
+        result = self._result()
+        with self._make_dump(tmp_path) as dump:
+            assert self._run(dump, result) is False
+
+        assert not result.success
+
+    def test_declines_without_a_banner(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No banner -> no OSRELEASE anchor -> decline before reading memory."""
+        self._patch_finder(monkeypatch, self._BASE)
+        result = self._result(kernel_version="")
+        result.banner_bytes = None
+        result.scan_results = [self._blind_note()]
+        with self._make_dump(tmp_path) as dump:
+            assert self._run(dump, result) is False
+
+        assert not result.success
+
+    def test_declines_when_the_note_lacks_symbol_init_task(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """v1 keeps the init_task VA honest: no SYMBOL(init_task) -> decline."""
+        self._patch_finder(monkeypatch, self._BASE)
+        symbols = {k: v for k, v in self._NOTE_SYMBOLS.items() if k != "init_task"}
+        result = self._result()
+        result.scan_results[0] = self._blind_note(symbols=symbols)
+        with self._make_dump(tmp_path) as dump:
+            assert self._run(dump, result) is False
+
+        assert not result.success

@@ -43,29 +43,50 @@ on.
 
 from __future__ import annotations
 
-import struct
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from enum import Enum, auto
+from struct import Struct
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
+from pakunoda.arch.base import Endianness
 from pakunoda.errors import OutOfBoundsError
 
 if TYPE_CHECKING:
-    from pakunoda.arch.base import ArchDefinition, Endianness
+    from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.memory_dump import MemoryDump
 
 __all__ = ["AnchorResult", "carve_hardware_anchors"]
+
+#: Precompiled unsigned readers, one per byte order, built once at import so the
+#: hot per-gate/per-word decode never rebuilds a ``struct`` format string. Keyed
+#: by ``Endianness`` so the arch's byte order selects the reader with no inline
+#: format spelling (the job ``ArchDefinition.struct_format`` does elsewhere).
+_U16: Mapping[Endianness, Struct] = {
+    Endianness.LITTLE: Struct("<H"),
+    Endianness.BIG: Struct(">H"),
+}
+_U32: Mapping[Endianness, Struct] = {
+    Endianness.LITTLE: Struct("<I"),
+    Endianness.BIG: Struct(">I"),
+}
 
 
 # ── x86-64 IDT geometry (CPU-mandated: not tunable) ──────────────────────────
 _X86_IDT_ENTRIES = 256
 _X86_GATE_SIZE = 16
 _X86_IDT_SIZE = _X86_IDT_ENTRIES * _X86_GATE_SIZE  # 4096, exactly one page
-#: __KERNEL_CS in x86-64 long mode: GDT index 2, RPL 0.
-_X86_KERNEL_CS = 0x0010
 #: Present bit (bit 7) of the type/attribute byte.
 _X86_GATE_PRESENT = 0x80
+# NOTE: `_X86_KERNEL_CS` and `_X86_VALID_GATE_ATTRS` below are Linux-x86 *kernel
+# conventions*, not CPU-mandated geometry like the gate size and present bit
+# above. The CPU fixes the descriptor layout; it does not fix which selector a
+# kernel loads or which of the legal gate types it chooses to emit. Both are
+# stable Linux facts we rely on, but they are the software contract, not the
+# hardware one.
+#: __KERNEL_CS in x86-64 long mode: GDT index 2, RPL 0.
+_X86_KERNEL_CS = 0x0010
 #: The only gate attributes a long-mode kernel emits: interrupt/trap gate,
 #: DPL 0 or DPL 3, present. Task gates do not exist in long mode.
 _X86_VALID_GATE_ATTRS = frozenset({0x8E, 0x8F, 0xEE, 0xEF})
@@ -75,12 +96,26 @@ _X86_VALID_GATE_ATTRS = frozenset({0x8E, 0x8F, 0xEE, 0xEF})
 #: wide margin against a page that merely opens like a gate table.
 _X86_MIN_VALID_GATES = 32
 
+
+class _GateState(Enum):
+    """The two non-handler outcomes of decoding an x86 IDT gate.
+
+    A gate decode yields either a handler virtual address (an ``int``) or one of
+    these states. They stay a distinct type -- not ``None``/``False`` -- so the
+    caller cannot trip the ``False == 0`` hazard a boolean tri-state carries.
+    """
+
+    EMPTY = auto()  # present bit clear: an unused vector, skip it
+    MALFORMED = auto()  # populated but breaks the CPU contract: reject the frame
+
 # ── aarch64 vector-table geometry (CPU-mandated: not tunable) ────────────────
 _AARCH64_VECTOR_SLOTS = 16
 _AARCH64_VECTOR_SLOT_SIZE = 128
 _AARCH64_VECTOR_TABLE_SIZE = _AARCH64_VECTOR_SLOTS * _AARCH64_VECTOR_SLOT_SIZE  # 2048
 #: VBAR_EL1 requires the table to be 2 KiB-aligned.
 _AARCH64_VECTOR_ALIGN = 2048
+#: The cheap-reject read: one A64 instruction word (slot 0's opening prologue).
+_AARCH64_PREFIX_SIZE = 4
 #: A64 branch opcodes in bits [31:26]: B = 0b000101, BL = 0b100101.
 _AARCH64_B_OPCODE = 0b000101
 _AARCH64_BL_OPCODE = 0b100101
@@ -136,58 +171,155 @@ def _round_down(value: int, alignment: int) -> int:
     return value - (value % alignment)
 
 
-def _iter_aligned_frames(
-    dump: MemoryDump, frame_size: int, alignment: int
+def _iter_aligned_prefixes(
+    dump: MemoryDump, frame_size: int, alignment: int, prefix_size: int
 ) -> Iterator[tuple[int, bytes]]:
-    """Yield ``(phys_addr, frame_bytes)`` for every aligned frame in the dump.
+    """Yield ``(phys_addr, prefix_bytes)`` for every aligned frame in the dump.
 
     The scan is bounded by *alignment*: it visits one offset per aligned frame
     rather than every byte, which is what makes carving a CPU-mandated table
     (page- or 2 KiB-aligned by hardware rule) a linear pass over frame starts
     instead of a brute-force sweep. Frames are clipped to the dump's own
     ``physical_ranges`` so a LiME/ELF gap is never read across.
+
+    Only the leading *prefix_size* bytes are read here -- the first descriptor
+    or slot -- so the vast majority of frames, which are not tables, are
+    rejected without ever reading or allocating the whole frame. The full frame
+    is read by the caller only after the prefix survives its cheap test. Offsets
+    are still gated on the *whole* frame fitting inside the range, so a later
+    full read never crosses a range boundary.
     """
     for start, end in dump.format.physical_ranges():
         addr = -(-start // alignment) * alignment  # round start up to alignment
         while addr + frame_size <= end:
             try:
-                yield addr, dump.read(addr, frame_size)
+                yield addr, dump.read(addr, prefix_size)
             except OutOfBoundsError:
                 break
             addr += alignment
 
 
-class _AnchorStrategy(ABC):
+_Evidence = TypeVar("_Evidence")
+
+
+class _AnchorStrategy(ABC, Generic[_Evidence]):
     """One architecture's hardware-anchor carving, selected by ``arch.name``.
 
     A strategy per architecture keeps every arch-specific constant and table
-    shape inside its own class; the shared helpers above take no architecture
-    branches, so adding a third architecture is a new strategy plus a registry
-    entry, never an edit to the frame iterator or the dispatcher.
+    shape inside its own class. The best-by-confidence sweep is identical across
+    architectures, so it lives here as a template method: ``carve`` walks aligned
+    frames, rejects each cheaply by its prefix, evaluates the survivors, and
+    keeps the highest-confidence result, stopping the instant a frame reaches the
+    architecture's ``confidence_ceiling`` -- the table is unique, so nothing
+    after a ceiling-confidence match can beat it and the rest of a multi-gigabyte
+    dump is pure waste. Each subclass supplies only its frame geometry, a
+    prefix test, a per-frame ``_evaluate``, and a ``_build_result``; the loop
+    itself takes no architecture branches, so adding a third architecture is a
+    new strategy plus a registry entry.
+
+    *_Evidence* is whatever fact bundle ``_evaluate`` hands ``_build_result`` --
+    each architecture names its own -- so the base loop stays agnostic to it.
     """
 
+    @property
     @abstractmethod
+    def frame_size(self) -> int:
+        """Total size in bytes of one candidate table frame."""
+
+    @property
+    @abstractmethod
+    def prefix_size(self) -> int:
+        """Bytes of the frame read up front to reject a non-table cheaply."""
+
+    @property
+    @abstractmethod
+    def confidence_ceiling(self) -> float:
+        """Highest confidence this architecture's evidence can reach.
+
+        Reaching it ends the sweep: no later frame can beat a ceiling match.
+        """
+
+    @abstractmethod
+    def alignment(self, arch: ArchDefinition) -> int:
+        """Address alignment the CPU mandates for this table."""
+
+    @abstractmethod
+    def _prefix_ok(self, prefix: bytes, phys: int, arch: ArchDefinition) -> bool:
+        """Whether the leading prefix could open a real table (cheap reject)."""
+
+    @abstractmethod
+    def _evaluate(
+        self, frame: bytes, phys: int, arch: ArchDefinition
+    ) -> _Evidence | None:
+        """Return this frame's evidence bundle if it validates, else None."""
+
+    @abstractmethod
+    def _build_result(
+        self, phys: int, evidence: _Evidence, arch: ArchDefinition
+    ) -> AnchorResult | None:
+        """Turn a validated frame's evidence into an anchor, or decline it."""
+
     def carve(self, dump: MemoryDump, arch: ArchDefinition) -> AnchorResult | None:
         """Return the best anchor this architecture's table yields, or None."""
-
-
-class _X86IDTStrategy(_AnchorStrategy):
-    """Carve the x86-64 IDT and recover the kernel-text VA and KASLR slide."""
-
-    def carve(self, dump: MemoryDump, arch: ArchDefinition) -> AnchorResult | None:
         best: AnchorResult | None = None
-        for phys, frame in _iter_aligned_frames(dump, _X86_IDT_SIZE, arch.page_size):
-            evaluated = self._evaluate_frame(frame, arch)
+        ceiling = self.confidence_ceiling
+        frames = _iter_aligned_prefixes(
+            dump, self.frame_size, self.alignment(arch), self.prefix_size
+        )
+        for phys, prefix in frames:
+            if not self._prefix_ok(prefix, phys, arch):
+                continue
+            try:
+                frame = dump.read(phys, self.frame_size)
+            except OutOfBoundsError:
+                continue
+            evaluated = self._evaluate(frame, phys, arch)
             if evaluated is None:
                 continue
-            valid_gates, min_handler = evaluated
-            result = self._build_result(phys, valid_gates, min_handler, arch)
+            result = self._build_result(phys, evaluated, arch)
+            if result is None:
+                continue
             if best is None or result.confidence > best.confidence:
                 best = result
+                if best.confidence >= ceiling:
+                    break  # unique table: a ceiling match cannot be beaten
         return best
 
-    def _evaluate_frame(
-        self, frame: bytes, arch: ArchDefinition
+
+class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
+    """Carve the x86-64 IDT and recover the kernel-text VA and KASLR slide."""
+
+    @property
+    def frame_size(self) -> int:
+        return _X86_IDT_SIZE
+
+    @property
+    def prefix_size(self) -> int:
+        return _X86_GATE_SIZE  # gate 0, always populated in a real IDT
+
+    @property
+    def confidence_ceiling(self) -> float:
+        return 1.0  # all 256 gates valid: a VA-backed perfect match
+
+    def alignment(self, arch: ArchDefinition) -> int:
+        return arch.page_size  # the IDT is one page, page-aligned
+
+    def _prefix_ok(self, prefix: bytes, phys: int, arch: ArchDefinition) -> bool:
+        """Accept a frame only if its first gate is a populated, in-text gate.
+
+        A real IDT always populates vector 0 (#DE, divide error) with a
+        kernel-text handler, so an empty or malformed first gate cannot open one
+        -- which lets an all-zero page or random noise fall out here for the cost
+        of a 16-byte read, before the 4 KiB frame is ever touched.
+        """
+        handler = self._read_gate(prefix, 0, arch.endianness)
+        if not isinstance(handler, int):
+            return False
+        text_lo, text_hi = arch.kernel_text_vaddr_range
+        return text_lo <= arch.mask_pointer(handler) <= text_hi
+
+    def _evaluate(
+        self, frame: bytes, phys: int, arch: ArchDefinition
     ) -> tuple[int, int] | None:
         """Return ``(valid_gate_count, min_handler_va)`` if *frame* is an IDT.
 
@@ -202,11 +334,12 @@ class _X86IDTStrategy(_AnchorStrategy):
         valid = 0
         min_handler: int | None = None
         for i in range(_X86_IDT_ENTRIES):
-            handler = self._read_gate(frame, i * _X86_GATE_SIZE, endian)
-            if handler is None:  # empty slot
+            gate = self._read_gate(frame, i * _X86_GATE_SIZE, endian)
+            if gate is _GateState.EMPTY:
                 continue
-            if handler is False:  # malformed populated gate
+            if gate is _GateState.MALFORMED:
                 return None
+            handler = gate  # a populated, well-formed gate: its handler VA
             if not text_lo <= arch.mask_pointer(handler) <= text_hi:
                 return None
             valid += 1
@@ -216,48 +349,66 @@ class _X86IDTStrategy(_AnchorStrategy):
         return valid, min_handler
 
     @staticmethod
-    def _read_gate(frame: bytes, base: int, endian: Endianness) -> int | None | bool:
-        """Decode one gate: handler VA, ``None`` if empty, ``False`` if malformed.
+    def _read_gate(
+        frame: bytes, base: int, endian: Endianness
+    ) -> int | _GateState:
+        """Decode one gate: its handler VA, or a ``_GateState`` for a non-handler.
 
-        The three-way return keeps the CPU-contract checks (selector, attribute,
-        reserved) beside the field reads they guard, so the caller only has to
-        distinguish "skip", "reject frame", and "valid handler".
+        Returns the handler virtual address for a populated, well-formed gate;
+        ``_GateState.EMPTY`` when the present bit is clear; ``_GateState.MALFORMED``
+        when a populated gate breaks the CPU contract (selector, attribute, or
+        reserved dword). The explicit states keep the "skip", "reject frame", and
+        "valid handler" cases apart with no ``False == 0`` hazard.
         """
-        fmt = endian.value
         attr = frame[base + 5]
         if not attr & _X86_GATE_PRESENT:
-            return None
-        selector = struct.unpack_from(f"{fmt}H", frame, base + 2)[0]
-        reserved = struct.unpack_from(f"{fmt}I", frame, base + 12)[0]
+            return _GateState.EMPTY
+        selector = _U16[endian].unpack_from(frame, base + 2)[0]
+        reserved = _U32[endian].unpack_from(frame, base + 12)[0]
         if selector != _X86_KERNEL_CS or attr not in _X86_VALID_GATE_ATTRS or reserved:
-            return False
-        off_lo = struct.unpack_from(f"{fmt}H", frame, base)[0]
-        off_mid = struct.unpack_from(f"{fmt}H", frame, base + 6)[0]
-        off_hi = struct.unpack_from(f"{fmt}I", frame, base + 8)[0]
+            return _GateState.MALFORMED
+        off_lo = _U16[endian].unpack_from(frame, base)[0]
+        off_mid = _U16[endian].unpack_from(frame, base + 6)[0]
+        off_hi = _U32[endian].unpack_from(frame, base + 8)[0]
         return int(off_lo | (off_mid << 16) | (off_hi << 32))
 
-    @staticmethod
     def _build_result(
-        phys: int, valid_gates: int, min_handler: int, arch: ArchDefinition
-    ) -> AnchorResult:
+        self, phys: int, evidence: tuple[int, int], arch: ArchDefinition
+    ) -> AnchorResult | None:
         """Turn a validated IDT into a text-base/slide anchor."""
-        align = arch.kaslr_alignment
-        text_base = _round_down(min_handler, align)
-        reference = _round_down(arch.default_stext, align)
-        slide = text_base - reference
-        confidence = min(0.6 + valid_gates / _X86_IDT_ENTRIES * 0.4, 1.0)
-        evidence = (
+        valid_gates, min_handler = evidence
+        text_base = _round_down(min_handler, arch.kaslr_alignment)
+        base_confidence = min(0.6 + valid_gates / _X86_IDT_ENTRIES * 0.4, 1.0)
+        # The KASLR non-negativity/alignment policy has one home:
+        # `arch.resolve_kaslr`. It returns `(slide, link-time _stext)` for an
+        # acceptable shift and declines (None) a negative or misaligned one.
+        reading = arch.resolve_kaslr({"_stext": text_base})
+        if reading is not None:
+            slide, reference = reading
+            kaslr_slide: int | None = slide
+            confidence = base_confidence
+            slide_evidence = (
+                f"KASLR slide {slide:#x} vs link-time _stext {reference:#x}"
+            )
+        else:
+            # The arch rejected this candidate's shift. Honour that: keep the
+            # located text base but halve confidence and publish no slide we
+            # cannot stand behind.
+            kaslr_slide = None
+            confidence = base_confidence * 0.5
+            slide_evidence = "KASLR slide rejected by arch policy (negative or misaligned)"
+        evidence_lines = (
             f"IDT at phys {phys:#x} with {valid_gates} valid gates",
             f"lowest handler {min_handler:#x} -> text base {text_base:#x}",
-            f"KASLR slide {slide:#x} vs link-time _stext {reference:#x}",
+            slide_evidence,
         )
         return AnchorResult(
             arch=arch.name,
             text_base=text_base,
             text_base_phys=None,
-            kaslr_slide=slide,
-            confidence=confidence if slide >= 0 else confidence * 0.5,
-            evidence=evidence,
+            kaslr_slide=kaslr_slide,
+            confidence=confidence,
+            evidence=evidence_lines,
             provenance="hardware_anchor:x86_64_idt",
             metadata={
                 "table_phys": phys,
@@ -267,25 +418,41 @@ class _X86IDTStrategy(_AnchorStrategy):
         )
 
 
-class _AArch64VectorStrategy(_AnchorStrategy):
+class _AArch64VectorStrategy(_AnchorStrategy[tuple[int, int]]):
     """Carve the aarch64 exception vector table and recover the physical text base."""
 
-    def carve(self, dump: MemoryDump, arch: ArchDefinition) -> AnchorResult | None:
-        best: AnchorResult | None = None
-        for phys, frame in _iter_aligned_frames(
-            dump, _AARCH64_VECTOR_TABLE_SIZE, _AARCH64_VECTOR_ALIGN
-        ):
-            evaluated = self._evaluate_table(frame, phys, arch)
-            if evaluated is None:
-                continue
-            matching, cluster_lo = evaluated
-            result = self._build_result(phys, matching, cluster_lo, arch)
-            if best is None or result.confidence > best.confidence:
-                best = result
-        return best
+    @property
+    def frame_size(self) -> int:
+        return _AARCH64_VECTOR_TABLE_SIZE
 
-    def _evaluate_table(
-        self, frame: bytes, table_phys: int, arch: ArchDefinition
+    @property
+    def prefix_size(self) -> int:
+        # Only slot 0's first instruction word is inspected for the cheap
+        # reject, so read just that word -- not the whole 128-byte slot -- across
+        # the millions of aligned frames the sweep visits.
+        return _AARCH64_PREFIX_SIZE
+
+    @property
+    def confidence_ceiling(self) -> float:
+        # Geometry + clustering is strong, but no absolute VA is recovered here,
+        # so the ceiling stays below the IDT's VA-backed high.
+        return 0.9
+
+    def alignment(self, arch: ArchDefinition) -> int:
+        return _AARCH64_VECTOR_ALIGN  # VBAR_EL1 requires 2 KiB alignment
+
+    def _prefix_ok(self, prefix: bytes, phys: int, arch: ArchDefinition) -> bool:
+        """Reject an all-zero slot 0 -- padding, never a vector table's prologue.
+
+        A real table opens slot 0 with the ``kernel_ventry`` prologue, so a
+        zero prologue lets the dominant all-zero regions fall out for one slot's
+        read before the whole 2 KiB frame is touched. Frames that survive still
+        face the full prologue-repeat and branch-clustering test in ``_evaluate``.
+        """
+        return prefix[0:4] != b"\x00\x00\x00\x00"
+
+    def _evaluate(
+        self, frame: bytes, phys: int, arch: ArchDefinition
     ) -> tuple[int, int] | None:
         """Return ``(matching_slots, cluster_min_phys)`` if *frame* is a vector table.
 
@@ -304,7 +471,7 @@ class _AArch64VectorStrategy(_AnchorStrategy):
             base = i * _AARCH64_VECTOR_SLOT_SIZE
             if frame[base : base + 4] != prologue:
                 continue
-            target = self._branch_target(frame, base, table_phys, arch.endianness)
+            target = self._branch_target(frame, base, phys, arch.endianness)
             if target is not None:
                 targets.append(target)
         if len(targets) < _AARCH64_MIN_MATCHING_SLOTS:
@@ -325,8 +492,9 @@ class _AArch64VectorStrategy(_AnchorStrategy):
         delta cancels. A target that would fall at a negative physical address
         is not a real in-image branch and is rejected.
         """
+        reader = _U32[endian]
         for word_off in range(0, _AARCH64_VECTOR_SLOT_SIZE, 4):
-            word = struct.unpack_from(f"{endian.value}I", frame, slot_base + word_off)[0]
+            word = reader.unpack_from(frame, slot_base + word_off)[0]
             opcode = word >> 26
             if opcode not in (_AARCH64_B_OPCODE, _AARCH64_BL_OPCODE):
                 continue
@@ -337,16 +505,17 @@ class _AArch64VectorStrategy(_AnchorStrategy):
             return target if target >= 0 else None
         return None
 
-    @staticmethod
     def _build_result(
-        phys: int, matching: int, cluster_lo: int, arch: ArchDefinition
-    ) -> AnchorResult:
+        self, phys: int, evidence: tuple[int, int], arch: ArchDefinition
+    ) -> AnchorResult | None:
         """Turn a validated vector table into a physical text-base anchor."""
+        matching, cluster_lo = evidence
         text_base_phys = _round_down(cluster_lo, arch.kaslr_alignment)
-        # tunable ceiling: geometry + clustering is strong, but no absolute VA
-        # is recovered here, so confidence stays below the IDT's VA-backed high.
+        # The confidence caps at `confidence_ceiling` (0.9): geometry + clustering
+        # is strong, but no absolute VA is recovered here, so it stays below the
+        # IDT's VA-backed high.
         confidence = min(0.5 + matching / _AARCH64_VECTOR_SLOTS * 0.4, 0.9)
-        evidence = (
+        evidence_lines = (
             f"vector table at phys {phys:#x} with {matching} matching slots",
             f"branch targets cluster from phys {cluster_lo:#x}",
             f"physical text base {text_base_phys:#x} (virtual slide needs a "
@@ -358,7 +527,7 @@ class _AArch64VectorStrategy(_AnchorStrategy):
             text_base_phys=text_base_phys,
             kaslr_slide=None,
             confidence=confidence,
-            evidence=evidence,
+            evidence=evidence_lines,
             provenance="hardware_anchor:aarch64_vbar",
             metadata={
                 "table_phys": phys,
@@ -370,7 +539,7 @@ class _AArch64VectorStrategy(_AnchorStrategy):
 
 #: Registry keyed by ``ArchDefinition.name``. Dispatch reads from here so a new
 #: architecture is a new entry, never a conditional in ``carve_hardware_anchors``.
-_STRATEGIES: Mapping[str, _AnchorStrategy] = {
+_STRATEGIES: Mapping[str, _AnchorStrategy[Any]] = {
     "x86_64": _X86IDTStrategy(),
     "aarch64": _AArch64VectorStrategy(),
 }

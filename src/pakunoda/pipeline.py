@@ -83,6 +83,7 @@ from pakunoda.generators.vmcoreinfo_types import build_vmcoreinfo_type_store
 from pakunoda.init_task import (
     InitTaskResult,
     compute_banner_va,
+    find_init_task_blind,
     synthesize_init_task_va,
 )
 from pakunoda.parsers.btf.parser import BTFParser, BTFTypeTable
@@ -95,6 +96,10 @@ from pakunoda.profile_selector import (
     _scan_live_kallsyms,
     extract_and_deshift_kallsyms,
     no_btf_fallback,
+)
+from pakunoda.recovery.hardware_anchors import (
+    AnchorResult,
+    carve_hardware_anchors,
 )
 from pakunoda.recovery.system_map import (
     PROVENANCE as SYSTEM_MAP_PROVENANCE,
@@ -301,6 +306,16 @@ class PipelineResult:
     #: -- data no ISF field has room for, but exactly what a reader needs to
     #: judge how much to trust the data symbols it filled in.
     system_map: SystemMapFacts | None = None
+    #: The kernel-text anchor carved from a CPU-mandated table (x86-64 IDT or
+    #: aarch64 exception vectors), when one validated. Carried only on the
+    #: no-BTF branch -- the carve is a full-dump aligned-frame scan and must not
+    #: be paid on the BTF happy path's budget. Profile-free: on x86-64 it gives
+    #: a virtual ``text_base`` and ``kaslr_slide``, on aarch64 only a physical
+    #: ``text_base_phys`` (the virtual slide needs a second anchor). It
+    #: corroborates the slide the kallsyms/vmcoreinfo legs establish and stands
+    #: as a fallback when they establish none; it never overrides a
+    #: higher-confidence source.
+    hardware_anchor: AnchorResult | None = None
     #: What the pre-flight found in the dump's own pages. Present on success as
     #: well as failure: a distinct-page count is the evidence that a run which
     #: recovered nothing was at least looking at a real image.
@@ -418,6 +433,14 @@ VMCOREINFO_TYPES_PROVENANCE_KEY = "vmcoreinfo_types"
 #: x86_64 the source names a kernel version (``init_top_pgt`` from 4.13,
 #: ``init_level4_pgt`` before it) that the target's value alone cannot.
 SYMBOL_ALIASES_KEY = "symbol_aliases"
+
+#: ``PipelineResult.metadata`` key holding the numeric facts of the carved
+#: hardware anchor (``text_base``, ``text_base_phys``, ``kaslr_slide``,
+#: ``confidence``, ``provenance``). A named marker beside the richer
+#: `AnchorResult` on `result.hardware_anchor`, so a ``--json`` reader that walks
+#: `metadata` sees the anchor the way it sees the vmcoreinfo and System.map
+#: tiers, without having to reach into a dataclass.
+HARDWARE_ANCHOR_KEY = "hardware_anchor"
 
 # PROFILE_MODE_SELECTED and PROFILE_MODE_RECONSTRUCTED are re-exported from
 # `core.constants`, where they had to move so `generators.isf_validator` could
@@ -812,6 +835,30 @@ class Pipeline:
                 syms, kaslr_shift = _scan_live_kallsyms(
                     dump, arch, config, result, report_sink=ks_reports
                 )
+
+                # Ladder C: profile-free KASLR from a CPU-mandated table (the
+                # x86-64 IDT or the aarch64 exception vectors). It is a
+                # full-dump aligned-frame scan, so it is carved ONLY when it is
+                # actually needed: on this no-BTF branch (never the BTF happy
+                # path's ~24s budget, where BTF fixes the layout) AND only when
+                # neither kallsyms nor vmcoreinfo established a KASLR slide -- the
+                # profile-free fallback the page-table tier (Tier 4/5) will
+                # consume. When a slide already exists the anchor adds nothing a
+                # higher-confidence source has not, and its own text-base
+                # estimate is too coarse to cross-check it reliably (the lowest
+                # IDT handler is bounded only to within `.text` above `_stext`, so
+                # a rounded text base can overshoot by a whole alignment unit), so
+                # the scan is skipped rather than run to emit an unreliable
+                # corroboration. Guarded on `arch`, which `_discovery_wave` always
+                # resolves to a concrete definition.
+                if (
+                    arch is not None
+                    and self._established_kaslr_slide(
+                        kaslr_shift, result.scan_results
+                    )
+                    is None
+                ):
+                    self._carve_hardware_anchor(dump, arch, result)
 
                 # Tier 1: exact metadata beats a near match. When the dump
                 # carries a cross-validated vmcoreinfo note with task_struct
@@ -1770,6 +1817,77 @@ class Pipeline:
             "symbols": sorted(adopted),
         }
 
+    # ------------------------------------------------------------------
+    # Ladder C: profile-free hardware-anchor KASLR (no-BTF branch only)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _carve_hardware_anchor(
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        result: PipelineResult,
+    ) -> None:
+        """Carve the kernel-text anchor from a CPU-mandated table, and record it.
+
+        Called once, only on the no-BTF branch: `carve_hardware_anchors` sweeps
+        every aligned frame in the dump, so it must not run on the BTF happy
+        path. Records the `AnchorResult` on `result.hardware_anchor` and its
+        numeric facts under `HARDWARE_ANCHOR_KEY`, or logs and leaves both unset
+        when nothing validates as the architecture's table -- abstention is the
+        package rule when memory does not prove the answer.
+        """
+        t0 = time.monotonic()
+        anchor = carve_hardware_anchors(dump, arch)
+        result.timings["hardware_anchor"] = time.monotonic() - t0
+        if anchor is None:
+            logger.info(
+                "Hardware-anchor carving found no CPU-mandated table for %s",
+                arch.name,
+            )
+            return
+        result.hardware_anchor = anchor
+        result.metadata[HARDWARE_ANCHOR_KEY] = {
+            "text_base": anchor.text_base,
+            "text_base_phys": anchor.text_base_phys,
+            "kaslr_slide": anchor.kaslr_slide,
+            "confidence": anchor.confidence,
+            "provenance": anchor.provenance,
+        }
+        logger.info(
+            "Hardware anchor (%s): text_base=%s text_base_phys=%s "
+            "kaslr_slide=%s confidence=%.2f via %s",
+            anchor.arch,
+            None if anchor.text_base is None else hex(anchor.text_base),
+            None if anchor.text_base_phys is None else hex(anchor.text_base_phys),
+            None if anchor.kaslr_slide is None else hex(anchor.kaslr_slide),
+            anchor.confidence,
+            anchor.provenance,
+        )
+
+    @staticmethod
+    def _established_kaslr_slide(
+        kaslr_shift: int, scan_results: list[ScanResult]
+    ) -> int | None:
+        """The KASLR slide the no-BTF legs already hold, or None if none is.
+
+        The kallsyms de-shift is the primary source; a zero shift is treated as
+        "none established" -- it is ambiguous between a KASLR-disabled kernel and
+        a de-shift that could not resolve a base, and the hardware anchor is a
+        corroborator, not a source that should read into that ambiguity. A
+        vmcoreinfo note's ``KERNELOFFSET`` (``kernel_offset``) is the fallback,
+        read straight off the scan result because the note is not merged on this
+        branch until the vmcoreinfo-types leg runs.
+        """
+        if kaslr_shift:
+            return kaslr_shift
+        for sr in scan_results:
+            if sr.scanner_name == "vmcoreinfo":
+                offset = sr.metadata.get("kernel_offset")
+                if isinstance(offset, int) and offset:
+                    return offset
+        return None
+
+
     @staticmethod
     def _report_base_frame(
         result: PipelineResult,
@@ -1966,8 +2084,14 @@ class Pipeline:
             kernel_release=result.kernel_version or "",
             kallsyms_symbols=syms,
         )
-        if facts is None or not facts.cross_validated:
+        if facts is None:
             return False
+        if not facts.cross_validated:
+            # Tier 1b: no kallsyms overlap, so the note's KASLR frame came from
+            # its own KERNELOFFSET rather than being confirmed against symbols.
+            # This regime cannot cross-validate, so acceptance rests on a
+            # conclusive memory-content check against the dump's own init_task.
+            return self._try_vmcoreinfo_types_blind(dump, arch, result, facts)
 
         store = build_vmcoreinfo_type_store(
             facts, arch, symbols=syms, banner_bytes=result.banner_bytes
@@ -1992,6 +2116,10 @@ class Pipeline:
         result.type_store = store
         result.metadata[VMCOREINFO_TYPES_PROVENANCE_KEY] = {
             "provenance": VMCOREINFO_PROVENANCE,
+            # Distinguishes the two acceptance paths: the fast path confirmed the
+            # note's KASLR frame against kallsyms, where `_try_vmcoreinfo_types_blind`
+            # instead reads init_task out of the dump. See that method.
+            "validation": "cross_validated",
             "task_struct_size": facts.struct_size("task_struct"),
             "members": sorted(
                 facts.struct_offsets.get("task_struct", {}).keys()
@@ -2003,6 +2131,126 @@ class Pipeline:
         result.isf_json = isf
         result.success = True
         return True
+
+    def _try_vmcoreinfo_types_blind(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        result: PipelineResult,
+        facts: VMCoreinfoFacts,
+    ) -> bool:
+        """Accept a kallsyms-free note, gated on a memory-content check; True if used.
+
+        The kallsyms-free regime -- no BTF and no kallsyms, only a banner and a
+        vmcoreinfo note carrying KERNELOFFSET plus ``task_struct`` offsets --
+        cannot cross-validate the note's KASLR frame against symbols, so the fast
+        path's confirmation is unavailable here. Acceptance instead rests on a
+        conclusive memory-content validation: locate ``init_task`` by a
+        symbol-free ``swapper/0`` scan, then read ``comm`` and ``pid`` at the
+        note's own offsets and require the kernel's known idle-task values. If
+        any required piece is missing or a read is inconclusive, this declines
+        and the donor path handles the dump -- an unvalidated profile is never
+        emitted.
+
+        The structural probe (`probe_profile`) is run for its record but is not
+        the gate here: it anchors through ``linux_banner``'s VA, which a note
+        does not carry, so it comes back inconclusive-accepted. The
+        memory-content check above is what authorizes acceptance.
+        """
+        # 1. The banner is required: for the OSRELEASE match Vol3 auto-selects
+        #    on, and as a sanity input. Without it, decline.
+        banner_phys = _banner_phys(result)
+        if not result.kernel_version or banner_phys is None:
+            return False
+
+        # 2. init_task's link-frame VA for the ISF must exist before the work
+        #    begins. Vol3 re-derives KASLR itself, so it must be the un-shifted
+        #    link VA -- which the note carries as SYMBOL(init_task), already
+        #    de-shifted by select_vmcoreinfo. Checked here, ahead of the
+        #    expensive scan below, because a note without it can never be
+        #    accepted no matter what the scan finds.
+        # TODO Tier 1b+: derive init_task VA from phys + image delta.
+        if facts.symbols.get("init_task") is None:
+            return False
+
+        # 3. Anchor without symbols: init_task's physical address via a
+        #    symbol-free "swapper/0" structural scan.
+        base = find_init_task_blind(dump, arch)
+        if base is None:
+            return False
+
+        # 4. Conclusive memory-content validation -- the safety gate. Both reads
+        #    must run and both must match, or decline.
+        if not self._blind_init_task_matches(dump, arch, facts, base):
+            return False
+
+        # 5. Build the store from the note's own layout.
+        note_symbols = dict(facts.symbols)
+        store = build_vmcoreinfo_type_store(
+            facts, arch, symbols=note_symbols, banner_bytes=result.banner_bytes
+        )
+        if store is None:
+            return False
+        isf = store.to_isf_dict()
+
+        # 6. Validate and gate on Vol3 loadability. Stamp first, so the checked
+        #    dict is the emitted dict.
+        stamp_reconstructed_provenance(isf)
+        validation = validate_isf(isf, check_schema=True)
+        loadability = assess_vol3_loadability(isf, validation)
+        if not loadability.loadable:
+            return False
+        # The probe is recorded but not the gate: it cannot anchor without a
+        # linux_banner VA, so a pass here is "not contradicted", and step 3 is
+        # what authorized acceptance.
+        verdict = probe_profile(dump, arch, isf, banner_phys, note_symbols, 0)
+        result.metadata["vmcoreinfo_types_probe"] = verdict.to_metadata()
+
+        # 7. Accept.
+        result.type_store = store
+        result.metadata[VMCOREINFO_TYPES_PROVENANCE_KEY] = {
+            "provenance": VMCOREINFO_PROVENANCE,
+            "validation": "blind_probe",
+            "task_struct_size": facts.struct_size("task_struct"),
+            "members": sorted(
+                facts.struct_offsets.get("task_struct", {}).keys()
+            ),
+        }
+        self._record_validation(
+            result, isf, validation=validation, loadability=loadability
+        )
+        result.isf_json = isf
+        result.success = True
+        return True
+
+    @staticmethod
+    def _blind_init_task_matches(
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        facts: VMCoreinfoFacts,
+        base: int,
+    ) -> bool:
+        """Whether the dump's init_task matches the note's offsets at ``base``.
+
+        The conclusive memory-content gate for the kallsyms-free path: using the
+        note's own ``OFFSET(task_struct.comm)`` and ``OFFSET(task_struct.pid)``,
+        read ``comm`` and require it start with ``b"swapper/0"`` (the idle task's
+        name once secondary CPUs are up), and read the 4-byte ``pid`` and require
+        it be zero. Both checks must actually run and pass; any missing offset or
+        read error is a decline, never a pass. This is what separates a note that
+        describes this exact running kernel from one whose frame happens to look
+        plausible.
+        """
+        comm_offset = facts.member_offset("task_struct", "comm")
+        pid_offset = facts.member_offset("task_struct", "pid")
+        if comm_offset is None or pid_offset is None:
+            return False
+        try:
+            comm = dump.read(base + comm_offset, len(b"swapper/0"))
+            pid = dump.read_u32(base + pid_offset, arch.endianness)
+        except MemoryAccessError:
+            return False
+        return comm.startswith(b"swapper/0") and pid == 0
 
     # ------------------------------------------------------------------
     # WS8: Structural type recovery (last-resort fallback)
