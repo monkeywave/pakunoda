@@ -302,3 +302,76 @@ def test_x86_64_floor_drops_direct_map_values() -> None:
     assert facts is not None
     assert "_stext" in facts.symbols
     assert "page_offset_base" not in facts.symbols
+
+
+class TestStructLayoutThreading:
+    """OFFSET()/SIZE() lines must reach `VMCoreinfoFacts`, not be dropped.
+
+    The scanner already parses them into ``metadata["offsets"]`` and
+    ``metadata["sizes"]``; before Tier 1 those were discarded when the facts
+    were built. These pin that they now surface, verbatim and immutable, since
+    an intra-struct offset carries no KASLR frame and must not be shifted.
+    """
+
+    def _layout_note(self) -> ScanResult:
+        return ScanResult(
+            offset=3224363064,
+            scanner_name="vmcoreinfo",
+            confidence=0.95,
+            evidence=("osrelease_found",),
+            artifact_type=VMCOREINFO_ARTIFACT,
+            metadata={
+                "osrelease": RELEASE,
+                "kernel_offset": SHIFT,
+                "symbols": dict(NOTE_SYMBOLS),
+                "offsets": {
+                    "task_struct": {"comm": 3000, "pid": 2464, "tasks": 2000},
+                    "cred": {"uid": 4},
+                },
+                "sizes": {"task_struct": 9088, "cred": 176},
+            },
+        )
+
+    def _facts(self) -> VMCoreinfoFacts:
+        facts, _ = select_vmcoreinfo(
+            [self._layout_note()],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert facts is not None
+        return facts
+
+    def test_offsets_and_sizes_surface(self) -> None:
+        facts = self._facts()
+        assert facts.struct_offsets["task_struct"]["comm"] == 3000
+        assert facts.struct_sizes["task_struct"] == 9088
+        assert facts.struct_sizes["cred"] == 176
+
+    def test_accessors_read_published_and_unpublished_alike(self) -> None:
+        facts = self._facts()
+        assert facts.member_offset("task_struct", "pid") == 2464
+        assert facts.member_offset("task_struct", "nonexistent") is None
+        assert facts.member_offset("no_such_struct", "x") is None
+        assert facts.struct_size("task_struct") == 9088
+        assert facts.struct_size("no_such_struct") is None
+
+    def test_offsets_are_not_shifted(self) -> None:
+        """A field offset is intra-struct; the KASLR shift applies to symbols only."""
+        facts = self._facts()
+        # tasks sits at 2000 in the struct regardless of the +0x40000 KASLR frame.
+        assert facts.member_offset("task_struct", "tasks") == 2000
+
+    def test_a_note_without_layout_lines_yields_empty_maps(self) -> None:
+        """The fields default to empty, so every accepted note is fully formed."""
+        facts, _ = select_vmcoreinfo(
+            [_note()],
+            arch=AARCH64,
+            kernel_release=RELEASE,
+            kallsyms_symbols=KALLSYMS,
+        )
+        assert facts is not None
+        assert dict(facts.struct_offsets) == {}
+        assert dict(facts.struct_sizes) == {}
+        assert facts.member_offset("task_struct", "pid") is None
+        assert facts.struct_size("task_struct") is None

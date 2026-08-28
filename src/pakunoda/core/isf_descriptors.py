@@ -56,7 +56,7 @@ SECTION_NAMES: tuple[str, ...] = ("base_types", "user_types", "enums")
 
 #: Base-type names excused from resolution. Defensive only: ``void`` is in fact
 #: a ``base_types`` key in all 20 corpus profiles -- Pakunoda emits it
-#: (``isf_generator._emit_required_base_types``) and so does dwarf2json. It is
+#: (``isf_generator.required_base_types``) and so does dwarf2json. It is
 #: whitelisted because ``known_symbols.get_symbol_type`` hands out
 #: ``{"kind": "base", "name": "void"}`` as its universal fallback, so a profile
 #: that ever stopped declaring it would turn every untyped symbol into a

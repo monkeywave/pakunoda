@@ -913,6 +913,7 @@ def no_btf_fallback(
     result: Any,
     *,
     kallsyms_sink: list[DeshiftReport] | None = None,
+    prescanned_kallsyms: tuple[dict[str, int], int] | None = None,
 ) -> dict[str, Any] | None:
     """Fallback when BTF is absent: detect init_task, select profile.
 
@@ -932,6 +933,13 @@ def no_btf_fallback(
     zero symbols, which Volatility cannot load at all. An out-parameter rather
     than a widened return type because the donor leg works and its callers and
     tests all depend on the current one-dict return.
+
+    ``prescanned_kallsyms`` lets a caller that already scanned the dump -- the
+    vmcoreinfo-types leg, which scans to cross-validate its note -- hand the
+    ``(syms, kaslr_shift)`` forward so this function does not scan a second
+    time. That second scan not only cost seconds; it re-applied the same
+    de-shift anomaly warnings, printing every one twice. When it is given, the
+    ``kallsyms_sink`` is assumed already filled by that earlier scan.
     """
     logger.info("No BTF found — attempting no-BTF fallback via profile selection")
 
@@ -944,10 +952,15 @@ def no_btf_fallback(
     # an acceptable trade: the scan costs 0.69 s on centos-7 after the
     # R46/R50 fix, and running it once here is cheaper overall than the
     # second full scan no_btf_best_effort_fallback used to run on its own
-    # (see its ``syms``/``kaslr_shift`` parameters below).
-    syms, kaslr_shift = _scan_live_kallsyms(
-        dump, arch, config, result, report_sink=kallsyms_sink
-    )
+    # (see its ``syms``/``kaslr_shift`` parameters below). A caller upstream
+    # that already paid for the scan passes it in rather than making us repeat
+    # it (and its warnings).
+    if prescanned_kallsyms is not None:
+        syms, kaslr_shift = prescanned_kallsyms
+    else:
+        syms, kaslr_shift = _scan_live_kallsyms(
+            dump, arch, config, result, report_sink=kallsyms_sink
+        )
 
     # R69: derive a commensurable anchor -- the physical address of the
     # task_struct base itself -- for Rule 3 of

@@ -25,6 +25,7 @@ from pakunoda.core.vmcoreinfo import VMCOREINFO_ARTIFACT
 from pakunoda.pipeline import (
     VMCOREINFO_ADOPTED_KEY,
     VMCOREINFO_PROVENANCE,
+    VMCOREINFO_TYPES_PROVENANCE_KEY,
     Pipeline,
     PipelineResult,
 )
@@ -254,3 +255,114 @@ class TestRefusal:
         assert result.vmcoreinfo is None
         assert set(symbols) == {"_stext"}
         assert "vmcoreinfo" in result.timings
+
+
+class TestVmcoreinfoTypesLeg:
+    """Tier 1 wiring: the no-BTF branch synthesizes types from the note itself.
+
+    Ordered above the donor `no_btf_fallback`, gated on a cross-validated note
+    that actually publishes ``task_struct`` offsets, and it emits a loadable
+    profile stamped as reconstructed. `_scan_live_kallsyms` is patched because
+    the leg needs a symbol table to cross-validate against and to address
+    ``init_task``; the synthetic dump carries none.
+    """
+
+    #: task_struct + cred layout, the full set the two load gates read.
+    _LAYOUT = {
+        "task_struct": {
+            "comm": 3000, "pid": 2464, "tgid": 2468, "tasks": 2000,
+            "mm": 2200, "active_mm": 2208, "real_parent": 2300,
+            "parent": 2308, "cred": 2600, "files": 2700,
+        },
+        "cred": {"uid": 4},
+    }
+    _SIZES = {"task_struct": 9088, "cred": 176}
+
+    #: A de-shifted table sharing `_stext` with the note (so the +0x40000 frame
+    #: confirms) and carrying the globals the automagic stacker dereferences.
+    _KALLSYMS = {
+        "_stext": 0xFFFF800008050000 - SHIFT,
+        "init_task": 0xFFFF800008400000,
+        "init_mm": 0xFFFF800008401000,
+        "init_files": 0xFFFF800008402000,
+        "linux_banner": 0xFFFF800008403000,
+    }
+
+    def _layout_note(self, **overrides: Any) -> ScanResult:
+        metadata: dict[str, Any] = {
+            "osrelease": RELEASE,
+            "kernel_offset": SHIFT,
+            "symbols": {
+                "_stext": 0xFFFF800008050000,
+                "swapper_pg_dir": 0xFFFF8000093BA000,
+            },
+            "offsets": {k: dict(v) for k, v in self._LAYOUT.items()},
+            "sizes": dict(self._SIZES),
+        }
+        metadata.update(overrides)
+        return ScanResult(
+            offset=0x1002FE018,
+            scanner_name="vmcoreinfo",
+            confidence=0.95,
+            evidence=("osrelease_found",),
+            artifact_type=VMCOREINFO_ARTIFACT,
+            metadata=metadata,
+        )
+
+    def _run(
+        self, dump: Any, result: PipelineResult, syms: dict[str, int]
+    ) -> bool:
+        # The caller (the no-BTF branch) scans kallsyms once and hands the leg
+        # the table, so the leg takes it as a parameter rather than scanning.
+        return Pipeline()._try_vmcoreinfo_types(
+            dump, AARCH64, PakunodaConfig(), result, dict(syms), 0
+        )
+
+    def test_accepts_a_cross_validated_note_and_emits_a_loadable_profile(
+        self, dump: Any
+    ) -> None:
+        result = PipelineResult()
+        result.kernel_version = RELEASE
+        result.scan_results = [self._layout_note()]
+
+        assert self._run(dump, result, self._KALLSYMS) is True
+        assert result.success
+        assert result.isf_json is not None
+        assert result.loadability is not None and result.loadability.loadable
+        # The populated TypeStore is recorded, so --json reports real counts.
+        assert result.type_store is not None
+        assert result.type_store.type_count > 0
+        # DTB de-shifted out of the note's runtime frame.
+        assert result.isf_json["symbols"]["swapper_pg_dir"]["address"] == (
+            0xFFFF8000093BA000 - SHIFT
+        )
+        assert result.metadata[VMCOREINFO_TYPES_PROVENANCE_KEY]["provenance"] == (
+            VMCOREINFO_PROVENANCE
+        )
+
+    def test_pre_check_declines_a_note_without_task_layout(
+        self, dump: Any
+    ) -> None:
+        """A note with no task_struct offsets declines before synthesis."""
+        result = PipelineResult()
+        result.kernel_version = RELEASE
+        # A note with symbols but no offsets/sizes.
+        result.scan_results = [
+            self._layout_note(offsets={}, sizes={})
+        ]
+
+        assert self._run(dump, result, self._KALLSYMS) is False
+        assert not result.success
+
+    def test_declines_when_the_note_does_not_cross_validate(
+        self, dump: Any
+    ) -> None:
+        """No kallsyms overlap -> the KASLR frame is unconfirmed -> fall through."""
+        result = PipelineResult()
+        result.kernel_version = RELEASE
+        result.scan_results = [self._layout_note()]
+
+        # kallsyms that shares no symbol with the note.
+        assert self._run(dump, result, {"unrelated": 0xFFFF800008999000}) is False
+        assert not result.success
+        assert result.isf_json is None

@@ -29,14 +29,6 @@ from pakunoda.arch.base import ArchDefinition, Endianness
 from pakunoda.arch.detection import detect_arch_from_banner
 from pakunoda.arch.registry import get_arch, list_archs
 from pakunoda.config import PakunodaConfig
-from pakunoda.core.dump_viability import (
-    DumpViability,
-    assess_dump_viability,
-)
-from pakunoda.core.memory_dump import MemoryDump
-from pakunoda.core.scan_result import ScanResult
-from pakunoda.core.type_store import TypeStore
-from pakunoda.core.vmcoreinfo import VMCoreinfoFacts, select_vmcoreinfo
 from pakunoda.core.constants import (
     MAX_BANNER_HINTS_PER_VERSION,
     PAKUNODA_PROVENANCE_KEY,
@@ -54,11 +46,23 @@ from pakunoda.core.deshift import (
     format_anomaly_warnings,
     format_drop_warnings,
 )
+from pakunoda.core.dump_viability import (
+    DumpViability,
+    assess_dump_viability,
+)
+from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.symbol_invariants import (
     AddressClass,
     find_base_disagreements,
     find_layout_anomalies,
     omit_anomalous_symbols,
+)
+from pakunoda.core.type_store import TypeStore
+from pakunoda.core.vmcoreinfo import (
+    VMCoreinfoFacts,
+    note_declares_task_layout,
+    select_vmcoreinfo,
 )
 from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS, synthesize_data_symbols
 from pakunoda.errors import (
@@ -75,21 +79,27 @@ from pakunoda.generators.isf_validator import (
     plugin_readiness,
     validate_isf,
 )
+from pakunoda.generators.vmcoreinfo_types import build_vmcoreinfo_type_store
 from pakunoda.init_task import (
     InitTaskResult,
     compute_banner_va,
     synthesize_init_task_va,
 )
 from pakunoda.parsers.btf.parser import BTFParser, BTFTypeTable
+from pakunoda.profile_probe import probe_profile
 from pakunoda.profile_selector import (
     ISF_CACHE_DIR,
     PROFILE_SELECTION_TIER_KEY,
     SELECTION_TIER_UNKNOWN,
+    _banner_phys,
+    _scan_live_kallsyms,
     extract_and_deshift_kallsyms,
     no_btf_fallback,
 )
 from pakunoda.recovery.system_map import (
     PROVENANCE as SYSTEM_MAP_PROVENANCE,
+)
+from pakunoda.recovery.system_map import (
     SystemMapFacts,
     recover_page_cache_system_map,
 )
@@ -379,6 +389,15 @@ VMCOREINFO_PROVENANCE = "vmcoreinfo"
 #: meaningful state from one that was rejected outright, and Phase 2's
 #: mechanism column needs to tell them apart.
 VMCOREINFO_ADOPTED_KEY = "vmcoreinfo_adopted"
+
+#: ``PipelineResult.metadata`` key marking a profile whose *types* were
+#: synthesized from a vmcoreinfo note's ``OFFSET()``/``SIZE()`` lines rather
+#: than borrowed from a donor. Distinct from `VMCOREINFO_ADOPTED_KEY`, which
+#: records symbols the note filled into an otherwise donor- or BTF-built table:
+#: this key says the note supplied the struct layout itself. Present only when
+#: the vmcoreinfo-type leg produced the emitted profile, so Phase 2's mechanism
+#: column can attribute the whole profile to the note.
+VMCOREINFO_TYPES_PROVENANCE_KEY = "vmcoreinfo_types"
 
 #: ``PipelineResult.metadata`` key holding ``{target: source}`` for every name
 #: `_apply_symbol_aliases` materialised from `ArchDefinition.required_symbol_aliases`.
@@ -783,9 +802,31 @@ class Pipeline:
                 # the code that needed it, and emitted an ISF with no symbols
                 # at all -- which Volatility cannot load, since without
                 # `init_task` automagic cannot even build a layer.
+                # Scan live kallsyms once here, shared by the vmcoreinfo-types
+                # leg (which cross-validates its note against it) and the donor
+                # path below. Both need it, and `no_btf_fallback` scans on this
+                # branch regardless, so scanning here instead is not an added
+                # cost -- it removes the second scan the two legs used to run
+                # back to back, which also re-printed every de-shift warning.
                 ks_reports: list[DeshiftReport] = []
+                syms, kaslr_shift = _scan_live_kallsyms(
+                    dump, arch, config, result, report_sink=ks_reports
+                )
+
+                # Tier 1: exact metadata beats a near match. When the dump
+                # carries a cross-validated vmcoreinfo note with task_struct
+                # offsets, synthesize the profile from the kernel's own layout
+                # before reaching for a donor. Declines cleanly to the donor
+                # path below on any miss.
+                if self._try_vmcoreinfo_types(
+                    dump, arch, config, result, syms, kaslr_shift
+                ):
+                    return
+
                 isf_json = no_btf_fallback(
-                    dump, arch, config, result, kallsyms_sink=ks_reports
+                    dump, arch, config, result,
+                    kallsyms_sink=ks_reports,
+                    prescanned_kallsyms=(syms, kaslr_shift),
                 )
                 if isf_json is not None:
                     # Stamp before validating, so the dict that gets checked is
@@ -1432,6 +1473,8 @@ class Pipeline:
         isf: dict[str, Any],
         *,
         check_schema: bool = True,
+        validation: ValidationResult | None = None,
+        loadability: Vol3Loadability | None = None,
     ) -> None:
         """Run ISF validation, surface it, and judge Vol3 loadability.
 
@@ -1442,15 +1485,25 @@ class Pipeline:
         of one front end, so the Volatility adapter and the `experiments/`
         harnesses can read the same answer the CLI exits on instead of each
         re-deriving it from `isf_json`.
+
+        A leg that already validated the profile to gate its own accept/reject
+        passes that `validation` in, so the schema check -- 1.6-2.7 s -- is not
+        paid a second time; if it also already judged loadability from that same
+        validation, it passes that too and the judgement is not repeated either.
         """
         t0 = time.monotonic()
-        validation = validate_isf(isf, check_schema=check_schema)
+        if validation is None:
+            validation = validate_isf(isf, check_schema=check_schema)
         result.timings["isf_validate"] = time.monotonic() - t0
         for warning in validation.warnings:
             result.warnings.append(f"Validation: {warning}")
         for error in validation.errors:
             result.errors.append(f"Validation: {error}")
-        result.loadability = assess_vol3_loadability(isf, validation)
+        result.loadability = (
+            loadability
+            if loadability is not None
+            else assess_vol3_loadability(isf, validation)
+        )
 
     def _discovery_wave(
         self,
@@ -1868,6 +1921,88 @@ class Pipeline:
             result.warnings.append(warning)
             logger.warning("%s", warning)
         return kept
+
+    # ------------------------------------------------------------------
+    # Tier 1: vmcoreinfo-driven type synthesis (exact metadata)
+    # ------------------------------------------------------------------
+
+    def _try_vmcoreinfo_types(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition | None,
+        config: PakunodaConfig,
+        result: PipelineResult,
+        syms: dict[str, int],
+        kaslr_shift: int,
+    ) -> bool:
+        """Synthesize a profile from a cross-validated vmcoreinfo note; True if used.
+
+        Ordered above the donor `no_btf_fallback` because exact metadata beats a
+        near match: the note carries this build's own ``OFFSET()``/``SIZE()``
+        lines, where a donor carries a neighbour's. The leg is gated three ways
+        and falls through unchanged on any miss -- there must be a note that
+        could describe ``task_struct`` at all, it must cross-validate against
+        kallsyms (so its KASLR frame is confirmed, not merely its OSRELEASE),
+        and the synthesized profile must pass schema/gate loadability and not be
+        contradicted by the structural probe.
+
+        The probe is the project's usual gate: it *refuses* on positive
+        evidence -- a claimed offset that reads the wrong bytes -- but returns
+        accepted when it cannot resolve an anchor (no banner_phys, or ``syms``
+        without ``init_task``), so a pass is "not contradicted", not "confirmed
+        against real memory". The stronger guarantee is that the offsets are the
+        kernel's own, not that the probe re-derived them.
+
+        *syms*/*kaslr_shift* are the shared live-kallsyms scan, done once by the
+        caller and handed to the donor path too, so the note's KASLR frame is
+        cross-validated without this leg paying for a second scan.
+        """
+        if arch is None or not note_declares_task_layout(result.scan_results):
+            return False
+
+        facts, _rejections = select_vmcoreinfo(
+            result.scan_results,
+            arch=arch,
+            kernel_release=result.kernel_version or "",
+            kallsyms_symbols=syms,
+        )
+        if facts is None or not facts.cross_validated:
+            return False
+
+        store = build_vmcoreinfo_type_store(
+            facts, arch, symbols=syms, banner_bytes=result.banner_bytes
+        )
+        if store is None:
+            return False
+        isf = store.to_isf_dict()
+
+        # Stamp before validating, so the checked dict is the emitted dict.
+        stamp_reconstructed_provenance(isf)
+        validation = validate_isf(isf, check_schema=True)
+        loadability = assess_vol3_loadability(isf, validation)
+        verdict = probe_profile(
+            dump, arch, isf, _banner_phys(result), syms, kaslr_shift
+        )
+        result.metadata["vmcoreinfo_types_probe"] = verdict.to_metadata()
+        if not loadability.loadable or not verdict.accepted:
+            # Leave the profile for the donor path; do not pollute result state
+            # with a rejected candidate's validation.
+            return False
+
+        result.type_store = store
+        result.metadata[VMCOREINFO_TYPES_PROVENANCE_KEY] = {
+            "provenance": VMCOREINFO_PROVENANCE,
+            "task_struct_size": facts.struct_size("task_struct"),
+            "members": sorted(
+                facts.struct_offsets.get("task_struct", {}).keys()
+            ),
+        }
+        self._record_validation(
+            result, isf, validation=validation, loadability=loadability
+        )
+        result.isf_json = isf
+        result.success = True
+        return True
 
     # ------------------------------------------------------------------
     # WS8: Structural type recovery (last-resort fallback)

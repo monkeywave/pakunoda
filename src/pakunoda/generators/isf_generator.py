@@ -46,9 +46,54 @@ logger = logging.getLogger(__name__)
 #: and `isf_validator`'s descriptor walk can share one number without the
 #: validator's existing import of this module becoming a cycle. Kept as a
 #: module attribute here because that is where every caller already reads it.
-__all__ = ["MAX_RESOLVE_DEPTH", "ISFGenerator"]
+__all__ = ["MAX_RESOLVE_DEPTH", "ISFGenerator", "required_base_types"]
 
 _VOID_TYPE: dict[str, str] = {"kind": "base", "name": "void"}
+
+
+def required_base_types(arch: ArchDefinition) -> dict[str, dict[str, Any]]:
+    """The minimum ISF ``base_types`` block Volatility 3 requires, for *arch*.
+
+    Every emitting leg needs exactly this set before it names a base type in a
+    descriptor: without ``pointer`` the automagic layer cannot even detect the
+    architecture, and a symbol typed ``long unsigned int`` dangles unless the
+    base type is declared. `ISFGenerator.generate` emits it, but the
+    vmcoreinfo-type leg builds a `TypeStore` without an `ISFGenerator` and needs
+    the identical block, so the table lives here and both callers share it
+    rather than spelling it twice and drifting.
+
+    Pointer- and word-width entries are keyed off `ArchDefinition.pointer_size`,
+    so ``long`` widens on a 64-bit target and would narrow on a 32-bit one
+    without a second table.
+    """
+    ptr_size = arch.pointer_size
+    endian = str(arch.endianness)
+    #: name -> (size, signed, kind)
+    spec: dict[str, tuple[int, bool, str]] = {
+        "void": (0, False, "void"),
+        "pointer": (ptr_size, False, "int"),
+        "char": (1, True, "char"),
+        "unsigned char": (1, False, "char"),
+        "_Bool": (1, False, "bool"),
+        "short": (2, True, "int"),
+        "short unsigned int": (2, False, "int"),
+        "int": (4, True, "int"),
+        "unsigned int": (4, False, "int"),
+        "long int": (ptr_size, True, "int"),
+        "long unsigned int": (ptr_size, False, "int"),
+        "long": (ptr_size, True, "int"),  # alias for enum base refs
+        "long long int": (8, True, "int"),
+        "long long unsigned int": (8, False, "int"),
+        "__int128": (16, True, "int"),
+        "__int128 unsigned": (16, False, "int"),
+        "ssizetype": (ptr_size, True, "int"),
+        "double": (8, False, "float"),
+        "float": (4, False, "float"),
+    }
+    return {
+        name: {"size": size, "signed": signed, "kind": kind, "endian": endian}
+        for name, (size, signed, kind) in spec.items()
+    }
 
 # Corruption guard for _derive_nr_cpus_from_btf: the largest CONFIG_NR_CPUS
 # across the entire evaluation corpus (16 dumps, all architectures) is 8192,
@@ -137,8 +182,9 @@ class ISFGenerator:
         store = TypeStore()
         endian_str = str(self._arch.endianness)
 
-        # 1. Base types
-        self._emit_required_base_types(store, endian_str)
+        # 1. Base types. The required set is arch-derived (endianness included),
+        # so it takes no endian argument; the BTF-derived set does.
+        store.base_types.update(required_base_types(self._arch))
         self._emit_btf_base_types(store, endian_str)
 
         # 2. User types (structs + unions)
@@ -168,40 +214,6 @@ class ISFGenerator:
             store.enum_count, store.symbol_count,
         )
         return store
-
-    def _emit_required_base_types(
-        self, store: TypeStore, endian: str
-    ) -> None:
-        """Emit the minimum set of base types Volatility 3 requires."""
-        ptr_size = self._arch.pointer_size
-        required = {
-            "void": (0, False, "void"),
-            "pointer": (ptr_size, False, "int"),
-            "char": (1, True, "char"),
-            "unsigned char": (1, False, "char"),
-            "_Bool": (1, False, "bool"),
-            "short": (2, True, "int"),
-            "short unsigned int": (2, False, "int"),
-            "int": (4, True, "int"),
-            "unsigned int": (4, False, "int"),
-            "long int": (ptr_size, True, "int"),
-            "long unsigned int": (ptr_size, False, "int"),
-            "long": (ptr_size, True, "int"),  # alias for enum base refs
-            "long long int": (8, True, "int"),
-            "long long unsigned int": (8, False, "int"),
-            "__int128": (16, True, "int"),
-            "__int128 unsigned": (16, False, "int"),
-            "ssizetype": (ptr_size, True, "int"),
-            "double": (8, False, "float"),
-            "float": (4, False, "float"),
-        }
-        for name, (size, signed, kind) in required.items():
-            store.base_types[name] = {
-                "size": size,
-                "signed": signed,
-                "kind": kind,
-                "endian": endian,
-            }
 
     def _emit_btf_base_types(self, store: TypeStore, endian: str) -> None:
         """Emit base types from BTF INT and FLOAT kinds."""

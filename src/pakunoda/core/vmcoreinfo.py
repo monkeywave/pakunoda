@@ -37,7 +37,7 @@ kernel symbols are dropped.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
@@ -51,6 +51,23 @@ logger = logging.getLogger(__name__)
 
 #: `artifact_type` the scanner stamps on a parsed note.
 VMCOREINFO_ARTIFACT = "vmcoreinfo"
+
+#: The ``task_struct`` members below which no synthesized profile can list
+#: processes: the process name and the two identifiers the structural probe
+#: checks, plus the list node the walk threads. A note that omits any of these
+#: cannot seed `generators.vmcoreinfo_types`, so both that generator and the
+#: `note_declares_task_layout` pre-check read this one set rather than restating
+#: it. Named here, in the module that owns the note's parsed shape, so the
+#: generator imports it downward (generators -> core) rather than core reaching
+#: up into generators.
+LOAD_BEARING_TASK_MEMBERS: tuple[str, ...] = ("comm", "pid", "tasks")
+
+#: The immutable empty mapping the offset/size fields default to, so a note that
+#: published neither still yields a fully-formed `VMCoreinfoFacts`. A single
+#: shared instance because it carries no state and cannot be mutated -- a
+#: `default_factory` here would only manufacture indistinguishable empties.
+_EMPTY_MAPPING: Mapping[str, int] = MappingProxyType({})
+_EMPTY_NESTED_MAPPING: Mapping[str, Mapping[str, int]] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -73,6 +90,37 @@ class VMCoreinfoFacts:
     cross_validated: bool
     #: Number of symbols the agreement check actually compared.
     compared_symbols: int
+    #: ``{struct_name: {field_name: byte_offset}}`` from the note's ``OFFSET()``
+    #: lines, left in the frame the kernel printed them in. Offsets are
+    #: intra-struct displacements, not addresses, so no KASLR shift applies and
+    #: the values are used verbatim -- unlike ``symbols``, which is de-shifted.
+    #: Empty when the note published no ``OFFSET()`` line.
+    #: The `default_factory` returns the one shared immutable empty rather than
+    #: a fresh dict: dataclasses reject a `MappingProxyType` as a bare default
+    #: ("use default_factory"), and the proxy is immutable so the single
+    #: instance is safe to share.
+    struct_offsets: Mapping[str, Mapping[str, int]] = field(
+        default_factory=lambda: _EMPTY_NESTED_MAPPING
+    )
+    #: ``{struct_name: size_in_bytes}`` from the note's ``SIZE()`` lines. Empty
+    #: when the note published no ``SIZE()`` line.
+    struct_sizes: Mapping[str, int] = field(
+        default_factory=lambda: _EMPTY_MAPPING
+    )
+
+    def member_offset(self, struct: str, field_name: str) -> int | None:
+        """The byte offset of ``struct.field``, or ``None`` when unpublished.
+
+        A single lookup point so a consumer never has to know the note's
+        two-level ``{struct: {field: offset}}`` shape, and so "the note did not
+        publish this struct" and "…did not publish this field" collapse to the
+        one answer a caller can act on: the offset is unavailable.
+        """
+        return self.struct_offsets.get(struct, {}).get(field_name)
+
+    def struct_size(self, struct: str) -> int | None:
+        """The byte size of ``struct``, or ``None`` when unpublished."""
+        return self.struct_sizes.get(struct)
 
     @property
     def kimage_voffset(self) -> int | None:
@@ -183,6 +231,33 @@ def _resolve_kernel_offset(
     return measured, len(shared), None
 
 
+def note_declares_task_layout(results: Sequence[ScanResult]) -> bool:
+    """Whether any parsed note publishes enough to synthesize ``task_struct``.
+
+    A cheap pre-check reading only what the scanner already parsed: a note must
+    carry ``SIZE(task_struct)`` and an ``OFFSET()`` for every
+    `LOAD_BEARING_TASK_MEMBERS` member. It gates the expensive kallsyms scan the
+    cross-validation needs, so a dump whose notes cannot seed a profile -- the
+    common case -- never pays for it. Kept here rather than in the pipeline so
+    the two-level ``metadata["offsets"]`` shape stays this module's concern.
+    """
+    for result in results:
+        if result.artifact_type != VMCOREINFO_ARTIFACT:
+            continue
+        offsets = result.metadata.get("offsets")
+        sizes = result.metadata.get("sizes")
+        if not (isinstance(offsets, dict) and isinstance(sizes, dict)):
+            continue
+        task_offsets = offsets.get("task_struct")
+        if (
+            "task_struct" in sizes
+            and isinstance(task_offsets, dict)
+            and all(member in task_offsets for member in LOAD_BEARING_TASK_MEMBERS)
+        ):
+            return True
+    return False
+
+
 def select_vmcoreinfo(
     results: Sequence[ScanResult],
     *,
@@ -237,6 +312,25 @@ def select_vmcoreinfo(
         raw_numbers = result.metadata.get("numbers")
         page_size = result.metadata.get("pagesize")
 
+        raw_offsets = result.metadata.get("offsets")
+        struct_offsets = (
+            MappingProxyType(
+                {
+                    struct: MappingProxyType(dict(fields))
+                    for struct, fields in raw_offsets.items()
+                    if isinstance(fields, dict)
+                }
+            )
+            if isinstance(raw_offsets, dict)
+            else _EMPTY_NESTED_MAPPING
+        )
+        raw_sizes = result.metadata.get("sizes")
+        struct_sizes = (
+            MappingProxyType(dict(raw_sizes))
+            if isinstance(raw_sizes, dict)
+            else _EMPTY_MAPPING
+        )
+
         logger.info(
             "Accepted vmcoreinfo at %#x: %s, KASLR %#x, %d symbols "
             "(%d cross-checked against kallsyms)",
@@ -253,6 +347,8 @@ def select_vmcoreinfo(
                 page_size=page_size if isinstance(page_size, int) else None,
                 cross_validated=compared > 0,
                 compared_symbols=compared,
+                struct_offsets=struct_offsets,
+                struct_sizes=struct_sizes,
             ),
             tuple(rejections),
         )
