@@ -98,6 +98,68 @@ class TestX86_64Arch:
         assert start > 0xFFFF_0000_0000_0000
 
 
+class TestIsKernelImageVa:
+    """The narrow image-window predicate, distinct from `is_kernel_va`.
+
+    Shared by the ksymtab and module-list carves, which use it to tell a
+    statically-linked image address from a vmalloc/heap pointer -- a
+    distinction `is_kernel_va` (the full kernel range) does not draw.
+    """
+
+    @pytest.mark.parametrize(
+        "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
+    )
+    def test_floor_is_inside_and_below_it_is_out(self, arch: ArchDefinition) -> None:
+        floor = arch.kernel_image_va_floor
+        assert arch.is_kernel_image_va(floor)
+        assert not arch.is_kernel_image_va(floor - 1)
+
+    @pytest.mark.parametrize(
+        "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
+    )
+    def test_the_span_is_a_half_open_upper_bound(self, arch: ArchDefinition) -> None:
+        top = arch.kernel_image_va_floor + arch.kernel_image_va_span
+        assert arch.is_kernel_image_va(top - 1)
+        assert not arch.is_kernel_image_va(top)
+
+    @pytest.mark.parametrize(
+        "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
+    )
+    def test_masks_a_tagged_pointer_before_the_range_check(
+        self, arch: ArchDefinition
+    ) -> None:
+        """A pointer carrying a tag whose canonical form is the image floor.
+
+        Built by planting a tag byte the arch does not use for addressing. On a
+        tagging arch (AArch64 KASAN_SW_TAGS/MTE) `mask_pointer` strips it back to
+        the floor, so the predicate must accept it -- and the raw, un-masked
+        value is out of range, which is what would make a dropped mask step fail
+        this test rather than pass it silently. On a non-tagging arch the mask is
+        the identity, so the planted value stays genuinely out of range.
+        """
+        floor = arch.kernel_image_va_floor
+        span = arch.kernel_image_va_span
+        tagged = (floor & 0x00FF_FFFF_FFFF_FFFF) | (0x0F << 56)
+        raw_in_range = floor <= tagged < floor + span
+        assert not raw_in_range  # the planted tag byte puts the raw value out of range
+        if arch.mask_pointer(tagged) == floor:
+            # tagging arch: the mask is load-bearing -- it recovers the floor
+            assert arch.is_kernel_image_va(tagged)
+        else:
+            # non-tagging arch: identity mask, so the tagged value is truly outside
+            assert not arch.is_kernel_image_va(tagged)
+
+    @pytest.mark.parametrize(
+        "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
+    )
+    def test_is_narrower_than_is_kernel_va(self, arch: ArchDefinition) -> None:
+        """Everything in the image window is a kernel VA, but not the reverse."""
+        floor = arch.kernel_image_va_floor
+        sample = floor + arch.kernel_image_va_span // 2
+        assert arch.is_kernel_image_va(sample)
+        assert arch.is_kernel_va(sample)
+
+
 class TestAArch64Arch:
     def test_properties(self) -> None:
         arch = AArch64Arch()

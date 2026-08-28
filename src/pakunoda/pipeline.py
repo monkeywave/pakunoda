@@ -23,7 +23,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
 from pakunoda.arch.base import ArchDefinition, Endianness
 from pakunoda.arch.detection import detect_arch_from_banner
@@ -68,6 +68,7 @@ from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS, synthesize_data_symbols
 from pakunoda.errors import (
     ArchDetectionError,
     MemoryAccessError,
+    OutOfBoundsError,
     PakunodaError,
     ParseError,
     UnusableDumpError,
@@ -100,6 +101,19 @@ from pakunoda.profile_selector import (
 from pakunoda.recovery.hardware_anchors import (
     AnchorResult,
     carve_hardware_anchors,
+)
+from pakunoda.recovery.ksymtab import (
+    PROVENANCE as KSYMTAB_PROVENANCE,
+)
+from pakunoda.recovery.ksymtab import (
+    KsymtabFacts,
+    carve_ksymtab,
+)
+from pakunoda.recovery.module_list import (
+    PROVENANCE as MODULE_LIST_PROVENANCE,
+)
+from pakunoda.recovery.module_list import (
+    recover_modules_symbol,
 )
 from pakunoda.recovery.system_map import (
     PROVENANCE as SYSTEM_MAP_PROVENANCE,
@@ -316,6 +330,12 @@ class PipelineResult:
     #: as a fallback when they establish none; it never overrides a
     #: higher-confidence source.
     hardware_anchor: AnchorResult | None = None
+    #: The ``__ksymtab`` export table carved from ``.rodata``, when one was
+    #: located. Present whenever the carve found the table -- even when it could
+    #: not name the entries (a PREL32 table with no image delta yet: existence
+    #: and extent are still recorded). Carried on the no-BTF branch only. See
+    #: recovery/ksymtab.py.
+    ksymtab: KsymtabFacts | None = None
     #: What the pre-flight found in the dump's own pages. Present on success as
     #: well as failure: a distinct-page count is the evidence that a run which
     #: recovered nothing was at least looking at a real image.
@@ -441,6 +461,23 @@ SYMBOL_ALIASES_KEY = "symbol_aliases"
 #: `metadata` sees the anchor the way it sees the vmcoreinfo and System.map
 #: tiers, without having to reach into a dataclass.
 HARDWARE_ANCHOR_KEY = "hardware_anchor"
+
+#: ``PipelineResult.metadata`` key holding ``{"provenance", "layout",
+#: "entry_count", "symbols"}`` for the ``__ksymtab`` carve -- the same
+#: accepted-but-may-contribute-nothing record `SYSTEM_MAP_ADOPTED_KEY` keeps for
+#: its tier, plus the layout and entry count, because a PREL32 table located
+#: without a delta names no symbols yet still has a real extent worth recording.
+#: Present whenever the carve found the table, so Phase 2's mechanism column can
+#: tell a located-but-unnamed table apart from a rejected one.
+KSYMTAB_ADOPTED_KEY = "ksymtab_adopted"
+
+#: ``PipelineResult.metadata`` key recording the module-list recovery's outcome:
+#: ``{"address", "provenance"}`` when the ``modules`` head was adopted, or
+#: ``{"refused": reason}`` when it declined. A refusal is the honest common case
+#: on the no-BTF branch -- ``struct module`` lives in vmalloc, untranslatable
+#: without a page-table walker this branch lacks -- so the refusal is a recorded
+#: state, distinct from the recovery never having been attempted at all.
+MODULES_SYMBOL_KEY = "modules_symbol"
 
 # PROFILE_MODE_SELECTED and PROFILE_MODE_RECONSTRUCTED are re-exported from
 # `core.constants`, where they had to move so `generators.isf_validator` could
@@ -632,6 +669,73 @@ def _apply_symbol_aliases(
         f"{arch.name} symbol aliases",
     )
     return {target: resolved[target] for target in adopted}
+
+
+def _physical_pointer_reader(
+    dump: MemoryDump, arch: ArchDefinition
+) -> Callable[[int], int | None]:
+    """A ``read_ptr(phys) -> int | None`` over *dump* at the arch's pointer width.
+
+    The no-BTF module-list recovery reads pointers at physical dump offsets;
+    this adapts `MemoryDump`'s width-specific readers to the injected
+    ``Callable`` it expects, answering None past the dump's end rather than
+    raising, so a ring walk that steps off the image stops cleanly.
+    """
+    read = dump.read_u64 if arch.pointer_size == 8 else dump.read_u32
+    endian = arch.endianness
+
+    def read_ptr(phys: int) -> int | None:
+        try:
+            return read(phys, endian)
+        except OutOfBoundsError:
+            return None
+
+    return read_ptr
+
+
+def _attempt_modules_symbol(
+    result: PipelineResult,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    config: PakunodaConfig,
+    symbols: dict[str, int],
+    va_pa_delta: int,
+    kaslr_shift: int,
+) -> None:
+    """Recover the ``modules`` head from a carved image delta, and record the outcome.
+
+    Reached only when `carve_ksymtab` self-derived a VA/PA delta (the abs64
+    case): the head sits in the kernel-image window that delta can translate,
+    while the ring's ``struct module`` nodes live in vmalloc, which no delta
+    reaches -- so ``va_to_phys`` answers None there and the walk-less branch
+    refuses honestly rather than guessing. The outcome is recorded whether the
+    head was adopted or refused; a refusal is a distinct recorded state, like
+    System.map's, and never bears on the ksymtab carve that reached here.
+
+    `recover_modules_symbol` returns a runtime VA and documents that the single
+    caller de-shifts it once, alongside every other recovered symbol; that
+    de-shift happens here, so ``modules`` joins *symbols* in the same link frame
+    as the rest of the table (`deshift_va` is the identity when no slide was
+    established).
+    """
+    modules_va, reason = recover_modules_symbol(
+        dump,
+        arch,
+        config,
+        read_ptr=_physical_pointer_reader(dump, arch),
+        va_to_phys=lambda _va: None,
+        va_pa_delta=va_pa_delta,
+        version_hint=result.kernel_version,
+    )
+    if modules_va is None:
+        result.metadata[MODULES_SYMBOL_KEY] = {"refused": reason}
+        return
+    link_frame_va = arch.deshift_va(modules_va, kaslr_shift)
+    _adopt_gap_symbols(symbols, {"modules": link_frame_va}, MODULE_LIST_PROVENANCE)
+    result.metadata[MODULES_SYMBOL_KEY] = {
+        "address": link_frame_va,
+        "provenance": MODULE_LIST_PROVENANCE,
+    }
 
 
 def _symbols_needing_recovery(
@@ -850,15 +954,27 @@ class Pipeline:
                 # a rounded text base can overshoot by a whole alignment unit), so
                 # the scan is skipped rather than run to emit an unreliable
                 # corroboration. Guarded on `arch`, which `_discovery_wave` always
-                # resolves to a concrete definition.
-                if (
-                    arch is not None
-                    and self._established_kaslr_slide(
-                        kaslr_shift, result.scan_results
+                # resolves to a concrete definition; the ksymtab rung below shares
+                # the guard.
+                if arch is not None:
+                    if (
+                        self._established_kaslr_slide(
+                            kaslr_shift, result.scan_results
+                        )
+                        is None
+                    ):
+                        self._carve_hardware_anchor(dump, arch, result)
+
+                    # Ladder B rung 3: carve __ksymtab exports (survives
+                    # CONFIG_KALLSYMS=n, byte-identical on ARM64) and gap-fill the
+                    # shared symbol table before the type legs consume it, so the
+                    # vmcoreinfo-types leg, the donor fallback and WS8 all see the
+                    # enriched table. Cost-gated: a satisfied kallsyms table skips
+                    # it. `kaslr_shift` de-shifts carved runtime VAs into the
+                    # link frame the shared table is kept in.
+                    self._merge_ksymtab(
+                        result, dump, arch, config, syms, kaslr_shift
                     )
-                    is None
-                ):
-                    self._carve_hardware_anchor(dump, arch, result)
 
                 # Tier 1: exact metadata beats a near match. When the dump
                 # carries a cross-validated vmcoreinfo note with task_struct
@@ -1816,6 +1932,89 @@ class Pipeline:
             "provenance": SYSTEM_MAP_PROVENANCE,
             "symbols": sorted(adopted),
         }
+
+    @staticmethod
+    def _merge_ksymtab(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        symbols: dict[str, int],
+        kaslr_shift: int,
+    ) -> None:
+        """Carve ``__ksymtab`` exports and gap-fill *symbols* (Ladder B rung 3).
+
+        Runs on the no-BTF branch only, filling gaps in *symbols* through
+        `_adopt_gap_symbols` so a symbol kallsyms already answered is left
+        untouched. Cost-gated on `unsatisfied_required_symbols`: a satisfied
+        table -- the no-BTF-but-kallsyms-present regime -- skips the full-dump
+        scan entirely, the region having no bounded location.
+
+        `va_pa_delta` is passed as None because no image delta exists yet at
+        this point in the branch. The ``abs64`` (< 4.19) layout self-derives its
+        delta and returns named symbols; the PREL32 layouts locate the table but
+        cannot name it without a delta, so they report its existence and extent
+        and name nothing -- the naming completes later when the page-table tier
+        supplies a delta. The modules-symbol recovery is attempted only when the
+        carve yielded a delta (the ``abs64`` case), and its outcome is recorded
+        whether adopted or refused: ``struct module`` lives in vmalloc, so the
+        walk-less branch usually refuses, which is a recorded state, not a
+        failure.
+        """
+        from pakunoda.core.constants import unsatisfied_required_symbols
+
+        missing = unsatisfied_required_symbols(
+            symbols, arch=arch, kernel_version=result.kernel_version
+        )
+        if not missing:
+            return
+
+        t0 = time.monotonic()
+        try:
+            facts, reason = carve_ksymtab(dump, arch, config, va_pa_delta=None)
+        except PakunodaError as exc:
+            result.warnings.append(f"__ksymtab carve failed: {exc}")
+            logger.warning("__ksymtab carve failed: %s", exc)
+            return
+        finally:
+            result.timings["ksymtab"] = time.monotonic() - t0
+
+        if facts is None:
+            result.warnings.append(f"__ksymtab rejected: {reason}")
+            logger.info("__ksymtab rejected: %s", reason)
+            return
+
+        result.ksymtab = facts
+        # `facts.symbols` are runtime VAs -- the abs64 layout names them from the
+        # KASLR-slid absolute pointers stored in the table -- while `symbols` is
+        # maintained in the de-shifted link frame that kallsyms, vmcoreinfo and
+        # every other tier feed. De-shift here, once, so the two frames cannot
+        # mix: `deshift_va` is the identity when no slide was established
+        # (`kaslr_shift <= 0`), so the no-KASLR and slide-unknown cases are left
+        # exactly as the rest of the branch leaves them.
+        link_frame = {
+            name: arch.deshift_va(va, kaslr_shift)
+            for name, va in facts.symbols.items()
+        }
+        adopted = _adopt_gap_symbols(symbols, link_frame, KSYMTAB_PROVENANCE)
+        # Recorded even when adopted is empty: a table located but not yet named
+        # (a PREL32 carve with no delta, whose entry_count is still real) is a
+        # distinct, meaningful state from a rejected one, exactly as
+        # SYSTEM_MAP_ADOPTED_KEY records for its tier.
+        result.metadata[KSYMTAB_ADOPTED_KEY] = {
+            "provenance": KSYMTAB_PROVENANCE,
+            "layout": facts.layout,
+            "entry_count": facts.entry_count,
+            "symbols": sorted(adopted),
+        }
+
+        # Only the abs64 self-derive gives a delta able to translate the head,
+        # which sits in the kernel-image window. A modules refusal is recorded
+        # in its own key and never bears on the ksymtab success above.
+        if facts.va_pa_delta is not None:
+            _attempt_modules_symbol(
+                result, dump, arch, config, symbols, facts.va_pa_delta, kaslr_shift
+            )
 
     # ------------------------------------------------------------------
     # Ladder C: profile-free hardware-anchor KASLR (no-BTF branch only)

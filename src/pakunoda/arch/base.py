@@ -140,6 +140,20 @@ class ArchDefinition(ABC):
         va_lo, va_hi = self.kernel_va_range
         return va_lo <= masked <= va_hi
 
+    def is_kernel_image_va(self, value: int) -> bool:
+        """Return True if `value` falls within the kernel *image* window.
+
+        Narrower than `is_kernel_va`: the image window excludes the linear map
+        and vmalloc, so a statically-linked symbol or an export target lands
+        here while a heap or module pointer does not. Applies `mask_pointer`
+        first, for the same reason `is_kernel_va` does -- so tagged-pointer
+        architectures match and the masking cannot be forgotten by a future
+        inline call site.
+        """
+        masked = self.mask_pointer(value)
+        floor = self.kernel_image_va_floor
+        return floor <= masked < floor + self.kernel_image_va_span
+
     @property
     def default_kernel_base(self) -> int:
         """Default kernel text virtual base (no KASLR)."""
