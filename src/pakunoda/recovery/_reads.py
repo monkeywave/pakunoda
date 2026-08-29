@@ -18,12 +18,18 @@ construction step without removing a parameter from anything.
 `physical_ranges` segment holding this physical address" before doing
 something different with it (symmetric bounds around an arbitrary hit, versus
 a one-sided span from a known-good base) -- so only the lookup moved here,
-not the two functions built on top of it.
+not the two functions built on top of it. `read_validated_ascii` follows the
+same rule for the string carves: `kernel_tables` grew the identical
+refuse-don't-crash read ladder twice -- once for bug-table source paths, once
+for tracepoint names -- differing only in the validity predicate, so the
+ladder moved here and the predicates stayed with their carves.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+
+from pakunoda.errors import OutOfBoundsError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -46,6 +52,38 @@ def containing_segment(dump: MemoryDump, addr: int) -> tuple[int, int] | None:
         if start <= addr < end:
             return start, end
     return None
+
+
+def read_validated_ascii(
+    dump: MemoryDump,
+    phys: int,
+    max_len: int,
+    is_valid: Callable[[str], bool],
+) -> str | None:
+    """The NUL-terminated ASCII string at *phys* that *is_valid* accepts, or None.
+
+    This is the refusal ladder every carved-string read in this package
+    shares: a non-positive or unmapped address, a read past the dump, bytes
+    that are not ASCII, and text the caller's predicate rejects all decline
+    identically -- None, never an exception -- because to a carve they mean
+    the same thing: whatever the candidate pointed at is not the string it
+    was supposed to be, and the entry is dropped rather than believed. It
+    lived twice, byte for byte, in `kernel_tables` (source paths and
+    tracepoint names); it lives here rather than growing a third copy, and
+    here rather than in `kernel_tables` so `ksymtab` can adopt it without
+    crossing the module boundary those two deliberately keep.
+    """
+    if phys <= 0 or containing_segment(dump, phys) is None:
+        return None
+    try:
+        raw = dump.read_cstring(phys, max_len=max_len)
+    except OutOfBoundsError:
+        return None
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    return text if is_valid(text) else None
 
 
 def read_ptr_at_va(

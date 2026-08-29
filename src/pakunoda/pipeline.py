@@ -90,13 +90,13 @@ from pakunoda.init_task import (
 from pakunoda.parsers.btf.parser import BTFParser, BTFTypeTable
 from pakunoda.profile_probe import probe_profile
 from pakunoda.profile_selector import (
-    ISF_CACHE_DIR,
     PROFILE_SELECTION_TIER_KEY,
     SELECTION_TIER_UNKNOWN,
     _banner_phys,
     _scan_live_kallsyms,
     extract_and_deshift_kallsyms,
     no_btf_fallback,
+    resolve_profile_isf_path,
 )
 from pakunoda.recovery.hardware_anchors import (
     AnchorResult,
@@ -106,8 +106,13 @@ from pakunoda.recovery.kernel_tables import (
     PROVENANCE as BUG_TABLE_PROVENANCE,
 )
 from pakunoda.recovery.kernel_tables import (
+    TP_LAYOUT_PREL32,
+    TP_PREL32_ENTRY_SIZE,
+    TRACEPOINTS_PROVENANCE,
     BugTableFacts,
+    TracepointFacts,
     carve_bug_table,
+    carve_tracepoint_anchors,
 )
 from pakunoda.recovery.ksymtab import (
     PROVENANCE as KSYMTAB_PROVENANCE,
@@ -350,6 +355,14 @@ class PipelineResult:
     #: an empty fingerprint). Not yet consumed by donor selection (donors carry
     #: no fingerprint); recorded for forensic reporting and future donor ranking.
     bug_table: BugTableFacts | None = None
+    #: The ``__tracepoints_ptrs`` carve, when the table was located. Present
+    #: whenever the carve found the table -- even when it could not name the
+    #: anchors (no image delta yet to follow the ``name`` pointers: existence
+    #: and extent are still recorded). Carried on the no-BTF branch only. The
+    #: anchors here are recorded facts in the *runtime* frame; adoption into
+    #: the shared symbol table happens de-shifted into the link frame. See
+    #: recovery/kernel_tables.py.
+    tracepoints: TracepointFacts | None = None
     #: What the pre-flight found in the dump's own pages. Present on success as
     #: well as failure: a distinct-page count is the evidence that a run which
     #: recovered nothing was at least looking at a real image.
@@ -486,6 +499,15 @@ HARDWARE_ANCHOR_KEY = "hardware_anchor"
 KSYMTAB_ADOPTED_KEY = "ksymtab_adopted"
 
 #: ``PipelineResult.metadata`` key holding ``{"provenance", "layout",
+#: "entry_count", "named_count", "symbols"}`` for the ``__tracepoints_ptrs``
+#: carve -- the same accepted-but-may-contribute-nothing record
+#: `KSYMTAB_ADOPTED_KEY` keeps for its rung, because a table located without a
+#: delta names no anchors yet still has a real extent worth recording. Present
+#: whenever the carve found the table, so Phase 2's mechanism column can tell a
+#: located-but-unnamed table apart from a rejected one.
+TRACEPOINTS_ADOPTED_KEY = "tracepoints_adopted"
+
+#: ``PipelineResult.metadata`` key holding ``{"provenance", "layout",
 #: "entry_count", "digest", "fingerprint_size"}`` for the ``__bug_table`` carve.
 #: Records the build fingerprint's facts whether or not it was buildable: a
 #: non-verbose table located without source paths still has a real layout and
@@ -520,16 +542,20 @@ def _banner_text(banner_bytes: bytes | None) -> str | None:
     return banner_bytes.split(b"\x00")[0].decode("utf-8", "replace").rstrip("\n")
 
 
-def _donor_file_sha256(filename: str) -> str | None:
-    """Hash the donor ISF exactly as it sits in the profile cache.
+def _donor_file_sha256(filename: str, isf_path: str | None) -> str | None:
+    """Hash the donor ISF exactly as it sits on disk.
 
     The cache stores some profiles ``lzma``-compressed, so this is the hash of
     the file on disk, not of the decoded JSON: it identifies the artefact a
-    reviewer can actually re-fetch and re-hash.
+    reviewer can actually re-fetch and re-hash. Resolution is shared with
+    ``load_profile_isf`` via `resolve_profile_isf_path`, so the hashed file is
+    by construction the file the selector loaded -- a harvest-manifest entry
+    (the ARM64 DDEBs first) resolves outside the cache, where a filename-only
+    lookup would miss and stamp ``sha256: null``.
     """
-    if not filename:
+    path = resolve_profile_isf_path(filename, isf_path)
+    if path is None:
         return None
-    path = ISF_CACHE_DIR / filename
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError as exc:
@@ -550,9 +576,10 @@ def _selection_tier(result: PipelineResult) -> str:
 def _donor_provenance(result: PipelineResult) -> dict[str, Any]:
     """Describe which donor profile was selected, and on what evidence."""
     filename = str(result.metadata.get("profile_selected", ""))
+    isf_path = str(result.metadata.get("profile_isf_path", "") or "") or None
     return {
         "filename": filename or None,
-        "sha256": _donor_file_sha256(filename),
+        "sha256": _donor_file_sha256(filename, isf_path),
         "kernel_version": result.metadata.get("profile_version"),
         # The *dump's* banner, not the donor's: it is what the emitted ISF gets
         # stamped with, and only the `exact_banner` tier proves the donor shares
@@ -997,6 +1024,16 @@ class Pipeline:
                     # it. `kaslr_shift` de-shifts carved runtime VAs into the
                     # link frame the shared table is kept in.
                     self._merge_ksymtab(
+                        result, dump, arch, config, syms, kaslr_shift
+                    )
+
+                    # Ladder B: carve __tracepoints_ptrs into __tracepoint_*
+                    # named anchors and gap-fill the shared table the same way.
+                    # Cost-gated on the table the ksymtab rung above may have
+                    # just enriched; consumes the ksymtab abs64 self-derived
+                    # delta when one exists, locates-only otherwise (the
+                    # page-table tier supplies a delta later).
+                    self._merge_tracepoints(
                         result, dump, arch, config, syms, kaslr_shift
                     )
 
@@ -2018,17 +2055,9 @@ class Pipeline:
             return
 
         result.ksymtab = facts
-        # `facts.symbols` are runtime VAs -- the abs64 layout names them from the
-        # KASLR-slid absolute pointers stored in the table -- while `symbols` is
-        # maintained in the de-shifted link frame that kallsyms, vmcoreinfo and
-        # every other tier feed. De-shift here, once, so the two frames cannot
-        # mix: `deshift_va` is the identity when no slide was established
-        # (`kaslr_shift <= 0`), so the no-KASLR and slide-unknown cases are left
-        # exactly as the rest of the branch leaves them.
-        link_frame = {
-            name: arch.deshift_va(va, kaslr_shift)
-            for name, va in facts.symbols.items()
-        }
+        # Runtime frame -> link frame, once, so the two frames cannot mix;
+        # `deshift_symbols` is the identity when no slide was established.
+        link_frame = arch.deshift_symbols(facts.symbols, kaslr_shift)
         adopted = _adopt_gap_symbols(symbols, link_frame, KSYMTAB_PROVENANCE)
         # Recorded even when adopted is empty: a table located but not yet named
         # (a PREL32 carve with no delta, whose entry_count is still real) is a
@@ -2048,6 +2077,109 @@ class Pipeline:
             _attempt_modules_symbol(
                 result, dump, arch, config, symbols, facts.va_pa_delta, kaslr_shift
             )
+
+    @staticmethod
+    def _merge_tracepoints(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        symbols: dict[str, int],
+        kaslr_shift: int,
+    ) -> None:
+        """Carve ``__tracepoints_ptrs`` anchors and gap-fill *symbols* (Ladder B).
+
+        Runs on the no-BTF branch only, filling gaps in *symbols* through
+        `_adopt_gap_symbols` so a symbol kallsyms already answered is left
+        untouched. Cost-gated on `unsatisfied_required_symbols`: a satisfied
+        table -- the no-BTF-but-kallsyms-present regime -- skips the full-dump
+        scan entirely, the region having no bounded location. Runs after
+        `_merge_ksymtab` by design, so gaps that carve already filled count as
+        satisfied here.
+
+        The delta comes from `result.ksymtab`: the ``abs64`` self-derive (N2)
+        is the one image delta that can exist at this point in the branch, and
+        coherently so -- pre-4.19 kernels are the absolute-tracepoint era.
+        PREL32-era kernels reach here with no delta and get a locate-only
+        carve (existence and extent recorded, anchors unnamed) until the
+        page-table tier (N4) supplies one.
+        """
+        from pakunoda.core.constants import unsatisfied_required_symbols
+
+        missing = unsatisfied_required_symbols(
+            symbols, arch=arch, kernel_version=result.kernel_version
+        )
+        if not missing:
+            return
+
+        delta = result.ksymtab.va_pa_delta if result.ksymtab is not None else None
+        t0 = time.monotonic()
+        try:
+            facts, reason = carve_tracepoint_anchors(
+                dump, arch, config, va_pa_delta=delta
+            )
+        except PakunodaError as exc:
+            result.warnings.append(f"__tracepoints_ptrs carve failed: {exc}")
+            logger.warning("__tracepoints_ptrs carve failed: %s", exc)
+            return
+        finally:
+            result.timings["tracepoints"] = time.monotonic() - t0
+
+        if facts is None:
+            result.warnings.append(f"__tracepoints_ptrs rejected: {reason}")
+            logger.info("__tracepoints_ptrs rejected: %s", reason)
+            return
+
+        result.tracepoints = facts
+        # A located-but-unnamed table returns facts AND a warning (the tri-state
+        # contract): the facts record its existence, the warning explains why no
+        # anchor could be named -- no delta, or a delta the names refused.
+        # Surface that explanation rather than dropping it -- the empty symbols
+        # list below is the fact, this is the reason. Appended verbatim: the
+        # carve's warnings already open with "__tracepoints_ptrs located
+        # (...)", so any prefix here would only stutter.
+        if reason is not None:
+            result.warnings.append(reason)
+            logger.info("%s", reason)
+        adoptable = dict(facts.anchors)
+        if reason is None and facts.va_pa_delta is not None:
+            # __start___tracepoints_ptrs / __stop___tracepoints_ptrs are the
+            # two symbols linux.tracing.tracepoints.CheckTracepoints requires
+            # (core/vol3_contract.py:1883-1886) -- no Vol3 contract references
+            # __tracepoint_<name> itself. A fully-named carve holds exactly the
+            # validated bounds: table_start is physical, so adding the delta
+            # that named the table yields the same runtime frame the anchors
+            # are in, de-shifted below alongside them. A located-only or
+            # naming-refused carve adopts nothing.
+            entry_size = (
+                TP_PREL32_ENTRY_SIZE
+                if facts.layout == TP_LAYOUT_PREL32
+                else arch.pointer_size
+            )
+            start_runtime = facts.table_start + facts.va_pa_delta
+            adoptable["__start___tracepoints_ptrs"] = start_runtime
+            adoptable["__stop___tracepoints_ptrs"] = (
+                start_runtime + facts.entry_count * entry_size
+            )
+        # Runtime frame -> link frame, once, so the two frames cannot mix;
+        # `deshift_symbols` is the identity when no slide was established.
+        link_frame = arch.deshift_symbols(adoptable, kaslr_shift)
+        adopted = _adopt_gap_symbols(symbols, link_frame, TRACEPOINTS_PROVENANCE)
+        # Recorded even when adopted is empty: a table located but not yet named
+        # (a carve with no delta, whose entry_count is still real) is a
+        # distinct, meaningful state from a rejected one, exactly as
+        # KSYMTAB_ADOPTED_KEY records for its rung.
+        result.metadata[TRACEPOINTS_ADOPTED_KEY] = {
+            "provenance": TRACEPOINTS_PROVENANCE,
+            "layout": facts.layout,
+            "entry_count": facts.entry_count,
+            "named_count": len(facts.anchors),
+            "symbols": sorted(adopted),
+        }
+        logger.debug(
+            "__tracepoints_ptrs carved: %d entries, %d named, %d adopted",
+            facts.entry_count, len(facts.anchors), len(adopted),
+        )
 
     @staticmethod
     def _carve_bug_table(

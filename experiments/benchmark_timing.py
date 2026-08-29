@@ -72,6 +72,7 @@ STAGE_ORDER = (
     "no_btf_live_kallsyms",
     "hardware_anchor",
     "ksymtab",
+    "tracepoints",
     "bug_table",
     "no_btf_init_task", "no_btf_profile_select",
     "btf_parse",

@@ -203,6 +203,29 @@ class TestDonorIdentity:
             packed.read_bytes()
         ).hexdigest()
 
+    def test_an_isf_path_donor_is_hashed_from_its_recorded_location(
+        self, donor_cache: Path, tmp_path: Path
+    ) -> None:
+        """A harvest-manifest donor lives outside the cache; the selector
+        records `profile_isf_path`, and the hash must come from that file --
+        the cache lookup would miss and stamp `sha256: null` for a donor that
+        exists and was loaded (observed on the first ARM64 transplant)."""
+        outside = tmp_path / "harvest" / "arm64_donor.json"
+        outside.parent.mkdir()
+        outside.write_text(json.dumps(_donor_isf()), encoding="utf-8")
+
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(
+            _selected_result(
+                profile_selected="arm64_donor.json",
+                profile_isf_path=str(outside),
+            ),
+            isf,
+        )
+        assert _provenance(isf)["sha256"] == hashlib.sha256(
+            outside.read_bytes()
+        ).hexdigest()
+
     def test_missing_donor_file_yields_a_null_hash_not_a_crash(
         self, donor_cache: Path
     ) -> None:

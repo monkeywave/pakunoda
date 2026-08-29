@@ -48,6 +48,22 @@ byte's far side -- the start of a string, not its middle -- and reads back as a
 plausible kernel source path ending in ``.c`` or ``.h``. A run of such entries
 is astronomically unlikely to arise from chance, and only a run of at least
 ``_MIN_RUN`` of them is accepted as a table.
+
+A second, independent carve shares this module's sweep machinery:
+``__tracepoints_ptrs``. Every tracepoint compiled into the kernel contributes
+one element to that section -- since 4.19 a PREL32 self-relative displacement
+to its ``struct tracepoint`` (``CONFIG_HAVE_ARCH_PREL32_RELOCATIONS``, the
+x86-64 and arm64 default), before that an absolute pointer. The struct's first
+member is ``const char *name``, pointing at a C-identifier literal in the
+image's ``.rodata``, so each element yields one ``__tracepoint_<name>`` data
+symbol and its runtime virtual address -- anchors a later attribution pass can
+pin a symbol table against. The PREL32 layout is *located* with the same
+delta-free physical-offset arithmetic as the bug table's relative layouts, but
+*naming* a run always takes a virtual-to-physical delta, because the name
+pointer inside the struct is an absolute VA on both layouts. With no delta, or
+a delta the names refuse, the PREL32 carve records the table's existence and
+declines the anchors rather than guess; the absolute layout, whose candidates
+cannot be content-checked without a delta, is not attempted at all without one.
 """
 
 from __future__ import annotations
@@ -61,7 +77,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, TypeVar
 
 from pakunoda.errors import OutOfBoundsError
-from pakunoda.recovery._reads import containing_segment
+from pakunoda.recovery._reads import containing_segment, read_validated_ascii
 from pakunoda.recovery._scan import iter_scan_chunks
 
 if TYPE_CHECKING:
@@ -73,7 +89,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["BugTableFacts", "carve_bug_table"]
+__all__ = [
+    "BugTableFacts",
+    "TracepointFacts",
+    "carve_bug_table",
+    "carve_tracepoint_anchors",
+]
 
 #: Provenance tag for the fingerprint this module resolves, carried to the
 #: caller so a reader can tell a ``__bug_table`` carve apart from any other
@@ -494,7 +515,9 @@ def _collect(
     loop, which keeps a sparse multi-GB dump's vast zero regions off the hot
     path (the same guard ``module_list``'s sweep uses). The cap stops a
     pathological dump whose gates match noise from turning the seed list into a
-    memory sink.
+    memory sink, and hitting it is logged so a truncated sweep -- whose runs
+    may be clipped short of their real extent -- is distinguishable from
+    genuine absence.
     """
     seeds: list[_T] = []
     for base, chunk in iter_scan_chunks(dump, frame_size, step):
@@ -505,6 +528,11 @@ def _collect(
             if item is not None:
                 seeds.append(item)
                 if len(seeds) >= _MAX_SEEDS:
+                    logger.warning(
+                        "table sweep (frame size %d) stopped at the %d-seed "
+                        "cap; the scan is truncated, not exhausted",
+                        frame_size, _MAX_SEEDS,
+                    )
                     return seeds
     return seeds
 
@@ -530,24 +558,23 @@ def _read_source_path(dump: MemoryDump, file_phys: int) -> str | None:
 
     The byte before *file_phys* must be a NUL -- the terminator of the previous
     string -- so a displacement landing in the middle of a path is rejected
-    rather than yielding a truncated tail. The path itself must read as printable
-    ASCII within length bounds, contain only source-path characters, and end in
-    ``.c`` or ``.h``. That last test is the strong discriminator: a run of these
-    cannot arise from chance.
+    rather than yielding a truncated tail. That check is the one step
+    `read_validated_ascii` does not cover, so it stays here; the shared ladder
+    then requires the path to read as printable ASCII within length bounds,
+    contain only source-path characters, and end in ``.c`` or ``.h``. That
+    last test is the strong discriminator: a run of these cannot arise from
+    chance.
     """
-    if file_phys <= 0 or containing_segment(dump, file_phys) is None:
+    # <= 1, not <= 0: the preceding-byte probe reads at file_phys - 1, which
+    # must itself be a positive physical address.
+    if file_phys <= 1:
         return None
     try:
         if dump.read(file_phys - 1, 1) != b"\x00":
             return None
-        raw = dump.read_cstring(file_phys, max_len=_MAX_PATH_LEN + 1)
     except OutOfBoundsError:
         return None
-    try:
-        text = raw.decode("ascii")
-    except UnicodeDecodeError:
-        return None
-    return text if _is_source_path(text) else None
+    return read_validated_ascii(dump, file_phys, _MAX_PATH_LEN + 1, _is_source_path)
 
 
 def _is_source_path(text: str) -> bool:
@@ -638,3 +665,371 @@ def _digest(fingerprint: frozenset[tuple[str, int]]) -> str:
         hasher.update(str(line).encode("ascii"))
         hasher.update(b"\n")
     return hasher.hexdigest()
+
+
+# ── __tracepoints_ptrs carve ──────────────────────────────────────────────────
+
+#: Provenance tag for the tracepoint anchors this module resolves, named apart
+#: from the bug table's ``PROVENANCE`` because a caller imports both from here.
+TRACEPOINTS_PROVENANCE = "__tracepoints_ptrs carve"
+
+#: Tracepoint-array layout names, stable identifiers a caller can branch on
+#: without re-deriving the 4.19 boundary each encodes.
+TP_LAYOUT_PREL32 = "tp_prel32"
+TP_LAYOUT_ABS = "tp_abs"
+
+#: One PREL32 ``__tracepoints_ptrs`` element: a single s32 displacement.
+#: Public because the pipeline computes the section's stop bound from it when
+#: adopting ``__stop___tracepoints_ptrs``: the size is format-inherent (a
+#: 32-bit place-relative offset on every architecture that enables
+#: ``CONFIG_HAVE_ARCH_PREL32_RELOCATIONS``), and one definition keeps the carve
+#: and the bounds arithmetic from drifting apart.
+TP_PREL32_ENTRY_SIZE = 4
+
+#: Consecutive valid elements a candidate ``__tracepoints_ptrs`` must decode
+#: before it is believed. Stronger than the bug table's ``_MIN_RUN`` because
+#: the per-entry gate is weaker -- a displacement to a pointer-aligned address
+#: whose first word is a kernel-image VA, with no source-path read to anchor on
+#: -- and a ``CONFIG_TRACEPOINTS`` kernel carries hundreds to thousands of
+#: tracepoints, so a real table clears 32 with a wide margin.
+_MIN_RUN_TRACEPOINTS = 32
+
+#: Named entries a delta-assisted naming pass must validate before its anchors
+#: are believed. Below this the delta is more likely wrong than the table
+#: sparse -- a wrong delta shifts every name read into unrelated bytes -- so
+#: the naming is refused wholesale rather than published as a partial,
+#: low-confidence set. Reuses the bug table's run floor: eight independent
+#: C-identifier read-backs is the same past-chance bar. This is the absolute
+#: half of a two-part floor; `_resolve_tracepoints` additionally requires a
+#: majority of the located run to name.
+_MIN_NAMED_TRACEPOINTS = _MIN_RUN
+
+#: Upper bound on a plausible tracepoint name, in characters. A tracepoint
+#: name is a bare C identifier, which ``_is_tracepoint_name`` checks with
+#: ``str.isidentifier`` -- exact on the ASCII-decoded text it receives -- so
+#: this length cap is the one constraint that needs a constant.
+_MAX_NAME_LEN = 128
+
+#: Recorded when no layout produced a believable ``__tracepoints_ptrs``.
+TRACEPOINTS_NOT_FOUND_WARNING = (
+    "no __tracepoints_ptrs carved: no run of >= {} consecutive elements "
+    "resolving to pointer-aligned tracepoint structs in the kernel image"
+)
+
+#: Recorded when a table was located but no delta was available to follow the
+#: absolute ``name`` pointers inside its ``struct tracepoint`` targets. Only
+#: the PREL32 layout can reach this: the absolute layout is not attempted at
+#: all without a delta (see `carve_tracepoint_anchors`), so a delta-free abs
+#: kernel declines as not-found rather than located-but-unnamed.
+TRACEPOINTS_NO_DELTA_WARNING = (
+    "__tracepoints_ptrs located ({} entries) but no VA/PA delta to follow "
+    "tracepoint name pointers; pass va_pa_delta"
+)
+
+#: Recorded when a table was located but its names did not read back as
+#: identifiers with the supplied delta -- the wrong-delta symptom.
+TRACEPOINTS_BAD_DELTA_WARNING = (
+    "__tracepoints_ptrs located ({} entries) but its names did not read back "
+    "as identifiers with the supplied delta -- likely a wrong delta; naming "
+    "declined"
+)
+
+
+@dataclass(frozen=True)
+class TracepointFacts:
+    """A ``__tracepoints_ptrs`` carve: named anchors and where the table sits.
+
+    ``anchors`` maps ``__tracepoint_<name>`` to the *runtime* virtual address
+    of its ``struct tracepoint`` -- these are not link-frame addresses, and a
+    caller comparing them against a de-shifted symbol table de-shifts them
+    first. Empty on a located-but-unnamed table (no delta, or a delta the
+    names refused), where ``entry_count``, ``layout`` and ``table_start``
+    still record what was found. ``layout`` is ``TP_LAYOUT_PREL32`` or
+    ``TP_LAYOUT_ABS``; ``table_start`` is a physical dump offset;
+    ``va_pa_delta`` is the image's ``VA - PA`` when one was supplied.
+    """
+
+    anchors: Mapping[str, int]
+    entry_count: int
+    layout: str
+    table_start: int
+    va_pa_delta: int | None
+
+
+@dataclass(frozen=True)
+class _TpSeed:
+    """One located ``__tracepoints_ptrs`` element, in a single physical frame.
+
+    ``struct_phys`` is PHYSICAL for both layouts: the PREL32 self-relative
+    arithmetic lands on dump offsets directly, and the absolute locate -- which
+    only runs with a delta in hand -- grounds its pointer through that delta
+    before the seed exists. One frame means naming is layout-independent:
+    ``runtime VA = struct_phys + delta`` either way. ``name_va`` caches the
+    struct's first word, which both locate gates already read to prove the
+    candidate points at a real ``struct tracepoint``, so naming never re-reads
+    -- the same locate-time caching ``_AbsSeed`` uses for the bug table.
+    """
+
+    entry_phys: int
+    struct_phys: int
+    name_va: int
+
+
+def carve_tracepoint_anchors(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    config: PakunodaConfig,
+    *,
+    va_pa_delta: int | None = None,
+) -> tuple[TracepointFacts | None, str | None]:
+    """Carve ``__tracepoints_ptrs`` into ``__tracepoint_*`` anchors, or decline.
+
+    Returns ``(facts, None)`` when the table is located and its names
+    validated past the `_resolve_tracepoints` floor; ``(facts, warning)`` when
+    the table is located but naming is declined -- no delta to follow the name
+    pointers, or a delta under which the names refuse to read back -- with
+    ``anchors`` empty and the extent fields real; and ``(None, reason)`` when
+    nothing validated. The PREL32 layout (4.19+, the modern default) is tried
+    before the pre-4.19 absolute layout.
+
+    The absolute layout is attempted only when a delta is in hand. Without one
+    its candidates cannot pass any conclusive memory-content check -- the
+    ``struct tracepoint`` behind an absolute pointer is unreadable -- leaving
+    only "an aligned kernel-image VA" as a gate, which any longer pointer
+    array (pre-4.6 ``kallsyms_addresses``, ``sys_call_table``, initcall
+    arrays) satisfies and out-runs in `_longest_run`, publishing a wrong
+    extent and later blaming a correct delta when naming fails. Per the
+    decline-don't-guess rule the delta-free abs case is not attempted at all;
+    with a delta, each abs candidate must prove itself by content, exactly as
+    a PREL32 candidate does.
+
+    *config* is accepted rather than read -- nothing here is tunable per run --
+    so a caller iterating recoveries need not special-case this one's arity.
+    """
+    del config  # unused; see docstring
+
+    prel = _locate_prel32_tracepoints(dump, arch)
+    if prel is not None:
+        return _resolve_tracepoints(dump, arch, prel, TP_LAYOUT_PREL32, va_pa_delta)
+
+    if va_pa_delta is not None:
+        absolute = _locate_abs_tracepoints(dump, arch, va_pa_delta)
+        if absolute is not None:
+            return _resolve_tracepoints(
+                dump, arch, absolute, TP_LAYOUT_ABS, va_pa_delta
+            )
+
+    return None, TRACEPOINTS_NOT_FOUND_WARNING.format(_MIN_RUN_TRACEPOINTS)
+
+
+def _locate_prel32_tracepoints(
+    dump: MemoryDump, arch: ArchDefinition
+) -> list[_TpSeed] | None:
+    """Longest run of valid PREL32 elements, located with no delta."""
+    i32 = Struct(arch.struct_format("i"))
+    ptr = Struct(arch.pointer_format)
+    seeds = _collect(
+        dump, TP_PREL32_ENTRY_SIZE,
+        lambda phys, chunk, off: _decode_prel32_tracepoint(
+            dump, arch, phys, chunk, off, i32, ptr
+        ),
+    )
+    return _longest_run(
+        seeds, _tp_entry_phys_of, TP_PREL32_ENTRY_SIZE, _MIN_RUN_TRACEPOINTS
+    )
+
+
+def _decode_prel32_tracepoint(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    entry_phys: int,
+    chunk: bytes,
+    off: int,
+    i32: Struct,
+    ptr: Struct,
+) -> _TpSeed | None:
+    """Decode and validate one PREL32 element, cheapest gate first.
+
+    The dump reads come last: a zero displacement and a misaligned or negative
+    target (``struct tracepoint`` leads with a pointer, so it is pointer
+    aligned) reject 7/8 of random words before any segment lookup, which
+    matters on a sweep that visits every 4-aligned offset of a multi-GB dump.
+    """
+    disp = int(i32.unpack_from(chunk, off)[0])
+    if disp == 0:
+        return None
+    target = entry_phys + disp
+    if target <= 0 or target % arch.pointer_size != 0:
+        return None
+    if containing_segment(dump, target) is None:
+        return None
+    try:
+        first_word = dump.read(target, arch.pointer_size)
+    except OutOfBoundsError:
+        return None
+    name_va = int(ptr.unpack(first_word)[0])
+    if not arch.is_kernel_image_va(name_va):
+        return None
+    return _TpSeed(entry_phys, target, name_va)
+
+
+def _locate_abs_tracepoints(
+    dump: MemoryDump, arch: ArchDefinition, delta: int
+) -> list[_TpSeed] | None:
+    """Longest run of absolute elements whose structs prove out under *delta*.
+
+    Called only with a delta in hand (see `carve_tracepoint_anchors`): the
+    delta is what lets each candidate's ``struct tracepoint`` be read and
+    content-checked at locate time, mirroring the PREL32 gate.
+    """
+    ptr = Struct(arch.pointer_format)
+    seeds = _collect(
+        dump, arch.pointer_size,
+        lambda phys, chunk, off: _decode_abs_tracepoint(
+            dump, arch, phys, chunk, off, ptr, delta
+        ),
+        step=arch.pointer_size,
+    )
+    return _longest_run(seeds, _tp_entry_phys_of, arch.pointer_size, _MIN_RUN_TRACEPOINTS)
+
+
+def _decode_abs_tracepoint(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    entry_phys: int,
+    chunk: bytes,
+    off: int,
+    ptr: Struct,
+    delta: int,
+) -> _TpSeed | None:
+    """Validate one pre-4.19 element by the content it points at.
+
+    An aligned kernel-image VA alone is no gate at all -- ``sys_call_table``
+    and every other pointer array in the image passes it -- so the candidate
+    must ground through *delta* to a mapped physical struct whose first word
+    (the ``name`` pointer) is itself a kernel-image VA, exactly the check the
+    PREL32 decode makes. The cheap arithmetic gates run before any dump read,
+    which matters on a sweep visiting every aligned offset of the dump.
+    """
+    raw_va = int(ptr.unpack_from(chunk, off)[0])
+    if not arch.is_kernel_image_va(raw_va):
+        return None
+    struct_va = arch.mask_pointer(raw_va)
+    if struct_va % arch.pointer_size != 0:
+        return None
+    struct_phys = struct_va - delta
+    if struct_phys <= 0 or containing_segment(dump, struct_phys) is None:
+        return None
+    try:
+        first_word = dump.read(struct_phys, arch.pointer_size)
+    except OutOfBoundsError:
+        return None
+    name_va = int(ptr.unpack(first_word)[0])
+    if not arch.is_kernel_image_va(name_va):
+        return None
+    return _TpSeed(entry_phys, struct_phys, name_va)
+
+
+def _resolve_tracepoints(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    seeds: Sequence[_TpSeed],
+    layout: str,
+    delta: int | None,
+) -> tuple[TracepointFacts, str | None]:
+    """Turn a located run into named anchors, or a located-only refusal.
+
+    Location and naming are separate verdicts: the run's extent is real either
+    way, and only the names are declined when no delta was supplied or the
+    supplied one fails the ``_MIN_NAMED_TRACEPOINTS`` floor. Every verdict
+    flows through the single ``TracepointFacts`` construction at the bottom,
+    differing only in which anchors and which warning it carries, so the
+    extent fields cannot drift apart between the three outcomes.
+    """
+    count = len(seeds)
+    table_start = seeds[0].entry_phys
+    anchors: dict[str, int] = {}
+    warning: str | None = None
+    if delta is None:
+        warning = TRACEPOINTS_NO_DELTA_WARNING.format(count)
+        logger.debug(
+            "__tracepoints_ptrs located: %d %s entries at phys %#x (no delta to name)",
+            count, layout, table_start,
+        )
+    else:
+        named = _name_tracepoints(dump, arch, seeds, delta)
+        # Two-part floor: absolute AND fractional. A genuine table under a
+        # correct delta names essentially every entry -- every ``struct
+        # tracepoint`` has a name, and only paging gaps drop a few -- while a
+        # false table that happens to hold >= _MIN_NAMED_TRACEPOINTS
+        # coincidental identifier read-backs among thousands of entries
+        # cannot clear a majority. Eight scattered hits must not publish
+        # fabricated ``__tracepoint_*`` symbols.
+        if len(named) < _MIN_NAMED_TRACEPOINTS or 2 * len(named) < count:
+            warning = TRACEPOINTS_BAD_DELTA_WARNING.format(count)
+            logger.debug(
+                "__tracepoints_ptrs located (%d %s entries, phys %#x) but only %d "
+                "names validated with delta %#x; naming declined",
+                count, layout, table_start, len(named), delta,
+            )
+        else:
+            anchors = named
+            logger.debug(
+                "__tracepoints_ptrs carve: %d/%d %s entries named, table phys %#x",
+                len(anchors), count, layout, table_start,
+            )
+    return (
+        TracepointFacts(
+            anchors=MappingProxyType(anchors),
+            entry_count=count,
+            layout=layout,
+            table_start=table_start,
+            va_pa_delta=delta,
+        ),
+        warning,
+    )
+
+
+def _name_tracepoints(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    seeds: Sequence[_TpSeed],
+    delta: int,
+) -> dict[str, int]:
+    """``{"__tracepoint_" + name: struct runtime VA}`` for each seed that names.
+
+    ``struct tracepoint`` leads with ``const char *name``, an absolute VA on
+    both layouts -- which is exactly why naming is delta-gated even where
+    locating was delta-free. The seed frame makes this layout-independent:
+    every seed holds a physical struct address and the cached first word its
+    locate gate read, so the runtime VA is ``struct_phys + delta`` and the
+    only dump access here is the name-string read itself (the locate decoders
+    already precompiled and consumed their pointer structs). The first seed
+    claiming a name keeps it: the table proper comes first in the run, so on
+    a duplicate the earlier struct is the believable one and a later claimant
+    is dropped rather than allowed to overwrite it.
+    """
+    anchors: dict[str, int] = {}
+    for seed in seeds:
+        name_phys = arch.mask_pointer(seed.name_va) - delta
+        name = read_validated_ascii(
+            dump, name_phys, _MAX_NAME_LEN + 1, _is_tracepoint_name
+        )
+        if name is not None:
+            anchors.setdefault("__tracepoint_" + name, seed.struct_phys + delta)
+    return anchors
+
+
+def _is_tracepoint_name(text: str) -> bool:
+    """Whether *text* reads as a tracepoint name: a bare C identifier.
+
+    The caller has already ASCII-decoded *text*, and on ASCII input
+    ``str.isidentifier`` is exactly the wanted gate -- non-empty, non-digit
+    first character, identifier characters throughout. (On arbitrary Unicode
+    it would admit more, which is why the precondition matters.)
+    """
+    return len(text) <= _MAX_NAME_LEN and text.isidentifier()
+
+
+def _tp_entry_phys_of(seed: _TpSeed) -> int:
+    return seed.entry_phys

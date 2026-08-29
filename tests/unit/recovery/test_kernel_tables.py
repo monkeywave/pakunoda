@@ -19,10 +19,19 @@ be located from its pointers' VA ranges but its ``__FILE__`` strings can only be
 read with a delta, so it recovers with one and declines without. Fourth, a
 non-verbose table carries no file or line, so its existence is recorded while
 its fingerprint is refused.
+
+The module's second carve, ``__tracepoints_ptrs``, is pinned by the same
+round-trip-or-decline property: a planted element array, fake ``struct
+tracepoint`` records and name literals must come back as exactly the
+``__tracepoint_<name>`` anchors that were planted, at their runtime struct VAs
+-- and a run that is short, misaligned, badly named, or read through a wrong
+delta must be declined (located-only or not-found), never partially or
+fabricatedly named.
 """
 
 from __future__ import annotations
 
+import logging
 import struct
 from typing import TYPE_CHECKING
 
@@ -40,8 +49,16 @@ from pakunoda.recovery.kernel_tables import (
     LAYOUT_REL_NONVERBOSE,
     LAYOUT_REL_VERBOSE,
     PROVENANCE,
+    TP_LAYOUT_ABS,
+    TP_LAYOUT_PREL32,
+    TRACEPOINTS_BAD_DELTA_WARNING,
+    TRACEPOINTS_NO_DELTA_WARNING,
+    TRACEPOINTS_NOT_FOUND_WARNING,
+    TRACEPOINTS_PROVENANCE,
     BugTableFacts,
+    TracepointFacts,
     carve_bug_table,
+    carve_tracepoint_anchors,
 )
 
 if TYPE_CHECKING:
@@ -158,9 +175,11 @@ def _build_rel_nonverbose(n: int) -> dict[int, bytes]:
     return {_TABLE_PHYS: bytes(table)}
 
 
-def _write_dump(tmp_path: Path, patches: dict[int, bytes]) -> Path:
+def _write_dump(
+    tmp_path: Path, patches: dict[int, bytes], size: int = _DUMP_SIZE
+) -> Path:
     """Write a zero-filled raw dump with *patches* applied by physical offset."""
-    buf = bytearray(_DUMP_SIZE)
+    buf = bytearray(size)
     for offset, data in patches.items():
         buf[offset : offset + len(data)] = data
     path = tmp_path / "dump.raw"
@@ -404,3 +423,476 @@ class TestEndiannessIsThreaded:
     ) -> None:
         assert arch.struct_format("i") == "<i"
         assert arch.struct_format("H") == "<H"
+
+
+class TestReadSourcePathProbeRungs:
+    """The NUL-probe refusal rungs that stayed behind the shared ASCII ladder."""
+
+    def test_the_dump_origin_and_an_unmapped_probe_both_refuse(
+        self, tmp_path: Path
+    ) -> None:
+        from pakunoda.recovery import kernel_tables
+
+        path = _write_dump(tmp_path, {})
+        with MemoryDump(path) as dump:
+            # Physical 0 and 1 can never start a NUL-preceded string: the
+            # preceding-byte probe would need a byte before the dump begins.
+            assert kernel_tables._read_source_path(dump, 0) is None
+            assert kernel_tables._read_source_path(dump, 1) is None
+            # A probe whose preceding byte lies past the dump's end is caught
+            # as OutOfBoundsError and refused, never raised.
+            assert kernel_tables._read_source_path(dump, _DUMP_SIZE + 8) is None
+
+
+# ── __tracepoints_ptrs carve ──────────────────────────────────────────────────
+
+# Physical placement of the synthetic tracepoint machinery: the element array,
+# the fake ``struct tracepoint`` records, and their name literals, all inside
+# the same one-segment dump the bug-table cases use. The table and name-blob
+# aliases reuse the bug-table addresses, renamed for this section's readability.
+_TP_TABLE_PHYS = _TABLE_PHYS
+_TP_STRUCTS_PHYS = 0x6_0000
+_TP_NAMES_PHYS = _STRINGS_PHYS
+_TP_STRUCT_STRIDE = 0x40
+_TP_COUNT = 40
+
+
+def _tp_names(n: int) -> list[str]:
+    """*n* distinct C-identifier tracepoint names."""
+    return [f"tp_event_{i:03d}" for i in range(n)]
+
+
+def _build_tp_dump(
+    arch: ArchDefinition,
+    delta: int,
+    *,
+    n: int = _TP_COUNT,
+    absolute: bool = False,
+    names: list[str] | None = None,
+    struct_base: int = _TP_STRUCTS_PHYS,
+    name_ptr_override: int | None = None,
+    extra_target: int | None = None,
+) -> dict[int, bytes]:
+    """Lay out an element array, its structs, and their name literals.
+
+    Each struct's first member is its name pointer, an absolute VA built from
+    *delta* -- which is why the builder takes a delta even for the no-delta
+    carve cases: the name pointers must be kernel-image VAs for the locate
+    gate regardless of whether the carve is later allowed to follow them.
+    *name_ptr_override* replaces every name pointer (to plant non-image
+    values); *struct_base* moves the structs (to plant misaligned targets);
+    *extra_target* appends one PREL32 element aimed at that physical address
+    (to plant a bounds-edge candidate).
+    """
+    names = _tp_names(n) if names is None else names
+    blob = bytearray()
+    starts: list[int] = []
+    for name in names:
+        starts.append(_TP_NAMES_PHYS + len(blob))
+        blob += name.encode("ascii") + b"\x00"
+
+    structs = bytearray(_TP_STRUCT_STRIDE * n)
+    for i in range(n):
+        name_va = starts[i] + delta if name_ptr_override is None else name_ptr_override
+        packed = struct.pack(arch.pointer_format, name_va)
+        structs[i * _TP_STRUCT_STRIDE : i * _TP_STRUCT_STRIDE + len(packed)] = packed
+
+    table = bytearray()
+    for i in range(n):
+        struct_phys = struct_base + i * _TP_STRUCT_STRIDE
+        if absolute:
+            table += struct.pack(arch.pointer_format, struct_phys + delta)
+        else:
+            entry_phys = _TP_TABLE_PHYS + i * 4
+            table += struct.pack("<i", struct_phys - entry_phys)
+    if extra_target is not None:
+        if absolute:
+            table += struct.pack(arch.pointer_format, extra_target + delta)
+        else:
+            entry_phys = _TP_TABLE_PHYS + len(table)
+            table += struct.pack("<i", extra_target - entry_phys)
+
+    return {
+        _TP_NAMES_PHYS: bytes(blob),
+        struct_base: bytes(structs),
+        _TP_TABLE_PHYS: bytes(table),
+    }
+
+
+def _carve_tp(
+    tmp_path: Path,
+    patches: dict[int, bytes],
+    arch: ArchDefinition,
+    *,
+    va_pa_delta: int | None = None,
+    dump_size: int = _DUMP_SIZE,
+) -> tuple[TracepointFacts | None, str | None]:
+    path = _write_dump(tmp_path, patches, size=dump_size)
+    with MemoryDump(path) as dump:
+        return carve_tracepoint_anchors(
+            dump, arch, PakunodaConfig(), va_pa_delta=va_pa_delta
+        )
+
+
+def _tp_struct_va(arch: ArchDefinition, index: int) -> int:
+    """The runtime VA the *index*-th planted struct occupies under `_delta_for`."""
+    return _TP_STRUCTS_PHYS + index * _TP_STRUCT_STRIDE + _delta_for(arch)
+
+
+class TestTracepointPrel32RoundTrip:
+    """A correct PREL32 element array round-trips to its exact anchor set."""
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_valid_table_names_every_tracepoint_on_each_arch(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        delta = _delta_for(arch)
+        patches = _build_tp_dump(arch, delta)
+
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.layout == TP_LAYOUT_PREL32
+        assert facts.entry_count == _TP_COUNT
+        assert facts.table_start == _TP_TABLE_PHYS
+        assert facts.va_pa_delta == delta
+        assert len(facts.anchors) == _TP_COUNT
+        assert facts.anchors["__tracepoint_tp_event_000"] == _tp_struct_va(arch, 0)
+        assert facts.anchors["__tracepoint_tp_event_039"] == _tp_struct_va(arch, 39)
+        assert all(key.startswith("__tracepoint_") for key in facts.anchors)
+
+    def test_the_tracepoints_provenance_tag_is_stable(self) -> None:
+        assert TRACEPOINTS_PROVENANCE == "__tracepoints_ptrs carve"
+
+
+class TestTracepointNamingDeclinesRatherThanGuesses:
+    """No delta and a wrong delta each yield located-only facts, never names."""
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_without_a_delta_the_table_is_reported_but_unnamed(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        patches = _build_tp_dump(arch, _delta_for(arch))
+
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=None)
+
+        assert refusal == TRACEPOINTS_NO_DELTA_WARNING.format(_TP_COUNT)
+        assert facts is not None
+        assert facts.layout == TP_LAYOUT_PREL32
+        assert facts.anchors == {}
+        assert facts.entry_count == _TP_COUNT
+        assert facts.table_start == _TP_TABLE_PHYS
+        assert facts.va_pa_delta is None
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_wrong_delta_declines_the_names_it_cannot_validate(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        # A wrong delta shifts every name read into the zero-filled bytes just
+        # before the literals; the table's extent is still real, but no name
+        # validates, so the naming is refused wholesale -- nothing fabricated.
+        wrong = _delta_for(arch) + 0x1000
+        patches = _build_tp_dump(arch, _delta_for(arch))
+
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=wrong)
+
+        assert refusal == TRACEPOINTS_BAD_DELTA_WARNING.format(_TP_COUNT)
+        assert facts is not None
+        assert facts.anchors == {}
+        assert facts.entry_count == _TP_COUNT
+        assert facts.va_pa_delta == wrong
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_minority_of_named_entries_fails_the_fractional_floor(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        # Eight of forty entries read back as identifiers -- past the absolute
+        # eight-name floor, but a genuine table under a correct delta names
+        # essentially every entry, so a minority is the coincidental-read-back
+        # signature of a false table or wrong delta. Eight scattered hits must
+        # not publish fabricated __tracepoint_* symbols: the naming is refused
+        # wholesale, nothing partial.
+        names = _tp_names(_TP_COUNT)
+        for i in range(8, _TP_COUNT):
+            names[i] = f"not an identifier {i}"  # spaces: fails the name gate
+
+        delta = _delta_for(arch)
+        patches = _build_tp_dump(arch, delta, names=names)
+
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=delta)
+
+        assert refusal == TRACEPOINTS_BAD_DELTA_WARNING.format(_TP_COUNT)
+        assert facts is not None
+        assert facts.anchors == {}
+        assert facts.entry_count == _TP_COUNT
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_non_identifier_name_contributes_no_anchor(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        names = _tp_names(_TP_COUNT)
+        names[5] = "bad name"  # a space is not an identifier character
+
+        delta = _delta_for(arch)
+        patches = _build_tp_dump(arch, delta, names=names)
+
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert len(facts.anchors) == _TP_COUNT - 1
+        assert not any("bad" in key for key in facts.anchors)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_an_overlong_name_contributes_no_anchor(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        # 150 identifier characters: the bounded read returns 129 of them with
+        # no terminator in sight, so the length cap -- not the identifier gate,
+        # which the all-'x' prefix passes -- is what refuses this one.
+        names = _tp_names(_TP_COUNT)
+        names[5] = "x" * 150
+
+        delta = _delta_for(arch)
+        patches = _build_tp_dump(arch, delta, names=names)
+
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert len(facts.anchors) == _TP_COUNT - 1
+        assert not any("x" * 10 in key for key in facts.anchors)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_duplicate_name_keeps_the_first_struct(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        names = _tp_names(_TP_COUNT)
+        names[1] = names[0]
+
+        delta = _delta_for(arch)
+        patches = _build_tp_dump(arch, delta, names=names)
+
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert len(facts.anchors) == _TP_COUNT - 1
+        assert facts.anchors["__tracepoint_tp_event_000"] == _tp_struct_va(arch, 0)
+        assert _tp_struct_va(arch, 1) not in facts.anchors.values()
+
+
+class TestTracepointAbsoluteLayout:
+    """The pre-4.19 layout names with a delta; without one it is not attempted."""
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_absolute_layout_names_every_tracepoint_with_a_delta(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        delta = _delta_for(arch)
+        patches = _build_tp_dump(arch, delta, absolute=True)
+
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.layout == TP_LAYOUT_ABS
+        assert facts.entry_count == _TP_COUNT
+        assert facts.table_start == _TP_TABLE_PHYS
+        assert facts.anchors["__tracepoint_tp_event_000"] == _tp_struct_va(arch, 0)
+        assert facts.anchors["__tracepoint_tp_event_039"] == _tp_struct_va(arch, 39)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_absolute_layout_without_a_delta_declines_outright(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        # Without a delta an absolute candidate cannot pass any conclusive
+        # memory-content check -- the struct behind its pointer is unreadable
+        # -- leaving only "an aligned kernel-image VA" as a gate, which any
+        # longer pointer array in the image satisfies and out-runs. Per the
+        # decline-don't-guess rule the layout is not attempted at all, so the
+        # carve answers not-found rather than publish a hijackable locate.
+        patches = _build_tp_dump(arch, _delta_for(arch), absolute=True)
+
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=None)
+
+        assert facts is None
+        assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_longer_plain_pointer_array_cannot_hijack_the_locate(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        # Regression for the pre-content-gate locate: a longer array of
+        # aligned kernel-image VAs (sys_call_table, initcall arrays, pre-4.6
+        # kallsyms_addresses) used to out-run the real table in the
+        # longest-run vote, publishing a wrong extent and blaming a correct
+        # delta when naming then failed. The hijacker's targets here lead
+        # with zero words, not name pointers, so every one of its entries
+        # must now fail the first-word content gate and the real 40-entry
+        # table must name in full.
+        delta = _delta_for(arch)
+        patches = _build_tp_dump(arch, delta, absolute=True)
+        hijacker = bytearray()
+        for i in range(64):  # longer than the real table's 40 entries
+            target_va = 0xA_0000 + i * 0x40 + delta  # zero-filled region
+            hijacker += struct.pack(arch.pointer_format, target_va)
+        patches[0x3_0000] = bytes(hijacker)
+
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.layout == TP_LAYOUT_ABS
+        assert facts.entry_count == _TP_COUNT
+        assert facts.table_start == _TP_TABLE_PHYS
+        assert len(facts.anchors) == _TP_COUNT
+        assert facts.anchors["__tracepoint_tp_event_000"] == _tp_struct_va(arch, 0)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_delta_that_grounds_structs_outside_the_dump_declines(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        # A wrong delta grounds every candidate struct outside the mapped
+        # segment (here past the dump's end), so no element passes the content
+        # gate and the layout declines outright -- the honest answer for a
+        # delta that cannot be checked, rather than a located extent that
+        # would blame the delta for a table it never validated.
+        delta = _delta_for(arch)
+        patches = _build_tp_dump(arch, delta, absolute=True)
+
+        facts, refusal = _carve_tp(
+            tmp_path, patches, arch, va_pa_delta=delta - _DUMP_SIZE
+        )
+
+        assert facts is None
+        assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_an_absolute_element_aimed_at_the_dump_edge_is_rejected_not_fatal(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        # The absolute analogue of the PREL32 edge case below: the 41st
+        # element's struct grounds inside the segment, but its first-word read
+        # runs past the end of the dump; the OutOfBoundsError is caught, the
+        # element is rejected, and the run stops at the 40 real ones.
+        delta = _delta_for(arch)
+        patches = _build_tp_dump(
+            arch, delta, absolute=True, extra_target=_DUMP_SIZE
+        )
+
+        facts, refusal = _carve_tp(
+            tmp_path, patches, arch, va_pa_delta=delta, dump_size=_DUMP_SIZE + 4
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.layout == TP_LAYOUT_ABS
+        assert facts.entry_count == _TP_COUNT
+        assert len(facts.anchors) == _TP_COUNT
+
+
+class TestTracepointLocateGatesRefuse:
+    """A short, misaligned, badly-pointed, or edge-clipped run never fabricates."""
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_run_below_the_floor_is_not_a_table(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        # One element short of the 32-element acceptance floor.
+        patches = _build_tp_dump(arch, _delta_for(arch), n=31)
+
+        facts, refusal = _carve_tp(
+            tmp_path, patches, arch, va_pa_delta=_delta_for(arch)
+        )
+
+        assert facts is None
+        assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_misaligned_struct_target_is_rejected(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        # ``struct tracepoint`` is pointer-aligned; displacements landing 4
+        # bytes off must fail the alignment gate on every element.
+        patches = _build_tp_dump(
+            arch, _delta_for(arch), struct_base=_TP_STRUCTS_PHYS + 4
+        )
+
+        facts, refusal = _carve_tp(
+            tmp_path, patches, arch, va_pa_delta=_delta_for(arch)
+        )
+
+        assert facts is None
+        assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_name_pointer_outside_the_image_rejects_at_locate_time(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        # Every struct's first word is a well-formed small integer, not a
+        # kernel-image VA, so no element passes the locate gate at all.
+        patches = _build_tp_dump(arch, _delta_for(arch), name_ptr_override=0x1234)
+
+        facts, refusal = _carve_tp(
+            tmp_path, patches, arch, va_pa_delta=_delta_for(arch)
+        )
+
+        assert facts is None
+        assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_an_element_aimed_at_the_dump_edge_is_rejected_not_fatal(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        # The 41st element targets a pointer-aligned address whose first-word
+        # read runs past the end of the dump: the OutOfBoundsError is caught,
+        # the element is rejected, and the run stops at the 40 real ones.
+        delta = _delta_for(arch)
+        patches = _build_tp_dump(arch, delta, extra_target=_DUMP_SIZE)
+
+        facts, refusal = _carve_tp(
+            tmp_path, patches, arch, va_pa_delta=delta, dump_size=_DUMP_SIZE + 4
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == _TP_COUNT
+        assert len(facts.anchors) == _TP_COUNT
+
+
+class TestSeedCapIsLogged:
+    """Hitting the sweep's seed cap warns, so truncation is not silent absence."""
+
+    def test_the_cap_warning_fires_when_the_sweep_is_truncated(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # With the cap forced below the 40 planted elements the PREL32 sweep
+        # returns early with a clipped seed list; the run then falls below the
+        # acceptance floor and the carve declines. The warning is what tells a
+        # reader that decline came from truncation, not from a clean sweep
+        # that found nothing.
+        from pakunoda.recovery import kernel_tables
+
+        monkeypatch.setattr(kernel_tables, "_MAX_SEEDS", 4)
+        arch = X86_64Arch()
+        patches = _build_tp_dump(arch, _delta_for(arch))
+        path = _write_dump(tmp_path, patches)
+
+        with (
+            caplog.at_level(logging.WARNING, logger=kernel_tables.__name__),
+            MemoryDump(path) as dump,
+        ):
+            facts, refusal = carve_tracepoint_anchors(
+                dump, arch, PakunodaConfig(), va_pa_delta=_delta_for(arch)
+            )
+
+        assert facts is None
+        assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
+        assert any(
+            "seed cap" in record.getMessage() for record in caplog.records
+        )

@@ -509,23 +509,51 @@ def select_closest_profile(
     return closest
 
 
-def load_profile_isf(profile: dict[str, Any]) -> dict[str, Any] | None:
-    """Load an ISF JSON dict from a cached profile file.
+def resolve_profile_isf_path(
+    filename: str, isf_path: str | None = None
+) -> Path | None:
+    """Resolve which on-disk file a manifest entry's names point at.
 
-    Handles both ``.json`` and ``.json.xz`` (lzma-compressed) formats.
+    A non-empty *isf_path* is an absolute path and wins: harvest manifests --
+    the ARM64 DDEB harvest first -- record profiles that live outside the
+    cache, which ``ISF_CACHE_DIR / filename`` can never reach. *filename*
+    stays the cache-relative default, so the 8,588 existing x86 entries
+    resolve exactly as before; with neither, None.
+
+    Both ``load_profile_isf`` and provenance stamping in `pipeline` go through
+    this one function deliberately: the invariant is "hash the file that was
+    actually loaded", and two hand-rolled resolutions drift apart into exactly
+    the ``sha256: null``-for-a-loaded-donor bug that N6 fixed.
     """
-    filename = profile.get("filename", "")
-    if not filename:
+    if isf_path:
+        return Path(isf_path).expanduser()
+    if filename:
+        return ISF_CACHE_DIR / filename
+    return None
+
+
+def load_profile_isf(profile: dict[str, Any]) -> dict[str, Any] | None:
+    """Load an ISF JSON dict from the file a manifest entry names.
+
+    Resolution is `resolve_profile_isf_path` (``isf_path`` beats the
+    cache-relative ``filename``). Either location may hold ``.json`` or
+    ``.json.xz`` (lzma-compressed); an unreadable file logs a warning and
+    yields None rather than raising, same as a missing one.
+    """
+    path = resolve_profile_isf_path(
+        str(profile.get("filename") or ""),
+        str(profile.get("isf_path") or "") or None,
+    )
+    if path is None:
         return None
 
-    path = ISF_CACHE_DIR / filename
     if not path.exists():
         logger.warning("Profile ISF not found: %s", path)
         return None
 
     try:
         result: dict[str, Any]
-        if path.suffix == ".xz" or filename.endswith(".json.xz"):
+        if path.suffix == ".xz":
             with lzma.open(path, "rt", encoding="utf-8") as f:
                 result = json.load(f)
         else:
@@ -1053,6 +1081,11 @@ def no_btf_fallback(
         stamp_banner_constant_data(isf_dict, result.banner_bytes)
 
     result.metadata["profile_selected"] = profile.get("filename", "?")
+    # Recorded so provenance stamping can hash the file that was actually
+    # loaded: an entry carrying `isf_path` (the ARM64 harvest convention)
+    # resolves outside ISF_CACHE_DIR, where a filename-only lookup misses.
+    if isf_path := str(profile.get("isf_path") or ""):
+        result.metadata["profile_isf_path"] = isf_path
     result.metadata["profile_version"] = profile.get("kernel_version", "?")
     result.metadata[PROFILE_SELECTION_TIER_KEY] = (
         matched_tiers[0] if matched_tiers else SELECTION_TIER_UNKNOWN

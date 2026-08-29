@@ -1,0 +1,398 @@
+"""Pipeline wiring for the ``__tracepoints_ptrs`` carve (Ladder B, N3b).
+
+`carve_tracepoint_anchors` was in the tree and tested but nothing in the
+pipeline called it. These tests pin the decisions the wiring makes: when the
+carve is worth its full-dump cost, what it is allowed to fill, where its image
+delta comes from (the ksymtab abs64 self-derive, the one delta that can exist
+at this point in the branch), what a located-but-unnamed table leaves behind,
+and that carved runtime VAs join the shared table de-shifted into the link
+frame.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock, patch
+
+from pakunoda.arch.registry import X86_64
+from pakunoda.config import PakunodaConfig
+from pakunoda.errors import OutOfBoundsError
+from pakunoda.pipeline import (
+    TRACEPOINTS_ADOPTED_KEY,
+    TRACEPOINTS_PROVENANCE,
+    Pipeline,
+    PipelineResult,
+)
+from pakunoda.recovery.kernel_tables import (
+    TP_LAYOUT_ABS,
+    TP_LAYOUT_PREL32,
+    TRACEPOINTS_NO_DELTA_WARNING,
+    TRACEPOINTS_NOT_FOUND_WARNING,
+    TracepointFacts,
+)
+from pakunoda.recovery.ksymtab import LAYOUT_ABS64, KsymtabFacts
+from tests.conftest import banner_result as _banner_result
+from tests.conftest import mock_dump_context as _mock_dump_context
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    import pytest
+
+_ARCH = X86_64
+_CONFIG = PakunodaConfig()
+_DELTA = 0xFFFF_FFFF_8000_0000
+
+
+def _facts(
+    *,
+    anchors: Mapping[str, int],
+    entry_count: int,
+    layout: str = TP_LAYOUT_ABS,
+    va_pa_delta: int | None = _DELTA,
+) -> TracepointFacts:
+    """A synthetic `TracepointFacts` carrying just the fields the wiring reads."""
+    return TracepointFacts(
+        anchors=anchors,
+        entry_count=entry_count,
+        layout=layout,
+        table_start=0x4000,
+        va_pa_delta=va_pa_delta,
+    )
+
+
+def _ksymtab_facts(va_pa_delta: int | None) -> KsymtabFacts:
+    """A minimal `KsymtabFacts` carrying the one field the wiring reads."""
+    return KsymtabFacts(
+        symbols={},
+        entry_count=1,
+        layout=LAYOUT_ABS64,
+        strings_start=0x1000,
+        strings_end=0x1800,
+        table_start=0x4000,
+        va_pa_delta=va_pa_delta,
+    )
+
+
+def _merge(
+    monkeypatch: pytest.MonkeyPatch,
+    symbols: dict[str, int],
+    *,
+    missing: list[str],
+    carve: Any,
+    kaslr_shift: int = 0,
+    ksymtab: KsymtabFacts | None = None,
+) -> PipelineResult:
+    """Drive `_merge_tracepoints` with the carve and the cost gate patched.
+
+    *missing* is what the (locally imported) cost gate reports and *carve*
+    stands in for `carve_tracepoint_anchors`. *ksymtab* is placed on the result
+    before the call, because the wiring reads `result.ksymtab` for the abs64
+    self-derived delta. *kaslr_shift* is the slide the wiring de-shifts carved
+    runtime VAs by; it defaults to 0, the identity, for the cases that do not
+    care about the frame.
+    """
+    monkeypatch.setattr(
+        "pakunoda.core.constants.unsatisfied_required_symbols",
+        lambda *a, **k: missing,
+    )
+    monkeypatch.setattr("pakunoda.pipeline.carve_tracepoint_anchors", carve)
+    result = PipelineResult(kernel_version="4.9.0")
+    result.ksymtab = ksymtab
+    Pipeline._merge_tracepoints(
+        result, MagicMock(name="dump"), _ARCH, _CONFIG, symbols, kaslr_shift
+    )
+    return result
+
+
+def _capturing_carve() -> tuple[dict[str, Any], Any]:
+    """A declining carve stub that records the keyword arguments it was given.
+
+    Returns ``(seen_kwargs, stub)``: the dict is filled when the wiring calls
+    the stub, so a test can assert on exactly what was passed through.
+    """
+    seen: dict[str, Any] = {}
+
+    def _stub(*a: Any, **k: Any) -> Any:
+        seen.update(k)
+        return None, "no table"
+
+    return seen, _stub
+
+
+class TestCostGate:
+    """A satisfied required-symbol set skips the full-dump carve entirely."""
+
+    def test_no_missing_symbols_never_carves(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _boom(*a: Any, **k: Any) -> Any:
+            raise AssertionError("carve_tracepoint_anchors must not be called")
+
+        result = _merge(monkeypatch, {"init_task": 1}, missing=[], carve=_boom)
+
+        assert result.tracepoints is None
+        assert TRACEPOINTS_ADOPTED_KEY not in result.metadata
+        assert "tracepoints" not in result.timings
+
+
+class TestHappyAdopt:
+    """A named carve fills gaps only and records what it contributed."""
+
+    def test_gaps_filled_existing_untouched(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        symbols = {"__tracepoint_sched_switch": 0xDEAD}
+        facts = _facts(
+            anchors={
+                "__tracepoint_sched_switch": 0xBEEF,
+                "__tracepoint_sys_enter": 0x1234,
+            },
+            entry_count=2,
+        )
+        result = _merge(
+            monkeypatch, symbols, missing=["printk"],
+            carve=lambda *a, **k: (facts, None),
+        )
+
+        # Gap-fill never overrides what an earlier tier already answered.
+        assert symbols["__tracepoint_sched_switch"] == 0xDEAD
+        assert symbols["__tracepoint_sys_enter"] == 0x1234
+        # A fully-named carve also adopts the section bounds Vol3 consumes,
+        # at pointer stride for the absolute layout: start is the table's
+        # physical start plus the delta that named it, stop is two 8-byte
+        # entries later.
+        assert symbols["__start___tracepoints_ptrs"] == 0x4000 + _DELTA
+        assert symbols["__stop___tracepoints_ptrs"] == 0x4000 + _DELTA + 2 * 8
+        assert result.tracepoints is facts
+        record = result.metadata[TRACEPOINTS_ADOPTED_KEY]
+        assert record["provenance"] == TRACEPOINTS_PROVENANCE
+        assert record["layout"] == TP_LAYOUT_ABS
+        assert record["entry_count"] == 2
+        assert record["named_count"] == 2
+        assert record["symbols"] == [
+            "__start___tracepoints_ptrs",
+            "__stop___tracepoints_ptrs",
+            "__tracepoint_sys_enter",
+        ]
+        assert "tracepoints" in result.timings
+
+
+class TestDecline:
+    """A carve that finds no table records a warning and adopts nothing."""
+
+    def test_declined_carve(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        symbols = {"init_task": 0xDEAD}
+        reason = TRACEPOINTS_NOT_FOUND_WARNING.format(32)
+        result = _merge(
+            monkeypatch, symbols, missing=["printk"],
+            carve=lambda *a, **k: (None, reason),
+        )
+
+        assert result.tracepoints is None
+        assert TRACEPOINTS_ADOPTED_KEY not in result.metadata
+        assert symbols == {"init_task": 0xDEAD}
+        assert any(reason in w for w in result.warnings)
+        assert "tracepoints" in result.timings
+
+
+class TestLocatedButUnnamed:
+    """A located-but-unnamed table is recorded, its warning surfaced."""
+
+    def test_records_extent_without_anchors(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        symbols = {"init_task": 1}
+        facts = _facts(
+            anchors={}, entry_count=200, layout=TP_LAYOUT_PREL32, va_pa_delta=None
+        )
+        reason = TRACEPOINTS_NO_DELTA_WARNING.format(200)
+        result = _merge(
+            monkeypatch, symbols, missing=["printk"],
+            carve=lambda *a, **k: (facts, reason),
+        )
+
+        assert result.tracepoints is facts
+        record = result.metadata[TRACEPOINTS_ADOPTED_KEY]
+        assert record["symbols"] == []
+        assert record["named_count"] == 0
+        assert record["entry_count"] == 200
+        assert record["layout"] == TP_LAYOUT_PREL32
+        assert symbols == {"init_task": 1}
+        # The tri-state warning is surfaced, not dropped: the empty symbols
+        # list above is the fact, this is the reason a reader needs alongside.
+        # Verbatim, no prefix: the carve's warning already opens with
+        # "__tracepoints_ptrs located (...)", so a wrapper would only stutter.
+        assert result.warnings == [reason]
+
+
+class TestDeshiftIntoLinkFrame:
+    """Carved runtime VAs are de-shifted before joining the link-frame table.
+
+    `carve_tracepoint_anchors` names anchors from KASLR-slid absolute pointers,
+    while *symbols* is kept in the de-shifted link frame kallsyms feeds. The
+    wiring must reconcile the two frames by de-shifting once, or the emitted
+    profile mixes them and Volatility walks addresses off by the slide.
+    """
+
+    _SHIFT = 0x1000_0000
+    _RUNTIME_VA = 0xFFFF_FFFF_8123_4000  # a kernel-image VA the slide moves
+
+    def test_anchors_are_deshifted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        expected = _ARCH.deshift_va(self._RUNTIME_VA, self._SHIFT)
+        assert expected != self._RUNTIME_VA  # the shift genuinely moves it
+        facts = _facts(
+            anchors={"__tracepoint_sched_switch": self._RUNTIME_VA}, entry_count=1
+        )
+        symbols: dict[str, int] = {"init_task": 1}
+        _merge(
+            monkeypatch, symbols, missing=["printk"],
+            carve=lambda *a, **k: (facts, None), kaslr_shift=self._SHIFT,
+        )
+
+        assert symbols["__tracepoint_sched_switch"] == expected
+
+
+class TestSectionBoundsAdoption:
+    """A fully-named carve adopts the de-shifted section bounds; others do not.
+
+    ``__start___tracepoints_ptrs`` and ``__stop___tracepoints_ptrs`` are the
+    two symbols the Vol3 tracepoints contract actually requires; a fully-named
+    carve holds exactly the validated bounds, in the same runtime frame as its
+    anchors, so they join the table de-shifted alongside them.
+    """
+
+    _SHIFT = 0x1000_0000
+
+    def test_fully_named_prel32_carve_adopts_deshifted_bounds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        facts = _facts(
+            anchors={"__tracepoint_sched_switch": 0xFFFF_FFFF_8123_4000},
+            entry_count=200,
+            layout=TP_LAYOUT_PREL32,
+        )
+        symbols: dict[str, int] = {}
+        _merge(
+            monkeypatch, symbols, missing=["printk"],
+            carve=lambda *a, **k: (facts, None), kaslr_shift=self._SHIFT,
+        )
+
+        # PREL32 elements are 4 bytes, so stop sits entry_count * 4 past
+        # start; both are de-shifted runtime VAs, and the shift must have
+        # genuinely moved them into the link frame.
+        start_runtime = 0x4000 + _DELTA
+        stop_runtime = start_runtime + 200 * 4
+        expected_start = _ARCH.deshift_va(start_runtime, self._SHIFT)
+        assert expected_start != start_runtime
+        assert symbols["__start___tracepoints_ptrs"] == expected_start
+        assert symbols["__stop___tracepoints_ptrs"] == _ARCH.deshift_va(
+            stop_runtime, self._SHIFT
+        )
+
+    def test_a_located_only_carve_adopts_no_bounds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A located-but-unnamed table has proven nothing about its content
+        # under a delta, so its bounds are not published either.
+        facts = _facts(
+            anchors={}, entry_count=200, layout=TP_LAYOUT_PREL32, va_pa_delta=None
+        )
+        reason = TRACEPOINTS_NO_DELTA_WARNING.format(200)
+        symbols: dict[str, int] = {}
+        _merge(
+            monkeypatch, symbols, missing=["printk"],
+            carve=lambda *a, **k: (facts, reason),
+        )
+
+        assert "__start___tracepoints_ptrs" not in symbols
+        assert "__stop___tracepoints_ptrs" not in symbols
+
+
+class TestDeltaPlumbing:
+    """The carve receives the ksymtab abs64 self-derived delta, or None.
+
+    `result.ksymtab.va_pa_delta` is the one image delta that can exist at this
+    point in the branch; a run whose ksymtab rung carved nothing hands the
+    tracepoint carve None and gets a locate-only result.
+    """
+
+    def test_ksymtab_delta_is_passed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen, carve = _capturing_carve()
+
+        _merge(
+            monkeypatch, {}, missing=["printk"], carve=carve,
+            ksymtab=_ksymtab_facts(_DELTA),
+        )
+
+        assert seen["va_pa_delta"] == _DELTA
+
+    def test_no_ksymtab_means_no_delta(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen, carve = _capturing_carve()
+
+        _merge(monkeypatch, {}, missing=["printk"], carve=carve, ksymtab=None)
+
+        assert seen["va_pa_delta"] is None
+
+
+class TestCarveErrorIsCaught:
+    """A carve error is recorded as a warning without raising; timing still set."""
+
+    def test_error_recorded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _boom(*a: Any, **k: Any) -> Any:
+            raise OutOfBoundsError("read past the dump")
+
+        symbols = {"init_task": 1}
+        result = _merge(monkeypatch, symbols, missing=["printk"], carve=_boom)
+
+        assert result.tracepoints is None
+        assert TRACEPOINTS_ADOPTED_KEY not in result.metadata
+        assert symbols == {"init_task": 1}
+        assert any("__tracepoints_ptrs carve failed" in w for w in result.warnings)
+        assert "tracepoints" in result.timings
+
+
+class TestCallSiteOrdering:
+    """The tracepoint rung runs on the no-BTF branch, after the ksymtab rung.
+
+    The ordering is the contract the cost gate rests on: gaps the ksymtab carve
+    just filled must count as satisfied before the tracepoint sweep decides
+    whether it is worth its full-dump cost.
+    """
+
+    @patch("pakunoda.pipeline.no_btf_fallback")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_runs_after_ksymtab(
+        self,
+        mock_dump: MagicMock,
+        mock_banner_scanner: MagicMock,
+        mock_dtb_scanner: MagicMock,
+        mock_btf_scanner: MagicMock,
+        mock_no_btf_fallback: MagicMock,
+    ) -> None:
+        mock_dump.return_value = _mock_dump_context()
+        mock_banner_scanner.return_value.scan.return_value = [_banner_result()]
+        mock_dtb_scanner.return_value.can_run.return_value = False
+        mock_btf_scanner.return_value.scan.return_value = []
+        mock_no_btf_fallback.return_value = {"base_types": {}, "user_types": {}}
+
+        calls: list[str] = []
+        with (
+            patch.object(
+                Pipeline, "_merge_ksymtab",
+                side_effect=lambda *a, **k: calls.append("ksymtab"),
+            ),
+            patch.object(
+                Pipeline, "_merge_tracepoints",
+                side_effect=lambda *a, **k: calls.append("tracepoints"),
+            ),
+        ):
+            Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert calls == ["ksymtab", "tracepoints"]

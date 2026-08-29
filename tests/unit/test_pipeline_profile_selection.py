@@ -140,6 +140,74 @@ class TestLoadProfileIsf:
         with patch.object(_ps, "ISF_CACHE_DIR", tmp_path):
             assert load_profile_isf({"filename": "nope.json"}) is None
 
+    def test_isf_path_loads_plain_json_outside_the_cache(
+        self, tmp_path: Path
+    ) -> None:
+        """N6: harvest manifests point outside ISF_CACHE_DIR via ``isf_path``."""
+        isf = {"user_types": {"task_struct": {}}, "symbols": {}}
+        outside = tmp_path / "harvest" / "arm64.json"
+        outside.parent.mkdir()
+        outside.write_text(json.dumps(isf))
+
+        empty_cache = tmp_path / "cache"
+        empty_cache.mkdir()
+        with patch.object(_ps, "ISF_CACHE_DIR", empty_cache):
+            result = load_profile_isf(
+                {"isf_path": str(outside), "filename": "not-in-cache.json"},
+            )
+        assert result is not None
+        assert "task_struct" in result["user_types"]
+
+    def test_isf_path_loads_xz_json(self, tmp_path: Path) -> None:
+        import lzma
+
+        isf = {"user_types": {"mm_struct": {}}, "symbols": {}}
+        outside = tmp_path / "arm64.json.xz"
+        with lzma.open(outside, "wt", encoding="utf-8") as f:
+            json.dump(isf, f)
+
+        with patch.object(_ps, "ISF_CACHE_DIR", tmp_path / "cache"):
+            result = load_profile_isf({"isf_path": str(outside)})
+        assert result is not None
+        assert "mm_struct" in result["user_types"]
+
+    def test_isf_path_is_expanded_from_a_tilde(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Manifests written by hand or by tools may spell home as ``~``."""
+        isf = {"user_types": {}, "symbols": {}}
+        (tmp_path / "home.json").write_text(json.dumps(isf))
+        monkeypatch.setenv("HOME", str(tmp_path))
+
+        with patch.object(_ps, "ISF_CACHE_DIR", tmp_path / "cache"):
+            assert load_profile_isf({"isf_path": "~/home.json"}) is not None
+
+    def test_missing_isf_path_file_warns_and_returns_none(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with (
+            patch.object(_ps, "ISF_CACHE_DIR", tmp_path),
+            caplog.at_level(logging.WARNING, logger="pakunoda.profile_selector"),
+        ):
+            result = load_profile_isf(
+                {"isf_path": str(tmp_path / "gone.json"), "filename": "x.json"},
+            )
+        assert result is None
+        assert any("Profile ISF not found" in r.message for r in caplog.records)
+
+    def test_empty_isf_path_falls_back_to_the_cache(self, tmp_path: Path) -> None:
+        """An empty or null field must not shadow a loadable ``filename``."""
+        isf = {"user_types": {}, "symbols": {"init_task": {}}}
+        (tmp_path / "cached.json").write_text(json.dumps(isf))
+
+        with patch.object(_ps, "ISF_CACHE_DIR", tmp_path):
+            for empty in ("", None):
+                result = load_profile_isf(
+                    {"isf_path": empty, "filename": "cached.json"},
+                )
+                assert result is not None
+                assert "init_task" in result["symbols"]
+
 
 class TestStampBannerConstantData:
     def test_stamps_base64_encoded_banner(self) -> None:
@@ -906,6 +974,52 @@ class TestTieredSelection:
             assert select_profile_from_manifest(
                 "6.8.0-31-generic", dump_arch="x86_64",
             ) is not None
+
+
+class TestMixedArchManifestSelection:
+    """N6: one manifest now carries x86 and ARM64 entries side by side.
+
+    Ubuntu names its ARM64 and x86 kernels identically (both ``-generic``), so
+    the ``arch`` field is the only thing separating two entries for the same
+    release token -- the version tiers alone would score them as twins.
+    """
+
+    @staticmethod
+    def _mixed_profiles() -> list[dict]:
+        kv = "6.8.0-31-generic"
+        x86 = _rich_profile(kv, "Ubuntu", _banner(kv), arch="amd64")
+        x86["arch"] = "amd64"
+        arm = _rich_profile(kv, "Ubuntu", _banner(kv), arch="arm64")
+        arm["arch"] = "arm64"
+        return [x86, arm]
+
+    def test_aarch64_dump_selects_the_arm64_twin(self, tmp_path: Path) -> None:
+        with _with_manifest(tmp_path, self._mixed_profiles()):
+            result = select_profile_from_manifest(
+                "6.8.0-31-generic", dump_arch="aarch64",
+            )
+        assert result is not None
+        assert result["arch"] == "arm64"
+
+    def test_x86_dump_selects_the_x86_twin(self, tmp_path: Path) -> None:
+        with _with_manifest(tmp_path, self._mixed_profiles()):
+            result = select_profile_from_manifest(
+                "6.8.0-31-generic", dump_arch="x86_64",
+            )
+        assert result is not None
+        assert result["arch"] == "amd64"
+
+    def test_x86_dump_refuses_an_arm64_only_corpus(self, tmp_path: Path) -> None:
+        """The mirror of test_refuses_a_foreign_architecture: refusal must be
+        symmetric, not a property of which corpus shipped first."""
+        arm = _rich_profile(
+            "6.8.0-31-generic", "Ubuntu", _banner("6.8.0-31-generic"), arch="arm64",
+        )
+        arm["arch"] = "arm64"
+        with _with_manifest(tmp_path, [arm]):
+            assert select_profile_from_manifest(
+                "6.8.0-31-generic", dump_arch="x86_64",
+            ) is None
 
 
 class TestDistroFromBanner:
