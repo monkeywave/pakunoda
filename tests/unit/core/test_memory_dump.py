@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import struct
 import tempfile
 from pathlib import Path
@@ -45,10 +46,14 @@ def _write_temp(data: bytes) -> Path:
 def _make_elf64_core(
     segments: list[tuple[int, int, int, int]],
     endian: str = "<",
+    vaddrs: list[int] | None = None,
 ) -> bytes:
     """Build a minimal 64-bit ELF core with PT_LOAD segments.
 
     Each segment tuple is (p_type, p_offset, p_paddr, p_filesz).
+    `vaddrs`, when given, supplies one p_vaddr per segment; it defaults to
+    zero everywhere. Passing p_paddr=0 together with non-zero `vaddrs`
+    reproduces the shape of a `/proc/kcore` image.
     Returns the full ELF binary including segment data (zero-filled).
     """
     ei_data = 1 if endian == "<" else 2
@@ -74,12 +79,13 @@ def _make_elf64_core(
     struct.pack_into(f"{endian}H", elf_header, 56, e_phnum)
 
     # Program headers
+    p_vaddr = vaddrs if vaddrs is not None else [0] * e_phnum
     phdrs = bytearray(e_phentsize * e_phnum)
     for i, (p_type, p_offset, p_paddr, p_filesz) in enumerate(segments):
         off = i * e_phentsize
         struct.pack_into(f"{endian}I", phdrs, off, p_type)  # p_type
         struct.pack_into(f"{endian}Q", phdrs, off + 8, p_offset)  # p_offset
-        struct.pack_into(f"{endian}Q", phdrs, off + 16, 0)  # p_vaddr
+        struct.pack_into(f"{endian}Q", phdrs, off + 16, p_vaddr[i])  # p_vaddr
         struct.pack_into(f"{endian}Q", phdrs, off + 24, p_paddr)  # p_paddr
         struct.pack_into(f"{endian}Q", phdrs, off + 32, p_filesz)  # p_filesz
         struct.pack_into(f"{endian}Q", phdrs, off + 40, p_filesz)  # p_memsz
@@ -101,10 +107,14 @@ def _make_elf64_core(
 def _make_elf32_core(
     segments: list[tuple[int, int, int, int]],
     endian: str = "<",
+    vaddrs: list[int] | None = None,
 ) -> bytes:
     """Build a minimal 32-bit ELF core with PT_LOAD segments.
 
     Each segment tuple is (p_type, p_offset, p_paddr, p_filesz).
+    `vaddrs`, when given, supplies one p_vaddr per segment; it defaults to
+    zero everywhere. Passing p_paddr=0 together with non-zero `vaddrs`
+    reproduces the shape of a `/proc/kcore` image.
     """
     ei_data = 1 if endian == "<" else 2
     e_phentsize = 32  # standard 32-bit phdr size
@@ -129,12 +139,13 @@ def _make_elf32_core(
     struct.pack_into(f"{endian}H", elf_header, 44, e_phnum)
 
     # Program headers
+    p_vaddr = vaddrs if vaddrs is not None else [0] * e_phnum
     phdrs = bytearray(e_phentsize * e_phnum)
     for i, (p_type, p_offset, p_paddr, p_filesz) in enumerate(segments):
         off = i * e_phentsize
         struct.pack_into(f"{endian}I", phdrs, off, p_type)  # p_type
         struct.pack_into(f"{endian}I", phdrs, off + 4, p_offset)  # p_offset
-        struct.pack_into(f"{endian}I", phdrs, off + 8, 0)  # p_vaddr
+        struct.pack_into(f"{endian}I", phdrs, off + 8, p_vaddr[i])  # p_vaddr
         struct.pack_into(f"{endian}I", phdrs, off + 12, p_paddr)  # p_paddr
         struct.pack_into(f"{endian}I", phdrs, off + 16, p_filesz)  # p_filesz
         struct.pack_into(f"{endian}I", phdrs, off + 20, p_filesz)  # p_memsz
@@ -856,5 +867,296 @@ class TestMemoryDump:
             with MemoryDump(path, fmt=custom_fmt) as dump:
                 assert dump.format is custom_fmt
                 assert dump.read(0, 4) == b"\x00" * 4
+        finally:
+            path.unlink()
+
+
+# ── ELF cores that omit p_paddr (/proc/kcore) ────────────────────────
+
+
+def _make_elf32_kcore() -> bytes:
+    """Build a 32-bit ET_CORE shaped like a real i386 `/proc/kcore`.
+
+    Two PT_LOAD segments, both with p_paddr == 0: a direct-map segment at
+    PAGE_OFFSET and a vmalloc segment above it. Segment payloads are tagged
+    so a read can prove which one it landed in. Written in vmalloc-first
+    order, as the real image is, to pin the ascending-order guarantee.
+    """
+    lowmem_off, lowmem_len = 4096, 4096
+    vmalloc_off, vmalloc_len = 8192, 256
+    data = bytearray(_make_elf32_core(
+        [(1, vmalloc_off, 0, vmalloc_len), (1, lowmem_off, 0, lowmem_len)],
+        vaddrs=[0xC0004000, 0xC0000000],
+    ))
+    data[lowmem_off : lowmem_off + 6] = b"LOWMEM"
+    data[vmalloc_off : vmalloc_off + 7] = b"VMALLOC"
+    return bytes(data)
+
+
+class TestELFCoreWithoutPhysicalAddresses:
+    """`/proc/kcore` leaves p_paddr zero and describes only p_vaddr."""
+
+    def test_derived_addresses_are_announced_not_assumed(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The vmalloc range is not RAM, so callers must be told.
+
+        The warning has to name the split it made -- one segment kept as
+        RAM, one excluded -- because a caller reading a narrower range set
+        than the file contains needs to know why it narrowed.
+        """
+        data = _make_elf32_kcore()
+        with caplog.at_level(logging.WARNING, logger="pakunoda.core.memory_dump"):
+            ELFCoreFormat(data, len(data))
+        assert "anchoring 2 PT_LOAD segments" in caplog.text
+        assert "only the 1 segment(s) contiguous with that anchor" in caplog.text
+        assert "other 1 segment(s)" in caplog.text
+        assert "excluded" in caplog.text
+        assert "readable_ranges()" in caplog.text
+
+    def test_segments_are_anchored_on_the_lowest_vaddr(self) -> None:
+        """Pins both hazards at once.
+
+        Trusting p_paddr would start both segments at 0, where the vmalloc
+        one shadows all of RAM; and the file lists vmalloc first, so this
+        exact list also pins the ascending-physical-order guarantee.
+        """
+        data = _make_elf32_kcore()
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.readable_ranges() == [(0, 4096), (0x4000, 0x4000 + 256)]
+
+    def test_reads_land_in_the_segment_the_address_belongs_to(self) -> None:
+        data = _make_elf32_kcore()
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                assert isinstance(dump.format, ELFCoreFormat)
+                assert dump.read(0, 6) == b"LOWMEM"
+                assert dump.read(0x4000, 7) == b"VMALLOC"
+        finally:
+            path.unlink()
+
+    def test_file_offsets_round_trip_back_to_physical(self) -> None:
+        data = _make_elf32_kcore()
+        fmt = ELFCoreFormat(data, len(data))
+        for phys in (0, 0x800, 0x4000, 0x4080):
+            file_off = fmt.physical_to_file_offset(phys)
+            assert file_off is not None
+            assert fmt.file_offset_to_physical(file_off) == phys
+
+    def test_the_rule_is_not_specific_to_32_bit(self) -> None:
+        """The same p_paddr-less core on a 64-bit ABI anchors identically."""
+        data = _make_elf64_core(
+            [(1, 4096, 0, 512), (1, 8192, 0, 256)],
+            vaddrs=[0xFFFF888000000000, 0xFFFF888000010000],
+        )
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.readable_ranges() == [(0, 512), (0x10000, 0x10000 + 256)]
+
+    def test_big_endian_core_anchors_the_same_way(self) -> None:
+        """The anchor comes from the file, so byte order changes nothing."""
+        data = _make_elf32_core(
+            [(1, 4096, 0, 512)], endian=">", vaddrs=[0xC0000000]
+        )
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == [(0, 512)]
+
+
+class TestELFCorePhysicalAddressesStillWin:
+    """A core that does fill in p_paddr keeps the original semantics."""
+
+    def test_a_single_populated_paddr_disables_anchoring(self) -> None:
+        data = _make_elf32_core(
+            [(1, 4096, 0, 512), (1, 8192, 0x8000, 256)],
+            vaddrs=[0xC0000000, 0xC0008000],
+        )
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == [(0, 512), (0x8000, 0x8000 + 256)]
+
+    def test_a_zero_vaddr_disables_anchoring(self) -> None:
+        """Without a virtual address there is nothing to anchor against."""
+        data = _make_elf32_core(
+            [(1, 4096, 0, 512), (1, 8192, 0, 256)], vaddrs=[0xC0000000, 0]
+        )
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == [(0, 512), (0, 256)]
+
+    def test_a_core_with_no_usable_addresses_says_so(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """That mapping is the defect this change exists to remove."""
+        data = _make_elf32_core(
+            [(1, 4096, 0, 512), (1, 8192, 0, 256)], vaddrs=[0xC0000000, 0]
+        )
+        with caplog.at_level(logging.WARNING, logger="pakunoda.core.memory_dump"):
+            ELFCoreFormat(data, len(data))
+        assert "shadow one another" in caplog.text
+
+    def test_a_populated_paddr_warns_about_nothing(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A kexec-style core is the normal case, not a degraded one."""
+        data = _make_elf32_core([(1, 4096, 0x2000, 512)])
+        with caplog.at_level(logging.WARNING, logger="pakunoda.core.memory_dump"):
+            ELFCoreFormat(data, len(data))
+        assert caplog.text == ""
+
+    def test_a_core_with_no_load_segments_maps_nothing(self) -> None:
+        """A PT_NOTE-only core has nothing to anchor and nothing to map."""
+        data = _make_elf32_core([(4, 4096, 0, 512)])
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == []
+
+
+# ── RAM versus merely readable (V-4) ─────────────────────────────────
+
+
+class TestPhysicalRangesReportsOnlyBelievedRAM:
+    """`physical_ranges` is a claim about memory, not about the file.
+
+    Anchoring a `/proc/kcore` on the lowest `p_vaddr` gives every segment a
+    derived physical address, including the ones describing vmalloc. Those
+    addresses are an artefact of the anchoring, so reporting them as RAM
+    inflates every end-of-RAM bound a caller takes from this list. The run
+    that stays contiguous with the anchor is the direct map, and that is
+    the part that is memory.
+    """
+
+    def test_the_vmalloc_segment_is_not_reported_as_memory(self) -> None:
+        data = _make_elf32_kcore()
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == [(0, 4096)]
+
+    def test_the_excluded_segment_is_still_readable(self) -> None:
+        """Narrowing changes what is advertised, never what can be read."""
+        data = _make_elf32_kcore()
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                assert dump.read(0x4000, 7) == b"VMALLOC"
+                assert dump.format.physical_to_file_offset(0x4000) == 8192
+                assert dump.format.file_offset_to_physical(8192) == 0x4000
+        finally:
+            path.unlink()
+
+    def test_a_contiguous_run_is_kept_whole(self) -> None:
+        """Two segments that abut are one direct map, not one plus a decoy."""
+        data = _make_elf32_core(
+            [(1, 4096, 0, 512), (1, 8192, 0, 256)],
+            vaddrs=[0xC0000000, 0xC0000200],
+        )
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == [(0, 512), (512, 512 + 256)]
+        assert fmt.readable_ranges() == fmt.physical_ranges()
+
+    def test_the_run_stops_at_the_first_break(self) -> None:
+        """A third segment past a gap does not rejoin the direct map."""
+        data = _make_elf32_core(
+            [(1, 4096, 0, 512), (1, 8192, 0, 256), (1, 12288, 0, 128)],
+            vaddrs=[0xC0000000, 0xC0000200, 0xD0000000],
+        )
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == [(0, 512), (512, 512 + 256)]
+        assert fmt.readable_ranges() == [
+            (0, 512), (512, 512 + 256), (0x10000000, 0x10000000 + 128)
+        ]
+
+    def test_a_small_gap_still_breaks_the_run(self) -> None:
+        """No tolerance window.
+
+        On the real i386 kcore the direct map ends at 0xcfff0000 and vmalloc
+        begins at 0xd0800000 -- 8.4 MB apart. Any threshold big enough to
+        look plausible would re-merge them, so a one-byte gap must break the
+        run just as a gigabyte-sized one does.
+        """
+        data = _make_elf32_core(
+            [(1, 4096, 0, 512), (1, 8192, 0, 256)],
+            vaddrs=[0xC0000000, 0xC0000201],
+        )
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == [(0, 512)]
+        assert len(fmt.readable_ranges()) == 2
+
+    def test_a_single_segment_core_narrows_to_itself(self) -> None:
+        data = _make_elf32_core([(1, 4096, 0, 512)], vaddrs=[0xC0000000])
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == [(0, 512)]
+        assert fmt.readable_ranges() == [(0, 512)]
+
+
+class TestTrustedPhysicalAddressesAreNeverNarrowed:
+    """When `p_paddr` is filled in, nothing about this format changed.
+
+    The anchoring is the only reason a segment can be non-RAM, so a core
+    that carries real physical addresses keeps every segment in both views,
+    gaps and file order included.
+    """
+
+    def test_gapped_paddr_segments_all_count_as_memory(self) -> None:
+        data = _make_elf32_core(
+            [(1, 4096, 0x1000, 512), (1, 8192, 0x90000, 256)],
+        )
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == [(0x1000, 0x1200), (0x90000, 0x90100)]
+        assert fmt.readable_ranges() == fmt.physical_ranges()
+
+    def test_file_order_is_preserved_not_sorted(self) -> None:
+        """The p_paddr path does not sort, and narrowing must not make it."""
+        data = _make_elf32_core(
+            [(1, 8192, 0x90000, 256), (1, 4096, 0x1000, 512)],
+        )
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == [(0x90000, 0x90100), (0x1000, 0x1200)]
+        assert fmt.readable_ranges() == fmt.physical_ranges()
+
+    def test_shadowed_segments_are_all_still_reported(self) -> None:
+        """No p_paddr and an incomplete p_vaddr set: unchanged, degraded."""
+        data = _make_elf32_core(
+            [(1, 4096, 0, 512), (1, 8192, 0, 256)], vaddrs=[0xC0000000, 0]
+        )
+        fmt = ELFCoreFormat(data, len(data))
+        assert fmt.physical_ranges() == [(0, 512), (0, 256)]
+        assert fmt.readable_ranges() == fmt.physical_ranges()
+
+
+class TestReadableRangesOnFormatsThatAreAllMemory:
+    """Raw and LiME map nothing but RAM, so the two views must coincide."""
+
+    def test_raw_format_views_agree(self) -> None:
+        fmt = RawFormat(4096)
+        assert fmt.readable_ranges() == fmt.physical_ranges() == [(0, 4096)]
+
+    def test_lime_format_views_agree(self) -> None:
+        data = (
+            _make_lime_header(0x1000, 0x1FFF) + b"\xAA" * 4096
+            + _make_lime_header(0x10000, 0x10FFF) + b"\xBB" * 4096
+        )
+        fmt = LiMEFormat(data, len(data))
+        assert fmt.readable_ranges() == fmt.physical_ranges()
+        assert fmt.physical_ranges() == [(0x1000, 0x2000), (0x10000, 0x11000)]
+
+
+class TestScansCoverEveryReadableByte:
+    """A pattern search must not lose the bytes the RAM view excludes."""
+
+    def test_scan_pattern_finds_a_match_outside_the_direct_map(self) -> None:
+        data = _make_elf32_kcore()
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                region = ScanRegion(start=0, end=0x100000, alignment=1)
+                assert dump.scan_pattern(b"VMALLOC", [region]) == [0x4000]
+                assert dump.scan_pattern(b"LOWMEM", [region]) == [0]
+        finally:
+            path.unlink()
+
+    def test_scan_patterns_finds_matches_outside_the_direct_map(self) -> None:
+        data = _make_elf32_kcore()
+        path = _write_temp(data)
+        try:
+            with MemoryDump(path) as dump:
+                region = ScanRegion(start=0, end=0x100000, alignment=1)
+                found = dump.scan_patterns([b"VMALLOC", b"LOWMEM"], [region])
+                assert sorted(found) == [0, 0x4000]
         finally:
             path.unlink()

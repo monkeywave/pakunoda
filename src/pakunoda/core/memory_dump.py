@@ -12,6 +12,7 @@ import mmap
 import re
 import struct
 from collections.abc import Sequence
+from dataclasses import dataclass
 from io import BufferedReader
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -41,8 +42,26 @@ class DumpFormat(Protocol):
         ...
 
     def physical_ranges(self) -> list[tuple[int, int]]:
-        """Return list of (start, end) physical address ranges in the dump."""
+        """Ranges believed to be real physical memory.
+
+        A caller asking "how much RAM did this machine have?" -- an
+        end-of-RAM clamp, a plausibility bound on a candidate address --
+        wants this one. Every range here is backed by a claim that the
+        bytes are DRAM at that address, not merely that the file can
+        serve them.
+        """
         ...
+
+    def readable_ranges(self) -> list[tuple[int, int]]:
+        """Every range this file can serve a read from.
+
+        A caller searching for a byte pattern wants this one: it must not
+        skip bytes that are present merely because they are not RAM. For
+        most formats it is the same list as `physical_ranges`, which is
+        why this default exists -- only a format that maps something other
+        than memory (a `/proc/kcore` vmalloc segment) needs to differ.
+        """
+        return self.physical_ranges()
 
 
 class RawFormat:
@@ -61,6 +80,10 @@ class RawFormat:
 
     def physical_ranges(self) -> list[tuple[int, int]]:
         return [(0, self._size)]
+
+    def readable_ranges(self) -> list[tuple[int, int]]:
+        """A raw image is nothing but RAM, so the two views coincide."""
+        return self.physical_ranges()
 
 
 class LiMEFormat:
@@ -137,6 +160,25 @@ class LiMEFormat:
     def physical_ranges(self) -> list[tuple[int, int]]:
         return [(s, e + 1) for s, e, _ in self._segments]
 
+    def readable_ranges(self) -> list[tuple[int, int]]:
+        """LiME records physical segments only, so the two views coincide."""
+        return self.physical_ranges()
+
+
+@dataclass(frozen=True)
+class _LoadSegment:
+    """One PT_LOAD program header, exactly as it appears in the file.
+
+    Kept separate from the mapped segment tuple because the ELF fields are
+    evidence, and deciding which of them carries the physical address is a
+    judgement made once, over the whole set, in `_direct_map_base`.
+    """
+
+    file_offset: int
+    virtual_addr: int
+    physical_addr: int
+    file_size: int
+
 
 class ELFCoreFormat:
     """ELF core dump format with PT_LOAD segments.
@@ -146,6 +188,10 @@ class ELFCoreFormat:
 
     def __init__(self, data: mmap.mmap | bytes, size: int) -> None:
         self._segments: list[tuple[int, int, int, int]] = []  # (phys_start, phys_end, file_offset, file_size)
+        # How many leading segments are believed to be RAM. Every segment is
+        # readable; only the ones inside the direct map are memory. Set by
+        # `_map_load_segments`; a core with no PT_LOAD never reaches it.
+        self._ram_segment_count = 0
         self._parse_elf(data, size)
 
     def _parse_elf(self, data: mmap.mmap | bytes, size: int) -> None:
@@ -166,17 +212,126 @@ class ELFCoreFormat:
         self, data: mmap.mmap | bytes, size: int, endian: str, *, is_64bit: bool
     ) -> None:
         """Parse PT_LOAD segments from ELF program headers."""
+        loads = self._read_load_headers(data, size, endian, is_64bit=is_64bit)
+        self._map_load_segments(loads)
+
+    @staticmethod
+    def _direct_map_base(loads: Sequence[_LoadSegment]) -> int | None:
+        """Return the virtual anchor to subtract, or None to trust `p_paddr`.
+
+        A core written by kexec/makedumpfile fills in `p_paddr`, so that field
+        is authoritative. `/proc/kcore` does not: it leaves every `p_paddr` at
+        zero and describes the kernel's *virtual* space in `p_vaddr` alone.
+        Trusting `p_paddr` there collapses every segment onto physical 0, where
+        they shadow one another and the first one silently wins every read.
+
+        When no segment offers a physical address but all of them offer a
+        virtual one, the lowest `p_vaddr` is taken as the anchor. That address
+        is the base of the kernel's direct map on every Linux port, so
+        subtracting it turns virtual addresses back into offsets from the start
+        of RAM. The anchor is read out of the file, never out of an
+        architecture table, so this stays ABI-independent.
+        """
+        if any(seg.physical_addr != 0 or seg.virtual_addr == 0 for seg in loads):
+            return None
+        return min((seg.virtual_addr for seg in loads), default=None)
+
+    @staticmethod
+    def _warn_if_addresses_are_unreliable(
+        loads: Sequence[_LoadSegment], base: int | None, ram_count: int
+    ) -> None:
+        """Say out loud when the physical addresses are derived or unusable."""
+        if base is not None:
+            logger.warning(
+                "ELF core carries no p_paddr; anchoring %d PT_LOAD segments on "
+                "the lowest p_vaddr %#x. physical_ranges() reports only the %d "
+                "segment(s) contiguous with that anchor -- the kernel's direct "
+                "map, which is real RAM. The other %d segment(s) (vmalloc, "
+                "module space) are excluded: they remain readable, but their "
+                "physical addresses are an artefact of the anchoring rather "
+                "than facts about the machine. Use readable_ranges() to reach "
+                "them.",
+                len(loads), base, ram_count, len(loads) - ram_count,
+            )
+        elif len(loads) > 1 and all(seg.physical_addr == 0 for seg in loads):
+            # No p_paddr to trust and no complete set of p_vaddr to anchor on:
+            # every segment lands on physical 0 and the first one wins every
+            # read. Returning that map is better than refusing to open the
+            # dump, but returning it in silence is not.
+            logger.warning(
+                "ELF core declares neither p_paddr nor a p_vaddr for all %d of "
+                "its PT_LOAD segments; they all map to physical 0 and shadow one "
+                "another. Only the first segment will be readable.",
+                len(loads),
+            )
+
+    def _map_load_segments(self, loads: Sequence[_LoadSegment]) -> None:
+        """Assign a physical range to each PT_LOAD segment and record it."""
+        base = self._direct_map_base(loads)
+        if base is not None:
+            loads = sorted(loads, key=lambda seg: seg.virtual_addr)
+
+        for seg in loads:
+            start = seg.virtual_addr - base if base is not None else seg.physical_addr
+            self._segments.append((start, start + seg.file_size, seg.file_offset, seg.file_size))
+            logger.debug(
+                "ELF PT_LOAD: phys %#x-%#x at file offset %#x",
+                start, start + seg.file_size, seg.file_offset,
+            )
+
+        self._ram_segment_count = (
+            self._contiguous_run_length(self._segments)
+            if base is not None
+            else len(self._segments)
+        )
+        self._warn_if_addresses_are_unreliable(loads, base, self._ram_segment_count)
+
+    @staticmethod
+    def _contiguous_run_length(segments: Sequence[tuple[int, int, int, int]]) -> int:
+        """Length of the unbroken run of segments starting at the lowest one.
+
+        Only meaningful for the anchored case, where the anchor is the base
+        of the kernel's direct map. That map is linear and contiguous from
+        its base by construction on every Linux port -- the same property
+        the anchoring itself rests on -- so the run that stays contiguous
+        with the anchor is exactly the part of the file that is RAM, and the
+        first break in it is where the direct map ends.
+
+        The test is strict equality, with no tolerance window: on a real
+        i386 `/proc/kcore` the direct map ends at `0xcfff0000` and vmalloc
+        begins at `0xd0800000`, a gap of only 8.4 MB, so any threshold large
+        enough to look plausible would swallow the boundary it exists to find.
+        """
+        if not segments:
+            return 0
+        run_end = segments[0][0]
+        count = 0
+        for start, end, _, _ in segments:
+            if start != run_end:
+                break
+            run_end = end
+            count += 1
+        return count
+
+    @staticmethod
+    def _read_load_headers(
+        data: mmap.mmap | bytes, size: int, endian: str, *, is_64bit: bool
+    ) -> list[_LoadSegment]:
+        """Read every non-empty PT_LOAD program header verbatim."""
         _PT_LOAD = 1
+        loads: list[_LoadSegment] = []
         if is_64bit:
             e_phoff = struct.unpack_from(f"{endian}Q", data, 32)[0]
             e_phentsize = struct.unpack_from(f"{endian}H", data, 54)[0]
             e_phnum = struct.unpack_from(f"{endian}H", data, 56)[0]
             min_phdr_size = 56
+            word, first_field = "Q", 8
         else:
             e_phoff = struct.unpack_from(f"{endian}I", data, 28)[0]
             e_phentsize = struct.unpack_from(f"{endian}H", data, 42)[0]
             e_phnum = struct.unpack_from(f"{endian}H", data, 44)[0]
             min_phdr_size = 32
+            word, first_field = "I", 4
 
         _MAX_PHNUM = 4096
         e_phnum = min(e_phnum, _MAX_PHNUM)
@@ -188,21 +343,16 @@ class ELFCoreFormat:
             if p_type != _PT_LOAD:
                 continue
 
-            if is_64bit:
-                p_offset = struct.unpack_from(f"{endian}Q", data, off + 8)[0]
-                p_paddr = struct.unpack_from(f"{endian}Q", data, off + 24)[0]
-                p_filesz = struct.unpack_from(f"{endian}Q", data, off + 32)[0]
-            else:
-                p_offset = struct.unpack_from(f"{endian}I", data, off + 4)[0]
-                p_paddr = struct.unpack_from(f"{endian}I", data, off + 12)[0]
-                p_filesz = struct.unpack_from(f"{endian}I", data, off + 16)[0]
+            # p_offset, p_vaddr, p_paddr and p_filesz are four consecutive
+            # words in both ABIs, in that order -- which is the order
+            # _LoadSegment declares its fields in, so one unpack fills it.
+            segment = _LoadSegment(
+                *struct.unpack_from(f"{endian}4{word}", data, off + first_field)
+            )
+            if segment.file_size > 0:
+                loads.append(segment)
 
-            if p_filesz > 0:
-                self._segments.append((p_paddr, p_paddr + p_filesz, p_offset, p_filesz))
-                logger.debug(
-                    "ELF PT_LOAD: phys %#x-%#x at file offset %#x",
-                    p_paddr, p_paddr + p_filesz, p_offset,
-                )
+        return loads
 
     def physical_to_file_offset(self, phys_addr: int) -> int | None:
         for phys_start, phys_end, file_offset, _ in self._segments:
@@ -217,6 +367,26 @@ class ELFCoreFormat:
         return file_offset
 
     def physical_ranges(self) -> list[tuple[int, int]]:
+        """Ranges believed to be real physical memory.
+
+        On a core that fills in `p_paddr` that is every segment, unchanged.
+        On an anchored `/proc/kcore` it is the direct map alone: the
+        segments above it describe virtual space with no linear relation to
+        DRAM, and reporting their derived addresses as memory inflates every
+        end-of-RAM bound taken from this list (4x on a real i386 kcore, and
+        to roughly 64 TB on an x86_64 one, which disables the bound entirely).
+        """
+        return [(s, e) for s, e, _, _ in self._segments[: self._ram_segment_count]]
+
+    def readable_ranges(self) -> list[tuple[int, int]]:
+        """Every range this file can serve a read from, RAM or not.
+
+        Superset of `physical_ranges`, and identical to it whenever
+        `p_paddr` is trusted. Address translation is unaffected by the
+        distinction: `physical_to_file_offset` and `file_offset_to_physical`
+        resolve every mapped segment either way, so only what the format
+        *advertises* as memory narrows, never what it can read.
+        """
         return [(s, e) for s, e, _, _ in self._segments]
 
 
@@ -374,9 +544,12 @@ class MemoryDump:
         results: list[int] = []
 
         for region in regions:
-            # Clip region to actual dump size
+            # Clip region to what the file can actually serve. A pattern
+            # search wants every readable byte, not the subset believed to
+            # be RAM: on a /proc/kcore the segments physical_ranges()
+            # excludes are still full of bytes worth matching.
             fmt = self.format
-            phys_ranges = fmt.physical_ranges()
+            phys_ranges = fmt.readable_ranges()
             for range_start, range_end in phys_ranges:
                 scan_start = max(region.start, range_start)
                 scan_end = min(region.end, range_end)
@@ -425,7 +598,7 @@ class MemoryDump:
         dump (2.7x), and 7.01s to 2.88s on a 4.3 GB dump (2.4x).
 
         Returns PHYSICAL addresses where any pattern in *patterns* matched,
-        clipping each region to the dump's `physical_ranges()`, honouring
+        clipping each region to the dump's `readable_ranges()`, honouring
         `region.alignment`, and treating `max_results` as a GLOBAL cap spent
         across every region combined -- the same semantics `scan_pattern`
         documents, just for many patterns instead of one.
@@ -436,7 +609,7 @@ class MemoryDump:
 
         for region in regions:
             fmt = self.format
-            phys_ranges = fmt.physical_ranges()
+            phys_ranges = fmt.readable_ranges()
             for range_start, range_end in phys_ranges:
                 scan_start = max(region.start, range_start)
                 scan_end = min(region.end, range_end)
