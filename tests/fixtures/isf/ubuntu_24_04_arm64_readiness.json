@@ -220,12 +220,12 @@
    ]
   },
   "producer": {
-   "datetime": "2026-08-25T14:55:37Z",
+   "datetime": "2026-08-29T15:52:59Z",
    "name": "dwarf2json",
    "pakunoda": {
     "name": "pakunoda",
     "profile_mode": "reconstructed",
-    "version": "0.5.0"
+    "version": "0.6.0"
    },
    "version": "0.9.0"
   }
@@ -6162,6 +6162,26 @@
    },
    "kind": "struct",
    "size": 72
+  },
+  "module_sect_attr": {
+   "fields": {
+    "address": {
+     "offset": 72,
+     "type": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    },
+    "battr": {
+     "offset": 0,
+     "type": {
+      "kind": "struct",
+      "name": "bin_attribute"
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 80
   },
   "mount": {
    "fields": {

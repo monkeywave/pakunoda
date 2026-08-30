@@ -7,7 +7,7 @@ import logging
 import struct
 
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.generators.isf_generator import ISFGenerator
+from pakunoda.generators.isf_generator import ISFGenerator, _definition_rank
 from pakunoda.generators.isf_validator import dangling_type_references, validate_isf
 from pakunoda.generators.known_symbols import CPU_COUNT_SENTINEL
 from pakunoda.parsers.btf.kinds import BTFKind
@@ -818,6 +818,30 @@ class TestEmitSymbols:
         cd = store.symbols["linux_banner"]["constant_data"]
         decoded = base64.b64decode(cd)
         assert decoded == banner + b"\n\x00"
+
+    def test_banner_constant_data_is_byte_identical_to_the_open_coded_encoder(
+        self,
+    ) -> None:
+        """T4: routing this emitter through `encode_banner_constant_data`.
+
+        The expected value is hardcoded rather than recomputed with the shared
+        helper: recomputing it would only prove the helper agrees with itself,
+        while this string is what the emitter produced before the refactor and
+        is what Volatility's `MultiStringScanner` has to find in `.rodata`.
+        """
+        table = _minimal_table()
+        symbols = {"linux_banner": 0xBEEF}
+        store = ISFGenerator(
+            table,
+            X86_64Arch(),
+            symbols=symbols,
+            banner_bytes=b"Linux version 5.4.0",
+        ).generate()
+
+        assert (
+            store.symbols["linux_banner"]["constant_data"]
+            == "TGludXggdmVyc2lvbiA1LjQuMAoA"
+        )
 
     def test_symbol_type_from_btf_var(self) -> None:
         """Symbol matching a BTF VAR entry should use the VAR's type, not void."""
@@ -1656,7 +1680,33 @@ class TestEmitVol3TypeAliases:
         # The alias should be created
         assert "module_sect_attr" in store.user_types
         assert "module_sect_attrs" in store.user_types
-        assert store.user_types["module_sect_attr"] is store.user_types["module_sect_attrs"]
+        assert store.user_types["module_sect_attr"] == store.user_types["module_sect_attrs"]
+
+    def test_the_alias_is_a_copy_and_not_the_same_object(self) -> None:
+        """Patching one name must not silently patch the other.
+
+        The two are separate types in dwarf2json's own output -- the plural
+        holds an array of the singular -- so sharing one dict misdescribes the
+        profile and hands any later member-patching pass a way to corrupt the
+        source it copied from. Nothing mutates a `user_types` value in place
+        today; this pins the property before something does.
+        """
+        strings = b"\x00module_sect_attrs\x00attr\x00int\x00"
+        type_data = _make_btf_type(23, 1, 0, 4)
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        type_data += _make_btf_type(1, 4, 1, 8)
+        type_data += struct.pack("<III", 19, 1, 0)
+
+        table = BTFParser().parse(_make_btf_blob(type_data, strings))
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        alias = store.user_types["module_sect_attr"]
+        source = store.user_types["module_sect_attrs"]
+        assert alias is not source
+        assert alias["fields"] is not source["fields"]
+
+        alias["fields"]["injected"] = {"offset": 0, "type": {"kind": "base", "name": "int"}}
+        assert "injected" not in source["fields"]
 
 
 class TestEdgeCases:
@@ -1927,3 +1977,108 @@ class TestTypedefFieldDescriptors:
         descriptor = store.user_types["holder"]["fields"]["f"]["type"]
         assert descriptor["kind"] == "struct"
         assert descriptor["name"].startswith("unnamed_")
+
+
+class TestDefinitionRank:
+    """Tests for `_definition_rank`, the user_types dominance key."""
+
+    def test_field_count_outranks_size(self) -> None:
+        """More fields beats a bigger declared size, whatever the sizes are."""
+        assert _definition_rank(3, 8) > _definition_rank(2, 100)
+
+    def test_size_breaks_ties_on_equal_field_count(self) -> None:
+        """With the same field count, the larger declared size ranks higher."""
+        assert _definition_rank(2, 16) > _definition_rank(2, 8)
+
+    def test_tombstone_ranks_below_any_populated_definition(self) -> None:
+        """A zero-field entry loses even when it claims the whole allocation."""
+        assert _definition_rank(0, 4096) < _definition_rank(1, 1)
+
+    def test_identical_inputs_rank_equal(self) -> None:
+        """Equal rank is genuinely equal, so the incumbent survives a `<=`."""
+        assert _definition_rank(2, 8) == _definition_rank(2, 8)
+
+
+class TestDeduplicationDominance:
+    """A hollow duplicate must never displace a populated definition (D6).
+
+    The old rule kept the incumbent only when it won on member count *and* on
+    size, so a zero-field duplicate that merely declared a larger size cleared
+    the `and` and overwrote a fully populated struct.
+    """
+
+    @staticmethod
+    def _dup_table(first: tuple[int, list[int]], second: tuple[int, list[int]]):
+        """Two same-named STRUCTs `dup`, each given as (size, member name ids).
+
+        Member name ids index into the fixed string table below: 0 -> "a",
+        1 -> "b", 2 -> "c". Every member is typed `int` and packed end to end,
+        which is enough for the emitter and keeps the fixture readable.
+        """
+        strings = b"\x00dup\x00a\x00b\x00c\x00int\x00"
+        member_offsets = [5, 7, 9]
+        type_data = _make_btf_type(11, 1, 0, 4)  # type 1: INT "int"
+        type_data += struct.pack("<I", (0x01 << 24) | 32)
+        for size, member_ids in (first, second):
+            type_data += _make_btf_type(1, 4, len(member_ids), size)
+            for slot, member_id in enumerate(member_ids):
+                type_data += struct.pack(
+                    "<III", member_offsets[member_id], 1, slot * 32
+                )
+        return BTFParser().parse(_make_btf_blob(type_data, strings))
+
+    def test_hollow_larger_duplicate_does_not_displace_definition(self) -> None:
+        """The D6 regression: 0 fields at size 64 must not evict 2 fields."""
+        table = self._dup_table((8, [0, 1]), (64, []))
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        survivor = store.user_types["dup"]
+        assert set(survivor["fields"]) == {"a", "b"}
+        assert survivor["size"] == 8
+
+    def test_more_members_but_smaller_size_wins(self) -> None:
+        """Field count is the primary signal, so it outranks a larger size."""
+        table = self._dup_table((100, [0, 1]), (8, [0, 1, 2]))
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        winner = store.user_types["dup"]
+        assert set(winner["fields"]) == {"a", "b", "c"}
+        assert winner["size"] == 8
+
+    def test_equal_rank_keeps_the_incumbent(self) -> None:
+        """A tie is resolved by arrival order, not by the later definition."""
+        table = self._dup_table((4, [0]), (4, [1]))
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert set(store.user_types["dup"]["fields"]) == {"a"}
+
+    def test_members_collapsing_to_fewer_fields_do_not_displace(self) -> None:
+        """The cheap member-count pre-filter is not the last word.
+
+        Same-named members collapse in the emitted `fields` dict, so a
+        challenger can carry more members yet produce fewer fields. The
+        re-check on the built dict is what stops that from losing fields.
+        """
+        table = self._dup_table((4, [0, 1]), (4, [2, 2, 2]))
+        store = ISFGenerator(table, X86_64Arch()).generate()
+
+        assert set(store.user_types["dup"]["fields"]) == {"a", "b"}
+
+    def test_key_set_is_independent_of_which_definition_wins(self) -> None:
+        """`_aggregate_type_names` replays the key set, so it must still match.
+
+        Its docstring promises deduplication only decides *which* definition
+        owns a name, never whether the key exists. This pins that promise on a
+        fixture whose dedup outcome the new rule flips.
+        """
+        from pakunoda.core.type_store import TypeStore
+
+        for first, second in (
+            ((8, [0, 1]), (64, [])),
+            ((100, [0, 1]), (8, [0, 1, 2])),
+        ):
+            generator = ISFGenerator(self._dup_table(first, second), X86_64Arch())
+            store = TypeStore()
+            generator._emit_user_types(store)
+
+            assert set(store.user_types) == generator._aggregate_type_names()

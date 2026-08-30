@@ -9,9 +9,14 @@ from pathlib import Path
 import pytest
 
 from pakunoda.arch.detection import (
+    _has_x86_32_target_triple,
+    _is_debian_x86_32_release,
+    _is_x86_32_release,
+    _mentions_x86_32_token,
     detect_android_gki,
     detect_arch_from_banner,
     detect_arch_from_dump_header,
+    extract_release,
 )
 from pakunoda.arch.registry import (
     AARCH64,
@@ -108,8 +113,132 @@ class TestDetectArchFromBanner:
         assert detect_arch_from_banner(banner) is X86_32
 
     def test_i686(self) -> None:
-        banner = "Linux version 4.15.0 (gcc) i686"
+        """An RPM-style release names its architecture, as ".x86_64" does."""
+        banner = (
+            "Linux version 2.6.18-1.2798.fc6.i686 "
+            "(brewbuilder@hs20-bc1-7.build.redhat.com) "
+            "(gcc version 4.1.1 20061011 (Red Hat 4.1.1-30)) #1 SMP"
+        )
         assert detect_arch_from_banner(banner) is X86_32
+
+    @pytest.mark.parametrize(
+        "triple",
+        ["i686-linux-gnu", "i686-pc-linux-gnu", "i686-unknown-linux-gnu",
+         "i386-linux-gnu", "i386-pc-linux-gnu", "i486-linux-gnu"],
+    )
+    def test_compiler_target_triple_is_x86_32(self, triple: str) -> None:
+        """A target triple is genuine 32-bit evidence wherever it appears."""
+        banner = f"Linux version 4.15.0-212-generic (builder@host) ({triple}-gcc) #1"
+        assert detect_arch_from_banner(banner) is X86_32
+
+    @pytest.mark.parametrize(
+        "release",
+        ["2.6.18-1.2798.fc6.i686", "2.6.9-89.el4.i686", "2.4.21-4.el3.i386"],
+    )
+    def test_rpm_style_release_is_x86_32(self, release: str) -> None:
+        banner = f"Linux version {release} (mockbuild@builder) (gcc version 3.4.6) #1"
+        assert detect_arch_from_banner(banner) is X86_32
+
+    def test_i686_in_build_host_alone_declines(self) -> None:
+        """A hostname is not an architecture, and nothing else decides it."""
+        banner = (
+            "Linux version 4.15.0-212-generic (buildd@i686-builder-03) "
+            "(gcc version 4.6.86 686) #1 SMP"
+        )
+        assert detect_arch_from_banner(banner) is None
+
+    def test_bare_i686_token_declines(self) -> None:
+        """An unanchored token could be a hostname; declining beats guessing."""
+        banner = "Linux version 4.15.0 (gcc) i686"
+        assert detect_arch_from_banner(banner) is None
+
+    def test_i686_host_does_not_reach_arm_fallback(self) -> None:
+        """Declining preempts the fallbacks; they cannot answer this either."""
+        banner = "Linux version 4.15.0-212-generic (buildd@i686-arm-builder) #1"
+        assert detect_arch_from_banner(banner) is None
+
+    def test_i686_host_with_debian_flavour_release_still_x86_32(self) -> None:
+        """A noisy hostname must not suppress V-1a's anchored release rule."""
+        banner = (
+            "Linux version 2.6.26-2-686 (Debian 2.6.26-26lenny1) "
+            "(dannf@i686-builder-03) (gcc version 4.1.3) #1 SMP"
+        )
+        assert detect_arch_from_banner(banner) is X86_32
+
+    def test_i686_host_on_x86_64_kernel_still_x86_64(self) -> None:
+        """The 64-bit checks keep precedence over every 32-bit rule."""
+        banner = (
+            "Linux version 6.5.0-41-generic (buildd@i686-builder-03) "
+            "(x86_64-linux-gnu-gcc-12) #41-Ubuntu SMP"
+        )
+        assert detect_arch_from_banner(banner) is X86_64
+
+    def test_debian_686_flavour_release(self) -> None:
+        """Debian names 32-bit x86 kernels by CPU family, never 'i386'."""
+        banner = (
+            "Linux version 2.6.26-2-686 (Debian 2.6.26-26lenny1) "
+            "(dannf@debian.org) (gcc version 4.1.3 20080704 (prerelease) "
+            "(Debian 4.1.2-25)) #1 SMP Thu Nov 25 01:53:57 UTC 2010"
+        )
+        assert detect_arch_from_banner(banner) is X86_32
+
+    def test_debian_686_pae_flavour_release(self) -> None:
+        banner = (
+            "Linux version 3.2.0-4-686-pae "
+            "(debian-kernel@lists.debian.org) (gcc version 4.6.3) #1 SMP"
+        )
+        assert detect_arch_from_banner(banner) is X86_32
+
+    def test_debian_486_flavour_release(self) -> None:
+        banner = "Linux version 2.6.32-5-486 (Debian 2.6.32-48squeeze1) #1"
+        assert detect_arch_from_banner(banner) is X86_32
+
+    def test_debian_586_flavour_release(self) -> None:
+        banner = "Linux version 2.6.32-5-586 (Debian 2.6.32-48squeeze1) #1"
+        assert detect_arch_from_banner(banner) is X86_32
+
+    def test_686_in_build_host_is_not_x86_32(self) -> None:
+        """'686' outside the release token must not decide the architecture."""
+        banner = (
+            "Linux version 6.5.0-41-generic (buildd@i686-builder-03) "
+            "(x86_64-linux-gnu-gcc-12 (Ubuntu 12.3.0-1ubuntu1) 12.3.0) "
+            "#41-Ubuntu SMP PREEMPT_DYNAMIC"
+        )
+        assert detect_arch_from_banner(banner) is X86_64
+
+    def test_686_in_gcc_version_is_not_x86_32(self) -> None:
+        """A '686' inside a version string must not reach the Debian rule."""
+        banner = (
+            "Linux version 5.4.0-216-generic (buildd@lcy02-amd64-014) "
+            "(gcc version 4.6.86 686) #236-Ubuntu SMP"
+        )
+        assert detect_arch_from_banner(banner) is X86_64
+
+    def test_686_outside_release_without_arch_token_stays_none(self) -> None:
+        """With no arch token at all, a stray '686' still yields no guess."""
+        banner = "Linux version 5.4.0-216-generic (builder@host) 686 #236"
+        assert detect_arch_from_banner(banner) is None
+
+    def test_debian_amd64_release_still_x86_64(self) -> None:
+        """The amd64 check keeps precedence over the 32-bit flavour rule."""
+        banner = (
+            "Linux version 3.16.0-4-amd64 (debian-kernel@lists.debian.org) "
+            "(gcc version 4.8.4 (Debian 4.8.4-1)) #1 SMP Debian 3.16.7"
+        )
+        assert detect_arch_from_banner(banner) is X86_64
+
+    def test_debian_arm64_release_still_aarch64(self) -> None:
+        """An arm64 flavour must not be dragged into the 32-bit branch."""
+        banner = (
+            "Linux version 6.1.0-44-cloud-arm64 "
+            "(debian-kernel@lists.debian.org) (gcc-12) #1 SMP Debian"
+        )
+        assert detect_arch_from_banner(banner) is AARCH64
+
+    def test_ubuntu_generic_release_stays_ambiguous(self) -> None:
+        """Ubuntu names 32- and 64-bit kernels alike; do not guess."""
+        banner = "Linux version 4.15.0-213-generic (builder@host) #224 SMP"
+        assert detect_arch_from_banner(banner) is None
 
     def test_arm32_keyword(self) -> None:
         banner = "Linux version 5.10.0 (arm-linux-gnueabihf-gcc)"
@@ -307,3 +436,108 @@ class TestDetectAndroidGKI:
         result = detect_android_gki(banner)
         assert result is not None
         assert result["compiler"] == "aosp_clang"
+
+
+# ── extract_release / anchored 32-bit helpers ──────────────────────
+
+
+class TestExtractRelease:
+    """Test release-token extraction from banner strings."""
+
+    def test_extracts_debian_release(self) -> None:
+        banner = "Linux version 2.6.26-2-686 (Debian 2.6.26-26lenny1)"
+        assert extract_release(banner) == "2.6.26-2-686"
+
+    def test_extracts_ubuntu_release(self) -> None:
+        banner = "Linux version 6.14.0-37-generic (buildd@lcy02-amd64-116)"
+        assert extract_release(banner) == "6.14.0-37-generic"
+
+    def test_is_case_insensitive(self) -> None:
+        assert extract_release("LINUX VERSION 5.10.0-39-amd64 (x)") == "5.10.0-39-amd64"
+
+    def test_tolerates_extra_whitespace(self) -> None:
+        assert extract_release("Linux version   4.9.0-8-686 (x)") == "4.9.0-8-686"
+
+    def test_returns_none_without_prefix(self) -> None:
+        assert extract_release("some unrelated string") is None
+
+    def test_returns_none_for_empty_banner(self) -> None:
+        assert extract_release("") is None
+
+
+class TestIsDebianX8632Release:
+    """Test the Debian CPU-family flavour rule in isolation."""
+
+    @pytest.mark.parametrize(
+        "release",
+        ["2.6.26-2-686", "3.2.0-4-686-pae", "2.6.32-5-486", "2.6.32-5-586",
+         "2.6.18-6-386", "3.2.0-4-686-bigmem"],
+    )
+    def test_recognises_32_bit_flavours(self, release: str) -> None:
+        assert _is_debian_x86_32_release(release) is True
+
+    @pytest.mark.parametrize(
+        "release",
+        ["6.14.0-37-generic", "3.16.0-4-amd64", "6.1.0-44-cloud-arm64",
+         "5.14.0-427.el9.x86_64", "6.8.5-301.fc40.aarch64", "686", ""],
+    )
+    def test_rejects_other_flavours(self, release: str) -> None:
+        assert _is_debian_x86_32_release(release) is False
+
+
+class TestHasX8632TargetTriple:
+    """Test the compiler-target-triple rule in isolation."""
+
+    @pytest.mark.parametrize(
+        "fragment",
+        ["i686-linux-gnu-gcc", "(i686-pc-linux-gnu)", "i386-unknown-linux-gnu",
+         "i486-linux-gnu", "i586-pc-linux-gnu-gcc-4"],
+    )
+    def test_recognises_target_triples(self, fragment: str) -> None:
+        assert _has_x86_32_target_triple(fragment) is True
+
+    @pytest.mark.parametrize(
+        "fragment",
+        ["buildd@i686-builder-03", "i686", "i686-pae", "x86_64-linux-gnu",
+         "i686-arm-builder", "linux-i686", ""],
+    )
+    def test_rejects_non_triples(self, fragment: str) -> None:
+        assert _has_x86_32_target_triple(fragment) is False
+
+
+class TestIsX8632Release:
+    """Test the RPM-style release-component rule in isolation."""
+
+    @pytest.mark.parametrize(
+        "release",
+        ["2.6.18-1.2798.fc6.i686", "2.4.21-4.el3.i386", "2.6.9-89.el4.i586",
+         "2.6.18-6-i486"],
+    )
+    def test_recognises_arch_components(self, release: str) -> None:
+        assert _is_x86_32_release(release) is True
+
+    @pytest.mark.parametrize(
+        "release",
+        ["5.14.0-427.el9.x86_64", "6.8.5-301.fc40.aarch64", "2.6.26-2-686",
+         "4.15.0-212-generic", "3.10.0-1160.el7.i686x", ""],
+    )
+    def test_rejects_other_releases(self, release: str) -> None:
+        assert _is_x86_32_release(release) is False
+
+
+class TestMentionsX8632Token:
+    """Test the presence probe that drives abstention."""
+
+    @pytest.mark.parametrize(
+        "banner",
+        ["buildd@i686-builder-03", "i386-linux-gnu", "(gcc) i586", "xi486y"],
+    )
+    def test_finds_present_tokens(self, banner: str) -> None:
+        assert _mentions_x86_32_token(banner) is True
+
+    @pytest.mark.parametrize(
+        "banner",
+        ["Linux version 2.6.26-2-686 (Debian)", "x86_64-linux-gnu", "i786", ""],
+    )
+    def test_reports_absent_tokens(self, banner: str) -> None:
+        assert _mentions_x86_32_token(banner) is False

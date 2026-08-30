@@ -16,13 +16,17 @@ Fixes from prototype:
 
 from __future__ import annotations
 
-import base64
+import copy
 import hashlib
 import logging
 from typing import Any
 
 from pakunoda.arch.base import ArchDefinition
-from pakunoda.core.constants import ISF_FORMAT_VERSION, producer_metadata
+from pakunoda.core.constants import (
+    ISF_FORMAT_VERSION,
+    encode_banner_constant_data,
+    producer_metadata,
+)
 from pakunoda.core.isf_descriptors import MAX_RESOLVE_DEPTH, descriptor_resolves
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.version_utils import Release, parse_kernel_version
@@ -49,6 +53,33 @@ logger = logging.getLogger(__name__)
 __all__ = ["MAX_RESOLVE_DEPTH", "ISFGenerator", "required_base_types"]
 
 _VOID_TYPE: dict[str, str] = {"kind": "base", "name": "void"}
+
+
+def _definition_rank(field_count: int, size: int) -> tuple[int, int]:
+    """How good a `user_types` entry is; higher sorts as the better definition.
+
+    BTF routinely carries several types under one name -- a forward
+    declaration, a stub compiled from a header that had the struct opaque, and
+    the real definition -- and only one of them can own the ISF key. The rank
+    is lexicographic, field count first and declared size second, because the
+    two signals are not equally trustworthy:
+
+    - Field count is what Volatility actually consumes. A missing field is a
+      hard failure: the plugin asking for it raises rather than degrading. A
+      forward-declaration tombstone scores zero here, which is exactly what it
+      is worth.
+    - Declared size only strides arrays and bounds reads. A wrong size
+      degrades; it does not abort. It is also the signal a hollow duplicate
+      can win on by accident, since an opaque stub may carry the full
+      allocated size with no members at all.
+
+    So the more-members-but-smaller-size case resolves in favour of the
+    members: three fields at size 8 beat two fields at size 100, because the
+    fields are recoverable information and the size is a number we would
+    otherwise have to guess. Equal on both keeps the incumbent, which makes
+    the choice a function of the type table rather than of iteration luck.
+    """
+    return (field_count, size)
 
 
 def required_base_types(arch: ArchDefinition) -> dict[str, dict[str, Any]]:
@@ -250,11 +281,21 @@ class ISFGenerator:
 
             name = t.name or self._anon_type_name(type_id)
 
-            # Deduplication: prefer definition with more members over FWD
+            # Deduplication: the challenger has to strictly out-rank whatever
+            # already holds the name (see `_definition_rank`). Tested twice --
+            # once on `len(t.members)`, which is only an upper bound on the
+            # emitted field count because same-named members collapse in the
+            # dict below, and again on the fields actually built. The cheap
+            # test skips the descriptor work for the common no-hope duplicate;
+            # the exact one is what guarantees a stored entry never loses
+            # fields to its replacement.
             existing = store.user_types.get(name)
+            existing_rank: tuple[int, int] | None = None
             if existing:
-                existing_fields = existing.get("fields", {})
-                if len(existing_fields) >= len(t.members) and existing.get("size", 0) >= t.size:
+                existing_rank = _definition_rank(
+                    len(existing.get("fields", {})), existing.get("size", 0)
+                )
+                if _definition_rank(len(t.members), t.size) <= existing_rank:
                     continue
 
             kind_str = "struct" if t.kind == BTFKind.STRUCT else "union"
@@ -282,6 +323,11 @@ class ISFGenerator:
                     }
                 if m.is_anonymous:
                     fields[m.name]["anonymous"] = True
+
+            if existing_rank is not None and _definition_rank(
+                len(fields), t.size
+            ) <= existing_rank:
+                continue
 
             store.user_types[name] = {
                 "kind": kind_str,
@@ -392,10 +438,23 @@ class ISFGenerator:
                     store.enums[t.name] = dict(source)
 
     def _emit_vol3_type_aliases(self, store: TypeStore) -> None:
-        """Add aliases for kernel types that Vol3 expects under older names."""
+        """Add aliases for kernel types that Vol3 expects under older names.
+
+        The alias is a deep copy, not the source object. Two keys sharing one
+        dict is not what the ISF describes -- ``module_sect_attr`` and
+        ``module_sect_attrs`` are separate types in dwarf2json's own output,
+        the plural holding an array of the singular -- and any later pass that
+        patched a member on one name would silently patch the other. Nothing in
+        `src/` mutates a `user_types` value in place today, so this is a latent
+        hazard rather than a live bug; it is closed here because
+        `core.vol3_contract`'s type-class gate now names ``module_sect_attr``,
+        which puts a reader one step from writing that pass. Deep rather than
+        `dict(source)` because the shallow copy still shares ``fields``, which
+        is the dict such a pass would reach for.
+        """
         for alias, source in self._VOL3_TYPE_ALIASES.items():
             if alias not in store.user_types and source in store.user_types:
-                store.user_types[alias] = store.user_types[source]
+                store.user_types[alias] = copy.deepcopy(store.user_types[source])
 
     def _emit_enums(self, store: TypeStore) -> None:
         """Emit enums from BTF ENUM and ENUM64 kinds."""
@@ -495,11 +554,14 @@ class ISFGenerator:
                 "address": addr,
                 "type": sym_type,
             }
-            # linux_banner: add constant_data for Volatility 3 banner matching
+            # linux_banner: add constant_data for Volatility 3 banner matching.
+            # The suffix and the encoding live in `encode_banner_constant_data`
+            # so this emitter and the vmcoreinfo one cannot drift apart on the
+            # exact needle Volatility scans `.rodata` for.
             if name == "linux_banner" and self._banner_bytes:
-                entry["constant_data"] = base64.b64encode(
-                    self._banner_bytes + b"\n\x00"
-                ).decode("ascii")
+                entry["constant_data"] = encode_banner_constant_data(
+                    self._banner_bytes
+                )
 
             store.symbols[name] = entry
 

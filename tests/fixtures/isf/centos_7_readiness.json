@@ -210,7 +210,7 @@
     },
     "name": "pakunoda",
     "profile_mode": "selected",
-    "version": "0.5.0"
+    "version": "0.6.0"
    },
    "version": "0.9.0"
   }
@@ -6134,6 +6134,36 @@
    },
    "kind": "struct",
    "size": 88
+  },
+  "module_sect_attr": {
+   "fields": {
+    "address": {
+     "offset": 64,
+     "type": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    },
+    "mattr": {
+     "offset": 0,
+     "type": {
+      "kind": "struct",
+      "name": "module_attribute"
+     }
+    },
+    "name": {
+     "offset": 56,
+     "type": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "base",
+       "name": "char"
+      }
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 72
   },
   "mount": {
    "fields": {

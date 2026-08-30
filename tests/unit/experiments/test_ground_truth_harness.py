@@ -1,0 +1,820 @@
+"""Tests for experiments/ground_truth_harness.py.
+
+The harness is the instrument every later task is judged against, so what is
+pinned here is the arithmetic of the measurement, not the plumbing: the
+three-bucket partition summing to ground truth, agreement and recall staying
+separate columns, the coincidence separator, rung attribution leaving nothing
+implicitly claimed, and ``--only`` never truncating the artifact other tasks
+diff against.
+
+No test runs the cascade.  The five corpus images take minutes each; the runner
+is exercised through its cache, which is the path a regression run uses anyway.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ground_truth_harness import (
+    EXTRACT_TIMEOUT_SECONDS,
+    RUNGS,
+    SCHEMA_VERSION,
+    TIMEOUT_EXIT_CODE,
+    UNATTRIBUTED_RUNG,
+    CascadeRun,
+    CorpusImage,
+    build_artifact,
+    build_rung_reports,
+    bucket_against_isf,
+    bucket_against_system_map,
+    acquired_corpus,
+    default_corpus,
+    full_corpus,
+    load_cached_run,
+    measure_image,
+    _previous_entries,
+    accepted_addresses,
+    banner_release,
+    merge_entries,
+    parse_args,
+    profile_mode,
+    render_table,
+    run_cascade,
+    rung_detail,
+    rung_symbol_names,
+    symbol_verdict,
+)
+from system_map import load_system_map
+
+MAP_TEXT = """\
+00000000 A VDSO32_PRELINK
+c0100000 T _stext
+c0100010 T sched_init
+c0300000 D init_task
+c0300100 D init_mm
+c0300200 D never_recovered
+"""
+
+
+def _map(tmp_path: Path):
+    path = tmp_path / "System.map-test"
+    path.write_text(MAP_TEXT, encoding="utf-8")
+    return load_system_map(path)
+
+
+def _symbols(**pairs: int) -> dict[str, Any]:
+    return {name: {"address": address} for name, address in pairs.items()}
+
+
+# ---------------------------------------------------------------------------
+# Symbol buckets
+# ---------------------------------------------------------------------------
+
+
+def test_system_map_buckets_partition_ground_truth(tmp_path: Path) -> None:
+    gt = _map(tmp_path)
+    buckets = bucket_against_system_map(
+        _symbols(_stext=0xC0100000, init_task=0xC0300000, init_mm=0xDEADBEEF),
+        gt,
+    )
+    assert buckets.exact == 2
+    assert buckets.present_but_wrong == 1
+    assert buckets.absent == 3  # VDSO32_PRELINK, sched_init, never_recovered
+    total = buckets.exact + buckets.present_but_wrong + buckets.absent
+    assert total == buckets.ground_truth_total
+
+
+def test_present_but_wrong_is_distinct_from_absent(tmp_path: Path) -> None:
+    """The debian-12 init_mm case: a wrong address is not a missing one."""
+    gt = _map(tmp_path)
+    wrong = bucket_against_system_map(_symbols(init_mm=0xFFFF0000C4BF70C0), gt)
+    missing = bucket_against_system_map(_symbols(), gt)
+    assert (wrong.present_but_wrong, wrong.absent) == (1, 5)
+    assert (missing.present_but_wrong, missing.absent) == (0, 6)
+
+
+def test_agreement_and_recall_have_different_denominators(tmp_path: Path) -> None:
+    """Agreement is over shared names; recall is over all of ground truth."""
+    gt = _map(tmp_path)
+    buckets = bucket_against_system_map(_symbols(_stext=0xC0100000), gt)
+    assert buckets.agreement == 1.0
+    assert buckets.recall == pytest.approx(1 / 6, abs=1e-4)
+
+
+def test_pakunoda_only_symbols_sit_outside_the_partition(tmp_path: Path) -> None:
+    gt = _map(tmp_path)
+    buckets = bucket_against_system_map(
+        _symbols(_stext=0xC0100000, not_in_the_map=0x1234), gt
+    )
+    assert buckets.pakunoda_only == 1
+    assert buckets.exact + buckets.present_but_wrong + buckets.absent == 6
+
+
+def test_exact_above_text_floor_excludes_the_tiny_constants(tmp_path: Path) -> None:
+    """The measured victoria-v8 trap: VDSO32_PRELINK at 0x0 matches by chance."""
+    gt = _map(tmp_path)
+    buckets = bucket_against_system_map(
+        _symbols(VDSO32_PRELINK=0x0, _stext=0xC0100000), gt
+    )
+    assert buckets.exact == 2
+    assert buckets.exact_above_text_floor == 1
+    assert buckets.text_floor == 0xC0100000
+
+
+def test_largest_delta_class_reports_a_uniform_shift(tmp_path: Path) -> None:
+    """A whole-image shift is one big delta class, not thousands of errors."""
+    gt = _map(tmp_path)
+    shift = 0x1000
+    buckets = bucket_against_system_map(
+        _symbols(
+            _stext=0xC0100000 + shift,
+            sched_init=0xC0100010 + shift,
+            init_task=0xC0300000 + shift,
+        ),
+        gt,
+    )
+    assert buckets.exact == 0
+    assert buckets.modal_delta == shift
+    assert buckets.largest_delta_class == 3
+
+
+def test_isf_buckets_partition_ground_truth() -> None:
+    gt = _symbols(init_task=0x100, init_mm=0x200, modules=0x300)
+    buckets = bucket_against_isf(_symbols(init_task=0x100, init_mm=0x999), gt)
+    assert (buckets.exact, buckets.present_but_wrong, buckets.absent) == (1, 1, 1)
+    assert buckets.ground_truth_total == 3
+
+
+def test_isf_buckets_have_no_text_floor() -> None:
+    """An ISF carries no type letters, so the System.map separator has no analogue."""
+    buckets = bucket_against_isf(_symbols(a=1), _symbols(a=1))
+    assert buckets.text_floor is None
+    assert buckets.exact_above_text_floor == 0
+
+
+def test_addressless_ground_truth_symbols_stay_out_of_the_partition() -> None:
+    """A symbol DWARF gave no address is not one a reconstruction failed to find."""
+    gt = {"a": {"address": 1}, "b": {"type": {"kind": "void"}}}
+    buckets = bucket_against_isf({"a": {"address": 1}}, gt)
+    assert (buckets.exact, buckets.shared, buckets.absent) == (1, 1, 0)
+    assert buckets.ground_truth_total == 1
+
+
+def test_accepted_addresses_wraps_each_isf_address() -> None:
+    assert accepted_addresses(_symbols(a=1, b=2)) == {"a": (1,), "b": (2,)}
+
+
+def test_symbol_verdict_omits_symbols_ground_truth_does_not_carry() -> None:
+    """Omission is what makes a rung's contribution unverifiable, not wrong."""
+    verdict = symbol_verdict(
+        _symbols(known=1, wrong=2, unknown=3), {"known": (1,), "wrong": (9,)}
+    )
+    assert verdict == {"known": True, "wrong": False}
+
+
+def test_symbol_verdict_accepts_any_address_of_a_repeated_name(tmp_path: Path) -> None:
+    gt = _map(tmp_path)
+    verdict = symbol_verdict(_symbols(_stext=0xC0100000), gt.addresses_by_name)
+    assert verdict == {"_stext": True}
+
+
+# ---------------------------------------------------------------------------
+# Rung attribution
+# ---------------------------------------------------------------------------
+
+
+def test_rung_symbol_names_reads_a_named_list_field() -> None:
+    block = {"provenance": "x", "symbols": ["b", "a"]}
+    assert rung_symbol_names(block, "symbols") == ("a", "b")
+
+
+def test_rung_symbol_names_reads_a_whole_mapping() -> None:
+    assert rung_symbol_names({"b": 2, "a": 1}, "*") == ("a", "b")
+
+
+def test_rung_symbol_names_is_empty_for_a_rung_that_claims_none() -> None:
+    assert rung_symbol_names({"entry_count": 5}, None) == ()
+
+
+def test_rung_symbol_names_tolerates_an_unexpected_shape() -> None:
+    """A surprising block yields no attribution rather than aborting the run."""
+    assert rung_symbol_names({"symbols": "not-a-list"}, "symbols") == ()
+    assert rung_symbol_names(True, "symbols") == ()
+
+
+def test_rung_detail_drops_the_symbol_list() -> None:
+    detail = rung_detail({"provenance": "p", "entry_count": 9, "symbols": ["a"]}, "symbols")
+    assert detail == {"provenance": "p", "entry_count": 9}
+
+
+def test_rung_detail_reduces_a_mapping_rung_to_a_count() -> None:
+    assert rung_detail({"a": 1, "b": 2}, "*") == {"count": 2}
+
+
+def test_rung_detail_wraps_a_scalar_block() -> None:
+    assert rung_detail(True, None) == {"value": True}
+
+
+def test_every_emitted_symbol_lands_in_exactly_one_rung() -> None:
+    metadata = {"ksymtab_adopted": {"provenance": "k", "symbols": ["init_task"]}}
+    pak = _symbols(init_task=0x100, other=0x200)
+    reports = build_rung_reports(metadata, pak, {"init_task": True, "other": False})
+    assert sum(r.answered for r in reports) == len(pak)
+
+
+def test_a_claimed_symbol_is_scored_against_ground_truth() -> None:
+    metadata = {"ksymtab_adopted": {"provenance": "k", "symbols": ["init_task"]}}
+    reports = {r.rung_id: r for r in build_rung_reports(
+        metadata, _symbols(init_task=0x100), {"init_task": True}
+    )}
+    ksymtab = reports["ksymtab"]
+    assert (ksymtab.fired, ksymtab.answered, ksymtab.answered_correctly) == (True, 1, 1)
+
+
+def test_a_symbol_ground_truth_lacks_is_unverifiable_not_wrong() -> None:
+    metadata = {"ksymtab_adopted": {"provenance": "k", "symbols": ["exotic"]}}
+    reports = {r.rung_id: r for r in build_rung_reports(
+        metadata, _symbols(exotic=0x100), {}
+    )}
+    ksymtab = reports["ksymtab"]
+    assert (ksymtab.answered_correctly, ksymtab.answered_incorrectly) == (0, 0)
+    assert ksymtab.answered_unverifiable == 1
+
+
+def test_unattributed_rung_absorbs_the_remainder() -> None:
+    reports = {r.rung_id: r for r in build_rung_reports({}, _symbols(a=1, b=2), None)}
+    assert reports[UNATTRIBUTED_RUNG].answered == 2
+    assert reports[UNATTRIBUTED_RUNG].answered_unverifiable == 2
+
+
+def test_a_rung_that_records_nothing_did_not_fire() -> None:
+    reports = {r.rung_id: r for r in build_rung_reports({}, {}, None)}
+    assert not reports["ksymtab"].fired
+    assert reports["ksymtab"].detail == {}
+
+
+def test_a_fired_rung_that_adopted_nothing_is_still_fired() -> None:
+    """"Located but contributed nothing" is a distinct state from "never ran"."""
+    metadata = {"ksymtab_adopted": {"provenance": "k", "entry_count": 12, "symbols": []}}
+    reports = {r.rung_id: r for r in build_rung_reports(metadata, {}, None)}
+    assert reports["ksymtab"].fired
+    assert reports["ksymtab"].answered == 0
+    assert reports["ksymtab"].detail["entry_count"] == 12
+
+
+def test_rung_ids_are_unique() -> None:
+    ids = [r.rung_id for r in RUNGS]
+    assert len(ids) == len(set(ids))
+    assert UNATTRIBUTED_RUNG not in ids
+
+
+# ---------------------------------------------------------------------------
+# Run caching and measurement
+# ---------------------------------------------------------------------------
+
+
+def _write_cache(cache: Path, image_id: str, isf: dict[str, Any], stdout: dict[str, Any],
+                 exit_code: int = 0) -> None:
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / f"{image_id}.isf.json").write_text(json.dumps(isf), encoding="utf-8")
+    (cache / f"{image_id}.stdout.json").write_text(json.dumps(stdout), encoding="utf-8")
+    (cache / f"{image_id}.stderr.log").write_text("noise\n", encoding="utf-8")
+    (cache / f"{image_id}.run.json").write_text(
+        json.dumps({"exit_code": exit_code, "wall_seconds": 1.5}), encoding="utf-8"
+    )
+
+
+def test_load_cached_run_reads_the_whole_record(tmp_path: Path) -> None:
+    _write_cache(tmp_path, "img", {"symbols": {}}, {"success": True}, exit_code=3)
+    run = load_cached_run(tmp_path, "img")
+    assert run is not None
+    assert (run.exit_code, run.from_cache) == (3, True)
+    assert run.stdout == {"success": True}
+
+
+def test_load_cached_run_refuses_a_record_without_an_exit_code(tmp_path: Path) -> None:
+    """An inferred exit code would silently pass the negative control."""
+    (tmp_path / "img.run.json").write_text("{}", encoding="utf-8")
+    assert load_cached_run(tmp_path, "img") is None
+
+
+def test_load_cached_run_is_none_when_nothing_is_cached(tmp_path: Path) -> None:
+    assert load_cached_run(tmp_path, "absent") is None
+
+
+def test_profile_mode_reads_the_nested_provenance_block() -> None:
+    isf = {"metadata": {"producer": {"pakunoda": {"profile_mode": "reconstructed"}}}}
+    assert profile_mode(isf) == "reconstructed"
+
+
+def test_profile_mode_is_none_when_the_block_is_missing() -> None:
+    assert profile_mode({"metadata": {"producer": {}}}) is None
+    assert profile_mode({}) is None
+
+
+def test_measure_image_counts_symbols_from_the_isf_not_the_json(tmp_path: Path) -> None:
+    """The donor path reports 0/0 in --json while writing a full profile."""
+    map_path = tmp_path / "System.map-test"
+    map_path.write_text(MAP_TEXT, encoding="utf-8")
+    isf_path = tmp_path / "img.isf.json"
+    isf_path.write_text(
+        json.dumps({"symbols": _symbols(_stext=0xC0100000), "user_types": {"x": {}}}),
+        encoding="utf-8",
+    )
+    image = CorpusImage(
+        image_id="img",
+        description="d",
+        dump_path=tmp_path / "dump.bin",
+        ground_truth_kind="system_map",
+        ground_truth_path=map_path,
+    )
+    run = CascadeRun(0, 1.0, True, isf_path, {"type_count": 0, "symbol_count": 0}, "")
+    entry = measure_image(image, run, hash_dumps=False)
+    assert entry["run"]["isf_symbol_count"] == 1
+    assert entry["run"]["isf_type_count"] == 1
+    assert entry["symbols"]["exact"] == 1
+
+
+def test_measure_image_records_types_as_unmeasured_with_a_reason(tmp_path: Path) -> None:
+    map_path = tmp_path / "System.map-test"
+    map_path.write_text(MAP_TEXT, encoding="utf-8")
+    image = CorpusImage(
+        image_id="img",
+        description="d",
+        dump_path=tmp_path / "dump.bin",
+        ground_truth_kind="system_map",
+        ground_truth_path=map_path,
+        type_unmeasured_reason="module.dwarf needs a reader we do not have",
+    )
+    run = CascadeRun(0, 1.0, True, None, {}, "")
+    entry = measure_image(image, run, hash_dumps=False)
+    assert entry["types"]["measured"] is False
+    assert "module.dwarf" in entry["types"]["reason"]
+
+
+def test_negative_control_is_declined_on_a_nonzero_exit(tmp_path: Path) -> None:
+    image = CorpusImage(
+        image_id="neg",
+        description="d",
+        dump_path=tmp_path / "mem.raw",
+        ground_truth_kind="none",
+        ground_truth_path=None,
+        expects_decline=True,
+    )
+    entry = measure_image(image, CascadeRun(1, 1.0, True, None, None, ""), hash_dumps=False)
+    assert entry["negative_control"]["declined"] is True
+    assert entry["symbols"]["measured"] is False
+
+
+def test_negative_control_is_not_declined_on_a_claimed_success(tmp_path: Path) -> None:
+    image = CorpusImage(
+        image_id="neg",
+        description="d",
+        dump_path=tmp_path / "mem.raw",
+        ground_truth_kind="none",
+        ground_truth_path=None,
+        expects_decline=True,
+    )
+    run = CascadeRun(0, 1.0, True, None, {"success": True}, "")
+    entry = measure_image(image, run, hash_dumps=False)
+    assert entry["negative_control"]["declined"] is False
+
+
+def test_images_without_expects_decline_carry_no_negative_control(tmp_path: Path) -> None:
+    image = CorpusImage(
+        image_id="img",
+        description="d",
+        dump_path=tmp_path / "dump.bin",
+        ground_truth_kind="none",
+        ground_truth_path=None,
+    )
+    entry = measure_image(image, CascadeRun(0, 1.0, True, None, None, ""), hash_dumps=False)
+    assert entry["negative_control"] is None
+
+
+# ---------------------------------------------------------------------------
+# Artifact
+# ---------------------------------------------------------------------------
+
+
+def test_artifact_carries_a_schema_version_and_the_ladder() -> None:
+    artifact = build_artifact([])
+    assert artifact["schema_version"] == SCHEMA_VERSION
+    # The spellings the other provenance-stamped experiment artifacts use.
+    assert {"generated", "commit"} <= set(artifact)
+    ladder = [row["rung_id"] for row in artifact["rung_ladder"]]
+    assert ladder[-1] == UNATTRIBUTED_RUNG
+    assert len(ladder) == len(RUNGS) + 1
+
+
+def test_merge_keeps_images_an_only_run_did_not_measure() -> None:
+    previous = [{"image_id": "a", "n": 1}, {"image_id": "b", "n": 1}]
+    merged = merge_entries(previous, [{"image_id": "b", "n": 2}], ("a", "b"))
+    assert merged == [{"image_id": "a", "n": 1}, {"image_id": "b", "n": 2}]
+
+
+def test_merge_orders_by_the_corpus_not_by_measurement_order() -> None:
+    merged = merge_entries([], [{"image_id": "b"}, {"image_id": "a"}], ("a", "b"))
+    assert [e["image_id"] for e in merged] == ["a", "b"]
+
+
+def test_merge_retains_an_image_dropped_from_the_corpus() -> None:
+    merged = merge_entries([{"image_id": "gone"}], [{"image_id": "a"}], ("a",))
+    assert [e["image_id"] for e in merged] == ["a", "gone"]
+
+
+def test_previous_entries_is_empty_when_the_artifact_is_absent(tmp_path: Path) -> None:
+    assert _previous_entries(tmp_path / "nothing.json") == []
+
+
+def test_previous_entries_drops_malformed_rows(tmp_path: Path) -> None:
+    path = tmp_path / "artifact.json"
+    path.write_text(
+        json.dumps({"images": [{"image_id": "a"}, {"no_id": 1}, "junk"]}),
+        encoding="utf-8",
+    )
+    assert _previous_entries(path) == [{"image_id": "a"}]
+
+
+def test_previous_entries_tolerates_an_unparseable_artifact(tmp_path: Path) -> None:
+    path = tmp_path / "artifact.json"
+    path.write_text("{not json", encoding="utf-8")
+    assert _previous_entries(path) == []
+
+
+def test_render_table_handles_an_unmeasured_image() -> None:
+    entry = {
+        "image_id": "neg",
+        "run": {"exit_code": 1, "success": False, "kernel_version": None},
+        "symbols": {"measured": False, "reason": "none"},
+    }
+    assert "neg" in render_table({"images": [entry]})
+
+
+# ---------------------------------------------------------------------------
+# Corpus and CLI
+# ---------------------------------------------------------------------------
+
+
+def test_corpus_has_the_five_images_with_distinct_ids() -> None:
+    corpus = default_corpus(Path("/nowhere"))
+    ids = [i.image_id for i in corpus]
+    assert len(ids) == 5 == len(set(ids))
+
+
+def test_corpus_covers_all_three_ground_truth_kinds() -> None:
+    kinds = {i.ground_truth_kind for i in default_corpus(Path("/nowhere"))}
+    assert kinds == {"paired_isf", "system_map", "none"}
+
+
+def test_exactly_one_image_is_a_negative_control() -> None:
+    corpus = default_corpus(Path("/nowhere"))
+    assert [i.image_id for i in corpus if i.expects_decline] == ["mem_raw_windows"]
+
+
+def test_the_two_victoria_images_share_one_system_map() -> None:
+    """They are the same system, so a divergence would be a format finding."""
+    corpus = {i.image_id: i for i in default_corpus(Path("/nowhere"))}
+    raw = corpus["victoria_v8_memdump_raw"]
+    kcore = corpus["victoria_v8_kcore_elf"]
+    assert raw.ground_truth_path == kcore.ground_truth_path
+
+
+def test_corpus_paths_follow_the_downloads_root() -> None:
+    corpus = default_corpus(Path("/fixtures"))
+    assert all(str(i.dump_path).startswith("/fixtures") for i in corpus)
+
+
+def test_reuse_cache_is_the_default() -> None:
+    assert parse_args([]).force_extract is False
+    assert parse_args(["--reuse-cache"]).force_extract is False
+
+
+def test_force_extract_flag_overrides_the_cache() -> None:
+    assert parse_args(["--force-extract"]).force_extract is True
+
+
+def test_only_is_repeatable() -> None:
+    assert parse_args(["--only", "a", "--only", "b"]).only == ["a", "b"]
+
+
+# ---------------------------------------------------------------------------
+# Acquired corpus discovery
+# ---------------------------------------------------------------------------
+
+
+def _acquired_tree(tmp_path: Path) -> Path:
+    """A miniature of experiments/dumps/acquired covering all four shapes."""
+    root = tmp_path / "acquired"
+    root.mkdir()
+    (root / "fedora-40_6.8.5.aarch64.lime").write_bytes(b"")
+    (root / "fedora-40_6.8.5.aarch64.gt.isf.json").write_text("{}", encoding="utf-8")
+    (root / "fedora-40_6.8.5.aarch64.meta.json").write_text(
+        json.dumps(
+            {
+                "distro": "fedora-40",
+                "kernel_version": "6.8.5-301.fc40.aarch64",
+                "architecture": "arm64",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "arch_6.19.10-arch1-1.lime").write_bytes(b"")
+    (root / "debian-12_arm64.lime").write_bytes(b"")
+    (root / "debian-12_arm64.meta.json").write_text(
+        json.dumps(
+            {
+                "distro": "debian-12",
+                "kernel_version": "6.1.0-28-arm64",
+                "kernel_version_detected": "6.1.0-44-cloud-arm64",
+                "architecture": "arm64",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "ubuntu-24.04-arm64_6.8.0-106_lime.lime").write_bytes(b"")
+    (root / "ubuntu-24.04-arm64_6.8.0-106.gt.isf.json").write_text("{}", encoding="utf-8")
+    (root / "ubuntu-24.04-arm64_6.8.0-106_lime.lime.meta.json").write_text(
+        json.dumps({"distro": "ubuntu-24.04", "kernel_version": "6.8.0-106-generic",
+                    "architecture": "arm64"}),
+        encoding="utf-8",
+    )
+    return root
+
+
+def test_acquired_corpus_is_discovered_in_name_order(tmp_path: Path) -> None:
+    ids = [i.image_id for i in acquired_corpus(_acquired_tree(tmp_path))]
+    assert ids == [
+        "arch_6.19.10-arch1-1",
+        "debian-12_arm64",
+        "fedora-40_6.8.5.aarch64",
+        "ubuntu-24.04-arm64_6.8.0-106",
+    ]
+
+
+def test_a_dump_without_ground_truth_is_a_row_not_a_gap(tmp_path: Path) -> None:
+    """The whole point of the corpus: an unscored run is still a measurement."""
+    by_id = {i.image_id: i for i in acquired_corpus(_acquired_tree(tmp_path))}
+    unpaired = by_id["arch_6.19.10-arch1-1"]
+    assert unpaired.ground_truth_kind == "none"
+    assert unpaired.ground_truth_path is None
+    assert unpaired.type_unmeasured_reason
+
+
+def test_paired_ground_truth_is_found_beside_the_dump(tmp_path: Path) -> None:
+    root = _acquired_tree(tmp_path)
+    paired = {i.image_id: i for i in acquired_corpus(root)}["fedora-40_6.8.5.aarch64"]
+    assert paired.ground_truth_kind == "paired_isf"
+    assert paired.ground_truth_path == root / "fedora-40_6.8.5.aarch64.gt.isf.json"
+    assert paired.expected_architecture == "arm64"
+
+
+def test_the_legacy_lime_suffix_still_pairs_with_its_ground_truth(tmp_path: Path) -> None:
+    """``<id>_lime.lime`` kept the bare ``<id>`` for its siblings."""
+    root = _acquired_tree(tmp_path)
+    legacy = {i.image_id: i for i in acquired_corpus(root)}["ubuntu-24.04-arm64_6.8.0-106"]
+    assert legacy.dump_path == root / "ubuntu-24.04-arm64_6.8.0-106_lime.lime"
+    assert legacy.ground_truth_kind == "paired_isf"
+    assert legacy.expected_release == "6.8.0-106-generic"
+
+
+def test_the_detected_kernel_wins_over_the_built_one(tmp_path: Path) -> None:
+    """The dump holds the kernel that was running, not the one shipped."""
+    drifted = {i.image_id: i for i in acquired_corpus(_acquired_tree(tmp_path))}
+    assert drifted["debian-12_arm64"].expected_release == "6.1.0-44-cloud-arm64"
+
+
+def test_a_missing_acquired_root_is_an_empty_corpus_not_an_error(tmp_path: Path) -> None:
+    assert acquired_corpus(tmp_path / "absent") == ()
+
+
+def test_full_corpus_is_the_validation_images_then_the_acquired_ones(tmp_path: Path) -> None:
+    every = full_corpus(Path("/nowhere"), _acquired_tree(tmp_path))
+    ids = [i.image_id for i in every]
+    assert ids[:5] == [i.image_id for i in default_corpus(Path("/nowhere"))]
+    assert len(ids) == 9 == len(set(ids))
+
+
+def test_acquired_ids_are_usable_as_cache_filenames(tmp_path: Path) -> None:
+    """``image_id`` names four files on disk, so it must carry no separator."""
+    for image in acquired_corpus(_acquired_tree(tmp_path)):
+        assert "/" not in image.image_id and image.image_id not in (".", "..")
+
+
+def test_acquired_root_flag_is_parsed() -> None:
+    assert parse_args(["--acquired-root", "/dumps"]).acquired_root == Path("/dumps")
+    assert parse_args([]).acquired_root is None
+
+
+# ---------------------------------------------------------------------------
+# A cascade that never finishes
+# ---------------------------------------------------------------------------
+
+
+def _timing_out(monkeypatch: pytest.MonkeyPatch, stdout: Any, stderr: Any) -> None:
+    """Make ``subprocess.run`` raise the timeout the real cascade can hit."""
+
+    def explode(*_args: Any, **_kwargs: Any) -> None:
+        raise subprocess.TimeoutExpired(
+            cmd=["pakunoda"], timeout=1800, output=stdout, stderr=stderr
+        )
+
+    monkeypatch.setattr(subprocess, "run", explode)
+
+
+def _image(tmp_path: Path) -> CorpusImage:
+    return CorpusImage(
+        image_id="slow",
+        description="a dump the cascade does not finish",
+        dump_path=tmp_path / "slow.lime",
+        ground_truth_kind="none",
+        ground_truth_path=None,
+    )
+
+
+def test_a_timeout_is_recorded_rather_than_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Propagating it wrote no record, so the image vanished from the artifact."""
+    _timing_out(monkeypatch, "partial out", "partial err")
+    run = run_cascade(_image(tmp_path), tmp_path / "cache")
+    assert run.timed_out is True
+    assert run.exit_code == TIMEOUT_EXIT_CODE
+    assert "partial err" in run.stderr_tail
+
+
+def test_a_timed_out_run_survives_the_cache_round_trip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    _timing_out(monkeypatch, "", "")
+    run_cascade(_image(tmp_path), cache)
+    reloaded = load_cached_run(cache, "slow")
+    assert reloaded is not None
+    assert reloaded.timed_out is True
+    assert reloaded.exit_code == TIMEOUT_EXIT_CODE
+
+
+def test_bytes_output_from_a_killed_child_is_decoded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``TimeoutExpired`` carries bytes when the child was not opened in text mode."""
+    _timing_out(monkeypatch, None, b"byte tail\xff")
+    run = run_cascade(_image(tmp_path), tmp_path / "cache")
+    assert "byte tail" in run.stderr_tail
+
+
+def test_a_record_predating_the_flag_still_loads_as_finished(tmp_path: Path) -> None:
+    """``_write_cache`` writes the pre-flag record shape, which must still load."""
+    _write_cache(tmp_path, "done", {}, {})
+    cached = load_cached_run(tmp_path, "done")
+    assert cached is not None and cached.timed_out is False
+
+
+def test_a_finished_run_records_the_flag_rather_than_omitting_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cached success must state it did not time out, not leave it inferred."""
+
+    def finish(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args=["pakunoda"], returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", finish)
+    cache = tmp_path / "cache"
+    run_cascade(_image(tmp_path), cache)
+    record = json.loads((cache / "slow.run.json").read_text(encoding="utf-8"))
+    assert record["timed_out"] is False
+
+
+def test_the_artifact_states_whether_a_run_timed_out(tmp_path: Path) -> None:
+    run = CascadeRun(
+        exit_code=TIMEOUT_EXIT_CODE,
+        wall_seconds=1800.0,
+        from_cache=False,
+        isf_path=None,
+        stdout=None,
+        stderr_tail="",
+        timed_out=True,
+    )
+    entry = measure_image(_image(tmp_path), run, hash_dumps=False)
+    assert entry["run"]["timed_out"] is True
+
+
+def test_a_raw_acquisition_is_discovered_too(tmp_path: Path) -> None:
+    """Scoping discovery to one extension would hide a dump other tables list."""
+    root = _acquired_tree(tmp_path)
+    (root / "android-api36_6.6.66.raw").write_bytes(b"")
+    assert "android-api36_6.6.66" in {i.image_id for i in acquired_corpus(root)}
+
+
+def test_an_unrelated_sibling_is_not_mistaken_for_a_dump(tmp_path: Path) -> None:
+    root = _acquired_tree(tmp_path)
+    (root / "notes.txt").write_text("not a dump", encoding="utf-8")
+    assert "notes" not in {i.image_id for i in acquired_corpus(root)}
+
+
+def test_the_third_sidecar_spelling_is_read(tmp_path: Path) -> None:
+    """``<stem>.meta.json`` is the spelling run_plugin_coverage already tries."""
+    root = tmp_path / "third"
+    root.mkdir()
+    (root / "later_lime.lime").write_bytes(b"")
+    (root / "later_lime.meta.json").write_text(
+        json.dumps({"architecture": "arm64", "kernel_version": "6.1.0-1"}), encoding="utf-8"
+    )
+    only = acquired_corpus(root)[0]
+    assert only.expected_architecture == "arm64"
+
+
+def test_ground_truth_is_found_under_the_unstripped_name_too(tmp_path: Path) -> None:
+    """The strip must not be the only spelling, or a legitimate pair is lost."""
+    root = tmp_path / "unstripped"
+    root.mkdir()
+    (root / "later_lime.lime").write_bytes(b"")
+    (root / "later_lime.gt.isf.json").write_text("{}", encoding="utf-8")
+    only = acquired_corpus(root)[0]
+    assert only.ground_truth_kind == "paired_isf"
+
+
+# ---------------------------------------------------------------------------
+# The extraction ceiling, and the release the dump itself reports
+# ---------------------------------------------------------------------------
+
+#: Wall time of the slowest run the corpus has ever produced:
+#: ``ubuntu-18.04_4.15.0-213-generic``, measured at 2464 s with an exit code of
+#: 0, a 27.4 MB ISF and 0.9996 agreement.  The old 1800 s ceiling killed it and
+#: recorded a failure that was never real, so this number is what the ceiling
+#: has to clear.
+SLOWEST_MEASURED_RUN_SECONDS = 2464
+
+
+def test_the_extract_ceiling_clears_the_slowest_measured_run() -> None:
+    """A ceiling below a run we have watched finish fabricates its failure."""
+    assert EXTRACT_TIMEOUT_SECONDS > SLOWEST_MEASURED_RUN_SECONDS
+
+
+def test_the_extract_ceiling_leaves_room_for_a_slower_host() -> None:
+    """It guards a wedged run, so it must not double as a performance budget.
+
+    The slow dump spends 98 % of its wall time in two CPU-bound carves, and that
+    cost moves with machine load.  A ceiling that only just clears one warm
+    measurement turns an ordinary slow day into a fabricated timeout.
+    """
+    assert EXTRACT_TIMEOUT_SECONDS >= 2 * SLOWEST_MEASURED_RUN_SECONDS
+
+
+def test_banner_release_is_the_release_the_dump_reports() -> None:
+    assert banner_release({"kernel_version": "4.15.0-212-generic"}) == "4.15.0-212-generic"
+
+
+def test_banner_release_is_none_when_nothing_was_reported() -> None:
+    """A declined dump names no kernel, and must not be given one."""
+    assert banner_release({}) is None
+
+
+def test_a_non_string_banner_is_not_passed_through() -> None:
+    """``--json`` is parsed, not trusted; a number here is a null reading."""
+    assert banner_release({"kernel_version": 415}) is None
+
+
+def _mislabelled(tmp_path: Path) -> CorpusImage:
+    """An image whose file name disagrees with the banner inside it."""
+    return CorpusImage(
+        image_id="ubuntu-18.04_4.15.0-213-generic",
+        description="a dump whose name is wrong about its kernel",
+        dump_path=tmp_path / "ubuntu-18.04_4.15.0-213-generic.lime",
+        ground_truth_kind="none",
+        ground_truth_path=None,
+        expected_release="4.15.0-213-generic",
+    )
+
+
+def test_the_artifact_records_the_banner_beside_the_label(tmp_path: Path) -> None:
+    """Both halves of a mislabel must be in the data, not only in a log."""
+    run = CascadeRun(
+        exit_code=0,
+        wall_seconds=2464.0,
+        from_cache=False,
+        isf_path=None,
+        stdout={"kernel_version": "4.15.0-212-generic"},
+        stderr_tail="",
+    )
+    entry = measure_image(_mislabelled(tmp_path), run, hash_dumps=False)
+    assert entry["banner_release"] == "4.15.0-212-generic"
+    assert entry["expected"]["release"] == "4.15.0-213-generic"
+
+
+def test_the_banner_reads_the_same_in_both_places(tmp_path: Path) -> None:
+    """Two spellings of one reading must not be able to drift apart."""
+    run = CascadeRun(
+        exit_code=0,
+        wall_seconds=1.0,
+        from_cache=False,
+        isf_path=None,
+        stdout={"kernel_version": "6.1.0-44-cloud-arm64"},
+        stderr_tail="",
+    )
+    entry = measure_image(_mislabelled(tmp_path), run, hash_dumps=False)
+    assert entry["banner_release"] == entry["run"]["kernel_version"]

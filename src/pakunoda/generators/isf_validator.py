@@ -39,6 +39,7 @@ from pakunoda.core.isf_descriptors import (
 from pakunoda.core.isf_flatten import flatten_isf_fields
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
 from pakunoda.core.vol3_contract import (
+    DEFAULT_VOL_BUILD,
     PLUGIN_CONTRACTS,
     SYMBOL_REQUIREMENTS,
     VOID_TYPE,
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
         PluginContract,
         ScopedRequirement,
         TypeRequirement,
+        VolBuild,
     )
 
 logger = logging.getLogger(__name__)
@@ -764,12 +766,20 @@ def _validate_isf_structure(
     # donor branch without either having to ask for it.
     _check_dangling_type_references(isf, result)
 
-    # Check linux_banner constant_data
+    # Check linux_banner constant_data. The same present-and-usable predicate
+    # the readiness check applies (`_Profile.constant_data_state`), so this
+    # warning and that hard gate cannot come to disagree about one profile.
+    # Kept as a warning here because `validate_isf` has no contract context:
+    # it says whether the document is well-formed, and "Volatility will never
+    # select it" is a question only the stacker's contract can ask.
     banner_sym = symbols.get("linux_banner", {})
-    if banner_sym and "constant_data" not in banner_sym:
-        result.warnings.append(
-            "linux_banner symbol missing constant_data (needed for Vol3 banner matching)"
-        )
+    if isinstance(banner_sym, dict) and banner_sym:
+        _, banner_deficit = _decode_constant_data(banner_sym)
+        if banner_deficit is not None:
+            result.warnings.append(
+                f"linux_banner symbol has unusable constant_data "
+                f"({banner_deficit}) — needed for Vol3 banner matching"
+            )
 
     # Check for at least one DTB symbol
     if not set(DTB_SYMBOLS).intersection(symbols):
@@ -831,6 +841,7 @@ KIND_MEMBER = "member"
 KIND_ENUM = "enum"
 KIND_ENUMERATOR = "enumerator"
 KIND_PRODUCER = "producer"
+KIND_CONSTANT_DATA = "constant_data"
 
 #: Appended to a finding raised against a contract whose consumer looks its
 #: types up by name only (`PluginContract.types_checked_by_name_only`), so the
@@ -848,6 +859,19 @@ _NAME_GATE_MEMBER_SUFFIX = (
     " -- advisory: the symbol table still constructs, because set_type_class "
     "tests name presence only, but the extension class bound to this type will "
     "fail when it reads the field"
+)
+
+#: Appended to a `KIND_CONSTANT_DATA` finding. The consequence is the whole
+#: point of the finding and it is not one a reader would guess from the bare
+#: reason: the profile still loads, still validates, and simply never matches
+#: any image.
+_CONSTANT_DATA_DETAIL_SUFFIX = (
+    " -- this consumer matches on the symbol's decoded bytes rather than its "
+    "address, and symbol_cache.py:87-93 rejects a falsy value exactly as it "
+    "rejects absence, while a truthy value it cannot base64-decode raises "
+    "inside get_identifier and is swallowed by the per-file handler at "
+    "symbol_cache.py:430, which skips the file outright; either way the "
+    "profile can never be selected for any image"
 )
 
 
@@ -1028,6 +1052,37 @@ _PRODUCER_GATES: Mapping[str, tuple[Callable[[Mapping[str, Any]], bool], str]] =
 _BANNER_RELEASE_RE = re.compile(r"Linux version (\S+)")
 
 
+def _decode_constant_data(symbol: Mapping[str, Any]) -> tuple[bytes | None, str | None]:
+    """A symbol's ``constant_data`` as bytes, or the reason it is unusable.
+
+    Exactly one of the two halves is ever set. The five rejected spellings are
+    the five Volatility's `LinuxIdentifier.get_identifier`
+    (``automagic/symbol_cache.py:87-93``) cannot use: the field absent, the
+    field present but not a string, the field present and empty -- ``if
+    linux_banner:`` makes ``""`` as fatal as absence -- a value that will not
+    base64-decode, and a value that decodes to nothing, which is its own case
+    because `base64.b64decode` discards non-alphabet characters and so turns
+    a non-empty ``"!!!!"`` into no bytes at all. One function rather than two
+    because `_banner_text` wants the decoded bytes and the readiness check
+    wants the reason, and two decode paths are two chances for the warning and
+    the hard gate to disagree about the same profile.
+    """
+    if "constant_data" not in symbol:
+        return None, "no constant_data"
+    data = symbol["constant_data"]
+    if not isinstance(data, str):
+        return None, "constant_data is not a string"
+    if not data:
+        return None, "constant_data is empty"
+    try:
+        raw = base64.b64decode(data)
+    except (ValueError, TypeError):
+        return None, "constant_data is not valid base64"
+    if not raw:
+        return None, "constant_data decodes to no bytes"
+    return raw, None
+
+
 def _banner_text(isf: Mapping[str, Any]) -> str | None:
     """The kernel banner this profile carries, decoded, or ``None``.
 
@@ -1037,12 +1092,10 @@ def _banner_text(isf: Mapping[str, Any]) -> str | None:
     """
     symbols = isf.get("symbols")
     symbol = symbols.get("linux_banner") if isinstance(symbols, dict) else None
-    data = symbol.get("constant_data") if isinstance(symbol, dict) else None
-    if not isinstance(data, str):
+    if not isinstance(symbol, dict):
         return None
-    try:
-        raw = base64.b64decode(data)
-    except (ValueError, TypeError):
+    raw, _ = _decode_constant_data(symbol)
+    if raw is None:
         return None
     return raw.split(b"\x00", 1)[0].decode("ascii", errors="replace")
 
@@ -1164,6 +1217,24 @@ class _Profile:
             return "typed void"
         return None
 
+    def constant_data_state(self, name: str) -> str | None:
+        """``None`` when the symbol's ``constant_data`` is usable, else why not.
+
+        A sibling of `symbol_state` rather than a clause inside it. Thirty-odd
+        contracts read `symbol_state`, and only one of them cares whether any
+        symbol carries bytes, so folding a symbol-name-specific rule into the
+        generic accessor would make every other contract pay for it.
+
+        ``None`` also when the symbol is *absent* entirely. That gap is already
+        reported by `_check_symbols` through `_UsableSymbols.deficit`, and
+        naming it here as well would count one defect twice.
+        """
+        symbol = self.symbols.get(name)
+        if not isinstance(symbol, dict):
+            return None
+        _, reason = _decode_constant_data(symbol)
+        return reason
+
     def usable_symbols(
         self, address_only: frozenset[str] = frozenset()
     ) -> _UsableSymbols:
@@ -1248,9 +1319,15 @@ class _ContractCheck:
     arguments is how a check comes to report into the wrong one.
     """
 
-    def __init__(self, profile: _Profile, contract: PluginContract) -> None:
+    def __init__(
+        self,
+        profile: _Profile,
+        contract: PluginContract,
+        build: VolBuild = DEFAULT_VOL_BUILD,
+    ) -> None:
         self._profile = profile
         self._contract = contract
+        self._build = build
         self._usable = profile.usable_symbols(contract.address_only_symbols)
         self._missing: list[MissingRequirement] = []
         self._indeterminate: list[str] = []
@@ -1285,7 +1362,12 @@ class _ContractCheck:
             self._check_symbol_group(group)
         for group in self._contract.optional_symbol_alternatives:
             self._check_symbol_group(group, optional=True)
-        for type_requirement in self._contract.types:
+        self._check_constant_data()
+        # `types_for` and not `types`: the symbol-table constructor's gate is
+        # 22, 23 or 24 types depending on which Volatility build will load this
+        # profile, and judging it against the union would demand of every
+        # reader what only one build asks for.
+        for type_requirement in self._contract.types_for(self._build):
             self._check_type(type_requirement)
         for enum_requirement in self._contract.enums:
             self._check_enum(enum_requirement)
@@ -1365,6 +1447,33 @@ class _ContractCheck:
         return Verdict.DEGRADED if self._missing else Verdict.READY
 
     # -- symbols ---------------------------------------------------------
+
+    def _check_constant_data(self) -> None:
+        """Symbols this consumer reads for their bytes, not just their address.
+
+        Always a *non-optional* finding, so `_verdict` returns BROKEN. Nothing
+        guards the read on the other side: `symbol_cache.py:87-93` returns
+        ``None`` for a falsy ``constant_data``, the profile never enters the
+        banner dictionary, and no image will ever select it -- there is no
+        degraded mode to fall back to.
+
+        Deliberately outside the `_Scope` machinery that `_check_symbols`
+        consults. A profile with no readable banner has no known release or
+        architecture (`_profile_scope`), which weakens every scoped requirement
+        to INDETERMINATE; if this check took the same route, the very defect it
+        exists to catch would excuse itself.
+        """
+        for name in sorted(self._contract.symbols_requiring_constant_data):
+            reason = self._profile.constant_data_state(name)
+            if reason is None:
+                continue
+            self._missing.append(
+                MissingRequirement(
+                    kind=KIND_CONSTANT_DATA,
+                    name=name,
+                    detail=reason + _CONSTANT_DATA_DETAIL_SUFFIX,
+                )
+            )
 
     def _check_symbols(self, names: tuple[str, ...], *, optional: bool) -> None:
         for name in names:
@@ -1661,7 +1770,9 @@ class _ContractCheck:
             )
 
 
-def plugin_readiness(isf: dict[str, Any]) -> tuple[PluginReadiness, ...]:
+def plugin_readiness(
+    isf: dict[str, Any], build: VolBuild = DEFAULT_VOL_BUILD
+) -> tuple[PluginReadiness, ...]:
     """Judge a finished ISF against every Volatility plugin contract.
 
     One `PluginReadiness` per entry in `core.vol3_contract.PLUGIN_CONTRACTS`,
@@ -1673,10 +1784,18 @@ def plugin_readiness(isf: dict[str, Any]) -> tuple[PluginReadiness, ...]:
     being judged is the document Volatility will load, including the metadata
     the generator stamps on at the very end, and half these checks read that
     metadata.
+
+    *build* is the Volatility release the answer is for, defaulting to
+    `core.vol3_contract.DEFAULT_VOL_BUILD`. Only the type-class gate reads it
+    today -- that contract is 22, 23 or 24 mandatory types depending on the
+    build -- but the parameter is on the public entry point rather than buried,
+    because a reader running pip 2.27.0 gets a different and equally correct
+    answer, and there is no way to infer which build they will use from the
+    profile.
     """
     profile = _Profile(isf)
     return tuple(
-        _ContractCheck(profile, contract).run()
+        _ContractCheck(profile, contract, build).run()
         for contract in PLUGIN_CONTRACTS.values()
     )
 

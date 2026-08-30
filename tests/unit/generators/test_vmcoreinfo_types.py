@@ -139,6 +139,22 @@ class TestMinimumContract:
             assert ut[name] == {"kind": "struct", "size": 0, "fields": {}}
 
     @BOTH_ARCHES
+    def test_the_stub_set_is_the_default_build_and_not_the_union(
+        self, arch: ArchDefinition
+    ) -> None:
+        """One build's gate, not every build's, so the output stays one shape.
+
+        The contract's gate is scoped per Volatility release and pip 2.27.0
+        asks for one type more than the rest. Taking the union here would emit
+        a `module_sect_attr` tombstone that no other Pakunoda path supplies,
+        making the kallsyms-free profile silently differ from the BTF one.
+        """
+        isf = synthesize_vmcoreinfo_isf(_facts(), arch, symbols=_SYMBOLS)
+        assert isf is not None
+
+        assert "module_sect_attr" not in isf["user_types"]
+
+    @BOTH_ARCHES
     def test_symbols_and_banner_constant_data(self, arch: ArchDefinition) -> None:
         isf = synthesize_vmcoreinfo_isf(
             _facts(), arch, symbols=_SYMBOLS, banner_bytes=b"Linux version 6.1.0"
@@ -150,6 +166,41 @@ class TestMinimumContract:
         assert "constant_data" in syms["linux_banner"]
         # The DTB comes from the note's own symbols, not kallsyms.
         assert syms["swapper_pg_dir"]["type"]["name"] == "long unsigned int"
+
+    @BOTH_ARCHES
+    def test_banner_constant_data_is_byte_identical_to_the_open_coded_encoder(
+        self, arch: ArchDefinition
+    ) -> None:
+        """T4: routing this emitter through `encode_banner_constant_data`.
+
+        Hardcoded rather than recomputed with the shared helper, so the test
+        pins the bytes this emitter produced before the refactor instead of
+        proving the helper agrees with itself. The two emitters must agree
+        exactly: the same profile can be produced by either leg, and
+        Volatility's `MultiStringScanner` needle is not negotiable.
+
+        A *third* writer of this field does not agree, deliberately.
+        `profile_selector.stamp_banner_constant_data` open-codes its own
+        `base64.b64encode` and emits the suffix-less spelling -- the observed
+        banner text with no trailing ``\n\x00`` -- and 6 of the 24 ISFs in
+        ``experiments/ground_truth/isf_cache/`` carry it (``centos-7``,
+        ``centos7_dump_mem``, ``debian-10``, ``ubuntu-18.04`` and both
+        ``victoria_v8``); the other 18 carry the suffixed spelling. Both were
+        measured safe in both Volatility forks: a substring for the x86_64
+        `MultiStringScanner`, and a valid byte-exact prefix for the arm64
+        `verify_translation_by_banner` check, which reads exactly
+        ``len(constant_data)`` bytes from the symbol's own address. Unifying
+        the three on `encode_banner_constant_data` is deferred, not rejected --
+        `profile_selector` is owned by another change in flight.
+        """
+        isf = synthesize_vmcoreinfo_isf(
+            _facts(), arch, symbols=_SYMBOLS, banner_bytes=b"Linux version 6.1.0"
+        )
+        assert isf is not None
+        assert (
+            isf["symbols"]["linux_banner"]["constant_data"]
+            == "TGludXggdmVyc2lvbiA2LjEuMAoA"
+        )
 
 
 class TestDeclines:

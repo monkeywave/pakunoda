@@ -138,6 +138,84 @@ class KernelRange:
 ANY_RELEASE = KernelRange()
 
 
+# --------------------------------------------------------------------------
+# Scope: which Volatility build an answer holds for
+# --------------------------------------------------------------------------
+
+#: A Volatility 3 release, as ``(major, minor, patch)``. A three-tuple rather
+#: than `Release`'s two because Volatility's patch level is load-bearing here:
+#: the one requirement this scoping exists for changed inside a patch release,
+#: between 2.27.0 and 2.27.1, and a two-field version cannot say that.
+VolBuild: TypeAlias = "tuple[int, int, int]"
+
+#: The four Volatility builds present on this machine, named so a table entry
+#: cites a build rather than a bare tuple.
+#:
+#: `CLAUDE.md` pins the two forks as the only permitted evaluation binaries and
+#: forbids the pip ``vol`` command. `VOL_PIP` is modelled anyway because it is
+#: what ``import volatility3`` resolves to inside this repo's venv -- and
+#: because it is the *only* one of the four whose type-class gate differs from
+#: the rest, so a contract that ignored it would be wrong exactly where it
+#: matters. `VOL_LEGACY_CHECKOUT` is the ``volatility3-working_but_old``
+#: checkout, which is the "2.27.1 evaluation checkout" the comments elsewhere
+#: in this file cite; its gate is byte-identical to `VOL_STOCK_DEVELOP`'s.
+VOL_ARM64_FORK: VolBuild = (2, 10, 0)
+VOL_PIP: VolBuild = (2, 27, 0)
+VOL_LEGACY_CHECKOUT: VolBuild = (2, 27, 1)
+VOL_STOCK_DEVELOP: VolBuild = (2, 28, 2)
+
+#: The build `PLUGIN_CONTRACTS` describes unless a caller says otherwise.
+#:
+#: 2.28.2, the stock ``develop`` checkout, for three reasons. It is the build
+#: this project validates x86_64 against, and the newest of the four. It is
+#: what upstream ships today, so it is what a reader reproducing the paper
+#: gets. And it is the majority answer: its gate is identical to 2.27.1's, and
+#: sits between the other two on the one requirement that separates them -- it
+#: demands ``hlist_head``, which the 2.10.0 arm64 fork does not, and it does
+#: not demand ``module_sect_attr``, which 2.27.0 does.
+#:
+#: The honest cost is one direction of error: a user on pip 2.27.0 is told
+#: ``module_sect_attr`` is optional when their build makes it fatal.
+#: ``plugin_readiness(isf, build=VOL_PIP)`` is the answer for that user, and
+#: the reason this is a parameter rather than a constant.
+DEFAULT_VOL_BUILD: VolBuild = VOL_STOCK_DEVELOP
+
+
+@dataclass(frozen=True)
+class VolatilityRange:
+    """The half-open build window ``[introduced, removed)`` an answer holds in.
+
+    Deliberately shaped like `KernelRange`, because it states the same kind of
+    fact about the *consumer* that `KernelRange` states about the kernel: a
+    requirement can be as version-dependent in Volatility as a struct member is
+    in Linux, and the type-class gate is the proof. `LinuxKernelIntermedSymbols`
+    demands 22 types on the 2.10.0 arm64 fork, 24 on pip 2.27.0 and 23 on both
+    2.27.1 and 2.28.2 -- not a drift the contract can average away, because two
+    of those three counts would then be wrong.
+
+    It differs from `KernelRange` in one place, and on purpose: `contains`
+    takes a concrete build and has no fail-open branch. An unknown *kernel* is
+    a fact about the dump and must not silence a finding; the Volatility build
+    is a fact about the reader's own machine, always known, and defaulted to
+    `DEFAULT_VOL_BUILD`. Admitting ``None`` here would make a requirement
+    written as two disjoint windows -- which is exactly how ``module_sect_attr``
+    is written below -- count twice.
+    """
+
+    introduced: VolBuild | None = None
+    removed: VolBuild | None = None
+
+    def contains(self, build: VolBuild) -> bool:
+        """Whether *build* falls inside this window."""
+        if self.introduced is not None and build < self.introduced:
+            return False
+        return not (self.removed is not None and build >= self.removed)
+
+
+#: The unrestricted window, for every entry that holds on every build.
+ANY_BUILD = VolatilityRange()
+
+
 class ScopedRequirement(Protocol):
     """Anything this module scopes to a range of kernels and architectures.
 
@@ -427,6 +505,14 @@ class TypeRequirement:
     `MemberRequirement` scopes a field: ``tk_data`` is the 6.13 spelling of an
     object that is anonymous before it, so asking a 6.12 profile for it by
     name is asking for something that kernel never had.
+
+    ``vol_range`` scopes the same requirement in the other direction -- not by
+    what the kernel has, but by what the *consumer* asks for. Volatility's own
+    type-class gate is the case that needed it: ``module_sect_attr`` is
+    mandatory on 2.27.0, optional on 2.27.1 and later, and not looked up at all
+    on the 2.10.0 arm64 fork. Writing a requirement as two entries over
+    disjoint build windows, one mandatory and one optional, states all three
+    without a branch.
     """
 
     alternatives: tuple[str, ...]
@@ -434,6 +520,7 @@ class TypeRequirement:
     optional: bool = False
     kernel_range: KernelRange = ANY_RELEASE
     arch_scope: frozenset[str] = ANY_ARCH
+    vol_range: VolatilityRange = ANY_BUILD
 
     @property
     def name(self) -> str:
@@ -443,6 +530,10 @@ class TypeRequirement:
     def applies_to(self, release: Release | None, arch: str | None) -> bool:
         """Whether this kernel has any spelling of this type at all."""
         return _scope_applies(self.kernel_range, self.arch_scope, release, arch)
+
+    def asked_by(self, build: VolBuild) -> bool:
+        """Whether *build* of Volatility looks this type up at all."""
+        return self.vol_range.contains(build)
 
 
 @dataclass(frozen=True)
@@ -506,8 +597,15 @@ def user_type(
     since: Release | None = None,
     until: Release | None = None,
     arches: frozenset[str] = ANY_ARCH,
+    vol_since: VolBuild | None = None,
+    vol_until: VolBuild | None = None,
 ) -> TypeRequirement:
-    """A user type requirement; extra positional names are alternative spellings."""
+    """A user type requirement; extra positional names are alternative spellings.
+
+    *since*/*until* bound the kernels that have the type; *vol_since*/*vol_until*
+    bound the Volatility builds that ask for it. Both default to unbounded, so
+    the overwhelming majority of entries say neither.
+    """
     return TypeRequirement(
         alternatives,
         tuple(
@@ -517,6 +615,7 @@ def user_type(
         optional,
         KernelRange(since, until),
         arches,
+        VolatilityRange(vol_since, vol_until),
     )
 
 
@@ -614,6 +713,28 @@ class PluginContract:
     #: exception's name differs from the ``TypeError`` path, which is what a
     #: profile that omits the ``type`` key entirely would hit instead.
     address_only_symbols: frozenset[str] = frozenset()
+    #: Symbols whose *bytes* this consumer reads, not just their address, and
+    #: which therefore have to carry a usable ``constant_data`` in the ISF.
+    #: Present-and-non-empty-and-base64-decodable, all three: Volatility's
+    #: `LinuxIdentifier.get_identifier` (``automagic/symbol_cache.py:87-93``,
+    #: byte-identical in the 2.10.0 arm64 fork) is
+    #: ``linux_banner = json.get("symbols", {}).get("linux_banner", {})
+    #: .get("constant_data", None)`` followed by ``if linux_banner:`` -- so an
+    #: empty string is falsy and is rejected exactly as absence is, and a
+    #: profile that fails this never enters the banner dictionary and can never
+    #: be selected for any image.
+    #:
+    #: Per contract rather than per symbol, for the same reason
+    #: `address_only_symbols` is: only the stacker matches profiles on the
+    #: banner's bytes. As it happens no other contract in `PLUGIN_CONTRACTS`
+    #: names ``linux_banner`` at all -- the stacker's ``symbols`` tuple below
+    #: is its only occurrence -- so today the distinction costs nothing. It is
+    #: stated per contract anyway because the alternative, a global
+    #: "linux_banner must have constant_data" rule, would start reporting
+    #: plugins broken over a field they never read the moment any of them
+    #: names the symbol for its address the way the stacker names
+    #: ``init_task``.
+    symbols_requiring_constant_data: frozenset[str] = frozenset()
     #: True when the consumer looks the contract's types up *by name* and never
     #: inspects their members, so a member gap cannot break it. Only the
     #: symbol-table constructor is like this -- ``intermed.py:442-447``
@@ -627,6 +748,18 @@ class PluginContract:
     def applies_to(self, release: Release | None, arch: str | None) -> bool:
         """Whether this plugin can exist at all on *release* / *arch*."""
         return _scope_applies(self.kernel_range, self.arch_scope, release, arch)
+
+    def types_for(self, build: VolBuild = DEFAULT_VOL_BUILD) -> tuple[TypeRequirement, ...]:
+        """The type requirements *build* of Volatility actually imposes.
+
+        Every contract but the type-class gate returns all of its types here,
+        because a plugin's own type lookups have not moved across the builds
+        this project evaluates against. The gate is the exception, and the
+        reason this is a method rather than the plain ``types`` tuple.
+        """
+        return tuple(
+            requirement for requirement in self.types if requirement.asked_by(build)
+        )
 
     @property
     def all_symbol_names(self) -> frozenset[str]:
@@ -1239,12 +1372,31 @@ _CONTRACTS: tuple[PluginContract, ...] = (
     # fails at table construction -- before any plugin code runs. This is the
     # single highest-leverage entry in the file: `hlist_head` or `idr` missing
     # costs every plugin at once, not one.
+    #
+    # It is also the one contract that is *not* the same across the Volatility
+    # builds on this machine, which is why `vol_range` exists. Counted by
+    # `grep -c 'self\.set_type_class('` on `framework/symbols/linux/__init__.py`:
+    #
+    #   2.10.0 arm64 fork      22 mandatory, 15 optional
+    #   2.27.0 pip install     24 mandatory, 19 optional
+    #   2.27.1 legacy checkout 23 mandatory, 20 optional
+    #   2.28.2 stock develop   23 mandatory, 21 optional
+    #
+    # The three distinct sets are nested -- 22 < 23 < 24 -- and the two
+    # `vol_range` entries below carry the whole difference. Everything else in
+    # this tuple is common to all four builds.
     PluginContract(
         plugin="volatility3.LinuxKernelIntermedSymbols",
         types=(
             user_type("file"),
             _LIST_HEAD_TYPE,
-            user_type("hlist_head", members=("first",)),
+            # Mandatory on every build from 2.27.0 on and absent from the
+            # 2.10.0 arm64 fork's gate entirely. The release that added it was
+            # not bisected -- only that it is not in 2.10.0 and is in 2.27.0 --
+            # so the window opens at the earliest build measured to carry it.
+            # A hypothetical build in between is therefore not asked for it,
+            # which is the fail-open direction `KernelRange` also takes.
+            user_type("hlist_head", members=("first",), vol_since=VOL_PIP),
             user_type("mm_struct"),
             user_type("super_block"),
             user_type("task_struct"),
@@ -1275,13 +1427,41 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             user_type("maple_tree", optional=True),
             user_type("latch_tree_root", optional=True),
             user_type("rb_root", optional=True),
+            # The one requirement upstream demoted, and the reason a single
+            # count is wrong for at least one build whichever count is picked.
+            # `self.set_type_class("module_sect_attr", ...)` sits at :55 of
+            # 2.27.0's `framework/symbols/linux/__init__.py` and at :63 of
+            # 2.28.2's as `self.optional_set_type_class(...)`, which catches
+            # the `ValueError` and returns False
+            # (`framework/interfaces/symbols.py:186-200`). 2.27.1 already has
+            # the optional spelling, so the fix landed in a patch release
+            # rather than at the 2.28 minor bump. The 2.10.0 arm64 fork does
+            # not name the type at all, which the mandatory window's lower
+            # bound and the optional window's `vol_since` both exclude.
+            #
+            # Written as two entries over disjoint windows rather than as one
+            # entry with a conditional `optional`, because that is what the
+            # rest of this file does with a fact that changes across a
+            # boundary -- see the multi-descriptor `_sym` rows above.
+            user_type(
+                "module_sect_attr",
+                vol_since=VOL_PIP,
+                vol_until=VOL_LEGACY_CHECKOUT,
+            ),
+            user_type(
+                "module_sect_attr",
+                optional=True,
+                vol_since=VOL_LEGACY_CHECKOUT,
+            ),
         ),
         types_checked_by_name_only=True,
-        notes="Mandatory set_type_class gate: 23 required types, the rest are "
-        "optional_set_type_class and are skipped silently when absent. The gate "
-        "tests name presence only (intermed.py:442-447), so the members named "
-        "above are advisory here -- they say which extension class will fail "
-        "later, not whether the table constructs.",
+        notes="Mandatory set_type_class gate: 23 required types on 2.27.1 and "
+        "2.28.2, 24 on pip 2.27.0 (module_sect_attr) and 22 on the 2.10.0 arm64 "
+        "fork (no hlist_head); the rest are optional_set_type_class and are "
+        "skipped silently when absent. The gate tests name presence only "
+        "(intermed.py:442-447), so the members named above are advisory here -- "
+        "they say which extension class will fail later, not whether the table "
+        "constructs.",
     ),
     # The automagic layer runs before plugin selection and decides the DTB and
     # the KASLR shift. A profile that fails here produces no rows for anything.
@@ -1312,8 +1492,17 @@ _CONTRACTS: tuple[PluginContract, ...] = (
                 members=("comm", "pid", "active_mm", "tasks", "files"),
             ),
         ),
-        notes="linux_banner must carry base64 constant_data -- the stacker matches "
-        "profiles on it, and on aarch64 also infers VA_BITS from its address's "
+        # `linux_banner` is the one symbol here the stacker reads for its
+        # *bytes*: `symbol_cache.py:87-93` base64-decodes `constant_data` and
+        # feeds it to a `MultiStringScanner` over the image. Stating it as
+        # data rather than as prose in `notes` below is what turns the
+        # requirement into a checked gate.
+        symbols_requiring_constant_data=frozenset({"linux_banner"}),
+        notes="linux_banner must carry base64 constant_data, which "
+        "`symbols_requiring_constant_data` above states as data so the "
+        "readiness report checks it rather than leaving it to this sentence. "
+        "The stacker matches profiles on it, and on aarch64 also infers "
+        "VA_BITS from its address's "
         "sign-extension width, then brute-forces the neighbouring values against "
         "TCR_EL1. The ARM64 fork also reads the optional hint symbols "
         "__lemon_va_bits and _kernel_flags_le*, which are Volatility's own "
@@ -1503,6 +1692,29 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         plugin="linux.lsmod.Lsmod",
         symbols=("modules",),
         optional_symbols=("taint_flags", "module_kset", "_text", "_etext"),
+        # The kernel-text gatherer wants the *bounds* of the text segment and
+        # nothing inside them: `object_from_symbol(name).vol.offset &
+        # address_mask` at `symbols/linux/utilities/modules.py:1607-1613` on
+        # 2.28.2, :869-875 on 2.27.x, and `symbols/linux/__init__.py:320-324`
+        # on the arm64 fork, which has no gatherer module. The object exists
+        # only to be thrown away for its offset, so a void-typed `_text` hands
+        # the caller exactly the number it was going to use; `kallsyms.py:88`
+        # does not even build one, taking `get_symbol("_etext").address`. The
+        # pair is declared in the ISF as `array of char`, and a profile
+        # carrying their addresses without that descriptor was graded BROKEN
+        # for a plugin that demonstrably ran -- 16 of this corpus's 35 BROKEN
+        # cells, every one on a dump where `lsmod` returned rows.
+        #
+        # Measured caveat on the *listing*, not on the exemption: no checkout
+        # routes `lsmod` to that read. `plugins/linux/lsmod.py` delegates
+        # wholly to `Modules.list_modules`, the `modules` list_head walk;
+        # `run_modules_scanners` is reached from `kthreads`, `check_idt`,
+        # `tty_check`, `netfilter`, `keyboard_notifiers` and the two `tracing`
+        # plugins instead. So these two names are over-listed here rather than
+        # mistyped, and the exemption makes an over-broad requirement harmless
+        # instead of fatal. Narrowing the listing is a separate change with its
+        # own evidence; nothing is removed on the strength of this note.
+        address_only_symbols=frozenset({"_text", "_etext"}),
         types=(
             user_type(
                 "module",
@@ -1759,6 +1971,21 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             user_type("netlink_sock", members=("portid", "groups", "dst_group"), optional=True),
             user_type("packet_sock", members=("num",), optional=True),
             user_type("xdp_sock", members=("state", "dev"), optional=True),
+        ),
+        # Both are pointer-equality needles. `plugins/linux/sockstat.py:518-519`
+        # binds them with `object_from_symbol(name).vol.offset` and then uses
+        # them only in `if filp.f_op not in (sfop_addr, dfop_addr)`; no member
+        # is ever read. The arm64 fork does the same at `sockstat.py:506-507`
+        # and again in its fork-only `netstat.py:50-51`, and 2.28.2's
+        # `sockscan.py:88-101` packs the two addresses into raw scan needles.
+        # The `file_operations` / `dentry_operations` descriptors the type
+        # table carries for them are the right answer to a question this
+        # consumer does not ask. Symmetric with `_text`/`_etext` on
+        # `linux.lsmod`, and the other half of the same false alarm: 15 of the
+        # corpus's 35 BROKEN cells were this contract, all on dumps where
+        # `sockstat` returned rows.
+        address_only_symbols=frozenset(
+            {"socket_file_ops", "sockfs_dentry_operations"}
         ),
         notes="Reads sockfs_dentry_operations on the line after socket_file_ops, so "
         "typing only the first aborts one symbol later. Ports are read by "

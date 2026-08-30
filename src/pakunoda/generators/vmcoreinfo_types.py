@@ -27,9 +27,9 @@ the note actually published.
 
 from __future__ import annotations
 
-import base64
 from typing import TYPE_CHECKING, Any
 
+from pakunoda.core.constants import encode_banner_constant_data
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.vmcoreinfo import LOAD_BEARING_TASK_MEMBERS
 from pakunoda.core.vol3_contract import _DTB_ANSWERS, PLUGIN_CONTRACTS
@@ -123,9 +123,18 @@ _TASK_MEMBER_TYPES: dict[str, dict[str, Any]] = {
 
 
 def _gate_type_names() -> frozenset[str]:
-    """The names `LinuxKernelIntermedSymbols` requires, from the live contract."""
+    """The names `LinuxKernelIntermedSymbols` requires, from the live contract.
+
+    Scoped to `core.vol3_contract.DEFAULT_VOL_BUILD` rather than taking the
+    union over every build. The union is one tombstone larger -- pip 2.27.0
+    demands ``module_sect_attr`` where 2.27.1 and later do not -- and emitting
+    it would make this path uniquely more generous than the BTF path, which
+    supplies that name only when the kernel's own types imply it. One rule for
+    both paths; a reader who needs the 2.27.0 gate changes the argument here
+    and in `generators.isf_validator.plugin_readiness` together.
+    """
     contract = PLUGIN_CONTRACTS[_GATE_CONTRACT]
-    return frozenset(t.name for t in contract.types if not t.optional)
+    return frozenset(t.name for t in contract.types_for() if not t.optional)
 
 
 def _list_head_type() -> dict[str, Any]:
@@ -209,9 +218,7 @@ def _emit_symbols(
             "type": _char_array(0),
         }
         if banner_bytes:
-            entry["constant_data"] = base64.b64encode(
-                banner_bytes + b"\n\x00"
-            ).decode("ascii")
+            entry["constant_data"] = encode_banner_constant_data(banner_bytes)
         store.symbols["linux_banner"] = entry
 
     for name in _DTB_SYMBOL_PREFERENCE:

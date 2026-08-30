@@ -42,11 +42,16 @@ import pytest
 
 from pakunoda.core.isf_flatten import flatten_isf_fields
 from pakunoda.core.vol3_contract import (
+    DEFAULT_VOL_BUILD,
     PLUGIN_CONTRACTS,
     SYMBOL_REQUIREMENTS,
     VOID_TYPE,
+    VOL_ARM64_FORK,
+    VOL_PIP,
+    VOL_STOCK_DEVELOP,
 )
 from pakunoda.generators.isf_validator import (
+    KIND_CONSTANT_DATA,
     KIND_ENUM,
     KIND_MEMBER,
     KIND_PRODUCER,
@@ -57,6 +62,9 @@ from pakunoda.generators.isf_validator import (
     Verdict,
     plugin_readiness,
     readiness_summary,
+)
+from pakunoda.generators.isf_validator import (
+    _profile_scope,  # the machinery under test here, named in the docstring below
 )
 
 if TYPE_CHECKING:
@@ -1013,6 +1021,141 @@ class TestAddressOnlySymbols:
         assert "linux_banner" in _missing_names(report, KIND_SYMBOL)
 
 
+class TestTheBannerConstantDataGate:
+    """T4: the stacker reads `linux_banner`'s bytes, not just its address.
+
+    ``automagic/symbol_cache.py:87-93`` is
+    ``linux_banner = json.get("symbols", {}).get("linux_banner", {})
+    .get("constant_data", None)`` followed by ``if linux_banner: return
+    base64.b64decode(linux_banner)`` -- byte-identical in the 2.10.0 arm64
+    fork. A profile that fails that guard never enters the banner dictionary
+    and can never be selected for any image, so there is no degraded mode: the
+    verdict is BROKEN and the finding is non-optional.
+
+    The `if` is a truthiness test, which is why ``""`` is checked alongside
+    absence. Pakunoda's own two emitters both guard on a truthy
+    ``banner_bytes``, so the empty and non-string spellings are unreachable
+    from this tool and are defensive hardening against a donor ISF -- which is
+    why every case below builds the document directly rather than driving a
+    pipeline.
+    """
+
+    @staticmethod
+    def _with_banner_symbol(**fields: Any) -> dict[str, Any]:
+        """`_healthy_isf` with `linux_banner` respelled, address intact."""
+        isf = _healthy_isf()
+        isf["symbols"]["linux_banner"] = {
+            "address": 0xFFFF_8000_0000_0000,
+            "type": {
+                "kind": "array",
+                "count": 256,
+                "subtype": {"kind": "base", "name": "char"},
+            },
+            **fields,
+        }
+        return isf
+
+    def test_a_valid_constant_data_leaves_the_stacker_ready(self) -> None:
+        """The control. Without it every case below could pass vacuously."""
+        report = _named(plugin_readiness(_healthy_isf()), STACKER)
+
+        assert report.verdict is Verdict.READY
+        assert _missing_names(report, KIND_CONSTANT_DATA) == frozenset()
+
+    @pytest.mark.parametrize(
+        ("fields", "reason"),
+        [
+            ({}, "no constant_data"),
+            ({"constant_data": ""}, "constant_data is empty"),
+            ({"constant_data": 0}, "constant_data is not a string"),
+            ({"constant_data": ["TGludXg="]}, "constant_data is not a string"),
+            ({"constant_data": "not base64!!"}, "constant_data is not valid base64"),
+            ({"constant_data": "!!!!"}, "constant_data decodes to no bytes"),
+        ],
+        ids=["absent", "empty", "int", "list", "unparseable", "decodes_empty"],
+    )
+    def test_every_unusable_spelling_breaks_the_stacker(
+        self, fields: dict[str, Any], reason: str
+    ) -> None:
+        isf = self._with_banner_symbol(**fields)
+
+        report = _named(plugin_readiness(isf), STACKER)
+
+        assert report.verdict is Verdict.BROKEN
+        assert "linux_banner" in _missing_names(report, KIND_CONSTANT_DATA)
+        detail = next(
+            item.detail for item in report.missing if item.kind == KIND_CONSTANT_DATA
+        )
+        assert reason in detail
+
+    def test_the_finding_is_not_optional(self) -> None:
+        """`required_missing` is what the load gate counts, so it must be there."""
+        isf = self._with_banner_symbol()
+
+        report = _named(plugin_readiness(isf), STACKER)
+
+        assert KIND_CONSTANT_DATA in {item.kind for item in report.required_missing}
+
+    def test_the_gap_survives_the_indeterminate_scope_it_causes(self) -> None:
+        """The defect must not be able to excuse itself.
+
+        `_profile_scope` reads the release *and* the architecture out of this
+        very field, so a profile without it has no known kernel and every
+        scoped requirement weakens to INDETERMINATE. A check routed through
+        that machinery would report the one thing it exists to catch as
+        "undecidable" rather than as broken.
+        """
+        isf = self._with_banner_symbol()
+        reports = plugin_readiness(isf)
+
+        # The collapse is this profile's own, and total: `_profile_scope` reads
+        # both halves out of the banner's bytes, so with no usable
+        # `constant_data` neither the release nor the architecture survives.
+        assert _profile_scope(isf) == (None, None)
+        # And it is profile-wide: scoped contracts elsewhere in the set now say
+        # they cannot tell which kernel this is. `linux.check_idt` is named
+        # because its scope is a single, checkable fact -- `arch_scope` is
+        # exactly ``{"x86_64"}`` -- and the architecture is one of the two
+        # halves `_profile_scope` reads out of the banner, so it goes
+        # indeterminate for exactly the reason this test is about. The healthy
+        # profile has no indeterminate report at all, which is what makes the
+        # eight here attributable to the gap rather than to the fixture.
+        assert not any(
+            report.indeterminate for report in plugin_readiness(_healthy_isf())
+        )
+        assert _named(reports, "linux.check_idt.Check_idt").indeterminate
+        assert _named(reports, STACKER).verdict is Verdict.BROKEN
+
+    def test_an_absent_banner_symbol_is_reported_once_not_twice(self) -> None:
+        """The symbol gap is `_check_symbols`'s to report, not this check's.
+
+        Naming it in both places would count one defect twice in the
+        `readiness_summary` missing tally.
+        """
+        isf = _healthy_isf()
+        isf["symbols"].pop("linux_banner")
+
+        report = _named(plugin_readiness(isf), STACKER)
+
+        assert report.verdict is Verdict.BROKEN
+        assert "linux_banner" in _missing_names(report, KIND_SYMBOL)
+        assert _missing_names(report, KIND_CONSTANT_DATA) == frozenset()
+
+    def test_no_other_contract_is_dragged_down_with_the_stacker(self) -> None:
+        """The rule is per contract because only one consumer reads the bytes.
+
+        Measured: the stacker is the only contract in `PLUGIN_CONTRACTS` that
+        names `linux_banner` at all, so the thirty-one others must be untouched
+        by its gap. A profile-wide "linux_banner must have constant_data" rule
+        would report them broken over a field they never read.
+        """
+        isf = self._with_banner_symbol()
+
+        broken = _broken(plugin_readiness(isf))
+
+        assert broken == {STACKER}
+
+
 class TestTheAddressOnlyDtbGroup:
     """The same exemption, asked of a group instead of a single symbol.
 
@@ -1307,6 +1450,60 @@ def measured_profile() -> dict[str, Any]:
     return json.loads(MEASURED_PROFILE_PATH.read_text(encoding="utf-8"))
 
 
+class TestTheTargetedVolatilityBuild:
+    """`plugin_readiness` answers for one build, and says which."""
+
+    def _gate(self, profile: dict[str, Any], **kwargs: Any) -> PluginReadiness:
+        return next(
+            r
+            for r in plugin_readiness(profile, **kwargs)
+            if r.plugin == "volatility3.LinuxKernelIntermedSymbols"
+        )
+
+    def test_the_default_is_the_stock_develop_checkout(
+        self, measured_profile: dict[str, Any]
+    ) -> None:
+        """Omitting the argument must not mean "every build at once"."""
+        assert DEFAULT_VOL_BUILD == VOL_STOCK_DEVELOP
+        assert self._gate(measured_profile) == self._gate(
+            measured_profile, build=VOL_STOCK_DEVELOP
+        )
+
+    def test_pip_2_27_0_is_fatal_where_2_28_2_is_merely_degraded(
+        self, measured_profile: dict[str, Any]
+    ) -> None:
+        """The same profile, the same absence, two correct verdicts.
+
+        2.27.0 calls `set_type_class("module_sect_attr", ...)`, which raises
+        and takes the whole symbol table with it; 2.28.2 calls
+        `optional_set_type_class`, which returns False and carries on. A report
+        that gave one answer would be wrong for one of the two readers.
+        """
+        degraded = self._gate(measured_profile, build=VOL_STOCK_DEVELOP)
+        broken = self._gate(measured_profile, build=VOL_PIP)
+
+        assert degraded.verdict is Verdict.DEGRADED
+        assert broken.verdict is Verdict.BROKEN
+        assert [m.name for m in broken.missing] == ["module_sect_attr"]
+
+    def test_the_arm64_fork_never_asks_for_the_type_at_all(
+        self, measured_profile: dict[str, Any]
+    ) -> None:
+        """Absent from that fork's gate, so its absence cannot be a finding."""
+        gate = self._gate(measured_profile, build=VOL_ARM64_FORK)
+
+        assert gate.verdict is Verdict.READY
+        assert gate.missing == ()
+
+    def test_the_build_reaches_every_contract_and_not_just_the_gate(
+        self, measured_profile: dict[str, Any]
+    ) -> None:
+        """Threading it to one contract by hand is how the next one is missed."""
+        for build in (VOL_ARM64_FORK, VOL_PIP, VOL_STOCK_DEVELOP):
+            reports = plugin_readiness(measured_profile, build=build)
+            assert len(reports) == len(PLUGIN_CONTRACTS)
+
+
 class TestTheMeasuredProfile:
     """The acceptance case: a profile 31 of 31 plugins were measured to run."""
 
@@ -1316,6 +1513,41 @@ class TestTheMeasuredProfile:
 
         assert [r.plugin for r in reports if r.verdict is Verdict.BROKEN] == []
         assert len(reports) == len(PLUGIN_CONTRACTS)
+
+    def test_the_gate_is_degraded_only_by_a_type_the_distillation_predates(
+        self, measured_profile: dict[str, Any]
+    ) -> None:
+        """The one cell of this fixture that is stale, named rather than hidden.
+
+        `core.vol3_contract`'s type-class gate learned to ask for
+        ``module_sect_attr`` after this fixture was distilled, so the fixture is
+        silent about it and the report reads that silence as absence. The
+        silence is provably a distillation artifact and not evidence: the
+        fixture's own ``module.sect_attrs`` field is typed
+        ``struct module_sect_attrs``, and
+        `generators.isf_generator._emit_vol3_type_aliases` creates the singular
+        alias unconditionally whenever the plural is present, so the full
+        profile carried both. Closing it needs a re-distillation, and the
+        Debian 6.12 ISF this came from is not on disk -- the other two fixtures
+        beside it were re-distilled and gained exactly this one key and nothing
+        else.
+
+        The consequence is bounded: on 2.28.2 the lookup is
+        ``optional_set_type_class``, which swallows the absence, so the verdict
+        is DEGRADED and never BROKEN.
+        """
+        gate = next(
+            r
+            for r in plugin_readiness(measured_profile)
+            if r.plugin == "volatility3.LinuxKernelIntermedSymbols"
+        )
+
+        assert gate.verdict is Verdict.DEGRADED
+        assert [m.name for m in gate.missing] == ["module_sect_attr"]
+        assert all(m.optional for m in gate.missing)
+
+        sect_attrs = measured_profile["user_types"]["module"]["fields"]["sect_attrs"]
+        assert sect_attrs["type"]["subtype"]["name"] == "module_sect_attrs"
 
     @pytest.mark.parametrize(("type_name", "old", "current"), DRIFTED_SPELLINGS)
     def test_the_fixture_carries_the_drift_it_is_evidence_of(

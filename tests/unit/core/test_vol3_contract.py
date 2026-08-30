@@ -24,17 +24,24 @@ import pytest
 from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS, group_is_answered
 from pakunoda.core.isf_descriptors import descriptor_targets
 from pakunoda.core.vol3_contract import (
+    ANY_BUILD,
     ANY_RELEASE,
     ARCH_AARCH64,
     ARCH_X86_64,
     CPU_COUNT_SENTINEL,
+    DEFAULT_VOL_BUILD,
     PLUGIN_CONTRACTS,
     SYMBOL_REQUIREMENTS,
+    VOL_ARM64_FORK,
+    VOL_LEGACY_CHECKOUT,
+    VOL_PIP,
+    VOL_STOCK_DEVELOP,
     KernelRange,
     MemberRequirement,
     NamedDescriptor,
     ShapeDescriptor,
     SymbolRequirement,
+    VolatilityRange,
     applicable_descriptors,
     contract_symbol_names,
     derive_symbol_type_map,
@@ -101,6 +108,47 @@ class TestKernelRange:
         to type anything would leave every symbol void.
         """
         assert KernelRange((5, 10), (6, 0)).contains(release)
+
+
+class TestVolatilityRange:
+    """The half-open *build* window, the consumer-side twin of `KernelRange`."""
+
+    def test_open_range_contains_every_build(self) -> None:
+        for build in (VOL_ARM64_FORK, VOL_PIP, VOL_LEGACY_CHECKOUT, VOL_STOCK_DEVELOP):
+            assert ANY_BUILD.contains(build)
+
+    def test_introduced_excludes_earlier_builds(self) -> None:
+        window = VolatilityRange(introduced=VOL_PIP)
+        assert not window.contains(VOL_ARM64_FORK)
+        assert window.contains(VOL_PIP)
+        assert window.contains(VOL_STOCK_DEVELOP)
+
+    def test_removed_is_exclusive(self) -> None:
+        """``[introduced, removed)``: the removing build is already outside.
+
+        Load-bearing for ``module_sect_attr``, whose mandatory window ends at
+        2.27.1 -- the release that demoted it must not still be asked for it.
+        """
+        window = VolatilityRange(introduced=VOL_PIP, removed=VOL_LEGACY_CHECKOUT)
+        assert window.contains(VOL_PIP)
+        assert not window.contains(VOL_LEGACY_CHECKOUT)
+
+    def test_the_patch_level_separates_two_builds_of_one_minor(self) -> None:
+        """2.27.0 and 2.27.1 differ, which a two-field version could not say."""
+        window = VolatilityRange(introduced=VOL_PIP, removed=VOL_LEGACY_CHECKOUT)
+        assert window.contains((2, 27, 0))
+        assert not window.contains((2, 27, 1))
+
+    def test_disjoint_windows_admit_exactly_one_build_each(self) -> None:
+        """The property that lets one requirement be written as two entries.
+
+        `VolatilityRange` has no fail-open branch precisely so that a build
+        cannot fall into both halves and be counted twice.
+        """
+        mandatory = VolatilityRange(introduced=VOL_PIP, removed=VOL_LEGACY_CHECKOUT)
+        optional = VolatilityRange(introduced=VOL_LEGACY_CHECKOUT)
+        for build in (VOL_ARM64_FORK, VOL_PIP, VOL_LEGACY_CHECKOUT, VOL_STOCK_DEVELOP):
+            assert not (mandatory.contains(build) and optional.contains(build))
 
 
 class TestScopeFiltering:
@@ -363,14 +411,109 @@ class TestPluginContracts:
         """The type-class gate and the automagic layer run before any plugin.
 
         They are the highest-leverage entries in the file: a profile missing
-        one of the 23 mandatory types fails at symbol-table construction, so
-        every plugin fails at once rather than one.
+        one of the mandatory types fails at symbol-table construction, so every
+        plugin fails at once rather than one. How many "mandatory" is depends
+        on the Volatility build and is pinned per build below; this test holds
+        only the part that is true of all of them.
         """
         gate = PLUGIN_CONTRACTS["volatility3.LinuxKernelIntermedSymbols"]
-        required = [requirement.name for requirement in gate.types if not requirement.optional]
-        assert len(required) == 23
+        required = [
+            requirement.name
+            for requirement in gate.types_for()
+            if not requirement.optional
+        ]
         assert "hlist_head" in required
         assert "idr" in required
+
+    # `grep -c 'self.set_type_class('` on each checkout's
+    # `framework/symbols/linux/__init__.py`, 2026-08-30. The two entries that
+    # move are `hlist_head` (absent from the arm64 fork) and
+    # `module_sect_attr` (mandatory on pip 2.27.0, demoted to
+    # `optional_set_type_class` in 2.27.1).
+    GATE_COUNTS = (
+        pytest.param(VOL_ARM64_FORK, 22, id="2.10.0-arm64-fork"),
+        pytest.param(VOL_PIP, 24, id="2.27.0-pip"),
+        pytest.param(VOL_LEGACY_CHECKOUT, 23, id="2.27.1-legacy-checkout"),
+        pytest.param(VOL_STOCK_DEVELOP, 23, id="2.28.2-stock-develop"),
+    )
+
+    @pytest.mark.parametrize(("build", "expected"), GATE_COUNTS)
+    def test_the_gate_is_the_size_that_build_makes_it(
+        self, build: tuple[int, int, int], expected: int
+    ) -> None:
+        """One count per build, because no single count is right for all four.
+
+        A contract that named 23 would be wrong on pip 2.27.0 by demanding one
+        type too few, and wrong on the arm64 fork by demanding one too many.
+        """
+        gate = PLUGIN_CONTRACTS["volatility3.LinuxKernelIntermedSymbols"]
+        required = [
+            requirement.name
+            for requirement in gate.types_for(build)
+            if not requirement.optional
+        ]
+        assert len(required) == expected
+        assert len(set(required)) == expected
+
+    def test_only_hlist_head_and_module_sect_attr_move_between_builds(self) -> None:
+        """The four gates are nested sets, and these two names are the nesting.
+
+        Stated as a difference rather than as four literal lists so a fifth
+        build cannot be added without saying which of the two it changes.
+        """
+        gate = PLUGIN_CONTRACTS["volatility3.LinuxKernelIntermedSymbols"]
+
+        def required(build: tuple[int, int, int]) -> set[str]:
+            return {r.name for r in gate.types_for(build) if not r.optional}
+
+        arm64, pip = required(VOL_ARM64_FORK), required(VOL_PIP)
+        legacy, develop = required(VOL_LEGACY_CHECKOUT), required(VOL_STOCK_DEVELOP)
+
+        assert legacy == develop
+        assert pip - legacy == {"module_sect_attr"}
+        assert legacy - arm64 == {"hlist_head"}
+        assert arm64 < legacy < pip
+
+    def test_module_sect_attr_is_optional_on_every_build_that_survived_the_fix(
+        self,
+    ) -> None:
+        """Demoted, not deleted: 2.27.1 and later still look the type up.
+
+        `optional_set_type_class` catches the `ValueError` and returns False,
+        so an absent type costs those builds nothing -- which is a DEGRADED,
+        not the BROKEN that the mandatory spelling on 2.27.0 earns.
+        """
+        gate = PLUGIN_CONTRACTS["volatility3.LinuxKernelIntermedSymbols"]
+
+        def entries(build: tuple[int, int, int]) -> list[bool]:
+            return [
+                r.optional for r in gate.types_for(build) if r.name == "module_sect_attr"
+            ]
+
+        assert entries(VOL_ARM64_FORK) == []
+        assert entries(VOL_PIP) == [False]
+        assert entries(VOL_LEGACY_CHECKOUT) == [True]
+        assert entries(VOL_STOCK_DEVELOP) == [True]
+
+    def test_the_default_build_is_the_x86_64_evaluation_checkout(self) -> None:
+        """`CLAUDE.md` validates x86_64 against 2.28.2, so that is the default."""
+        assert DEFAULT_VOL_BUILD == VOL_STOCK_DEVELOP
+        gate = PLUGIN_CONTRACTS["volatility3.LinuxKernelIntermedSymbols"]
+        assert gate.types_for() == gate.types_for(VOL_STOCK_DEVELOP)
+
+    def test_no_other_contract_scopes_a_type_by_build(self) -> None:
+        """The gate is the only place the builds disagree, and must stay so.
+
+        Every other contract's types come from plugin code that is the same in
+        all four checkouts. A `vol_range` appearing elsewhere means someone
+        measured a second divergence, which deserves its own evidence.
+        """
+        scoped = {
+            key: [r.name for r in c.types if r.vol_range != ANY_BUILD]
+            for key, c in PLUGIN_CONTRACTS.items()
+            if any(r.vol_range != ANY_BUILD for r in c.types)
+        }
+        assert list(scoped) == ["volatility3.LinuxKernelIntermedSymbols"]
 
     def test_the_type_class_gate_is_declared_as_a_name_only_check(self) -> None:
         """`set_type_class` inspects no members, and only that contract says so.
@@ -399,6 +542,87 @@ class TestPluginContracts:
         stacker = PLUGIN_CONTRACTS["volatility3.automagic.LinuxStacker"]
         assert {"init_task", "init_mm", "init_files"} <= stacker.address_only_symbols
         assert not PLUGIN_CONTRACTS["linux.pslist.PsList"].address_only_symbols
+
+    def test_the_kernel_text_bounds_are_read_for_their_address_only(self) -> None:
+        """`_text`/`_etext` are turned into an object only to take its offset.
+
+        ``symbols/linux/utilities/modules.py`` (2.28.2 :1607-1613, 2.27.x
+        :869-875) and the arm64 fork's ``symbols/linux/__init__.py:320-324``
+        all read ``object_from_symbol(name).vol.offset & address_mask``; the
+        template is discarded unread. `symbols/linux/kallsyms.py` does not even
+        build one, taking ``get_symbol("_etext").address``. Nothing anywhere
+        dereferences either name.
+        """
+        assert PLUGIN_CONTRACTS["linux.lsmod.Lsmod"].address_only_symbols == frozenset(
+            {"_text", "_etext"}
+        )
+
+    def test_the_socket_operations_tables_are_read_for_their_address_only(self) -> None:
+        """Both are pointer-equality needles, never dereferenced.
+
+        ``plugins/linux/sockstat.py:518-519`` binds them with
+        ``object_from_symbol(name).vol.offset`` and uses them only in
+        ``if filp.f_op not in (sfop_addr, dfop_addr)``. Same in the arm64
+        fork's ``sockstat.py:506-507`` and ``netstat.py:50-51``, and in
+        2.28.2's ``sockscan.py``, which packs the two addresses into raw scan
+        needles.
+        """
+        contract = PLUGIN_CONTRACTS["linux.sockstat.Sockstat"]
+        assert contract.address_only_symbols == frozenset(
+            {"socket_file_ops", "sockfs_dentry_operations"}
+        )
+
+    def test_no_contract_exempts_a_symbol_it_does_not_name(self) -> None:
+        """An exemption for a name the contract never asks for is dead text.
+
+        It also hides a rename: a symbol dropped from ``symbols`` leaves its
+        marker behind, and the next reader takes the marker as evidence the
+        contract still reads it.
+        """
+        orphans = {
+            key: sorted(contract.address_only_symbols - contract.all_symbol_names)
+            for key, contract in PLUGIN_CONTRACTS.items()
+            if contract.address_only_symbols - contract.all_symbol_names
+        }
+        assert orphans == {}
+
+    def test_only_the_stacker_needs_a_symbol_s_constant_data(self) -> None:
+        """T4: the banner-bytes requirement is per contract, like the marker above.
+
+        `LinuxIdentifier.get_identifier` (``automagic/symbol_cache.py:87-93``,
+        byte-identical in the 2.10.0 arm64 fork) base64-decodes
+        ``symbols.linux_banner.constant_data`` and matches profiles on the
+        result. It is the only consumer that reads any symbol's bytes; every
+        other contract that names ``linux_banner`` needs the name and nothing
+        more, so a profile-wide rule would report them all broken over a field
+        they never touch.
+        """
+        declaring = {
+            key
+            for key, contract in PLUGIN_CONTRACTS.items()
+            if contract.symbols_requiring_constant_data
+        }
+        assert declaring == {"volatility3.automagic.LinuxStacker"}
+        assert PLUGIN_CONTRACTS[
+            "volatility3.automagic.LinuxStacker"
+        ].symbols_requiring_constant_data == frozenset({"linux_banner"})
+
+    def test_no_contract_demands_constant_data_of_a_symbol_it_does_not_name(
+        self,
+    ) -> None:
+        """The same dead-text and rename trap `address_only_symbols` has.
+
+        A requirement naming a symbol the contract never asks for would be
+        reported as broken forever with nothing in `symbols` to explain it.
+        """
+        orphans = {
+            key: sorted(
+                contract.symbols_requiring_constant_data - contract.all_symbol_names
+            )
+            for key, contract in PLUGIN_CONTRACTS.items()
+            if contract.symbols_requiring_constant_data - contract.all_symbol_names
+        }
+        assert orphans == {}
 
     def test_every_dtb_spelling_is_read_for_its_address_only_too(self) -> None:
         """The DTB group is address-only in whole, not in part.
