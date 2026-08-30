@@ -32,6 +32,7 @@ from pakunoda.pipeline import (
 
 RELEASE = "6.1.0-44-cloud-arm64"
 SHIFT = 0x40000
+BANNER = b"Linux version 6.1.0-44-cloud-arm64 (gcc)"
 
 
 @pytest.fixture
@@ -323,6 +324,26 @@ class TestVmcoreinfoTypesLeg:
     ) -> None:
         result = PipelineResult()
         result.kernel_version = RELEASE
+        # T4: the emitted `linux_banner` needs `constant_data`, which comes
+        # from `banner_bytes` and nowhere else -- `pipeline.py:1777` and the A10
+        # banner-proximity re-selection at `pipeline.py:2410` are the only
+        # assignments, and both fire only when the banner scan produced
+        # results. This leg runs at `pipeline.py:1045`, downstream of those
+        # branches but not gated on them, so a dump whose banner scan misses
+        # reaches here bannerless exactly as this fixture used to. In that state
+        # emitter 2 (`generators/vmcoreinfo_types.py:215-222`) still emits
+        # `linux_banner` with an address but no `constant_data`, which pre-T4
+        # was reported loadable and now breaks the stacker contract and declines
+        # at `pipeline.py:2538`. The decline is the correct outcome, not a test
+        # artefact: Volatility's `LinuxIdentifier.get_identifier`
+        # (`automagic/symbol_cache.py:87-93`) returns `None` for falsy
+        # `constant_data`, so such a profile never enters the banner dictionary
+        # and could never have been selected for any image. All 24 ISFs in
+        # `experiments/ground_truth/isf_cache/` carry usable `constant_data`, so
+        # the bannerless state is reachable in principle but exhibited by no
+        # dump in the ground-truth set. This test covers the banner-in-hand
+        # state; the fixture supplies it explicitly.
+        result.banner_bytes = BANNER
         result.scan_results = [self._layout_note()]
 
         assert self._run(dump, result, self._KALLSYMS) is True
@@ -339,6 +360,43 @@ class TestVmcoreinfoTypesLeg:
         assert result.metadata[VMCOREINFO_TYPES_PROVENANCE_KEY]["provenance"] == (
             VMCOREINFO_PROVENANCE
         )
+
+    def test_declines_when_the_banner_bytes_are_absent(self, dump: Any) -> None:
+        """T4: the same layout note, bannerless, must now decline.
+
+        This is the state the sibling test above used to exercise before T4
+        gave it an explicit `banner_bytes`, and it is reachable in production:
+        the leg is downstream of the banner-scan branch but not gated on it, so
+        a dump whose banner scan finds nothing arrives here with
+        ``banner_bytes`` unset. Emitter 2 then writes ``linux_banner`` with an
+        address and no ``constant_data``
+        (`generators/vmcoreinfo_types.py:215-222` -- the field is conditional
+        on the bytes being in hand), and Volatility's
+        `LinuxIdentifier.get_identifier` (`automagic/symbol_cache.py:87-93`)
+        returns ``None`` for a falsy ``constant_data``, so such a profile never
+        enters the banner dictionary and could never be selected for any image.
+        Declining and falling through to the donor path is therefore the
+        correct outcome rather than a regression: a profile that cannot be
+        matched is worth less than the donor candidate the leg would otherwise
+        pre-empt. `TestVmcoreinfoTypesBlindLeg::test_declines_without_a_banner`
+        does not cover this -- that is the kallsyms-free leg and it declines
+        earlier, for want of an OSRELEASE anchor.
+        """
+        result = PipelineResult()
+        result.kernel_version = RELEASE
+        assert result.banner_bytes is None
+        result.scan_results = [self._layout_note()]
+
+        assert self._run(dump, result, self._KALLSYMS) is False
+        # Not a vacuous decline: the memory-content probe accepted this
+        # candidate, so the stacker's `constant_data` gate is the only thing
+        # that failed. Without this the test would still pass if the leg later
+        # started declining for some unrelated reason.
+        assert result.metadata["vmcoreinfo_types_probe"]["accepted"] is True
+        # The rejected candidate leaves no state behind for the donor path.
+        assert not result.success
+        assert result.isf_json is None
+        assert result.type_store is None
 
     def test_pre_check_declines_a_note_without_task_layout(
         self, dump: Any
@@ -404,7 +462,7 @@ class TestVmcoreinfoTypesBlindLeg:
 
     #: Physical base of init_task in the synthetic dump.
     _BASE = 0x2000
-    _BANNER = b"Linux version 6.1.0-44-cloud-arm64 (gcc)"
+    _BANNER = BANNER
 
     def _blind_note(self, **overrides: Any) -> ScanResult:
         metadata: dict[str, Any] = {

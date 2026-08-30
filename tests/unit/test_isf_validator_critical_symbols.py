@@ -9,6 +9,8 @@ adding a Vol3-required symbol makes it critical unless a reason is written down.
 """
 from __future__ import annotations
 
+import pytest
+
 from pakunoda.core.constants import (
     DTB_SYMBOLS,
     SYMBOL_RELEASE_RANGES,
@@ -297,9 +299,32 @@ class TestLinuxBannerConstantDataWarning:
         symbols = {"linux_banner": {"address": 1}}
         result = validate_isf(_minimal_isf(symbols), check_schema=False)
         assert (
-            "linux_banner symbol missing constant_data (needed for Vol3 banner matching)"
-            in result.warnings
+            "linux_banner symbol has unusable constant_data (no constant_data) "
+            "\u2014 needed for Vol3 banner matching" in result.warnings
         )
+
+    @pytest.mark.parametrize(
+        ("value", "reason"),
+        [
+            ("", "constant_data is empty"),
+            (0, "constant_data is not a string"),
+            ("not base64!!", "constant_data is not valid base64"),
+            ("!!!!", "constant_data decodes to no bytes"),
+        ],
+    )
+    def test_a_present_but_unusable_constant_data_is_flagged(
+        self, value: object, reason: str
+    ) -> None:
+        """T4: the warning is the same predicate as the hard readiness gate.
+
+        Volatility's `LinuxIdentifier.get_identifier` guards on ``if
+        linux_banner:``, so an empty string is rejected exactly as absence is;
+        a warning that only tested key presence would call three of these four
+        profiles fine.
+        """
+        symbols = {"linux_banner": {"address": 1, "constant_data": value}}
+        result = validate_isf(_minimal_isf(symbols), check_schema=False)
+        assert any(reason in warning for warning in result.warnings)
 
     def test_banner_with_constant_data_is_not_flagged(self) -> None:
         symbols = {

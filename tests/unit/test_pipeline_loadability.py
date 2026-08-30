@@ -9,6 +9,8 @@ counts as usable, and that is the load-bearing half -- see
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -251,3 +253,64 @@ def test_isf_skeleton_is_schema_valid_but_still_unloadable() -> None:
     Pipeline._record_validation(result, profile)
     assert result.loadability is not None
     assert result.loadability.broken_gates != ()
+
+
+#: A real corpus profile whose readiness was measured plugin by plugin, and the
+#: same document `tests/unit/test_isf_plugin_readiness.py` grades. Read from
+#: disk rather than synthesized so the T4 gate below is exercised against a
+#: profile Pakunoda actually emitted, and rather than importing another test
+#: module's private fixture helper.
+_CENTOS_7_READINESS = (
+    Path(__file__).parent.parent / "fixtures" / "isf" / "centos_7_readiness.json"
+)
+
+
+def _corpus_profile() -> dict[str, Any]:
+    with _CENTOS_7_READINESS.open(encoding="utf-8") as handle:
+        loaded: dict[str, Any] = json.load(handle)
+    return loaded
+
+
+class TestABannerWithoutConstantDataIsNotLoadable:
+    """T4, end to end at the verdict level rather than through a mock.
+
+    `TestAssessVol3Loadability` above patches `plugin_readiness` to reach
+    verdict combinations no real document produces. This class does the
+    opposite: it drives the *real* readiness pass over a real document, because
+    the claim under test is that the stacker's new contract field reaches
+    `loadable` with no wiring of its own -- `VOL3_LOAD_GATE_CONTRACTS` already
+    names the stacker, and `loadable` is already `document_valid and not
+    broken_gates`.
+
+    Volatility can never match a profile whose `linux_banner` carries no
+    `constant_data`: `automagic/symbol_cache.py:87-93` returns `None` for a
+    falsy value, so the profile never enters the banner dictionary.
+    """
+
+    @staticmethod
+    def _without_constant_data() -> dict[str, Any]:
+        profile = _corpus_profile()
+        del profile["symbols"]["linux_banner"]["constant_data"]
+        return profile
+
+    def test_the_control_profile_is_loadable(self) -> None:
+        """Otherwise the negative case below proves nothing about this field."""
+        verdict = assess_vol3_loadability(_corpus_profile(), _valid())
+
+        assert verdict.broken_gates == ()
+        assert verdict.loadable
+
+    def test_a_constant_data_less_profile_is_not_loadable(self) -> None:
+        verdict = assess_vol3_loadability(self._without_constant_data(), _valid())
+
+        assert not verdict.loadable
+
+    def test_the_broken_gate_names_the_stacker_and_the_field(self) -> None:
+        """The reason has to be actionable: which gate, and what it wanted."""
+        verdict = assess_vol3_loadability(self._without_constant_data(), _valid())
+
+        assert [gate.contract for gate in verdict.broken_gates] == [_STACKER]
+        gate = verdict.broken_gates[0]
+        assert "linux_banner" in gate.first_missing
+        assert "constant_data" in gate.first_missing
+        assert _STACKER in verdict.reason

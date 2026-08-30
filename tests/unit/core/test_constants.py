@@ -40,12 +40,19 @@ reappears.
 
 from __future__ import annotations
 
+import base64
+import json
+
+import pytest
+
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.constants import (
+    BANNER_CONSTANT_DATA_SUFFIX,
     SYMBOL_ALTERNATIVE_GROUPS,
     SYMBOL_RELEASE_RANGES,
     VOL3_REQUIRED_SYMBOLS,
+    encode_banner_constant_data,
     group_deficit,
     unsatisfied_required_symbols,
 )
@@ -535,3 +542,69 @@ class TestSymbolReleaseRanges:
         invisible without it.
         """
         assert set(SYMBOL_RELEASE_RANGES) <= set(VOL3_REQUIRED_SYMBOLS)
+
+
+class TestEncodeBannerConstantData:
+    """T4: the one encoder both ISF emitters route their banner through.
+
+    Volatility's `LinuxIdentifier.get_identifier`
+    (``automagic/symbol_cache.py:87-93``) base64-decodes this value and hands
+    the result to a `MultiStringScanner` over the image, so the decoded bytes
+    have to be a genuine substring of the ``.rodata`` the kernel wrote. That
+    makes idempotence a correctness property rather than a nicety: a
+    double-suffixed needle matches nothing and reports no error anywhere.
+    """
+
+    #: The banner text as the scanner hands it over: no newline and no
+    #: terminator, because appending those is the encoder's whole job.
+    _BANNER = b"Linux version 6.12.0-1-amd64 (gcc-14)"
+
+    def test_the_decoded_value_is_the_banner_plus_the_rodata_suffix(self) -> None:
+        decoded = base64.b64decode(encode_banner_constant_data(self._BANNER))
+        assert decoded == self._BANNER + BANNER_CONSTANT_DATA_SUFFIX
+
+    @pytest.mark.parametrize(
+        "spelling",
+        [
+            b"Linux version 6.12.0-1-amd64 (gcc-14)",
+            b"Linux version 6.12.0-1-amd64 (gcc-14)\n\x00",
+            b"Linux version 6.12.0-1-amd64 (gcc-14)\n\x00\n\x00",
+            b"Linux version 6.12.0-1-amd64 (gcc-14)\n",
+            b"Linux version 6.12.0-1-amd64 (gcc-14)\x00",
+        ],
+        ids=["bare", "suffixed", "twice_suffixed", "newline_only", "nul_only"],
+    )
+    def test_every_input_spelling_yields_the_same_needle(
+        self, spelling: bytes
+    ) -> None:
+        """The suffixed spelling is not hypothetical.
+
+        `profile_selector.stamp_banner_constant_data`'s own test
+        (`tests/unit/test_pipeline_profile_selection.py:215`) passes a banner that
+        already carries ``\\n\\x00``; an encoder that appended unconditionally
+        would turn that into ``...\\n\\x00\\n\\x00``, which is not a substring
+        of any `.rodata`.
+        """
+        assert encode_banner_constant_data(spelling) == encode_banner_constant_data(
+            self._BANNER
+        )
+
+    def test_encoding_is_idempotent_through_a_decode_round_trip(self) -> None:
+        """Re-encoding the value's own decoded bytes must not grow the suffix."""
+        once = encode_banner_constant_data(self._BANNER)
+        twice = encode_banner_constant_data(base64.b64decode(once))
+        assert twice == once
+
+    def test_the_needle_carries_no_repeated_suffix(self) -> None:
+        decoded = base64.b64decode(
+            encode_banner_constant_data(self._BANNER + BANNER_CONSTANT_DATA_SUFFIX)
+        )
+        assert BANNER_CONSTANT_DATA_SUFFIX * 2 not in decoded
+        assert decoded.count(b"\x00") == 1
+
+    def test_the_value_is_an_ascii_str_the_json_encoder_accepts(self) -> None:
+        encoded = encode_banner_constant_data(self._BANNER)
+        assert isinstance(encoded, str)
+        assert encoded.isascii()
+        round_tripped = json.loads(json.dumps({"constant_data": encoded}))
+        assert round_tripped["constant_data"] == encoded

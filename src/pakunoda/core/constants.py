@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -545,3 +546,63 @@ PAGE_SIZE_64K: int = 65536
 #: whose kallsyms_relative_base is still zero. Bounded because each hint
 #: multiplies the graduated-radius search.
 MAX_BANNER_HINTS_PER_VERSION: int = 4
+
+
+#: The exact byte suffix Volatility expects to find after the banner text.
+#:
+#: The kernel's `linux_banner` is a NUL-terminated string whose last character
+#: is a newline, so the bytes in `.rodata` are ``"Linux version ...\n\x00"``.
+#: `encode_banner_constant_data` restores that spelling whether or not the
+#: caller's banner already carries it.
+BANNER_CONSTANT_DATA_SUFFIX: bytes = b"\n\x00"
+
+
+def encode_banner_constant_data(banner: bytes) -> str:
+    """The ``constant_data`` value an ISF's ``linux_banner`` symbol must carry.
+
+    Volatility's `LinuxIdentifier.get_identifier`
+    (``automagic/symbol_cache.py:87-93``) base64-decodes this field and uses
+    the result as a `MultiStringScanner` needle against the image's
+    ``.rodata``, so the decoded bytes have to be a genuine substring of what
+    the kernel wrote there -- which is the banner text plus
+    `BANNER_CONSTANT_DATA_SUFFIX`.
+
+    The arm64 fork is stricter than a substring, which is what makes the
+    idempotence guard below load-bearing rather than merely tidy. Its
+    `LinuxStacker.verify_translation_by_banner`
+    (``volatility3-arm64/volatility3/framework/automagic/linux.py:118-151``)
+    translates the ISF's own ``linux_banner`` address, reads exactly
+    ``len(target_banner)`` bytes there, and demands byte-exact equality at
+    ``:144``; ``target_banner`` is this field's decoded bytes verbatim, because
+    the `MultiStringScanner` only reports which pre-registered needle it
+    matched. The x86_64 checkout has no equivalent check. Both the suffixed and
+    the suffix-less spellings pass it, each being a prefix anchored at the
+    symbol's first byte; a double-suffixed value fails it.
+
+    The `rstrip` is what makes this idempotent, and idempotence is the whole
+    reason the encoder is shared rather than open-coded per emitter. Appending
+    the suffix to an already-suffixed banner yields ``...\\n\\x00\\n\\x00``,
+    which is *not* a substring of ``.rodata``: the profile still loads, the
+    scanner still runs, and it simply never matches -- a silent end-to-end
+    break with no error anywhere. That hazard is measured, not hypothetical.
+    Byte-searching five real images -- ``victoria-v8.memdump.img``,
+    ``dump.mem``, ``memory.vmem`` and the two aarch64 LiME captures -- finds
+    ``banner`` and ``banner + b"\\n\\x00"`` in every one of them and
+    ``banner + b"\\n\\x00\\n\\x00"`` in none. The suffix is
+    architecture-independent for a structural reason: ``linux_banner`` is
+    defined once, in the generic ``init/version.c``, as a ``const char[]``
+    ending in ``"\\n"``, so the compiler's NUL terminator supplies the
+    ``\\x00`` on every port -- and the spelling is observed in every corpus
+    image, the aarch64 Ubuntu 24.04 and the i386 2.6.26 ones included.
+
+    No caller reaches this function with a suffixed banner today, so the
+    `rstrip` is defensive rather than load-bearing on any live path: the banner
+    scanner's regex cannot produce a trailing newline or NUL, and the one
+    caller that stamps a banner onto an already-built profile,
+    `profile_selector.stamp_banner_constant_data`, open-codes its own encoding
+    and appends no suffix at all. What the `rstrip` buys is that the function
+    is already safe for that third emitter to adopt, and that no caller can
+    produce ``\\n\\x00\\n\\x00`` however it spells its input.
+    """
+    trimmed = banner.rstrip(b"\x00\n")
+    return base64.b64encode(trimmed + BANNER_CONSTANT_DATA_SUFFIX).decode("ascii")
