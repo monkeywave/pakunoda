@@ -1,0 +1,1223 @@
+#!/usr/bin/env python3
+"""Run the cascade over every image with ground truth and diff the answers.
+
+This is the measuring instrument the rest of the roadmap is judged against, so
+it reuses the metric code that already exists rather than growing a second
+opinion.  ``isf_agreement.compare_isfs`` scores types and symbols against a
+paired dwarf2json ISF; ``isf_agreement.compare_symbols`` scores symbols against
+any ``{name: {"address": int}}`` mapping, which is what ``system_map`` produces
+for a kernel whose DWARF is gone.  Nothing here re-implements either.
+
+What it adds is the three things a comparator cannot know:
+
+*Buckets.*  ``compare_symbols`` answers "of the symbols we emitted, how many are
+right".  Ground truth also knows about symbols we did *not* emit, so every
+ground-truth symbol is placed in exactly one of `SymbolBuckets`: exact,
+present-but-wrong, or absent.  A reconstruction that puts ``init_mm`` at a
+linear-map address is wrong in a way an absence is not, and a single "matched"
+count hides the difference.
+
+*Coincidence.*  A raw exact-match count does not interpret itself at the low
+end.  On ``victoria-v8.memdump.img`` three names match by chance --
+``VDSO32_PRELINK`` at ``0x0`` and two neighbours -- because tiny absolute
+constants collide with anything.  Every exact count is therefore reported beside
+``exact_above_text_floor`` and the size of the largest single delta class.
+Neither figure replaces the raw one; they are printed together or not at all.
+
+*Rungs.*  The cascade is a ladder, and a per-dump verdict cannot say which rung
+paid for it.  Per-symbol provenance does not exist yet (task T7), but several
+rungs already record the names they contributed in their own metadata block, so
+those are attributed exactly and everything else is attributed to
+`UNATTRIBUTED_RUNG` -- named, counted, and never guessed at.  When T7 lands it
+fills the same table without reshaping the artifact.
+
+Two metrics are reported side by side throughout and must never be combined.
+*Agreement* asks whether what we recovered is right; *recall* asks how much
+there was to recover.  Recall against DWARF is capped by the source kernel's
+``CONFIG_KALLSYMS_ALL``: on ``memory.vmem`` this harness measures 99.99 %
+agreement and 44.32 % recall from the same run, because pakunoda emits the
+120,047 symbols kallsyms publishes while dwarf2json's ISF carries 270,853.  The
+gap is a fact about that kernel's kallsyms, not a reconstruction failure.
+
+Usage::
+
+    python experiments/ground_truth_harness.py                 # reuse cached ISFs
+    python experiments/ground_truth_harness.py --force-extract # re-run the cascade
+    python experiments/ground_truth_harness.py --only memory_vmem
+
+The corpus is the five validation images plus every ``*.lime`` in
+``experiments/dumps/acquired``; the latter is discovered from disk because that
+directory is gitignored and ships via Zenodo.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from _shared import (
+    REPO_ROOT,
+    get_isf_section,
+    git_commit,
+    ratio,
+    sanitize_path,
+    sha256_file,
+    utc_timestamp,
+)
+from isf_agreement import compare_isfs, compare_symbols
+from system_map import SystemMap, load_system_map
+
+sys.path.insert(0, str(REPO_ROOT / "src"))
+from pakunoda.core.constants import (  # noqa: E402
+    PAKUNODA_PROVENANCE_KEY,
+    PROFILE_MODE_KEY,
+)
+
+#: Bumped whenever a key is removed or its meaning changes.  Later tasks diff
+#: against this artifact, so a reader must be able to tell a changed number from
+#: a changed schema.
+SCHEMA_VERSION = "1.0.0"
+
+#: Where the committed artifact lands.  Versioned in the repo on purpose: T0.3
+#: and every regression run after it diff against this file, and a scratchpad
+#: path would make that diff impossible.
+DEFAULT_ARTIFACT = REPO_ROOT / "experiments" / "ground_truth" / "harness_results.json"
+
+#: Generated ISFs, run records and dump digests.  Gitignored (tens of megabytes
+#: each) and fully regenerable, which is why only the artifact above is tracked.
+DEFAULT_CACHE_DIR = REPO_ROOT / "experiments" / "ground_truth" / "isf_cache"
+
+#: The cascade entry point.  The in-tree venv rather than ``python -m`` so the
+#: harness measures the same binary an operator would run.
+PAKUNODA_BIN = REPO_ROOT / "env" / "bin" / "pakunoda"
+
+#: Ceiling for one extraction.  This guards against a genuinely wedged run --
+#: one that will never finish, whatever it is waiting on -- and is emphatically
+#: *not* a performance budget.  A slow cascade is a performance finding to be
+#: recorded and fixed elsewhere; killing it here destroys the measurement and
+#: replaces it with a fabricated failure, which is what the previous half-hour
+#: ceiling did to ``ubuntu-18.04_4.15.0-213-generic``.
+#:
+#: Anchored to the measured distribution rather than to a round number.  Of the
+#: 25 corpus images the 24 that finish span 12.2 s to 913.3 s wall; the outlier
+#: is ``ubuntu-18.04_4.15.0-213-generic`` at 2464 s, 98 % of which is spent in
+#: two carves that are then rejected.  1.5 hours is 2.2x that slowest observed
+#: run and 5.9x the next slowest, so no dump in today's corpus can reach it
+#: without something being genuinely wrong, and it is a ceiling the slow dump
+#: has actually been observed to finish under.
+EXTRACT_TIMEOUT_SECONDS = 5400
+
+#: What a timed-out run records as its exit code.  ``timeout(1)``'s convention,
+#: chosen so the number is not mistaken for a status pakunoda chose; the
+#: ``timed_out`` flag beside it is what actually distinguishes the two.
+TIMEOUT_EXIT_CODE = 124
+
+
+# ---------------------------------------------------------------------------
+# Corpus definition
+# ---------------------------------------------------------------------------
+
+GroundTruthKind = Literal["paired_isf", "system_map", "none"]
+
+
+@dataclass(frozen=True)
+class CorpusImage:
+    """One image under test, with whatever ground truth exists for it.
+
+    ``expects_decline`` marks the negative control.  ``mem.raw`` is a Windows
+    capture with no Linux kernel in it, so the only correct behaviour is to
+    decline; success there would be the harness catching a false positive, which
+    is exactly what a negative control is for.
+    """
+
+    image_id: str
+    description: str
+    dump_path: Path
+    ground_truth_kind: GroundTruthKind
+    ground_truth_path: Path | None
+    expected_release: str | None = None
+    expected_architecture: str | None = None
+    expects_decline: bool = False
+    #: Why types cannot be scored, when they cannot.  Stated in the artifact
+    #: rather than left as a silent zero; see `TYPE_GT_ABSENT_REASON`.
+    type_unmeasured_reason: str | None = None
+
+
+#: The reason ``dump.mem`` has no type metrics.  Its only type ground truth is
+#: ``module.dwarf``, and reading it needs either ``dwarf2json`` or
+#: ``pyelftools`` -- neither is installed, and the harness must not add a
+#: dependency to manufacture a number.  Recorded as unmeasured, with the reason.
+TYPE_GT_ABSENT_REASON = (
+    "type ground truth is module.dwarf; reading it requires dwarf2json or "
+    "pyelftools and neither is available in this environment. No dependency "
+    "was added, so type agreement is unmeasured rather than estimated."
+)
+
+#: A System.map carries addresses only, so it can score symbols and nothing else.
+TYPE_GT_SYSTEM_MAP_REASON = (
+    "ground truth is a System.map, which carries symbol addresses and no type "
+    "layout information at all"
+)
+
+#: The negative control has no ground truth of any kind by construction.
+TYPE_GT_NONE_REASON = "negative control: no ground truth of any kind"
+
+
+def default_corpus(downloads: Path | None = None) -> tuple[CorpusImage, ...]:
+    """The five images T0.2 measures, with their ground truth.
+
+    Paths are taken from *downloads* so a test can point the corpus at a fixture
+    tree; nothing else in the harness knows where an image lives.
+    """
+    home = downloads if downloads is not None else Path.home() / "Downloads"
+    extract = home / "temp_extract_dir 2"
+    ulysses = extract / "Ulysses"
+    debian_map = ulysses / "Debian5_26" / "boot" / "System.map-2.6.26-2-686"
+
+    return (
+        CorpusImage(
+            image_id="memory_vmem",
+            description="Ubuntu 22.04, 6.5.0-41-generic, x86_64, BTF present, flat raw",
+            dump_path=extract / "memory" / "memory.vmem",
+            ground_truth_kind="paired_isf",
+            ground_truth_path=extract / "memory" / "Ubuntu22.04.6.5.0-41-generic.json",
+            expected_release="6.5.0-41-generic",
+            expected_architecture="x86_64",
+        ),
+        CorpusImage(
+            image_id="centos7_dump_mem",
+            description="CentOS 7, 3.10.0-1062.el7, x86_64, no BTF, LiME",
+            dump_path=extract / "temp_extract_dir" / "dump.mem",
+            ground_truth_kind="system_map",
+            ground_truth_path=(
+                extract / "temp_extract_dir" / "Centos7.3.10.1062" / "boot"
+                / "System.map-3.10.0-1062.el7.x86_64"
+            ),
+            expected_release="3.10.0-1062.el7.x86_64",
+            expected_architecture="x86_64",
+            type_unmeasured_reason=TYPE_GT_ABSENT_REASON,
+        ),
+        CorpusImage(
+            image_id="victoria_v8_memdump_raw",
+            description="Debian 5, 2.6.26-2-686, i386, flat raw",
+            dump_path=ulysses / "victoria-v8.memdump.img",
+            ground_truth_kind="system_map",
+            ground_truth_path=debian_map,
+            expected_release="2.6.26-2-686",
+            expected_architecture="x86_32",
+        ),
+        CorpusImage(
+            image_id="victoria_v8_kcore_elf",
+            description="Debian 5, 2.6.26-2-686, i386, ELF32 ET_CORE (same system as the raw image)",
+            dump_path=ulysses / "victoria-v8.kcore.img",
+            ground_truth_kind="system_map",
+            ground_truth_path=debian_map,
+            expected_release="2.6.26-2-686",
+            expected_architecture="x86_32",
+        ),
+        CorpusImage(
+            image_id="mem_raw_windows",
+            description="Windows capture, flat raw -- negative control, the cascade must decline",
+            dump_path=home / "mem.raw",
+            ground_truth_kind="none",
+            ground_truth_path=None,
+            expects_decline=True,
+            type_unmeasured_reason=TYPE_GT_NONE_REASON,
+        ),
+    )
+
+
+#: The QEMU/LiME corpus acquired by ``experiments/dumps/acquire_dump.sh``.  The
+#: directory is gitignored (the dumps ship via Zenodo), so the corpus is
+#: discovered from disk rather than transcribed: a row per ``*.lime``, in name
+#: order, whatever is or is not beside it.
+ACQUIRED_ROOT = REPO_ROOT / "experiments" / "dumps" / "acquired"
+
+#: Two pre-Stream-C dumps were named ``<id>_lime.lime`` while their ground truth
+#: and metadata kept the bare ``<id>``.  Stripping this suffix is what pairs
+#: ``ubuntu-24.04-arm64_6.8.0-106-generic_lime.lime`` with its ``.gt.isf.json``.
+_LEGACY_DUMP_SUFFIX = "_lime"
+
+#: Why an acquired dump can have no type or symbol metrics.  Four of the twenty
+#: were captured before dwarf2json ground truth was produced for them; the run
+#: is still recorded in full, with this reason in place of a silent zero.
+ACQUIRED_GT_ABSENT_REASON = (
+    "no paired dwarf2json ISF was produced for this acquisition; the cascade "
+    "run is recorded but nothing scores it"
+)
+
+
+def _acquired_base(dump: Path) -> str:
+    """The identity an acquired dump's siblings are named after."""
+    stem = dump.stem
+    return stem[: -len(_LEGACY_DUMP_SUFFIX)] if stem.endswith(_LEGACY_DUMP_SUFFIX) else stem
+
+
+def _sidecars(dump: Path, suffix: str) -> tuple[Path, ...]:
+    """Every spelling a *suffix* sidecar of *dump* is known to use.
+
+    Three of them, matching `run_plugin_coverage.discover_dumps`: the base name
+    with the legacy ``_lime`` stripped, the bare stem, and the dump's own name
+    with the suffix appended.  That file's `DumpEntry` comment records what a
+    shorter list already cost once -- a two-candidate copy drifted against its
+    three and silently exempted a dump -- so the list is kept at three here.
+    """
+    return (
+        dump.with_name(f"{_acquired_base(dump)}{suffix}"),
+        dump.with_name(f"{dump.stem}{suffix}"),
+        dump.with_name(f"{dump.name}{suffix}"),
+    )
+
+
+def _acquired_metadata(dump: Path) -> Mapping[str, Any]:
+    """The acquisition record beside *dump*, or an empty mapping when absent."""
+    for candidate in _sidecars(dump, ".meta.json"):
+        parsed = _read_json(candidate)
+        if parsed is not None:
+            return parsed
+    return {}
+
+
+def _acquired_ground_truth(dump: Path) -> Path | None:
+    """The paired dwarf2json ISF beside *dump*, or None when there is none."""
+    return next((c for c in _sidecars(dump, ".gt.isf.json") if c.exists()), None)
+
+
+def _acquired_image(dump: Path) -> CorpusImage:
+    """One `CorpusImage` for an acquired dump, from whatever sits beside it."""
+    meta = _acquired_metadata(dump)
+    ground_truth = _acquired_ground_truth(dump)
+    paired = ground_truth is not None
+
+    distro = meta.get("distro")
+    architecture = meta.get("architecture")
+    # ``kernel_version_detected`` is the kernel that was actually running when
+    # the dump was taken; ``kernel_version`` is the one the image was built
+    # from.  They differ when the guest self-updated, and the dump contains the
+    # former, so that is what the cascade is expected to report.
+    release = meta.get("kernel_version_detected") or meta.get("kernel_version")
+    described = " ".join(str(part) for part in (distro, release, architecture) if part)
+
+    base = _acquired_base(dump)
+    return CorpusImage(
+        image_id=base,
+        description=(
+            f"{described}, LiME" if described else f"{base}, LiME, no acquisition metadata"
+        ),
+        dump_path=dump,
+        ground_truth_kind="paired_isf" if paired else "none",
+        ground_truth_path=ground_truth,
+        expected_release=release,
+        expected_architecture=architecture,
+        type_unmeasured_reason=None if paired else ACQUIRED_GT_ABSENT_REASON,
+    )
+
+
+#: What counts as a dump in the acquired tree.  Both extensions, not just the
+#: one the corpus happens to hold today: `run_plugin_coverage.discover_dumps`
+#: already takes both, and a raw acquisition landing here must not be silently
+#: missing from the artifact while appearing in every other corpus table.
+ACQUIRED_DUMP_PATTERNS = ("*.lime", "*.raw")
+
+
+def acquired_corpus(root: Path | None = None) -> tuple[CorpusImage, ...]:
+    """Every dump under *root*, paired with its ground truth when it has one.
+
+    Discovery rather than a literal table.  ``experiments/dumps/manifest.json``
+    indexes this corpus and is tracked, but it carries no ground-truth field --
+    its ``isf_path`` names pakunoda's *own* output, so pairing against it would
+    score the tool against itself -- and it lists one dump that is no longer on
+    disk.  Membership therefore comes from the directory.
+
+    A dump with no ``.gt.isf.json`` is still a row -- ground truth kind
+    ``none`` -- because "we ran it and nothing scored it" is a measurement and
+    a missing row is not.
+    """
+    base = root if root is not None else ACQUIRED_ROOT
+    if not base.is_dir():
+        return ()
+    dumps = {d for pattern in ACQUIRED_DUMP_PATTERNS for d in base.glob(pattern)}
+    return tuple(_acquired_image(dump) for dump in sorted(dumps))
+
+
+def full_corpus(
+    downloads: Path | None = None, acquired_root: Path | None = None
+) -> tuple[CorpusImage, ...]:
+    """The validation images followed by the acquired corpus, in artifact order.
+
+    Kept separate from `default_corpus` so the five ground-truth-rich validation
+    images stay callable on their own; the artifact records both.
+    """
+    return default_corpus(downloads) + acquired_corpus(acquired_root)
+
+
+
+# ---------------------------------------------------------------------------
+# Rung ladder
+# ---------------------------------------------------------------------------
+
+#: The bucket for every emitted symbol no rung claims.  Named and counted rather
+#: than assigned by inference: today most symbols come from BTF and kallsyms,
+#: which publish no per-symbol provenance, and guessing would put a number in
+#: the artifact that no evidence supports.  Task T7 adds per-symbol provenance;
+#: it shrinks this bucket and fills the rungs above without reshaping the table.
+UNATTRIBUTED_RUNG = "unattributed"
+
+
+@dataclass(frozen=True)
+class Rung:
+    """One rung of the cascade, as it reports itself in ``--json`` metadata.
+
+    ``metadata_key`` decides *fired*: the pipeline records these blocks even when
+    the rung adopted nothing, precisely so "located but contributed nothing" can
+    be told apart from "never ran".
+
+    ``symbols_field`` names the member holding the symbol names the rung
+    contributed, when it publishes them.  ``None`` means the rung fires but
+    attributes no symbols -- a fingerprint or an anchor, not a symbol source --
+    and its ``answered`` count is then zero by fact rather than by omission.
+    """
+
+    rung_id: str
+    label: str
+    metadata_key: str
+    symbols_field: str | None = None
+
+
+#: Ordered as the cascade climbs.  Data, not branches: adding a rung is adding a
+#: row here, and no other part of the harness knows the ladder's shape.
+RUNGS: tuple[Rung, ...] = (
+    Rung("vmcoreinfo", "vmcoreinfo note", "vmcoreinfo_adopted", "symbols"),
+    Rung("vmcoreinfo_types", "vmcoreinfo type sizes/offsets", "vmcoreinfo_types"),
+    Rung("system_map", "System.map in the page cache", "system_map_adopted", "symbols"),
+    Rung("ksymtab", "__ksymtab exported symbols", "ksymtab_adopted", "symbols"),
+    Rung("tracepoints", "__tracepoints_ptrs anchors", "tracepoints_adopted", "symbols"),
+    Rung("bug_table", "__bug_table build fingerprint", "bug_table"),
+    Rung("hardware_anchor", "CPU-mandated table anchor", "hardware_anchor"),
+    Rung("init_task_anchor", "init_task structural anchor", "init_task_anchor"),
+    Rung("synthesized_symbols", "synthesised data symbols", "synthesized_symbols", "*"),
+    Rung("modules_symbol", "modules list head recovery", "modules_symbol"),
+    Rung("symbol_aliases", "symbol alias resolution", "symbol_aliases", "*"),
+    Rung("donor_profile", "donor profile selection", "profile_selected"),
+    Rung("no_btf_fallback", "no-BTF fallback path", "no_btf_fallback"),
+)
+
+
+def rung_symbol_names(block: Any, symbols_field: str | None) -> tuple[str, ...]:
+    """Names a rung's metadata block claims, or ``()`` when it claims none.
+
+    ``"*"`` means the block *is* the mapping (``synthesized_symbols`` is
+    ``{name: address}``); a named field means the names sit under that key.  A
+    block of an unexpected shape yields no names rather than raising: an
+    attribution that cannot be made is reported as unattributed, and a harness
+    that aborts on one surprising block measures nothing at all.
+    """
+    if symbols_field is None:
+        return ()
+    if symbols_field == "*":
+        return tuple(sorted(block)) if isinstance(block, dict) else ()
+    if not isinstance(block, dict):
+        return ()
+    names = block.get(symbols_field)
+    if not isinstance(names, list):
+        return ()
+    return tuple(sorted(str(n) for n in names))
+
+
+def rung_detail(block: Any, symbols_field: str | None) -> dict[str, Any]:
+    """The rung's metadata minus its symbol list, for the artifact's detail column.
+
+    The list is dropped because it is already reduced to counts beside it and
+    can run to thousands of names, which would make the artifact undiffable --
+    the one thing T0.3 needs from it.
+    """
+    if not isinstance(block, dict):
+        return {"value": block}
+    dropped = {symbols_field} if symbols_field and symbols_field != "*" else set()
+    if symbols_field == "*":
+        return {"count": len(block)}
+    return {k: v for k, v in block.items() if k not in dropped and _is_small(v)}
+
+
+def _is_small(value: Any) -> bool:
+    """True for a value compact enough to belong in the artifact's detail column."""
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return True
+    return isinstance(value, (list, dict)) and len(value) <= 8
+
+
+@dataclass(frozen=True)
+class RungReport:
+    """Fired / answered / answered-correctly for one rung.
+
+    ``answered_unverifiable`` is the third outcome that a two-way split hides: a
+    symbol the rung contributed that ground truth does not carry is neither
+    right nor wrong, and charging it either way would make the rung's score a
+    statement about ground-truth coverage instead of about the rung.
+    """
+
+    rung_id: str
+    label: str
+    fired: bool
+    answered: int
+    answered_correctly: int
+    answered_incorrectly: int
+    answered_unverifiable: int
+    detail: dict[str, Any] = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Symbol bucketing
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SymbolBuckets:
+    """Every ground-truth symbol placed in exactly one of three buckets.
+
+    ``exact + present_but_wrong + absent == ground_truth_total`` always holds,
+    so the table has no unexplained remainder.  ``pakunoda_only`` sits outside
+    the partition on purpose: a symbol ground truth never had is not a
+    ground-truth symbol and cannot be bucketed as one.
+
+    ``agreement`` and ``recall`` are separate columns and are never combined.
+    Agreement divides by what both sides carry -- "of what we emitted, how much
+    is right".  Recall divides by all of ground truth -- "how much was there to
+    recover" -- and its ceiling is set by the source kernel's
+    ``CONFIG_KALLSYMS_ALL``, so a low recall is a fact about that kernel.
+
+    The last three fields separate signal from coincidence, which a raw exact
+    count cannot do for itself: ``VDSO32_PRELINK`` at ``0x0`` matches anything.
+    ``exact_above_text_floor`` counts only matches at or above the lowest kernel
+    text address, and ``largest_delta_class`` is the size of the biggest single
+    Pakunoda-minus-ground-truth offset class -- a large one means a load-base
+    difference, not thousands of independent errors.  Nothing is filtered out of
+    the raw counts; the extra figures are reported alongside them.
+    """
+
+    ground_truth_total: int
+    pakunoda_total: int
+    shared: int
+    exact: int
+    present_but_wrong: int
+    absent: int
+    pakunoda_only: int
+    agreement: float
+    recall: float
+    exact_above_text_floor: int
+    text_floor: int | None
+    modal_delta: int
+    largest_delta_class: int
+
+
+def _symbol_addresses(symbols: dict[str, Any]) -> dict[str, int]:
+    """Name-to-address for the symbols that actually carry an integer address."""
+    return {
+        name: entry["address"]
+        for name, entry in symbols.items()
+        if isinstance(entry, dict) and isinstance(entry.get("address"), int)
+    }
+
+
+def _bucket(
+    pak_symbols: dict[str, Any],
+    gt_symbols: dict[str, Any],
+    accepted: Mapping[str, tuple[int, ...]],
+    *,
+    text_floor: int | None = None,
+    above_floor: Callable[[str], bool] | None = None,
+) -> SymbolBuckets:
+    """Partition *accepted* into exact / present-but-wrong / absent.
+
+    *accepted* maps a ground-truth name to every address that counts as correct
+    for it -- one address from an ISF, and every occurrence of a repeated name
+    from a ``System.map``.  Both ground-truth formats reduce to that one shape,
+    so both are scored by this one function rather than by two that could drift.
+
+    *gt_symbols* is the same ground truth in ISF shape, handed to
+    ``compare_symbols`` for the modal delta.  That figure is reported and never
+    applied: both formats are already on the link-time base, so a non-zero mode
+    is a finding.
+    """
+    pak_addresses = _symbol_addresses(pak_symbols)
+
+    exact_names = []
+    wrong = 0
+    absent = 0
+    for name, addresses in accepted.items():
+        found = pak_addresses.get(name)
+        if found is None:
+            absent += 1
+        elif found in addresses:
+            exact_names.append(name)
+        else:
+            wrong += 1
+
+    agreement = compare_symbols(pak_symbols, gt_symbols)
+    exact = len(exact_names)
+    shared = exact + wrong
+    return SymbolBuckets(
+        ground_truth_total=len(accepted),
+        pakunoda_total=len(pak_symbols),
+        shared=shared,
+        exact=exact,
+        present_but_wrong=wrong,
+        absent=absent,
+        pakunoda_only=len(set(pak_addresses) - set(accepted)),
+        agreement=round(ratio(exact, shared), 4),
+        recall=round(ratio(exact, len(accepted)), 4),
+        exact_above_text_floor=(
+            sum(1 for n in exact_names if above_floor(n)) if above_floor else 0
+        ),
+        text_floor=text_floor,
+        modal_delta=agreement.modal_delta,
+        largest_delta_class=agreement.normalised_matches,
+    )
+
+
+def bucket_against_system_map(
+    pak_symbols: dict[str, Any], gt: SystemMap
+) -> SymbolBuckets:
+    """Place every ``System.map`` symbol in exact / present-but-wrong / absent.
+
+    A name the linker emitted more than once counts as exact when Pakunoda
+    matches *any* of its addresses, so an arbitrary tie-break never scores a
+    correct reconstruction as wrong.
+    """
+    return _bucket(
+        pak_symbols,
+        gt.symbols,
+        gt.addresses_by_name,
+        text_floor=gt.text_floor,
+        above_floor=gt.is_above_text_floor,
+    )
+
+
+def bucket_against_isf(
+    pak_symbols: dict[str, Any], gt_symbols: dict[str, Any]
+) -> SymbolBuckets:
+    """The same three buckets, against a paired dwarf2json ISF.
+
+    Only the addressable ground-truth symbols form the denominator.  A
+    dwarf2json ISF carries entries with no ``address`` at all, and counting
+    those would report them as absent from a reconstruction that was never
+    given an address to recover.
+
+    ``text_floor`` stays None because an ISF carries no type letters, so the
+    coincidence separator a ``System.map`` supports has no counterpart here;
+    ``largest_delta_class`` still applies and is reported.
+    """
+    return _bucket(pak_symbols, gt_symbols, accepted_addresses(gt_symbols))
+
+
+def accepted_addresses(gt_symbols: dict[str, Any]) -> dict[str, tuple[int, ...]]:
+    """An ISF's ground truth as the one-address-per-name mapping `_bucket` takes."""
+    return {name: (address,) for name, address in _symbol_addresses(gt_symbols).items()}
+
+
+# ---------------------------------------------------------------------------
+# Cascade invocation and caching
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CascadeRun:
+    """One invocation of ``pakunoda extract``, whether fresh or from cache.
+
+    ``exit_code`` is part of the measurement and not a control-flow detail: the
+    negative control is scored on it.  ``stdout`` is the parsed ``--json``
+    payload, or ``None`` when the run emitted nothing parseable -- which is
+    itself the expected shape for a declined dump.
+    """
+
+    exit_code: int
+    wall_seconds: float
+    from_cache: bool
+    isf_path: Path | None
+    stdout: dict[str, Any] | None
+    stderr_tail: str
+    #: True when the cascade was killed at `EXTRACT_TIMEOUT_SECONDS` rather than
+    #: exiting.  Kept beside ``exit_code`` rather than folded into it: a run that
+    #: never finished is not the same measurement as one that finished badly,
+    #: and `TIMEOUT_EXIT_CODE` alone cannot say which happened.
+    timed_out: bool = False
+
+
+def _cache_paths(cache_dir: Path, image_id: str) -> tuple[Path, Path, Path, Path]:
+    """The four files one image's cached run occupies."""
+    return (
+        cache_dir / f"{image_id}.isf.json",
+        cache_dir / f"{image_id}.stdout.json",
+        cache_dir / f"{image_id}.stderr.log",
+        cache_dir / f"{image_id}.run.json",
+    )
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    """Parse *path* as a JSON object, or None when it is absent or unparseable."""
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _decoded(captured: str | bytes | None) -> str:
+    """Whatever a killed subprocess had already written, as text.
+
+    All three shapes are normal and none should cost the run its record.  On
+    POSIX ``Popen._communicate`` raises from ``_check_timeout`` *before* it
+    translates newlines, so the exception carries ``bytes`` even though the
+    child was opened with ``text=True``; on Windows ``subprocess.run`` calls
+    ``communicate()`` again after the kill and the exception carries ``str``.
+    ``None`` means nothing was captured before the kill.
+    """
+    if captured is None:
+        return ""
+    if isinstance(captured, bytes):
+        return captured.decode("utf-8", errors="replace")
+    return captured
+
+
+def _tail(path: Path, limit: int = 2000) -> str:
+    """Last *limit* characters of *path*, or '' when it cannot be read."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")[-limit:]
+    except OSError:
+        return ""
+
+
+def load_cached_run(cache_dir: Path, image_id: str) -> CascadeRun | None:
+    """The cached run for *image_id*, or None when there is not a complete one.
+
+    A run record is required: without it the exit code is unknown, and an
+    inferred exit code would silently pass the negative control.
+    """
+    isf, stdout, stderr, record = _cache_paths(cache_dir, image_id)
+    meta = _read_json(record)
+    if meta is None or "exit_code" not in meta:
+        return None
+    return CascadeRun(
+        exit_code=int(meta["exit_code"]),
+        wall_seconds=float(meta.get("wall_seconds", 0.0)),
+        from_cache=True,
+        isf_path=isf if isf.exists() else None,
+        stdout=_read_json(stdout),
+        stderr_tail=_tail(stderr),
+        timed_out=bool(meta.get("timed_out", False)),
+    )
+
+
+def run_cascade(image: CorpusImage, cache_dir: Path) -> CascadeRun:
+    """Invoke ``pakunoda extract`` on *image* and cache everything it produced."""
+    isf, stdout_path, stderr_path, record = _cache_paths(cache_dir, image.image_id)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    started = time.monotonic()
+    timed_out = False
+    try:
+        completed = subprocess.run(
+            [str(PAKUNODA_BIN), "extract", str(image.dump_path), "--json", "-o", str(isf)],
+            capture_output=True,
+            text=True,
+            timeout=EXTRACT_TIMEOUT_SECONDS,
+            check=False,
+        )
+        exit_code, out, err = completed.returncode, completed.stdout, completed.stderr
+    except subprocess.TimeoutExpired as expired:
+        # A dump the cascade never finishes is a measurement, not an absence.
+        # Letting this propagate wrote no run record at all, so the image simply
+        # vanished from the artifact -- indistinguishable from never having been
+        # attempted, which is the one thing the artifact must never be.
+        timed_out = True
+        exit_code = TIMEOUT_EXIT_CODE
+        out, err = _decoded(expired.stdout), _decoded(expired.stderr)
+    elapsed = round(time.monotonic() - started, 3)
+
+    stdout_path.write_text(out, encoding="utf-8")
+    stderr_path.write_text(err, encoding="utf-8")
+    record.write_text(
+        # ``timed_out`` is written on both paths, so a cached record states the
+        # fact rather than leaving a reader to infer it from the key's absence.
+        json.dumps(
+            {"exit_code": exit_code, "wall_seconds": elapsed, "timed_out": timed_out}
+        ),
+        encoding="utf-8",
+    )
+    return CascadeRun(
+        exit_code=exit_code,
+        wall_seconds=elapsed,
+        from_cache=False,
+        isf_path=isf if isf.exists() else None,
+        stdout=_read_json(stdout_path),
+        stderr_tail=_tail(stderr_path),
+        timed_out=timed_out,
+    )
+
+
+def obtain_run(image: CorpusImage, cache_dir: Path, *, force: bool) -> CascadeRun:
+    """A cached run when one exists and *force* is unset, else a fresh one."""
+    if not force:
+        cached = load_cached_run(cache_dir, image.image_id)
+        if cached is not None:
+            return cached
+    return run_cascade(image, cache_dir)
+
+
+# ---------------------------------------------------------------------------
+# Per-image measurement
+# ---------------------------------------------------------------------------
+
+
+def profile_mode(isf: dict[str, Any]) -> str | None:
+    """How the profile was obtained, per its own nested provenance block."""
+    producer = isf.get("metadata", {}).get("producer", {})
+    if not isinstance(producer, dict):
+        return None
+    block = producer.get(PAKUNODA_PROVENANCE_KEY, {})
+    if not isinstance(block, dict):
+        return None
+    mode = block.get(PROFILE_MODE_KEY)
+    return mode if isinstance(mode, str) else None
+
+
+def banner_release(stdout: Mapping[str, Any]) -> str | None:
+    """The release the dump's own banner reports, or None when it reported none.
+
+    ``image_id`` and ``expected.release`` are both labels a human wrote -- the
+    file name, and the acquisition metadata sitting beside it -- and either can
+    be wrong about what the image actually holds.  This is the one release
+    string the dump itself supplies, which is why it is recorded beside
+    ``image_id`` and not only inside ``run``: a mislabelled image is spotted by
+    reading the two next to each other.  ``ubuntu-18.04_4.15.0-213-generic``
+    reports ``4.15.0-212-generic`` and ``debian-12_6.1.0-28-arm64`` reports
+    ``6.1.0-44-cloud-arm64``; in both cases the file name is what is wrong.
+
+    No verdict is computed from the pair.  Distro packaging makes a bare string
+    difference routine -- ``3.10.0-1160.el7`` against
+    ``3.10.0-1160.el7.x86_64`` -- and deciding which differences are real
+    mislabels belongs to the corpus corrections table, not to this harness.
+    """
+    reported = stdout.get("kernel_version")
+    return reported if isinstance(reported, str) else None
+
+
+def build_rung_reports(
+    metadata: dict[str, Any],
+    pak_symbols: dict[str, Any],
+    verdict: dict[str, bool] | None,
+) -> list[RungReport]:
+    """Fired / answered / answered-correctly for every rung, plus the remainder.
+
+    *verdict* maps an emitted symbol name to whether ground truth agrees with its
+    address, and is None when there is no ground truth.  A rung's contributed
+    name that is absent from *verdict* is unverifiable, not wrong.
+    """
+    reports: list[RungReport] = []
+    claimed: set[str] = set()
+
+    for rung in RUNGS:
+        block = metadata.get(rung.metadata_key)
+        fired = rung.metadata_key in metadata
+        names = rung_symbol_names(block, rung.symbols_field) if fired else ()
+        emitted = [n for n in names if n in pak_symbols]
+        claimed.update(emitted)
+        correct, wrong, unknown = _score(emitted, verdict)
+        reports.append(
+            RungReport(
+                rung_id=rung.rung_id,
+                label=rung.label,
+                fired=fired,
+                answered=len(emitted),
+                answered_correctly=correct,
+                answered_incorrectly=wrong,
+                answered_unverifiable=unknown,
+                detail=rung_detail(block, rung.symbols_field) if fired else {},
+            )
+        )
+
+    remainder = [n for n in pak_symbols if n not in claimed]
+    correct, wrong, unknown = _score(remainder, verdict)
+    reports.append(
+        RungReport(
+            rung_id=UNATTRIBUTED_RUNG,
+            label="no per-symbol provenance yet (BTF / kallsyms / donor); see T7",
+            fired=bool(remainder),
+            answered=len(remainder),
+            answered_correctly=correct,
+            answered_incorrectly=wrong,
+            answered_unverifiable=unknown,
+        )
+    )
+    return reports
+
+
+def _score(
+    names: list[str], verdict: dict[str, bool] | None
+) -> tuple[int, int, int]:
+    """Split *names* into correct, incorrect and unverifiable against *verdict*."""
+    if verdict is None:
+        return 0, 0, len(names)
+    correct = sum(1 for n in names if verdict.get(n) is True)
+    wrong = sum(1 for n in names if verdict.get(n) is False)
+    return correct, wrong, len(names) - correct - wrong
+
+
+def symbol_verdict(
+    pak_symbols: dict[str, Any], accepted: Mapping[str, tuple[int, ...]]
+) -> dict[str, bool]:
+    """Per-emitted-symbol agreement with ground truth, for rung attribution.
+
+    *accepted* is the same name-to-acceptable-addresses mapping `_bucket` scores
+    against, so a rung's verdict and the buckets can never disagree.  A symbol
+    ground truth does not carry is simply absent from the result -- it is
+    unverifiable, and a rung must not be charged for it either way.
+    """
+    return {
+        name: address in accepted[name]
+        for name, address in _symbol_addresses(pak_symbols).items()
+        if name in accepted
+    }
+
+
+def measure_image(
+    image: CorpusImage, run: CascadeRun, *, hash_dumps: bool = True
+) -> dict[str, Any]:
+    """Everything the artifact records for one image."""
+    isf: dict[str, Any] = {}
+    if run.isf_path is not None:
+        loaded = _read_json(run.isf_path)
+        isf = loaded if loaded is not None else {}
+    pak_symbols = get_isf_section(isf, "symbols")
+    stdout = run.stdout or {}
+    # Read once and spelled into the entry twice, so the top-level key and the
+    # one inside ``run`` are the same value rather than two readings that agree
+    # by convention.
+    reported_release = banner_release(stdout)
+
+    entry: dict[str, Any] = {
+        "image_id": image.image_id,
+        # The dump's own account of its kernel, beside the label the file name
+        # gives it.  See `banner_release` for why the pair sits here.
+        "banner_release": reported_release,
+        "description": image.description,
+        "dump_path": sanitize_path(image.dump_path),
+        "dump_sha256": _maybe_hash(image.dump_path, hash_dumps),
+        "dump_bytes": _size(image.dump_path),
+        "ground_truth": {
+            "kind": image.ground_truth_kind,
+            "path": (
+                sanitize_path(image.ground_truth_path)
+                if image.ground_truth_path is not None
+                else None
+            ),
+            "sha256": _maybe_hash(image.ground_truth_path, hash_dumps),
+        },
+        "expected": {
+            "release": image.expected_release,
+            "architecture": image.expected_architecture,
+            "cascade_should_decline": image.expects_decline,
+        },
+        "run": {
+            "exit_code": run.exit_code,
+            "wall_seconds": run.wall_seconds,
+            "from_cache": run.from_cache,
+            "timed_out": run.timed_out,
+            "isf_written": run.isf_path is not None,
+            "isf_path": (
+                sanitize_path(run.isf_path) if run.isf_path is not None else None
+            ),
+            "success": stdout.get("success"),
+            "unusable_reason": stdout.get("unusable_reason"),
+            # The same reading as the top-level ``banner_release`` above, kept
+            # under its historical key so artifacts stay diffable against runs
+            # made before that key existed.
+            "kernel_version": reported_release,
+            "architecture": stdout.get("architecture"),
+            "profile_mode": profile_mode(isf),
+            # Counted from the emitted ISF, not from the ``--json`` payload:
+            # the donor path leaves ``type_count``/``symbol_count`` at 0 there
+            # because no TypeStore was built, while the profile it wrote has
+            # tens of thousands of both.
+            "isf_type_count": len(get_isf_section(isf, "user_types")),
+            "isf_symbol_count": len(pak_symbols),
+            "errors": stdout.get("errors", []),
+            "warnings": stdout.get("warnings", []),
+            "timings": stdout.get("timings", {}),
+            "stderr_tail": run.stderr_tail[-600:],
+        },
+        "negative_control": _negative_control(image, run, isf),
+    }
+
+    metadata = stdout.get("metadata") or {}
+    symbols, types, verdict = _score_against_ground_truth(image, pak_symbols, run)
+    entry["symbols"] = symbols
+    entry["types"] = types
+    entry["rungs"] = [
+        asdict(r) for r in build_rung_reports(metadata, pak_symbols, verdict)
+    ]
+    return entry
+
+
+def _score_against_ground_truth(
+    image: CorpusImage, pak_symbols: dict[str, Any], run: CascadeRun
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, bool] | None]:
+    """Symbol buckets, type metrics and the per-symbol verdict for one image."""
+    if image.ground_truth_kind == "none" or image.ground_truth_path is None:
+        return (
+            {"measured": False, "reason": TYPE_GT_NONE_REASON},
+            {"measured": False, "reason": image.type_unmeasured_reason or TYPE_GT_NONE_REASON},
+            None,
+        )
+
+    if image.ground_truth_kind == "system_map":
+        gt = load_system_map(image.ground_truth_path)
+        symbols = {
+            "measured": True,
+            **asdict(bucket_against_system_map(pak_symbols, gt)),
+            "ground_truth": _map_provenance(gt),
+        }
+        reason = image.type_unmeasured_reason or TYPE_GT_SYSTEM_MAP_REASON
+        verdict = symbol_verdict(pak_symbols, gt.addresses_by_name)
+        return symbols, {"measured": False, "reason": reason}, verdict
+
+    gt_isf = _read_json(image.ground_truth_path) or {}
+    gt_symbols = get_isf_section(gt_isf, "symbols")
+    symbols = {"measured": True, **asdict(bucket_against_isf(pak_symbols, gt_symbols))}
+    types = _type_metrics(run.isf_path, image.ground_truth_path)
+    return symbols, types, symbol_verdict(pak_symbols, accepted_addresses(gt_symbols))
+
+
+def _map_provenance(gt: SystemMap) -> dict[str, Any]:
+    """How much of the ``System.map`` the comparison actually saw.
+
+    Recorded so a reader can tell a low match count caused by a reconstruction
+    from one caused by a map the loader mostly discarded.
+    """
+    return {
+        "total_lines": gt.total_lines,
+        "skipped_lines": gt.skipped_lines,
+        "filtered_by_type": gt.filtered_by_type,
+        "duplicate_names": gt.duplicate_names,
+        "type_letter_counts": gt.type_letter_counts,
+    }
+
+
+def _type_metrics(pak_path: Path | None, gt_path: Path) -> dict[str, Any]:
+    """Type agreement from ``isf_agreement.compare_isfs``, minus its detail lists.
+
+    The per-field discrepancy list runs to tens of thousands of entries on a
+    full kernel and would swamp the artifact, so only the scalar metrics are
+    kept; ``isf_agreement.py`` remains the place to get the detail.
+    """
+    if pak_path is None:
+        return {"measured": False, "reason": "no ISF was written"}
+    comparison = asdict(compare_isfs(pak_path, gt_path))
+    comparison.pop("struct_agreements", None)
+    comparison.pop("discrepancies", None)
+    comparison["pak_path"] = sanitize_path(comparison["pak_path"])
+    comparison["gt_path"] = sanitize_path(comparison["gt_path"])
+    return {"measured": True, **comparison}
+
+
+def _negative_control(
+    image: CorpusImage, run: CascadeRun, isf: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Whether an image that must be declined was in fact declined.
+
+    "Declined" means no usable profile: a non-zero exit, or a ``--json`` payload
+    that does not claim success.  A written-but-unusable ISF still counts as a
+    decline, and the artifact records that the file exists so the distinction is
+    visible rather than inferred.
+    """
+    if not image.expects_decline:
+        return None
+    stdout = run.stdout or {}
+    declined = run.exit_code != 0 or stdout.get("success") is not True
+    return {
+        "declined": declined,
+        "exit_code": run.exit_code,
+        "isf_written": run.isf_path is not None,
+        "isf_symbol_count": len(get_isf_section(isf, "symbols")),
+        "unusable_reason": stdout.get("unusable_reason"),
+    }
+
+
+def _maybe_hash(path: Path | None, enabled: bool) -> str | None:
+    """sha256 of *path*, or None when hashing is off or the file is unreadable."""
+    if path is None or not enabled:
+        return None
+    try:
+        return sha256_file(path)
+    except OSError:
+        return None
+
+
+def _size(path: Path) -> int | None:
+    """Size of *path* in bytes, or None when it cannot be stat'd."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Artifact
+# ---------------------------------------------------------------------------
+
+
+def merge_entries(
+    previous: list[dict[str, Any]],
+    fresh: list[dict[str, Any]],
+    order: tuple[str, ...],
+) -> list[dict[str, Any]]:
+    """Overlay *fresh* results onto *previous*, in the corpus's own *order*.
+
+    A ``--only`` run measures one image; without this it would write an artifact
+    containing one image and silently drop the other four, which is the one
+    thing a file later tasks diff against must never do.  Entries not in *order*
+    are kept at the end so an image dropped from the corpus does not vanish from
+    history unannounced.
+    """
+    by_id = {entry["image_id"]: entry for entry in previous}
+    by_id.update({entry["image_id"]: entry for entry in fresh})
+    ranked = [by_id.pop(image_id) for image_id in order if image_id in by_id]
+    return ranked + list(by_id.values())
+
+
+def _previous_entries(artifact_path: Path) -> list[dict[str, Any]]:
+    """Image entries already in the artifact at *artifact_path*, or none.
+
+    An artifact that is absent, unparseable, or shaped unexpectedly yields an
+    empty list: a ``--only`` run then writes what it measured rather than
+    refusing to write at all.
+    """
+    existing = _read_json(artifact_path) or {}
+    images = existing.get("images")
+    if not isinstance(images, list):
+        return []
+    return [entry for entry in images if isinstance(entry, dict) and "image_id" in entry]
+
+
+def build_artifact(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Wrap per-image results in the versioned artifact envelope."""
+    return {
+        # ``generated`` + ``commit`` rather than fresh spellings: they are the
+        # names the other provenance-stamped experiment artifacts already use
+        # (socket_symbol_gate.json, verdict_vs_outcome, r6_targets), and
+        # ``schema_version`` matches experiments/dumps/manifest.json.
+        "schema_version": SCHEMA_VERSION,
+        "generated": utc_timestamp(),
+        "commit": git_commit(),
+        "generator": "experiments/ground_truth_harness.py",
+        "rung_ladder": [
+            {"rung_id": r.rung_id, "label": r.label, "metadata_key": r.metadata_key}
+            for r in RUNGS
+        ] + [{"rung_id": UNATTRIBUTED_RUNG, "label": "remainder", "metadata_key": None}],
+        "images": entries,
+    }
+
+
+def render_table(artifact: dict[str, Any]) -> str:
+    """A one-line-per-image summary for the terminal."""
+    lines = [
+        f"{'image':<44} {'exit':>4} {'ok':>5} {'banner':<22} "
+        f"{'exact':>8} {'wrong':>7} {'absent':>8} {'>floor':>8} {'agree':>7}"
+    ]
+    for entry in artifact["images"]:
+        run = entry["run"]
+        sym = entry["symbols"]
+        if sym.get("measured"):
+            cells = (
+                f"{sym['exact']:>8} {sym['present_but_wrong']:>7} "
+                f"{sym['absent']:>8} {sym['exact_above_text_floor']:>8} "
+                f"{sym['agreement']:>7.4f}"
+            )
+        else:
+            cells = f"{'-':>8} {'-':>7} {'-':>8} {'-':>8} {'-':>7}"
+        lines.append(
+            f"{entry['image_id']:<44} {run['exit_code']:>4} "
+            f"{str(run['success']):>5} {str(run['kernel_version'])[:22]:<22} {cells}"
+        )
+    return "\n".join(lines)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Command-line interface for the harness."""
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser.add_argument(
+        "--reuse-cache",
+        dest="force_extract",
+        action="store_false",
+        default=False,
+        help="reuse a cached ISF when one exists (the default)",
+    )
+    parser.add_argument(
+        "--force-extract",
+        dest="force_extract",
+        action="store_true",
+        help="re-run the cascade even when a cached ISF exists",
+    )
+    parser.add_argument(
+        "--only",
+        action="append",
+        default=None,
+        metavar="IMAGE_ID",
+        help="measure only this image (repeatable)",
+    )
+    parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR)
+    parser.add_argument("--output", type=Path, default=DEFAULT_ARTIFACT)
+    parser.add_argument(
+        "--no-hash",
+        dest="hash_dumps",
+        action="store_false",
+        help="skip sha256 of the dumps (they run to gigabytes)",
+    )
+    parser.add_argument("--downloads", type=Path, default=None)
+    parser.add_argument(
+        "--acquired-root",
+        type=Path,
+        default=None,
+        help="directory of acquired *.lime dumps (default: experiments/dumps/acquired)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Measure every selected image, write the artifact, print the summary."""
+    args = parse_args(argv)
+    every_image = full_corpus(args.downloads, args.acquired_root)
+    corpus = every_image
+    if args.only:
+        wanted = set(args.only)
+        corpus = tuple(i for i in every_image if i.image_id in wanted)
+        if not corpus:
+            print(f"no image matched {sorted(wanted)}", file=sys.stderr)
+            return 2
+
+    fresh = []
+    for image in corpus:
+        print(f"[{image.image_id}] measuring...", file=sys.stderr, flush=True)
+        run = obtain_run(image, args.cache_dir, force=args.force_extract)
+        fresh.append(measure_image(image, run, hash_dumps=args.hash_dumps))
+
+    entries = merge_entries(
+        _previous_entries(args.output), fresh, tuple(i.image_id for i in every_image)
+    )
+
+    artifact = build_artifact(entries)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
+    print(render_table(artifact))
+    print(f"\nartifact: {sanitize_path(args.output)} (schema {SCHEMA_VERSION})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
