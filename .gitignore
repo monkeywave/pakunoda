@@ -301,3 +301,6 @@ experiments/plugin_coverage_results/*/
 /paper_v1/
 
 
+# pakunoda artifacts
+vol3-sweep-*
+recovered_fs.tar.gz
