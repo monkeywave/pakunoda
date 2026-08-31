@@ -3,10 +3,11 @@
 The merge tool is the only writer of the donor cache manifest besides the
 original harvest, so the properties pinned here are the ones a mistake would
 silently destroy: idempotence (a re-run must append nothing), shape
-preservation (the cache's sibling top-level keys and dict-vs-list shape must
-survive a round-trip), and the refusal to append an entry whose ``isf_path``
-does not exist -- a dangling entry would surface much later as a selector
-failure with no pointer back to this tool.
+preservation (the cache's sibling top-level keys must survive a round-trip,
+and a bare-list cache is rejected rather than written back), and the refusal
+to append an entry whose ``isf_path`` does not exist -- a dangling entry
+would surface much later as a selector failure with no pointer back to this
+tool.
 """
 
 from __future__ import annotations
@@ -97,11 +98,16 @@ def test_happy_merge_appends_normalized_entry(tmp_path: Path) -> None:
     profiles = _cache_profiles(cache)
     assert len(profiles) == 2
     appended = profiles[-1]
-    # Exactly the selector-facing vocabulary, nothing dangling.
+    # Exactly the selector-facing vocabulary, nothing dangling -- and one
+    # spelling of arch: the harvest declares "arm64", every entry this tool
+    # appends stores the canonical "aarch64". Only what it appends: entries
+    # merged before the canonicalisation kept "arm64" and dedup is by
+    # filename, so a re-run never rewrites them. Harmless either way --
+    # ``_profile_arch`` canonicalises both spellings on read.
     assert appended["filename"] == "Ubuntu_5.4.0-26-generic_arm64.json.xz"
     assert appended["kernel_version"] == "5.4.0-26-generic"
     assert appended["banner"].startswith("Linux version 5.4.0-26-generic")
-    assert appended["arch"] == "arm64"
+    assert appended["arch"] == "aarch64"
     assert appended["isf_path"] == str(isf)
     assert appended["distro"] == "Ubuntu"
     assert appended["release"] == "focal"
@@ -172,18 +178,24 @@ def test_missing_isf_file_is_skipped_and_reported(
     assert "does not exist" in out
 
 
-def test_arch_inferred_from_filename_when_field_absent(tmp_path: Path) -> None:
+def test_entry_without_usable_arch_is_skipped_as_invalid(
+    tmp_path: Path, capsys: Any
+) -> None:
     isf = _make_isf(tmp_path, "Ubuntu_6.8.0-106-generic_arm64.json.xz")
-    entry = _source_entry("Ubuntu_6.8.0-106-generic_arm64.json.xz", isf)
-    del entry["arch"]
-    source, cache = _setup(tmp_path, [entry], {"profiles": []})
+    absent = _source_entry("Ubuntu_6.8.0-106-generic_arm64.json.xz", isf)
+    del absent["arch"]
+    unrecognized = _source_entry("Ubuntu_6.8.0-106-sparc64.json.xz", isf, arch="sparc64")
+    source, cache = _setup(tmp_path, [absent, unrecognized], {"profiles": []})
 
-    assert _run(source, cache) == 0
+    assert _run(source, cache) == 0  # nothing-to-do is not an error
 
-    (appended,) = _cache_profiles(cache)
-    # canonical_arch_name("arm64") -> "aarch64"; the selector canonicalizes
-    # either spelling, so the inferred value just has to be a recognized one.
-    assert appended["arch"] == "aarch64"
+    # The arch is skipped, never guessed -- not even from a filename that
+    # spells "arm64" out loud, because a wrong donor architecture surfaces as
+    # a selector failure with no pointer back to the guess that caused it.
+    assert _cache_profiles(cache) == []
+    out = capsys.readouterr().out
+    assert "Ubuntu_6.8.0-106-generic_arm64.json.xz: arch missing or unrecognized" in out
+    assert "Ubuntu_6.8.0-106-sparc64.json.xz: arch missing or unrecognized" in out
 
 
 # ── write discipline ────────────────────────────────────────────────────────
@@ -212,21 +224,6 @@ def test_second_run_is_a_noop(tmp_path: Path) -> None:
     assert len(_cache_profiles(cache)) == 1
 
 
-def test_bare_list_cache_round_trips_as_bare_list(tmp_path: Path) -> None:
-    isf = _make_isf(tmp_path, "a.json.xz")
-    source, cache = _setup(
-        tmp_path,
-        [_source_entry("a.json.xz", isf)],
-        [_cache_entry("Debian_x86.json.xz")],
-    )
-
-    assert _run(source, cache) == 0
-
-    document = json.loads(cache.read_text(encoding="utf-8"))
-    assert isinstance(document, list)
-    assert len(document) == 2
-
-
 def test_backup_written_before_overwrite(tmp_path: Path) -> None:
     isf = _make_isf(tmp_path, "a.json.xz")
     source, cache = _setup(tmp_path, [_source_entry("a.json.xz", isf)], {"profiles": []})
@@ -248,6 +245,25 @@ def test_no_backup_flag_suppresses_backup(tmp_path: Path) -> None:
 
 
 # ── hard errors ─────────────────────────────────────────────────────────────
+
+
+def test_bare_list_cache_manifest_is_rejected(tmp_path: Path, capsys: Any) -> None:
+    isf = _make_isf(tmp_path, "a.json.xz")
+    source, cache = _setup(
+        tmp_path,
+        [_source_entry("a.json.xz", isf)],
+        [_cache_entry("Debian_x86.json.xz")],
+    )
+    before = cache.read_bytes()
+
+    # The selector reads ``manifest.get("profiles", [])`` in
+    # ``_load_manifest_profiles``, so a bare list is a shape it cannot read:
+    # rejected outright rather than round-tripped into a manifest nothing
+    # downstream can load.
+    assert _run(source, cache) == 1
+
+    assert "error:" in capsys.readouterr().err
+    assert cache.read_bytes() == before  # a rejected run writes nothing
 
 
 def test_unreadable_manifest_exits_nonzero(tmp_path: Path, capsys: Any) -> None:

@@ -202,7 +202,9 @@ def updated_document(raw_cache: Any, merged_profiles: list[dict[str, Any]]) -> A
     A dict manifest keeps every sibling top-level key (``subsets``, ``stats``,
     ...); ``total_count`` is refreshed when present because the selector-side
     tooling reads it as a sanity figure. A bare-list manifest stays a bare
-    list.
+    list -- a defensive branch, not a supported input shape: ``load_manifest``
+    rejects that shape, so ``main`` can never reach it, and it is kept only
+    for a direct caller.
     """
     if not isinstance(raw_cache, dict):
         return merged_profiles
@@ -269,11 +271,16 @@ def main(argv: list[str] | None = None) -> int:
     """Merge, report, and write -- returning a process exit code."""
     args = parse_args(argv)
     try:
-        _, source_profiles = load_manifest(args.source)
-        raw_cache, cache_profiles = load_manifest(args.cache_manifest)
+        source_document = load_manifest(args.source)
+        raw_cache = load_manifest(args.cache_manifest)
     except ManifestError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+
+    # ``load_manifest`` has already proved both documents carry a ``profiles``
+    # list, so these lookups need no second validation.
+    source_profiles: list[dict[str, Any]] = source_document["profiles"]
+    cache_profiles: list[dict[str, Any]] = raw_cache["profiles"]
 
     report = merge_profiles(source_profiles, cache_profiles)
     merged = cache_profiles + report.appended
