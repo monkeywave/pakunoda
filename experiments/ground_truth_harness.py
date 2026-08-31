@@ -81,8 +81,11 @@ from pakunoda.core.constants import (  # noqa: E402
 
 #: Bumped whenever a key is removed or its meaning changes.  Later tasks diff
 #: against this artifact, so a reader must be able to tell a changed number from
-#: a changed schema.
-SCHEMA_VERSION = "1.0.0"
+#: a changed schema.  Wherever ``isf_is_fossil`` is true, 1.1.0 withholds
+#: every reading taken from that profile, where 1.0.0 reported the fossil's
+#: own as this run's.  `measurable_isf` decides it, so fossil rows are the
+#: rows a diff must skip.
+SCHEMA_VERSION = "1.1.0"
 
 #: Where the committed artifact lands.  Versioned in the repo on purpose: T0.3
 #: and every regression run after it diff against this file, and a scratchpad
