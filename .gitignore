@@ -257,6 +257,7 @@ tools/
 # above swallows everything else, which is how README.md ended up linking to a
 # README_ARTIFACT.md that is invisible in a fresh clone. Add a `!` line here for
 # any new doc the README points at, and verify with `git check-ignore -v <path>`.
+!docs/GROUND_TRUTH_HARNESS.md
 !docs/PROFILE_CACHE.md
 .xz
 *.xz
