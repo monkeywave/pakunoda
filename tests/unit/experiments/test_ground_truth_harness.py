@@ -19,10 +19,15 @@ from typing import Any
 
 import pytest
 from ground_truth_harness import (
+    ABSENT_ISF_REASON,
+    ACQUIRED_GT_ABSENT_REASON,
     EXTRACT_TIMEOUT_SECONDS,
+    FOSSIL_ISF_REASON,
     RUNGS,
     SCHEMA_VERSION,
     TIMEOUT_EXIT_CODE,
+    TYPE_GT_NONE_REASON,
+    TYPE_GT_SYSTEM_MAP_REASON,
     UNATTRIBUTED_RUNG,
     CascadeRun,
     CorpusImage,
@@ -1099,6 +1104,229 @@ def test_the_negative_control_counts_a_profile_the_run_did_write(
     assert control["declined"] is True
     assert control["isf_is_fossil"] is False
     assert control["isf_symbol_count"] == 1
+
+
+def _mapped(tmp_path: Path) -> CorpusImage:
+    """An image whose ground truth is a ``System.map``, as the victoria pair is.
+
+    The live shape of the defect: real symbol ground truth, and a type column
+    the map can never fill whatever the run did.
+    """
+    path = tmp_path / "System.map-test"
+    path.write_text(MAP_TEXT, encoding="utf-8")
+    return CorpusImage(
+        image_id="declined",
+        description="a dump the cascade declines",
+        dump_path=tmp_path / "declined.img",
+        ground_truth_kind="system_map",
+        ground_truth_path=path,
+    )
+
+
+def _declined_without_isf() -> CascadeRun:
+    """A run that refused the image and left nothing behind.
+
+    Distinct from `_kept_fossil_run` in both fields the fossil rule reads: it
+    did not time out, and there is no file at all beside the record.
+    """
+    return CascadeRun(
+        exit_code=2,
+        wall_seconds=1.0,
+        from_cache=False,
+        isf_path=None,
+        stdout={"success": False},
+        stderr_tail="",
+        timed_out=False,
+        isf_is_fossil=False,
+    )
+
+
+def test_a_declined_run_with_no_isf_is_not_scored_as_an_empty_reconstruction(
+    tmp_path: Path,
+) -> None:
+    """The other half of "nothing to score", live on the two victoria rows.
+
+    The fossil guard covered only the case where a file is present and is not
+    this run's.  A decline that wrote nothing fell through into the buckets and
+    was charged one miss for every symbol in the System.map -- 28,236 of them on
+    ``victoria-v8`` -- none of which any run of the cascade earned.
+    """
+    entry = measure_image(_mapped(tmp_path), _declined_without_isf(), hash_dumps=False)
+
+    assert entry["run"]["isf_written"] is False
+    assert entry["run"]["isf_is_fossil"] is False
+    assert entry["symbols"]["measured"] is False
+    assert entry["symbols"]["reason"] == ABSENT_ISF_REASON
+
+
+def test_a_declined_run_reports_no_buckets_rather_than_a_column_of_misses(
+    tmp_path: Path,
+) -> None:
+    """Zeros and absences would read as a reconstruction that recovered nothing."""
+    entry = measure_image(_mapped(tmp_path), _declined_without_isf(), hash_dumps=False)
+
+    for bucket in ("absent", "agreement", "exact", "recall", "ground_truth_total"):
+        assert bucket not in entry["symbols"]
+
+
+def test_the_two_nothing_to_score_cases_state_different_reasons(
+    tmp_path: Path,
+) -> None:
+    """A missing profile is not a mispaired one, and the artifact must not blur them.
+
+    ``FOSSIL_ISF_REASON`` says the run timed out and the file beside it is an
+    earlier run's.  Both halves are false of a decline that wrote nothing, so
+    reusing it would put an untrue sentence in the artifact.
+    """
+    image = _paired(tmp_path)
+    fossil = measure_image(
+        image, _kept_fossil_run(_previous_profile(tmp_path / "slow.isf.json")), hash_dumps=False
+    )
+    declined = measure_image(image, _declined_without_isf(), hash_dumps=False)
+
+    assert fossil["symbols"]["reason"] == FOSSIL_ISF_REASON
+    assert declined["symbols"]["reason"] == ABSENT_ISF_REASON
+    assert fossil["symbols"]["reason"] != declined["symbols"]["reason"]
+
+
+def test_a_declined_run_keeps_the_type_reason_its_ground_truth_kind_owns(
+    tmp_path: Path,
+) -> None:
+    """Withholding the symbols must not cost the type column its better reason.
+
+    A ``System.map`` carries no type layout on any run, so that is what the type
+    column should say; ``ABSENT_ISF_REASON`` would replace a permanent fact
+    about the image with a transient one about the run.
+
+    Both kinds are checked, because each owns its type reason by a different
+    route.  The map's is a constant about the image; the paired kind's comes
+    from `_type_metrics`, which declines a missing ISF in its own words.  Both
+    are pinned to the exact wording rather than merely to "not
+    ``ABSENT_ISF_REASON``": that weaker form passes for any third reason the
+    column might acquire, which is the one way this assertion could go quiet
+    while still failing to say what the column holds.
+    """
+    entry = measure_image(_mapped(tmp_path), _declined_without_isf(), hash_dumps=False)
+
+    assert entry["types"]["measured"] is False
+    assert entry["types"]["reason"] == TYPE_GT_SYSTEM_MAP_REASON
+
+    paired = measure_image(_paired(tmp_path), _declined_without_isf(), hash_dumps=False)
+
+    assert paired["types"]["measured"] is False
+    assert paired["types"]["reason"] == "no ISF was written"
+
+
+def test_the_negative_control_keeps_its_own_reason_on_a_decline(
+    tmp_path: Path,
+) -> None:
+    """Every run of ``mem.raw`` declines and writes nothing, and it has no ground truth.
+
+    Checking the missing profile ahead of the kinds would relabel the negative
+    control's whole column on every run it ever makes.
+    """
+    entry = measure_image(_negative(tmp_path), _declined_without_isf(), hash_dumps=False)
+
+    assert entry["symbols"]["reason"] == TYPE_GT_NONE_REASON
+    assert entry["types"]["reason"] == TYPE_GT_NONE_REASON
+
+
+def test_an_unscored_acquisition_is_not_called_a_negative_control(
+    tmp_path: Path,
+) -> None:
+    """``kind == "none"`` and "negative control" are not the same fact.
+
+    `_acquired_image` gives every acquisition with no paired dwarf2json ISF the
+    same ``"none"`` kind ``mem.raw`` has, so a hardcoded ``TYPE_GT_NONE_REASON``
+    in the symbol column labelled four ordinary Arch/openSUSE/Ubuntu rows
+    negative controls -- rows whose own ``negative_control`` key is null, whose
+    cascade exited 0 with a profile, and whose type column stated the true
+    reason a foot away in the same row.
+    """
+    unscored = {i.image_id: i for i in acquired_corpus(_acquired_tree(tmp_path))}[
+        "arch_6.19.10-arch1-1"
+    ]
+    run = CascadeRun(
+        0, 12.0, False, _previous_profile(tmp_path / "arch.isf.json"), {"success": True}, ""
+    )
+
+    entry = measure_image(unscored, run, hash_dumps=False)
+
+    assert entry["negative_control"] is None
+    assert entry["symbols"]["reason"] == ACQUIRED_GT_ABSENT_REASON
+    assert entry["types"]["reason"] == entry["symbols"]["reason"]
+
+
+def test_the_negative_control_fixture_reads_the_same_as_the_corpus_row(
+    tmp_path: Path,
+) -> None:
+    """The ``or`` default now carries both columns, so pin it to the row it stands for.
+
+    ``mem_raw_windows`` sets ``type_unmeasured_reason`` to ``TYPE_GT_NONE_REASON``
+    explicitly while `_negative` leaves it unset.  Both must reach that same
+    string, or the fixture stops standing for the only row the label is true of.
+    """
+    corpus_row = {i.image_id: i for i in default_corpus(Path("/nowhere"))}["mem_raw_windows"]
+    fixture = _negative(tmp_path)
+
+    assert corpus_row.type_unmeasured_reason == TYPE_GT_NONE_REASON
+    assert fixture.type_unmeasured_reason is None
+
+    entry = measure_image(fixture, _declined_without_isf(), hash_dumps=False)
+
+    assert entry["symbols"]["reason"] == corpus_row.type_unmeasured_reason
+    assert entry["types"]["reason"] == corpus_row.type_unmeasured_reason
+
+
+def test_a_declined_run_charges_no_rung_with_an_answer(tmp_path: Path) -> None:
+    """The verdict is withheld too, so no rung is credited or blamed for the row."""
+    entry = measure_image(_mapped(tmp_path), _declined_without_isf(), hash_dumps=False)
+
+    assert all(r["answered"] == 0 for r in entry["rungs"])
+    assert all(r["answered_correctly"] == 0 for r in entry["rungs"])
+    assert all(r["answered_incorrectly"] == 0 for r in entry["rungs"])
+    assert all(r["answered_unverifiable"] == 0 for r in entry["rungs"])
+
+
+def test_an_isf_the_run_wrote_is_still_scored_when_it_is_empty(tmp_path: Path) -> None:
+    """The gate is whether a profile exists, not whether it is any good.
+
+    An empty or unreadable profile is the run's own output, and the zero it
+    scores is a measurement the run earned.  Suppressing that too would hide
+    real failures behind the same reason as a decline.
+    """
+    empty = tmp_path / "empty.isf.json"
+    empty.write_text(json.dumps({"symbols": {}, "user_types": {}}), encoding="utf-8")
+    run = CascadeRun(0, 1.0, False, empty, {"success": True}, "")
+
+    entry = measure_image(_mapped(tmp_path), run, hash_dumps=False)
+
+    assert entry["symbols"]["measured"] is True
+    assert entry["symbols"]["absent"] == entry["symbols"]["ground_truth_total"]
+
+
+def test_an_isf_the_run_wrote_is_still_scored_when_it_will_not_parse(
+    tmp_path: Path,
+) -> None:
+    """"Unparseable" is the word the guard's comment uses, so pin the case it names.
+
+    `measurable_isf` reads a truncated file as ``{}`` rather than declining it,
+    so the buckets score the zero that file earned instead of withholding it.
+    The ``system_map`` kind is the one that gets that far: on ``paired_isf`` the
+    same file aborts the corpus run inside `isf_agreement._load_isf`, an
+    unguarded ``json.loads`` that predates this guard, which is why the comment
+    scopes its claim and why this test does not assert the paired half.
+    """
+    truncated = tmp_path / "truncated.isf.json"
+    truncated.write_text('{"symbols": {"init_task": {"addr', encoding="utf-8")
+    run = CascadeRun(0, 1.0, False, truncated, {"success": True}, "")
+
+    entry = measure_image(_mapped(tmp_path), run, hash_dumps=False)
+
+    assert entry["run"]["isf_written"] is True
+    assert entry["symbols"]["measured"] is True
+    assert "reason" not in entry["symbols"]
+    assert entry["symbols"]["absent"] == entry["symbols"]["ground_truth_total"]
 
 
 def test_measurable_isf_declines_a_fossil(tmp_path: Path) -> None:

@@ -81,10 +81,10 @@ from pakunoda.core.constants import (  # noqa: E402
 
 #: Bumped whenever a key is removed or its meaning changes.  Later tasks diff
 #: against this artifact, so a reader must be able to tell a changed number from
-#: a changed schema.  Wherever ``isf_is_fossil`` is true, 1.1.0 withholds
-#: every reading taken from that profile, where 1.0.0 reported the fossil's
-#: own as this run's.  `measurable_isf` decides it, so fossil rows are the
-#: rows a diff must skip.
+#: a changed schema.  1.1.0 withholds two classes of reading 1.0.0 reported:
+#: everything taken from a fossil profile, which is an earlier run's and not
+#: this row's, and the symbol buckets wherever no profile was written at all.  A
+#: row that once carried ``exact``/``absent``/``agreement`` may carry none of them.
 SCHEMA_VERSION = "1.1.0"
 
 #: Where the committed artifact lands.  Versioned in the repo on purpose: T0.3
@@ -179,6 +179,18 @@ FOSSIL_ISF_REASON = (
     "the ISF beside this record is an earlier run's: this run timed out and "
     "wrote no profile, so the symbols and types in that file are not this "
     "run's to report"
+)
+
+#: Why a row's symbol buckets are withheld when no ISF exists at all.  This is
+#: the other case `measurable_isf` declines: a fossil is the previous run's
+#: profile, and this is no profile.  Scoring the empty reconstruction would
+#: charge the run one miss per ground-truth symbol, which measures nothing the
+#: cascade did -- a declined image is a decline, not a reconstruction that
+#: recovered zero of 28,236 symbols.
+ABSENT_ISF_REASON = (
+    "this run produced no profile at all, so it has no symbols of its own to "
+    "score; the buckets are withheld rather than reported as one miss per "
+    "ground-truth symbol"
 )
 
 
@@ -1096,7 +1108,9 @@ def _score_against_ground_truth(
     # Ahead of the ground-truth kinds: those say what this image can ever be
     # scored against, while this says the run in hand produced nothing to
     # score.  Scoring an empty reconstruction here would report a full column
-    # of misses that no run of the cascade actually earned.
+    # of misses that no run of the cascade actually earned.  A fossil is only
+    # half of "nothing to score"; the other half is checked below, where it can
+    # withhold the symbol column without overwriting a kind's type reason.
     if run.isf_is_fossil:
         return (
             {"measured": False, "reason": FOSSIL_ISF_REASON},
@@ -1104,28 +1118,64 @@ def _score_against_ground_truth(
             None,
         )
 
+    # One reason for both columns, because having no ground-truth file is one
+    # fact about the row rather than two about its columns.  Hardcoding
+    # ``TYPE_GT_NONE_REASON`` in the symbol column called every acquisition with
+    # no paired dwarf2json ISF a negative control -- `_acquired_image` gives
+    # those the same ``"none"`` kind ``mem.raw`` has -- on the same rows whose
+    # type column already stated the true reason.
     if image.ground_truth_kind == "none" or image.ground_truth_path is None:
+        reason = image.type_unmeasured_reason or TYPE_GT_NONE_REASON
         return (
-            {"measured": False, "reason": TYPE_GT_NONE_REASON},
-            {"measured": False, "reason": image.type_unmeasured_reason or TYPE_GT_NONE_REASON},
+            {"measured": False, "reason": reason},
+            {"measured": False, "reason": reason},
             None,
         )
 
+    # The second cause of "nothing to score", and the one the fossil branch does
+    # not cover: a run that declined and wrote no profile at all.  It is checked
+    # here rather than beside the fossil branch, and only against the symbol
+    # column, for two reasons.  The kinds own the better type reason -- the
+    # negative control's "no ground truth of any kind" is true of every run it
+    # makes, and a System.map can never score types whatever the run did -- and
+    # only the symbol buckets can manufacture a number here, because
+    # `_type_metrics` already declines a missing ISF while
+    # `bucket_against_system_map` would score the empty reconstruction against
+    # the whole map.  A written-but-unparseable ISF is not this case: that file
+    # is the run's own, and the zero the buckets score against it is earned --
+    # `measurable_isf` reads it as ``{}`` rather than declining it.  That last
+    # sentence holds only of the symbol column this guard governs, and only on
+    # the ``system_map`` kind: on ``paired_isf`` the `_type_metrics` call below
+    # reaches `isf_agreement._load_isf`, an unguarded ``json.loads``, so an
+    # unparseable file aborts the whole corpus run before any zero is scored.
+    # That hole predates this guard and is not closed here.
+    # Withholding also skips `load_system_map`, which is the point -- 28,531
+    # lines loaded to bucket nothing against -- but it means a ground-truth file
+    # that has gone missing no longer raises from here, and shows up only as a
+    # null ``ground_truth.sha256`` on the row.
+    wrote_no_profile = run.isf_path is None
+    withheld: dict[str, Any] = {"measured": False, "reason": ABSENT_ISF_REASON}
+
     if image.ground_truth_kind == "system_map":
+        reason = image.type_unmeasured_reason or TYPE_GT_SYSTEM_MAP_REASON
+        types = {"measured": False, "reason": reason}
+        if wrote_no_profile:
+            return withheld, types, None
         gt = load_system_map(image.ground_truth_path)
         symbols = {
             "measured": True,
             **asdict(bucket_against_system_map(pak_symbols, gt)),
             "ground_truth": _map_provenance(gt),
         }
-        reason = image.type_unmeasured_reason or TYPE_GT_SYSTEM_MAP_REASON
         verdict = symbol_verdict(pak_symbols, gt.addresses_by_name)
-        return symbols, {"measured": False, "reason": reason}, verdict
+        return symbols, types, verdict
 
+    types = _type_metrics(run.isf_path, image.ground_truth_path)
+    if wrote_no_profile:
+        return withheld, types, None
     gt_isf = _read_json(image.ground_truth_path) or {}
     gt_symbols = get_isf_section(gt_isf, "symbols")
     symbols = {"measured": True, **asdict(bucket_against_isf(pak_symbols, gt_symbols))}
-    types = _type_metrics(run.isf_path, image.ground_truth_path)
     return symbols, types, symbol_verdict(pak_symbols, accepted_addresses(gt_symbols))
 
 
