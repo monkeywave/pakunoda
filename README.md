@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./misc/pakunoda-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="./misc/pakunoda-light.png">
+    <img alt="Pakunoda" src="./misc/pakunoda-light.png" width="500">
+  </picture>
+</p>
+
 # pakunoda
 
 Extract Volatility 3 ISF profiles from raw Linux memory dumps via BTF and kallsyms.
