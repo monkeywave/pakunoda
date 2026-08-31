@@ -463,6 +463,41 @@ class VirtualTranslator:
         return self.arch.paging_format(va_bits=self.va_bits, page_size=page_size)
 
 
+def banner_image_delta(
+    symbols: Mapping[str, int], banner_phys: int | None
+) -> int | None:
+    """The kernel image's VA-to-PA delta, measured from ``linux_banner``.
+
+    This is `VirtualTranslator.image_delta`: the number satisfying
+    ``phys = va - image_delta`` for every address in the kernel image.
+    ``linux_banner`` sits in ``.rodata``, inside that image, so its own pair of
+    known addresses measures the delta for all of them. The same quantity is
+    also carried by ``init_task.InitTaskResult.va_pa_delta`` and
+    ``recovery.ksymtab.KsymtabFacts.va_pa_delta``; it is named here so the
+    banner-anchored spelling is one concept rather than another private copy of
+    the arithmetic this module's header records diverging.
+
+    Returns None rather than guessing when either half is missing, and treats a
+    ``linux_banner`` of zero as missing -- that is what a failed
+    ``compute_banner_va`` leaves behind. A wrong delta places every derived
+    address at a plausible-looking wrong one.
+
+    No bound is applied to the result, and that is the difference from
+    ``profile_probe.resolve_init_task_phys``, which mitigates the same hazard --
+    a page-cached ``linux_banner`` from a never-booted kernel image displacing
+    the anchor -- with a ``max_phys`` ceiling. That mitigation does not
+    transfer: it works because a displaced *physical* anchor can be pushed past
+    end-of-RAM, whereas a delta from a page-cached copy is merely wrong and
+    stays in range. Callers defend instead by vetting which banner offset they
+    pass and by testing what the delta produces, the way `kallsyms_anchors`
+    reads ``kallsyms_num_syms`` back through an address it derived.
+    """
+    banner_va = symbols.get("linux_banner")
+    if not banner_va or banner_phys is None:
+        return None
+    return banner_va - banner_phys
+
+
 def translate_va_to_pa(
     va: int,
     page_offset_base: int,

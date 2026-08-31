@@ -24,6 +24,7 @@ import pytest
 from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS, group_is_answered
 from pakunoda.core.isf_descriptors import descriptor_targets
 from pakunoda.core.vol3_contract import (
+    ANY_ARCH,
     ANY_BUILD,
     ANY_RELEASE,
     ARCH_AARCH64,
@@ -214,14 +215,37 @@ class TestResolveSymbolType:
         assert resolve_symbol_type("not_a_real_symbol") is None
 
     def test_kernel_range_selects_the_right_width(self) -> None:
-        """kallsyms_num_syms narrowed to `unsigned int` at 5.0."""
+        """kallsyms_num_syms narrowed to `unsigned int` at 4.20."""
         assert resolve_symbol_type("kallsyms_num_syms", release=(4, 19)) == {
             "kind": "base",
             "name": "long unsigned int",
         }
+        assert resolve_symbol_type("kallsyms_num_syms", release=(4, 20)) == {
+            "kind": "base",
+            "name": "unsigned int",
+        }
         assert resolve_symbol_type("kallsyms_num_syms", release=(5, 4)) == {
             "kind": "base",
             "name": "unsigned int",
+        }
+
+    def test_markers_narrow_on_the_same_release_as_the_count(self) -> None:
+        """`80ffbaa5b1bd` retyped `kallsyms_markers` alongside the count.
+
+        Volatility's `KASConfig` derives `markers_type_size` from the count's
+        type size, so a profile that disagreed between the two rows would make
+        it stride the marker table at the wrong width and mis-resolve every
+        symbol name.
+        """
+        assert resolve_symbol_type("kallsyms_markers", release=(4, 19)) == {
+            "kind": "array",
+            "count": 0,
+            "subtype": {"kind": "base", "name": "long unsigned int"},
+        }
+        assert resolve_symbol_type("kallsyms_markers", release=(4, 20)) == {
+            "kind": "array",
+            "count": 0,
+            "subtype": {"kind": "base", "name": "unsigned int"},
         }
 
     def test_arch_scope_selects_the_right_spelling(self) -> None:
@@ -911,3 +935,208 @@ class TestTheRenamedSyscallDispatch:
         as arrays of function pointers, so a void one is a real typing gap.
         """
         assert self.CONTRACT.address_only_symbols == frozenset({"ia32_sys_call"})
+
+
+class TestKallsymsMachinerySymbols:
+    """The nine symbols Volatility's kallsyms machinery reads.
+
+    Each descriptor below is quoted from two independent dwarf2json ground
+    truths -- ``linux-6.14.0-37-generic-x86-64-vm.json`` (dwarf2json 0.9.0) and
+    ``Ubuntu22.04.6.5.0-41-generic.json`` (0.7.0) -- which agree byte for byte.
+    Before this table carried them, `ISFGenerator._symbol_type` fell through to
+    ``void`` for all nine and every consumer that dereferences one saw a
+    ``Void`` object.
+    """
+
+    _KSYMTAB = {
+        "kind": "array",
+        "count": 0,
+        "subtype": {"kind": "struct", "name": "kernel_symbol"},
+    }
+    _LINKER_CHAR_ARRAY = {
+        "kind": "array",
+        "count": 0,
+        "subtype": {"kind": "base", "name": "char"},
+    }
+
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("__start___ksymtab", _KSYMTAB),
+            ("__stop___ksymtab", _KSYMTAB),
+            ("__start___ksymtab_gpl", _KSYMTAB),
+            ("__stop___ksymtab_gpl", _KSYMTAB),
+            ("_sinittext", _LINKER_CHAR_ARRAY),
+            ("_einittext", _LINKER_CHAR_ARRAY),
+            ("_end", _LINKER_CHAR_ARRAY),
+            ("bpf_tree", {"kind": "struct", "name": "latch_tree_root"}),
+            (
+                "kallsyms_seqs_of_names",
+                {
+                    "kind": "array",
+                    "count": 0,
+                    "subtype": {"kind": "base", "name": "unsigned char"},
+                },
+            ),
+        ],
+    )
+    def test_the_descriptor_matches_dwarf2json(
+        self, name: str, expected: dict[str, Any]
+    ) -> None:
+        assert applicable_descriptors(name) == (expected,)
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "__start___ksymtab",
+            "__stop___ksymtab",
+            "__start___ksymtab_gpl",
+            "__stop___ksymtab_gpl",
+            "_sinittext",
+            "_einittext",
+            "_end",
+            "bpf_tree",
+            "kallsyms_seqs_of_names",
+        ],
+    )
+    def test_no_spelling_carries_a_release_window(self, name: str) -> None:
+        """None of these nine declarations moved across a release.
+
+        A ``since=`` gate would only claim the symbol cannot exist below some
+        version, and that claim is false at least once: ``bpf_tree`` reads as
+        4.11 work in mainline yet appears in CentOS 7's
+        ``System.map-3.10.0-1062.el7.x86_64`` as ``ffffffff81c08a40 d
+        bpf_tree``. Absence is handled by `descriptor_resolves` dropping an
+        alternative whose target struct the profile never defined.
+        """
+        assert SYMBOL_REQUIREMENTS[name].kernel_range == ANY_RELEASE
+        assert SYMBOL_REQUIREMENTS[name].arch_scope == ANY_ARCH
+
+    @pytest.mark.parametrize(
+        ("name", "optional"),
+        [
+            ("__start___ksymtab", False),
+            ("__stop___ksymtab", False),
+            ("__start___ksymtab_gpl", False),
+            ("__stop___ksymtab_gpl", False),
+            ("_sinittext", False),
+            ("_einittext", False),
+            ("_end", False),
+            ("bpf_tree", True),
+            ("kallsyms_seqs_of_names", True),
+        ],
+    )
+    def test_only_the_two_non_universal_symbols_are_optional(
+        self, name: str, optional: bool
+    ) -> None:
+        """The seven mandatory ones are in Debian lenny's 2.6.26 System.map.
+
+        ``bpf_tree`` needs a BPF JIT and ``kallsyms_seqs_of_names`` needs 6.2,
+        so neither is universal and both are guarded instead.
+        """
+        assert SYMBOL_REQUIREMENTS[name].optional is optional
+
+    def test_no_ksymtab_row_uses_the_cpu_count_sentinel(self) -> None:
+        """``count`` is 0 because the linker sizes these, not ``NR_CPUS``."""
+        for name in ("__start___ksymtab", "__stop___ksymtab_gpl", "_end"):
+            (descriptor,) = applicable_descriptors(name)
+            assert descriptor["count"] != CPU_COUNT_SENTINEL
+
+
+class TestKallsymsPluginContract:
+    """`linux.kallsyms.Kallsyms` -- what the plugin needs, not what parity wants."""
+
+    CONTRACT = PLUGIN_CONTRACTS["linux.kallsyms.Kallsyms"]
+
+    def test_only_the_two_unguarded_lookups_are_hard_requirements(self) -> None:
+        """Everything else goes through `_get_symbol_address`, which returns None.
+
+        ``kallsyms_num_syms`` is the one name read for its *type* rather than
+        its address (``symbols/linux/kallsyms.py:68``), and ``modules`` is
+        dereferenced with an unguarded ``object_from_symbol``
+        (``utilities/modules.py:495``).
+        """
+        assert self.CONTRACT.symbols == ("kallsyms_num_syms", "modules")
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "_stext",
+            "_etext",
+            "_sinittext",
+            "_einittext",
+            "_end",
+            "__start___ksymtab",
+            "__stop___ksymtab",
+            "bpf_tree",
+            "kallsyms_seqs_of_names",
+        ],
+    )
+    def test_the_integer_reads_are_exempt_from_the_typed_void_verdict(
+        self, name: str
+    ) -> None:
+        """A void type costs a caller that only takes `.address` nothing.
+
+        The new descriptors these names carry in `SYMBOL_REQUIREMENTS` exist
+        for dwarf2json parity, and parity is not this contract's job to
+        enforce -- the generator tests hold it instead.
+        """
+        assert name in self.CONTRACT.address_only_symbols
+
+    @pytest.mark.parametrize(
+        "name", ["kallsyms_num_syms", "modules", "ftrace_mod_maps", "bpf_kallsyms"]
+    )
+    def test_the_dereferenced_symbols_are_not_exempt(self, name: str) -> None:
+        """These four are built into objects, so a void type really does break them."""
+        assert name not in self.CONTRACT.address_only_symbols
+
+    @pytest.mark.parametrize(
+        "name",
+        ["__start___ksymtab_gpl", "__stop___ksymtab_gpl", "gpl_syms", "num_gpl_syms"],
+    )
+    def test_the_gpl_export_table_is_never_named(self, name: str) -> None:
+        """`_is_symbol_exported` searches the plain ksymtab only.
+
+        No occurrence of either GPL bound or either GPL module field exists in
+        ``symbols/linux/kallsyms.py``. The four symbols are typed in
+        `SYMBOL_REQUIREMENTS` all the same, because dwarf2json emits them.
+        """
+        module_members = {
+            requirement.name
+            for entry in self.CONTRACT.types
+            if entry.name == "module"
+            for requirement in entry.members
+        }
+        assert name not in self.CONTRACT.all_symbol_names
+        assert name not in module_members
+
+    def test_the_elf_symbol_types_come_from_volatility_not_the_profile(self) -> None:
+        """``IntermediateSymbolTable.create(..., "linux", "elf", ...)`` builds them.
+
+        Requiring `elf64_sym` of the kernel profile would bill it for a type
+        Volatility resolves against its own bundled table.
+        """
+        declared = {entry.name for entry in self.CONTRACT.types}
+        assert "elf64_sym" not in declared
+        assert "Elf64_Sym" not in declared
+
+    def test_no_enumeration_is_resolved(self) -> None:
+        """`mod_mem_type` is reached only through module-geometry helpers.
+
+        This plugin derives module bounds from ELF symbols instead, so no
+        `get_enumeration` call is on any path it takes.
+        """
+        assert self.CONTRACT.enums == ()
+
+    def test_the_module_bounds_group_is_optional_here(self) -> None:
+        """`KASConfig` stores whichever answer exists and tolerates neither."""
+        assert self.CONTRACT.optional_symbol_alternatives == (
+            (frozenset({"mod_tree"}), frozenset({"module_addr_min", "module_addr_max"})),
+        )
+        assert self.CONTRACT.symbol_alternatives == ()
+
+    def test_kernel_symbol_declares_both_layouts_of_each_field(self) -> None:
+        """4.19's PREL32 rework renamed the pair; the extension probes for both."""
+        (kernel_symbol,) = [e for e in self.CONTRACT.types if e.name == "kernel_symbol"]
+        spellings = {requirement.alternatives for requirement in kernel_symbol.members}
+        assert spellings == {("value_offset", "value"), ("name_offset", "name")}

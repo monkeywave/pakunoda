@@ -396,3 +396,76 @@ class TestNoSyntheticFormReachesTheOutput:
         """The contract's own guarantee, independent of the emitter: a caller
         that supplies no resolver gets no shape back."""
         assert resolve_symbol_type("tk_core", release=(6, 12)) is None
+
+
+class TestKallsymsMachineryRegression:
+    """The nine symbols Volatility's kallsyms machinery reads, once typed.
+
+    Same guard as `TestModTreeRegression`, one layer wider: five of the nine
+    point at a struct the profile may not define, so they have to degrade to
+    void on their own rather than emitting a reference nothing can resolve.
+    """
+
+    _KSYMTAB_NAMES = (
+        "__start___ksymtab",
+        "__stop___ksymtab",
+        "__start___ksymtab_gpl",
+        "__stop___ksymtab_gpl",
+    )
+
+    @staticmethod
+    def _table_with_structs() -> BTFTypeTable:
+        return _table(
+            ("kernel_symbol", ["value_offset", "name_offset", "namespace_offset"]),
+            ("latch_tree_root", ["tree"]),
+        )
+
+    @pytest.mark.parametrize("name", _KSYMTAB_NAMES)
+    def test_a_ksymtab_bound_is_an_array_of_kernel_symbol(self, name: str) -> None:
+        assert _symbol_type(self._table_with_structs(), name) == {
+            "kind": "array",
+            "count": 0,
+            "subtype": {"kind": "struct", "name": "kernel_symbol"},
+        }
+
+    @pytest.mark.parametrize("name", _KSYMTAB_NAMES)
+    def test_a_ksymtab_bound_stays_void_when_the_struct_is_absent(
+        self, name: str
+    ) -> None:
+        """A profile with no `kernel_symbol` cannot resolve the reference."""
+        assert _symbol_type(_table(), name) == VOID
+
+    def test_bpf_tree_is_typed_when_the_profile_defines_the_struct(self) -> None:
+        assert _symbol_type(self._table_with_structs(), "bpf_tree") == {
+            "kind": "struct",
+            "name": "latch_tree_root",
+        }
+
+    def test_bpf_tree_stays_void_when_the_struct_is_absent(self) -> None:
+        """A kernel built without a BPF JIT has no `latch_tree_root` either."""
+        assert _symbol_type(_table(), "bpf_tree") == VOID
+
+    @pytest.mark.parametrize(
+        ("name", "element"),
+        [
+            ("_sinittext", "char"),
+            ("_einittext", "char"),
+            ("_end", "char"),
+            ("kallsyms_seqs_of_names", "unsigned char"),
+        ],
+    )
+    def test_the_base_typed_four_never_need_a_struct(
+        self, name: str, element: str
+    ) -> None:
+        """These four point at base types, which every profile synthesises.
+
+        So unlike the five above they are non-void on an empty type table, and
+        a BTF blob that happens to define `kernel_symbol` changes nothing.
+        """
+        expected = {
+            "kind": "array",
+            "count": 0,
+            "subtype": {"kind": "base", "name": element},
+        }
+        assert _symbol_type(_table(), name) == expected
+        assert _symbol_type(self._table_with_structs(), name) == expected

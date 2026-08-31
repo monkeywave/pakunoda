@@ -12,7 +12,7 @@ move happened because a flat ``name -> descriptor`` dict cannot state the two
 facts the ground-truth corpus insists on -- that ``vmemmap_base`` is a
 ``long unsigned int`` on x86_64 and a pointer on aarch64, and that
 ``kallsyms_num_syms`` narrowed from ``long unsigned int`` to ``unsigned int``
-at 5.10 -- so every scoped alternative had to be dropped on the floor to fit
+at 4.20 (`80ffbaa5b1bd`) -- so every scoped alternative had to be dropped on the floor to fit
 here. A caller that *does* know the release and architecture should call
 `core.vol3_contract.resolve_symbol_type` instead and get the right spelling.
 

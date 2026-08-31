@@ -23,6 +23,7 @@ import pakunoda.profile_selector as _ps
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.profile_selector import (
+    no_kallsyms,
     PROFILE_SELECTION_TIER_KEY,
     SELECTION_TIER_CLOSEST_VERSION,
     SELECTION_TIER_EXACT_BANNER,
@@ -173,7 +174,7 @@ class TestFallbackRecordsTheTier:
             ),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
-                return_value=({}, 0),
+                return_value=no_kallsyms(),
             ),
         ):
             assert no_btf_fallback(
@@ -212,7 +213,7 @@ class TestFallbackRecordsTheTier:
             ),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
-                return_value=({}, 0),
+                return_value=no_kallsyms(),
             ),
         ):
             assert no_btf_fallback(
@@ -237,7 +238,7 @@ class TestBestEffortTier:
             ),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
-                return_value=({}, 0),
+                return_value=no_kallsyms(),
             ),
         ):
             assert no_btf_best_effort_fallback(
@@ -262,7 +263,7 @@ class TestBestEffortTier:
             ),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
-                return_value=({}, 0),
+                return_value=no_kallsyms(),
             ),
         ):
             no_btf_best_effort_fallback(

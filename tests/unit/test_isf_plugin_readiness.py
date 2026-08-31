@@ -13,10 +13,11 @@ baseline profile it starts from is generated from the contracts themselves, so
 the *interesting* half of the test is the defects: each is introduced alone in
 `TestEachDefectAlone` to show which plugins it, and only it, takes down.
 
-`TestTheMeasuredProfile` is the same claim from the other end. A later run of
-the whole plugin set against a repaired profile for the same class of kernel
-(Debian 6.12.48 x86_64) had all 31 plugins execute cleanly, so the report must
-find nothing broken in it. It reads that profile, distilled to the parts the
+`TestTheMeasuredProfile` is the same claim from the other end. A 57-plugin
+Volatility sweep against a repaired profile for the same class of kernel
+(Debian 6.12.48+deb13-amd64) measured 55 OK, 0 FAIL and 2 MISSING -- the two
+being modules that build does not ship -- so the report must find nothing
+broken in it. It reads that profile, distilled to the parts the
 report consults, out of ``tests/fixtures/isf/debian_6_12_readiness.json``. The
 two halves have to hold together: a checker that passed the real profile by
 having stopped checking would fail the defect tests above.
@@ -1419,11 +1420,17 @@ class TestTheJsonShape:
 # The measured profile itself
 # ---------------------------------------------------------------------------
 
-#: A Pakunoda profile reconstructed from a real Debian 6.12.48 x86_64 dump,
-#: distilled to the parts the report reads by
-#: ``experiments/distill_readiness_fixture.py``. All 31 Linux Volatility
-#: plugins were measured to run cleanly against the full profile this came
-#: from, so the report must find nothing broken in it.
+#: A Pakunoda profile reconstructed from a real Debian 6.12.48+deb13-amd64
+#: dump, distilled to the parts the report reads by
+#: ``experiments/distill_readiness_fixture.py``. A 57-plugin Volatility sweep
+#: against that dump measured 55 OK, 0 FAIL and 2 MISSING -- the two are
+#: modules the targeted Volatility build does not ship, not failures -- so the
+#: report must find nothing broken in it.
+#:
+#: Re-distilled 2026-08-31 from a Pakunoda 0.6.0 reconstruction of the same
+#: kernel build, replacing a 0.5.0 one that is no longer on disk. The change is
+#: purely additive: sixteen symbols and five types the older run did not
+#: recover, none removed, same ``linux_banner``.
 MEASURED_PROFILE_PATH = (
     Path(__file__).parent.parent / "fixtures" / "isf" / "debian_6_12_readiness.json"
 )
@@ -1478,7 +1485,14 @@ class TestTheTargetedVolatilityBuild:
         and takes the whole symbol table with it; 2.28.2 calls
         `optional_set_type_class`, which returns False and carries on. A report
         that gave one answer would be wrong for one of the two readers.
+
+        The measured profile carries ``module_sect_attr``, so the absence is
+        introduced here rather than found -- this file's mutate-then-check
+        idiom. A profile that already lacked it would make the two verdicts
+        look like a property of the fixture instead of a property of the build.
         """
+        del measured_profile["user_types"]["module_sect_attr"]
+
         degraded = self._gate(measured_profile, build=VOL_STOCK_DEVELOP)
         broken = self._gate(measured_profile, build=VOL_PIP)
 
@@ -1489,7 +1503,14 @@ class TestTheTargetedVolatilityBuild:
     def test_the_arm64_fork_never_asks_for_the_type_at_all(
         self, measured_profile: dict[str, Any]
     ) -> None:
-        """Absent from that fork's gate, so its absence cannot be a finding."""
+        """Absent from that fork's gate, so its absence cannot be a finding.
+
+        The type is removed first for the same reason as the test above: with
+        it present every build answers READY, and the claim being made here is
+        specifically that this fork does not ask.
+        """
+        del measured_profile["user_types"]["module_sect_attr"]
+
         gate = self._gate(measured_profile, build=VOL_ARM64_FORK)
 
         assert gate.verdict is Verdict.READY
@@ -1505,7 +1526,7 @@ class TestTheTargetedVolatilityBuild:
 
 
 class TestTheMeasuredProfile:
-    """The acceptance case: a profile 31 of 31 plugins were measured to run."""
+    """The acceptance case: a profile a 57-plugin sweep measured 0 FAIL on."""
 
     def test_nothing_is_broken(self, measured_profile: dict[str, Any]) -> None:
         """Zero BROKEN, because zero plugins failed on the real dump."""
@@ -1514,27 +1535,28 @@ class TestTheMeasuredProfile:
         assert [r.plugin for r in reports if r.verdict is Verdict.BROKEN] == []
         assert len(reports) == len(PLUGIN_CONTRACTS)
 
-    def test_the_gate_is_degraded_only_by_a_type_the_distillation_predates(
+    def test_the_gate_is_ready_and_nothing_degrades_it(
         self, measured_profile: dict[str, Any]
     ) -> None:
-        """The one cell of this fixture that is stale, named rather than hidden.
+        """The symbol-table gate is now clean, and the fixture is why.
 
-        `core.vol3_contract`'s type-class gate learned to ask for
-        ``module_sect_attr`` after this fixture was distilled, so the fixture is
-        silent about it and the report reads that silence as absence. The
-        silence is provably a distillation artifact and not evidence: the
-        fixture's own ``module.sect_attrs`` field is typed
-        ``struct module_sect_attrs``, and
-        `generators.isf_generator._emit_vol3_type_aliases` creates the singular
-        alias unconditionally whenever the plural is present, so the full
-        profile carried both. Closing it needs a re-distillation, and the
-        Debian 6.12 ISF this came from is not on disk -- the other two fixtures
-        beside it were re-distilled and gained exactly this one key and nothing
-        else.
+        This cell used to read DEGRADED. `core.vol3_contract`'s type-class gate
+        had learned to ask for ``module_sect_attr`` after the then-current
+        fixture was distilled, the fixture was silent about it, and the report
+        correctly read that silence as absence -- an artifact of a stale
+        distillation rather than a defect in any profile.
 
-        The consequence is bounded: on 2.28.2 the lookup is
-        ``optional_set_type_class``, which swallows the absence, so the verdict
-        is DEGRADED and never BROKEN.
+        The fixture is now distilled from a Pakunoda 0.6.0 reconstruction of
+        the same kernel build, and that reconstruction recovers the type. The
+        gate did not get weaker: it still asks for ``module_sect_attr``, and
+        `TestTheTargetedVolatilityBuild` above deletes the type to show that
+        the same gate still answers DEGRADED on 2.28.2 and BROKEN on 2.27.0
+        without it.
+
+        Note that the fixture carries the singular ``module_sect_attr`` as a
+        type while ``module.sect_attrs`` still points at the plural
+        ``module_sect_attrs``: they are two different structs, the array
+        element and the array wrapper, and Volatility's gate names the element.
         """
         gate = next(
             r
@@ -1542,12 +1564,37 @@ class TestTheMeasuredProfile:
             if r.plugin == "volatility3.LinuxKernelIntermedSymbols"
         )
 
-        assert gate.verdict is Verdict.DEGRADED
-        assert [m.name for m in gate.missing] == ["module_sect_attr"]
-        assert all(m.optional for m in gate.missing)
+        assert gate.verdict is Verdict.READY
+        assert gate.missing == ()
 
+        assert "module_sect_attr" in measured_profile["user_types"]
         sect_attrs = measured_profile["user_types"]["module"]["fields"]["sect_attrs"]
         assert sect_attrs["type"]["subtype"]["name"] == "module_sect_attrs"
+
+    def test_the_compat_syscall_dispatch_is_the_6_9_spelling(
+        self, measured_profile: dict[str, Any]
+    ) -> None:
+        """`linux.check_syscall` is READY on the modern name, not the array.
+
+        Commit 1e3ad78334a6 (6.9) replaced the ``ia32_sys_call_table`` array
+        with an ``ia32_sys_call()`` switch function, so this 6.12 kernel has
+        the function and no table at all. The contract states the pair as one
+        guarded alternative group, so recovering either answers the question.
+
+        The 0.5.0 reconstruction this fixture replaced recovered neither and
+        was reported DEGRADED for a table the kernel does not contain; the
+        0.6.0 one recovers ``ia32_sys_call``. Asserting the table's *absence*
+        is what keeps this from passing on a profile that carried both.
+        """
+        assert "ia32_sys_call" in measured_profile["symbols"]
+        assert "ia32_sys_call_table" not in measured_profile["symbols"]
+
+        report = _named(
+            plugin_readiness(measured_profile), "linux.check_syscall.Check_syscall"
+        )
+
+        assert report.verdict is Verdict.READY
+        assert report.missing == ()
 
     @pytest.mark.parametrize(("type_name", "old", "current"), DRIFTED_SPELLINGS)
     def test_the_fixture_carries_the_drift_it_is_evidence_of(
@@ -1754,3 +1801,76 @@ class TestTheCentOs7Profile:
 
         assert b"Linux version 3.10.0-1160.el7" in banner
         assert b"x86_64" in banner
+
+
+# ---------------------------------------------------------------------------
+# Upstream defects: annotated, never counted
+# ---------------------------------------------------------------------------
+
+#: The plugin `core.upstream_defects` was written for.
+KALLSYMS = "linux.kallsyms.Kallsyms"
+
+
+class TestUpstreamDefectAnnotation:
+    """A Volatility bug is reported beside the verdict and never inside it.
+
+    ``linux.kallsyms.Kallsyms`` is the case that motivated
+    `core.upstream_defects`: it fails on every kernel since 4.19 for a reason
+    no ISF can fix, and it FAILed a sweep against a profile that was, for that
+    plugin, complete. The gate must keep answering "is our profile sufficient?"
+    -- so the annotation appears and the verdict stays READY.
+    """
+
+    def test_a_plugin_with_a_known_defect_is_still_ready(self) -> None:
+        report = _named(plugin_readiness(_healthy_isf()), KALLSYMS)
+
+        assert report.verdict is Verdict.READY
+        assert report.missing == ()
+
+    def test_the_defect_is_reported_alongside_the_verdict(self) -> None:
+        report = _named(plugin_readiness(_healthy_isf()), KALLSYMS)
+
+        assert {defect.issue_url for defect in report.upstream_defects} == {
+            "https://github.com/volatilityfoundation/volatility3/issues/1808",
+            None,
+        }
+
+    def test_a_plugin_with_no_known_defect_is_annotated_with_nothing(self) -> None:
+        report = _named(plugin_readiness(_healthy_isf()), "linux.lsof.Lsof")
+
+        assert report.upstream_defects == ()
+
+    def test_the_defects_do_not_change_any_verdict(self) -> None:
+        """The verdicts are exactly what they were before the registry existed."""
+        reports = plugin_readiness(_healthy_isf())
+
+        annotated = {r.plugin for r in reports if r.upstream_defects}
+        assert annotated
+        assert {r.verdict for r in reports if r.plugin in annotated} == {Verdict.READY}
+
+    def test_a_plugin_that_is_not_ready_is_annotated_all_the_same(self) -> None:
+        """The annotation does not depend on the verdict it must not influence."""
+        centos_7 = _rebanner(_healthy_isf(), CENTOS_7_BANNER)
+        report = _named(plugin_readiness(centos_7), KALLSYMS)
+
+        assert report.verdict is Verdict.DEGRADED
+        assert report.upstream_defects
+
+    def test_the_annotation_follows_the_profiles_own_kernel(self) -> None:
+        """3.10 predates PREL32, so it gets the module-window defect and not those."""
+        centos_7 = _rebanner(_healthy_isf(), CENTOS_7_BANNER)
+        report = _named(plugin_readiness(centos_7), KALLSYMS)
+
+        summaries = [d.summary for d in report.upstream_defects]
+        assert len(summaries) == 1
+        assert summaries[0].startswith("kallsyms.py:943-947")
+
+    def test_the_json_shape_carries_the_evidence_class(self) -> None:
+        report = _named(plugin_readiness(_healthy_isf()), KALLSYMS)
+
+        rendered = report.as_dict()["upstream_defects"]
+        assert [entry["evidence"] for entry in rendered] == [
+            "ground-truth-run",
+            "ground-truth-run",
+            "source-read",
+        ]

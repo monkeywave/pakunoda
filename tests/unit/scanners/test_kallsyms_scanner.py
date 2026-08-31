@@ -21,6 +21,8 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.kallsyms_scanner import (
+    ANCHOR_PHYS_KEY,
+    DECODED_ENTRIES_KEY,
     _EMIT_SYMBOL_TYPES,
     _GLOBAL_SYMBOL_TYPES,
     _MIN_KERNEL_NUM_SYMBOLS,
@@ -29,7 +31,9 @@ from pakunoda.scanners.kallsyms_scanner import (
     _SLOW_PATH_STEP_BYTES,
     DecodedTable,
     KallsymsScanner,
+    MarkersReading,
     ResolvedBase,
+    TableAnchors,
     _emit_decoded_symbols,
     _has_kernel_sized_kallsyms,
     _replaces_duplicate,
@@ -179,9 +183,9 @@ class TestCountMarkersWithAlignmentGap:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
                 token_table_phys = 20_000
-                count = scanner._count_markers(dump, token_table_phys, "<")
-            assert count == 200
-            assert scanner._last_markers_gap == 0
+                markers = scanner._count_markers(dump, token_table_phys, "<")
+            assert markers.count == 200
+            assert markers.gap == 0
         finally:
             path.unlink()
 
@@ -192,9 +196,9 @@ class TestCountMarkersWithAlignmentGap:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
                 token_table_phys = 20_000
-                count = scanner._count_markers(dump, token_table_phys, "<")
-            assert count == 150
-            assert scanner._last_markers_gap == 9
+                markers = scanner._count_markers(dump, token_table_phys, "<")
+            assert markers.count == 150
+            assert markers.gap == 9
         finally:
             path.unlink()
 
@@ -232,10 +236,10 @@ class TestCountMarkersWithAlignmentGap:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                cnt = scanner._count_markers(dump, token_table_phys, "<")
-                assert cnt == n_markers
+                markers = scanner._count_markers(dump, token_table_phys, "<")
+                assert markers.count == n_markers
                 cands = scanner._compute_num_syms_candidates(
-                    dump, token_table_phys, cnt, "<"
+                    dump, token_table_phys, markers, "<"
                 )
             # The search window should include our num_syms value exactly once.
             vals = [ns for ns, _ in cands]
@@ -370,7 +374,9 @@ class TestReadAddressTableRelativeBase:
 
         scanner = KallsymsScanner()
         resolved = _addresses(
-            scanner._read_address_table(buf, nso, len(offsets), X86_64Arch())
+            scanner._read_address_table(
+                buf, nso, len(offsets), X86_64Arch(), data_phys=0,
+            )
         )
 
         assert resolved is not None
@@ -398,7 +404,9 @@ class TestReadAddressTableRelativeBase:
 
         scanner = KallsymsScanner()
         resolved = _addresses(
-            scanner._read_address_table(buf, nso, len(offsets), X86_64Arch())
+            scanner._read_address_table(
+                buf, nso, len(offsets), X86_64Arch(), data_phys=0,
+            )
         )
 
         assert resolved is not None
@@ -418,7 +426,7 @@ class TestReadAddressTableRelativeBase:
         buf, nso = self._build_table(offsets, bad_rb, num_syms=32)
 
         scanner = KallsymsScanner()
-        resolved = _addresses(scanner._read_address_table(buf, nso, 32, X86_64Arch()))
+        resolved = _addresses(scanner._read_address_table(buf, nso, 32, X86_64Arch(), data_phys=0))
 
         # Relative branch should reject bad_rb, and no absolute table is
         # packed into `buf`, so result is None — NOT a list of raw offsets.
@@ -434,7 +442,9 @@ class TestReadAddressTableRelativeBase:
 
         scanner = KallsymsScanner()
         resolved = _addresses(
-            scanner._read_address_table(buf, nso, len(offsets), X86_64Arch())
+            scanner._read_address_table(
+                buf, nso, len(offsets), X86_64Arch(), data_phys=0,
+            )
         )
 
         assert resolved is not None
@@ -985,7 +995,7 @@ class TestBackwardTableBaseGate:
     def test_accepts_a_stored_base_that_is_a_known_link_base(self) -> None:
         buf, nso = self._build_table(POST_6_6_BASE)
         scanner = KallsymsScanner()
-        reading = scanner._read_address_table(buf, nso, 32, AArch64Arch())
+        reading = scanner._read_address_table(buf, nso, 32, AArch64Arch(), data_phys=0)
         assert reading is not None
         resolved, base = reading
         assert resolved[0] == POST_6_6_BASE
@@ -997,17 +1007,176 @@ class TestBackwardTableBaseGate:
         """A linear-map address passes the kernel-VA test and is still wrong."""
         buf, nso = self._build_table(0xFFFF_0000_C4C3_0000)
         scanner = KallsymsScanner()
-        assert scanner._read_address_table(buf, nso, 32, AArch64Arch()) is None
+        assert scanner._read_address_table(buf, nso, 32, AArch64Arch(), data_phys=0) is None
 
     def test_rejects_a_misaligned_stored_base(self) -> None:
         buf, nso = self._build_table(POST_6_6_BASE + 0x1234)
         scanner = KallsymsScanner()
-        assert scanner._read_address_table(buf, nso, 32, AArch64Arch()) is None
+        assert scanner._read_address_table(buf, nso, 32, AArch64Arch(), data_phys=0) is None
 
     def test_x86_64_stored_base_is_unaffected_by_the_gate(self) -> None:
         """Alignment that ARM64 would reject must still pass on x86_64."""
         buf, nso = self._build_table(0xFFFF_FFFF_8100_1234)
         scanner = KallsymsScanner()
-        resolved = _addresses(scanner._read_address_table(buf, nso, 32, X86_64Arch()))
+        resolved = _addresses(scanner._read_address_table(buf, nso, 32, X86_64Arch(), data_phys=0))
         assert resolved is not None
         assert resolved[0] == 0xFFFF_FFFF_8100_1234
+
+
+class TestTableAnchorsSymbolOffsets:
+    """`TableAnchors` names each located table the way the kernel does.
+
+    The decode must locate every one of these to expand a single symbol name,
+    so the offsets are already measured; publishing them is what lets a
+    profile carry `kallsyms_num_syms` on a kernel whose own
+    `scripts/kallsyms.c` refused to name it.
+    """
+
+    def test_only_located_tables_are_named(self) -> None:
+        anchors = TableAnchors(num_syms=0x10, names=0x18, token_table=0x100)
+        assert anchors.as_symbol_offsets() == {
+            "kallsyms_num_syms": 0x10,
+            "kallsyms_names": 0x18,
+            "kallsyms_token_table": 0x100,
+        }
+
+    def test_offset_zero_is_published_and_a_miss_is_not(self) -> None:
+        """None means "not measured"; 0 is a legal dump offset and must ship."""
+        anchors = TableAnchors(num_syms=0, markers=None)
+        offsets = anchors.as_symbol_offsets()
+        assert offsets == {"kallsyms_num_syms": 0}
+        assert "kallsyms_markers" not in offsets
+
+    def test_nothing_located_yields_an_empty_map(self) -> None:
+        assert TableAnchors().as_symbol_offsets() == {}
+
+
+class TestMarkersPhys:
+    """`kallsyms_markers` sits immediately below `kallsyms_token_table`.
+
+    Its element width changed at 4.20 (commit 80ffbaa5b1bd, "kallsyms: reduce
+    size by ~50%"): PTR-sized before, u32 after. `_count_markers` returns the
+    width it matched and the alignment padding it stepped over alongside the
+    count, and all three are needed for the offset to be right.
+    """
+
+    def test_u32_markers_adjacent_to_token_table(self) -> None:
+        markers = MarkersReading(count=100, gap=0, elem_size=4)
+        assert KallsymsScanner._markers_phys(0x10_0000, markers) == 0x10_0000 - 400
+
+    def test_ptr_sized_markers_on_a_pre_4_20_kernel(self) -> None:
+        markers = MarkersReading(count=100, gap=0, elem_size=8)
+        assert KallsymsScanner._markers_phys(0x10_0000, markers) == 0x10_0000 - 800
+
+    def test_alignment_padding_is_subtracted_too(self) -> None:
+        markers = MarkersReading(count=10, gap=12, elem_size=4)
+        assert KallsymsScanner._markers_phys(0x10_0000, markers) == 0x10_0000 - 12 - 40
+
+    def test_no_markers_located_reports_nothing(self) -> None:
+        assert KallsymsScanner._markers_phys(0x10_0000, MarkersReading(0)) is None
+
+    def test_a_reading_defaults_to_the_post_4_20_u32_layout(self) -> None:
+        """The defaults the stashed attributes used to supply as `getattr`
+        fallbacks are now the dataclass's, where they are visible.
+        """
+        assert MarkersReading(7) == MarkersReading(count=7, gap=0, elem_size=4)
+
+
+class TestAssembleAnchors:
+    """The address array is filed under whichever name its layout gives it."""
+
+    def _anchors(self, base: ResolvedBase) -> TableAnchors:
+        return KallsymsScanner._assemble_anchors(
+            token_table_phys=0x9000,
+            token_index_phys=0x9400,
+            markers_phys=0x8000,
+            num_syms_phys=0x1000,
+            names_phys=0x1008,
+            base=base,
+            decoded_entries=1234,
+        )
+
+    def test_relative_layout_names_kallsyms_offsets(self) -> None:
+        anchors = self._anchors(ResolvedBase(
+            0xFFFF_FFFF_8100_0000, "forward_markers_num_syms", "runtime",
+            table_phys=0x9600, relative_base_phys=0xA000,
+            table_symbol="kallsyms_offsets",
+        ))
+        assert anchors.address_table == ("kallsyms_offsets", 0x9600)
+        assert anchors.relative_base == 0xA000
+        assert anchors.as_symbol_offsets()["kallsyms_offsets"] == 0x9600
+        assert "kallsyms_addresses" not in anchors.as_symbol_offsets()
+
+    def test_absolute_layout_names_kallsyms_addresses(self) -> None:
+        """Pre-4.6 kernels have no `kallsyms_relative_base` word at all."""
+        anchors = self._anchors(ResolvedBase(
+            None, "backward_absolute_u64", "runtime",
+            table_phys=0x500, table_symbol="kallsyms_addresses",
+        ))
+        assert anchors.address_table == ("kallsyms_addresses", 0x500)
+        assert anchors.relative_base is None
+        assert anchors.as_symbol_offsets()["kallsyms_addresses"] == 0x500
+        assert "kallsyms_offsets" not in anchors.as_symbol_offsets()
+
+    def test_a_base_that_located_no_array_files_no_address_table(self) -> None:
+        """A base with no table offset names nothing, rather than naming the
+        absolute layout by default -- which is what the old `relative` flag,
+        being a bool, was forced to do.
+        """
+        anchors = self._anchors(
+            ResolvedBase(None, "backward_absolute_u64", "runtime")
+        )
+        assert anchors.address_table is None
+        offsets = anchors.as_symbol_offsets()
+        assert "kallsyms_offsets" not in offsets
+        assert "kallsyms_addresses" not in offsets
+
+    def test_an_unlocated_token_index_is_reported_as_none(self) -> None:
+        """A decode that located no index passes 0; 0 is itself a real offset."""
+        anchors = KallsymsScanner._assemble_anchors(
+            token_table_phys=0x9000, token_index_phys=0,
+            markers_phys=None, num_syms_phys=0x1000, names_phys=0x1008,
+            base=ResolvedBase(None, "backward_absolute_u64", "runtime"),
+            decoded_entries=7,
+        )
+        assert anchors.token_index is None
+        assert anchors.decoded_entries == 7
+
+
+class TestAnchorMetadata:
+    """The anchors have to reach the pipeline, which is the whole point."""
+
+    def test_metadata_carries_the_anchor_offsets_and_entry_count(self) -> None:
+        decoded = DecodedTable(
+            {"init_task": 1}, {"init_task": "D"}, None,
+            TableAnchors(
+                num_syms=0x1000, names=0x1008, token_table=0x9000,
+                decoded_entries=86_000,
+            ),
+        )
+        result = KallsymsScanner()._build_kallsyms_result(0x9000, decoded, [])
+        assert result.metadata[ANCHOR_PHYS_KEY] == {
+            "kallsyms_num_syms": 0x1000,
+            "kallsyms_names": 0x1008,
+            "kallsyms_token_table": 0x9000,
+        }
+        assert result.metadata[DECODED_ENTRIES_KEY] == 86_000
+
+    def test_decoded_entries_is_not_the_emitted_symbol_count(self) -> None:
+        """`num_symbols` counts what survived deduplication and the emit
+        filter, and is legitimately smaller than the number of entries the
+        kernel's own `kallsyms_num_syms` counts.
+        """
+        decoded = DecodedTable(
+            {"a": 1}, {"a": "T"}, None, TableAnchors(decoded_entries=99),
+        )
+        result = KallsymsScanner()._build_kallsyms_result(0x9000, decoded, [])
+        assert result.metadata["num_symbols"] == 1
+        assert result.metadata[DECODED_ENTRIES_KEY] == 99
+
+    def test_a_decode_with_no_anchors_publishes_an_empty_map(self) -> None:
+        result = KallsymsScanner()._build_kallsyms_result(
+            0x9000, DecodedTable({"a": 1}, {"a": "T"}, None), [],
+        )
+        assert result.metadata[ANCHOR_PHYS_KEY] == {}
+        assert result.metadata[DECODED_ENTRIES_KEY] == 0

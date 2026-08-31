@@ -29,8 +29,9 @@ alternatives rather than averaged into one wrong answer.
 **Why alternatives are first class.** The same question gets different answers
 on different kernels and architectures -- ``vmemmap_base`` is a
 ``long unsigned int`` on x86_64 and a ``void *`` on aarch64;
-``kallsyms_num_syms`` narrowed from ``long unsigned int`` to ``unsigned int``
-in 5.10; ``mod_tree`` replaced the ``module_addr_min``/``module_addr_max``
+``kallsyms_num_syms`` and ``kallsyms_markers`` narrowed from
+``long unsigned int`` to ``unsigned int``
+in 4.20; ``mod_tree`` replaced the ``module_addr_min``/``module_addr_max``
 pair in 4.15. A single descriptor per symbol cannot state that, and picking
 the modal spelling silently mistypes every kernel outside the mode.
 
@@ -110,7 +111,7 @@ class KernelRange:
     `core.constants.SYMBOL_RELEASE_RANGES`, which states the same kind of fact
     about symbol *existence*; this one states it about a symbol's *type*, and
     the two are separate because a symbol can outlive the spelling of its type
-    (``kallsyms_num_syms`` exists throughout and changes width at 5.10).
+    (``kallsyms_num_syms`` exists throughout and changes width at 4.20).
     """
 
     introduced: Release | None = None
@@ -242,7 +243,7 @@ class ScopedRequirement(Protocol):
         ...
 
 
-def _scope_applies(
+def scope_applies(
     kernel_range: KernelRange,
     arch_scope: frozenset[str],
     release: Release | None,
@@ -250,10 +251,11 @@ def _scope_applies(
 ) -> bool:
     """Whether a scoped entry applies to a given release and architecture.
 
-    Shared by `SymbolRequirement` and the descriptor forms so the two cannot
-    drift onto different readings of "applies". An unknown architecture
-    matches every scope, for the same fail-open reason `KernelRange.contains`
-    accepts an unknown release.
+    Shared by `SymbolRequirement`, the descriptor forms and
+    `core.upstream_defects.UpstreamDefect` so that none of them can drift onto
+    a different reading of "applies". An unknown architecture matches every
+    scope, for the same fail-open reason `KernelRange.contains` accepts an
+    unknown release.
     """
     if not kernel_range.contains(release):
         return False
@@ -282,7 +284,7 @@ class NamedDescriptor:
 
     def applies_to(self, release: Release | None, arch: str | None) -> bool:
         """Whether this spelling is the right one for *release* on *arch*."""
-        return _scope_applies(self.kernel_range, self.arch_scope, release, arch)
+        return scope_applies(self.kernel_range, self.arch_scope, release, arch)
 
     def as_isf(self) -> dict[str, Any]:
         """A private copy of the descriptor, safe for the caller to own."""
@@ -318,7 +320,7 @@ class ShapeDescriptor:
 
     def applies_to(self, release: Release | None, arch: str | None) -> bool:
         """Whether this shape is the right one for *release* on *arch*."""
-        return _scope_applies(self.kernel_range, self.arch_scope, release, arch)
+        return scope_applies(self.kernel_range, self.arch_scope, release, arch)
 
 
 #: The two ways an answer can be spelled. Alternatives are ordered tuples of
@@ -362,7 +364,7 @@ class SymbolRequirement:
 
     def applies_to(self, release: Release | None, arch: str | None) -> bool:
         """Whether this symbol exists at all on *release* / *arch*."""
-        return _scope_applies(self.kernel_range, self.arch_scope, release, arch)
+        return scope_applies(self.kernel_range, self.arch_scope, release, arch)
 
     @property
     def default_descriptor(self) -> dict[str, Any] | None:
@@ -484,7 +486,7 @@ class MemberRequirement:
 
     def applies_to(self, release: Release | None, arch: str | None) -> bool:
         """Whether this kernel has any spelling of this field at all."""
-        return _scope_applies(self.kernel_range, self.arch_scope, release, arch)
+        return scope_applies(self.kernel_range, self.arch_scope, release, arch)
 
     def satisfied_by(self, present: Container[str]) -> bool:
         """Whether *present* carries any spelling that answers this field."""
@@ -529,7 +531,7 @@ class TypeRequirement:
 
     def applies_to(self, release: Release | None, arch: str | None) -> bool:
         """Whether this kernel has any spelling of this type at all."""
-        return _scope_applies(self.kernel_range, self.arch_scope, release, arch)
+        return scope_applies(self.kernel_range, self.arch_scope, release, arch)
 
     def asked_by(self, build: VolBuild) -> bool:
         """Whether *build* of Volatility looks this type up at all."""
@@ -561,7 +563,7 @@ class EnumRequirement:
 
     def applies_to(self, release: Release | None, arch: str | None) -> bool:
         """Whether this kernel has this enum at all."""
-        return _scope_applies(self.kernel_range, self.arch_scope, release, arch)
+        return scope_applies(self.kernel_range, self.arch_scope, release, arch)
 
 
 def member(
@@ -747,7 +749,7 @@ class PluginContract:
 
     def applies_to(self, release: Release | None, arch: str | None) -> bool:
         """Whether this plugin can exist at all on *release* / *arch*."""
-        return _scope_applies(self.kernel_range, self.arch_scope, release, arch)
+        return scope_applies(self.kernel_range, self.arch_scope, release, arch)
 
     def types_for(self, build: VolBuild = DEFAULT_VOL_BUILD) -> tuple[TypeRequirement, ...]:
         """The type requirements *build* of Volatility actually imposes.
@@ -833,6 +835,12 @@ _V4_15: Release = (4, 15)
 #: the 2-D `netns_nf.hooks[][]` into the per-family `hooks_ipv4[]` family.
 _V4_16: Release = (4, 16)
 _V4_18: Release = (4, 18)
+#: `80ffbaa5b1bd` "kallsyms: reduce size of kallsyms_markers and
+#: kallsyms_num_syms" retyped both from `unsigned long` to `unsigned int` in
+#: one commit, which is why one boundary carries both rows. Volatility states
+#: the same release in `framework/symbols/linux/kallsyms.py` and this repo's
+#: `scanners/kallsyms_anchors.py` docstring already did.
+_V4_20: Release = (4, 20)
 _V5_0: Release = (5, 0)
 #: `52782c92ac85` "kthread: save thread function" added `kthread.threadfn`,
 #: which `linux.kthreads` names in its own refusal message.
@@ -1027,6 +1035,35 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     _sym("_text", named(_array(_base("char")))),
     _sym("_etext", named(_array(_base("char")))),
     _sym("_stext", named(_array(_base("char")))),
+    # The init-text window `[_sinittext, _einittext)` is freed after boot, and
+    # `_end` closes the kernel image; all three are linker-script symbols with
+    # no C declaration, so dwarf2json types them the way it types every other
+    # linker symbol -- an unsized `char` array. Present on every kernel back to
+    # 2.6.26.
+    _sym("_sinittext", named(_array(_base("char")))),
+    _sym("_einittext", named(_array(_base("char")))),
+    _sym("_end", named(_array(_base("char")))),
+    # ---- Kernel symbol table --------------------------------------------
+    # `include/asm-generic/vmlinux.lds.h` brackets the `__ksymtab` and
+    # `__ksymtab_gpl` output sections with these four linker symbols, and both
+    # sections hold `struct kernel_symbol`, so dwarf2json emits an unsized
+    # array of that struct rather than the `char` array it gives a linker
+    # symbol with no section type. The pair count is fixed by the section
+    # bracketing, not by the release: 2.6.26 already has all four.
+    #
+    # No `since=` gate on any of them, here or on the two rows below. A gate
+    # buys nothing for a symbol whose *type* never moved -- a kernel that
+    # lacks the symbol has no symbol to type, and one that has it is typed
+    # right either way. `since=` earns its place only where the declaration
+    # itself changed across releases, as on `kallsyms_num_syms` and
+    # `kallsyms_token_table` below. Absence is already handled one layer down:
+    # `descriptor_resolves` drops an alternative whose target struct is missing
+    # from the emitted profile, so a profile without `kernel_symbol` degrades
+    # these to void on its own.
+    _sym("__start___ksymtab", named(_array(_struct("kernel_symbol")))),
+    _sym("__stop___ksymtab", named(_array(_struct("kernel_symbol")))),
+    _sym("__start___ksymtab_gpl", named(_array(_struct("kernel_symbol")))),
+    _sym("__stop___ksymtab_gpl", named(_array(_struct("kernel_symbol")))),
     # ---- Syscalls and interrupts ----------------------------------------
     _sym(
         "sys_call_table",
@@ -1138,14 +1175,25 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     # declared width, and dwarf2json says so in all 17 profiles.
     _sym("jiffies_64", named(_base("long long unsigned int"))),
     # ---- Kallsyms self-description --------------------------------------
-    # The symbol-count and marker widths narrowed to `unsigned int` one release
-    # earlier than the token table changed: 4.19 still says `long unsigned int`
-    # and 5.4 already says `unsigned int`, whereas 5.4's token table is still
+    # The symbol-count and marker widths narrowed to `unsigned int` in 4.20,
+    # well before the token table changed in 5.10: 5.4 already says
+    # `unsigned int` for the count while its token table is still
     # `unsigned char`. Two boundaries, not one.
+    #
+    # 4.20 is asserted from `80ffbaa5b1bd`, not measured. The ground-truth
+    # corpus brackets the boundary without containing it -- every profile is
+    # 4.19-or-older (`long unsigned int`) or 5.4-or-newer (`unsigned int`),
+    # and no 4.20--5.3 kernel exists in it to place the edge empirically.
+    #
+    # Getting this edge wrong is not cosmetic. Volatility's `KASConfig` sets
+    # `markers_type_size = num_syms_type_size`, and `_symbol_name_at` indexes
+    # the marker table at `(index >> 8) * markers_type_size`. Emitting
+    # `long unsigned int` for a 4.20 kernel doubles that stride, so every
+    # symbol name Volatility resolves is garbage.
     _sym(
         "kallsyms_num_syms",
-        named(_base("unsigned int"), since=_V5_0),
-        named(_base("long unsigned int"), until=_V5_0),
+        named(_base("unsigned int"), since=_V4_20),
+        named(_base("long unsigned int"), until=_V4_20),
     ),
     _sym(
         "kallsyms_token_table",
@@ -1155,16 +1203,32 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     _sym("kallsyms_token_index", named(_array(_base("short unsigned int")))),
     _sym(
         "kallsyms_markers",
-        named(_array(_base("unsigned int")), since=_V5_0),
-        named(_array(_base("long unsigned int")), until=_V5_0),
+        named(_array(_base("unsigned int")), since=_V4_20),
+        named(_array(_base("long unsigned int")), until=_V4_20),
     ),
     _sym("kallsyms_names", named(_array(_base("unsigned char")))),
     _sym("kallsyms_offsets", named(_array(_base("int"))), since=_V4_15),
     _sym("kallsyms_relative_base", named(_base("long unsigned int")), since=_V4_15),
     _sym("kallsyms_addresses", named(_array(_base("long unsigned int"))), until=_V5_10),
+    # 6.2's `60443c88f3a8` added a name-sorted index so `kallsyms_lookup_name`
+    # can binary-search instead of walking every entry. Each element is one
+    # byte of a 3-byte big-endian symbol index, which is why the declaration is
+    # a `u8` array and not a `u32` one. Left ungated for the reason stated in
+    # the kernel-symbol-table section above; `optional` because a kernel older
+    # than 6.2 simply has no such table.
+    _sym("kallsyms_seqs_of_names", named(_array(_base("unsigned char"))), optional=True),
     # ---- Everything else a plugin dereferences ---------------------------
     _sym("iomem_resource", named(_struct("resource"))),
     _sym("prog_idr", named(_struct("idr"))),
+    # The latch tree of JITed BPF images, so a JIT address can be turned back
+    # into a `bpf_prog_*` name. Mainline calls it 4.11 work (`74451e66d516`),
+    # but RHEL backported it: it is present in CentOS 7's
+    # System.map-3.10.0-1062.el7.x86_64 as `ffffffff81c08a40 d bpf_tree`. A
+    # `since=(4, 11)` gate would therefore void a symbol that demonstrably
+    # exists on this project's pre-BTF leg, which is why this row carries none
+    # -- see the kernel-symbol-table section above for the general rule.
+    # `optional` because a kernel built without a BPF JIT has no tree at all.
+    _sym("bpf_tree", named(_struct("latch_tree_root")), optional=True),
     # Volatility's IDStorage helper probes these to tell a pre-4.20 radix tree
     # from the xarray that replaced it, so `linux.ebpf` reads them on old
     # kernels. Both are RADIX_TREE_MAX_PATH-dimensioned.
@@ -1246,6 +1310,32 @@ _PRINTK_ANSWERS: AlternativeGroup = (
 _MODULE_BOUNDS_ANSWERS: AlternativeGroup = (
     frozenset({"mod_tree"}),
     frozenset({"module_addr_min", "module_addr_max"}),
+)
+
+#: Every name `KASConfig.new_from_isf` funnels through `_get_symbol_address`,
+#: which reads `.address` and never the declared type. The kallsyms contract
+#: needs the same list twice -- once as the names it looks for, once as the
+#: names whose type it must not judge -- and spelling it twice is how a name
+#: added to only the first silently becomes type-required. Composed rather than
+#: restated, exactly as the stacker's `address_only_symbols` composes
+#: `_DTB_ANSWERS`.
+_KALLSYMS_ADDRESS_ONLY: tuple[str, ...] = (
+    "kallsyms_names",
+    "kallsyms_token_table",
+    "kallsyms_token_index",
+    "kallsyms_offsets",
+    "kallsyms_relative_base",
+    "kallsyms_markers",
+    "kallsyms_addresses",
+    "kallsyms_seqs_of_names",
+    "_stext",
+    "_etext",
+    "_sinittext",
+    "_einittext",
+    "_end",
+    "__start___ksymtab",
+    "__stop___ksymtab",
+    "bpf_tree",
 )
 
 _VMAP_ANSWERS: AlternativeGroup = (
@@ -1823,6 +1913,109 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         "ModuleGatherers set to name the module each entry point belongs to, which "
         "makes the module address bounds a hard requirement and _text/_etext hard "
         "too -- the kernel-range gatherer reads them without a has_symbol guard.",
+    ),
+    # ---- Kallsyms -------------------------------------------------------
+    PluginContract(
+        plugin="linux.kallsyms.Kallsyms",
+        # `KASConfig.new_from_isf` (symbols/linux/kallsyms.py:62-101) is the
+        # only place this plugin touches the profile's symbol table, and it
+        # funnels every name but one through `_get_symbol_address` (:52-60),
+        # which returns None on `has_symbol` failure. The exception is :68,
+        # `vmlinux.get_symbol("kallsyms_num_syms").type.size` -- unguarded, and
+        # reading `.type` rather than `.address`. `modules` is the other hard
+        # one, reached through `Modules.list_modules`
+        # (utilities/modules.py:495) which calls `object_from_symbol` with no
+        # guard at all.
+        symbols=("kallsyms_num_syms", "modules"),
+        optional_symbols=(
+            *_KALLSYMS_ADDRESS_ONLY,
+            # The three list heads the ftrace and BPF passes walk. Each is
+            # built with `object_from_symbol` -- kallsyms.py:1220, :1270 and
+            # :1331 -- so unlike everything above these are dereferenced as
+            # their declared type. Volatility guards :1270 with `has_symbol`
+            # and :1331 with `except SymbolError`; :1220 is guarded only by a
+            # `has_type` pair on ftrace_mod_map/ftrace_mod_func, so a kernel
+            # carrying those types without the symbol crashes the ftrace pass.
+            "ftrace_mod_maps",
+            "ftrace_ops_trampoline_list",
+            "bpf_kallsyms",
+        ),
+        optional_symbol_alternatives=(_MODULE_BOUNDS_ANSWERS,),
+        # The module-bounds names join them as a union of their own answer
+        # group rather than as three more literals: `_get_symbol_address`
+        # reads those two the same address-only way, and a fourth spelling
+        # added to the group must carry the exemption with it.
+        address_only_symbols=frozenset(_KALLSYMS_ADDRESS_ONLY).union(
+            *_MODULE_BOUNDS_ANSWERS
+        ),
+        types=(
+            # `.size` is read unguarded at kallsyms.py:69 and becomes the
+            # stride of every exported-symbol binary search (:1088, :1134), so
+            # a wrong size does not raise -- it silently mis-reads the table.
+            # `extensions.kernel_symbol` (:3092-3121) probes `name_offset`
+            # then `name`, and `value_offset` then `value`: 4.19's PREL32
+            # rework (`7290d5809571`) replaced the absolute pair with
+            # self-relative offsets, so each field is one requirement with two
+            # spellings.
+            user_type(
+                "kernel_symbol",
+                members=(
+                    member("value_offset", "value"),
+                    member("name_offset", "name"),
+                ),
+            ),
+            user_type(
+                "module",
+                members=(
+                    "name",
+                    "list",
+                    # `_is_symbol_exported` (:755-766) bounds the module's own
+                    # ksymtab as `syms + num_syms * kernel_symbol_size`. The
+                    # GPL table is never consulted: `gpl_syms`/`num_gpl_syms`
+                    # appear nowhere in the module, and neither do the
+                    # `__start___ksymtab_gpl`/`__stop___ksymtab_gpl` bounds.
+                    "syms",
+                    "num_syms",
+                    # 4.5 moved the module's own symbol table behind a
+                    # `mod_kallsyms` pointer. `extensions.module` probes for
+                    # `kallsyms` and falls back to the flat pre-4.5 field per
+                    # property (:341-353, :356-368, :371-385), so each of the
+                    # three is one requirement with two spellings.
+                    member("kallsyms", "symtab"),
+                    member("kallsyms", "strtab"),
+                    member("kallsyms", "num_symtab"),
+                ),
+            ),
+            # 5.2 added `typetab`; before it the symbol's kind came from
+            # `Elf_Sym.st_info` instead (`extensions/__init__.py:415-422`).
+            user_type(
+                "mod_kallsyms",
+                members=("symtab", "strtab", "num_symtab", member("typetab", optional=True)),
+                optional=True,
+            ),
+            _LIST_HEAD_TYPE,
+            user_type(
+                "mod_tree_root", members=("addr_min", "addr_max", "root"), optional=True
+            ),
+            user_type("latch_tree_root", optional=True),
+            user_type("ftrace_mod_map", members=("list", "funcs", "mod"), optional=True),
+            user_type(
+                "ftrace_mod_func", members=("list", "name", "ip", "size"), optional=True
+            ),
+        ),
+        notes="This contract states what the plugin needs, not what dwarf2json parity "
+        "demands, and the two deliberately differ. Volatility reads _stext, _etext, "
+        "_sinittext, _einittext, _end, __start___ksymtab, __stop___ksymtab, bpf_tree "
+        "and the kallsyms_* data tables as bare integers -- every one of them arrives "
+        "through _get_symbol_address, which takes .address -- so a void type costs it "
+        "nothing and they are exempted here. They are still typed in "
+        "SYMBOL_REQUIREMENTS because the ground-truth profiles type them, and that "
+        "parity is enforced by the unit tests rather than by this contract. Two "
+        "entries the source contradicts a naive reading of: the GPL ksymtab bounds are "
+        "never referenced, and Elf64_Sym/Elf32_Sym are resolved against Volatility's "
+        "own bundled linux/elf table (extensions/__init__.py:223-230), not the kernel "
+        "profile, so neither appears above. No enumeration is resolved on any path "
+        "this plugin reaches.",
     ),
     # ---- Networking -----------------------------------------------------
     PluginContract(

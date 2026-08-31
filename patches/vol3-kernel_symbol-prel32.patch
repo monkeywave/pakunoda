@@ -1,0 +1,243 @@
+From 752264a1890ccf37f216f2f557aa769e4a31827b Mon Sep 17 00:00:00 2001
+From: Daniel Baier <daniel.baier@fkie.fraunhofer.de>
+Date: Mon, 31 Aug 2026 16:13:34 +0200
+Subject: [PATCH] linux: fix kernel_symbol PREL32 resolution and its downstream
+ crash
+
+Volatility's `kernel_symbol` extension cannot read a single symbol name on
+any kernel built with CONFIG_HAVE_ARCH_PREL32_RELOCATIONS=y (the default on
+x86_64 and arm64 since 4.19). Three defects stack on top of each other; the
+first two are in
+`volatility3/framework/symbols/linux/extensions/__init__.py`, the third in
+`volatility3/framework/symbols/linux/kallsyms.py`.
+
+Defect 1 - the crash. `_offset_to_ptr` computes and returns a plain Python
+`int`, but `_do_get_name` and `_do_get_namespace` hand that int to
+`utility.pointer_to_string`, whose first statement is
+
+    if not isinstance(pointer, objects.Pointer):
+        raise TypeError("pointer_to_string takes a Pointer")
+
+so every PREL32 name and namespace lookup raises `TypeError` before a byte
+of memory is read. The correct API for an integer address is the sibling
+`utility.address_to_string(context, layer_name, address, count, ...)` in
+`volatility3/framework/objects/utility.py`. The `elif has_member("name")` /
+`has_member("namespace")` branches are untouched: on pre-4.19 kernels, or
+with CONFIG_HAVE_ARCH_PREL32_RELOCATIONS=n, those members genuinely are
+`char *` and `pointer_to_string` is the right call. Each branch now calls
+its own converter instead of funnelling both through one.
+
+Defect 2 - silently wrong data, which the crash was masking. A PREL32
+offset is anchored on the *member's own* address, not on the struct base:
+
+    /* include/linux/compiler.h */
+    static inline void *offset_to_ptr(const int *off)
+    { return (void *)((unsigned long)off + *off); }
+
+    /* kernel/module/internal.h */
+    static inline const char *kernel_symbol_name(const struct kernel_symbol *sym)
+    { return offset_to_ptr(&sym->name_offset); }
+
+`struct kernel_symbol` is `{ int value_offset@0; int name_offset@4;
+int namespace_offset@8; }`, so the name resolves at
+`sym + 4 + sym->name_offset` and the namespace at
+`sym + 8 + sym->namespace_offset`. The old code used
+`self.vol.offset + off` - the struct base - for all three members.
+`value_offset` was therefore right only by accident, because its relative
+offset is 0; `name` was 4 bytes short and `namespace` 8 bytes short of the
+intended target. Fixing this without fixing defect 1 would merely trade a
+`TypeError` for plausible-looking garbage.
+
+`_offset_to_ptr` now takes the member *name* rather than an already-read
+value, so it can anchor on the member. That is sound because
+`AggregateType.__getattr__` in `volatility3/framework/objects/__init__.py`
+constructs every member with `offset=mask & (self.vol.offset +
+relative_offset)`, which makes `member.vol.offset` the absolute address of
+the member itself. The three call sites pass `"value_offset"`,
+`"name_offset"` and `"namespace_offset"`.
+
+Defect 3 - the unreachable fallback. `get_name()` catches
+`InvalidAddressException` and returns None for a symbol whose name sits in
+unreadable or paged-out memory, but nothing downstream tolerated that None.
+`KallsymsIntermediateSymbols._cmp_symbol_name` returns None when either
+name is None, and the binary search in
+`_search_kernel_symbol_object_by_name` then evaluates `result > 0`, raising
+
+    TypeError: '>' not supported between instances of 'NoneType' and 'int'
+
+so the fallback crashed the caller it was written to protect. None is not
+an ordering and cannot be squeezed into the -1/0/1 contract, so the search
+now checks for it explicitly: an unreadable pivot leaves the bisection with
+no way to make progress, and the search returns None - the same "not found"
+answer it already returns when it runs out of elements. The return
+annotations on `_cmp_symbol_name` and `_cmp_kernel_symbol_name` become
+`Optional[int]` to match what they always returned.
+
+This reproduces on any ISF, including dwarf2json-generated ground truth,
+which declares the identical three-`s32` `kernel_symbol` struct - the bug is
+in Volatility's interpretation of the struct, not in any particular symbol
+file, so a "better" ISF cannot work around it. Upstream issue
+https://github.com/volatilityfoundation/volatility3/issues/1808 reports the
+same `TypeError` from defect 1; it was closed as stale and is still present
+unfixed in 2.28.2. Defects 2 and 3 are not covered by that report.
+
+The patch applies cleanly to both v2.27.1 and v2.28.2: the `kernel_symbol`
+class body is byte-identical between the two releases, and `kallsyms.py`
+does not differ between them at all.
+
+Signed-off-by: Daniel Baier <daniel.baier@fkie.fraunhofer.de>
+---
+ .../symbols/linux/extensions/__init__.py      | 70 ++++++++++++++-----
+ .../framework/symbols/linux/kallsyms.py       | 19 +++--
+ 2 files changed, 68 insertions(+), 21 deletions(-)
+
+diff --git a/volatility3/framework/symbols/linux/extensions/__init__.py b/volatility3/framework/symbols/linux/extensions/__init__.py
+index 836810a..68c086f 100644
+--- a/volatility3/framework/symbols/linux/extensions/__init__.py
++++ b/volatility3/framework/symbols/linux/extensions/__init__.py
+@@ -3136,25 +3136,54 @@ class latch_tree_root(objects.StructType):
+ 
+ 
+ class kernel_symbol(objects.StructType):
+-    def _offset_to_ptr(self, off) -> int:
++    def _offset_to_ptr(self, member_name: str) -> int:
++        """Resolve a PREL32 self-relative member to the address it points at.
++
++        The kernel anchors the relocation on the *member's own* address, not on
++        the struct base:
++
++            static inline void *offset_to_ptr(const int *off)
++            { return (void *)((unsigned long)off + *off); }
++
++        so ``offset_to_ptr(&sym->name_offset)`` is
++        ``&sym->name_offset + sym->name_offset``. Anchoring on ``self.vol.offset``
++        is correct only for ``value_offset`` (relative offset 0) and is off by 4
++        bytes for ``name_offset`` and by 8 bytes for ``namespace_offset``.
++
++        See include/linux/compiler.h and kernel/module/internal.h.
++
++        Args:
++            member_name: Name of the ``s32`` self-relative member to resolve
++
++        Returns:
++            The absolute address the member points at
++        """
+         layer = self._context.layers[self.vol.layer_name]
+         long_mask = (1 << layer.bits_per_register) - 1
+-        return (self.vol.offset + off) & long_mask
++        member = self.member(member_name)
++        return (member.vol.offset + member) & long_mask
+ 
+     def _do_get_name(self) -> str:
+         if self.has_member("name_offset"):
+             # kernel >= 4.19 and CONFIG_HAVE_ARCH_PREL32_RELOCATIONS=y
+             # See 7290d58095712a89f845e1bca05334796dd49ed2
+-            name_offset = self._offset_to_ptr(self.name_offset)
++            # This is an s32 self-relative offset, not a pointer, so the address
++            # it resolves to has to be read with address_to_string().
++            return utility.address_to_string(
++                context=self._context,
++                layer_name=self.vol.layer_name,
++                address=self._offset_to_ptr("name_offset"),
++                count=linux_constants.KSYM_NAME_LEN,
++                errors="ignore",
++            )
+         elif self.has_member("name"):
+             # kernel < 4.19 or CONFIG_HAVE_ARCH_PREL32_RELOCATIONS=n
+-            name_offset = self.member("name")
+-        else:
+-            raise AttributeError("Unsupported kernel_symbol type implementation")
++            # Here the member really is a 'char *'.
++            return utility.pointer_to_string(
++                self.member("name"), linux_constants.KSYM_NAME_LEN, errors="ignore"
++            )
+ 
+-        return utility.pointer_to_string(
+-            name_offset, linux_constants.KSYM_NAME_LEN, errors="ignore"
+-        )
++        raise AttributeError("Unsupported kernel_symbol type implementation")
+ 
+     def get_name(self) -> Optional[str]:
+         try:
+@@ -3166,7 +3195,7 @@ class kernel_symbol(objects.StructType):
+         if self.has_member("value_offset"):
+             # kernel >= 4.19 and CONFIG_HAVE_ARCH_PREL32_RELOCATIONS=y
+             # See 7290d58095712a89f845e1bca05334796dd49ed2
+-            return self._offset_to_ptr(self.value_offset)
++            return self._offset_to_ptr("value_offset")
+         elif self.has_member("value"):
+             # kernel < 4.19 or CONFIG_HAVE_ARCH_PREL32_RELOCATIONS=n
+             return self.member("value")
+@@ -3183,16 +3212,23 @@ class kernel_symbol(objects.StructType):
+         if self.has_member("namespace_offset"):
+             # kernel >= 4.19 and CONFIG_HAVE_ARCH_PREL32_RELOCATIONS=y
+             # See 7290d58095712a89f845e1bca05334796dd49ed2
+-            namespace_offset = self._offset_to_ptr(self.namespace_offset)
++            # This is an s32 self-relative offset, not a pointer, so the address
++            # it resolves to has to be read with address_to_string().
++            return utility.address_to_string(
++                context=self._context,
++                layer_name=self.vol.layer_name,
++                address=self._offset_to_ptr("namespace_offset"),
++                count=linux_constants.KSYM_NAME_LEN,
++                errors="ignore",
++            )
+         elif self.has_member("namespace"):
+             # kernel < 4.19 or CONFIG_HAVE_ARCH_PREL32_RELOCATIONS=n
+-            namespace_offset = self.member("namespace")
+-        else:
+-            raise AttributeError("Unsupported kernel_symbol type implementation")
++            # Here the member really is a 'char *'.
++            return utility.pointer_to_string(
++                self.member("namespace"), linux_constants.KSYM_NAME_LEN, errors="ignore"
++            )
+ 
+-        return utility.pointer_to_string(
+-            namespace_offset, linux_constants.KSYM_NAME_LEN, errors="ignore"
+-        )
++        raise AttributeError("Unsupported kernel_symbol type implementation")
+ 
+     def get_namespace(self) -> Optional[str]:
+         try:
+diff --git a/volatility3/framework/symbols/linux/kallsyms.py b/volatility3/framework/symbols/linux/kallsyms.py
+index be026fc..a34106d 100644
+--- a/volatility3/framework/symbols/linux/kallsyms.py
++++ b/volatility3/framework/symbols/linux/kallsyms.py
+@@ -1097,14 +1097,20 @@ class Kallsyms(interfaces.configuration.VersionableInterface):
+         self,
+         name: str,
+         kernel_symbol: interfaces.objects.ObjectInterface,
+-    ) -> int:
++    ) -> Optional[int]:
+         return self._cmp_symbol_name(name, kernel_symbol.get_name())
+ 
+     def _cmp_symbol_name(
+         self,
+         name: str,
+-        other: str,
+-    ) -> int:
++        other: Optional[str],
++    ) -> Optional[int]:
++        """Compare two symbol names, returning None when either is unavailable.
++
++        `kernel_symbol.get_name()` returns None for a symbol whose name lives in
++        unreadable or paged-out memory. That is not an ordering, so it cannot be
++        squeezed into the -1/0/1 contract; callers must handle None explicitly.
++        """
+         if name is None or other is None:
+             return None
+         elif name == other:
+@@ -1140,7 +1146,12 @@ class Kallsyms(interfaces.configuration.VersionableInterface):
+             )
+ 
+             result = self._cmp_kernel_symbol_name(name, kernel_symbol_pivot)
+-            if result == 0:
++            if result is None:
++                # The pivot's name could not be read, so there is no ordering to
++                # steer the bisection with. Give up cleanly rather than letting
++                # the comparison below raise a TypeError on None.
++                return None
++            elif result == 0:
+                 return kernel_symbol_pivot
+             elif result > 0:
+                 base = pivot + self._kas_config.kernel_symbol_size

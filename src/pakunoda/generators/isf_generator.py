@@ -187,7 +187,7 @@ class ISFGenerator:
         It exists so symbol typing can consult `core.vol3_contract` with the
         release *and* the architecture in hand, which is what lets the
         contract's scoped alternatives apply: ``kallsyms_num_syms`` narrowed
-        at 5.10, ``idt_table`` changed element type at 5.10, and ``tk_core``
+        at 4.20, ``idt_table`` changed element type at 5.10, and ``tk_core``
         stopped being anonymous at 6.13. Parsing is delegated to
         `core.version_utils.parse_kernel_version`, the project's one version
         parser.
@@ -593,7 +593,7 @@ class ISFGenerator:
         sections, so every scoped alternative applies and it hands back the
         first spelling this profile can actually satisfy -- rather than the
         one flat corpus-head spelling, which mistypes ``kallsyms_num_syms`` on
-        anything below 5.10 and cannot name ``tk_core`` at all.
+        anything below 4.20 and cannot name ``tk_core`` at all.
 
         Names of symbols the contract had an applicable answer for and could
         not satisfy are appended to ``unresolvable`` for a single aggregated

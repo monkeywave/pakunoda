@@ -58,6 +58,7 @@ from pakunoda.core.symbol_invariants import (
     find_layout_anomalies,
     omit_anomalous_symbols,
 )
+from pakunoda.core.symbol_merge import adopt_gap_symbols
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.vmcoreinfo import (
     VMCoreinfoFacts,
@@ -87,6 +88,7 @@ from pakunoda.init_task import (
     find_init_task_blind,
     synthesize_init_task_va,
 )
+from pakunoda.kallsyms_anchors import merge_kallsyms_anchors
 from pakunoda.parsers.btf.parser import BTFParser, BTFTypeTable
 from pakunoda.profile_probe import probe_profile
 from pakunoda.profile_selector import (
@@ -441,6 +443,13 @@ SYSTEM_MAP_ADOPTED_KEY = "system_map_adopted"
 #: it lives here instead.
 VMCOREINFO_PROVENANCE = "vmcoreinfo"
 
+#: The same label for the two synthesis tiers that have no recovery module of
+#: their own: the `--research` algorithms, and the pointer-following data-symbol
+#: synthesis. Both fill gaps through `_adopt_gap_symbols` like every tier below
+#: kallsyms, so both need a name for the tier log line.
+RESEARCH_PROVENANCE = "research"
+POINTER_FOLLOWING_PROVENANCE = "pointer-following"
+
 #: ``PipelineResult.metadata`` key holding ``{"provenance", "symbols"}`` for
 #: the names actually adopted from a vmcoreinfo note -- the same shape
 #: `SYSTEM_MAP_ADOPTED_KEY` records for the tier below this one, and for the
@@ -653,26 +662,11 @@ def stamp_reconstructed_provenance(isf: dict[str, Any]) -> None:
     pakunoda[PROFILE_MODE_KEY] = PROFILE_MODE_RECONSTRUCTED
 
 
-def _adopt_gap_symbols(
-    symbols: dict[str, int], available: Mapping[str, int], tier: str
-) -> list[str]:
-    """Fill gaps in *symbols* from *available*, never overriding, and say what was taken.
-
-    Every symbol-filling tier below kallsyms funnels through here, because
-    "fills gaps only" is the invariant the whole tier ordering rests on: a
-    tier that overrode an earlier one would make the profile's two halves
-    disagree invisibly. Keeping it in one place makes that invariant
-    enforceable rather than restated at each call site.
-    """
-    adopted = [name for name in available if name not in symbols]
-    for name in adopted:
-        symbols[name] = available[name]
-    if adopted:
-        logger.info(
-            "Adopted %d symbols from %s: %s",
-            len(adopted), tier, ", ".join(sorted(adopted)[:10]),
-        )
-    return adopted
+#: The gap-fill-only merge every tier below kallsyms uses. The body moved to
+#: `core.symbol_merge` when `profile_selector` needed it too -- it cannot import
+#: this module, which imports it -- and the private name is kept because six
+#: call sites and their tests spell it this way.
+_adopt_gap_symbols = adopt_gap_symbols
 
 
 def _apply_symbol_aliases(
@@ -1406,19 +1400,23 @@ class Pipeline:
                 result.research_results.extend(research_results)
                 result.timings["research"] = time.monotonic() - t0
 
-                # Merge any research-discovered symbols into symbols dict
+                # Merge any research-discovered symbols into symbols dict.
+                # Through `_adopt_gap_symbols` like every other tier below
+                # kallsyms: the gap-fill-only invariant is the one thing every
+                # tier must agree on, and a hand-rolled `not in` restates it
+                # where it cannot be enforced. The per-symbol line stays --
+                # the tier's own log names at most ten symbols and no
+                # addresses, and these are the addresses a recovery is debugged
+                # from.
                 for r in research_results:
-                    if r.discovered_symbols:
-                        for sym_name, sym_addr in r.discovered_symbols.items():
-                            if sym_name not in symbols:
-                                symbols[sym_name] = sym_addr
-                                symbol_classes[sym_name] = _research_symbol_class(
-                                    sym_name
-                                )
-                                logger.info(
-                                    "Research discovered symbol: %s = %#x",
-                                    sym_name, sym_addr,
-                                )
+                    for name in _adopt_gap_symbols(
+                        symbols, r.discovered_symbols or {}, RESEARCH_PROVENANCE
+                    ):
+                        symbol_classes[name] = _research_symbol_class(name)
+                        logger.info(
+                            "Research discovered symbol: %s = %#x",
+                            name, symbols[name],
+                        )
 
             # Synthesize init_task VA if absent from kallsyms.
             # CONFIG_KALLSYMS_ALL=n kernels lack data symbols like init_task.
@@ -1592,13 +1590,16 @@ class Pipeline:
                     for anomaly in find_base_disagreements(symbols, data_syms):
                         result.warnings.append(f"Symbol base disagreement: {anomaly}")
                         logger.warning("Symbol base disagreement: %s", anomaly)
-                    for sym_name, sym_addr in data_syms.items():
-                        if sym_name not in symbols:
-                            symbols[sym_name] = sym_addr
-                            logger.info(
-                                "Synthesized %s via pointer-following: %#x",
-                                sym_name, sym_addr,
-                            )
+                    # Same tier discipline as every other gap-filling merge;
+                    # see the research tier above for why the per-symbol line
+                    # survives the move.
+                    for name in _adopt_gap_symbols(
+                        symbols, data_syms, POINTER_FOLLOWING_PROVENANCE
+                    ):
+                        logger.info(
+                            "Synthesized %s via pointer-following: %#x",
+                            name, symbols[name],
+                        )
                     result.timings["data_symbol_synthesis"] = (
                         time.monotonic() - t0
                     )
@@ -1622,6 +1623,29 @@ class Pipeline:
                     init_task_result, arch, kaslr_shift,
                 )
                 symbols["linux_banner"] = banner_va
+
+            # Step 5.8b: publish the kallsyms tables the scan located. Placed
+            # after the banner synthesis above and not before it, because the
+            # kernel-image delta these addresses are computed with is measured
+            # against `linux_banner` -- so a dump whose kallsyms omitted the
+            # banner gains the anchors from the VA just synthesized for it.
+            # Gap-filling only: a kernel whose kallsyms does name these keeps
+            # its own answer, and the two are cross-checked where both exist.
+            #
+            # Not a recovery, despite sitting among them: the decode had to
+            # find every one of these tables to expand a single symbol name, so
+            # this publishes a measurement rather than making a new one, and it
+            # costs no further scan. It exists because `scripts/kallsyms.c`
+            # omits the whole `kallsyms_*` family from the table it generates on
+            # older kernels, which leaves `linux.kallsyms.Kallsyms` unusable on
+            # every profile built from one. A scan that found no table has
+            # nothing to publish and no metadata to read, hence the guard: a
+            # refusal that was never attempted is not worth reporting.
+            if kallsyms_results:
+                merge_kallsyms_anchors(
+                    dump, arch, kallsyms_results[0].metadata, symbols,
+                    _banner_phys(result), result,
+                )
 
             # Step 5.8c: consult a stale /boot/System.map left in the page
             # cache. This is the lowest-priority symbol-filling tier and it
@@ -2748,10 +2772,9 @@ class Pipeline:
         a last-resort leg, and a scanner that raises must degrade it to "no
         symbols" rather than abort the run that was already the fallback.
         """
-        reports: list[DeshiftReport] = []
         t0 = time.monotonic()
         try:
-            extract_and_deshift_kallsyms(
+            extraction = extract_and_deshift_kallsyms(
                 dump,
                 arch,
                 config,
@@ -2764,7 +2787,6 @@ class Pipeline:
                     if sr.scanner_name == "btf"
                 ],
                 kernel_version=result.kernel_version or "",
-                report_sink=reports,
             )
         except Exception as exc:  # noqa: BLE001 - see docstring
             result.warnings.append(f"WS8 kallsyms scan failed: {exc}")
@@ -2773,7 +2795,7 @@ class Pipeline:
         finally:
             result.timings["ws8_kallsyms"] = time.monotonic() - t0
 
-        if not reports:
+        if extraction.report is None:
             return None
         # Flag off, per `apply_report`'s own rule: this report's symbols are a
         # subset of the table `_ws8_symbol_table` hands to
@@ -2781,8 +2803,8 @@ class Pipeline:
         # there, once, and against the merged and aliased table rather than
         # this pre-merge one. An anomaly vmcoreinfo goes on to repair is then
         # not reported at all, which is the right answer.
-        apply_report(result, reports[0])
-        return reports[0]
+        apply_report(result, extraction.report)
+        return extraction.report
 
     @staticmethod
     def _ws8_kallsyms_from_scan_results(

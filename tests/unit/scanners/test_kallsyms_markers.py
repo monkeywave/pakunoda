@@ -29,6 +29,7 @@ from pakunoda.scanners.kallsyms_scanner import (
     _MAX_MARKER_DIFF,
     _MIN_MARKER_DIFF,
     KallsymsScanner,
+    MarkersReading,
 )
 
 
@@ -80,8 +81,10 @@ class TestCountMarkersReadFailures:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                count = scanner._count_markers(dump, token_table_phys=1000, endian="<")
-            assert count == 0
+                markers = scanner._count_markers(
+                    dump, token_table_phys=1000, endian="<"
+                )
+            assert markers.count == 0
         finally:
             path.unlink()
 
@@ -106,12 +109,12 @@ class TestCountMarkersPointerSizedVariant:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                count = scanner._count_markers(
+                markers = scanner._count_markers(
                     dump, token_table_phys, "<", pointer_size=8
                 )
-            assert count == n_markers
-            assert scanner._last_marker_elem_size == 8
-            assert scanner._last_markers_gap == 0
+            assert markers.count == n_markers
+            assert markers.elem_size == 8
+            assert markers.gap == 0
         finally:
             path.unlink()
 
@@ -131,8 +134,10 @@ class TestCountMarkersReadWindowSmallerThanMaxGap:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                count = scanner._count_markers(dump, token_table_phys=30, endian="<")
-            assert count == 0
+                markers = scanner._count_markers(
+                    dump, token_table_phys=30, endian="<"
+                )
+            assert markers.count == 0
         finally:
             path.unlink()
 
@@ -155,14 +160,14 @@ class TestCountMarkersPhase2ForwardScan:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                count = scanner._count_markers(
+                markers = scanner._count_markers(
                     dump, token_table_phys=total_size, endian="<"
                 )
-            assert count == n_markers
+            assert markers.count == n_markers
             expected_gap = total_size - (markers_offset + n_markers * 4)
             assert expected_gap >= 64  # confirms Phase 1 could not have found this
-            assert scanner._last_markers_gap == expected_gap
-            assert scanner._last_marker_elem_size == 4
+            assert markers.gap == expected_gap
+            assert markers.elem_size == 4
         finally:
             path.unlink()
 
@@ -192,15 +197,15 @@ class TestCountMarkersPhase2ForwardScan:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                count = scanner._count_markers(
+                markers = scanner._count_markers(
                     dump, token_table_phys=total_size, endian="<"
                 )
             # count == 55 (the real array), not 60 (what walking the
             # misaligned decoy would report) -- proves the decoy was
             # skipped for being misaligned, not merely "not found".
-            assert count == len(real_values)
+            assert markers.count == len(real_values)
             expected_gap = total_size - (real_offset + len(real_values) * 4)
-            assert scanner._last_markers_gap == expected_gap
+            assert markers.gap == expected_gap
         finally:
             path.unlink()
 
@@ -224,10 +229,10 @@ class TestCountMarkersPhase2ForwardScan:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                count = scanner._count_markers(
+                markers = scanner._count_markers(
                     dump, token_table_phys=total_size, endian="<"
                 )
-            assert count == len(decoy_values)
+            assert markers.count == len(decoy_values)
         finally:
             path.unlink()
 
@@ -277,10 +282,10 @@ class TestCountMarkersPhase2ForwardScan:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                count = scanner._count_markers(
+                markers = scanner._count_markers(
                     dump, token_table_phys=total_size, endian="<"
                 )
-            assert count == 0, reason
+            assert markers.count == 0, reason
         finally:
             path.unlink()
 
@@ -320,17 +325,23 @@ class TestComputeNumSymsCandidatesMarkersReadGuards:
         scanner = KallsymsScanner()
         dump = _SequencedDump([OSError("simulated unreadable region")])
         candidates = scanner._compute_num_syms_candidates(
-            dump, token_table_phys=100_000, markers_count=10, endian="<"  # type: ignore[arg-type]
+            dump,  # type: ignore[arg-type]
+            token_table_phys=100_000,
+            markers=MarkersReading(10),
+            endian="<",
         )
         assert candidates == []
 
     def test_markers_read_short_returns_empty(self) -> None:
         scanner = KallsymsScanner()
-        # markers_count=10 * elem_size 4 (the getattr default) = 40
-        # bytes expected; hand back 39.
+        # count 10 * elem_size 4 (MarkersReading's default) = 40 bytes
+        # expected; hand back 39.
         dump = _SequencedDump([b"\x00" * 39])
         candidates = scanner._compute_num_syms_candidates(
-            dump, token_table_phys=100_000, markers_count=10, endian="<"  # type: ignore[arg-type]
+            dump,  # type: ignore[arg-type]
+            token_table_phys=100_000,
+            markers=MarkersReading(10),
+            endian="<",
         )
         assert candidates == []
 
@@ -340,7 +351,10 @@ class TestComputeNumSymsCandidatesMarkersReadGuards:
         scanner = KallsymsScanner()
         dump = _SequencedDump([b"\x00" * 40])
         candidates = scanner._compute_num_syms_candidates(
-            dump, token_table_phys=100_000, markers_count=10, endian="<"  # type: ignore[arg-type]
+            dump,  # type: ignore[arg-type]
+            token_table_phys=100_000,
+            markers=MarkersReading(10),
+            endian="<",
         )
         assert candidates == []
 
@@ -351,7 +365,10 @@ class TestComputeNumSymsCandidatesMarkersReadGuards:
         oversized_last_marker = struct.pack("<I", 20 * 1024 * 1024)
         dump = _SequencedDump([b"\x00" * 36 + oversized_last_marker])
         candidates = scanner._compute_num_syms_candidates(
-            dump, token_table_phys=100_000, markers_count=10, endian="<"  # type: ignore[arg-type]
+            dump,  # type: ignore[arg-type]
+            token_table_phys=100_000,
+            markers=MarkersReading(10),
+            endian="<",
         )
         assert candidates == []
 
@@ -375,7 +392,10 @@ class TestComputeNumSymsCandidatesWindowReadGuards:
             [self._valid_markers_data(), OSError("simulated unreadable window")]
         )
         candidates = scanner._compute_num_syms_candidates(
-            dump, token_table_phys=100_000, markers_count=10, endian="<"  # type: ignore[arg-type]
+            dump,  # type: ignore[arg-type]
+            token_table_phys=100_000,
+            markers=MarkersReading(10),
+            endian="<",
         )
         assert candidates == []
 
@@ -392,6 +412,9 @@ class TestComputeNumSymsCandidatesWindowReadGuards:
         scanner = KallsymsScanner()
         dump = _SequencedDump([self._valid_markers_data(), b"\x01\x02\x03\x04\x05\x06"])
         candidates = scanner._compute_num_syms_candidates(
-            dump, token_table_phys=100_000, markers_count=10, endian="<"  # type: ignore[arg-type]
+            dump,  # type: ignore[arg-type]
+            token_table_phys=100_000,
+            markers=MarkersReading(10),
+            endian="<",
         )
         assert candidates == []

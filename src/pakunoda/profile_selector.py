@@ -13,17 +13,27 @@ import json
 import logging
 import lzma
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.registry import canonical_arch_name
 from pakunoda.config import PakunodaConfig
-from pakunoda.core.deshift import DeshiftReport, apply_report, deshift_and_report
+from pakunoda.core.deshift import (
+    DeshiftReport,
+    apply_report,
+    deshift_and_report,
+    format_anomaly_warnings,
+    format_drop_warnings,
+)
 from pakunoda.core.isf_descriptors import SECTION_NAMES
 from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.symbol_invariants import (
+    find_layout_anomalies,
+    omit_anomalous_symbols,
+)
 from pakunoda.core.version_utils import (
     VERSION_UNAVAILABLE,
     Release,
@@ -39,6 +49,7 @@ from pakunoda.core.vol3_contract import (
     resolve_symbol_type,
 )
 from pakunoda.init_task import find_init_task_blind
+from pakunoda.kallsyms_anchors import merge_kallsyms_anchors
 from pakunoda.profile_probe import (
     max_physical_address,
     probe_profile,
@@ -57,6 +68,46 @@ ISF_CACHE_DIR = Path.home() / ".cache/pakunoda/isf_profiles"
 # ------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class KallsymsExtraction:
+    """One kallsyms scan: what it recovered, and everything worth reporting.
+
+    One return value rather than a two-tuple plus out-parameters. The report
+    and the scan metadata are as much a result of the scan as the symbols are,
+    and the scan is far too expensive to repeat for either.
+    """
+
+    #: De-shifted symbols, in the link frame Volatility expects. Empty when the
+    #: scan found no table.
+    symbols: dict[str, int]
+    kaslr_shift: int
+    #: Base provenance and layout anomalies. None when no table was found, or
+    #: when no architecture was supplied to de-shift against -- which is what
+    #: lets a caller tell "scanned, found nothing" from "found a table with no
+    #: anomalies".
+    report: DeshiftReport | None = None
+    #: The winning `ScanResult`'s metadata. Nothing else downstream can reach
+    #: it: this function does not publish its `ScanResult` into
+    #: `result.scan_results` the way the BTF leg does, and the kallsyms table
+    #: anchors live in here.
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+
+def no_kallsyms() -> KallsymsExtraction:
+    """A fresh "found no table" result. Named so the early exits below agree.
+
+    A function rather than a module-level constant, and that is the whole
+    point: `symbols` is a mutable dict, and `_scan_live_kallsyms` hands it
+    straight to `merge_kallsyms_anchors`, which gap-fills *into* it. One shared
+    instance would let anchors resolved on one dump leak into every later
+    "no kallsyms found" result in the same process. Today that is masked --
+    an extraction with no metadata always makes the anchor resolution decline
+    -- but the masking is a property of a collaborator, not of this value, and
+    a caller holding the singleton has no way to know that.
+    """
+    return KallsymsExtraction(symbols={}, kaslr_shift=0)
+
+
 def extract_and_deshift_kallsyms(
     dump: MemoryDump,
     arch: ArchDefinition | None,
@@ -64,23 +115,13 @@ def extract_and_deshift_kallsyms(
     banner_hints: list[int],
     btf_hints: list[int] | None = None,
     kernel_version: str = "",
-    *,
-    report_sink: list[DeshiftReport] | None = None,
-) -> tuple[dict[str, int], int]:
+) -> KallsymsExtraction:
     """Extract kallsyms from dump and de-shift KASLR.
 
-    Returns (de_shifted_symbols, kaslr_shift).
-    Returns ({}, 0) if kallsyms extraction fails.
+    Returns a fresh `no_kallsyms()` when extraction fails.
 
     `kernel_version` is forwarded to the scanner, where it decides between
     architecture link bases that the address bits alone cannot separate.
-
-    `report_sink`, when given, receives the `DeshiftReport` describing base
-    provenance and layout anomalies. It is an out-parameter rather than part of
-    the return value because this function has no `PipelineResult` to write
-    warnings into, and because the two-tuple return shape is depended on by
-    callers and tests alike. `_inject_live_kallsyms` supplies the sink and
-    applies what lands in it.
     """
     ks = KallsymsScanner(
         banner_phys_hints=banner_hints,
@@ -88,26 +129,27 @@ def extract_and_deshift_kallsyms(
         kernel_version=kernel_version,
     )
     if not ks.can_run(dump, arch):
-        return {}, 0
+        return no_kallsyms()
 
     ks_results = ks.scan(dump, arch, config)
     if not ks_results:
-        return {}, 0
+        return no_kallsyms()
 
-    syms = ks_results[0].metadata.get("symbols", {})
+    scan_metadata = ks_results[0].metadata
+    syms = scan_metadata.get("symbols", {})
     if not isinstance(syms, dict) or not syms:
-        return {}, 0
+        return no_kallsyms()
 
     # De-shift KASLR: Vol3 expects base addresses. Without an architecture
     # there is no way to tell an address from a per-CPU offset, so the table is
     # passed through untouched.
     if arch is None:
-        return syms, 0
+        return KallsymsExtraction(syms, 0, metadata=scan_metadata)
 
-    report = deshift_and_report(syms, arch, ks_results[0].metadata)
-    if report_sink is not None:
-        report_sink.append(report)
-    return report.symbols, report.kaslr_shift
+    report = deshift_and_report(syms, arch, scan_metadata)
+    return KallsymsExtraction(
+        report.symbols, report.kaslr_shift, report, scan_metadata
+    )
 
 
 # ------------------------------------------------------------------
@@ -595,7 +637,7 @@ class DonorScope:
 
     `core.vol3_contract` answers a symbol-typing question differently per
     release and architecture -- ``kallsyms_num_syms`` narrowed to
-    ``unsigned int`` at 5.0, ``mem_section`` gained a pointer indirection at
+    ``unsigned int`` at 4.20, ``mem_section`` gained a pointer indirection at
     4.15, ``vmemmap_base`` is an integer on x86_64 and a pointer on aarch64.
     The answer written into a *donor's* namespace has to be scoped to the
     donor's kernel rather than the dump's: the two agree on the exact-match
@@ -697,6 +739,51 @@ def _curated_type_for_donor(
     return dict(_VOID_TYPE)
 
 
+def _check_merged_anchors(
+    result: Any,
+    arch: ArchDefinition | None,
+    symbols: dict[str, int],
+    adopted: set[str],
+) -> None:
+    """Layout-check the anchors just merged into *symbols*, and drop the convicted.
+
+    Closes the donor leg's half of the check the BTF leg already gets. There,
+    ``pipeline._check_and_omit_layout_anomalies`` runs *after* the anchor
+    merge, so an anchor whose address is not a kernel VA -- or sits in the
+    linear map, which is what an anchor derived from a wrong base looks like --
+    is convicted before it reaches the ISF. On this leg the de-shift report was
+    already spent: `apply_report(..., report_anomalies=True)` and the
+    ``report_sink`` append both run before the merge, so anchors arrived after
+    the only judgement this leg made and `_apply_live_kallsyms` wrote them out
+    unchecked.
+
+    Only the newly adopted names are judged. Everything already in *symbols*
+    was judged by `deshift_and_report` and reported by `apply_report`, and
+    re-checking it here would warn about the same anomaly twice -- the same
+    duplication ``already_reported`` exists to prevent on the BTF leg.
+    `adopt_gap_symbols` never overwrites, so the key-set difference is exactly
+    the set the merge contributed.
+
+    No ``classes`` map is passed, which makes every anchor KERNEL_IMAGE: the
+    kallsyms tables are ``.rodata`` in the static kernel image, which is the
+    class that default already names. ``physical_ranges`` is likewise omitted
+    because it bounds only the PHYSICAL class, which no anchor can be in
+    without a classes map to put it there.
+    """
+    if arch is None:
+        return
+    added = {name: symbols[name] for name in symbols.keys() - adopted}
+    anomalies = find_layout_anomalies(added, arch)
+    if not anomalies:
+        return
+    _, dropped = omit_anomalous_symbols(added, anomalies)
+    for warning in format_anomaly_warnings(anomalies) + format_drop_warnings(dropped):
+        result.warnings.append(warning)
+        logger.warning("%s", warning)
+    for anomaly in dropped:
+        del symbols[anomaly.symbol]
+
+
 def _scan_live_kallsyms(
     dump: MemoryDump,
     arch: ArchDefinition | None,
@@ -728,27 +815,38 @@ def _scan_live_kallsyms(
         sr.offset for sr in result.scan_results
         if sr.scanner_name == "linux_banner"
     ]
-    reports: list[DeshiftReport] = []
     t0 = time.monotonic()
     try:
         try:
-            syms, kaslr_shift = extract_and_deshift_kallsyms(
+            extraction = extract_and_deshift_kallsyms(
                 dump, arch, config, banner_hints,
                 kernel_version=getattr(result, "kernel_version", "") or "",
-                report_sink=reports,
             )
         except Exception as exc:
             logger.warning("Kallsyms extraction in profile path failed: %s", exc)
             return {}, 0
 
-        # This path has no later layout check of its own, so it reports the
-        # anomalies the de-shift found.
-        if reports:
-            apply_report(result, reports[0], report_anomalies=True)
+        # This path has no later layout check over *this* table, so it reports
+        # the anomalies the de-shift found. `_check_merged_anchors` below
+        # judges only what the merge adds after this point.
+        if extraction.report is not None:
+            apply_report(result, extraction.report, report_anomalies=True)
             if report_sink is not None:
-                report_sink.extend(reports)
+                report_sink.append(extraction.report)
 
-        return syms, kaslr_shift
+        # Offer the kallsyms tables the decode located. Here, and not after
+        # `_apply_live_kallsyms`: that function emits exactly `syms.keys()`
+        # and rebuilds the donor's symbol table from it, so an anchor added
+        # afterwards would be dropped on the floor. Gap-filling only, so a
+        # kernel whose kallsyms names these keeps its own answer.
+        adopted = set(extraction.symbols)
+        merge_kallsyms_anchors(
+            dump, arch, extraction.metadata, extraction.symbols,
+            _banner_phys(result), result,
+        )
+        _check_merged_anchors(result, arch, extraction.symbols, adopted)
+
+        return extraction.symbols, extraction.kaslr_shift
     finally:
         # Covers both the failure return above and the success path below it:
         # the scenario this timer exists for was a 256 s scan that FAILED and

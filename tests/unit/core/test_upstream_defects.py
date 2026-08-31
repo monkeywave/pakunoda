@@ -1,0 +1,381 @@
+"""Tests for core/upstream_defects.py -- the known-Volatility-bug registry.
+
+Four properties this file exists to hold:
+
+* the admission rule is enforced, not merely documented -- every entry names
+  the evidence its class requires, in the shape that class requires,
+* the two evidence classes stay distinguishable, so a source-read entry can
+  never be read as a reproduced one,
+* scope filtering answers for the kernel, architecture and Volatility build a
+  caller actually has, and fails open on what it does not know,
+* the stderr matcher recognises the failures we measured and nothing else.
+
+The registry's *contents* are evidence, and this suite deliberately pins the
+few facts that evidence turns on -- the PREL32 signature, the issue number, the
+patch path -- so that editing an entry to say something the measurement did not
+show breaks a test rather than passing silently.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from pakunoda.core.upstream_defects import (
+    ANY_PLUGIN,
+    UPSTREAM_DEFECTS,
+    DefectEvidence,
+    UpstreamDefect,
+    annotation_lines,
+    defects_for_plugin,
+    main,
+    match_stderr,
+)
+from pakunoda.core.vol3_contract import (
+    ANY_ARCH,
+    ANY_RELEASE,
+    ARCH_X86_64,
+    DEFAULT_VOL_BUILD,
+    PLUGIN_CONTRACTS,
+    VOL_LEGACY_CHECKOUT,
+    VOL_PIP,
+    KernelRange,
+    VolatilityRange,
+)
+
+KALLSYMS = "linux.kallsyms.Kallsyms"
+
+#: The repository root, four parents up from ``tests/unit/core/``.
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+#: The shell script that applies the in-repo patches. It spells the patch
+#: filenames a second time, so it is the other half of the drift guard below.
+PATCH_SCRIPT = REPO_ROOT / "scripts" / "apply_vol3_patches.sh"
+
+#: Applied to every test that has to hold for each entry in the table.
+EVERY_DEFECT = pytest.mark.parametrize(
+    "defect", UPSTREAM_DEFECTS, ids=lambda d: d.summary[:40]
+)
+
+#: The exact text Volatility 2.27.1 and 2.28.2 print for defect 1, taken from
+#: the run recorded in that entry's evidence note.
+PREL32_STDERR = (
+    "Volatility 3 Framework 2.28.2\n"
+    "Traceback (most recent call last):\n"
+    '  File "volatility3/framework/symbols/linux/extensions/__init__.py", '
+    "line 3151, in _do_get_name\n"
+    "TypeError: pointer_to_string takes a Pointer\n"
+)
+
+#: A failure that is ours, not Volatility's: the registry must not claim it.
+PROFILE_GAP_STDERR = (
+    "volatility3.framework.exceptions.SymbolError: Unable to find mod_tree "
+    "for type Void\n"
+)
+
+#: The unreported, unpatched defect: what the 4.11-to-5.7 BPF branch would print.
+BPF_TYPO_STDERR = "AttributeError: 'bpf_prog' object has no attribute 'get_addr_region'"
+
+
+def _only(defects: tuple[UpstreamDefect, ...]) -> UpstreamDefect:
+    """The single defect a filter was expected to leave, or a failed assertion."""
+    assert len(defects) == 1, [d.summary for d in defects]
+    return defects[0]
+
+
+def _prel32_summaries(release: tuple[int, int]) -> list[str]:
+    """The kallsyms defects that mention PREL32's own struct, at *release*."""
+    return [
+        d.summary
+        for d in defects_for_plugin(KALLSYMS, release, ARCH_X86_64)
+        if "_offset_to_ptr" in d.summary
+    ]
+
+
+def _defect(**overrides: object) -> UpstreamDefect:
+    """A well-formed entry, so a test can vary one field and nothing else."""
+    fields: dict[str, object] = {
+        "plugin": KALLSYMS,
+        "summary": "a summary",
+        "issue_url": None,
+        "vol3_range": VolatilityRange(),
+        "kernel_range": ANY_RELEASE,
+        "arch_scope": ANY_ARCH,
+        "signature": None,
+        "patch": None,
+        "evidence": DefectEvidence.SOURCE_READ,
+        "evidence_note": "not reproduced: read out of the source",
+    }
+    fields.update(overrides)
+    return UpstreamDefect(**fields)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# The admission rule
+# ---------------------------------------------------------------------------
+
+
+class TestTheAdmissionRule:
+    """A defect is admitted only on evidence, and the evidence is named.
+
+    This is the whole point of the design. Without it the table degenerates
+    into a place to file any failure nobody wants to debug, and the readiness
+    gate stops meaning anything.
+    """
+
+    @EVERY_DEFECT
+    def test_every_entry_names_its_evidence(self, defect: UpstreamDefect) -> None:
+        assert defect.evidence_note.strip()
+
+    @EVERY_DEFECT
+    def test_a_reproduced_entry_cites_a_ground_truth_profile(
+        self, defect: UpstreamDefect
+    ) -> None:
+        """The reproduction must name a dwarf2json ISF, not just assert one.
+
+        An entry claiming `GROUND_TRUTH_RUN` is claiming that no Pakunoda
+        artefact was in the run, and the note is where a reader checks that.
+        """
+        if defect.evidence is not DefectEvidence.GROUND_TRUTH_RUN:
+            pytest.skip("source-read entries make no reproduction claim")
+        assert defect.reproduced_on_ground_truth == defect.evidence_note
+        assert ".json" in defect.evidence_note or "dwarf2json" in defect.evidence_note
+
+    @EVERY_DEFECT
+    def test_a_source_read_entry_says_it_was_not_reproduced(
+        self, defect: UpstreamDefect
+    ) -> None:
+        if defect.evidence is DefectEvidence.GROUND_TRUTH_RUN:
+            pytest.skip("reproduced entries make the stronger claim")
+        assert "not reproduced" in defect.evidence_note
+        assert defect.reproduced_on_ground_truth == ""
+
+    def test_a_source_read_entry_never_reads_as_reproduced(self) -> None:
+        """The weaker class cannot be laundered into the stronger one."""
+        source_read = _defect(evidence_note="not reproduced: source inspection")
+        assert source_read.reproduced_on_ground_truth == ""
+
+    @EVERY_DEFECT
+    def test_every_entry_names_a_plugin_or_declares_itself_framework_wide(
+        self, defect: UpstreamDefect
+    ) -> None:
+        assert defect.plugin == ANY_PLUGIN or defect.plugin.startswith("linux.")
+
+    @EVERY_DEFECT
+    def test_every_named_plugin_is_one_the_contracts_know(
+        self, defect: UpstreamDefect
+    ) -> None:
+        """A defect keyed on a plugin nobody contracts for annotates nothing.
+
+        `defects_for_plugin` is reached with a `PLUGIN_CONTRACTS` key, so a
+        misspelled or renamed plugin name here is invisible: the entry simply
+        never matches, and the sweep reports our bug instead of Volatility's.
+        """
+        if defect.plugin == ANY_PLUGIN:
+            pytest.skip("a framework-wide entry names no single plugin")
+        assert defect.plugin in PLUGIN_CONTRACTS
+
+    @EVERY_DEFECT
+    def test_a_patched_entry_points_at_a_patch_that_exists(
+        self, defect: UpstreamDefect
+    ) -> None:
+        if defect.patch is None:
+            pytest.skip("this defect has no patch yet, which the entry states")
+        assert (REPO_ROOT / defect.patch).is_file()
+
+    @EVERY_DEFECT
+    def test_a_patched_entry_names_a_patch_the_apply_script_applies(
+        self, defect: UpstreamDefect
+    ) -> None:
+        """The registry and the shell script spell the patch name separately.
+
+        `upstream_defects._PREL32_PATCH` and the ``PATCHES`` array in
+        ``scripts/apply_vol3_patches.sh`` are two independent spellings of one
+        filename. Renaming the patch on one side leaves the other pointing at
+        nothing -- silently, because the script iterates its own array.
+        """
+        if defect.patch is None:
+            pytest.skip("this defect has no patch yet, which the entry states")
+        assert Path(defect.patch).name in PATCH_SCRIPT.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# What the registry says
+# ---------------------------------------------------------------------------
+
+
+class TestTheRecordedDefects:
+    """The measured facts, pinned so an edit cannot quietly contradict them."""
+
+    def test_the_prel32_crash_carries_its_upstream_issue(self) -> None:
+        crash = next(d for d in UPSTREAM_DEFECTS if d.matches(PREL32_STDERR))
+        assert crash.issue_url == (
+            "https://github.com/volatilityfoundation/volatility3/issues/1808"
+        )
+        assert crash.patch == "patches/vol3-kernel_symbol-prel32.patch"
+        assert crash.evidence is DefectEvidence.GROUND_TRUTH_RUN
+
+    def test_the_prel32_defects_start_at_4_19(self) -> None:
+        """``CONFIG_HAVE_ARCH_PREL32_RELOCATIONS`` is what gates them."""
+        assert not _prel32_summaries((4, 18))
+        assert len(_prel32_summaries((4, 19))) == 2
+
+    def test_the_pslist_entry_reproduces_on_ground_truth_without_a_mechanism(
+        self,
+    ) -> None:
+        """Admitted on the reproduction, and honest that the cause is unproven."""
+        pslist = _only(defects_for_plugin("linux.pslist.PsList", (6, 1), ARCH_X86_64))
+        assert pslist.evidence is DefectEvidence.GROUND_TRUTH_RUN
+        assert "dwarf2json" in pslist.evidence_note
+        assert "NOT part of this reproduction" in pslist.evidence_note
+
+    def test_the_unreachable_comparison_names_what_masks_it(self) -> None:
+        """SOURCE_READ here is a consequence of the table, not a shrug.
+
+        The binary search can only meet a ``None`` name once the first two
+        entries are patched, so "never executed" is provable rather than
+        merely unmeasured, and the note has to say which entries do the
+        masking.
+        """
+        stderr = (
+            "TypeError: '>' not supported between instances of 'NoneType' and 'int'"
+        )
+        defect = _only(match_stderr(stderr, KALLSYMS))
+
+        assert defect.evidence is DefectEvidence.SOURCE_READ
+        assert "unreachable today" in defect.evidence_note
+        assert defect.patch == "patches/vol3-kernel_symbol-prel32.patch"
+
+    def test_the_silent_defects_declare_no_signature(self) -> None:
+        """A defect that prints nothing must not pretend a log can find it."""
+        silent = [d for d in UPSTREAM_DEFECTS if d.signature is None]
+        assert silent
+        assert all(not d.matches(PREL32_STDERR) for d in silent)
+
+
+# ---------------------------------------------------------------------------
+# Scope
+# ---------------------------------------------------------------------------
+
+
+class TestScopeFiltering:
+    def test_a_plugin_with_no_recorded_defect_gets_none(self) -> None:
+        assert defects_for_plugin("linux.lsof.Lsof", (6, 12), ARCH_X86_64) == ()
+
+    def test_an_unknown_kernel_fails_open(self) -> None:
+        """Ignorance about the dump must not suppress a warning about Volatility."""
+        assert defects_for_plugin(KALLSYMS, None, None)
+
+    def test_an_out_of_window_kernel_is_excluded(self) -> None:
+        """3.10 predates PREL32 and the BPF branch; only the module window bites."""
+        only = _only(defects_for_plugin(KALLSYMS, (3, 10)))
+        assert "module_addr_min" in only.summary
+
+    def test_an_architecture_outside_the_scope_is_excluded(self) -> None:
+        x86_only = _defect(arch_scope=frozenset({ARCH_X86_64}))
+        assert not x86_only.applies_to(KALLSYMS, (6, 12), "aarch64")
+        assert x86_only.applies_to(KALLSYMS, (6, 12), ARCH_X86_64)
+
+    def test_a_build_outside_the_measured_window_is_excluded(self) -> None:
+        """2.27.0 is older than anything we measured, so we claim nothing about it."""
+        assert not defects_for_plugin(KALLSYMS, (6, 12), ARCH_X86_64, VOL_PIP)
+        assert defects_for_plugin(KALLSYMS, (6, 12), ARCH_X86_64, VOL_LEGACY_CHECKOUT)
+
+    def test_a_framework_wide_defect_applies_to_every_plugin(self) -> None:
+        anywhere = _defect(plugin=ANY_PLUGIN)
+        assert anywhere.applies_to("linux.pslist.PsList")
+
+    def test_a_defect_for_another_plugin_does_not_apply(self) -> None:
+        assert not _defect().applies_to("linux.pslist.PsList")
+
+
+# ---------------------------------------------------------------------------
+# The stderr matcher
+# ---------------------------------------------------------------------------
+
+
+class TestTheMatcher:
+    def test_the_measured_traceback_is_recognised(self) -> None:
+        matched = match_stderr(PREL32_STDERR, KALLSYMS)
+        assert [d.issue_url for d in matched] == [
+            "https://github.com/volatilityfoundation/volatility3/issues/1808"
+        ]
+
+    def test_a_profile_gap_is_not_claimed_as_an_upstream_bug(self) -> None:
+        assert match_stderr(PROFILE_GAP_STDERR) == ()
+
+    def test_the_wrong_plugin_does_not_claim_the_match(self) -> None:
+        assert match_stderr(PREL32_STDERR, "linux.pslist.PsList") == ()
+
+    def test_the_plugin_filter_is_optional(self) -> None:
+        assert match_stderr(PREL32_STDERR)
+
+    def test_matching_ignores_scope(self) -> None:
+        """A fingerprint that fired is evidence; the recorded window is not.
+
+        A match outside the window means the window is understated, and
+        silently dropping the match is how a registry becomes wrong quietly.
+        """
+        out_of_window = _defect(
+            kernel_range=KernelRange(removed=(3, 0)),
+            signature=r"TypeError: pointer_to_string takes a Pointer",
+        )
+        assert out_of_window.matches(PREL32_STDERR)
+
+    def test_the_bpf_typo_is_recognised_by_its_attribute_error(self) -> None:
+        assert [d.patch for d in match_stderr(BPF_TYPO_STDERR, KALLSYMS)] == [None]
+
+
+# ---------------------------------------------------------------------------
+# What a consumer renders
+# ---------------------------------------------------------------------------
+
+
+class TestAnnotationLines:
+    def test_a_reported_and_patched_defect_renders_both(self) -> None:
+        assert annotation_lines(PREL32_STDERR, KALLSYMS) == (
+            "KNOWN-UPSTREAM  #1808  fix: patches/vol3-kernel_symbol-prel32.patch",
+        )
+
+    def test_an_unmatched_failure_renders_nothing(self) -> None:
+        assert annotation_lines(PROFILE_GAP_STDERR) == ()
+
+    def test_an_unreported_unpatched_defect_says_so(self) -> None:
+        assert annotation_lines(BPF_TYPO_STDERR, KALLSYMS) == (
+            "KNOWN-UPSTREAM  unreported  fix: none yet",
+        )
+
+    def test_as_dict_carries_the_evidence_class(self) -> None:
+        rendered = _defect().as_dict()
+        assert rendered["evidence"] == DefectEvidence.SOURCE_READ.value
+        assert rendered["evidence_note"]
+
+
+class TestTheCommandLine:
+    """The sweep script's entry point. Its contract is the exit status."""
+
+    def test_a_recognised_failure_exits_zero_and_prints_the_line(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        log = tmp_path / "kallsyms.err"
+        log.write_text(PREL32_STDERR, encoding="utf-8")
+        assert main([KALLSYMS, str(log)]) == 0
+        assert "KNOWN-UPSTREAM  #1808" in capsys.readouterr().out
+
+    def test_an_unrecognised_failure_exits_one(self, tmp_path: Path) -> None:
+        log = tmp_path / "pslist.err"
+        log.write_text(PROFILE_GAP_STDERR, encoding="utf-8")
+        assert main(["linux.pslist.PsList", str(log)]) == 1
+
+    def test_a_missing_log_is_not_a_crash(self, tmp_path: Path) -> None:
+        """A defect lookup must never be able to fail the sweep that calls it."""
+        assert main([KALLSYMS, str(tmp_path / "absent.err")]) == 1
+
+    def test_wrong_arity_is_a_usage_error(self) -> None:
+        assert main([KALLSYMS]) == 2
+
+
+def test_the_default_build_is_inside_the_measured_window() -> None:
+    """The annotation must fire on the build this project actually evaluates with."""
+    assert defects_for_plugin(KALLSYMS, (6, 12), ARCH_X86_64, DEFAULT_VOL_BUILD)

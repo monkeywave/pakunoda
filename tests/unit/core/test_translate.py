@@ -20,6 +20,7 @@ from pakunoda.core.translate import (
     X86_64_START_KERNEL_MAP,
     MapRegime,
     VirtualTranslator,
+    banner_image_delta,
     translate_va_to_pa,
 )
 
@@ -766,3 +767,31 @@ class TestLegacyWrapper:
 
     def test_an_unknown_architecture_declines(self) -> None:
         assert translate_va_to_pa(0xFFFF_0000, 0xFFFF_0000, "vax") is None
+
+
+class TestBannerImageDelta:
+    """The one named producer of `VirtualTranslator.image_delta` from a banner.
+
+    Four spellings of this subtraction existed before `translate` collected
+    them, so the value of naming it is that the next caller finds it rather
+    than writing a fifth.
+    """
+
+    BANNER_PHYS = 0x0100_0000
+    BANNER_VA = X86_64_START_KERNEL_MAP + 0x0100_0000
+
+    def test_the_delta_inverts_into_the_banner_physical_address(self) -> None:
+        delta = banner_image_delta({"linux_banner": self.BANNER_VA}, self.BANNER_PHYS)
+        assert delta == X86_64_START_KERNEL_MAP
+        translator = VirtualTranslator(arch=X86_64, image_delta=delta)
+        assert translator.translate(self.BANNER_VA) == self.BANNER_PHYS
+
+    def test_a_missing_banner_symbol_declines(self) -> None:
+        assert banner_image_delta({}, self.BANNER_PHYS) is None
+
+    def test_a_missing_physical_address_declines(self) -> None:
+        assert banner_image_delta({"linux_banner": self.BANNER_VA}, None) is None
+
+    def test_a_synthesized_zero_address_declines(self) -> None:
+        """`compute_banner_va` leaves 0 behind when it finds no image copy."""
+        assert banner_image_delta({"linux_banner": 0}, self.BANNER_PHYS) is None

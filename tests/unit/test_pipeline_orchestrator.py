@@ -30,6 +30,7 @@ from pakunoda.errors import (
 )
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.profile_selector import no_kallsyms
 
 # Imported for its side effect of being built. `ResearchTypeTable` subclasses
 # `BTFTypeTable`, and WS8 imports it lazily, inside the recovery -- so the first
@@ -2536,7 +2537,7 @@ class TestWs8KallsymsWiring:
         result.scan_results.extend([_banner_result(), _btf_result()])
 
         with patch("pakunoda.pipeline.extract_and_deshift_kallsyms") as scan:
-            scan.return_value = ({}, 0)
+            scan.return_value = no_kallsyms()
             Pipeline()._ws8_symbol_table(
                 _mock_dump_context(),
                 X86_64,

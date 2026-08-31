@@ -17,6 +17,13 @@ silently:
   ``debian-12-arm64``, where Volatility then resolves one half correctly and
   reads garbage through the other.
 
+A third class asks a different question: not whether a symbol is plausible, but
+whether facts recovered by mutually ignorant producers agree. The exported-symbol
+tables give that for free -- kallsyms supplies the section bounds, BTF supplies
+``sizeof(struct kernel_symbol)``, and the span between the bounds is an exact
+multiple of the size on every kernel ever built. See the ``cross-source
+correctness`` section below.
+
 These are reported rather than raised: a profile with a suspect ``init_mm`` is
 still usable for the plugins that never read it, and refusing to emit anything
 would be a worse outcome than emitting a flagged profile.
@@ -374,4 +381,439 @@ def find_base_disagreements(
         )
         for name in sorted(primary.keys() & secondary.keys())
         if primary[name] != secondary[name]
+    )
+
+
+# --- cross-source correctness -------------------------------------------------
+#
+# Everything above asks whether a symbol is *plausible*. The checks below ask
+# whether independently recovered facts *agree*, which is a stronger question: a
+# uniform base error cancels in every one of them, and each one convicts a
+# specific producer rather than the profile as a whole.
+#
+# The ksymtab pair is the sharpest instrument available. `__start___ksymtab` and
+# `__stop___ksymtab` come from kallsyms; `sizeof(struct kernel_symbol)` comes
+# from BTF. Neither producer consults the other, yet the distance between the
+# bounds is an exact multiple of the size, because the section is an array of
+# that struct and nothing else. The layout changed once, at 4.19: before it,
+# two `unsigned long`s (16 bytes on 64-bit); after `CONFIG_HAVE_ARCH_PREL32_
+# RELOCATIONS`, three `int` relative offsets (12 bytes). Measured spans divide
+# exactly under each kernel's own size and *fail* to divide under the other's --
+# Debian 6.12's 61,656 is 5,138 x 12 but leaves 8 over 16 -- so the check
+# separates a right answer from a wrong one rather than merely accepting both.
+
+
+#: The kallsyms bound symbols that delimit an exported-symbol table, keyed by
+#: the section suffix. A kernel carries as many pairs as it has tables: two on
+#: 4.19+, but five on 3.10, which still had `__ksymtab_unused`,
+#: `__ksymtab_unused_gpl` and `__ksymtab_gpl_future`. On CentOS 7 those three
+#: are empty (`start == stop`), so they are discovered rather than enumerated.
+_KSYMTAB_START_PREFIX = "__start___ksymtab"
+_KSYMTAB_STOP_PREFIX = "__stop___ksymtab"
+
+#: Kallsyms names *every* exported-symbol slot `__ksymtab_<name>`, whatever
+#: section it lands in: `___EXPORT_SYMBOL` emits the label `__ksymtab_##sym`
+#: and varies only the section, so a GPL export is `__ksymtab_foo`, never
+#: `__ksymtab_gpl_foo`. Containment therefore has to be tested against the union
+#: of the tables. Measured, the union accounts for the names exactly -- Debian
+#: 6.12: 5,138 + 6,144 = 11,282 names, none left over.
+_KSYMTAB_SLOT_PREFIX = "__ksymtab_"
+
+
+class InvariantStatus(Enum):
+    """Whether an invariant held, failed, or had nothing to judge."""
+
+    SATISFIED = "satisfied"
+    #: The inputs contradict each other. Reported, never raised: the `list_head`
+    #: precedent is that a real crash dump can violate a real invariant, so a
+    #: violation lowers confidence in a profile without withdrawing it.
+    VIOLATED = "violated"
+    #: A required input is absent -- no bound symbol, no `kernel_symbol` size,
+    #: no text markers. Absence is not evidence of a defect and must not read as
+    #: one, in the same sense that an empty candidate tuple means "no opinion"
+    #: above.
+    NOT_APPLICABLE = "not-applicable"
+
+
+@dataclass(frozen=True)
+class InvariantResult:
+    """The verdict of one cross-source check, with the numbers it rested on."""
+
+    name: str
+    status: InvariantStatus
+    detail: str
+    anomalies: tuple[SymbolAnomaly, ...] = ()
+
+    @property
+    def is_violated(self) -> bool:
+        return self.status is InvariantStatus.VIOLATED
+
+    def __str__(self) -> str:
+        return f"{self.name}: {self.status.value}: {self.detail}"
+
+
+@dataclass(frozen=True)
+class KsymtabTable:
+    """One exported-symbol section, as delimited by its two kallsyms bounds."""
+
+    suffix: str
+    start_symbol: str
+    stop_symbol: str
+    start: int
+    stop: int
+
+    @property
+    def span(self) -> int:
+        """Bytes between the bounds. Negative when the pair is inverted.
+
+        `symbol_span` is deliberately not used here. It collapses both an empty
+        table and an inverted one to None, and those are opposite verdicts: 3.10
+        spells "no unused exports" as `start == stop`, which is satisfied, while
+        `stop < start` is a broken bound and must be reported.
+        """
+        return self.stop - self.start
+
+
+def find_ksymtab_tables(symbols: Mapping[str, int]) -> tuple[KsymtabTable, ...]:
+    """Return every `__ksymtab*` section whose two bounds are both present.
+
+    A lone bound delimits nothing, so it is dropped rather than paired with a
+    guess. Sorted by suffix so that callers and reports are deterministic.
+    """
+    tables = []
+    for name, start in _prefixed_symbols(symbols, _KSYMTAB_START_PREFIX):
+        suffix = name[len(_KSYMTAB_START_PREFIX) :]
+        stop_symbol = _KSYMTAB_STOP_PREFIX + suffix
+        stop = symbols.get(stop_symbol)
+        if stop is not None:
+            tables.append(KsymtabTable(suffix, name, stop_symbol, start, stop))
+    return tuple(tables)
+
+
+def find_unpaired_ksymtab_bounds(symbols: Mapping[str, int]) -> tuple[str, ...]:
+    """Return every bound symbol whose partner is absent, in name order.
+
+    The complement of `find_ksymtab_tables`, which drops such a bound because
+    half a pair delimits nothing. Dropping it is right; dropping it *silently*
+    is what let the missing bound be mistaken for several thousand misplaced
+    slots. `omit_anomalous_symbols` runs over a live profile and can convict
+    exactly one bound of a pair, so this is reachable on a profile whose slots
+    are all exactly where they belong.
+    """
+    starts = {name[len(_KSYMTAB_START_PREFIX) :] for name in symbols
+              if name.startswith(_KSYMTAB_START_PREFIX)}
+    stops = {name[len(_KSYMTAB_STOP_PREFIX) :] for name in symbols
+             if name.startswith(_KSYMTAB_STOP_PREFIX)}
+    return tuple(sorted(
+        [_KSYMTAB_START_PREFIX + suffix for suffix in starts - stops]
+        + [_KSYMTAB_STOP_PREFIX + suffix for suffix in stops - starts]
+    ))
+
+
+def _prefixed_symbols(
+    symbols: Mapping[str, int], prefix: str
+) -> list[tuple[str, int]]:
+    """The entries whose name starts with *prefix*, sorted by name.
+
+    Filter first, then sort. A kernel symbol table holds six figures of names
+    and every prefix here selects at most a few thousand of them, so sorting
+    the whole mapping and discarding almost all of it is work done for nothing.
+    Measured on a real 108,075-symbol profile: 10.5 ms to sort then filter
+    against 3.2 ms this way, and `check_symbol_invariants` reaches here three
+    times per profile.
+    """
+    return sorted(
+        (name, address)
+        for name, address in symbols.items()
+        if name.startswith(prefix)
+    )
+
+
+def check_ksymtab_stride(
+    symbols: Mapping[str, int], kernel_symbol_size: int | None
+) -> tuple[InvariantResult, ...]:
+    """Check each ksymtab span divides by the BTF `sizeof(struct kernel_symbol)`.
+
+    One result per table, because a kernel with an intact `__ksymtab` and a
+    damaged `__ksymtab_gpl` should say so rather than average the two.
+    """
+    if not kernel_symbol_size:
+        return (
+            _not_applicable("ksymtab-stride", "no kernel_symbol size available"),
+        )
+    tables = find_ksymtab_tables(symbols)
+    if not tables:
+        return (_not_applicable("ksymtab-stride", "no ksymtab bound pair present"),)
+    return tuple(_stride_result(table, kernel_symbol_size) for table in tables)
+
+
+def _stride_result(table: KsymtabTable, size: int) -> InvariantResult:
+    """Judge one table's span against the struct size.
+
+    An empty table is satisfied, not skipped: `start == stop` is how 3.10 spells
+    "this kernel has no unused exports", and zero divides by anything.
+    """
+    name = f"ksymtab-stride{table.suffix}"
+    if table.span < 0:
+        return _violation(name, table, f"stop precedes start by {-table.span} bytes")
+    remainder = table.span % size
+    if remainder:
+        return _violation(
+            name,
+            table,
+            f"span {table.span} is not a multiple of kernel_symbol size {size} "
+            f"(remainder {remainder})",
+        )
+    return _judgement(name, f"span {table.span} = {table.span // size} x {size}")
+
+
+def _judgement(
+    name: str, detail: str, anomalies: Sequence[SymbolAnomaly] = ()
+) -> InvariantResult:
+    """VIOLATED when something was flagged, SATISFIED when nothing was.
+
+    Every check here ends the same way -- a name, one sentence about the
+    numbers it rested on, and the anomalies it found -- and the status is a
+    function of the last of those. Stating it once leaves each check computing
+    only its detail string.
+    """
+    status = InvariantStatus.VIOLATED if anomalies else InvariantStatus.SATISFIED
+    return InvariantResult(name, status, detail, tuple(anomalies))
+
+
+def _violation(name: str, table: KsymtabTable, reason: str) -> InvariantResult:
+    """Attribute a table-level violation to its start bound, which names it."""
+    return _judgement(
+        name, reason, (SymbolAnomaly(table.start_symbol, table.start, reason),)
+    )
+
+
+def _not_applicable(name: str, reason: str) -> InvariantResult:
+    return InvariantResult(name, InvariantStatus.NOT_APPLICABLE, reason)
+
+
+def check_ksymtab_slot_symbols(
+    symbols: Mapping[str, int], kernel_symbol_size: int | None
+) -> InvariantResult:
+    """Check every `__ksymtab_<name>` sits on a slot boundary inside a table.
+
+    This is the same three sources again -- the two bounds from kallsyms and the
+    size from BTF -- cross-checked against a fourth, the several thousand
+    kallsyms entries that name the individual slots. A wrong size shows up as a
+    scattered offset histogram long before it shows up as a wrong plugin result.
+    """
+    if not kernel_symbol_size:
+        return _not_applicable("ksymtab-slots", "no kernel_symbol size available")
+    slots = _slot_symbols(symbols)
+    tables = find_ksymtab_tables(symbols)
+    if not slots or not tables:
+        return _not_applicable(
+            "ksymtab-slots", f"{len(slots)} slot symbols, {len(tables)} bound pairs"
+        )
+    undelimited = bool(find_unpaired_ksymtab_bounds(symbols))
+    anomalies = tuple(
+        anomaly
+        for name, address in slots
+        if (
+            anomaly := _slot_anomaly(
+                name, address, tables, kernel_symbol_size, undelimited
+            )
+        )
+    )
+    return _judgement(
+        "ksymtab-slots", _slot_detail(slots, tables, anomalies, undelimited), anomalies
+    )
+
+
+def _slot_detail(
+    slots: Sequence[tuple[str, int]],
+    tables: Sequence[KsymtabTable],
+    anomalies: Sequence[SymbolAnomaly],
+    undelimited: bool,
+) -> str:
+    """One sentence about what was judged, and about what deliberately was not."""
+    detail = (
+        f"{len(slots) - len(anomalies)}/{len(slots)} slot symbols aligned inside "
+        f"{len(tables)} ksymtab sections"
+    )
+    if not undelimited:
+        return detail
+    return (
+        f"{detail}; a ksymtab bound has no partner, so slots outside those "
+        f"sections were not judged"
+    )
+
+
+def _slot_symbols(symbols: Mapping[str, int]) -> list[tuple[str, int]]:
+    """The `__ksymtab_<name>` entries, excluding the `__start`/`__stop` bounds.
+
+    The bounds are spelled `__start___ksymtab*`, so the prefix test already
+    excludes them; the sort only makes reports deterministic.
+    """
+    return _prefixed_symbols(symbols, _KSYMTAB_SLOT_PREFIX)
+
+
+def _slot_anomaly(
+    name: str,
+    address: int,
+    tables: Sequence[KsymtabTable],
+    size: int,
+    undelimited: bool = False,
+) -> SymbolAnomaly | None:
+    """Flag a slot outside every table, or misaligned within the one it is in.
+
+    *undelimited* says at least one bound symbol has no partner, so
+    `find_ksymtab_tables` could not build every section this kernel has. A slot
+    outside the sections that *were* built is then unplaceable rather than
+    misplaced, and convicting it would blame the slot for the missing bound.
+    `check_ksymtab_bound_pairs` reports that as the condition it is. Alignment
+    inside a section that *was* built is still judged: that answer does not
+    depend on the bound that went missing.
+    """
+    for table in tables:
+        if table.start <= address < table.stop:
+            offset = (address - table.start) % size
+            if not offset:
+                return None
+            return SymbolAnomaly(
+                name, address, f"offset {offset} into a {size}-byte slot grid"
+            )
+    if undelimited:
+        return None
+    return SymbolAnomaly(name, address, "outside every ksymtab section")
+
+
+def check_ksymtab_bound_pairs(symbols: Mapping[str, int]) -> InvariantResult:
+    """Check every `__start___ksymtab*` bound has its `__stop___` partner.
+
+    Its own condition, because it is its own defect. A missing bound is a hole
+    in the profile -- Volatility cannot walk a section it cannot delimit -- and
+    it is not evidence against the slot symbols that section would have held.
+    """
+    unpaired = find_unpaired_ksymtab_bounds(symbols)
+    tables = find_ksymtab_tables(symbols)
+    if not unpaired and not tables:
+        return _not_applicable("ksymtab-bounds", "no ksymtab bound symbols present")
+    anomalies = tuple(
+        SymbolAnomaly(
+            name, symbols[name], "bound has no partner, so its section delimits nothing"
+        )
+        for name in unpaired
+    )
+    detail = f"{len(tables)} complete bound pairs, {len(unpaired)} unpaired bounds"
+    return _judgement("ksymtab-bounds", detail, anomalies)
+
+
+#: The kernel-text markers in link order.
+_KERNEL_TEXT_ORDER: tuple[str, ...] = (
+    "_stext",
+    "_etext",
+    "_sinittext",
+    "_einittext",
+    "_end",
+)
+
+#: The one adjacent pair that may share an address. The linker script puts
+#: rodata and data between `_etext` and `_sinittext`, so they are far apart in
+#: every measured profile, but nothing in the script forbids an empty gap.
+#: Every other edge is strict, and relations compose -- `<=` followed by `<` is
+#: `<` -- so a pair that skips a missing marker spans more than this one edge
+#: and is therefore strict, which is exactly what `!=` says.
+_NON_STRICT_EDGE: tuple[str, str] = ("_etext", "_sinittext")
+
+
+def check_kernel_text_ordering(symbols: Mapping[str, int]) -> InvariantResult:
+    """Check the kernel-image markers appear in link order.
+
+    Unlike the ksymtab checks this one has a single source, so it cannot catch a
+    uniform error. It catches the non-uniform one: a marker recovered by a
+    different path than its neighbours, which is how a profile ends up with two
+    independently based halves.
+    """
+    total = len(_KERNEL_TEXT_ORDER)
+    present = [(name, symbols[name]) for name in _KERNEL_TEXT_ORDER if name in symbols]
+    if len(present) < 2:
+        return _not_applicable(
+            "kernel-text-order", f"{len(present)} of {total} text markers present"
+        )
+    anomalies = tuple(
+        anomaly
+        for earlier, later in zip(present, present[1:])
+        if (anomaly := _ordering_anomaly(earlier, later))
+    )
+    detail = (
+        f"{len(present)} of {total} text markers present, "
+        f"{len(anomalies)} out of order"
+    )
+    return _judgement("kernel-text-order", detail, anomalies)
+
+
+def _ordering_anomaly(
+    earlier: tuple[str, int], later: tuple[str, int]
+) -> SymbolAnomaly | None:
+    """Flag one adjacent pair that sits the wrong way round."""
+    earlier_name, earlier_address = earlier
+    later_name, later_address = later
+    strict = (earlier_name, later_name) != _NON_STRICT_EDGE
+    if later_address > earlier_address or (
+        later_address == earlier_address and not strict
+    ):
+        return None
+    relation = "after" if strict else "at or after"
+    return SymbolAnomaly(
+        later_name,
+        later_address,
+        f"must lie {relation} {earlier_name} ({earlier_address:#x})",
+    )
+
+
+def check_kallsyms_num_syms(
+    stored_count: int | None, decoded_count: int | None
+) -> InvariantResult:
+    """Check the kernel's own `kallsyms_num_syms` against what was decoded.
+
+    The stored value has to be read from the dump at the `kallsyms_num_syms`
+    address, so the call site belongs where the dump is in hand -- the scanner or
+    the pipeline -- and not here, where nothing may open a dump. The comparison
+    itself is arithmetic and is kept with its three siblings so that all four
+    invariants report through one type.
+
+    A mismatch is the sharpest possible statement that the decode went wrong: an
+    off-by-one in the table walk, a stray token boundary, or a second table
+    picked up from a crash kernel all move the count and nothing else visible.
+    """
+    if stored_count is None or decoded_count is None:
+        return _not_applicable(
+            "kallsyms-num-syms",
+            f"stored={stored_count}, decoded={decoded_count}",
+        )
+    difference = decoded_count - stored_count
+    anomalies = (
+        ()
+        if not difference
+        else (
+            SymbolAnomaly(
+                "kallsyms_num_syms",
+                stored_count,
+                f"decode differs by {difference:+d}",
+            ),
+        )
+    )
+    detail = f"stored {stored_count}, decoded {decoded_count}"
+    return _judgement("kallsyms-num-syms", detail, anomalies)
+
+
+def check_symbol_invariants(
+    symbols: Mapping[str, int], kernel_symbol_size: int | None
+) -> tuple[InvariantResult, ...]:
+    """Run every invariant that a symbol table alone can answer.
+
+    `check_kallsyms_num_syms` is deliberately absent: it needs the dump, and a
+    caller that has one appends its result to this tuple.
+    """
+    return (
+        *check_ksymtab_stride(symbols, kernel_symbol_size),
+        check_ksymtab_bound_pairs(symbols),
+        check_ksymtab_slot_symbols(symbols, kernel_symbol_size),
+        check_kernel_text_ordering(symbols),
     )

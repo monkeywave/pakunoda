@@ -231,6 +231,13 @@
   }
  },
  "symbols": {
+  "__start___ksymtab": {
+   "address": 18446603338402117264,
+   "type": {
+    "kind": "base",
+    "name": "void"
+   }
+  },
   "__start___tracepoints_ptrs": {
    "address": 18446603338402080832,
    "type": {
@@ -240,6 +247,13 @@
      "kind": "base",
      "name": "int"
     }
+   }
+  },
+  "__stop___ksymtab": {
+   "address": 18446603338402194844,
+   "type": {
+    "kind": "base",
+    "name": "void"
    }
   },
   "__stop___tracepoints_ptrs": {
@@ -253,8 +267,40 @@
     }
    }
   },
+  "_einittext": {
+   "address": 18446603338410565224,
+   "type": {
+    "kind": "base",
+    "name": "void"
+   }
+  },
+  "_end": {
+   "address": 18446603338428973056,
+   "type": {
+    "kind": "base",
+    "name": "void"
+   }
+  },
   "_etext": {
    "address": 18446603338392797184,
+   "type": {
+    "count": 0,
+    "kind": "array",
+    "subtype": {
+     "kind": "base",
+     "name": "char"
+    }
+   }
+  },
+  "_sinittext": {
+   "address": 18446603338409705472,
+   "type": {
+    "kind": "base",
+    "name": "void"
+   }
+  },
+  "_stext": {
+   "address": 18446603338368745472,
    "type": {
     "count": 0,
     "kind": "array",
@@ -287,6 +333,13 @@
    "type": {
     "kind": "struct",
     "name": "list_head"
+   }
+  },
+  "bpf_tree": {
+   "address": 18446603338422315840,
+   "type": {
+    "kind": "base",
+    "name": "void"
    }
   },
   "cap_last_cap": {
@@ -367,6 +420,82 @@
    "type": {
     "kind": "struct",
     "name": "resource"
+   }
+  },
+  "kallsyms_markers": {
+   "address": 18446603338398363360,
+   "type": {
+    "count": 0,
+    "kind": "array",
+    "subtype": {
+     "kind": "base",
+     "name": "unsigned int"
+    }
+   }
+  },
+  "kallsyms_names": {
+   "address": 18446603338396330672,
+   "type": {
+    "count": 0,
+    "kind": "array",
+    "subtype": {
+     "kind": "base",
+     "name": "unsigned char"
+    }
+   }
+  },
+  "kallsyms_num_syms": {
+   "address": 18446603338396330664,
+   "type": {
+    "kind": "base",
+    "name": "unsigned int"
+   }
+  },
+  "kallsyms_offsets": {
+   "address": 18446603338398367376,
+   "type": {
+    "count": 0,
+    "kind": "array",
+    "subtype": {
+     "kind": "base",
+     "name": "int"
+    }
+   }
+  },
+  "kallsyms_relative_base": {
+   "address": 18446603338399014456,
+   "type": {
+    "kind": "base",
+    "name": "long unsigned int"
+   }
+  },
+  "kallsyms_seqs_of_names": {
+   "address": 18446603338399014464,
+   "type": {
+    "kind": "base",
+    "name": "void"
+   }
+  },
+  "kallsyms_token_index": {
+   "address": 18446603338398366864,
+   "type": {
+    "count": 0,
+    "kind": "array",
+    "subtype": {
+     "kind": "base",
+     "name": "short unsigned int"
+    }
+   }
+  },
+  "kallsyms_token_table": {
+   "address": 18446603338398365888,
+   "type": {
+    "count": 0,
+    "kind": "array",
+    "subtype": {
+     "kind": "base",
+     "name": "char"
+    }
    }
   },
   "keyboard_notifier_list": {
@@ -3440,6 +3569,101 @@
    "kind": "struct",
    "size": 48
   },
+  "ftrace_mod_func": {
+   "fields": {
+    "ip": {
+     "offset": 24,
+     "type": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    },
+    "list": {
+     "offset": 0,
+     "type": {
+      "kind": "struct",
+      "name": "list_head"
+     }
+    },
+    "name": {
+     "offset": 16,
+     "type": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "base",
+       "name": "char"
+      }
+     }
+    },
+    "size": {
+     "offset": 32,
+     "type": {
+      "kind": "base",
+      "name": "unsigned int"
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 40
+  },
+  "ftrace_mod_map": {
+   "fields": {
+    "end_addr": {
+     "offset": 48,
+     "type": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    },
+    "funcs": {
+     "offset": 56,
+     "type": {
+      "kind": "struct",
+      "name": "list_head"
+     }
+    },
+    "list": {
+     "offset": 16,
+     "type": {
+      "kind": "struct",
+      "name": "list_head"
+     }
+    },
+    "mod": {
+     "offset": 32,
+     "type": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "module"
+      }
+     }
+    },
+    "num_funcs": {
+     "offset": 72,
+     "type": {
+      "kind": "base",
+      "name": "unsigned int"
+     }
+    },
+    "rcu": {
+     "offset": 0,
+     "type": {
+      "kind": "struct",
+      "name": "callback_head"
+     }
+    },
+    "start_addr": {
+     "offset": 40,
+     "type": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 80
+  },
   "ftrace_ops": {
    "fields": {
     "direct_call": {
@@ -5029,6 +5253,33 @@
    "kind": "struct",
    "size": 8
   },
+  "kernel_symbol": {
+   "fields": {
+    "name_offset": {
+     "offset": 4,
+     "type": {
+      "kind": "base",
+      "name": "int"
+     }
+    },
+    "namespace_offset": {
+     "offset": 8,
+     "type": {
+      "kind": "base",
+      "name": "int"
+     }
+    },
+    "value_offset": {
+     "offset": 0,
+     "type": {
+      "kind": "base",
+      "name": "int"
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 12
+  },
   "kobject": {
    "fields": {
     "entry": {
@@ -5466,6 +5717,49 @@
    },
    "kind": "struct",
    "size": 104
+  },
+  "mod_kallsyms": {
+   "fields": {
+    "num_symtab": {
+     "offset": 8,
+     "type": {
+      "kind": "base",
+      "name": "unsigned int"
+     }
+    },
+    "strtab": {
+     "offset": 16,
+     "type": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "base",
+       "name": "char"
+      }
+     }
+    },
+    "symtab": {
+     "offset": 0,
+     "type": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "Elf64_Sym"
+      }
+     }
+    },
+    "typetab": {
+     "offset": 24,
+     "type": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "base",
+       "name": "char"
+      }
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 32
   },
   "mod_tree_root": {
    "fields": {

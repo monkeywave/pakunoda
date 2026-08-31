@@ -80,7 +80,7 @@ PLUGINS_DEFAULT=(
   linux.psscan.PsScan
   linux.pstree.PsTree
   linux.ptrace.Ptrace
-  #linux.sockscan.Sockscan # not available on the Apple M1 version
+  linux.sockscan.Sockscan # not available on the Apple M1 version
   linux.sockstat.Sockstat
   linux.tracing.ftrace.CheckFtrace
   linux.tracing.perf_events.PerfEvents
@@ -89,9 +89,7 @@ PLUGINS_DEFAULT=(
   linux.vmcoreinfo.VMCoreInfo
 )
 
-PLUGIN_NONE_APPLE=(
-  linux.sockscan.Sockscan
-  )
+
 
 # Excluded by default. Not because they are broken - they either need an
 # argument the sweep cannot guess, or they write large amounts of data.
@@ -145,6 +143,12 @@ Options:
 Plugins that this Volatility3 build does not have are detected before anything
 runs, reported separately from real failures, and do not affect the exit status
 unless -M is given.
+
+A failure whose stderr matches a defect recorded in pakunoda's
+core/upstream_defects.py registry is additionally tagged KNOWN-UPSTREAM, with
+the issue number and the in-repo patch that fixes it. Those are Volatility bugs
+reproduced against dwarf2json ground truth, so they say nothing about the ISF
+under test. The tag is advisory: such a plugin still counts as a failure.
 
 Exit status: 0 if every available plugin succeeded, 1 if any failed or timed
 out, 2 on a usage or environment problem.
@@ -234,6 +238,37 @@ if [ "$TIMEOUT" -gt 0 ] 2>/dev/null; then
   fi
 fi
 
+# ------------------------------------------------------- known Vol3 defects
+# A plugin can fail for a reason that has nothing to do with the ISF under
+# test. pakunoda's core/upstream_defects.py holds the Volatility bugs we have
+# reproduced against dwarf2json ground truth; matching a failure's stderr
+# against it separates "Volatility is broken here" from "this profile is
+# incomplete". Best effort by design: if the module cannot be imported the
+# sweep behaves exactly as it did before, minus the annotation.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+DEFECT_MODULE="pakunoda.core.upstream_defects"
+DEFECT_PYTHONPATH="$SCRIPT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
+DEFECTS_AVAILABLE=0
+if PYTHONPATH="$DEFECT_PYTHONPATH" python3 -c "import $DEFECT_MODULE" \
+     >/dev/null 2>&1; then
+  DEFECTS_AVAILABLE=1
+else
+  echo "${C_WARN}$PROG: cannot import $DEFECT_MODULE - failures will not be" \
+       "checked against the known-Volatility-defect registry${C_RST}" >&2
+fi
+
+# Print one 'KNOWN-UPSTREAM <issue> fix: <patch>' line per recorded defect
+# whose signature appears in a failing plugin's stderr. Non-zero when none did.
+known_upstream_lines() {
+  [ "$DEFECTS_AVAILABLE" -eq 1 ] || return 1
+  PYTHONPATH="$DEFECT_PYTHONPATH" python3 -m "$DEFECT_MODULE" "$1" "$2"
+}
+
+# Collapse those lines to the ';'-joined issue tags the summary.tsv column holds.
+upstream_tags() {
+  printf '%s\n' "$1" | awk 'NF { printf "%s%s", sep, $2; sep=";" }'
+}
+
 [ -n "$OUTDIR" ] || OUTDIR="vol3-sweep-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUTDIR" || die "cannot create output directory: $OUTDIR"
 
@@ -299,7 +334,9 @@ BASE_ARGS=(-q -r "$RENDERER" -s "$SYMDIR" -f "$DUMP")
 [ "$OFFLINE" -eq 1 ] && BASE_ARGS+=(--offline)
 
 SUMMARY="$OUTDIR/summary.tsv"
-printf 'plugin\tstatus\texit\tseconds\trows\n' > "$SUMMARY"
+# The 'upstream' column is appended, never substituted: the first five fields
+# keep the meaning and the position every existing consumer already reads.
+printf 'plugin\tstatus\texit\tseconds\trows\tupstream\n' > "$SUMMARY"
 
 echo "${C_HDR}Volatility3 Linux plugin sweep${C_RST}"
 echo "  vol3     : $VOL3"
@@ -318,7 +355,7 @@ if [ "$DRYRUN" -eq 1 ]; then
 fi
 
 # ---------------------------------------------------------------- run
-n_ok=0; n_empty=0; n_fail=0; n_timeout=0; n_missing=0
+n_ok=0; n_empty=0; n_fail=0; n_timeout=0; n_missing=0; n_upstream=0
 FAILED=()
 MISSING=()
 
@@ -352,7 +389,8 @@ for plugin in "${PLUGINS[@]}"; do
 
   if ! plugin_available "$plugin"; then
     n_missing=$((n_missing + 1)); MISSING+=("$plugin")
-    printf '%s\t%s\t%s\t%s\t%s\n' "$plugin" "MISSING" "-" "-" "-" >> "$SUMMARY"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$plugin" "MISSING" "-" "-" "-" "-" \
+      >> "$SUMMARY"
     printf '%sMISSING%s not in this Volatility3 build\n' "$C_WARN" "$C_RST"
     continue
   fi
@@ -378,8 +416,17 @@ for plugin in "${PLUGINS[@]}"; do
     status="OK"
   fi
 
-  printf '%s\t%s\t%d\t%d\t%d\n' "$plugin" "$status" "$rc" "$elapsed" "$rows" \
-    >> "$SUMMARY"
+  upstream_notes=""
+  upstream="-"
+  if [ "$status" = "FAIL" ]; then
+    if upstream_notes=$(known_upstream_lines "$plugin" "$err"); then
+      n_upstream=$((n_upstream + 1))
+      upstream=$(upstream_tags "$upstream_notes")
+    fi
+  fi
+
+  printf '%s\t%s\t%d\t%d\t%d\t%s\n' "$plugin" "$status" "$rc" "$elapsed" \
+    "$rows" "$upstream" >> "$SUMMARY"
 
   case "$status" in
     OK)
@@ -397,6 +444,11 @@ for plugin in "${PLUGINS[@]}"; do
     FAIL)
       n_fail=$((n_fail + 1)); FAILED+=("$plugin")
       printf '%sFAIL%s    exit=%d       %3ds\n' "$C_ERR" "$C_RST" "$rc" "$elapsed"
+      if [ -n "$upstream_notes" ]; then
+        printf '%s\n' "$upstream_notes" | while IFS= read -r l; do
+          printf '        %s%s%s\n' "$C_WARN" "$l" "$C_RST"
+        done
+      fi
       echo "        ${C_DIM}--- $plugin: stderr ---${C_RST}"
       error_extract "$err" "$ERRLINES" "$ERRWIDTH" | while IFS= read -r l; do
         printf '        %s|%s %s\n' "$C_ERR" "$C_RST" "$l"
@@ -416,6 +468,8 @@ printf '  %sFAIL    %s %3d\n' "$C_ERR"  "$C_RST" "$n_fail"
 printf '  %sTIMEOUT %s %3d\n' "$C_WARN" "$C_RST" "$n_timeout"
 printf '  %sMISSING %s %3d   (not present in this Volatility3 build)\n' \
   "$C_WARN" "$C_RST" "$n_missing"
+printf '  %sUPSTREAM%s %3d   (of the FAILs, matched a known Volatility defect)\n' \
+  "$C_WARN" "$C_RST" "$n_upstream"
 
 if [ "${#FAILED[@]}" -gt 0 ]; then
   echo

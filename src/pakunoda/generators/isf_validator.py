@@ -37,6 +37,8 @@ from pakunoda.core.isf_descriptors import (
     missing_targets,
 )
 from pakunoda.core.isf_flatten import flatten_isf_fields
+from pakunoda.core.symbol_invariants import check_symbol_invariants
+from pakunoda.core.upstream_defects import defects_for_plugin
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
 from pakunoda.core.vol3_contract import (
     DEFAULT_VOL_BUILD,
@@ -47,6 +49,7 @@ from pakunoda.core.vol3_contract import (
 from pakunoda.generators.known_symbols import KNOWN_SYMBOL_TYPES
 
 if TYPE_CHECKING:
+    from pakunoda.core.upstream_defects import UpstreamDefect
     from pakunoda.core.version_utils import Release
     from pakunoda.core.vol3_contract import (
         AlternativeGroup,
@@ -788,7 +791,69 @@ def _validate_isf_structure(
             "— Vol3 cannot create translation layer without one"
         )
 
+    _report_symbol_invariants(symbols, user_types, result)
+
     return result
+
+
+#: How the ISF spells the struct whose size sets the ksymtab stride. The
+#: invariants ask BTF for `sizeof(struct kernel_symbol)`; in a finished profile
+#: that fact lives here and nowhere else.
+_KERNEL_SYMBOL_TYPE = "kernel_symbol"
+
+
+def _symbol_addresses(symbols: Mapping[str, Any]) -> dict[str, int]:
+    """The ``{name: address}`` view `core.symbol_invariants` works over.
+
+    An entry without a usable integer address is dropped rather than defaulted:
+    every invariant below is an arithmetic statement about addresses, and a
+    substituted zero would be a fact nobody measured.
+    """
+    return {
+        name: entry["address"]
+        for name, entry in symbols.items()
+        if isinstance(entry, dict) and isinstance(entry.get("address"), int)
+    }
+
+
+def _kernel_symbol_size(user_types: Mapping[str, Any]) -> int | None:
+    """`sizeof(struct kernel_symbol)` as the profile states it, or None."""
+    entry = user_types.get(_KERNEL_SYMBOL_TYPE)
+    if not isinstance(entry, dict):
+        return None
+    size = entry.get("size")
+    return size if isinstance(size, int) else None
+
+
+def _report_symbol_invariants(
+    symbols: Mapping[str, Any],
+    user_types: Mapping[str, Any],
+    result: ValidationResult,
+) -> None:
+    """Warn about each cross-source invariant the finished profile contradicts.
+
+    These are diagnostics, never gates. `core.symbol_invariants` exists because
+    a profile can be internally consistent and still wrong, and the same module
+    records why a violation must not withdraw a profile: the `list_head`
+    precedent is that a real crash dump violates a real invariant. So a
+    violation lowers confidence and is reported as a warning, exactly like the
+    ``linux_banner`` and DTB findings above, and `ValidationResult.is_valid` is
+    left alone.
+
+    `check_kallsyms_num_syms` is deliberately not run here. It compares the
+    count the kernel stored *in the dump* against the count the decoder
+    produced, and neither number survives into an ISF; its call site is the
+    kallsyms scanner, which holds both.
+    """
+    invariants = check_symbol_invariants(
+        _symbol_addresses(symbols), _kernel_symbol_size(user_types)
+    )
+    for invariant in invariants:
+        logger.debug("Symbol invariant %s", invariant)
+        if invariant.is_violated:
+            result.warnings.append(
+                f"Symbol invariant '{invariant.name}' violated: {invariant.detail}"
+            )
 
 
 # --------------------------------------------------------------------------
@@ -914,6 +979,13 @@ class PluginReadiness:
     config-gated member is what the kernel was built without, the checks did
     run and `missing` keeps what they found; the reason is the marker's own
     wording. Every verdict other than NOT_APPLICABLE leaves ``reason`` empty.
+
+    ``upstream_defects`` is informational and nothing else. It lists the
+    `core.upstream_defects` entries that can bite this plugin on this kernel,
+    and it does not enter `verdict` in any way: a plugin with a known
+    Volatility bug still reports READY when the profile is complete, because
+    the question this class answers is whether *our* profile is sufficient. A
+    verdict that softened on someone else's bug would hide our own.
     """
 
     plugin: str
@@ -921,6 +993,7 @@ class PluginReadiness:
     missing: tuple[MissingRequirement, ...] = ()
     indeterminate: tuple[str, ...] = ()
     reason: str = ""
+    upstream_defects: tuple[UpstreamDefect, ...] = ()
 
     @property
     def required_missing(self) -> tuple[MissingRequirement, ...]:
@@ -948,6 +1021,7 @@ class PluginReadiness:
             ],
             "indeterminate": list(self.indeterminate),
             "reason": self.reason,
+            "upstream_defects": [defect.as_dict() for defect in self.upstream_defects],
         }
 
 
@@ -1348,6 +1422,7 @@ class _ContractCheck:
                 plugin=self._contract.plugin,
                 verdict=Verdict.NOT_APPLICABLE,
                 reason=self._profile.out_of_scope_reason(self._contract),
+                upstream_defects=self._known_defects(),
             )
         if scope is _Scope.INDETERMINATE:
             # Ignorance about the kernel must not excuse a plugin either: the
@@ -1377,6 +1452,23 @@ class _ContractCheck:
             missing=tuple(self._missing),
             indeterminate=tuple(self._indeterminate),
             reason="; ".join(self._config_absent),
+            upstream_defects=self._known_defects(),
+        )
+
+    def _known_defects(self) -> tuple[UpstreamDefect, ...]:
+        """The Volatility bugs that can break this plugin regardless of the profile.
+
+        Read from the registry at every return site, including the
+        NOT_APPLICABLE one: a plugin can be both out of scope for this kernel
+        and defective on the kernels it does serve, and suppressing the note
+        there would make the annotation depend on the verdict it must not
+        influence.
+        """
+        return defects_for_plugin(
+            self._contract.plugin,
+            self._profile.release,
+            self._profile.arch,
+            self._build,
         )
 
     def _note_indeterminate(self, subject: str) -> None:

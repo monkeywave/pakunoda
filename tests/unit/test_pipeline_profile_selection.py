@@ -23,10 +23,12 @@ from pakunoda.core.deshift import DeshiftReport
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.generators.isf_validator import dangling_type_references
 from pakunoda.profile_selector import (
+    KallsymsExtraction,
     extract_and_deshift_kallsyms,
     load_profile_isf,
     no_btf_best_effort_fallback,
     no_btf_fallback,
+    no_kallsyms,
     select_closest_profile,
     select_profile_from_manifest,
     stamp_banner_constant_data,
@@ -257,11 +259,11 @@ class TestExtractAndDeshiftKallsyms:
         with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
             instance = MockKS.return_value
             instance.can_run.return_value = False
-            syms, shift = extract_and_deshift_kallsyms(
+            scanned = extract_and_deshift_kallsyms(
                 dump, arch, config, banner_hints=[0x1000],
             )
-        assert syms == {}
-        assert shift == 0
+        assert scanned.symbols == {}
+        assert scanned.kaslr_shift == 0
 
     def test_returns_empty_when_scan_yields_no_results(self) -> None:
         dump = MagicMock()
@@ -271,11 +273,11 @@ class TestExtractAndDeshiftKallsyms:
             instance = MockKS.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = []
-            syms, shift = extract_and_deshift_kallsyms(
+            scanned = extract_and_deshift_kallsyms(
                 dump, arch, config, banner_hints=[0x1000],
             )
-        assert syms == {}
-        assert shift == 0
+        assert scanned.symbols == {}
+        assert scanned.kaslr_shift == 0
 
     def test_returns_empty_when_metadata_has_no_symbols(self) -> None:
         dump = MagicMock()
@@ -287,11 +289,11 @@ class TestExtractAndDeshiftKallsyms:
             instance = MockKS.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
-            syms, shift = extract_and_deshift_kallsyms(
+            scanned = extract_and_deshift_kallsyms(
                 dump, arch, config, banner_hints=[],
             )
-        assert syms == {}
-        assert shift == 0
+        assert scanned.symbols == {}
+        assert scanned.kaslr_shift == 0
 
     def test_returns_symbols_without_kaslr(self) -> None:
         """A kernel at its link address: the de-shift is a genuine no-op.
@@ -314,11 +316,11 @@ class TestExtractAndDeshiftKallsyms:
             instance = MockKS.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
-            syms, shift = extract_and_deshift_kallsyms(
+            scanned = extract_and_deshift_kallsyms(
                 dump, arch, config, banner_hints=[0x1000],
             )
-        assert syms == link_syms
-        assert shift == 0
+        assert scanned.symbols == link_syms
+        assert scanned.kaslr_shift == 0
 
     def test_deshifts_kaslr(self) -> None:
         dump = MagicMock()
@@ -335,12 +337,12 @@ class TestExtractAndDeshiftKallsyms:
             instance = MockKS.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
-            syms, shift = extract_and_deshift_kallsyms(
+            scanned = extract_and_deshift_kallsyms(
                 dump, arch, config, banner_hints=[0x1000],
             )
-        assert shift == kaslr
+        assert scanned.kaslr_shift == kaslr
         for name, orig_va in raw_syms.items():
-            assert syms[name] == orig_va - kaslr
+            assert scanned.symbols[name] == orig_va - kaslr
 
     def test_percpu_offsets_survive_the_profile_path(self) -> None:
         """The R3 defect, on the third de-shift site.
@@ -360,20 +362,19 @@ class TestExtractAndDeshiftKallsyms:
             instance = MockKS.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
-            syms, shift = extract_and_deshift_kallsyms(
+            scanned = extract_and_deshift_kallsyms(
                 dump, arch, config, banner_hints=[0x1000],
             )
-        assert shift == kaslr
-        assert syms["_stext"] == X86_LINK_STEXT
-        assert syms["pcpu_hot"] == 0x100
-        assert all(value >= 0 for value in syms.values())
+        assert scanned.kaslr_shift == kaslr
+        assert scanned.symbols["_stext"] == X86_LINK_STEXT
+        assert scanned.symbols["pcpu_hot"] == 0x100
+        assert all(value >= 0 for value in scanned.symbols.values())
 
-    def test_report_sink_receives_provenance_and_anomalies(self) -> None:
-        """The out-parameter that carries warnings out of a result-less path."""
+    def test_the_report_carries_provenance_and_anomalies(self) -> None:
+        """Warnings leave a result-less path on the return value, not a sink."""
         dump = MagicMock()
         arch = X86_64Arch()
         config = PakunodaConfig()
-        reports: list[DeshiftReport] = []
         fake_result = MagicMock()
         fake_result.metadata = {
             "symbols": {"_stext": X86_LINK_STEXT, "pcpu_hot": 0x100},
@@ -384,18 +385,18 @@ class TestExtractAndDeshiftKallsyms:
             instance = MockKS.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
-            extract_and_deshift_kallsyms(
-                dump, arch, config, banner_hints=[0x1000], report_sink=reports,
+            scanned = extract_and_deshift_kallsyms(
+                dump, arch, config, banner_hints=[0x1000],
             )
 
-        assert len(reports) == 1
-        assert reports[0].base_frame == "link"
-        assert reports[0].base_strategy == "forward_inferred_kimage_vaddr"
-        assert any("not a measurement" in w for w in reports[0].warnings)
-        assert [a.symbol for a in reports[0].anomalies] == ["pcpu_hot"]
+        assert scanned.report is not None
+        assert scanned.report.base_frame == "link"
+        assert scanned.report.base_strategy == "forward_inferred_kimage_vaddr"
+        assert any("not a measurement" in w for w in scanned.report.warnings)
+        assert [a.symbol for a in scanned.report.anomalies] == ["pcpu_hot"]
 
-    def test_report_sink_is_optional(self) -> None:
-        """Callers that pass no sink still get the two-tuple they expect."""
+    def test_a_scan_without_anomalies_still_carries_its_report(self) -> None:
+        """`report is None` means "no table", never "a table with nothing to say"."""
         dump = MagicMock()
         arch = X86_64Arch()
         config = PakunodaConfig()
@@ -405,11 +406,12 @@ class TestExtractAndDeshiftKallsyms:
             instance = MockKS.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
-            syms, shift = extract_and_deshift_kallsyms(
+            scanned = extract_and_deshift_kallsyms(
                 dump, arch, config, banner_hints=[0x1000],
             )
-        assert syms == {"_stext": X86_LINK_STEXT}
-        assert shift == 0
+        assert scanned.symbols == {"_stext": X86_LINK_STEXT}
+        assert scanned.kaslr_shift == 0
+        assert scanned.report is not None
 
     def test_no_arch_skips_kaslr(self) -> None:
         """When arch is None, no de-shifting occurs."""
@@ -421,11 +423,12 @@ class TestExtractAndDeshiftKallsyms:
             instance = MockKS.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
-            syms, shift = extract_and_deshift_kallsyms(
+            scanned = extract_and_deshift_kallsyms(
                 dump, None, config, banner_hints=[],
             )
-        assert syms == {"foo": 42}
-        assert shift == 0
+        assert scanned.symbols == {"foo": 42}
+        assert scanned.kaslr_shift == 0
+        assert scanned.report is None
 
 
 # ------------------------------------------------------------------
@@ -447,7 +450,7 @@ class TestInjectLiveKallsymsTiming:
 
         with patch(
             "pakunoda.profile_selector.extract_and_deshift_kallsyms",
-            return_value=(live_syms, 0x1000),
+            return_value=KallsymsExtraction(live_syms, 0x1000),
         ):
             syms, shift = _ps._inject_live_kallsyms(
                 dump, arch, config, result, isf_dict,
@@ -496,7 +499,7 @@ class TestInjectLiveKallsymsTiming:
         with (
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
-                return_value=(live_syms, 0x1000),
+                return_value=KallsymsExtraction(live_syms, 0x1000),
             ),
             patch(
                 "pakunoda.profile_selector.applicable_forms",
@@ -647,7 +650,10 @@ class TestNoBtfFallback:
             patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
             patch("pakunoda.profile_selector.select_profile_from_manifest", return_value=profile),
             patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
-            patch("pakunoda.profile_selector.extract_and_deshift_kallsyms", return_value=({}, 0)),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=no_kallsyms(),
+            ),
         ):
             isf = no_btf_fallback(dump, arch, config, result)
 
@@ -690,10 +696,8 @@ class TestNoBtfFallback:
                 patch("pakunoda.profile_selector.load_profile_isf", return_value=dict(fake_isf)),
                 patch("pakunoda.profile_selector.extract_and_deshift_kallsyms") as scan,
             ):
-                def _scan(*_a: Any, **kw: Any) -> tuple[dict[str, int], int]:
-                    if kw.get("report_sink") is not None:
-                        kw["report_sink"].append(report)
-                    return dict(report.symbols), 0
+                def _scan(*_a: Any, **_kw: Any) -> KallsymsExtraction:
+                    return KallsymsExtraction(dict(report.symbols), 0, report)
 
                 scan.side_effect = _scan
                 return no_btf_fallback(
@@ -742,7 +746,7 @@ class TestNoBtfFallback:
             patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
             patch("pakunoda.profile_selector.select_profile_from_manifest", return_value=profile),
             patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
-            patch("pakunoda.profile_selector.extract_and_deshift_kallsyms", return_value=(live_syms, 0x1000)),
+            patch("pakunoda.profile_selector.extract_and_deshift_kallsyms", return_value=KallsymsExtraction(live_syms, 0x1000)),
         ):
             isf = no_btf_fallback(dump, arch, config, result)
 
@@ -809,7 +813,7 @@ class TestNoBtfBestEffortFallback:
         with (
             patch("pakunoda.profile_selector.select_closest_profile", return_value=closest),
             patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
-            patch("pakunoda.profile_selector.extract_and_deshift_kallsyms", return_value=(live_syms, 0)),
+            patch("pakunoda.profile_selector.extract_and_deshift_kallsyms", return_value=KallsymsExtraction(live_syms, 0)),
         ):
             isf = no_btf_best_effort_fallback(
                 dump, arch, config, result, "5.4.0-42-generic",
@@ -1070,7 +1074,10 @@ class TestProfileGate:
             patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
             patch("pakunoda.profile_selector.select_profile_from_manifest", return_value=profile),
             patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
-            patch("pakunoda.profile_selector.extract_and_deshift_kallsyms", return_value=({}, 0)),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=no_kallsyms(),
+            ),
             patch("pakunoda.profile_selector.probe_profile", return_value=verdict),
         ):
             isf = no_btf_fallback(MagicMock(), MagicMock(), config, result)
@@ -1132,7 +1139,10 @@ class TestProfileGate:
             patch("pakunoda.profile_selector.select_closest_profile", return_value=closest),
             patch("pakunoda.profile_selector.load_profile_isf",
                   return_value={"symbols": {}, "user_types": {}}),
-            patch("pakunoda.profile_selector.extract_and_deshift_kallsyms", return_value=({}, 0)),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=no_kallsyms(),
+            ),
             patch("pakunoda.profile_selector.probe_profile", return_value=verdict),
         ):
             isf = no_btf_best_effort_fallback(
@@ -1199,7 +1209,7 @@ class TestScanLiveKallsymsTiming:
 
         with patch(
             "pakunoda.profile_selector.extract_and_deshift_kallsyms",
-            return_value=(live_syms, 0x1000),
+            return_value=KallsymsExtraction(live_syms, 0x1000),
         ):
             syms, shift = _ps._scan_live_kallsyms(dump, arch, config, result)
 
@@ -1513,7 +1523,7 @@ class TestDonorScopeReachesTheContract:
 
     `core.vol3_contract` answers the same question differently per kernel and
     per architecture. The BTF path has asked it that way since WI-3; the donor
-    path asked a flat map, so a 3.10 donor got 5.0's `kallsyms_num_syms` and an
+    path asked a flat map, so a 3.10 donor got 4.20's `kallsyms_num_syms` and an
     aarch64 donor got x86_64's `vmemmap_base`. `DonorScope` is what closes that
     gap, and `donor_scope` is where the manifest entry becomes one.
     """
@@ -1539,7 +1549,7 @@ class TestDonorScopeReachesTheContract:
         assert _ps.donor_scope({"kernel_version": "not-a-version"}).release == (0, 0)
 
     def test_release_scoped_alternative_is_chosen_for_an_old_donor(self) -> None:
-        """`kallsyms_num_syms` narrowed to `unsigned int` at 5.0. A 3.10 donor
+        """`kallsyms_num_syms` narrowed to `unsigned int` at 4.20. A 3.10 donor
         must get the wide spelling, which the flat map could never give it."""
         isf_dict = _donor_isf()
         isf_dict["base_types"]["long unsigned int"] = _int_base(8)
@@ -1622,7 +1632,7 @@ class TestBothDonorEntryPointsPassTheScope:
     noticing -- so both entry points are pinned on an answer only a scoped
     call can produce.
 
-    `kallsyms_num_syms` is the probe: `unsigned int` from 5.0, the wider
+    `kallsyms_num_syms` is the probe: `unsigned int` from 4.20, the wider
     `long unsigned int` before it, and the wide one is *not* the head
     alternative.
     """
@@ -1649,7 +1659,7 @@ class TestBothDonorEntryPointsPassTheScope:
             patch("pakunoda.profile_selector.load_profile_isf", return_value=isf_dict),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
-                return_value=({"kallsyms_num_syms": 0xFFFF_1000}, 0),
+                return_value=KallsymsExtraction({"kallsyms_num_syms": 0xFFFF_1000}, 0),
             ),
             patch(
                 "pakunoda.profile_selector.probe_profile",
@@ -1678,7 +1688,7 @@ class TestBothDonorEntryPointsPassTheScope:
             patch("pakunoda.profile_selector.load_profile_isf", return_value=isf_dict),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
-                return_value=({"kallsyms_num_syms": 0xFFFF_1000}, 0),
+                return_value=KallsymsExtraction({"kallsyms_num_syms": 0xFFFF_1000}, 0),
             ),
             patch(
                 "pakunoda.profile_selector.probe_profile",
@@ -1804,7 +1814,7 @@ class TestInjectLiveKallsymsWrapperBackCompat:
 
         with patch(
             "pakunoda.profile_selector.extract_and_deshift_kallsyms",
-            return_value=(live_syms, 0),
+            return_value=KallsymsExtraction(live_syms, 0),
         ):
             syms, shift = _ps._inject_live_kallsyms(
                 dump, arch, config, result, isf_dict,
@@ -1843,7 +1853,7 @@ class TestNoBtfFallbackKallsymsAnchor:
         with (
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
-                return_value=(live_syms, 0),
+                return_value=KallsymsExtraction(live_syms, 0),
             ),
             patch("pakunoda.profile_selector.find_init_task_blind", side_effect=_spy),
             patch(
@@ -1910,7 +1920,7 @@ class TestBestEffortAvoidsDoubleScan:
             patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
-                return_value=(live_syms, 0),
+                return_value=KallsymsExtraction(live_syms, 0),
             ) as mock_extract,
         ):
             isf = no_btf_best_effort_fallback(
@@ -1921,3 +1931,152 @@ class TestBestEffortAvoidsDoubleScan:
         assert isf is not None
         assert isf["symbols"]["_stext"]["address"] == 0xFFFF_6000
         assert "no_btf_live_kallsyms" in result.timings
+
+
+# ------------------------------------------------------------------
+# kallsyms table anchors on the donor leg
+# ------------------------------------------------------------------
+
+
+class TestKallsymsExtractionCarriesTheMetadata:
+    """The anchors ride in the winning `ScanResult`'s metadata, and this
+    function is the only thing that ever holds it: it does not put the result
+    into ``result.scan_results``, and the scan is far too expensive to repeat.
+    """
+
+    def _scan_returning(self, metadata: dict[str, Any]) -> Any:
+        fake_result = MagicMock()
+        fake_result.metadata = metadata
+        return fake_result
+
+    def test_the_metadata_rides_on_the_return_value(self) -> None:
+        config = PakunodaConfig()
+        metadata = {"symbols": {"_stext": 0xFFFF_FFFF_8100_0000}, "anchor_phys": {"x": 1}}
+        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
+            instance = MockKS.return_value
+            instance.can_run.return_value = True
+            instance.scan.return_value = [self._scan_returning(metadata)]
+            scanned = extract_and_deshift_kallsyms(
+                MagicMock(), X86_64Arch(), config, banner_hints=[],
+            )
+        assert scanned.metadata["anchor_phys"] == {"x": 1}
+
+    def test_a_scan_that_found_nothing_carries_empty_metadata(self) -> None:
+        """An empty extraction has to be readable by the code that reads a hit."""
+        config = PakunodaConfig()
+        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
+            MockKS.return_value.can_run.return_value = False
+            scanned = extract_and_deshift_kallsyms(
+                MagicMock(), X86_64Arch(), config, banner_hints=[],
+            )
+        assert scanned == no_kallsyms()
+        assert scanned.metadata == {}
+
+    def test_every_empty_result_owns_its_symbol_dict(self) -> None:
+        """The shared-singleton defect: `_scan_live_kallsyms` gap-fills the
+        `symbols` dict in place, so two failed scans that shared one instance
+        would leak the first dump's anchors into the second's result."""
+        first, second = no_kallsyms(), no_kallsyms()
+        first.symbols["kallsyms_names"] = 0xFFFF_FFFF_8200_0000
+
+        assert second.symbols == {}
+        assert first.symbols is not second.symbols
+
+
+class TestScanLiveKallsymsPublishesAnchors:
+    """The donor leg must offer the anchors *before* ``_apply_live_kallsyms``.
+
+    That function emits exactly ``syms.keys()`` and rebuilds the donor's symbol
+    table from it, so an anchor added after it would be dropped on the floor --
+    which is the defect that left CentOS 7 with no ``kallsyms_num_syms``.
+    """
+
+    def test_anchors_are_merged_into_the_returned_table(self) -> None:
+        result = _StubResult(scan_results=[])
+        anchor = {"kallsyms_num_syms": 0xFFFF_FFFF_8200_0000}
+
+        def _publish(dump, arch, metadata, symbols, banner_phys, sink):  # type: ignore[no-untyped-def]
+            symbols.update(anchor)
+            return MagicMock()
+
+        with (
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=KallsymsExtraction({"_stext": 0xFFFF_FFFF_8100_0000}, 0),
+            ),
+            patch("pakunoda.profile_selector.merge_kallsyms_anchors", _publish),
+        ):
+            syms, _ = _ps._scan_live_kallsyms(
+                MagicMock(), X86_64Arch(), PakunodaConfig(), result
+            )
+
+        assert syms["kallsyms_num_syms"] == 0xFFFF_FFFF_8200_0000
+
+    def test_a_bogus_anchor_is_layout_checked_like_any_other_symbol(self) -> None:
+        """The gap between the two legs: the de-shift report is spent before
+        the merge runs, so without a check of its own an anchor in the linear
+        map reached the donor ISF unjudged."""
+        result = _StubResult(scan_results=[])
+
+        def _publish(  # type: ignore[no-untyped-def]
+            dump, arch, metadata, symbols, banner_phys, sink
+        ):
+            symbols["kallsyms_names"] = 0xFFFF_8880_0000_1000
+            return MagicMock()
+
+        with (
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=KallsymsExtraction({"_stext": 0xFFFF_FFFF_8100_0000}, 0),
+            ),
+            patch("pakunoda.profile_selector.merge_kallsyms_anchors", _publish),
+        ):
+            syms, _ = _ps._scan_live_kallsyms(
+                MagicMock(), X86_64Arch(), PakunodaConfig(), result
+            )
+
+        assert "kallsyms_names" not in syms
+        assert any("kallsyms_names" in warning for warning in result.warnings)
+
+    def test_the_symbols_the_deshift_already_reported_are_not_rejudged(self) -> None:
+        """Only what the merge added is judged here. `apply_report` has already
+        warned about the de-shifted table, and warning twice is the duplication
+        `already_reported` exists to prevent on the BTF leg."""
+        result = _StubResult(scan_results=[])
+        report = DeshiftReport(
+            symbols={"init_mm": 0xFFFF_8880_0000_1000},
+            kaslr_shift=0,
+            kimage_vaddr=None,
+            base_frame="link",
+            base_strategy="test",
+            warnings=(),
+            anomalies=(),
+        )
+
+        with (
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=KallsymsExtraction(report.symbols, 0, report),
+            ),
+            patch("pakunoda.profile_selector.merge_kallsyms_anchors"),
+        ):
+            syms, _ = _ps._scan_live_kallsyms(
+                MagicMock(), X86_64Arch(), PakunodaConfig(), result
+            )
+
+        assert syms == {"init_mm": 0xFFFF_8880_0000_1000}
+
+    def test_a_failed_scan_never_reaches_the_anchor_step(self) -> None:
+        result = _StubResult(scan_results=[])
+        with (
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                side_effect=RuntimeError("scan failed"),
+            ),
+            patch("pakunoda.profile_selector.merge_kallsyms_anchors") as merge,
+        ):
+            syms, _ = _ps._scan_live_kallsyms(
+                MagicMock(), X86_64Arch(), PakunodaConfig(), result
+            )
+        assert syms == {}
+        merge.assert_not_called()

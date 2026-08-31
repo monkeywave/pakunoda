@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import re as _re
 import struct
+from itertools import pairwise
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -46,6 +47,25 @@ from pakunoda.scanners.base import Scanner, has_min_metadata_value
 
 logger = logging.getLogger(__name__)
 
+#: `ScanResult.metadata` key holding ``{kallsyms symbol name: physical dump
+#: offset}`` for every table the decode located. The key is defined here, at
+#: the producer, and imported by the consumer rather than spelled twice.
+ANCHOR_PHYS_KEY = "anchor_phys"
+
+#: `ScanResult.metadata` key holding how many entries the decode expanded --
+#: the number the count the kernel stored at ``kallsyms_num_syms`` must match.
+DECODED_ENTRIES_KEY = "decoded_entries"
+
+#: The name the kernel gives its symbol-address array under
+#: CONFIG_KALLSYMS_BASE_RELATIVE (4.6+), where the array holds i32 offsets
+#: from ``kallsyms_relative_base``.
+_OFFSETS_SYMBOL = "kallsyms_offsets"
+
+#: The name the same array carries on the older absolute layout, where each
+#: entry is a whole virtual address and there is no base word. Exactly one of
+#: this and `_OFFSETS_SYMBOL` exists in any given kernel.
+_ADDRESSES_SYMBOL = "kallsyms_addresses"
+
 #: Which of the two address frames a decoded symbol table is expressed in.
 #: A base read out of memory was written by the boot-time relocation, so its
 #: addresses are where the kernel actually ran. A base taken from a link-time
@@ -60,11 +80,90 @@ class ResolvedBase:
     """How a kallsyms address table's base was obtained, and in which frame.
 
     `value` is None for absolute address tables, which carry no separate base.
+
+    The three physical fields say *where the table this base belongs to lives*.
+    A reader that resolved a base necessarily located the array it bases, so
+    the offsets cost nothing extra -- and only the reader knows which of the
+    three layouts it matched, which is why the caller cannot re-derive them
+    without duplicating the reader's format detection.
     """
 
     value: int | None
     strategy: str
     frame: BaseFrame
+    #: Physical dump offset of the address array itself.
+    table_phys: int | None = None
+    #: Physical dump offset of the ``kallsyms_relative_base`` word, or None on
+    #: an absolute layout, which has no such word (pre-4.6, or
+    #: CONFIG_KALLSYMS_BASE_RELATIVE=n).
+    relative_base_phys: int | None = None
+    #: Which kallsyms symbol names this array: `_OFFSETS_SYMBOL` for the
+    #: base-relative layout the kernel gained in 4.6, `_ADDRESSES_SYMBOL` for
+    #: the absolute one it had before. The two never coexist.
+    table_symbol: str | None = None
+
+
+@dataclass(frozen=True)
+class MarkersReading:
+    """What one backward walk over `kallsyms_markers` measured.
+
+    `gap` is the alignment padding between the end of the array and
+    `kallsyms_token_table`, and `elem_size` the element width the walk
+    matched: PTR-sized on kernels up to 4.19, u32 from 4.20 (commit
+    80ffbaa5b1bd, "kallsyms: reduce size by ~50%"). Turning `count` back into
+    a physical offset needs all three, so they travel together rather than
+    being stashed on the scanner for a later call to find -- the offset this
+    triple yields is published as the address of `kallsyms_markers`.
+    """
+
+    count: int
+    gap: int = 0
+    elem_size: int = 4
+
+
+@dataclass(frozen=True)
+class TableAnchors:
+    """Physical dump offsets of the kallsyms tables one decode actually read.
+
+    Expanding a single symbol name requires locating every one of these, so
+    each field is a measurement the decode already made and used to throw away.
+    A field is None exactly when that table was never located -- never zero as
+    a stand-in, because offset 0 is a legal dump offset.
+    """
+
+    num_syms: int | None = None
+    names: int | None = None
+    markers: int | None = None
+    token_table: int | None = None
+    token_index: int | None = None
+    #: The symbol-address array as `(kallsyms symbol name, physical offset)`.
+    #: The name is `_OFFSETS_SYMBOL` on a kernel built with
+    #: CONFIG_KALLSYMS_BASE_RELATIVE (4.6+), which also has `relative_base`,
+    #: and `_ADDRESSES_SYMBOL` on an older one, which does not. Pairing the
+    #: two makes it impossible to record both layouts at once, or to record
+    #: an offset without saying which array it locates.
+    address_table: tuple[str, int] | None = None
+    relative_base: int | None = None
+    #: Entries this decode expanded. `kallsyms_anchors` compares it against
+    #: the count the kernel stored at `num_syms` and publishes nothing unless
+    #: the two agree -- a completeness gate on the decode, not on its own a
+    #: confirmation that `num_syms` is where the scan says it is; see that
+    #: module's docstring for what does confirm the location.
+    decoded_entries: int = 0
+
+    def as_symbol_offsets(self) -> dict[str, int]:
+        """Map ``kallsyms_*`` symbol name to physical offset, omitting misses."""
+        located: dict[str, int | None] = {
+            "kallsyms_num_syms": self.num_syms,
+            "kallsyms_names": self.names,
+            "kallsyms_markers": self.markers,
+            "kallsyms_token_table": self.token_table,
+            "kallsyms_token_index": self.token_index,
+        }
+        if self.address_table is not None:
+            located[self.address_table[0]] = self.address_table[1]
+        located["kallsyms_relative_base"] = self.relative_base
+        return {name: phys for name, phys in located.items() if phys is not None}
 
 
 @dataclass(frozen=True)
@@ -85,6 +184,10 @@ class DecodedTable:
     #: as "unknown" rather than omitting the provenance keys, and silently
     #: dropping the possibility would make that reporting untestable.
     base: ResolvedBase | None
+    #: Where in the dump each table this decode read was found. Defaulted so a
+    #: caller that only cares about the symbols -- every test predating the
+    #: anchors -- constructs a `DecodedTable` unchanged.
+    anchors: TableAnchors = TableAnchors()
 
 
 #: One memoised `_try_decode_symbols` result, or None for a table that did not
@@ -94,7 +197,19 @@ class DecodedTable:
 _DecodeCache = dict[int, "DecodedTable | None"]
 
 
-# Known kernel symbol names for validation
+# Known kernel symbol names for validation.
+#
+# Two of these can never fire, and saying so is worth more than pretending
+# otherwise. `kallsyms_token_table` and `kallsyms_num_syms` are matched against
+# the FIRST 1000 names a table decodes, which are the 1000 lowest addresses;
+# both of those tables live in `.rodata`, tens of thousands of entries further
+# up. And on kernels whose `scripts/kallsyms.c` excludes the `kallsyms_*`
+# family from its own output -- it must, because those addresses still move
+# between the generator's two passes -- they are absent from the table
+# entirely, at any position. They are kept rather than removed because the set
+# is scored by count and dropping members silently tightens the `known_found`
+# gate; the family is now published from `TableAnchors`, which measures where
+# the tables are instead of hoping the kernel named them.
 _KNOWN_KERNEL_SYMBOLS = frozenset({
     "startup_64", "_start", "start_kernel", "__init_begin",
     "kallsyms_token_table", "kallsyms_num_syms",
@@ -117,6 +232,11 @@ _NON_PRINTABLE = bytes(
 )
 
 # Markers validation bounds (per 256-symbol block)
+#: Symbols per `kallsyms_markers` entry. ``scripts/kallsyms.c`` records the
+#: running byte offset into ``kallsyms_names`` once every 256 symbols, so the
+#: array holds ``ceil(num_syms / 256)`` entries and ``markers[i]`` is the
+#: offset of symbol ``i * 256``.
+_MARKER_BLOCK = 256
 _MIN_MARKER_DIFF = 0x100       # min compressed names per 256 symbols
 _MAX_MARKER_DIFF = 0x10_0000   # max compressed names per 256 symbols
 _MAX_MARKER_VALUE = 100_000_000
@@ -720,6 +840,18 @@ class KallsymsScanner(Scanner):
                 # re-select the banner after this scan, so the version reported
                 # at the end is not necessarily the one that chose the base.
                 "base_kernel_version": self._kernel_version,
+                # Where in the dump each kallsyms table was found, keyed by the
+                # symbol name the kernel gives it. Published because
+                # `scripts/kallsyms.c` omits the whole `kallsyms_*` family from
+                # the table it generates on older kernels -- their addresses
+                # still move between its two passes -- so on those the decode
+                # is the only thing that knows where these tables are.
+                ANCHOR_PHYS_KEY: decoded.anchors.as_symbol_offsets(),
+                # Entries the decode expanded, which is what the count stored
+                # at `kallsyms_num_syms` has to agree with. Not `num_symbols`
+                # above: that one counts what survived name deduplication and
+                # the emit filter, and is legitimately smaller.
+                DECODED_ENTRIES_KEY: decoded.anchors.decoded_entries,
             },
         )
 
@@ -1034,7 +1166,7 @@ class KallsymsScanner(Scanner):
         token_table_phys: int,
         endian: str,
         pointer_size: int = 4,
-    ) -> int:
+    ) -> MarkersReading:
         """Count kallsyms_markers entries right before token_table.
 
         Markers are a u32 array where markers[i] = cumulative byte
@@ -1047,19 +1179,20 @@ class KallsymsScanner(Scanner):
         On kernels >= 6.1 with CONFIG_KALLSYMS_ALL, kallsyms_seqs_of_names
         (3 bytes * num_syms, ~131KB) may sit between markers and token_table.
 
-        Returns the number of markers found, or 0 if invalid.
-        The estimated num_syms is approximately markers_count * 256.
+        Returns the walk's readings, whose `count` is 0 if invalid. The
+        estimated num_syms is approximately `count * 256`, and `gap` and
+        `elem_size` are what `_markers_phys` needs to place the array.
         """
         # Read up to 256KB to handle large seqs_of_names gaps
         read_size = min(262144, token_table_phys)
         try:
             data = dump.read(token_table_phys - read_size, read_size)
         except Exception:
-            return 0
+            return MarkersReading(0)
 
         best_count = 0
-        self._last_markers_gap = 0  # bytes between markers_end and token_table
-        self._last_marker_elem_size = 4  # detected marker element size
+        best_gap = 0  # bytes between markers_end and token_table
+        best_elem_size = 4  # detected marker element size
 
         # Try both u32 (kernel >= 4.20) and u64 (kernel <= 4.19 on 64-bit)
         elem_sizes = [4]
@@ -1089,11 +1222,11 @@ class KallsymsScanner(Scanner):
                     pos -= elem_size
                 if count >= 50 and prev_val == 0 and count > best_count:
                     best_count = count
-                    self._last_markers_gap = gap
-                    self._last_marker_elem_size = elem_size
+                    best_gap = gap
+                    best_elem_size = elem_size
 
         if best_count > 0:
-            return best_count
+            return MarkersReading(best_count, best_gap, best_elem_size)
 
         # Phase 2: Scan the full buffer for marker arrays.
         # Handles kernels with kallsyms_seqs_of_names (up to ~200KB gap).
@@ -1141,36 +1274,174 @@ class KallsymsScanner(Scanner):
                     markers_end = idx + count * elem_size
                     gap = read_size - markers_end
                     best_count = count
-                    self._last_markers_gap = gap
-                    self._last_marker_elem_size = elem_size
+                    best_gap = gap
+                    best_elem_size = elem_size
 
                 search_pos = idx + elem_size
 
-        return best_count
+        return MarkersReading(best_count, best_gap, best_elem_size)
+
+    @staticmethod
+    def _markers_phys(
+        token_table_phys: int, markers: MarkersReading
+    ) -> int | None:
+        """Physical offset of `kallsyms_markers`, from the walk that found it.
+
+        The array ends `markers.gap` bytes of alignment padding below
+        `kallsyms_token_table` and holds `markers.count` elements of
+        `markers.elem_size` bytes each.
+        """
+        if markers.count <= 0:
+            return None
+        return (
+            token_table_phys - markers.gap - markers.count * markers.elem_size
+        )
+
+    @staticmethod
+    def _read_marker_entries(
+        dump: MemoryDump,
+        markers_phys: int,
+        count: int,
+        elem_size: int,
+        endian: str,
+    ) -> tuple[int, ...] | None:
+        """Read *count* marker elements at *markers_phys*, or None if unread.
+
+        A short read and a failed read are the same answer here: the array the
+        caller wants to check is not entirely in the dump, so it cannot be
+        checked, and an unchecked marker address is not published.
+        """
+        try:
+            data = dump.read(markers_phys, count * elem_size)
+        except (OutOfBoundsError, OSError, ValueError):
+            return None
+        # `MemoryDump.read` raises rather than truncating, so this is a
+        # backstop for a `DumpFormat` that does not. R44: kept, not deleted.
+        if len(data) < count * elem_size:  # pragma: no cover — see comment above
+            return None
+        fmt_char = "I" if elem_size == 4 else "Q"
+        return tuple(
+            struct.unpack_from(f"{endian}{count}{fmt_char}", data, 0)
+        )
+
+    @staticmethod
+    def _marker_values_failure(
+        entries: tuple[int, ...] | None, names_size: int
+    ) -> str | None:
+        """Why *entries* does not look like ``kallsyms_markers``, or None.
+
+        ``scripts/kallsyms.c`` writes a running byte offset into
+        ``kallsyms_names``, so the array starts at 0, never decreases, and
+        never reaches the end of the names it indexes. A derived offset that
+        lands anywhere but the array's first element fails one of the three.
+        """
+        if entries is None:
+            return "the array is unreadable at the derived offset"
+        if entries[0] != 0:
+            return f"markers[0] is {entries[0]:#x}, not 0"
+        if any(later < earlier for earlier, later in pairwise(entries)):
+            return "the values are not monotonically non-decreasing"
+        if entries[-1] >= names_size:
+            return (
+                f"the last offset ({entries[-1]:#x}) runs past the end of "
+                f"kallsyms_names"
+            )
+        if len(entries) > 1 and not 0 < entries[1] <= _MAX_MARKER_DIFF:
+            return f"markers[1] ({entries[1]:#x}) is not a plausible block size"
+        return None
+
+    def _marker_names_failure(
+        self, dump: MemoryDump, names_phys: int, first_block: int
+    ) -> str | None:
+        """Why ``markers[1]`` disagrees with ``kallsyms_names``, or None.
+
+        This is the check that carries the weight. ``markers[1]`` is the byte
+        offset of symbol 256, and `_names_span` measures that same distance by
+        walking the names from the other end of the region. The two share no
+        read, so they agree only when both offsets are right.
+        """
+        try:
+            names = dump.read(names_phys, first_block)
+        # `_marker_values_failure` has already put `names_phys + first_block`
+        # below `markers_phys`, which the markers read proved is in the dump,
+        # so on a flat dump this cannot fail. R44: kept as a backstop for a
+        # `DumpFormat` whose physical map has a hole, not deleted as dead code.
+        except (OutOfBoundsError, OSError, ValueError):  # pragma: no cover — see comment
+            return "kallsyms_names is unreadable at the derived offset"
+        span = self._names_span(names, 0, _MARKER_BLOCK)
+        if span != first_block:
+            return (
+                f"markers[1] ({first_block:#x}) is not the byte offset of "
+                f"symbol {_MARKER_BLOCK} ({span})"
+            )
+        return None
+
+    def _validated_markers_phys(
+        self,
+        dump: MemoryDump,
+        *,
+        token_table_phys: int,
+        markers: MarkersReading,
+        names_phys: int,
+        num_syms: int,
+        endian: str,
+    ) -> int | None:
+        """The publishable offset of ``kallsyms_markers``, or None to withhold.
+
+        Volatility reads ``markers[index >> 8]`` to find a symbol's name with
+        no way to tell a wrong array from a right one, so a marker address it
+        cannot use is worse than none: the plugin resolves garbage names and
+        still exits 0. Every other anchor stands on its own, so withholding
+        this one costs nothing the rest need.
+
+        The offset itself is `_markers_phys`, which is sound whenever the walk
+        that produced *markers* began at the true array start -- see the note
+        on the marker-constrained search in `_try_decode_symbols`. What is not
+        guaranteed is that the walk began there, and that is what this checks.
+        """
+        markers_phys = self._markers_phys(token_table_phys, markers)
+        if markers_phys is None or markers_phys <= names_phys or num_syms <= 0:
+            return None
+        expected = (num_syms + _MARKER_BLOCK - 1) // _MARKER_BLOCK
+        entries = self._read_marker_entries(
+            dump, markers_phys, expected, markers.elem_size, endian
+        )
+        failure = self._marker_values_failure(entries, markers_phys - names_phys)
+        if failure is None and entries is not None and len(entries) > 1:
+            failure = self._marker_names_failure(dump, names_phys, entries[1])
+        if failure is not None:
+            logger.warning(
+                "kallsyms_markers withheld: %s (derived offset %#x)",
+                failure, markers_phys,
+            )
+            return None
+        return markers_phys
 
     def _compute_num_syms_candidates(
         self,
         dump: MemoryDump,
         token_table_phys: int,
-        markers_count: int,
+        markers: MarkersReading,
         endian: str,
     ) -> list[tuple[int, int]]:
         """Find num_syms candidates from markers array position.
 
-        The markers array (u32[markers_count]) sits immediately before
-        token_table. The last marker value approximates the names
-        section size. num_syms (u32) sits just before names.
+        The markers array sits immediately before token_table. The last
+        marker value approximates the names section size. num_syms (u32)
+        sits just before names.
 
         Returns list of (num_syms_value, num_syms_phys_addr) candidates,
         ordered from closest-to-expected position outward.
         """
-        # Account for alignment padding between markers_end and token_table.
-        # _count_markers stashes the detected gap and element size on self.
-        gap = getattr(self, "_last_markers_gap", 0)
-        marker_elem_size = getattr(self, "_last_marker_elem_size", 4)
+        marker_elem_size = markers.elem_size
         mk_fmt = f"{endian}I" if marker_elem_size == 4 else f"{endian}Q"
-        markers_size = markers_count * marker_elem_size
-        markers_start = token_table_phys - gap - markers_size
+        markers_size = markers.count * marker_elem_size
+        markers_start = self._markers_phys(token_table_phys, markers)
+        # The only caller reaches this under `markers.count > 0`, which is
+        # exactly when `_markers_phys` returns an offset. Asserted rather than
+        # branched on: a `return []` here would advertise a call that cannot
+        # happen, and the assertion is also what narrows the type for mypy.
+        assert markers_start is not None
 
         # Read markers array (few KB, not 32MB)
         try:
@@ -1191,7 +1462,7 @@ class KallsymsScanner(Scanner):
         # Estimate extra bytes from the last partial block using the
         # average block size from the last two markers.
         extra_estimate = 0
-        if markers_count >= 2:
+        if markers.count >= 2:
             second_last = struct.unpack_from(
                 mk_fmt, markers_data, markers_size - 2 * marker_elem_size
             )[0]
@@ -1210,8 +1481,8 @@ class KallsymsScanner(Scanner):
         if len(window) < 8:
             return []
 
-        expected_min = max(markers_count * 256 - 255, 1000)
-        expected_max = markers_count * 256
+        expected_min = max(markers.count * 256 - 255, 1000)
+        expected_max = markers.count * 256
 
         # Iterate at phys-4-byte-aligned offsets inside the window.
         candidates: list[tuple[int, int]] = []
@@ -1222,6 +1493,42 @@ class KallsymsScanner(Scanner):
                 candidates.append((val, search_start + off))
 
         return candidates
+
+    @staticmethod
+    def _assemble_anchors(
+        *,
+        token_table_phys: int,
+        token_index_phys: int,
+        markers_phys: int | None,
+        num_syms_phys: int,
+        names_phys: int,
+        base: ResolvedBase,
+        decoded_entries: int,
+    ) -> TableAnchors:
+        """Collect one decode's table offsets into the publishable anchor set.
+
+        The address array is filed under whichever of the two mutually
+        exclusive names the reader matched, so nothing downstream has to
+        re-derive the layout from the base strategy string.
+        """
+        address_table = (
+            None if base.table_symbol is None or base.table_phys is None
+            else (base.table_symbol, base.table_phys)
+        )
+        return TableAnchors(
+            num_syms=num_syms_phys,
+            names=names_phys,
+            markers=markers_phys,
+            token_table=token_table_phys,
+            # `_try_decode_symbols` takes `token_index_phys=0` as its default
+            # for a caller that located no index. Both production callers do
+            # supply one, and None is the honest report for a caller that does
+            # not, since 0 is itself a legal dump offset.
+            token_index=token_index_phys or None,
+            address_table=address_table,
+            relative_base=base.relative_base_phys,
+            decoded_entries=decoded_entries,
+        )
 
     def _try_decode_symbols(
         self,
@@ -1252,20 +1559,24 @@ class KallsymsScanner(Scanner):
         endian = arch.endianness.value
 
         # Count markers to estimate num_syms (robust cross-validation)
-        markers_count = self._count_markers(
+        markers = self._count_markers(
             dump, token_table_phys, endian, arch.pointer_size
         )
-        markers_estimated_num_syms = markers_count * 256 if markers_count > 0 else 0
+        markers_estimated_num_syms = markers.count * 256 if markers.count > 0 else 0
+        # The array's offset is deliberately *not* derived here. It is derived
+        # per accepted decode by `_validated_markers_phys`, which needs that
+        # decode's `num_syms` and `kallsyms_names` offset to check the array it
+        # lands on really is `kallsyms_markers` before anything publishes it.
         if markers_estimated_num_syms > 0:
             logger.info(
                 "Markers count: %d, estimated num_syms: ~%d",
-                markers_count, markers_estimated_num_syms,
+                markers.count, markers_estimated_num_syms,
             )
 
         # --- Fast path: compute num_syms directly from markers ---
-        if markers_count > 0:
+        if markers.count > 0:
             candidates = self._compute_num_syms_candidates(
-                dump, token_table_phys, markers_count, endian
+                dump, token_table_phys, markers, endian
             )
             for num_syms, num_syms_phys in candidates:
                 logger.debug(
@@ -1290,6 +1601,9 @@ class KallsymsScanner(Scanner):
                 # to cover distros that drop the alignment directive.
                 decoded = None
                 resume_pos = 0
+                # `names_start` survives the loop and is what
+                # `_assemble_anchors` publishes as `kallsyms_names`, so the
+                # value that decoded is the value reported.
                 for names_start in (8, 4):
                     decoded, resume_pos = self._decode_first_n_symbols(
                         small_data, names_start, tokens, min(1000, num_syms)
@@ -1336,7 +1650,8 @@ class KallsymsScanner(Scanner):
                         addr_start = max(0, num_syms_phys - addr_size)
                         addr_data = dump.read(addr_start, addr_size)
                         reading = self._read_address_table(
-                            addr_data, len(addr_data), num_syms, arch
+                            addr_data, len(addr_data), num_syms, arch,
+                            data_phys=addr_start,
                         )
                     except (OSError, struct.error):
                         pass
@@ -1348,29 +1663,61 @@ class KallsymsScanner(Scanner):
                     )
                     if fast_symbols:
                         return DecodedTable(
-                            fast_symbols, fast_types, resolved_base
+                            fast_symbols, fast_types, resolved_base,
+                            self._assemble_anchors(
+                                token_table_phys=token_table_phys,
+                                token_index_phys=token_index_phys,
+                                markers_phys=self._validated_markers_phys(
+                                    dump,
+                                    token_table_phys=token_table_phys,
+                                    markers=markers,
+                                    names_phys=num_syms_phys + names_start,
+                                    num_syms=num_syms,
+                                    endian=endian,
+                                ),
+                                num_syms_phys=num_syms_phys,
+                                names_phys=num_syms_phys + names_start,
+                                base=resolved_base,
+                                decoded_entries=len(all_decoded),
+                            ),
                         )
 
         # Walk backward up to 8 MB looking for num_syms (fallback)
         search_range = min(8 * 1024 * 1024, token_table_phys)
+        # Physical offset `backward_data[0]` was read from. Every offset the
+        # loop below reports -- num_syms, names, the address array -- is
+        # relative to this, so it is named once rather than re-derived.
+        backward_phys = token_table_phys - search_range
 
         try:
-            backward_data = dump.read(
-                token_table_phys - search_range, search_range
-            )
+            backward_data = dump.read(backward_phys, search_range)
         except Exception:
             return None
 
         # Try different positions for num_syms.
         # Optimization: when markers are available, num_syms is in
-        # [markers_count*256 - 255, markers_count*256].  Instead of
+        # [markers.count*256 - 255, markers.count*256].  Instead of
         # brute-forcing 2M offsets, scan backward_data for values in
         # this narrow range — dramatically fewer candidates to test.
         # Build the list of num_syms candidate ranges to try.
         # First try the marker-constrained range; if that yields nothing,
         # retry with the full unconstrained range.  This handles kernels
-        # where _count_markers returns a wildly wrong estimate (e.g.
-        # debian-12-arm64 gets 170 blocks instead of 575).
+        # where _count_markers under-counts the array (e.g. debian-12-arm64
+        # reports 170 blocks where the estimate wanted 575): its Phase 2
+        # forward walk stops at the first pair of entries whose difference
+        # falls outside [_MIN_MARKER_DIFF, _MAX_MARKER_DIFF], which can be
+        # well before the array ends.
+        #
+        # An under-count corrupts `markers_estimated_num_syms` -- this range
+        # -- and nothing else.  It does NOT move the offset `_markers_phys`
+        # derives: `gap` and `count` come out of the same walk, so
+        # `token_table_phys - gap - count * elem_size` is that walk's starting
+        # position with `count` cancelled, whatever `count` turned out to be.
+        # (Measured: on debian-12_6.1.0-28-arm64, the dump this note names,
+        # all seven published anchors match the dwarf2json ground truth
+        # exactly, `kallsyms_markers` included.)  What can move the offset is
+        # a walk that started somewhere other than the array's first element,
+        # and `_validated_markers_phys` is the gate for that.
         ranges_to_try: list[tuple[int, int]] = []
         if markers_estimated_num_syms > 0:
             margin = max(markers_estimated_num_syms // 10, 512)
@@ -1479,7 +1826,8 @@ class KallsymsScanner(Scanner):
                     # Fall back to old layout: addresses BEFORE num_syms
                     if reading is None:
                         reading = self._read_address_table(
-                            backward_data, try_offset, num_syms, arch
+                            backward_data, try_offset, num_syms, arch,
+                            data_phys=backward_phys,
                         )
 
                     if reading is None:
@@ -1549,7 +1897,23 @@ class KallsymsScanner(Scanner):
                         )
 
                     decoded_table = DecodedTable(
-                        symbols, symbol_types, resolved_base
+                        symbols, symbol_types, resolved_base,
+                        self._assemble_anchors(
+                            token_table_phys=token_table_phys,
+                            token_index_phys=token_index_phys,
+                            markers_phys=self._validated_markers_phys(
+                                dump,
+                                token_table_phys=token_table_phys,
+                                markers=markers,
+                                names_phys=backward_phys + names_start,
+                                num_syms=num_syms,
+                                endian=endian,
+                            ),
+                            num_syms_phys=backward_phys + try_offset,
+                            names_phys=backward_phys + names_start,
+                            base=resolved_base,
+                            decoded_entries=len(all_decoded),
+                        ),
                     )
                     cache[token_table_phys] = decoded_table
                     return decoded_table
@@ -1563,6 +1927,8 @@ class KallsymsScanner(Scanner):
         num_syms_offset: int,
         num_syms: int,
         arch: ArchDefinition,
+        *,
+        data_phys: int,
     ) -> tuple[list[int], ResolvedBase] | None:
         """Read the address table located before num_syms.
 
@@ -1576,6 +1942,9 @@ class KallsymsScanner(Scanner):
             num_syms_offset: Offset of num_syms within data.
             num_syms: Number of symbols.
             arch: Architecture definition (for pointer size, endianness).
+            data_phys: Physical dump offset *data* was read from, so the
+                returned base can say where in the dump the array it bases
+                actually sits.
 
         Returns:
             `(addresses, base)` where *base* records how the table's base was
@@ -1637,7 +2006,10 @@ class KallsymsScanner(Scanner):
                             inferred_rb, num_syms,
                         )
                         return resolved, ResolvedBase(
-                            inferred_rb, "backward_inferred_kimage_vaddr", "link"
+                            inferred_rb, "backward_inferred_kimage_vaddr", "link",
+                            table_phys=data_phys + rel_table_start,
+                            relative_base_phys=data_phys + rb_offset,
+                            table_symbol=_OFFSETS_SYMBOL,
                         )
 
             if self._is_acceptable_base(candidate_rb, arch):
@@ -1652,7 +2024,10 @@ class KallsymsScanner(Scanner):
                     resolved = self._resolve_offsets(offsets, candidate_rb, arch)
                     if resolved and self._mostly_in_kernel(resolved, va_min):
                         return resolved, ResolvedBase(
-                            candidate_rb, "backward_stored_relative_base", "runtime"
+                            candidate_rb, "backward_stored_relative_base", "runtime",
+                            table_phys=data_phys + rel_table_start,
+                            relative_base_phys=data_phys + rb_offset,
+                            table_symbol=_OFFSETS_SYMBOL,
                         )
 
         # Both absolute strategies below sample the same middle window of
@@ -1691,7 +2066,11 @@ class KallsymsScanner(Scanner):
                     )
                     return (
                         resolved,
-                        ResolvedBase(None, "backward_absolute_u64", "runtime"),
+                        ResolvedBase(
+                            None, "backward_absolute_u64", "runtime",
+                            table_phys=data_phys + abs64_table_start,
+                            table_symbol=_ADDRESSES_SYMBOL,
+                        ),
                     )
 
         # Try absolute u32 format (32-bit architectures)
@@ -1715,7 +2094,11 @@ class KallsymsScanner(Scanner):
                 )
                 return (
                     resolved,
-                    ResolvedBase(None, "backward_absolute_u32", "runtime"),
+                    ResolvedBase(
+                        None, "backward_absolute_u32", "runtime",
+                        table_phys=data_phys + abs32_table_start,
+                        table_symbol=_ADDRESSES_SYMBOL,
+                    ),
                 )
 
         return None
@@ -1768,6 +2151,12 @@ class KallsymsScanner(Scanner):
         actual_num_syms: int = 0
         base_strategy = "unknown"
         base_frame: BaseFrame = "runtime"
+        # Offset within *data* of the `kallsyms_relative_base` word each
+        # strategy read. Recorded beside the value because only the strategy
+        # that matched knows where it looked, and the pointer-alignment padding
+        # ahead of the word makes it non-derivable from `num_syms` alone on a
+        # 64-bit kernel with an odd symbol count.
+        relative_base_offset: int | None = None
 
         # --- Strategy 1: Direct lookup using markers-estimated num_syms ---
         # This is the most robust approach (mquire uses this).
@@ -1789,6 +2178,7 @@ class KallsymsScanner(Scanner):
                 candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
                 if self._is_acceptable_base(candidate_rb, arch):
                     relative_base = candidate_rb
+                    relative_base_offset = rb_offset
                     base_strategy = "forward_markers_num_syms"
                     # Use candidate_n directly, NOT rb_offset // 4.
                     # rb_offset includes pointer-alignment padding, so
@@ -1812,6 +2202,7 @@ class KallsymsScanner(Scanner):
                 candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
                 if self._is_acceptable_base(candidate_rb, arch):
                     relative_base = candidate_rb
+                    relative_base_offset = rb_offset
                     base_strategy = "forward_backward_walk_num_syms"
                     actual_num_syms = num_syms
                     logger.info(
@@ -1836,6 +2227,7 @@ class KallsymsScanner(Scanner):
                     if not (-_MAX_RELATIVE_OFFSET <= prev <= _MAX_RELATIVE_OFFSET):
                         continue
                 relative_base = val
+                relative_base_offset = off
                 base_strategy = "forward_scan_fallback"
                 actual_num_syms = candidate_num
                 logger.info(
@@ -1885,6 +2277,11 @@ class KallsymsScanner(Scanner):
                         ]
                         if self._mostly_in_kernel(test_resolved, kernel_va_min):
                             relative_base = kimage
+                            # The word is there, holding the literal 0 the
+                            # linker emitted; only its value was inferred.
+                            relative_base_offset = (
+                                (num_syms * 4 + pointer_size - 1) // pointer_size
+                            ) * pointer_size
                             base_strategy = "forward_inferred_kimage_vaddr"
                             base_frame = "link"
                             actual_num_syms = num_syms
@@ -1944,7 +2341,15 @@ class KallsymsScanner(Scanner):
             )
             return None
 
-        return resolved, ResolvedBase(relative_base, base_strategy, base_frame)
+        return resolved, ResolvedBase(
+            relative_base, base_strategy, base_frame,
+            table_phys=offsets_phys,
+            relative_base_phys=(
+                None if relative_base_offset is None
+                else offsets_phys + relative_base_offset
+            ),
+            table_symbol=_OFFSETS_SYMBOL,
+        )
 
     def _resolve_offsets(
         self,
@@ -2055,6 +2460,55 @@ class KallsymsScanner(Scanner):
         values = struct.unpack_from(fmt, data, table_start)
         return list(values[:count])
 
+    @staticmethod
+    def _read_name_length(data: bytes, pos: int) -> tuple[int, int]:
+        """One ``kallsyms_names`` entry's length, and where its bytes start.
+
+        The length is a single byte below 128 and a ULEB128 sequence from
+        kernel 6.6 (commit 73bbb94466fd, "kallsyms: support "big" kernel
+        symbols"). Reading it is the only thing `_names_span` and
+        `_decode_first_n_symbols` share: one walks the entries to measure a
+        byte span, the other to expand them, and both must agree on where the
+        next entry begins or the two measurements are not comparable.
+
+        *pos* must be a readable index; the callers check that first because
+        each has its own answer for a walk that runs off the end.
+        """
+        name_len = data[pos]
+        pos += 1
+        if name_len & 0x80:
+            # ULEB128 continuation
+            name_len = name_len & 0x7F
+            shift = 7
+            while pos < len(data) and data[pos] & 0x80:
+                name_len |= (data[pos] & 0x7F) << shift
+                shift += 7
+                pos += 1
+            if pos < len(data):
+                name_len |= (data[pos] & 0x7F) << shift
+                pos += 1
+        return name_len, pos
+
+    @classmethod
+    def _names_span(cls, data: bytes, names_start: int, count: int) -> int | None:
+        """Bytes the first *count* entries of ``kallsyms_names`` occupy.
+
+        This is the quantity the kernel records in ``kallsyms_markers``, so
+        measuring it from the names side gives a value to check the markers
+        array against that shares no read with it. None means the walk could
+        not complete -- a truncated buffer or a zero-length entry -- which is
+        not the same as a span that disagrees.
+        """
+        pos = names_start
+        for _ in range(count):
+            if pos >= len(data):
+                return None
+            name_len, pos = cls._read_name_length(data, pos)
+            if name_len == 0 or pos + name_len > len(data):
+                return None
+            pos += name_len
+        return pos - names_start
+
     def _decode_first_n_symbols(
         self,
         data: bytes,
@@ -2070,20 +2524,7 @@ class KallsymsScanner(Scanner):
             if pos >= len(data):
                 break
 
-            # Read name length — ULEB128 for 6.6+, but single byte for < 128
-            name_len = data[pos]
-            pos += 1
-            if name_len & 0x80:
-                # ULEB128 continuation
-                name_len = name_len & 0x7F
-                shift = 7
-                while pos < len(data) and data[pos] & 0x80:
-                    name_len |= (data[pos] & 0x7F) << shift
-                    shift += 7
-                    pos += 1
-                if pos < len(data):
-                    name_len |= (data[pos] & 0x7F) << shift
-                    pos += 1
+            name_len, pos = self._read_name_length(data, pos)
 
             if name_len == 0 or pos + name_len > len(data):
                 break

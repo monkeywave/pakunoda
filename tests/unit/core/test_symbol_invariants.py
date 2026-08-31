@@ -6,12 +6,29 @@ profile carrying two independently-based symbol halves 0x50000 apart.
 """
 from __future__ import annotations
 
+import functools
+import json
+import pathlib
+from typing import Any, NamedTuple
+
+import pytest
+
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.symbol_invariants import (
     AddressClass,
+    InvariantStatus,
+    _prefixed_symbols,
+    check_kallsyms_num_syms,
+    check_kernel_text_ordering,
+    check_ksymtab_bound_pairs,
+    check_ksymtab_slot_symbols,
+    check_ksymtab_stride,
+    check_symbol_invariants,
     classify_kallsyms_symbols,
     find_base_disagreements,
+    find_ksymtab_tables,
+    find_unpaired_ksymtab_bounds,
     find_layout_anomalies,
     is_plausible_relative_base,
     omit_anomalous_symbols,
@@ -488,3 +505,455 @@ class TestIsPlausibleRelativeBase:
         assert arch.kimage_vaddr_candidates == ()
         for base in (0x0, 0xFFFF_FFFF_8100_0000, 0xDEAD_BEEF_DEAD_BEEF):
             assert is_plausible_relative_base(base, arch)
+
+
+# --- cross-source correctness -------------------------------------------------
+
+#: `debian-6.12.48+deb13`, measured. The span is exactly 5,138 x 12 under the
+#: post-4.19 relative layout, and leaves 8 over under the pre-4.19 16.
+DEBIAN_6_12_KSYMTAB = {
+    "__start___ksymtab": 0xFFFF_FFFF_8266_31E0,
+    "__stop___ksymtab": 0xFFFF_FFFF_8267_22B8,
+    "__start___ksymtab_gpl": 0xFFFF_FFFF_8267_22B8,
+    "__stop___ksymtab_gpl": 0xFFFF_FFFF_8268_42B8,
+}
+
+#: `centos-7_3.10.0-1160.el7`, measured. 3.10 predates the relative layout, so
+#: `struct kernel_symbol` is two `unsigned long`s and the spans divide by 16.
+#: It also still has the three tables 4.19 deleted, all three empty here.
+CENTOS_7_KSYMTAB = {
+    "__start___ksymtab": 0xFFFF_FFFF_81B1_F780,
+    "__stop___ksymtab": 0xFFFF_FFFF_81B3_1D30,
+    "__start___ksymtab_gpl": 0xFFFF_FFFF_81B3_1D30,
+    "__stop___ksymtab_gpl": 0xFFFF_FFFF_81B4_0270,
+    "__start___ksymtab_unused": 0xFFFF_FFFF_81B4_0270,
+    "__stop___ksymtab_unused": 0xFFFF_FFFF_81B4_0270,
+}
+
+#: `debian-6.12`'s text markers, measured.
+DEBIAN_6_12_TEXT = {
+    "_stext": 0xFFFF_FFFF_8100_0000,
+    "_etext": 0xFFFF_FFFF_8200_0000,
+    "_sinittext": 0xFFFF_FFFF_8334_F000,
+    "_einittext": 0xFFFF_FFFF_833D_C954,
+    "_end": 0xFFFF_FFFF_83C3_0000,
+}
+
+
+class TestFindKsymtabTables:
+    def test_both_tables_are_discovered_by_their_bound_names(self) -> None:
+        tables = find_ksymtab_tables(DEBIAN_6_12_KSYMTAB)
+        assert [table.suffix for table in tables] == ["", "_gpl"]
+        assert [table.span for table in tables] == [61656, 73728]
+
+    def test_the_pre_4_19_tables_are_discovered_too(self) -> None:
+        """3.10's extra sections are found by shape, not by an enumeration."""
+        tables = find_ksymtab_tables(CENTOS_7_KSYMTAB)
+        assert [table.suffix for table in tables] == ["", "_gpl", "_unused"]
+
+    def test_an_unpaired_bound_delimits_nothing(self) -> None:
+        assert find_ksymtab_tables({"__start___ksymtab": 0x1000}) == ()
+
+    def test_unrelated_symbols_are_ignored(self) -> None:
+        assert find_ksymtab_tables({"init_task": 0x1000, "_stext": 0x2000}) == ()
+
+    def test_discovery_is_deterministic_whatever_the_insertion_order(self) -> None:
+        """The bounds are selected by prefix and only then sorted.
+
+        Both `find_ksymtab_tables` and `_slot_symbols` filter before they sort,
+        which is what keeps them off the whole six-figure symbol table. The
+        observable half of that is the ordering, so it is pinned here against a
+        mapping whose insertion order is the reverse of its sorted order.
+        """
+        reversed_table = dict(reversed(list(DEBIAN_6_12_KSYMTAB.items())))
+        tables = find_ksymtab_tables(reversed_table)
+        assert [table.suffix for table in tables] == ["", "_gpl"]
+
+    def test_only_the_prefixed_names_are_looked_at(self) -> None:
+        noise = {f"unrelated_symbol_{index}": index for index in range(1000)}
+        assert _prefixed_symbols(noise | DEBIAN_6_12_KSYMTAB, "__start___ksymtab") == [
+            ("__start___ksymtab", DEBIAN_6_12_KSYMTAB["__start___ksymtab"]),
+            ("__start___ksymtab_gpl", DEBIAN_6_12_KSYMTAB["__start___ksymtab_gpl"]),
+        ]
+
+
+class TestKsymtabStride:
+    def test_a_matching_size_divides_both_debian_tables_exactly(self) -> None:
+        """BTF's 12 against two kallsyms bounds that never heard of it."""
+        results = check_ksymtab_stride(DEBIAN_6_12_KSYMTAB, 12)
+        assert [result.status for result in results] == [
+            InvariantStatus.SATISFIED,
+            InvariantStatus.SATISFIED,
+        ]
+        assert results[0].detail == "span 61656 = 5138 x 12"
+        assert results[1].detail == "span 73728 = 6144 x 12"
+
+    def test_the_pre_4_19_size_divides_the_centos_tables(self) -> None:
+        results = check_ksymtab_stride(CENTOS_7_KSYMTAB, 16)
+        assert all(result.status is InvariantStatus.SATISFIED for result in results)
+        assert results[0].detail == "span 75184 = 4699 x 16"
+
+    def test_an_empty_table_is_satisfied_rather_than_skipped(self) -> None:
+        """`__ksymtab_unused` is empty on 3.10; zero divides by anything."""
+        result = check_ksymtab_stride(CENTOS_7_KSYMTAB, 16)[2]
+        assert result.status is InvariantStatus.SATISFIED
+        assert result.detail == "span 0 = 0 x 16"
+
+    def test_the_wrong_layout_size_is_caught_on_debian(self) -> None:
+        """The check discriminates: 61,656 leaves 8 over the pre-4.19 16."""
+        result = check_ksymtab_stride(DEBIAN_6_12_KSYMTAB, 16)[0]
+        assert result.is_violated
+        assert "remainder 8" in result.detail
+        assert result.anomalies[0].symbol == "__start___ksymtab"
+
+    def test_the_wrong_layout_size_is_caught_on_centos(self) -> None:
+        """And in the other direction: 75,184 leaves 4 over the post-4.19 12."""
+        result = check_ksymtab_stride(CENTOS_7_KSYMTAB, 12)[0]
+        assert result.is_violated
+        assert "remainder 4" in result.detail
+
+    def test_inverted_bounds_are_a_violation_not_a_negative_stride(self) -> None:
+        symbols = {"__start___ksymtab": 0x2000, "__stop___ksymtab": 0x1000}
+        result = check_ksymtab_stride(symbols, 12)[0]
+        assert result.is_violated
+        assert "stop precedes start by 4096 bytes" == result.detail
+
+    def test_no_kernel_symbol_definition_is_not_applicable(self) -> None:
+        for size in (None, 0):
+            result = check_ksymtab_stride(DEBIAN_6_12_KSYMTAB, size)[0]
+            assert result.status is InvariantStatus.NOT_APPLICABLE
+
+    def test_no_bounds_is_not_applicable(self) -> None:
+        result = check_ksymtab_stride({"init_task": 0x1000}, 12)[0]
+        assert result.status is InvariantStatus.NOT_APPLICABLE
+
+
+def _debian_slots(count: int, *, gpl: bool = False) -> dict[str, int]:
+    """*count* slot symbols laid out on Debian 6.12's real 12-byte grid."""
+    base = DEBIAN_6_12_KSYMTAB["__start___ksymtab_gpl" if gpl else "__start___ksymtab"]
+    return {f"__ksymtab_sym{index}": base + index * 12 for index in range(count)}
+
+
+class TestKsymtabSlotSymbols:
+    def test_slots_on_the_grid_satisfy_the_invariant(self) -> None:
+        symbols = {**DEBIAN_6_12_KSYMTAB, **_debian_slots(4)}
+        result = check_ksymtab_slot_symbols(symbols, 12)
+        assert result.status is InvariantStatus.SATISFIED
+        assert "4/4 slot symbols aligned inside 2 ksymtab sections" in result.detail
+
+    def test_gpl_slots_are_named_without_a_gpl_infix(self) -> None:
+        """`___EXPORT_SYMBOL` labels every slot `__ksymtab_<name>` and varies
+        only the section, so containment is against the union of the tables."""
+        symbols = {**DEBIAN_6_12_KSYMTAB, **_debian_slots(3, gpl=True)}
+        assert check_ksymtab_slot_symbols(symbols, 12).status is (
+            InvariantStatus.SATISFIED
+        )
+
+    def test_a_slot_off_the_grid_is_flagged(self) -> None:
+        symbols = {**DEBIAN_6_12_KSYMTAB, **_debian_slots(2)}
+        symbols["__ksymtab_skewed"] = DEBIAN_6_12_KSYMTAB["__start___ksymtab"] + 4
+        result = check_ksymtab_slot_symbols(symbols, 12)
+        assert result.is_violated
+        assert result.anomalies[0].symbol == "__ksymtab_skewed"
+        assert "offset 4 into a 12-byte slot grid" in result.anomalies[0].reason
+
+    def test_a_slot_outside_every_table_is_flagged(self) -> None:
+        symbols = {**DEBIAN_6_12_KSYMTAB, **_debian_slots(2)}
+        symbols["__ksymtab_stray"] = 0xFFFF_FFFF_8100_0000
+        result = check_ksymtab_slot_symbols(symbols, 12)
+        assert result.is_violated
+        assert result.anomalies[0].reason == "outside every ksymtab section"
+
+    def test_a_wrong_size_scatters_the_offsets(self) -> None:
+        """The whole point: the grid only lines up under the true size."""
+        symbols = {**DEBIAN_6_12_KSYMTAB, **_debian_slots(8)}
+        result = check_ksymtab_slot_symbols(symbols, 16)
+        assert result.is_violated
+        assert len(result.anomalies) == 6
+
+    def test_no_slot_symbols_is_not_applicable(self) -> None:
+        """CONFIG_KALLSYMS_ALL=n keeps the bounds and drops the slot names."""
+        result = check_ksymtab_slot_symbols(DEBIAN_6_12_KSYMTAB, 12)
+        assert result.status is InvariantStatus.NOT_APPLICABLE
+
+    def test_no_bounds_is_not_applicable(self) -> None:
+        result = check_ksymtab_slot_symbols(_debian_slots(3), 12)
+        assert result.status is InvariantStatus.NOT_APPLICABLE
+
+    def test_no_kernel_symbol_definition_is_not_applicable(self) -> None:
+        symbols = {**DEBIAN_6_12_KSYMTAB, **_debian_slots(3)}
+        assert check_ksymtab_slot_symbols(symbols, None).status is (
+            InvariantStatus.NOT_APPLICABLE
+        )
+
+    def test_a_missing_bound_does_not_convict_the_slots_it_orphaned(self) -> None:
+        """`omit_anomalous_symbols` can drop exactly one bound of a pair. Every
+        GPL slot is then outside the one section that could still be built --
+        through no fault of its own, and the old verdict named all of them."""
+        symbols = {**DEBIAN_6_12_KSYMTAB, **_debian_slots(3, gpl=True)}
+        del symbols["__stop___ksymtab_gpl"]
+
+        result = check_ksymtab_slot_symbols(symbols, 12)
+
+        assert result.status is InvariantStatus.SATISFIED
+        assert "a ksymtab bound has no partner" in result.detail
+
+    def test_alignment_is_still_judged_inside_the_sections_that_survived(self) -> None:
+        """The missing bound excuses placement, never alignment: a skewed slot
+        inside a section that *was* delimited is still convicted."""
+        symbols = {**DEBIAN_6_12_KSYMTAB, **_debian_slots(2)}
+        symbols["__ksymtab_skewed"] = DEBIAN_6_12_KSYMTAB["__start___ksymtab"] + 4
+        del symbols["__stop___ksymtab_gpl"]
+
+        result = check_ksymtab_slot_symbols(symbols, 12)
+
+        assert result.is_violated
+        assert [anomaly.symbol for anomaly in result.anomalies] == ["__ksymtab_skewed"]
+
+
+class TestKsymtabBoundPairs:
+    """The condition a missing bound is, reported where it belongs."""
+
+    def test_a_complete_profile_satisfies_the_check(self) -> None:
+        result = check_ksymtab_bound_pairs(DEBIAN_6_12_KSYMTAB)
+        assert result.status is InvariantStatus.SATISFIED
+        assert result.detail == "2 complete bound pairs, 0 unpaired bounds"
+
+    def test_a_lone_start_is_named_as_the_defect(self) -> None:
+        symbols = {k: v for k, v in DEBIAN_6_12_KSYMTAB.items()
+                   if k != "__stop___ksymtab_gpl"}
+
+        result = check_ksymtab_bound_pairs(symbols)
+
+        assert result.is_violated
+        assert [anomaly.symbol for anomaly in result.anomalies] == [
+            "__start___ksymtab_gpl"
+        ]
+        assert "delimits nothing" in result.anomalies[0].reason
+
+    def test_a_lone_stop_is_caught_too(self) -> None:
+        """The dropped bound can be either half of the pair."""
+        symbols = {k: v for k, v in DEBIAN_6_12_KSYMTAB.items()
+                   if k != "__start___ksymtab"}
+
+        assert [anomaly.symbol for anomaly in
+                check_ksymtab_bound_pairs(symbols).anomalies] == ["__stop___ksymtab"]
+
+    def test_no_bound_symbols_at_all_is_not_applicable(self) -> None:
+        """Absence of the whole family is not evidence of a defect."""
+        assert check_ksymtab_bound_pairs({"init_task": 0x1000}).status is (
+            InvariantStatus.NOT_APPLICABLE
+        )
+
+
+class TestFindUnpairedKsymtabBounds:
+    def test_a_complete_profile_has_none(self) -> None:
+        assert find_unpaired_ksymtab_bounds(DEBIAN_6_12_KSYMTAB) == ()
+        assert find_unpaired_ksymtab_bounds(CENTOS_7_KSYMTAB) == ()
+
+    def test_both_halves_are_reported_in_name_order(self) -> None:
+        symbols = {"__start___ksymtab_gpl": 0x2000, "__stop___ksymtab": 0x1000}
+        assert find_unpaired_ksymtab_bounds(symbols) == (
+            "__start___ksymtab_gpl", "__stop___ksymtab",
+        )
+
+    def test_slot_symbols_are_not_mistaken_for_bounds(self) -> None:
+        assert find_unpaired_ksymtab_bounds(_debian_slots(3)) == ()
+
+
+class TestKernelTextOrdering:
+    def test_the_measured_debian_markers_are_in_order(self) -> None:
+        result = check_kernel_text_ordering(DEBIAN_6_12_TEXT)
+        assert result.status is InvariantStatus.SATISFIED
+        assert result.detail == "5 of 5 text markers present, 0 out of order"
+
+    def test_init_text_may_abut_the_end_of_text(self) -> None:
+        """`_etext <= _sinittext` is the one non-strict edge: nothing in the
+        linker script forbids an empty rodata/data gap between them."""
+        symbols = {**DEBIAN_6_12_TEXT, "_sinittext": DEBIAN_6_12_TEXT["_etext"]}
+        assert check_kernel_text_ordering(symbols).status is InvariantStatus.SATISFIED
+
+    def test_text_may_not_be_empty(self) -> None:
+        """`_stext < _etext` is strict, so equality convicts."""
+        symbols = {**DEBIAN_6_12_TEXT, "_etext": DEBIAN_6_12_TEXT["_stext"]}
+        result = check_kernel_text_ordering(symbols)
+        assert result.is_violated
+        assert result.anomalies[0].symbol == "_etext"
+
+    def test_a_marker_based_differently_is_caught(self) -> None:
+        """The `_end` of one profile half, 0x50000 below the other half."""
+        symbols = {**DEBIAN_6_12_TEXT, "_end": DEBIAN_6_12_TEXT["_stext"] - 0x5_0000}
+        result = check_kernel_text_ordering(symbols)
+        assert result.is_violated
+        assert result.anomalies[0].symbol == "_end"
+        assert "must lie after _einittext" in result.anomalies[0].reason
+
+    def test_a_missing_marker_composes_the_relation_across_the_gap(self) -> None:
+        """`_etext <= _sinittext < _einittext` composes to `_etext < _einittext`."""
+        symbols = dict(DEBIAN_6_12_TEXT)
+        del symbols["_sinittext"]
+        symbols["_einittext"] = symbols["_etext"]
+        result = check_kernel_text_ordering(symbols)
+        assert result.is_violated
+        assert result.detail.startswith("4 of 5 text markers present")
+
+    def test_fewer_than_two_markers_is_not_applicable(self) -> None:
+        assert check_kernel_text_ordering({"_stext": 0x1000}).status is (
+            InvariantStatus.NOT_APPLICABLE
+        )
+        assert check_kernel_text_ordering({}).status is InvariantStatus.NOT_APPLICABLE
+
+
+class TestKallsymsNumSyms:
+    def test_agreement_satisfies(self) -> None:
+        result = check_kallsyms_num_syms(85426, 85426)
+        assert result.status is InvariantStatus.SATISFIED
+        assert result.detail == "stored 85426, decoded 85426"
+
+    def test_a_short_decode_is_a_violation(self) -> None:
+        result = check_kallsyms_num_syms(85426, 85425)
+        assert result.is_violated
+        assert result.anomalies[0].reason == "decode differs by -1"
+
+    def test_an_over_long_decode_is_a_violation(self) -> None:
+        result = check_kallsyms_num_syms(85426, 85430)
+        assert result.is_violated
+        assert result.anomalies[0].reason == "decode differs by +4"
+
+    def test_an_unread_count_is_not_applicable(self) -> None:
+        """No dump in hand, or `kallsyms_num_syms` never located."""
+        assert check_kallsyms_num_syms(None, 85426).status is (
+            InvariantStatus.NOT_APPLICABLE
+        )
+        assert check_kallsyms_num_syms(85426, None).status is (
+            InvariantStatus.NOT_APPLICABLE
+        )
+
+
+class TestCheckSymbolInvariants:
+    def test_the_aggregate_runs_every_symbol_table_invariant(self) -> None:
+        symbols = {**DEBIAN_6_12_KSYMTAB, **DEBIAN_6_12_TEXT, **_debian_slots(4)}
+        results = check_symbol_invariants(symbols, 12)
+        assert [result.name for result in results] == [
+            "ksymtab-stride",
+            "ksymtab-stride_gpl",
+            "ksymtab-bounds",
+            "ksymtab-slots",
+            "kernel-text-order",
+        ]
+        assert not any(result.is_violated for result in results)
+
+    def test_an_empty_table_yields_only_not_applicable_verdicts(self) -> None:
+        results = check_symbol_invariants({}, None)
+        assert all(
+            result.status is InvariantStatus.NOT_APPLICABLE for result in results
+        )
+
+
+# --- the same invariants against real profiles --------------------------------
+
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+
+#: One profile per ksymtab layout and per architecture: the post-4.19 12-byte
+#: layout on x86_64 and on AArch64, and the pre-4.19 16-byte layout on 3.10.
+REAL_PROFILES = {
+    "debian-6.12-x86_64": _REPO_ROOT.parent
+    / "pakunoda_spielwiese/my-webserver-new_profile.isf.json",
+    "centos-7-3.10-x86_64": _REPO_ROOT
+    / "experiments/ground_truth/isf_cache/centos-7_3.10.0-1160.el7.isf.json",
+    "ubuntu-24.04-6.8-arm64": _REPO_ROOT
+    / "experiments/dumps/acquired/ubuntu-24.04-arm64_6.8.0-106-generic.isf.json",
+}
+
+class ProfileExpectation(NamedTuple):
+    """What one real profile must report, measured before the checks existed.
+
+    The counts are pinned so that a profile silently losing its ksymtab symbols
+    cannot turn these tests green by making every invariant not-applicable.
+    """
+
+    kernel_symbol_size: int
+    entries_per_table: tuple[int, ...]
+    slot_symbols: int
+    #: Whether the profile carries the `kallsyms_num_syms` anchor. Pakunoda's
+    #: own output does, because it read kallsyms; the CentOS 7 donor does not,
+    #: because dwarf2json reads DWARF and `scripts/kallsyms` emits its tables as
+    #: generated assembly with no debug information attached.
+    has_num_syms_anchor: bool
+
+
+REAL_PROFILE_EXPECTATIONS = {
+    "debian-6.12-x86_64": ProfileExpectation(12, (5138, 6144), 11282, True),
+    "centos-7-3.10-x86_64": ProfileExpectation(
+        16, (4699, 3668, 0, 0, 0), 8367, False
+    ),
+    "ubuntu-24.04-6.8-arm64": ProfileExpectation(12, (6465, 7873), 14338, True),
+}
+
+
+@functools.lru_cache(maxsize=None)
+def _load_profile(path: pathlib.Path) -> tuple[dict[str, int], int | None]:
+    """Return a real profile's symbol addresses and its `kernel_symbol` size."""
+    if not path.exists():
+        pytest.skip(f"real profile not present: {path}")
+    isf: dict[str, Any] = json.loads(path.read_text())
+    symbols = {
+        name: entry["address"]
+        for name, entry in isf["symbols"].items()
+        if "address" in entry
+    }
+    kernel_symbol = isf.get("user_types", {}).get("kernel_symbol")
+    return symbols, kernel_symbol["size"] if kernel_symbol else None
+
+
+@pytest.mark.parametrize("profile", sorted(REAL_PROFILES))
+class TestRealProfileInvariants:
+    """The part that proves the invariants are true of reality.
+
+    Every number asserted here was measured from the profile first. Two of the
+    three profiles are Pakunoda's own output and one is a dwarf2json donor, so
+    an invariant that only held for the generator would show up as a split.
+    """
+
+    def test_no_invariant_is_violated(self, profile: str) -> None:
+        symbols, size = _load_profile(REAL_PROFILES[profile])
+        results = check_symbol_invariants(symbols, size)
+        assert [str(result) for result in results if result.is_violated] == []
+
+    def test_the_ksymtab_spans_divide_by_the_btf_struct_size(
+        self, profile: str
+    ) -> None:
+        symbols, size = _load_profile(REAL_PROFILES[profile])
+        expected = REAL_PROFILE_EXPECTATIONS[profile]
+        assert size == expected.kernel_symbol_size
+        tables = find_ksymtab_tables(symbols)
+        spans = tuple(table.span // size for table in tables)
+        assert spans == expected.entries_per_table
+        assert all(table.span % size == 0 for table in tables)
+
+    def test_every_slot_symbol_is_contained_and_aligned(self, profile: str) -> None:
+        symbols, size = _load_profile(REAL_PROFILES[profile])
+        expected = REAL_PROFILE_EXPECTATIONS[profile]
+        result = check_ksymtab_slot_symbols(symbols, size)
+        assert result.status is InvariantStatus.SATISFIED
+        slots = expected.slot_symbols
+        assert result.detail.startswith(f"{slots}/{slots} slot symbols")
+        # The union of the tables accounts for every slot name exactly, which is
+        # only true because GPL slots are also spelled `__ksymtab_<name>`.
+        assert sum(expected.entries_per_table) == slots
+
+    def test_the_text_markers_are_in_link_order(self, profile: str) -> None:
+        symbols, _ = _load_profile(REAL_PROFILES[profile])
+        result = check_kernel_text_ordering(symbols)
+        assert result.status is InvariantStatus.SATISFIED
+        assert result.detail.startswith("5 of 5 text markers present")
+
+    def test_num_syms_declines_without_a_dump(self, profile: str) -> None:
+        """An ISF carries `kallsyms_num_syms`'s address, never its value, so
+        the fourth invariant is only answerable where the dump is in hand."""
+        symbols, _ = _load_profile(REAL_PROFILES[profile])
+        expected = REAL_PROFILE_EXPECTATIONS[profile]
+        assert ("kallsyms_num_syms" in symbols) is expected.has_num_syms_anchor
+        assert check_kallsyms_num_syms(None, len(symbols)).status is (
+            InvariantStatus.NOT_APPLICABLE
+        )
