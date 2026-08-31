@@ -114,6 +114,13 @@ roughly 5.2 onwards. When BTF is absent — older kernels, or a custom build wit
 — pakunoda falls back to identifying the kernel by structure detection and selecting a
 donor profile whose layout matches what the dump actually contains.
 
+That donor comes from a local cache of prebuilt ISFs under `~/.cache/pakunoda/`, which
+is optional and only consulted on the no-BTF path. If you work with pre-BTF kernels
+(CentOS 7, Debian 9, older custom builds) and want to build one, see
+[docs/PROFILE_CACHE.md](docs/PROFILE_CACHE.md) — it covers what the cache buys you, how
+donor selection is graded and recorded in the output, and the exact steps to build a
+cache of your own. For modern kernels you can ignore it entirely.
+
 Supported architectures are x86-64 and ARM64. Dumps in raw, LiME, and ELF core formats
 are read directly.
 

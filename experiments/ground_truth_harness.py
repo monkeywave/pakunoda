@@ -168,6 +168,16 @@ TYPE_GT_SYSTEM_MAP_REASON = (
 #: The negative control has no ground truth of any kind by construction.
 TYPE_GT_NONE_REASON = "negative control: no ground truth of any kind"
 
+#: Why a row is scored against nothing when its ISF is a fossil.  The file is an
+#: earlier run's, so its symbols and types measure that run and not this one;
+#: reporting them here would be the mispairing `_drop_fossil_isf` exists to
+#: prevent, relabelled rather than removed.  See `CascadeRun.isf_is_fossil`.
+FOSSIL_ISF_REASON = (
+    "the ISF beside this record is an earlier run's: this run timed out and "
+    "wrote no profile, so the symbols and types in that file are not this "
+    "run's to report"
+)
+
 
 def default_corpus(downloads: Path | None = None) -> tuple[CorpusImage, ...]:
     """The five images T0.2 measures, with their ground truth.
@@ -647,6 +657,16 @@ class CascadeRun:
     #: never finished is not the same measurement as one that finished badly,
     #: and `TIMEOUT_EXIT_CODE` alone cannot say which happened.
     timed_out: bool = False
+    #: True when a profile is present that this run did not write -- a file an
+    #: earlier run left behind that this one neither rewrote nor was allowed to
+    #: delete.  Named for the fossil rather than for freshness because a run
+    #: that declines leaves no profile to attribute at all, and the three corpus
+    #: images that decline legitimately must not be flagged for it.
+    #: `_drop_fossil_isf` deletes fossils, so this is True only after a
+    #: timed-out re-run.  It is load-bearing, not a label: `measure_image`
+    #: withholds the symbol and type numbers of a fossil rather than crediting
+    #: this run with the previous one's measurement.
+    isf_is_fossil: bool = False
 
 
 def _cache_paths(cache_dir: Path, image_id: str) -> tuple[Path, Path, Path, Path]:
@@ -656,6 +676,52 @@ def _cache_paths(cache_dir: Path, image_id: str) -> tuple[Path, Path, Path, Path
         cache_dir / f"{image_id}.stdout.json",
         cache_dir / f"{image_id}.stderr.log",
         cache_dir / f"{image_id}.run.json",
+    )
+
+
+def _stat_signature(path: Path) -> tuple[int, int, int] | None:
+    """Identity of *path* right now, or None when it is not there.
+
+    Modification time, size and inode together, because a rewrite can preserve
+    any one of them alone: an in-place rewrite of identical length keeps the
+    size, and an atomic write through a temporary file keeps neither mtime nor
+    size but changes the inode.  Compared, never interpreted -- the only
+    question asked of it is whether two readings differ.
+    """
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+
+
+def _drop_fossil_isf(isf: Path, *, timed_out: bool) -> None:
+    """Delete an ISF the run just made did not write -- unless it timed out.
+
+    A cascade that declines writes no ISF, so a ``--force-extract`` re-run used
+    to leave the *previous* run's profile beside a fresh record saying the dump
+    was declined.  The cache is this project's regression oracle, and the file
+    count cannot reveal the pairing: 25 images of which 3 decline leave 22 ISFs
+    whether or not one of them is a fossil.
+
+    A timed-out run keeps its fossil.  It measured nothing, so it has no
+    standing to overturn the previous run's answer, and the cache directory is
+    untracked and costs minutes per image to rebuild.  The record states
+    ``isf_is_fossil: true`` instead, so the pair is greppable rather than
+    reconstructed from mtimes, and the row it belongs to is reported unmeasured.
+    """
+    if timed_out:
+        print(
+            f"  kept {isf.name}: an earlier run's, and this one timed out",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    isf.unlink(missing_ok=True)
+    print(
+        f"  removed {isf.name}: an earlier run's, and this one wrote no ISF",
+        file=sys.stderr,
+        flush=True,
     )
 
 
@@ -711,6 +777,12 @@ def load_cached_run(cache_dir: Path, image_id: str) -> CascadeRun | None:
         stdout=_read_json(stdout),
         stderr_tail=_tail(stderr),
         timed_out=bool(meta.get("timed_out", False)),
+        # Absent means the record predates the field, and the harness that
+        # wrote it took the ISF beside it for its own.  False is both that
+        # assumption and the value all but a timed-out re-run carries, so a
+        # pre-field record and a post-field one of the same situation read
+        # alike -- this artifact is diffed across cache generations.
+        isf_is_fossil=bool(meta.get("isf_is_fossil", False)),
     )
 
 
@@ -718,6 +790,12 @@ def run_cascade(image: CorpusImage, cache_dir: Path) -> CascadeRun:
     """Invoke ``pakunoda extract`` on *image* and cache everything it produced."""
     isf, stdout_path, stderr_path, record = _cache_paths(cache_dir, image.image_id)
     cache_dir.mkdir(parents=True, exist_ok=True)
+
+    # Read before the child can touch the file, so "did this run write it" is
+    # answered by the file's own identity rather than inferred from the exit
+    # code.  A run may legitimately write an unusable ISF and still exit
+    # non-zero -- see `_negative_control` -- and that file is this run's output.
+    before = _stat_signature(isf)
 
     started = time.monotonic()
     timed_out = False
@@ -740,13 +818,31 @@ def run_cascade(image: CorpusImage, cache_dir: Path) -> CascadeRun:
         out, err = _decoded(expired.stdout), _decoded(expired.stderr)
     elapsed = round(time.monotonic() - started, 3)
 
+    after = _stat_signature(isf)
+    wrote_isf = after is not None and after != before
+    if after is not None and not wrote_isf:
+        _drop_fossil_isf(isf, timed_out=timed_out)
+    # Read once, after the drop, so both the flag and ``isf_path`` describe the
+    # directory as it now stands.  A fossil this run deleted is no longer a
+    # fossil to warn about, and a decline that left nothing behind never had a
+    # profile to misattribute -- which is why the question asked here is
+    # "is a file present that this run did not write", not "did this run write
+    # one".
+    isf_present = isf.exists()
+    isf_is_fossil = isf_present and not wrote_isf
+
     stdout_path.write_text(out, encoding="utf-8")
     stderr_path.write_text(err, encoding="utf-8")
     record.write_text(
         # ``timed_out`` is written on both paths, so a cached record states the
         # fact rather than leaving a reader to infer it from the key's absence.
         json.dumps(
-            {"exit_code": exit_code, "wall_seconds": elapsed, "timed_out": timed_out}
+            {
+                "exit_code": exit_code,
+                "wall_seconds": elapsed,
+                "timed_out": timed_out,
+                "isf_is_fossil": isf_is_fossil,
+            }
         ),
         encoding="utf-8",
     )
@@ -754,10 +850,13 @@ def run_cascade(image: CorpusImage, cache_dir: Path) -> CascadeRun:
         exit_code=exit_code,
         wall_seconds=elapsed,
         from_cache=False,
-        isf_path=isf if isf.exists() else None,
+        # ``isf_present`` rather than ``after``: `_drop_fossil_isf` may have
+        # just removed the file.
+        isf_path=isf if isf_present else None,
         stdout=_read_json(stdout_path),
         stderr_tail=_tail(stderr_path),
         timed_out=timed_out,
+        isf_is_fossil=isf_is_fossil,
     )
 
 
@@ -886,15 +985,31 @@ def symbol_verdict(
     }
 
 
+def measurable_isf(run: CascadeRun) -> dict[str, Any] | None:
+    """The profile *run*'s numbers may be drawn from, or None when there is none.
+
+    A fossil is excluded on purpose.  It is the previous run's profile, kept
+    only because a timed-out run has no standing to delete it, and a run that
+    measured nothing must not be credited with the symbols and types of the run
+    before it.  Deleting the file and withholding its numbers are the same
+    decision applied to the two cases `_drop_fossil_isf` splits.
+    """
+    if run.isf_path is None or run.isf_is_fossil:
+        return None
+    return _read_json(run.isf_path) or {}
+
+
 def measure_image(
     image: CorpusImage, run: CascadeRun, *, hash_dumps: bool = True
 ) -> dict[str, Any]:
     """Everything the artifact records for one image."""
-    isf: dict[str, Any] = {}
-    if run.isf_path is not None:
-        loaded = _read_json(run.isf_path)
-        isf = loaded if loaded is not None else {}
+    measured = measurable_isf(run)
+    isf = measured if measured is not None else {}
     pak_symbols = get_isf_section(isf, "symbols")
+    # Withheld rather than reported as zero when the file is a fossil, so
+    # "nothing was measured" stays distinguishable from "a run that wrote no
+    # profile has no symbols" -- which is a true measurement, and is 0.
+    counted = not run.isf_is_fossil
     stdout = run.stdout or {}
     # Read once and spelled into the entry twice, so the top-level key and the
     # one inside ``run`` are the same value rather than two readings that agree
@@ -930,6 +1045,12 @@ def measure_image(
             "from_cache": run.from_cache,
             "timed_out": run.timed_out,
             "isf_written": run.isf_path is not None,
+            # Beside ``isf_written`` because the two answer different
+            # questions: whether a profile is there, and whether this run is
+            # what put it there.  Only a timed-out re-run can pair a present
+            # ISF with a True here, and such a row reports no counts and no
+            # buckets -- see `measurable_isf`.
+            "isf_is_fossil": run.isf_is_fossil,
             "isf_path": (
                 sanitize_path(run.isf_path) if run.isf_path is not None else None
             ),
@@ -945,8 +1066,8 @@ def measure_image(
             # the donor path leaves ``type_count``/``symbol_count`` at 0 there
             # because no TypeStore was built, while the profile it wrote has
             # tens of thousands of both.
-            "isf_type_count": len(get_isf_section(isf, "user_types")),
-            "isf_symbol_count": len(pak_symbols),
+            "isf_type_count": len(get_isf_section(isf, "user_types")) if counted else None,
+            "isf_symbol_count": len(pak_symbols) if counted else None,
             "errors": stdout.get("errors", []),
             "warnings": stdout.get("warnings", []),
             "timings": stdout.get("timings", {}),
@@ -969,6 +1090,17 @@ def _score_against_ground_truth(
     image: CorpusImage, pak_symbols: dict[str, Any], run: CascadeRun
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, bool] | None]:
     """Symbol buckets, type metrics and the per-symbol verdict for one image."""
+    # Ahead of the ground-truth kinds: those say what this image can ever be
+    # scored against, while this says the run in hand produced nothing to
+    # score.  Scoring an empty reconstruction here would report a full column
+    # of misses that no run of the cascade actually earned.
+    if run.isf_is_fossil:
+        return (
+            {"measured": False, "reason": FOSSIL_ISF_REASON},
+            {"measured": False, "reason": FOSSIL_ISF_REASON},
+            None,
+        )
+
     if image.ground_truth_kind == "none" or image.ground_truth_path is None:
         return (
             {"measured": False, "reason": TYPE_GT_NONE_REASON},
@@ -1044,7 +1176,13 @@ def _negative_control(
         "declined": declined,
         "exit_code": run.exit_code,
         "isf_written": run.isf_path is not None,
-        "isf_symbol_count": len(get_isf_section(isf, "symbols")),
+        # Whose profile that file is.  A timed-out re-run keeps the previous
+        # run's, and counting its symbols here would show the negative control
+        # emitting a profile on a run that emitted nothing at all.
+        "isf_is_fossil": run.isf_is_fossil,
+        "isf_symbol_count": (
+            None if run.isf_is_fossil else len(get_isf_section(isf, "symbols"))
+        ),
         "unusable_reason": stdout.get("unusable_reason"),
     }
 

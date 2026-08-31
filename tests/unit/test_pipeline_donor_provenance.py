@@ -86,7 +86,7 @@ def donor_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     cache = tmp_path / "isf_profiles"
     cache.mkdir()
     (cache / DONOR_FILENAME).write_text(json.dumps(_donor_isf()), encoding="utf-8")
-    monkeypatch.setattr("pakunoda.pipeline.ISF_CACHE_DIR", cache)
+    monkeypatch.setattr("pakunoda.profile_selector.ISF_CACHE_DIR", cache)
     return cache
 
 
@@ -193,7 +193,7 @@ class TestDonorIdentity:
         packed = cache / f"{DONOR_FILENAME}.xz"
         with lzma.open(packed, "wt", encoding="utf-8") as handle:
             json.dump(_donor_isf(), handle)
-        monkeypatch.setattr("pakunoda.pipeline.ISF_CACHE_DIR", cache)
+        monkeypatch.setattr("pakunoda.profile_selector.ISF_CACHE_DIR", cache)
 
         isf = _donor_isf()
         stamp_selected_donor_provenance(

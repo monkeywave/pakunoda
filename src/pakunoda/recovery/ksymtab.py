@@ -39,6 +39,15 @@ PREL32 layouts locate the table without a delta but cannot name a virtual
 address without one, so when no ``va_pa_delta`` is supplied this module records
 that the table exists -- its extent and entry count -- and declines to emit
 symbols rather than guess an address it cannot stand behind.
+
+Having a delta is not the same as having the right one, and a wrong delta is
+worse than none: it names something. A delta that folds many entries onto a
+single token satisfies every per-entry test while spelling one symbol, so the
+run length that admits a table cannot also be what admits its names. Naming is
+published only when the distinct names actually read back clear an absolute and
+a fractional floor (``_naming_is_sufficient``), and a refuted delta takes the
+whole candidate down with it whenever the run's own location was computed
+through that delta in the first place (``_extent_rests_on_delta``).
 """
 
 from __future__ import annotations
@@ -106,6 +115,14 @@ _MIN_TOKENS = 64
 #: what random bytes produce.
 _MIN_RUN = 8
 
+#: Distinct export names a located run must actually spell before its naming is
+#: published. This is the absolute half of the two-part floor in
+#: ``_naming_is_sufficient``; the fractional half lives there too. Deliberately
+#: its own constant and not an alias of ``_MIN_RUN``: one is how much evidence
+#: makes a table real, the other is how much makes its *names* real, and moving
+#: either must not silently move the other.
+_MIN_NAMED_EXPORTS = 8
+
 #: How far before the strings blob to search for the table. ``__ksymtab`` sits a
 #: few megabytes ahead of ``__ksymtab_strings`` in the same ``.rodata``.
 _TABLE_SEARCH_BACK = 16 << 20
@@ -124,12 +141,16 @@ class KsymtabFacts:
 
     ``symbols`` is ``{export_name: value_va}`` when a virtual-to-physical delta
     was available (self-derived on ``abs64``, or passed in on a PREL32 layout)
-    and empty otherwise -- an empty mapping with a positive ``entry_count`` is
-    the "table found, delta needed" outcome, reported alongside
-    ``KSYMTAB_NO_DELTA_WARNING``. ``layout`` is one of ``LAYOUT_ABS64``,
-    ``LAYOUT_PREL32_V2``, ``LAYOUT_PREL32_V3``. The ``strings_*`` and
-    ``table_start`` fields are physical dump offsets; ``va_pa_delta`` is the
-    image's ``VA - PA`` when known.
+    and empty otherwise. An empty mapping with a positive ``entry_count`` means
+    the table was located but not named, which happens for two different reasons
+    that the shape alone does not separate: either no delta was available at all
+    (``KSYMTAB_NO_DELTA_WARNING``, ``va_pa_delta`` None), or one was available
+    and its naming was refused (``KSYMTAB_BAD_DELTA_WARNING``, ``va_pa_delta``
+    set to that refused delta). The accompanying reason string is what tells
+    them apart. ``layout`` is one of ``LAYOUT_ABS64``, ``LAYOUT_PREL32_V2``,
+    ``LAYOUT_PREL32_V3``. The ``strings_*`` and ``table_start`` fields are
+    physical dump offsets; ``va_pa_delta`` is the image's ``VA - PA``, echoed
+    back from the caller rather than endorsed on the refused outcome.
     """
 
     symbols: Mapping[str, int]
@@ -159,14 +180,38 @@ KSYMTAB_NO_DELTA_WARNING = (
     "pass va_pa_delta"
 )
 
+#: Recorded when a located table's names are refused but its location did not
+#: rest on the refused delta -- a PREL32 run, whose names resolve self-relatively
+#: (``_extent_rests_on_delta``). A naming refusal, not a location refusal.
+KSYMTAB_BAD_DELTA_WARNING = (
+    "__ksymtab found ({} entries, {} layout) but the supplied delta named only "
+    "{} distinct symbols; naming declined"
+)
+
+#: Recorded when the delta that failed the naming floor is also the one the run
+#: was located through, so extent, layout and delta are one refuted hypothesis
+#: and nothing at all is published.
+KSYMTAB_UNSOUND_DELTA_WARNING = (
+    "__ksymtab candidate ({} entries, {} layout) rejected: the delta its location "
+    "rests on named only {} distinct symbols"
+)
+
 
 @dataclass(frozen=True)
 class _StringsBlob:
-    """A located ``__ksymtab_strings`` run: its extent and its token boundaries."""
+    """A located ``__ksymtab_strings`` run: its extent and its token boundaries.
+
+    The same boundaries are carried in two shapes because two callers need two
+    different things from them: ``token_starts`` answers the hot per-entry
+    membership test in O(1), while ``ordered_token_starts`` gives the delta
+    search a stable ascending walk. Both are built once, from one set, in
+    ``_blob_from_run``.
+    """
 
     start: int
     end: int
     token_starts: frozenset[int]
+    ordered_token_starts: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -189,10 +234,13 @@ def carve_ksymtab(
 ) -> tuple[KsymtabFacts | None, str | None]:
     """Carve ``__ksymtab`` and return its exported symbols, or decline.
 
-    Returns ``(facts, None)`` on a fully resolved table, ``(None, reason)`` when
-    nothing validated, and ``(facts, KSYMTAB_NO_DELTA_WARNING)`` for the one
-    partial case: a PREL32 table located without a delta, whose existence is
-    reported (``symbols`` empty) even though its addresses cannot be named.
+    Returns ``(facts, None)`` on a fully resolved table and ``(None, reason)``
+    when nothing validated or when what validated was refuted. Two partial
+    outcomes return ``(facts, reason)`` with ``symbols`` empty, reporting a
+    table's existence without naming it: ``KSYMTAB_NO_DELTA_WARNING`` for a
+    PREL32 table located without a delta, and ``KSYMTAB_BAD_DELTA_WARNING`` for
+    one located under a supplied delta whose names failed the floor
+    (``_decline_naming``).
 
     *config* is accepted rather than read -- nothing here is tunable per run --
     so a caller iterating recoveries need not special-case this one's arity.
@@ -217,11 +265,73 @@ def carve_ksymtab(
         )
 
     symbols = _emit_symbols(dump, arch, match)
+    if not _naming_is_sufficient(len(symbols), match.entry_count):
+        return _decline_naming(
+            match, blob, symbols, delta_supplied=va_pa_delta is not None
+        )
     logger.debug(
         "__ksymtab carve: %d/%d %s entries named, delta %#x, table phys %#x",
         len(symbols), match.entry_count, match.layout, match.delta, match.table_start,
     )
     return _facts(match, blob, symbols), None
+
+
+def _decline_naming(
+    match: _TableMatch,
+    blob: _StringsBlob,
+    symbols: Mapping[str, int],
+    *,
+    delta_supplied: bool,
+) -> tuple[KsymtabFacts | None, str]:
+    """Refuse a naming that fails the floor, keeping only what stands alone.
+
+    How much survives is decided by ``_extent_rests_on_delta``. A run whose own
+    location was computed through the refuted delta is one hypothesis with it,
+    so extent, layout and delta fall together and nothing is published. A run
+    that reached the floor on evidence the delta never touched keeps its extent,
+    and only its names are withdrawn.
+    """
+    rests_on_delta = _extent_rests_on_delta(match, delta_supplied=delta_supplied)
+    logger.debug(
+        "__ksymtab naming declined: %d %s entries at phys %#x named only %d "
+        "distinct symbols under delta %#x (location rests on it: %s)",
+        match.entry_count, match.layout, match.table_start, len(symbols),
+        match.delta or 0, rests_on_delta,
+    )
+    if rests_on_delta:
+        return None, KSYMTAB_UNSOUND_DELTA_WARNING.format(
+            match.entry_count, match.layout, len(symbols),
+        )
+    return _facts(match, blob, {}), KSYMTAB_BAD_DELTA_WARNING.format(
+        match.entry_count, match.layout, len(symbols),
+    )
+
+
+def _extent_rests_on_delta(match: _TableMatch, *, delta_supplied: bool) -> bool:
+    """Whether *match*'s location was itself computed through *match*'s delta.
+
+    This, and not where the delta came from, is the axis on which a refuted
+    naming does or does not take the whole table down with it. A self-derived
+    delta and its run are one hypothesis -- the run is what confirmed the delta
+    -- so the run can never outlive it. Under a *supplied* delta the answer is
+    the layout, because the layouts differ in whether any evidence for the table
+    bypassed the delta at all. An ``abs64`` entry's name resolves as
+    ``name_va - delta`` before it is tested against the token set
+    (``_abs64_decoder``), so every hit the run is made of passed through the
+    delta and none of it survives the delta's refusal. A PREL32 entry's name
+    resolves self-relatively (``_prel32_decoder``) and never sees the delta, so
+    each admitted entry leaves one delta-free fact behind it: its name offset
+    landed exactly on a token boundary.
+
+    That delta-free fact is the whole of what survives, and it is less than "the
+    extent is real". A supplied delta still reaches a PREL32 run through the
+    other half of the gate, where ``_value_gate`` tests ``value_phys + delta``
+    against the kernel-image window, so the delta decided which entries were
+    admitted and, through ``_sweep``'s longest-run tie-break, which start won.
+    The table's *existence* rests on evidence the delta never touched; its
+    reported *extent* is only as good as the refuted delta made it.
+    """
+    return not delta_supplied or match.layout == LAYOUT_ABS64
 
 
 def _facts(
@@ -295,10 +405,12 @@ def _blob_from_run(
         next_start = nul_rel + 1
         if next_start < run_end:
             starts.add(win_start + next_start)
+    ordered = tuple(sorted(starts))
     return _StringsBlob(
         start=win_start + run_start,
         end=win_start + run_end,
-        token_starts=frozenset(starts),
+        token_starts=frozenset(ordered),
+        ordered_token_starts=ordered,
     )
 
 
@@ -356,7 +468,7 @@ def _candidate_tables(
     candidates = (
         _best_prel32(LAYOUT_PREL32_V3, 12, arch, i32, buf, base, blob, segment, va_pa_delta),
         _best_prel32(LAYOUT_PREL32_V2, 8, arch, i32, buf, base, blob, segment, va_pa_delta),
-        _best_abs64(arch, ptr, buf, base, blob, va_pa_delta),
+        _best_abs64(arch, ptr, buf, base, blob, segment, va_pa_delta),
     )
     return [match for match in candidates if match is not None]
 
@@ -384,18 +496,19 @@ def _best_abs64(
     buf: bytes,
     base: int,
     blob: _StringsBlob,
+    segment: tuple[int, int],
     delta: int | None,
 ) -> _TableMatch | None:
     """Longest validated ``abs64`` run, using a passed or self-derived delta."""
     entry_size = arch.pointer_size * 2
     if delta is not None:
         decode = _abs64_decoder(ptr, buf, base, delta)
-        value_ok = _value_gate(None, arch)  # abs64 values are VAs
+        value_ok = _value_gate(segment, arch)
         return _sweep(
             buf, base, entry_size, arch.pointer_size, LAYOUT_ABS64,
             decode, value_ok, blob, delta,
         )
-    return _abs64_self_derive(arch, ptr, buf, base, blob, entry_size)
+    return _abs64_self_derive(arch, ptr, buf, base, blob, segment, entry_size)
 
 
 def _sweep(
@@ -440,10 +553,54 @@ def _count_run(
     return count
 
 
+# ── the naming floor ─────────────────────────────────────────────────────────
+
+
+def _naming_is_sufficient(named: int, entry_count: int) -> bool:
+    """Whether *named* distinct symbols is enough to publish for *entry_count*.
+
+    Two parts, absolute and fractional, because each catches a shape the other
+    misses. A genuine ``__ksymtab`` under a correct delta names essentially every
+    entry -- the kernel gives every export a unique name, and only a paging gap
+    drops one -- so a majority is a bar a real table clears trivially. A wrong
+    delta fails it in either of the two ways a wrong delta fails: it collapses
+    many entries onto one token, which deflates *named* against a long run, or
+    it scatters a handful of coincidental hits, which never reaches
+    ``_MIN_NAMED_EXPORTS`` at all. Fifteen entries spelling one name is the
+    shape that once published a glibc symbol into a kernel profile.
+    """
+    return named >= _MIN_NAMED_EXPORTS and 2 * named >= entry_count
+
+
+def _distinct_name_starts(
+    start_p: int, count: int, entry_size: int, decode: _Decoder
+) -> int:
+    """Distinct token starts that *count* entries from *start_p* resolve to.
+
+    This is an upper bound on how many distinct names those entries can spell:
+    two entries pointing at one token always spell one name, while two entries
+    pointing at different tokens may still spell the same identifier when the
+    blob repeats it. The bound is therefore safe to *reject* on and never safe
+    to accept on, which is exactly how it is used -- as a pure-arithmetic
+    pre-filter during the delta search, where reading each name back from the
+    dump would put an I/O round trip inside a hypothesis loop. The authority
+    remains the count of names ``_emit_symbols`` really produces.
+    """
+    starts: set[int] = set()
+    p = start_p
+    for _ in range(count):
+        decoded = decode(p)
+        if decoded is None:
+            break
+        starts.add(decoded[0])
+        p += entry_size
+    return len(starts)
+
+
 # ── entry decoders and gates ─────────────────────────────────────────────────
 
 #: A decoded entry: (name_phys, value_phys, value_va). ``value_va`` is None when
-#: no delta is known, in which case the value gate falls back to segment bounds.
+#: no delta is known, leaving the value gate with only the physical half to test.
 _Decoded = tuple[int, int, "int | None"]
 _Decoder = Callable[[int], "_Decoded | None"]
 _ValueGate = Callable[[int, "int | None"], bool]
@@ -478,17 +635,24 @@ def _abs64_decoder(ptr: Struct, buf: bytes, base: int, delta: int) -> _Decoder:
     return decode
 
 
-def _value_gate(
-    segment: tuple[int, int] | None, arch: ArchDefinition
-) -> _ValueGate:
-    """Return the value-plausibility test for the known-delta or no-delta case."""
+def _value_gate(segment: tuple[int, int], arch: ArchDefinition) -> _ValueGate:
+    """Return the value-plausibility test, applying every constraint available.
+
+    An export value must satisfy both of the things that are knowable about it,
+    not whichever one is cheaper to reach. It must land inside the dump segment
+    that carries the kernel image -- the image is physically contiguous with the
+    ``.rodata`` this carve anchored on, so a value outside that segment is not
+    an export address -- and, when a delta makes its virtual address knowable,
+    that address must fall in the kernel image window. The known-delta case used
+    to test only the virtual half, which let a self-derived delta place every
+    export outside real memory unchallenged.
+    """
+    seg_start, seg_end = segment
+
     def gate(value_phys: int, value_va: int | None) -> bool:
-        if value_va is not None:
-            return arch.is_kernel_image_va(value_va)
-        if segment is None:
+        if not seg_start <= value_phys < seg_end:
             return False
-        seg_start, seg_end = segment
-        return seg_start <= value_phys < seg_end
+        return value_va is None or arch.is_kernel_image_va(value_va)
     return gate
 
 
@@ -501,6 +665,7 @@ def _abs64_self_derive(
     buf: bytes,
     base: int,
     blob: _StringsBlob,
+    segment: tuple[int, int],
     entry_size: int,
 ) -> _TableMatch | None:
     """Find an ``abs64`` table and its delta together, with no delta supplied.
@@ -519,7 +684,7 @@ def _abs64_self_derive(
         if not arch.is_kernel_image_va(value_va) or not arch.is_kernel_va(name_va):
             continue
         found = _derive_delta_run(
-            arch, ptr, buf, base, base + offset, name_va, blob, entry_size
+            arch, ptr, buf, base, base + offset, name_va, blob, segment, entry_size
         )
         if found is not None and (best is None or found.entry_count > best.entry_count):
             best = found
@@ -544,16 +709,34 @@ def _derive_delta_run(
     start_p: int,
     name_va: int,
     blob: _StringsBlob,
+    segment: tuple[int, int],
     entry_size: int,
 ) -> _TableMatch | None:
-    """Try each token as the first entry's name, keeping the first long run."""
-    value_ok = _value_gate(None, arch)  # abs64 values are VAs: image gate
-    for token in blob.token_starts:
+    """Try each token as the first entry's name, keeping the first sound run.
+
+    Tokens are walked in ascending physical order, so "first" names a property
+    of the image rather than of set iteration; the winner no longer depends on
+    the blob's whole token population. Ascending order is not chosen because low
+    addresses are better hypotheses -- among hypotheses that survive the gates
+    the choice is arbitrary -- but because an arbitrary choice must still be the
+    same one on every run.
+
+    Reaching ``_MIN_RUN`` is necessary and not sufficient. A delta that folds
+    every entry onto one token makes an arbitrarily long run of entries that all
+    "validate", so a surviving hypothesis must additionally be able to name what
+    it found; ``_distinct_name_starts`` bounds that without touching the dump.
+    """
+    value_ok = _value_gate(segment, arch)
+    for token in blob.ordered_token_starts:
         delta = name_va - token
         decode = _abs64_decoder(ptr, buf, base, delta)
         count = _count_run(start_p, entry_size, decode, value_ok, blob)
-        if count >= _MIN_RUN:
-            return _TableMatch(start_p, LAYOUT_ABS64, entry_size, count, delta)
+        if count < _MIN_RUN:
+            continue
+        named = _distinct_name_starts(start_p, count, entry_size, decode)
+        if not _naming_is_sufficient(named, count):
+            continue
+        return _TableMatch(start_p, LAYOUT_ABS64, entry_size, count, delta)
     return None
 
 

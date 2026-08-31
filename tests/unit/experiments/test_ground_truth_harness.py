@@ -34,6 +34,7 @@ from ground_truth_harness import (
     default_corpus,
     full_corpus,
     load_cached_run,
+    measurable_isf,
     measure_image,
     _previous_entries,
     accepted_addresses,
@@ -701,6 +702,411 @@ def test_the_artifact_states_whether_a_run_timed_out(tmp_path: Path) -> None:
     )
     entry = measure_image(_image(tmp_path), run, hash_dumps=False)
     assert entry["run"]["timed_out"] is True
+
+
+# ---------------------------------------------------------------------------
+# A re-run that leaves the previous run's ISF behind
+# ---------------------------------------------------------------------------
+
+
+def _cascade(
+    monkeypatch: pytest.MonkeyPatch, *, exit_code: int, isf_text: str | None
+) -> None:
+    """Stand in for ``pakunoda extract``, writing an ISF only when it made one.
+
+    The output path is taken from the ``-o`` argument rather than rebuilt here,
+    so the fake writes wherever `run_cascade` actually asked it to.
+    """
+
+    def invoke(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if isf_text is not None:
+            Path(args[args.index("-o") + 1]).write_text(isf_text, encoding="utf-8")
+        return subprocess.CompletedProcess(
+            args=args, returncode=exit_code, stdout="{}", stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", invoke)
+
+
+def _fossil(cache: Path) -> Path:
+    """An ISF an earlier run left in the cache for the ``slow`` image.
+
+    Deliberately a different length from every replacement written below, so a
+    replacement differs in size and not only in a timestamp two writes in the
+    same test could in principle share.
+    """
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / "slow.isf.json"
+    path.write_text('{"symbols": {"from_an_older_code_state": {}}}', encoding="utf-8")
+    return path
+
+
+def test_a_re_run_that_declines_removes_the_previous_isf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fossil pairing: a fresh "declined" record beside an old profile."""
+    cache = tmp_path / "cache"
+    fossil = _fossil(cache)
+    _cascade(monkeypatch, exit_code=2, isf_text=None)
+
+    run = run_cascade(_image(tmp_path), cache)
+
+    assert not fossil.exists()
+    assert run.isf_path is None
+    assert run.isf_is_fossil is False
+
+
+def test_a_re_run_that_succeeds_replaces_the_previous_isf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    fossil = _fossil(cache)
+    _cascade(monkeypatch, exit_code=0, isf_text='{"symbols": {"fresh": {}}}')
+
+    run = run_cascade(_image(tmp_path), cache)
+
+    assert run.isf_path == fossil
+    assert run.isf_is_fossil is False
+    assert json.loads(fossil.read_text(encoding="utf-8")) == {"symbols": {"fresh": {}}}
+
+
+def test_a_re_run_that_writes_an_unusable_isf_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Freshness is the file's own, not the exit code's.
+
+    A non-zero exit beside a written profile is a real cascade outcome, and
+    that profile is this run's output rather than a fossil.
+    """
+    cache = tmp_path / "cache"
+    _fossil(cache)
+    _cascade(monkeypatch, exit_code=3, isf_text='{"symbols": {"partial": {}}}')
+
+    run = run_cascade(_image(tmp_path), cache)
+
+    assert run.isf_path is not None
+    assert run.isf_is_fossil is False
+
+
+def test_a_timed_out_re_run_keeps_the_previous_isf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that measured nothing cannot overturn the previous run's answer."""
+    cache = tmp_path / "cache"
+    fossil = _fossil(cache)
+    _timing_out(monkeypatch, "", "")
+
+    run = run_cascade(_image(tmp_path), cache)
+
+    assert fossil.exists()
+    assert run.isf_path == fossil
+    assert run.isf_is_fossil is True
+
+
+def test_a_decline_with_nothing_cached_is_not_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    _cascade(monkeypatch, exit_code=2, isf_text=None)
+
+    run = run_cascade(_image(tmp_path), cache)
+
+    assert run.isf_path is None
+    assert run.isf_is_fossil is False
+    assert not (cache / "slow.isf.json").exists()
+
+
+def test_a_stale_pair_is_greppable_in_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one retained fossil says so, so no reader has to compare mtimes."""
+    cache = tmp_path / "cache"
+    _fossil(cache)
+    _timing_out(monkeypatch, "", "")
+    run_cascade(_image(tmp_path), cache)
+
+    record = json.loads((cache / "slow.run.json").read_text(encoding="utf-8"))
+    assert record["isf_is_fossil"] is True
+
+
+def test_a_fresh_isf_is_not_recorded_as_a_fossil(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    _cascade(monkeypatch, exit_code=0, isf_text='{"symbols": {}}')
+    run_cascade(_image(tmp_path), cache)
+
+    record = json.loads((cache / "slow.run.json").read_text(encoding="utf-8"))
+    assert record["isf_is_fossil"] is False
+
+
+def test_the_provenance_flag_survives_the_cache_round_trip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    _fossil(cache)
+    _timing_out(monkeypatch, "", "")
+    run_cascade(_image(tmp_path), cache)
+
+    reloaded = load_cached_run(cache, "slow")
+    assert reloaded is not None
+    assert reloaded.isf_is_fossil is True
+
+
+def test_a_record_predating_the_provenance_flag_loads_as_no_fossil(
+    tmp_path: Path,
+) -> None:
+    """Defaulting True would brand every pre-existing row a fossil."""
+    _write_cache(tmp_path, "done", {}, {})
+    cached = load_cached_run(tmp_path, "done")
+    assert cached is not None and cached.isf_is_fossil is False
+
+
+def test_the_artifact_states_whether_the_isf_is_a_fossil(tmp_path: Path) -> None:
+    """The retained fossil of a timed-out re-run, as the artifact reports it."""
+    fossil = _fossil(tmp_path / "cache")
+    run = CascadeRun(
+        exit_code=TIMEOUT_EXIT_CODE,
+        wall_seconds=1800.0,
+        from_cache=False,
+        isf_path=fossil,
+        stdout=None,
+        stderr_tail="",
+        timed_out=True,
+        isf_is_fossil=True,
+    )
+    entry = measure_image(_image(tmp_path), run, hash_dumps=False)
+    assert entry["run"]["isf_written"] is True
+    assert entry["run"]["isf_is_fossil"] is True
+
+
+def test_a_run_that_wrote_its_own_isf_says_so_in_the_artifact(tmp_path: Path) -> None:
+    isf = tmp_path / "slow.isf.json"
+    isf.write_text('{"symbols": {}}', encoding="utf-8")
+    run = CascadeRun(
+        exit_code=0,
+        wall_seconds=1.0,
+        from_cache=False,
+        isf_path=isf,
+        stdout={"success": True},
+        stderr_tail="",
+    )
+    entry = measure_image(_image(tmp_path), run, hash_dumps=False)
+    assert entry["run"]["isf_is_fossil"] is False
+
+
+# ---------------------------------------------------------------------------
+# A decline is not a fossil, and a fossil is not a measurement
+# ---------------------------------------------------------------------------
+
+
+def test_a_decline_that_leaves_nothing_behind_is_not_a_fossil(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three corpus images decline legitimately, and none leaves a file behind.
+
+    The flag asks whether a profile is present that this run did not write.
+    Asking instead whether this run wrote one -- which a decline never does --
+    marked every honest decline in the corpus as carrying a stale profile.
+    """
+    cache = tmp_path / "cache"
+    _cascade(monkeypatch, exit_code=2, isf_text=None)
+
+    run = run_cascade(_image(tmp_path), cache)
+
+    record = json.loads((cache / "slow.run.json").read_text(encoding="utf-8"))
+    assert run.isf_is_fossil is False
+    assert record["isf_is_fossil"] is False
+
+
+def test_a_pre_field_record_reads_the_same_as_a_fresh_decline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One situation must not read two ways across cache generations.
+
+    The cache is rebuilt over hours and read for years, so a record written
+    before the field existed and one written after it, for the same declined
+    image, have to agree.  They do only when the default matches the value a
+    decline now records.
+    """
+    cache = tmp_path / "cache"
+    _cascade(monkeypatch, exit_code=2, isf_text=None)
+    fresh = run_cascade(_image(tmp_path), cache)
+
+    (cache / "slow.run.json").write_text(
+        json.dumps({"exit_code": 2, "wall_seconds": 1.5, "timed_out": False}),
+        encoding="utf-8",
+    )
+    pre_field = load_cached_run(cache, "slow")
+
+    assert pre_field is not None
+    assert pre_field.isf_is_fossil is False
+    assert pre_field.isf_is_fossil == fresh.isf_is_fossil
+
+
+def _paired(tmp_path: Path) -> CorpusImage:
+    """An image with a paired ISF, so symbols *and* types are both scorable.
+
+    A ``system_map`` image could not show the type half of the defect at all,
+    and the negative control could not show either half.
+    """
+    gt = tmp_path / "gt.isf.json"
+    gt.write_text(
+        json.dumps({"symbols": _symbols(init_task=0xC0300000), "user_types": {}}),
+        encoding="utf-8",
+    )
+    return CorpusImage(
+        image_id="slow",
+        description="a dump with a paired profile",
+        dump_path=tmp_path / "slow.lime",
+        ground_truth_kind="paired_isf",
+        ground_truth_path=gt,
+    )
+
+
+def _previous_profile(path: Path) -> Path:
+    """A profile an earlier run wrote, carrying a symbol ground truth agrees with.
+
+    Agreement is the point: measured, this file scores one exact hit and one
+    type, so a row that reports it is loudly different from one that reports
+    nothing.  A profile of empty dictionaries could not tell the two apart.
+    """
+    path.write_text(
+        json.dumps(
+            {
+                "symbols": _symbols(init_task=0xC0300000),
+                "user_types": {"task_struct": {"size": 8, "fields": {}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _kept_fossil_run(fossil: Path) -> CascadeRun:
+    """The one run shape that keeps a fossil: killed at the ceiling, re-running."""
+    return CascadeRun(
+        exit_code=TIMEOUT_EXIT_CODE,
+        wall_seconds=float(EXTRACT_TIMEOUT_SECONDS),
+        from_cache=False,
+        isf_path=fossil,
+        stdout=None,
+        stderr_tail="",
+        timed_out=True,
+        isf_is_fossil=True,
+    )
+
+
+def test_a_fossil_is_not_measured_as_this_run_s_profile(tmp_path: Path) -> None:
+    """The mispairing the fossil rule exists to prevent, one step further on.
+
+    Deleting the file and withholding its numbers answer the same question.  A
+    timed-out re-run keeps the previous run's profile, and reading it here
+    reported that run's symbols and type agreement under this run's row -- the
+    original defect relabelled rather than fixed.
+    """
+    entry = measure_image(
+        _paired(tmp_path),
+        _kept_fossil_run(_previous_profile(tmp_path / "slow.isf.json")),
+        hash_dumps=False,
+    )
+
+    assert entry["run"]["isf_written"] is True
+    assert entry["run"]["isf_is_fossil"] is True
+    assert entry["run"]["isf_symbol_count"] is None
+    assert entry["run"]["isf_type_count"] is None
+    assert entry["symbols"]["measured"] is False
+    assert entry["types"]["measured"] is False
+
+
+def test_a_fossil_row_states_no_buckets_rather_than_empty_ones(
+    tmp_path: Path,
+) -> None:
+    """Zeros would read as a real measurement that recovered nothing."""
+    entry = measure_image(
+        _paired(tmp_path),
+        _kept_fossil_run(_previous_profile(tmp_path / "slow.isf.json")),
+        hash_dumps=False,
+    )
+
+    assert "exact" not in entry["symbols"]
+    assert "absent" not in entry["symbols"]
+    assert "earlier run" in entry["symbols"]["reason"]
+
+
+def test_the_same_profile_is_measured_when_the_run_wrote_it(tmp_path: Path) -> None:
+    """Suppressing every row would satisfy the two tests above and measure nothing.
+
+    The gate is the flag, not the file: the identical profile scores in full
+    when the run that produced the row is the run that wrote it.
+    """
+    isf = _previous_profile(tmp_path / "slow.isf.json")
+    run = CascadeRun(0, 12.0, False, isf, {"success": True}, "")
+
+    entry = measure_image(_paired(tmp_path), run, hash_dumps=False)
+
+    assert entry["run"]["isf_is_fossil"] is False
+    assert entry["run"]["isf_symbol_count"] == 1
+    assert entry["run"]["isf_type_count"] == 1
+    assert entry["symbols"]["measured"] is True
+    assert entry["symbols"]["exact"] == 1
+
+
+def _negative(tmp_path: Path) -> CorpusImage:
+    return CorpusImage(
+        image_id="neg",
+        description="the image the cascade must decline",
+        dump_path=tmp_path / "mem.raw",
+        ground_truth_kind="none",
+        ground_truth_path=None,
+        expects_decline=True,
+    )
+
+
+def test_the_negative_control_does_not_claim_a_fossil_as_a_profile(
+    tmp_path: Path,
+) -> None:
+    """Its whole worth is that it produced nothing; a fossil says it produced one.
+
+    Left unflagged, a timed-out re-run over ``mem.raw`` recorded a declined run
+    that had nonetheless emitted a profile with symbols in it -- read straight
+    off the file the previous run wrote.
+    """
+    entry = measure_image(
+        _negative(tmp_path),
+        _kept_fossil_run(_previous_profile(tmp_path / "neg.isf.json")),
+        hash_dumps=False,
+    )
+
+    control = entry["negative_control"]
+    assert control["declined"] is True
+    assert control["isf_written"] is True
+    assert control["isf_is_fossil"] is True
+    assert control["isf_symbol_count"] is None
+
+
+def test_the_negative_control_counts_a_profile_the_run_did_write(
+    tmp_path: Path,
+) -> None:
+    """A written-but-unusable ISF is this run's output, and is still counted."""
+    isf = _previous_profile(tmp_path / "neg.isf.json")
+    run = CascadeRun(3, 4.0, False, isf, {"success": False}, "")
+
+    control = measure_image(_negative(tmp_path), run, hash_dumps=False)[
+        "negative_control"
+    ]
+
+    assert control["declined"] is True
+    assert control["isf_is_fossil"] is False
+    assert control["isf_symbol_count"] == 1
+
+
+def test_measurable_isf_declines_a_fossil(tmp_path: Path) -> None:
+    assert measurable_isf(_kept_fossil_run(_previous_profile(tmp_path / "a.json"))) is None
+
+
+def test_measurable_isf_is_none_when_no_profile_was_written() -> None:
+    assert measurable_isf(CascadeRun(2, 1.0, False, None, None, "")) is None
 
 
 def test_a_raw_acquisition_is_discovered_too(tmp_path: Path) -> None:

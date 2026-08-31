@@ -253,6 +253,11 @@ tools/
 !.github/workflows/
 !.github/workflows/*.yml
 !README.md
+# User-facing docs README.md links to. These MUST stay re-included: `*.md`
+# above swallows everything else, which is how README.md ended up linking to a
+# README_ARTIFACT.md that is invisible in a fresh clone. Add a `!` line here for
+# any new doc the README points at, and verify with `git check-ignore -v <path>`.
+!docs/PROFILE_CACHE.md
 .xz
 *.xz
 .pkl
@@ -260,6 +265,7 @@ tools/
 *.lock
 .lock
 paper/
+!README_ARTIFACT.md
 
 .DS_Store
 
@@ -293,3 +299,5 @@ experiments/plugin_coverage_results/*/
 # post-audit rewrite plus its regenerated results, and `paper/` stays the
 # frozen v0 reference so every change is diffable against it.
 /paper_v1/
+
+
