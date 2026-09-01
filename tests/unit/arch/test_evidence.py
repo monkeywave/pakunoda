@@ -276,3 +276,163 @@ def test_capability_identifiers_are_exposed_not_only_prose() -> None:
     gaps = X86_32.capability_gaps()
     assert Capability.PAGE_TABLE_WALK in gaps
     assert X86_64.capability_gaps() == frozenset()
+
+
+class TestAnAbstainingRungNeverSilencesEscalation:
+    """`ArchClaim` allows `arch` and `abstention` together, so the escalation
+    guards must read only the rungs that actually spoke. A rung that *failed*
+    suppressing the expensive tier is the precise inversion of the policy."""
+
+    def test_a_failed_rung_carrying_an_arch_does_not_suppress_escalation(
+        self,
+    ) -> None:
+        ghost = ArchClaim(
+            rung="utsname",
+            strength=ClaimStrength.DECISIVE,
+            arch=X86_64,
+            abstention="checksum mismatch on the new_utsname record",
+        )
+        verdict = resolve_architecture([ghost, _banner(X86_64, ClaimStrength.WEAK)])
+        assert needs_escalation(verdict)
+
+    def test_an_abstaining_explicit_rung_does_not_disable_the_tier(self) -> None:
+        """`_abstains` keeps its rung's strength, so this shape is natural."""
+        verdict = resolve_architecture([
+            ArchClaim(
+                rung="explicit",
+                strength=ClaimStrength.EXPLICIT,
+                abstention="the operator passed no --arch",
+            ),
+            abstained("utsname", "no new_utsname record found"),
+        ])
+        assert not verdict.resolved
+        assert needs_escalation(verdict)
+
+
+class TestTheWinnerIsCheckedAgainstItself:
+    def test_a_rung_that_contradicts_its_own_arch_is_recorded(self) -> None:
+        """Naming x86_64 while pinning big-endian states two incompatible
+        things; without this the verdict resolves x86_64 while
+        `verdict.endianness` answers BIG, which a caller would hand to
+        `struct.unpack`."""
+        verdict = resolve_architecture([
+            ArchClaim(
+                rung="utsname",
+                strength=ClaimStrength.DECISIVE,
+                arch=X86_64,
+                endianness=Endianness.BIG,
+            )
+        ])
+        assert verdict.conflicts
+        assert "contradicts itself" in verdict.conflicts[0].detail
+        assert needs_escalation(verdict)
+
+    def test_a_contradicting_pointer_width_is_caught_too(self) -> None:
+        verdict = resolve_architecture([
+            ArchClaim("uts", ClaimStrength.DECISIVE, arch=X86_64, pointer_size=4)
+        ])
+        assert verdict.conflicts
+
+    def test_a_partial_contradicting_on_width_alone_is_a_conflict(self) -> None:
+        """The pointer-width branch of `_contradicts`, which the agreeing-only
+        cases above cannot reach."""
+        verdict = resolve_architecture([
+            ArchClaim("uts", ClaimStrength.DECISIVE, arch=X86_64),
+            ArchClaim("ptr_probe", ClaimStrength.STRONG, pointer_size=4),
+        ])
+        assert verdict.arch is X86_64
+        assert len(verdict.conflicts) == 1
+
+
+class TestTwoRungsSharingAName:
+    def test_they_can_still_conflict(self) -> None:
+        """Two disagreeing `new_utsname` records is exactly the signal worth
+        surfacing, and filtering conflicts by rung *name* hid it."""
+        verdict = resolve_architecture([
+            ArchClaim("utsname", ClaimStrength.DECISIVE, arch=X86_64),
+            ArchClaim("utsname", ClaimStrength.STRONG, arch=AARCH64),
+        ])
+        assert verdict.arch is X86_64
+        assert verdict.conflicts
+        assert needs_escalation(verdict)
+
+
+class TestSupportIsDerivedNotTrusted:
+    def test_a_rung_that_forgot_to_set_support_still_gets_a_correct_verdict(
+        self,
+    ) -> None:
+        """`support` defaults to UNKNOWN; a resolved verdict must never carry it."""
+        verdict = resolve_architecture(
+            [ArchClaim("uts", ClaimStrength.DECISIVE, arch=X86_64)]
+        )
+        assert verdict.resolved
+        assert verdict.support is ArchSupport.COMPLETE
+
+    def test_a_rung_claiming_the_wrong_support_is_overridden(self) -> None:
+        verdict = resolve_architecture([
+            ArchClaim(
+                "uts", ClaimStrength.DECISIVE, ArchSupport.COMPLETE, arch=X86_32
+            )
+        ])
+        assert verdict.support is ArchSupport.PARTIAL
+        assert verdict.caveats
+
+    def test_support_and_caveats_can_never_disagree(self) -> None:
+        """Both are derived from one `capability_gaps()` call."""
+        for arch in (X86_64, X86_32):
+            v = resolve_architecture(
+                [ArchClaim("uts", ClaimStrength.DECISIVE, arch=arch)]
+            )
+            assert (v.support is ArchSupport.PARTIAL) == bool(v.caveats)
+
+
+class TestTheUnimplementedDeclineRanksByStrength:
+    def test_the_strongest_rung_names_the_port(self) -> None:
+        """Declaration order must not decide, in the module whose whole thesis
+        is that strength orders rungs."""
+        verdict = resolve_architecture([
+            ArchClaim(
+                "banner", ClaimStrength.WEAK, ArchSupport.UNIMPLEMENTED,
+                machine="sparc64",
+            ),
+            ArchClaim(
+                "utsname", ClaimStrength.DECISIVE, ArchSupport.UNIMPLEMENTED,
+                machine="riscv64",
+            ),
+        ])
+        assert verdict.machine == "riscv64"
+        assert verdict.decline_reason is not None
+        assert "riscv64" in verdict.decline_reason
+
+    def test_an_unimplemented_claim_with_no_name_does_not_produce_bare_none(
+        self,
+    ) -> None:
+        verdict = resolve_architecture([
+            ArchClaim("uts", ClaimStrength.DECISIVE, ArchSupport.UNIMPLEMENTED)
+        ])
+        assert verdict.decline_reason is not None
+        assert "None" not in verdict.decline_reason
+
+
+def test_capability_gap_prose_is_ordered_stably() -> None:
+    """`frozenset` iteration order varies across processes, so an unsorted
+    render would make two identical verdicts look different."""
+    from pakunoda.arch.base import CAPABILITY_GAP_PROSE, describe_capability_gaps
+
+    rendered = describe_capability_gaps(frozenset(Capability))
+    expected = tuple(
+        CAPABILITY_GAP_PROSE[gap]
+        for gap in sorted(Capability, key=lambda g: g.value)
+    )
+    assert rendered == expected
+    assert len(rendered) == len(Capability)
+
+
+def test_the_la57_linear_map_base_gap_is_reported() -> None:
+    """The branch that produces x86_64's LA57 gap, which no other test reaches."""
+    from pakunoda.arch.base import Capability
+
+    assert X86_64.capability_gaps(va_bits=57) == frozenset(
+        {Capability.LINEAR_MAP_BASE}
+    )
+    assert X86_64.capability_gaps(va_bits=48) == frozenset()

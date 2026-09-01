@@ -51,6 +51,12 @@ if TYPE_CHECKING:
 #: kernel and pakunoda does not model it" -- the same refusal, made actionable.
 #: Spellings are the `uname -m` ones, not the Debian port names.
 KNOWN_UNMODELLED_MACHINES: frozenset[str] = frozenset({
+    #: Big-endian AArch64 (`CONFIG_CPU_BIG_ENDIAN` on arm64). A real port with
+    #: no definition here -- `AArch64Arch` is little-endian only -- and it must
+    #: be *named* rather than fall through as an unrecognised token. Note the
+    #: 32-bit big-endian spelling `armv7b` is different and does resolve, via
+    #: the ARM suffix rule above.
+    "aarch64_be",
     "riscv64", "riscv32", "riscv",
     "s390x", "s390",
     "ppc64le", "ppc64", "ppc", "powerpc", "powerpc64", "powerpc64le",
@@ -137,9 +143,14 @@ def read_machine(machine: str) -> MachineReading:
     or "the last character selects the byte order", so consulting it first
     would hand back a little-endian guess for both.
     """
-    token = machine.strip().lower()
+    # NULs are stripped before whitespace because the field this reads is a
+    # 65-byte NUL-padded `char[]` in `struct new_utsname`, not a Python string:
+    # `carve_utsname` hands over whatever it decoded, and `str.strip()` alone
+    # leaves a trailing NUL that turns `armv7l` into an unrecognised token.
+    # `profile_selector.normalise_banner` strips NULs for the same reason.
+    token = machine.replace("\x00", "").strip().lower()
     if not token:
-        return MachineReading(machine, None, ArchSupport.UNKNOWN,
+        return MachineReading(token, None, ArchSupport.UNKNOWN,
                               note="empty machine field")
 
     if (width := _MIPS_MACHINES.get(token)) is not None:

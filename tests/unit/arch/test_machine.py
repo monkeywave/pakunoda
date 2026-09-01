@@ -91,7 +91,8 @@ class TestMipsAbstainsOnByteOrder:
 
 class TestNamedButUnimplemented:
     @pytest.mark.parametrize(
-        "machine", ["riscv64", "s390x", "ppc64le", "sparc64", "loongarch64"]
+        "machine",
+        ["riscv64", "s390x", "ppc64le", "sparc64", "loongarch64", "aarch64_be"],
     )
     def test_a_real_port_is_named_rather_than_called_unknown(
         self, machine: str
@@ -101,6 +102,17 @@ class TestNamedButUnimplemented:
         assert not reading.resolved
         assert reading.note is not None
         assert machine in reading.note
+
+    def test_big_endian_aarch64_is_named_but_32_bit_big_endian_arm_resolves(
+        self,
+    ) -> None:
+        """Two different ports one character apart, and only one is modelled.
+
+        `aarch64_be` is 64-bit big-endian ARM, which `AArch64Arch` does not
+        cover; `armv7b` is the 32-bit one, which `ARM32BE` does.
+        """
+        assert read_machine("aarch64_be").support is ArchSupport.UNIMPLEMENTED
+        assert read_machine("armv7b").arch is ARM32BE
 
     def test_a_non_architecture_token_is_unknown(self) -> None:
         reading = read_machine("Windows")

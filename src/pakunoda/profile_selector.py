@@ -222,8 +222,18 @@ def _profile_arch(profile: dict[str, Any]) -> str | None:
     component would silently yield None and disable the compatibility check.
     """
     declared = profile.get("arch")
-    if isinstance(declared, str) and (canonical := canonical_arch_name(declared)):
-        return canonical
+    # `read_machine` rather than a bare registry lookup, because the two
+    # vocabularies disagree: `canonical_arch_name` is a name table and does not
+    # know the ARM `l`/`b` suffix rule or the IA-32 family, so it answers None
+    # for `armv7b`, `armv6l`, `i486` and `i586`. That None then reached
+    # `_arch_compatible`'s permissive branch and admitted a big-endian 32-bit
+    # ARM donor for an x86_64 dump -- the exact wrong-answer-that-looks-right
+    # this gate exists to stop.
+    if isinstance(declared, str) and (r := read_machine(declared)).arch is not None:
+        return r.arch.name
+    # The path is only ever a guess, so it keeps the cheap strict lookup: a
+    # component that merely looks like an architecture must not be grounds for
+    # refusing a donor.
     for part in str(profile.get("path", "")).split("/"):
         if canonical := canonical_arch_name(part):
             return canonical

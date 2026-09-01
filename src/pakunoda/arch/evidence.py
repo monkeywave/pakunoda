@@ -278,7 +278,38 @@ def _disagreements(
             resolved_to=winner.rung,
         )
         for claim in claims
-        if claim.rung != winner.rung and _contradicts(winner, claim)
+        if claim is not winner and _contradicts(winner, claim)
+    )
+
+
+def _self_contradiction(winner: ArchClaim) -> tuple[ArchConflict, ...]:
+    """The winner disagreeing with the architecture it just named.
+
+    `_disagreements` cannot see this: it compares the winner against *other*
+    claims. A rung that names x86_64 while pinning big-endian is stating two
+    incompatible things at once, and without this the verdict would resolve
+    x86_64 while `verdict.endianness` answered BIG -- which is what a caller
+    would thread into `struct.unpack`.
+    """
+    arch = winner.arch
+    if arch is None:
+        return ()
+    wrong = [
+        f"{name} {found}, but {arch.name} is {expected}"
+        for name, found, expected in (
+            ("byte order", winner.endianness, arch.endianness),
+            ("pointer width", winner.pointer_size, arch.pointer_size),
+        )
+        if found is not None and found != expected
+    ]
+    return tuple(
+        ArchConflict(
+            left=winner.rung,
+            right=winner.rung,
+            detail=f"{winner.rung} contradicts itself: {detail}",
+            resolved_to=None,
+        )
+        for detail in wrong
     )
 
 
@@ -306,12 +337,18 @@ def resolve_architecture(claims: Sequence[ArchClaim]) -> ArchVerdict:
         )
 
     winner = winners[0]
-    gaps = () if winner.arch is None else winner.arch.capability_gaps()
+    assert winner.arch is not None  # noqa: S101 - guaranteed by `names_arch`
+    gaps = winner.arch.capability_gaps()
     return ArchVerdict(
         arch=winner.arch,
-        support=winner.support,
+        # Recomputed, never copied from the claim: `support` defaults to
+        # UNKNOWN, so trusting a rung that forgot to set it would yield a
+        # *resolved* verdict carrying UNKNOWN -- the conflation the four-valued
+        # enum exists to remove. Derived from the same `gaps` as `caveats`, so
+        # "partial" and "here is what is missing" can never disagree.
+        support=ArchSupport.COMPLETE if not gaps else ArchSupport.PARTIAL,
         claims=every,
-        conflicts=_disagreements(winner, spoke),
+        conflicts=_self_contradiction(winner) + _disagreements(winner, spoke),
         machine=winner.machine,
         caveats=describe_capability_gaps(gaps),
     )
@@ -326,7 +363,12 @@ def _no_winner_verdict(
     kernel" tells an operator what to do next, where "could not determine
     architecture" does not.
     """
-    named = next((c for c in spoke if c.support is ArchSupport.UNIMPLEMENTED), None)
+    unimplemented = [
+        c
+        for c in spoke
+        if c.support is ArchSupport.UNIMPLEMENTED and c.machine is not None
+    ]
+    named = max(unimplemented, key=lambda c: c.strength, default=None)
     if named is not None:
         return ArchVerdict(
             arch=None,
@@ -381,12 +423,13 @@ def needs_escalation(verdict: ArchVerdict) -> bool:
     get exactly backwards -- when the only rung that named an architecture did
     so from an unanchored guess.
     """
-    if any(c.strength is ClaimStrength.EXPLICIT for c in verdict.claims):
+    speaking = verdict.speaking
+    if any(c.strength is ClaimStrength.EXPLICIT for c in speaking):
         return False
     if not verdict.resolved or verdict.conflicts:
         return True
     return all(
         c.strength is ClaimStrength.WEAK
-        for c in verdict.claims
+        for c in speaking
         if c.arch is verdict.arch
     )

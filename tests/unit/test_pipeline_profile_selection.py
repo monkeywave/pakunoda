@@ -2289,3 +2289,42 @@ class TestUnmodelledDonorArchIsRefused:
     def test_a_non_string_arch_field_does_not_raise(self) -> None:
         assert _ps._declared_unmodelled_arch({"arch": 64}) is None
         assert _ps._declared_unmodelled_arch({}) is None
+
+
+class TestDonorArchResolutionUsesTheFullVocabulary:
+    """`canonical_arch_name` is a name table and does not know the ARM `l`/`b`
+    suffix rule or the IA-32 family, so it answered None for `armv7b`, `armv6l`,
+    `i486` and `i586` -- and that None reached `_arch_compatible`'s permissive
+    branch, admitting a big-endian 32-bit ARM donor for an x86_64 dump.
+    """
+
+    @pytest.mark.parametrize(
+        ("declared", "expected"),
+        [
+            ("armv7b", "arm32be"),
+            ("armv6l", "arm32"),
+            ("armv5tejl", "arm32"),
+            ("i486", "x86_32"),
+            ("i586", "x86_32"),
+            # Spellings the registry already knew, which must not regress.
+            ("aarch64", "aarch64"),
+            ("arm64", "aarch64"),
+            ("amd64", "x86_64"),
+        ],
+    )
+    def test_a_declared_arch_resolves(self, declared: str, expected: str) -> None:
+        assert _ps._profile_arch({"arch": declared}) == expected
+
+    @pytest.mark.parametrize("declared", ["armv7b", "armv6l", "i486", "i586"])
+    def test_such_a_donor_is_refused_for_an_x86_64_dump(self, declared: str) -> None:
+        """The wrong-answer-that-looks-right this gate exists to stop."""
+        assert not _ps._arch_compatible("x86_64", {"arch": declared})
+
+    def test_a_path_component_still_uses_the_strict_lookup(self) -> None:
+        """A path is a guess; only the declared field gets the full vocabulary."""
+        assert _ps._profile_arch({"path": "/corpus/armv7b/vmlinux.json"}) is None
+        assert _ps._arch_compatible("x86_64", {"path": "/corpus/armv7b/x.json"})
+
+    def test_a_matching_declared_arch_is_still_accepted(self) -> None:
+        assert _ps._arch_compatible("arm32be", {"arch": "armv7b"})
+        assert _ps._arch_compatible("x86_32", {"arch": "i486"})
