@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from pakunoda.arch.base import ArchDefinition
+from pakunoda.arch.evidence import ArchSupport
+from pakunoda.arch.machine import read_machine
 from pakunoda.arch.registry import canonical_arch_name
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.deshift import (
@@ -228,12 +230,37 @@ def _profile_arch(profile: dict[str, Any]) -> str | None:
     return None
 
 
+def _declared_unmodelled_arch(profile: dict[str, Any]) -> str | None:
+    """The architecture a profile *declares* that this build does not model.
+
+    Exists because `_profile_arch` returning None means two different things,
+    and only one of them may be permissive. "This path carries no architecture
+    token" must stay open: 8,588 of the 8,756 manifest entries declare no
+    ``arch`` field at all and are recovered by sniffing the path, so failing
+    closed on a bare None would empty the corpus. "This profile is for a port
+    we cannot serve" must fail closed, because a donor from another
+    architecture is the wrong-answer-that-looks-right this gate exists to stop.
+
+    Only the ``arch`` field is consulted, never the path: a path component is
+    a guess, and a guess is not grounds for refusing a donor. A distro port
+    name that is not also a ``uname -m`` spelling falls through as before.
+    """
+    declared = profile.get("arch")
+    if not isinstance(declared, str):
+        return None
+    reading = read_machine(declared)
+    return reading.machine if reading.support is ArchSupport.UNIMPLEMENTED else None
+
+
 def _arch_compatible(dump_arch: str | None, profile: dict[str, Any]) -> bool:
     """Whether a profile may be used for a dump of this architecture.
 
-    Permissive when either side is unknown, strict on a known mismatch: a
-    silently wrong answer is worse than a refusal.
+    Permissive when either side is *unstated*, strict on a known mismatch and
+    on a profile built for an architecture this build cannot serve: a silently
+    wrong answer is worse than a refusal.
     """
+    if _declared_unmodelled_arch(profile) is not None:
+        return False
     if dump_arch is None:
         return True
     prof_arch = _profile_arch(profile)

@@ -2245,3 +2245,47 @@ class TestScanLiveKallsymsPublishesAnchors:
             )
         assert syms == {}
         merge.assert_not_called()
+
+
+class TestUnmodelledDonorArchIsRefused:
+    """A donor built for a port this build cannot serve must never be used.
+
+    `_profile_arch` returning None conflates "this path carries no
+    architecture token" with "this profile is for an architecture we do not
+    model". The first has to stay permissive -- 8,588 of the 8,756 manifest
+    entries declare no ``arch`` field at all -- so only the *declared* case
+    fails closed.
+    """
+
+    def test_a_declared_unmodelled_arch_is_refused_for_every_dump(self) -> None:
+        donor = {"arch": "riscv64", "kernel_version": "6.1.0"}
+        assert _ps._declared_unmodelled_arch(donor) == "riscv64"
+        assert not _ps._arch_compatible("x86_64", donor)
+        assert not _ps._arch_compatible("aarch64", donor)
+
+    def test_it_is_refused_even_when_the_dump_arch_is_unknown(self) -> None:
+        """The fail-open on an unstated dump arch must not reopen this hole."""
+        assert not _ps._arch_compatible(None, {"arch": "s390x"})
+
+    def test_a_silent_manifest_entry_stays_permissive(self) -> None:
+        """Failing closed on a bare None would empty the corpus."""
+        donor = {"kernel_version": "5.4.0-42-generic"}
+        assert _ps._declared_unmodelled_arch(donor) is None
+        assert _ps._arch_compatible("x86_64", donor)
+        assert _ps._arch_compatible(None, donor)
+
+    def test_a_modelled_arch_is_unaffected(self) -> None:
+        donor = {"arch": "arm64", "kernel_version": "6.1.0"}
+        assert _ps._declared_unmodelled_arch(donor) is None
+        assert _ps._arch_compatible("aarch64", donor)
+        assert not _ps._arch_compatible("x86_64", donor)
+
+    def test_only_the_declared_field_is_consulted_never_the_path(self) -> None:
+        """A path component is a guess, and a guess must not refuse a donor."""
+        donor = {"path": "/corpus/riscv64/vmlinux.json", "kernel_version": "6.1.0"}
+        assert _ps._declared_unmodelled_arch(donor) is None
+        assert _ps._arch_compatible("x86_64", donor)
+
+    def test_a_non_string_arch_field_does_not_raise(self) -> None:
+        assert _ps._declared_unmodelled_arch({"arch": 64}) is None
+        assert _ps._declared_unmodelled_arch({}) is None

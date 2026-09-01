@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import struct
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 from types import MappingProxyType
@@ -37,6 +37,63 @@ class Endianness(Enum):
 
     def __str__(self) -> str:
         return self.name.lower()
+
+
+class Capability(Enum):
+    """A translation question the pipeline asks an architecture.
+
+    Identifiers rather than sentences, so a caller can test for one particular
+    gap and deduplicate across rungs. `CAPABILITY_GAP_PROSE` renders them.
+
+    Deliberately only the questions whose *decline* changes what the pipeline
+    may do. An empty `kimage_vaddr_candidates` or `inapplicable_required_symbols`
+    is not a gap: both are documented as "no opinion", and reading silence
+    there as a deficiency would over-report rather than fail closed.
+    """
+
+    #: `paging_format` declined, so no virtual address outside a linear map
+    #: can be translated at all.
+    PAGE_TABLE_WALK = "page_table_walk"
+
+    #: `linear_map_va_range` declined, so a direct-map address cannot be told
+    #: apart from a kernel-image one and would take the image delta.
+    LINEAR_MAP_WINDOW = "linear_map_window"
+
+    #: `default_linear_map_base` declined. The window may still be known while
+    #: its base is not -- x86_64 under LA57 is exactly that -- so this is a
+    #: separate question from `LINEAR_MAP_WINDOW`, not a consequence of it.
+    LINEAR_MAP_BASE = "linear_map_base"
+
+
+#: Operator-facing wording for each gap. Kept beside the enum, as
+#: `recovery.utsname` keeps its abstention prose beside the carve, so the
+#: sentence and the fact it describes cannot drift apart.
+CAPABILITY_GAP_PROSE: Mapping[Capability, str] = MappingProxyType({
+    Capability.PAGE_TABLE_WALK: (
+        "no page-table walk: virtual addresses outside the linear map cannot "
+        "be translated"
+    ),
+    Capability.LINEAR_MAP_WINDOW: (
+        "no linear-map window: direct-map addresses cannot be distinguished "
+        "from kernel-image ones"
+    ),
+    Capability.LINEAR_MAP_BASE: (
+        "no link-time linear-map base: the direct map's start is unknown at "
+        "this virtual address width"
+    ),
+})
+
+
+def describe_capability_gaps(gaps: Iterable[Capability]) -> tuple[str, ...]:
+    """Render gaps as operator prose, in a stable order.
+
+    Sorted by the enum's value so a caveat list reads the same on every run;
+    a `frozenset` has no order of its own and an unstable one would make two
+    identical verdicts look different.
+    """
+    return tuple(
+        CAPABILITY_GAP_PROSE[gap] for gap in sorted(gaps, key=lambda g: g.value)
+    )
 
 
 class ScannerWave(IntEnum):
@@ -327,6 +384,45 @@ class ArchDefinition(ABC):
         `PageTableWalker.self_test` before believing a walk.
         """
         return None
+
+    def capability_gaps(
+        self, *, va_bits: int | None = None
+    ) -> frozenset[Capability]:
+        """Which translation questions this architecture cannot answer.
+
+        Derived by asking the architecture itself rather than from a
+        hand-maintained list per subclass, so it cannot drift out of step with
+        what the class actually declares: a gap closes the moment the
+        corresponding method stops returning its decline value.
+
+        **A gap is a property of `(architecture, va_bits)`, not of the
+        architecture alone**, which is why this takes the width and is not a
+        cached property. x86_64 answers every question at 48 bits and has no
+        trustworthy `default_linear_map_base` at 57; AArch64 declines all three
+        at any width it has not modelled. Asking without a width answers for
+        this build's default layout, which is the right answer before
+        vmcoreinfo has been read and the wrong one afterwards -- callers that
+        learn the real width must ask again.
+
+        Empty means every modelled capability is answered. A non-empty set does
+        **not** mean the architecture is unusable: it means a profile emitted
+        for it carries those caveats, and that the pipeline must fail closed on
+        exactly those steps rather than substituting another architecture's
+        constants. Broadening support may only add answers; it may never widen
+        an assumption.
+
+        Returns identifiers rather than sentences so a caller can test for a
+        *particular* gap and deduplicate across rungs. `CAPABILITY_GAP_PROSE`
+        renders them for an operator.
+        """
+        gaps: set[Capability] = set()
+        if self.paging_format(va_bits=va_bits) is None:
+            gaps.add(Capability.PAGE_TABLE_WALK)
+        if self.linear_map_va_range(va_bits=va_bits) is None:
+            gaps.add(Capability.LINEAR_MAP_WINDOW)
+        if self.default_linear_map_base(va_bits=va_bits) is None:
+            gaps.add(Capability.LINEAR_MAP_BASE)
+        return frozenset(gaps)
 
     @property
     def kaslr_alignment(self) -> int:

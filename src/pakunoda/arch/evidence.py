@@ -1,0 +1,392 @@
+"""Architecture resolution as an evidence cascade.
+
+Architecture is read from one signal today -- the banner -- and an undecidable
+banner falls through to x86_64 at `pipeline._discovery_wave`. That is the
+defect this module is being built to remove: a dump whose ABI cannot be
+established must produce a *refusal*, never another architecture's constants.
+The fall-through is still live; this module is the policy the rungs will feed,
+not yet the code path that replaces it.
+
+The model is deliberately not a confidence score. Each rung reports an
+`ArchClaim` carrying the evidence it measured -- 108 self-consistent BTF
+headers against 0 in the other byte order, N agreeing `new_utsname` records --
+because those are auditable and a float collapsed out of them is not.
+`ScanResult.confidence` scores a scanner *artifact* and is a different
+quantity; the two must not be conflated.
+
+Rungs rank by `ClaimStrength`, which asks how hard the answer is rather than
+how many votes backed it. The kernel stating its own `uname -m` outranks a
+substring found in a free-text compiler field however many times it occurs.
+
+Nothing here opens a dump. Rungs live in `recovery/` and `arch/detection.py`;
+this module only combines what they return, so it stays testable without
+fixtures and cannot acquire a scanner's dependencies.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum, IntEnum
+from typing import TYPE_CHECKING
+
+from pakunoda.arch.base import describe_capability_gaps
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pakunoda.arch.base import ArchDefinition, Endianness
+
+
+class ClaimStrength(IntEnum):
+    """How hard a rung's answer is, independent of how many votes backed it.
+
+    Ordering is the resolution rule: a lower-strength claim never overrides a
+    higher one, and it never silently disappears either -- it is recorded as
+    an `ArchConflict` so a disagreement is visible in the verdict.
+
+    Each rung names its own level at its own site. Cataloguing here which rung
+    sits where would drift the moment one moved, and this module cannot import
+    them to check.
+    """
+
+    #: An unanchored textual guess, known to fire both ways. It may name an
+    #: architecture but must never be the reason the cascade stops.
+    WEAK = 0
+
+    #: An anchored textual rule: a compiler target triple, or a whole
+    #: dot-delimited release component. Anchoring is what separates the
+    #: architecture `i686-linux-gnu` from the build host `i686-builder-03`.
+    MODERATE = 1
+
+    #: A structural invariant only one ABI satisfies -- a BTF header that is
+    #: self-consistent in exactly one byte order, or a self-referential
+    #: pointer that reconstructs at exactly one width.
+    STRONG = 2
+
+    #: The kernel states it in its own words: `new_utsname.machine`, or an ELF
+    #: `e_machine`. Not a heuristic over such a statement, the statement itself.
+    DECISIVE = 3
+
+    #: The operator passed `--arch`. Terminal: other rungs still run so that
+    #: disagreement can be reported, but they cannot override it.
+    EXPLICIT = 4
+
+
+class ArchSupport(Enum):
+    """How completely this build can serve a given architecture.
+
+    Four-valued because `None` from a registry lookup conflated two very
+    different situations, and every fail-open downstream read that `None` as
+    permission to continue.
+    """
+
+    #: Every capability answered. Emit normally.
+    COMPLETE = "complete"
+
+    #: Detected and emitting, with declared gaps. The run succeeds and carries
+    #: a caveat naming each unavailable capability. Broadening support must
+    #: never weaken the path: a gap is a decline on that one step, never a
+    #: fall-through to another architecture's constant.
+    PARTIAL = "partial"
+
+    #: A real Linux port this build has no definition for. Decline *by name*,
+    #: which is an answer an operator can act on.
+    UNIMPLEMENTED = "unimplemented"
+
+    #: Nothing recognised the image as any architecture. Decline as
+    #: unidentifiable; this is where a non-Linux capture must land.
+    UNKNOWN = "unknown"
+
+    @classmethod
+    def for_arch(
+        cls, arch: ArchDefinition, *, va_bits: int | None = None
+    ) -> ArchSupport:
+        """COMPLETE when *arch* answers every capability at this width.
+
+        Defined here rather than at each rung so every claim classifies
+        support identically -- otherwise a rung that forgot the rule would
+        yield a resolved verdict carrying UNKNOWN.
+        """
+        return cls.COMPLETE if not arch.capability_gaps(va_bits=va_bits) else cls.PARTIAL
+
+
+@dataclass(frozen=True)
+class ArchClaim:
+    """One rung's answer. Abstention is the default: every field may be None.
+
+    A rung that cannot speak returns a claim with `abstention` set to prose
+    saying why, and that prose is what reaches the operator when the whole
+    cascade declines. Silence with no reason is the one thing a rung must not
+    produce.
+
+    `arch` and the partials are independent. A rung may pin endianness without
+    naming an architecture -- the BTF orientation probe does exactly that --
+    and such a claim filters the winner rather than competing with it.
+    """
+
+    rung: str
+    strength: ClaimStrength
+    support: ArchSupport = ArchSupport.UNKNOWN
+    arch: ArchDefinition | None = None
+    endianness: Endianness | None = None
+    pointer_size: int | None = None
+    #: The verbatim token the kernel used, kept even when it names no
+    #: `ArchDefinition` -- "riscv64" is the whole content of a useful refusal.
+    machine: str | None = None
+    #: Why this rung believes what it does, in auditable fragments -- counts
+    #: rather than a normalised score. See the module docstring.
+    evidence: tuple[str, ...] = ()
+    abstention: str | None = None
+
+    @property
+    def speaks(self) -> bool:
+        """Whether this rung reached any conclusion at all."""
+        return self.abstention is None
+
+    @property
+    def names_arch(self) -> bool:
+        """Whether this rung reached a *full* conclusion."""
+        return self.speaks and self.arch is not None
+
+
+@dataclass(frozen=True)
+class ArchConflict:
+    """A disagreement between two rungs, recorded rather than discarded.
+
+    `resolved_to` is the rung that won, or None when the disagreement was
+    itself the reason the cascade declined. A conflict is never fatal on its
+    own -- a WEAK rung contradicting a DECISIVE one is ordinary and expected --
+    but it must be visible, because an unexplained disagreement is the shape a
+    wrong answer takes.
+    """
+
+    left: str
+    right: str
+    detail: str
+    resolved_to: str | None = None
+
+
+@dataclass(frozen=True)
+class ArchVerdict:
+    """The cascade's conclusion, including how it got there.
+
+    Recorded on success as well as on refusal. "x86_64, from utsname and the
+    banner agreeing, with token_index dissenting" is the provenance the
+    pipeline currently cannot state at all.
+
+    `agreeing`, `endianness` and `pointer_size` are computed from `claims`
+    rather than stored, so a verdict cannot carry a summary that contradicts
+    the evidence it was built from.
+    """
+
+    arch: ArchDefinition | None
+    support: ArchSupport
+    claims: tuple[ArchClaim, ...] = ()
+    conflicts: tuple[ArchConflict, ...] = ()
+    machine: str | None = None
+    decline_reason: str | None = None
+    caveats: tuple[str, ...] = ()
+
+    @property
+    def resolved(self) -> bool:
+        """Whether the pipeline may proceed on this verdict."""
+        return self.arch is not None
+
+    @property
+    def speaking(self) -> tuple[ArchClaim, ...]:
+        """Every rung that reached a conclusion."""
+        return tuple(c for c in self.claims if c.speaks)
+
+    @property
+    def agreeing(self) -> tuple[str, ...]:
+        """Rungs backing the resolved architecture."""
+        if self.arch is None:
+            return ()
+        return tuple(c.rung for c in self.speaking if c.arch is self.arch)
+
+    @property
+    def endianness(self) -> Endianness | None:
+        """Byte order any speaking rung pinned, or None if none did.
+
+        Populated even when nothing named an architecture: a refusal that can
+        say "little-endian, 8-byte pointers, but that does not separate
+        x86_64 from aarch64" is worth more than one that says nothing.
+        """
+        return next(
+            (c.endianness for c in self.speaking if c.endianness is not None), None
+        )
+
+    @property
+    def pointer_size(self) -> int | None:
+        """Pointer width any speaking rung pinned, or None if none did."""
+        return next(
+            (c.pointer_size for c in self.speaking if c.pointer_size is not None), None
+        )
+
+    def warnings(self) -> list[str]:
+        """Operator-facing lines: every conflict, then every declared gap."""
+        return [c.detail for c in self.conflicts] + list(self.caveats)
+
+
+def _winners(claims: Sequence[ArchClaim]) -> list[ArchClaim]:
+    """The arch-naming claims at the highest strength present, or []."""
+    naming = [c for c in claims if c.names_arch]
+    if not naming:
+        return []
+    top = max(c.strength for c in naming)
+    return [c for c in naming if c.strength == top]
+
+
+def _describe(claim: ArchClaim) -> str:
+    """One rung's answer, for a conflict message."""
+    named = claim.arch.name if claim.arch is not None else (claim.machine or "?")
+    return f"{claim.rung} says {named} ({claim.strength.name})"
+
+
+def _tie_conflict(winners: Sequence[ArchClaim]) -> ArchConflict:
+    """The conflict that made an equal-strength disagreement undecidable."""
+    detail = "; ".join(_describe(c) for c in winners)
+    return ArchConflict(
+        left=winners[0].rung,
+        right=winners[1].rung,
+        detail=f"architecture is undecidable: {detail}",
+        resolved_to=None,
+    )
+
+
+def _contradicts(winner: ArchClaim, other: ArchClaim) -> bool:
+    """Whether *other* disagrees with the winner about arch, order or width."""
+    arch = winner.arch
+    if arch is None:
+        return False
+    if other.arch is not None and other.arch is not arch:
+        return True
+    if other.endianness is not None and other.endianness is not arch.endianness:
+        return True
+    return other.pointer_size is not None and other.pointer_size != arch.pointer_size
+
+
+def _disagreements(
+    winner: ArchClaim, claims: Sequence[ArchClaim]
+) -> tuple[ArchConflict, ...]:
+    """Every speaking claim that contradicts the winner, on arch or on ABI."""
+    return tuple(
+        ArchConflict(
+            left=winner.rung,
+            right=claim.rung,
+            detail=f"{_describe(winner)}, but {_describe(claim)}",
+            resolved_to=winner.rung,
+        )
+        for claim in claims
+        if claim.rung != winner.rung and _contradicts(winner, claim)
+    )
+
+
+def resolve_architecture(claims: Sequence[ArchClaim]) -> ArchVerdict:
+    """Combine every rung's answer into one verdict.
+
+    Highest strength wins; an equal-strength disagreement is undecidable and
+    declines rather than picking by declaration order. Lower-strength
+    contradictions are recorded, never silently dropped.
+    """
+    every = tuple(claims)
+    spoke = [c for c in every if c.speaks]
+    winners = _winners(spoke)
+
+    if not winners:
+        return _no_winner_verdict(every, spoke)
+    if len({c.arch for c in winners}) > 1:
+        tie = _tie_conflict(winners)
+        return ArchVerdict(
+            arch=None,
+            support=ArchSupport.UNKNOWN,
+            claims=every,
+            conflicts=(tie,),
+            decline_reason=tie.detail,
+        )
+
+    winner = winners[0]
+    gaps = () if winner.arch is None else winner.arch.capability_gaps()
+    return ArchVerdict(
+        arch=winner.arch,
+        support=winner.support,
+        claims=every,
+        conflicts=_disagreements(winner, spoke),
+        machine=winner.machine,
+        caveats=describe_capability_gaps(gaps),
+    )
+
+
+def _no_winner_verdict(
+    claims: tuple[ArchClaim, ...], spoke: Sequence[ArchClaim]
+) -> ArchVerdict:
+    """Decline, saying as much as the rungs managed to establish.
+
+    A named-but-unimplemented port outranks silence: "this is a riscv64
+    kernel" tells an operator what to do next, where "could not determine
+    architecture" does not.
+    """
+    named = next((c for c in spoke if c.support is ArchSupport.UNIMPLEMENTED), None)
+    if named is not None:
+        return ArchVerdict(
+            arch=None,
+            support=ArchSupport.UNIMPLEMENTED,
+            claims=claims,
+            machine=named.machine,
+            decline_reason=(
+                f"{named.machine!r} is a Linux architecture this build does "
+                f"not model (reported by {named.rung})"
+            ),
+        )
+    bare = ArchVerdict(arch=None, support=ArchSupport.UNKNOWN, claims=claims)
+    return ArchVerdict(
+        arch=None,
+        support=ArchSupport.UNKNOWN,
+        claims=claims,
+        decline_reason=_unknown_reason(bare),
+    )
+
+
+def _unknown_reason(verdict: ArchVerdict) -> str:
+    """Why nothing was resolved, naming each rung's own abstention.
+
+    Takes the verdict rather than the raw claims so the "what was
+    established" clause reads the same `endianness`/`pointer_size` properties
+    the caller will, and cannot describe a different ABI from the one the
+    verdict reports.
+    """
+    pinned = [
+        text
+        for text, value in (
+            (str(verdict.endianness), verdict.endianness),
+            (f"{verdict.pointer_size}-byte pointers", verdict.pointer_size),
+        )
+        if value is not None
+    ]
+    head = "could not determine the target architecture"
+    if pinned:
+        head += f" (established {', '.join(pinned)}, which does not identify one)"
+    parts = [f"{c.rung}: {c.abstention}" for c in verdict.claims if not c.speaks]
+    return head if not parts else f"{head}; {'; '.join(parts)}"
+
+
+def needs_escalation(verdict: ArchVerdict) -> bool:
+    """Whether the expensive, full-dump rungs are worth running.
+
+    Escalation is the exception, not the rule: the expensive rung costs
+    seconds against a whole-run budget of tens, and on the corpus the cheap
+    rungs answer 22 of 25 images. It fires on silence, on partials that pin an
+    ABI without naming an architecture, on an undecidable tie, on a
+    contradiction against the winner, and -- the case laziness would otherwise
+    get exactly backwards -- when the only rung that named an architecture did
+    so from an unanchored guess.
+    """
+    if any(c.strength is ClaimStrength.EXPLICIT for c in verdict.claims):
+        return False
+    if not verdict.resolved or verdict.conflicts:
+        return True
+    return all(
+        c.strength is ClaimStrength.WEAK
+        for c in verdict.claims
+        if c.arch is verdict.arch
+    )
