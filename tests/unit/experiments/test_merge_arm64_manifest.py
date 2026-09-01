@@ -136,6 +136,83 @@ def test_happy_merge_preserves_top_level_shape_and_keys(tmp_path: Path) -> None:
     assert document["total_count"] == 2  # refreshed to the merged count
 
 
+# ── derived-figure refresh ──────────────────────────────────────────────────
+
+
+def test_full_subset_extends_over_appended_indices(tmp_path: Path) -> None:
+    """``full`` means ``list(range(len(profiles)))`` (the harvest's own
+    definition), so an append must extend it -- the first ARM64 merge left it
+    at the pre-merge length, silently excluding every appended donor from
+    anything sampling by subset. ``tiny``/``medium`` are curated samples, not
+    "all indices", and must survive untouched."""
+    isf = _make_isf(tmp_path, "a.json.xz")
+    source, cache = _setup(
+        tmp_path,
+        [_source_entry("a.json.xz", isf)],
+        {
+            "profiles": [_cache_entry("Debian_x86.json.xz")],
+            "subsets": {"tiny": [0], "medium": [0], "full": [0]},
+        },
+    )
+
+    assert _run(source, cache) == 0
+
+    document = json.loads(cache.read_text(encoding="utf-8"))
+    assert document["subsets"]["full"] == [0, 1]
+    assert document["subsets"]["tiny"] == [0]
+    assert document["subsets"]["medium"] == [0]
+
+
+def test_stats_recomputed_for_present_keys_only(tmp_path: Path) -> None:
+    """``by_distro``/``unique_versions`` are recomputed over the merged list
+    (harvest semantics); a key this tool cannot define unambiguously from
+    manifest entries -- ``version_range`` here -- passes through as it was."""
+    isf = _make_isf(tmp_path, "a.json.xz")
+    source, cache = _setup(
+        tmp_path,
+        [_source_entry("a.json.xz", isf)],  # Ubuntu, 5.4.0-26-generic
+        {
+            "profiles": [_cache_entry("Debian_x86.json.xz")],  # Debian, 5.15.0-1
+            "stats": {
+                "by_distro": {"Debian": 1},
+                "unique_versions": 1,
+                "version_range": ["5.15.0-1-amd64", "5.15.0-1-amd64"],
+            },
+        },
+    )
+
+    assert _run(source, cache) == 0
+
+    stats = json.loads(cache.read_text(encoding="utf-8"))["stats"]
+    assert stats["by_distro"] == {"Debian": 1, "Ubuntu": 1}
+    assert stats["unique_versions"] == 2
+    assert stats["version_range"] == ["5.15.0-1-amd64", "5.15.0-1-amd64"]
+
+
+def test_an_entry_without_a_distro_is_left_uncounted() -> None:
+    """Counting under an invented label would be a guess; skipping only
+    forgoes a tally line."""
+    labelled = _cache_entry("a.json.xz")
+    unlabelled = dict(_cache_entry("b.json.xz"), kernel_version="6.1.0-1-amd64")
+    del unlabelled["distro"]
+    document = merge_tool.updated_document(
+        {"profiles": [], "stats": {"by_distro": {}, "unique_versions": 0}},
+        [labelled, unlabelled],
+    )
+    assert document["stats"]["by_distro"] == {"Debian": 1}
+    assert document["stats"]["unique_versions"] == 2
+
+
+def test_non_dict_subsets_and_stats_pass_through() -> None:
+    """Guarded like ``total_count``: refresh only shapes the harvest wrote."""
+    document = merge_tool.updated_document(
+        {"profiles": [], "subsets": "not-a-dict", "stats": None},
+        [_cache_entry("a.json.xz")],
+    )
+    assert document["subsets"] == "not-a-dict"
+    assert document["stats"] is None
+
+
 # ── dedup ───────────────────────────────────────────────────────────────────
 
 
@@ -222,6 +299,61 @@ def test_second_run_is_a_noop(tmp_path: Path) -> None:
 
     assert cache.read_bytes() == after_first
     assert len(_cache_profiles(cache)) == 1
+
+
+def test_a_stale_full_subset_is_healed_even_with_nothing_to_append(
+    tmp_path: Path,
+) -> None:
+    # A manifest an earlier tool version left with subsets["full"] short of the
+    # profile list is repaired on the next run, even though this run appends
+    # nothing (its one source entry is already present). This is the heal-on-
+    # content-change guard: "an append happened" would have skipped the write
+    # and left "full" excluding real profiles forever.
+    isf = _make_isf(tmp_path, "a.json.xz")
+    present = _source_entry("a.json.xz", isf)
+    present["arch"] = "aarch64"  # already canonical, so a re-merge is a 0-append
+    source, cache = _setup(
+        tmp_path,
+        [present],
+        {
+            "total_count": 2,
+            "profiles": [_cache_entry("Debian_x86.json.xz"), present],
+            "subsets": {"full": [0], "tiny": [0]},  # stale: 2 profiles, one index
+        },
+    )
+
+    assert _run(source, cache) == 0
+
+    document = json.loads(cache.read_text(encoding="utf-8"))
+    assert document["subsets"]["full"] == [0, 1]  # healed to cover both profiles
+    assert document["subsets"]["tiny"] == [0]  # curated subset left untouched
+    assert len(_cache_profiles(cache)) == 2  # nothing appended
+
+
+def test_a_consistent_manifest_with_nothing_to_append_does_not_write(
+    tmp_path: Path,
+) -> None:
+    # The other side of the heal guard: when the document already matches its
+    # profile list, a 0-append run is a true no-op and must not rewrite the
+    # file (no spurious mtime bump, the tool stays "append", not "normalize").
+    isf = _make_isf(tmp_path, "a.json.xz")
+    present = _source_entry("a.json.xz", isf)
+    present["arch"] = "aarch64"
+    source, cache = _setup(
+        tmp_path,
+        [present],
+        {
+            "total_count": 2,
+            "profiles": [_cache_entry("Debian_x86.json.xz"), present],
+            "subsets": {"full": [0, 1]},  # already consistent
+        },
+    )
+    before = cache.read_bytes()
+
+    assert _run(source, cache) == 0
+
+    assert cache.read_bytes() == before
+    assert not cache.with_suffix(cache.suffix + ".bak").exists()
 
 
 def test_backup_written_before_overwrite(tmp_path: Path) -> None:

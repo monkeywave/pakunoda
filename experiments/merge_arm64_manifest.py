@@ -28,6 +28,7 @@ import json
 import os
 import sys
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -196,15 +197,66 @@ def write_manifest_atomic(path: Path, document: Any) -> None:
         raise
 
 
+def _refreshed_subsets(subsets: Any, profile_count: int) -> Any:
+    """``subsets`` with ``full`` re-extended over every merged index.
+
+    The harvest defines ``full`` as ``list(range(len(profiles)))``
+    (``harvest_profiles.build_manifest``), so an append must extend it or
+    every appended donor is silently excluded from anything that samples by
+    subset -- which is how the first ARM64 merge left 168 donors outside
+    ``full``. ``tiny`` and ``medium`` are deliberately left alone: they are
+    curated samples of the original corpus, not "all indices", and re-drawing
+    them here would silently change what the benchmarks measure. Same
+    per-key discipline as the ``total_count`` refresh: a ``subsets`` block
+    without ``full`` (or not dict-shaped) passes through untouched.
+    """
+    if not isinstance(subsets, dict) or "full" not in subsets:
+        return subsets
+    refreshed = dict(subsets)
+    refreshed["full"] = list(range(profile_count))
+    return refreshed
+
+
+def _refreshed_stats(stats: Any, profiles: list[dict[str, Any]]) -> Any:
+    """``stats`` recomputed over the merged list, already-present keys only.
+
+    ``by_distro`` counts profiles per ``distro`` label (sorted by label) and
+    ``unique_versions`` counts distinct non-empty ``kernel_version`` strings --
+    close to ``harvest_profiles._compute_stats`` but deliberately not identical:
+    the harvest files an unlabelled profile under a ``""`` key, and this tool
+    leaves it uncounted rather than invent one (moot on real corpus entries,
+    which all carry a label). Any other stats key -- the harvest-side
+    ``version_range``, ``by_major_version`` -- is preserved as-is, and goes
+    STALE after a merge. Those are derivable from ``kernel_version`` in
+    principle; they are left untouched only because the harvest's version-parse
+    helpers are not importable here (this is a standalone stdlib script), not
+    because they are undefinable. A reader must not trust ``version_range``
+    after an ARM64 merge until a harvest re-run rebuilds it.
+    """
+    if not isinstance(stats, dict):
+        return stats
+    refreshed = dict(stats)
+    if "by_distro" in refreshed:
+        counts = Counter(str(p["distro"]) for p in profiles if p.get("distro"))
+        refreshed["by_distro"] = dict(sorted(counts.items()))
+    if "unique_versions" in refreshed:
+        refreshed["unique_versions"] = len(
+            {str(p["kernel_version"]) for p in profiles if p.get("kernel_version")}
+        )
+    return refreshed
+
+
 def updated_document(raw_cache: Any, merged_profiles: list[dict[str, Any]]) -> Any:
     """Cache document with the merged profile list, original shape kept.
 
-    A dict manifest keeps every sibling top-level key (``subsets``, ``stats``,
-    ...); ``total_count`` is refreshed when present because the selector-side
-    tooling reads it as a sanity figure. A bare-list manifest stays a bare
-    list -- a defensive branch, not a supported input shape: ``load_manifest``
-    rejects that shape, so ``main`` can never reach it, and it is kept only
-    for a direct caller.
+    A dict manifest keeps every sibling top-level key; the derived figures
+    among them -- ``total_count``, ``subsets["full"]``, ``stats`` -- are
+    refreshed when present, because each is a claim about the profile list
+    this function just replaced (see `_refreshed_subsets` and
+    `_refreshed_stats` for what "refreshed" means per key). A bare-list
+    manifest stays a bare list -- a defensive branch, not a supported input
+    shape: ``load_manifest`` rejects that shape, so ``main`` can never reach
+    it, and it is kept only for a direct caller.
     """
     if not isinstance(raw_cache, dict):
         return merged_profiles
@@ -212,6 +264,12 @@ def updated_document(raw_cache: Any, merged_profiles: list[dict[str, Any]]) -> A
     document["profiles"] = merged_profiles
     if "total_count" in document:
         document["total_count"] = len(merged_profiles)
+    if "subsets" in document:
+        document["subsets"] = _refreshed_subsets(
+            document["subsets"], len(merged_profiles)
+        )
+    if "stats" in document:
+        document["stats"] = _refreshed_stats(document["stats"], merged_profiles)
     return document
 
 
@@ -286,14 +344,22 @@ def main(argv: list[str] | None = None) -> int:
     merged = cache_profiles + report.appended
     print_report(report, final_total=len(merged), dry_run=args.dry_run)
 
-    if args.dry_run or not report.appended:
+    # Write when the document actually changes, not merely when a profile was
+    # appended: a prior run (or an earlier tool version) can leave the derived
+    # figures -- ``total_count``, ``subsets["full"]``, ``stats`` -- stale
+    # against the profile list, and this heals them on the next run without a
+    # separate normalize command. A fully consistent manifest still short-
+    # circuits to a true no-op, so the tool stays idempotent and its identity
+    # stays "append" rather than "normalize".
+    document = updated_document(raw_cache, merged)
+    if args.dry_run or document == raw_cache:
         return 0
     if args.backup:
         backup_path = args.cache_manifest.with_suffix(
             args.cache_manifest.suffix + ".bak"
         )
         backup_path.write_bytes(args.cache_manifest.read_bytes())
-    write_manifest_atomic(args.cache_manifest, updated_document(raw_cache, merged))
+    write_manifest_atomic(args.cache_manifest, document)
     return 0
 
 

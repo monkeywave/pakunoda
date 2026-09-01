@@ -590,6 +590,11 @@ def _donor_provenance(result: PipelineResult) -> dict[str, Any]:
         "filename": filename or None,
         "sha256": _donor_file_sha256(filename, isf_path),
         "kernel_version": result.metadata.get("profile_version"),
+        # The donor's own architecture as the selector derived it (declared
+        # `arch` field, else a path sniff -- see `_profile_arch`). Null when
+        # the entry names none: the dump's architecture must not stand in
+        # for a claim the manifest never made.
+        "arch": result.metadata.get("profile_arch"),
         # The *dump's* banner, not the donor's: it is what the emitted ISF gets
         # stamped with, and only the `exact_banner` tier proves the donor shares
         # it. `selection_tier` is what says whether it does.

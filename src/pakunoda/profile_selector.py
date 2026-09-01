@@ -1032,6 +1032,20 @@ def _gate_selected_profile(
 # ------------------------------------------------------------------
 
 
+def _warn_isf_load_failed(result: Any, profile: dict[str, Any]) -> None:
+    """Record that a chosen profile's ISF file could not be read.
+
+    Both no-BTF legs reach this the same way: a profile was selected but
+    `load_profile_isf` returned None, which is a different failure than "no
+    profile found" and must not be reported as one. One helper so the two
+    legs cannot word it differently.
+    """
+    result.warnings.append(
+        f"No-BTF fallback: failed to load ISF for profile "
+        f"'{profile.get('filename', '?')}'"
+    )
+
+
 def no_btf_fallback(
     dump: MemoryDump,
     arch: ArchDefinition | None,
@@ -1160,10 +1174,7 @@ def no_btf_fallback(
 
     isf_dict = load_profile_isf(profile)
     if isf_dict is None:
-        result.warnings.append(
-            f"No-BTF fallback: failed to load ISF for profile "
-            f"'{profile.get('filename', '?')}'"
-        )
+        _warn_isf_load_failed(result, profile)
         return None
 
     result.timings["no_btf_profile_select"] = time.monotonic() - t0
@@ -1184,6 +1195,11 @@ def no_btf_fallback(
     # resolves outside ISF_CACHE_DIR, where a filename-only lookup misses.
     if isf_path := str(profile.get("isf_path") or ""):
         result.metadata["profile_isf_path"] = isf_path
+    # The donor's own architecture, derived exactly as the compatibility
+    # check derives it. None stays None: provenance then reports `arch: null`
+    # rather than borrowing the dump's architecture for a donor that never
+    # declared one.
+    result.metadata["profile_arch"] = _profile_arch(profile)
     result.metadata["profile_version"] = profile.get("kernel_version", "?")
     result.metadata[PROFILE_SELECTION_TIER_KEY] = (
         matched_tiers[0] if matched_tiers else SELECTION_TIER_UNKNOWN
@@ -1247,6 +1263,10 @@ def no_btf_best_effort_fallback(
 
     isf_dict = load_profile_isf(closest)
     if isf_dict is None:
+        # A silent None here left the run's output claiming "no profile found"
+        # when a profile was found and its file could not be read -- a
+        # different failure with a different fix. Shared with the primary leg.
+        _warn_isf_load_failed(result, closest)
         return None
 
     if syms is None:
@@ -1261,6 +1281,14 @@ def no_btf_best_effort_fallback(
         stamp_banner_constant_data(isf_dict, result.banner_bytes)
 
     result.metadata["profile_selected"] = closest.get("filename", "?")
+    # Recorded for the same reason as on the primary leg: an `isf_path` donor
+    # (the ARM64 harvest convention) resolves outside ISF_CACHE_DIR, and
+    # without this record provenance stamping hashes nothing and stamps
+    # `sha256: null` for a donor that exists and was loaded.
+    if isf_path := str(closest.get("isf_path") or ""):
+        result.metadata["profile_isf_path"] = isf_path
+    # The donor's own architecture, None-preserving -- see the primary leg.
+    result.metadata["profile_arch"] = _profile_arch(closest)
     result.metadata["profile_version"] = closest.get("kernel_version", "?")
     result.metadata[PROFILE_SELECTION_TIER_KEY] = SELECTION_TIER_CLOSEST_VERSION
     result.metadata["best_effort"] = True

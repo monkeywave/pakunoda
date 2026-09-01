@@ -29,6 +29,7 @@ from pakunoda.profile_selector import (
     no_btf_best_effort_fallback,
     no_btf_fallback,
     no_kallsyms,
+    resolve_profile_isf_path,
     select_closest_profile,
     select_profile_from_manifest,
     stamp_banner_constant_data,
@@ -114,6 +115,35 @@ class TestSelectProfileFromManifest:
             assert select_profile_from_manifest("5.4.0") is None
 
 
+class TestResolveProfileIsfPath:
+    """The one resolution both `load_profile_isf` and provenance hashing share.
+
+    N6: two hand-rolled resolutions drifted into hashing a file other than
+    the one loaded, so the branch order here is load-bearing.
+    """
+
+    def test_isf_path_wins_over_filename(self, tmp_path: Path) -> None:
+        """A non-empty ``isf_path`` is absolute and must beat the cache."""
+        outside = tmp_path / "harvest" / "arm64.json.xz"
+        with patch.object(_ps, "ISF_CACHE_DIR", tmp_path / "cache"):
+            resolved = resolve_profile_isf_path("cached.json", str(outside))
+        assert resolved == outside
+
+    def test_isf_path_is_tilde_expanded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        assert resolve_profile_isf_path("", "~/donor.json") == tmp_path / "donor.json"
+
+    def test_filename_alone_resolves_into_the_cache(self, tmp_path: Path) -> None:
+        with patch.object(_ps, "ISF_CACHE_DIR", tmp_path):
+            resolved = resolve_profile_isf_path("cached.json", None)
+        assert resolved == tmp_path / "cached.json"
+
+    def test_neither_name_resolves_to_none(self) -> None:
+        assert resolve_profile_isf_path("", None) is None
+
+
 class TestLoadProfileIsf:
     def test_load_plain_json(self, tmp_path: Path) -> None:
         isf = {"user_types": {"task_struct": {}}, "symbols": {}}
@@ -172,6 +202,28 @@ class TestLoadProfileIsf:
             result = load_profile_isf({"isf_path": str(outside)})
         assert result is not None
         assert "mm_struct" in result["user_types"]
+
+    def test_corrupt_xz_warns_and_returns_none(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A truncated or corrupt ``.json.xz`` must degrade, not crash.
+
+        Every one of the 168 harvested ARM64 donors is ``.json.xz``, so the
+        ``lzma.LZMAError`` leg is the one a bad download or a torn write
+        actually reaches.
+        """
+        corrupt = tmp_path / "donor.json.xz"
+        corrupt.write_bytes(b"this is not an xz stream")
+
+        with (
+            patch.object(_ps, "ISF_CACHE_DIR", tmp_path / "cache"),
+            caplog.at_level(logging.WARNING, logger="pakunoda.profile_selector"),
+        ):
+            result = load_profile_isf({"isf_path": str(corrupt)})
+        assert result is None
+        assert any(
+            "Failed to load profile ISF" in r.message for r in caplog.records
+        )
 
     def test_isf_path_is_expanded_from_a_tilde(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -662,6 +714,63 @@ class TestNoBtfFallback:
         # Banner should be stamped
         assert "constant_data" in isf["symbols"]["linux_banner"]
 
+    def test_records_isf_path_and_arch_for_a_harvest_donor(self) -> None:
+        """N6: a harvest entry's location and architecture reach provenance.
+
+        Without ``profile_isf_path`` in the metadata, provenance stamping
+        falls back to a cache lookup that misses and stamps ``sha256: null``
+        for a donor that was loaded; ``profile_arch`` is the donor's own
+        declared architecture, canonically spelled.
+        """
+        result = _StubResult(
+            kernel_version="5.4.0-42-generic",
+            banner_bytes=b"Linux version 5.4.0\n\x00",
+            scan_results=[],
+        )
+        profile = _profile("5.4.0-42-generic")
+        profile["isf_path"] = "/harvest/arm64/donor.json.xz"
+        profile["arch"] = "arm64"
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+
+        with (
+            patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
+            patch("pakunoda.profile_selector.select_profile_from_manifest", return_value=profile),
+            patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=no_kallsyms(),
+            ),
+        ):
+            isf = no_btf_fallback(MagicMock(), MagicMock(), PakunodaConfig(), result)
+
+        assert isf is not None
+        assert result.metadata["profile_isf_path"] == "/harvest/arm64/donor.json.xz"
+        assert result.metadata["profile_arch"] == "aarch64"
+
+    def test_a_cache_only_donor_records_no_isf_path_and_a_null_arch(self) -> None:
+        """The 8,588 pre-harvest x86 entries have neither field to record."""
+        result = _StubResult(
+            kernel_version="5.4.0-42-generic",
+            scan_results=[],
+        )
+        profile = _profile("5.4.0-42-generic")  # no isf_path, arch-less path
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+
+        with (
+            patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
+            patch("pakunoda.profile_selector.select_profile_from_manifest", return_value=profile),
+            patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=no_kallsyms(),
+            ),
+        ):
+            isf = no_btf_fallback(MagicMock(), MagicMock(), PakunodaConfig(), result)
+
+        assert isf is not None
+        assert "profile_isf_path" not in result.metadata
+        assert result.metadata["profile_arch"] is None
+
     def test_the_kallsyms_sink_leaves_the_donor_leg_alone(self) -> None:
         """Adding the sink must not change what the donor leg returns.
 
@@ -793,6 +902,62 @@ class TestNoBtfBestEffortFallback:
             )
 
         assert isf is None
+        # Same warning the primary leg raises: a silent None here reported
+        # "no profile found" for a profile that was found but unreadable.
+        assert any("failed to load ISF" in w for w in result.warnings)
+
+    def test_records_isf_path_and_arch_for_a_harvest_donor(self) -> None:
+        """N6: the best-effort leg threads the same provenance metadata.
+
+        The first ARM64 transplant landed on this leg, and without
+        ``profile_isf_path`` its donor -- whose ISF lives outside the cache --
+        was stamped ``sha256: null`` despite having been loaded.
+        """
+        result = _StubResult(scan_results=[])
+        closest = _profile("5.4.0-40-generic")
+        closest["isf_path"] = "/harvest/arm64/donor.json.xz"
+        closest["arch"] = "arm64"
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+        live_syms = {"_stext": 0xFFFF_1000}
+
+        with (
+            patch("pakunoda.profile_selector.select_closest_profile", return_value=closest),
+            patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=KallsymsExtraction(live_syms, 0),
+            ),
+        ):
+            isf = no_btf_best_effort_fallback(
+                MagicMock(), MagicMock(), PakunodaConfig(), result,
+                "5.4.0-42-generic",
+            )
+
+        assert isf is not None
+        assert result.metadata["profile_isf_path"] == "/harvest/arm64/donor.json.xz"
+        assert result.metadata["profile_arch"] == "aarch64"
+
+    def test_a_cache_only_donor_records_no_isf_path_and_a_null_arch(self) -> None:
+        result = _StubResult(scan_results=[])
+        closest = _profile("5.4.0-40-generic")  # no isf_path, arch-less path
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+
+        with (
+            patch("pakunoda.profile_selector.select_closest_profile", return_value=closest),
+            patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=KallsymsExtraction({}, 0),
+            ),
+        ):
+            isf = no_btf_best_effort_fallback(
+                MagicMock(), MagicMock(), PakunodaConfig(), result,
+                "5.4.0-42-generic",
+            )
+
+        assert isf is not None
+        assert "profile_isf_path" not in result.metadata
+        assert result.metadata["profile_arch"] is None
 
     def test_returns_isf_with_live_kallsyms(self) -> None:
         dump = MagicMock()

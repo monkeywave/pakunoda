@@ -242,6 +242,28 @@ class TestDonorIdentity:
         stamp_selected_donor_provenance(_selected_result(), isf)
         assert _provenance(isf)["kernel_version"] == "3.10.0-1160.el7.x86_64"
 
+    def test_donor_arch_is_recorded_from_selection_metadata(
+        self, donor_cache: Path
+    ) -> None:
+        """The donor's own architecture, as the selector derived it.
+
+        An ARM64 donor under an x86-trained reviewer's eye is exactly the
+        transplant provenance exists to make visible."""
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(
+            _selected_result(profile_arch="aarch64"), isf
+        )
+        assert _provenance(isf)["arch"] == "aarch64"
+
+    def test_a_donor_with_no_recorded_arch_reports_null(
+        self, donor_cache: Path
+    ) -> None:
+        """A manifest entry that names no architecture yields null, not a crash
+        and not the dump's architecture standing in for a claim never made."""
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert _provenance(isf)["arch"] is None
+
 
 class TestMatchedBanner:
     def test_matched_banner_is_the_decoded_dump_banner(
