@@ -22,10 +22,34 @@ a single token passes every per-entry test while spelling one symbol, so the
 names a run really reads back must clear a floor of their own before any of them
 is published -- and when the run's own location was computed through that delta,
 as an absolute-layout name gate always is, the extent falls with the names.
+
+Fifth, and upstream of all of it, the carve has to pick the right strings blob
+out of a dump that offers many. A shared library's ``.dynstr`` is the same shape
+as ``__ksymtab_strings`` and there are thousands of them in a real image, so the
+fixtures here put decoys *below* the kernel's own blob -- the position from
+which a first-hit-wins rule reaches them -- and check that density plus an
+anchor floor still finds the kernel's. The floor is separately what lets the
+carve decline on a dump that is not Linux at all. One property of the fix cannot
+be reached from a 1 MiB fixture and is asserted on the argument instead: the
+anchor scan is no longer allowed to stop after a fixed number of hits.
+
+Sixth, the last decoy a correct delta cannot dispose of is an array of ``char
+*`` into the strings blob, which reads as a longer table than the real one
+while binding every genuine export name to the name's own address. It is
+refused on the one thing that separates it: an export's value never lands
+inside the table of export names.
+
+Seventh, the ``abs64`` delta search is bounded, so what it finds must not
+depend on the bound. The fixtures put the real table behind thousands of decoy
+candidates and check that a strided sample still reaches it, that a prefix
+sample of the same size would not, and that varying the probe budget -- down to
+one, and up past any candidate population -- never changes which table is
+returned.
 """
 
 from __future__ import annotations
 
+import os
 import struct
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -37,6 +61,12 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.recovery.ksymtab import (
+    _ANCHOR_HIT_CAP,
+    _BLOB_EDGE_MARGIN,
+    _BLOB_PROBE_RADIUS,
+    _MAX_DELTA_PROBES,
+    _MIN_ANCHORS,
+    _MIN_TOKENS,
     KSYMTAB_BAD_DELTA_WARNING,
     KSYMTAB_NO_DELTA_WARNING,
     KSYMTAB_NO_STRINGS_WARNING,
@@ -47,6 +77,18 @@ from pakunoda.recovery.ksymtab import (
     LAYOUT_PREL32_V3,
     PROVENANCE,
     KsymtabFacts,
+    _abs64_candidate_offsets,
+    _blob_rank,
+    _boundary_is_proven,
+    _distinct_blobs,
+    _expand_blob,
+    _locate_strings_blob,
+    _run_can_be_named,
+    _run_containing,
+    _second_name_gap,
+    _strided_sample,
+    _StringsBlob,
+    _value_gate,
     carve_ksymtab,
 )
 
@@ -62,6 +104,22 @@ _TABLE_PHYS = 0x4_0000
 _RIVAL_TABLE_PHYS = 0x5_0000  # a second table in the same search window
 _STRINGS_PHYS = 0x8_0000
 _DUMP_SIZE = 0x10_0000
+
+# A userspace-shaped decoy blob, placed *below* every kernel structure above so
+# that it is the first anchor hit a scan returns. Selecting the first hit -- what
+# this module used to do -- lands here, and the table search that follows looks
+# only at the bytes before it, which are zeros.
+_DECOY_STRINGS_PHYS = 0x1_0000
+
+# A second kernel image, low in the dump, for the tie case: its table sits far
+# enough below its strings blob that the 16 MiB search window clamped to the
+# dump start still separates the two images' tables.
+_LOW_TABLE_PHYS = 0x2_0000
+_LOW_STRINGS_PHYS = 0x3_0000
+
+#: The anchor names ``_tokens`` opens a blob with by default -- four of the seven
+#: `_STRINGS_ANCHORS`, which is what an ordinary kernel export table carries.
+_DEFAULT_ANCHORS = ("jiffies", "printk", "system_wq", "module_layout")
 
 #: Entry size in bytes per layout (abs64 is two pointers, filled in per arch).
 _PREL32_ENTRY = {LAYOUT_PREL32_V2: 8, LAYOUT_PREL32_V3: 12}
@@ -82,7 +140,12 @@ class _Built:
     entry_count: int
 
 
-def _tokens(count: int, *, repeated_from: int | None = None) -> list[str]:
+def _tokens(
+    count: int,
+    *,
+    repeated_from: int | None = None,
+    anchors: tuple[str, ...] = _DEFAULT_ANCHORS,
+) -> list[str]:
     """A token list opening with real export anchors, padded to *count* names.
 
     *repeated_from*, when set, makes every token from that index on spell one
@@ -90,26 +153,62 @@ def _tokens(count: int, *, repeated_from: int | None = None) -> list[str]:
     entries pointing at them look distinct to any test done on addresses alone
     and collapse only once the names are actually read back. The anchors must
     stay unique or the blob would no longer be findable.
+
+    *anchors* is how many of the seven names the carve scans for this blob
+    spells, and it is a knob because the anchor count is now what separates a
+    kernel export table from a userspace string table of the same shape. A
+    decoy passes one; every kernel fixture keeps the default four.
     """
-    names = ["jiffies", "printk", "system_wq", "module_layout"]
+    names = list(anchors)
     names += [f"exported_sym_{i}" for i in range(count - len(names))]
     if repeated_from is not None:
         names[repeated_from:] = ["repeated_name"] * (count - repeated_from)
     return names
 
 
-def _build_strings(tokens: list[str]) -> tuple[bytes, list[int]]:
+def _build_strings(
+    tokens: list[str], strings_phys: int = _STRINGS_PHYS
+) -> tuple[bytes, list[int]]:
     """Encode a ``__ksymtab_strings`` blob and the physical start of each token.
 
     A single leading NUL precedes the first token so its anchor is framed by a
     NUL on both sides, exactly as it sits in a real ``.rodata`` run.
+    *strings_phys* is where the blob is laid down, which the token starts are
+    computed from; it is a parameter so that one dump can hold two blobs, which
+    is the whole shape of the selection problem.
     """
     data = bytearray(b"\x00")
     starts: list[int] = []
     for token in tokens:
-        starts.append(_STRINGS_PHYS + len(data))
+        starts.append(strings_phys + len(data))
         data += token.encode("ascii") + b"\x00"
     return bytes(data), starts
+
+
+def _strings_only(
+    *, strings_phys: int, n_tokens: int, anchors: tuple[str, ...]
+) -> dict[int, bytes]:
+    """Patches for a bare strings blob with no ``__ksymtab`` array behind it.
+
+    This is the shape of every wrong answer a real dump offers: a shared
+    library's ``.dynstr`` is a dense NUL-separated run of C identifiers and
+    nothing else, and on one CentOS 7 image a krb5 one is the *first* anchor hit
+    in the whole dump. Nothing sits before it that decodes as a table, so
+    selecting it does not merely pick a worse blob -- it loses the carve.
+    """
+    blob, _ = _build_strings(_tokens(n_tokens, anchors=anchors), strings_phys)
+    return {strings_phys: blob}
+
+
+def _dense_run(n_tokens: int, *, width: int = 20) -> bytes:
+    """A NUL-framed run of *n_tokens* distinct fixed-width tokens.
+
+    Distinct from ``_build_strings`` because this one is sized rather than
+    named: the growth loop is tested on a blob whose *length* matters and whose
+    contents do not.
+    """
+    body = b"".join(f"t{i:0{width - 1}d}".encode("ascii") + b"\x00" for i in range(n_tokens))
+    return b"\x00" + body
 
 
 def _encode_entry(
@@ -138,6 +237,7 @@ def _build(
     collapse_names_from: int | None = None,
     repeated_from: int | None = None,
     table_phys: int = _TABLE_PHYS,
+    strings_phys: int = _STRINGS_PHYS,
 ) -> _Built:
     """Lay out a strings blob and a ``__ksymtab`` array for *n* exports.
 
@@ -156,15 +256,16 @@ def _build(
     symbol into a CentOS profile from a fifteen-entry run. *repeated_from* keeps
     the addresses distinct and repeats the token *text* instead, which no test
     done on addresses alone can see. *table_phys* moves the array so two rival
-    tables can share one dump.
+    tables can share one dump, and *strings_phys* moves the blob with it so the
+    two are rival *images* rather than two arrays behind one blob.
     """
     floor = arch.kernel_image_va_floor
     delta = floor - _TABLE_PHYS  # value_va == floor  <=>  value_phys == _TABLE_PHYS
     entry_size = arch.pointer_size * 2 if layout == LAYOUT_ABS64 else _PREL32_ENTRY[layout]
 
     tokens = _tokens(max(64, n + 4), repeated_from=repeated_from)
-    blob, token_starts = _build_strings(tokens)
-    patches: dict[int, bytes] = {_STRINGS_PHYS: blob}
+    blob, token_starts = _build_strings(tokens, strings_phys)
+    patches: dict[int, bytes] = {strings_phys: blob}
 
     expected: dict[str, int] = {}
     table = bytearray()
@@ -194,6 +295,62 @@ def _build(
     return _Built(patches, delta, expected, entry_count)
 
 
+def _strings_pointer_array(
+    layout: str,
+    arch: ArchDefinition,
+    delta: int,
+    *,
+    n_entries: int,
+    n_tokens: int,
+    table_phys: int,
+    endian: str = "<",
+    strings_phys: int = _STRINGS_PHYS,
+) -> bytes:
+    """An array of pointers *into* the strings blob, encoded as *layout* entries.
+
+    This is the decoy no delta test can catch, because the delta it is read
+    under is the image's real one. A kernel image carries arrays of ``char *``
+    into ``__ksymtab_strings``; read as ``struct kernel_symbol`` each pair of
+    them is an entry whose name lands exactly on a token start and whose value
+    lands on the *previous* token start. Every per-entry test passes, every name
+    is a genuine export name, and the whole thing is longer than the real table
+    -- measured on a CentOS 7 image, 4,168 such entries against the real table's
+    1,055. What is wrong with it is only that each name is bound to a string
+    address instead of to the symbol's own.
+
+    Two tokens are consumed per entry, so *n_tokens* must be at least twice
+    *n_entries*.
+    """
+    _, token_starts = _build_strings(_tokens(n_tokens), strings_phys)
+    entry_size = arch.pointer_size * 2 if layout == LAYOUT_ABS64 else _PREL32_ENTRY[layout]
+    out = bytearray()
+    for i in range(n_entries):
+        value_phys, name_phys = token_starts[2 * i], token_starts[2 * i + 1]
+        out += _encode_entry(
+            layout, arch, endian,
+            value_va=value_phys + delta, name_va=name_phys + delta,
+            value_phys=value_phys, name_phys=name_phys,
+            entry_phys=table_phys + i * entry_size,
+        )
+    return bytes(out)
+
+
+def _plausible_noise(arch: ArchDefinition, *, n_pointers: int, endian: str = "<") -> bytes:
+    """Aligned pointers that survive the pre-delta candidate gate and name nothing.
+
+    Every one of them is a kernel-image virtual address, so each pointer-aligned
+    offset over this run is a candidate the ``abs64`` delta search would have to
+    probe -- which is the population the bound exists to cap. None of them can
+    ever confirm a delta: the stride is odd, so the distance between two
+    consecutive name pointers is not a multiple of the fixture blob's uniform
+    token width and no run of entries can keep landing on token starts.
+    """
+    floor = arch.kernel_image_va_floor
+    return b"".join(
+        struct.pack(f"{endian}Q", floor + 0x2000 + i * 0x37) for i in range(n_pointers)
+    )
+
+
 def _write_dump(tmp_path: Path, patches: dict[int, bytes]) -> Path:
     """Write a zero-filled raw dump with *patches* applied by physical offset."""
     buf = bytearray(_DUMP_SIZE)
@@ -202,6 +359,29 @@ def _write_dump(tmp_path: Path, patches: dict[int, bytes]) -> Path:
     path = tmp_path / "dump.raw"
     path.write_bytes(bytes(buf))
     return path
+
+
+class _MaxResultsRecordingDump:
+    """A ``MemoryDump`` that records the hit cap its anchor scan was asked for.
+
+    Wrapping rather than subclassing, because ``MemoryDump.__init__`` opens a
+    file and this needs the real one already open. Everything but
+    ``scan_patterns`` falls through untouched, so the carve under test reads the
+    same bytes it always would.
+    """
+
+    def __init__(self, dump: MemoryDump) -> None:
+        self._dump = dump
+        self.max_results: int | None = None
+
+    def scan_patterns(
+        self, patterns: object, regions: object, max_results: int
+    ) -> list[int]:
+        self.max_results = max_results
+        return self._dump.scan_patterns(patterns, regions, max_results)  # type: ignore[arg-type]
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._dump, name)
 
 
 def _carve(
@@ -308,7 +488,7 @@ class TestValidationGates:
             X86_64Arch(), va_pa_delta=None,
         )
         assert facts is None
-        assert refusal == KSYMTAB_NO_STRINGS_WARNING.format(64)
+        assert refusal == KSYMTAB_NO_STRINGS_WARNING.format(64, 2)
 
 
 class TestDeltaHandling:
@@ -538,3 +718,634 @@ class TestCrossLayoutVote:
         assert facts.layout == LAYOUT_PREL32_V3
         assert facts.entry_count == 20
         assert facts.table_start == _TABLE_PHYS
+
+
+class TestStringsBlobSelection:
+    """Which of a dump's many dense token runs is the kernel's export table.
+
+    ``__ksymtab_strings`` is unique in a kernel *image*, and that fact once
+    justified taking the first anchor hit that looked dense enough. A memory
+    dump is not an image: it also holds every userspace process, and a shared
+    library's ``.dynstr`` is the same shape -- a dense NUL-separated run of C
+    identifiers, several hundred of them, occasionally spelling a name the
+    kernel also exports. Measured on a CentOS 7 image, the first hit is a krb5
+    ``.dynstr`` of 138 tokens carrying one anchor, and the kernel's own table of
+    8,329 tokens carrying six does not appear until rank 119 of 128 hits.
+
+    So the blob is chosen rather than stumbled on, by two rules that fail
+    differently and are tested separately here. Density picks the kernel's table
+    out of a field of libraries; the anchor floor is what lets the carve answer
+    "none of these" at all, which an argmax alone can never do.
+    """
+
+    def test_a_denser_blob_wins_over_a_lower_addressed_one(
+        self, tmp_path: Path,
+    ) -> None:
+        # Both blobs clear the anchor floor, so only density separates them --
+        # and the decoy is the one a first-hit-wins rule reaches first. Nothing
+        # decodable sits before the decoy, so picking it does not degrade the
+        # carve, it ends it.
+        arch = X86_64Arch()
+        built = _build(LAYOUT_PREL32_V2, arch, n=140)
+        decoy = _strings_only(
+            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=100,
+            anchors=("jiffies", "printk"),
+        )
+
+        facts, refusal = _carve(
+            tmp_path, {**decoy, **built.patches}, arch, va_pa_delta=built.delta,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.strings_start == _STRINGS_PHYS + 1
+        assert facts.entry_count == 140
+        assert dict(facts.symbols) == built.expected
+
+    def test_the_anchor_floor_beats_a_decoy_that_is_denser_than_the_table(
+        self, tmp_path: Path,
+    ) -> None:
+        # The case a naive pure-argmax rule gets wrong: 138 tokens against the
+        # kernel table's 64. Density says the decoy; the anchor floor says it
+        # spells one export name where a real table spells several, and the
+        # anchor floor is right. Measured, 179 userspace blobs on one Debian 10
+        # image reach four anchors, so the floor is two and cannot be raised
+        # into a rule of its own -- it only ever removes candidates.
+        arch = X86_64Arch()
+        built = _build(LAYOUT_PREL32_V2, arch, n=12)
+        decoy = _strings_only(
+            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=138, anchors=("jiffies",),
+        )
+        assert len(_tokens(max(64, 12 + 4))) < 138  # the decoy really is denser
+
+        facts, refusal = _carve(
+            tmp_path, {**decoy, **built.patches}, arch, va_pa_delta=built.delta,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.strings_start == _STRINGS_PHYS + 1
+        assert facts.entry_count == 12
+        assert dict(facts.symbols) == built.expected
+
+    def test_a_dump_with_only_a_one_anchor_blob_declines_at_the_blob_stage(
+        self, tmp_path: Path,
+    ) -> None:
+        # The negative control's shape: a 2.0 GB Windows image yields exactly
+        # one anchor hit in the whole dump, expanding to a 239-token libgcc
+        # symbol list. Density has nothing to compare it against, so an argmax
+        # returns it; only the anchor floor declines. It must decline *here*,
+        # on the blob, and not downstream on the array -- a carve that reports
+        # "no table before the strings blob" has already claimed to have found
+        # a kernel's strings blob in a Windows dump.
+        patches = _strings_only(
+            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=239, anchors=("jiffies",),
+        )
+
+        facts, refusal = _carve(tmp_path, patches, X86_64Arch(), va_pa_delta=None)
+
+        assert facts is None
+        assert refusal == KSYMTAB_NO_STRINGS_WARNING.format(64, 2)
+
+    def test_two_equally_dense_blobs_resolve_to_the_lower_address(
+        self, tmp_path: Path,
+    ) -> None:
+        # Not hypothetical: one Debian 10 image carries two copies of its
+        # ``__ksymtab_strings``, both 7,379 tokens and six anchors, an exact tie
+        # at the top of the argmax -- and the tables behind them differ. Here
+        # the two blobs are the same size and the two arrays are not, so the
+        # entry count names which blob won. Dict order or highest-address would
+        # silently take the other one.
+        arch = X86_64Arch()
+        low = _build(
+            LAYOUT_PREL32_V2, arch, n=12,
+            table_phys=_LOW_TABLE_PHYS, strings_phys=_LOW_STRINGS_PHYS,
+        )
+        high = _build(LAYOUT_PREL32_V2, arch, n=20)
+        blob_tokens = len(_tokens(max(64, 12 + 4)))
+        assert blob_tokens == len(_tokens(max(64, 20 + 4)))  # a genuine tie
+
+        facts, refusal = _carve(
+            tmp_path, {**low.patches, **high.patches}, arch, va_pa_delta=low.delta,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.strings_start == _LOW_STRINGS_PHYS + 1
+        assert facts.table_start == _LOW_TABLE_PHYS
+        assert facts.entry_count == 12
+        assert dict(facts.symbols) == low.expected
+
+    def test_the_tie_break_does_not_depend_on_the_order_candidates_arrive(
+        self,
+    ) -> None:
+        # The fixture above can only present its two blobs in ascending order,
+        # because that is the order a scan returns hits in. `_blob_rank` is what
+        # makes the answer independent of that, so it is checked directly.
+        def blob(start: int, tokens: int) -> _StringsBlob:
+            starts = tuple(start + i for i in range(tokens))
+            return _StringsBlob(
+                start=start, end=start + tokens, token_starts=frozenset(starts),
+                ordered_token_starts=starts, anchor_count=6,
+            )
+
+        low, high = blob(0x1000, 64), blob(0x9000, 64)
+
+        assert max([low, high], key=_blob_rank) is low
+        assert max([high, low], key=_blob_rank) is low
+        # Density still outranks address: a denser blob higher up takes it.
+        assert max([low, blob(0x9000, 65)], key=_blob_rank).start == 0x9000
+
+
+class TestAnchorHitCap:
+    """Every anchor hit is a candidate; the scan is not allowed to stop early."""
+
+    def test_the_scan_is_asked_for_an_effectively_unbounded_number_of_hits(
+        self, tmp_path: Path,
+    ) -> None:
+        # This cannot be proved through a fixture. `_DUMP_SIZE` is 1 MiB, so no
+        # dump this file can write produces anywhere near the old cap of 64
+        # hits, and the truncation that hid a real kernel's strings table behind
+        # 119 userspace ones is structurally invisible here. The argument is
+        # observable even when its effect is not, so the argument is asserted.
+        built = _build(LAYOUT_PREL32_V2, X86_64Arch(), n=12)
+        path = _write_dump(tmp_path, built.patches)
+
+        with MemoryDump(path) as real:
+            recording = _MaxResultsRecordingDump(real)
+            blob = _locate_strings_blob(recording, X86_64Arch())  # type: ignore[arg-type]
+
+        assert blob is not None
+        assert recording.max_results == _ANCHOR_HIT_CAP
+        # One Debian 10 image yields 23,497 hits, so any cap that could plausibly
+        # be reached is the wrong cap; this pins "unbounded", not a number.
+        assert recording.max_results > 1_000_000
+
+
+class TestBlobExpansionGrowth:
+    """Expansion grows its window until the run's ends are proven, not before."""
+
+    def test_a_blob_larger_than_the_first_probe_is_returned_complete(
+        self, tmp_path: Path,
+    ) -> None:
+        # The trap this pins: a single small probe is fast and wrong. A 64 KiB
+        # window truncates a real 159 KB `__ksymtab_strings` to 3,987 of its
+        # 8,329 tokens, and nothing downstream rejects a fragment -- it is just
+        # a lower token count, which then quietly loses the density argmax it
+        # should have won. So the loop must grow until it can prove both ends.
+        n_tokens, width = 16_000, 20
+        payload = _dense_run(n_tokens, width=width)
+        assert len(payload) - 1 > 2 * _BLOB_PROBE_RADIUS  # exceeds one probe
+        path = _write_dump(tmp_path, {_LOW_TABLE_PHYS: payload})
+
+        with MemoryDump(path) as dump:
+            found = _expand_blob(dump, _LOW_TABLE_PHYS)
+
+        assert found is not None
+        assert found.start == _LOW_TABLE_PHYS + 1  # past the framing NUL
+        assert found.end == _LOW_TABLE_PHYS + len(payload)
+        assert len(found.token_starts) == n_tokens
+
+    def test_a_blob_smaller_than_the_first_probe_settles_without_growing(
+        self, tmp_path: Path,
+    ) -> None:
+        # The other half of the loop's contract, and the reason it is worth
+        # having: the common case is a short decoy, and it must cost one pass.
+        payload = _dense_run(64)
+        path = _write_dump(tmp_path, {_LOW_TABLE_PHYS: payload})
+
+        with MemoryDump(path) as dump:
+            found = _expand_blob(dump, _LOW_TABLE_PHYS)
+
+        assert found is not None
+        assert found.end - found.start == len(payload) - 1
+        assert len(found.token_starts) == 64
+
+    def test_an_anchorless_run_counts_no_anchors_and_an_export_table_counts_its_own(
+        self, tmp_path: Path,
+    ) -> None:
+        # `anchor_count` is computed in `_blob_from_run`, where the run's bytes
+        # are already in hand. The count must include the run's *first* token,
+        # whose framing NUL sits one byte before the run start -- an off-by-one
+        # here would silently undercount every blob by up to one anchor.
+        blob, _ = _build_strings(_tokens(64), _LOW_TABLE_PHYS)
+        path = _write_dump(
+            tmp_path, {_LOW_TABLE_PHYS: blob, _STRINGS_PHYS: _dense_run(64)},
+        )
+
+        with MemoryDump(path) as dump:
+            kernel = _expand_blob(dump, _LOW_TABLE_PHYS)
+            filler = _expand_blob(dump, _STRINGS_PHYS)
+
+        assert kernel is not None and filler is not None
+        assert kernel.anchor_count == len(_DEFAULT_ANCHORS)  # "jiffies" is first
+        assert kernel.anchor_count >= _MIN_ANCHORS
+        assert filler.anchor_count == 0
+        assert len(filler.token_starts) >= _MIN_TOKENS  # dense, but not a table
+
+
+class TestExpansionRefusals:
+    """An anchor hit that leads nowhere is dropped, and the others still count.
+
+    Every refusal here means the same thing -- whatever matched was not the
+    start of a token run -- and none of them may end the search, because the
+    hit that matters may be any of tens of thousands behind it.
+    """
+
+    def test_a_hit_outside_every_segment_expands_to_nothing(
+        self, tmp_path: Path,
+    ) -> None:
+        path = _write_dump(tmp_path, {_STRINGS_PHYS: _dense_run(64)})
+
+        with MemoryDump(path) as dump:
+            assert _expand_blob(dump, _DUMP_SIZE + 0x1000) is None
+
+    def test_a_hit_not_followed_by_a_token_expands_to_nothing(
+        self, tmp_path: Path,
+    ) -> None:
+        # The anchor alternation can only match its own literals, but
+        # `_expand_blob` is also reached with hits from elsewhere, and a hit
+        # whose next byte is not a token byte belongs to no run at all.
+        path = _write_dump(tmp_path, {_STRINGS_PHYS: b"\x00\xff\xff\xff"})
+
+        with MemoryDump(path) as dump:
+            assert _expand_blob(dump, _STRINGS_PHYS) is None
+
+    def test_one_hit_expanding_to_nothing_does_not_drop_the_others(
+        self, tmp_path: Path,
+    ) -> None:
+        # The shape of the original defect, in miniature: a candidate list that
+        # stops early is a candidate list that can be missing the answer.
+        path = _write_dump(
+            tmp_path,
+            {_DECOY_STRINGS_PHYS: b"\x00\xff\xff\xff", _STRINGS_PHYS: _dense_run(64)},
+        )
+
+        with MemoryDump(path) as dump:
+            blobs = _distinct_blobs(dump, [_DECOY_STRINGS_PHYS, _STRINGS_PHYS])
+
+        assert len(blobs) == 1
+        assert blobs[0].start == _STRINGS_PHYS + 1
+
+    def test_repeated_hits_inside_one_run_expand_it_once(
+        self, tmp_path: Path,
+    ) -> None:
+        # Anchors cluster inside a real export table, so most hits are hits on a
+        # blob already expanded. Re-expanding them is the whole cost of location
+        # paid again for an answer already held.
+        payload, starts = _build_strings(_tokens(64))
+        path = _write_dump(tmp_path, {_STRINGS_PHYS: payload})
+        inside = [_STRINGS_PHYS, starts[1] - 1, starts[2] - 1, starts[30] - 1]
+
+        with MemoryDump(path) as dump:
+            blobs = _distinct_blobs(dump, inside)
+
+        assert len(blobs) == 1
+        assert len(blobs[0].token_starts) == 64
+
+
+class TestBoundaryProof:
+    """When a window edge may be believed to be the blob's own end."""
+
+    def test_the_segment_edge_is_believed_with_no_margin_at_all(self) -> None:
+        # There is nothing further to read on that side, so a run flush against
+        # it is complete rather than cut.
+        assert _boundary_is_proven(0, at_segment_edge=True)
+
+    def test_a_gap_shorter_than_the_margin_proves_nothing(self) -> None:
+        # `_BLOB_RE` matches whole `token\x00` pairs, so a window cut inside a
+        # token ends its match short by that token's remaining length. A small
+        # gap is exactly what a cut looks like.
+        assert not _boundary_is_proven(_BLOB_EDGE_MARGIN - 1, at_segment_edge=False)
+
+    def test_a_gap_longer_than_any_identifier_proves_the_boundary(self) -> None:
+        assert _boundary_is_proven(_BLOB_EDGE_MARGIN, at_segment_edge=False)
+
+
+class TestRunLocation:
+    """Picking the one dense run that covers a given offset, and stopping there."""
+
+    def test_the_run_covering_the_offset_is_returned(self) -> None:
+        window = b"\x00abc\x00de\x00\xffxyz\x00"
+        assert _run_containing(window, 1) == (1, 8)
+
+    def test_an_offset_before_the_next_run_matches_none_of_them(self) -> None:
+        # The offset lands on a non-token byte with a run still ahead of it. The
+        # walk must stop at that run rather than adopt it: `finditer` is lazy,
+        # and adopting a run the hit is not in would report the wrong blob.
+        window = b"\xff\xff\x00abc\x00"
+        assert _run_containing(window, 1) is None
+
+    def test_a_window_with_no_run_at_all_matches_none(self) -> None:
+        assert _run_containing(b"\xff\xff\xff", 1) is None
+
+
+class TestExportValuesAreNeverStrings:
+    """An export's address is never inside the table of export names.
+
+    The decoy these pin is the one that survives every other test in this file.
+    Its delta is the image's real delta, its names are real export names, its
+    entries all land on token starts, and it is longer than the real table --
+    so run length, delta sanity and the naming floor all endorse it. Only the
+    value half separates the two, and it separates them completely.
+    """
+
+    # ``prel32_v3`` is left out on purpose. Its third field is a namespace
+    # offset that is zero for an ordinary export, so reading this decoy one
+    # field out of phase turns the array's own value offsets into name offsets
+    # and its zero namespaces into value offsets pointing at the array itself
+    # -- a second, differently-shaped decoy that validates without ever putting
+    # a value in the strings blob. It is not what this gate is for, and pinning
+    # it here would pin the fixture rather than the rule.
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    @pytest.mark.parametrize("layout", [LAYOUT_ABS64, LAYOUT_PREL32_V2])
+    def test_a_pointer_array_into_the_blob_loses_to_a_shorter_real_table(
+        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+    ) -> None:
+        built = _build(layout, arch, n=12)
+        patches = dict(built.patches)
+        patches[_RIVAL_TABLE_PHYS] = _strings_pointer_array(
+            layout, arch, built.delta,
+            n_entries=24, n_tokens=64, table_phys=_RIVAL_TABLE_PHYS,
+        )
+        passed = None if layout == LAYOUT_ABS64 else built.delta
+
+        facts, refusal = _carve(tmp_path, patches, arch, va_pa_delta=passed)
+
+        assert facts is not None
+        assert facts.table_start == _TABLE_PHYS
+        assert facts.entry_count == 12
+        if layout == LAYOUT_ABS64:
+            assert refusal is None
+            assert dict(facts.symbols) == built.expected
+
+    def test_the_gate_refuses_a_value_inside_the_blob_and_admits_one_beside_it(
+        self,
+    ) -> None:
+        arch = X86_64Arch()
+        blob = _StringsBlob(
+            start=0x8_0000, end=0x8_1000,
+            token_starts=frozenset({0x8_0000}), ordered_token_starts=(0x8_0000,),
+            anchor_count=4,
+        )
+        gate = _value_gate((0, _DUMP_SIZE), arch, blob)
+        floor = arch.kernel_image_va_floor
+
+        assert not gate(0x8_0000, floor)  # first byte of the blob
+        assert not gate(0x8_0FFF, floor)  # last byte of the blob
+        assert gate(0x7_FFFF, floor)      # one byte below it
+        assert gate(0x8_1000, floor)      # one byte past its end
+
+    def test_the_gate_still_refuses_a_value_outside_the_segment(self) -> None:
+        arch = X86_64Arch()
+        blob = _StringsBlob(
+            start=0x8_0000, end=0x8_1000,
+            token_starts=frozenset({0x8_0000}), ordered_token_starts=(0x8_0000,),
+            anchor_count=4,
+        )
+        gate = _value_gate((0x1000, 0x2000), arch, blob)
+
+        assert not gate(0x900, None)
+        assert gate(0x1500, None)
+
+
+class TestBoundedDeltaSearch:
+    """The ``abs64`` delta search is bounded, and the bound must not decide.
+
+    Deriving a delta per candidate is ``O(candidates x tokens)``: measured on a
+    CentOS 7 image, 121,493 candidates against an 8,329-token blob, a projected
+    25.7 minutes against a 5.4 s whole carve. The search now asks the image's
+    one delta from a bounded, evenly strided sample and sweeps every candidate
+    under it. What that must not cost is the answer, so these fixtures put the
+    real table behind thousands of decoy candidates -- the position it occupies
+    on a real image, where it begins at candidate 104,900 of 121,493.
+    """
+
+    def _built_with_noise(self, arch: ArchDefinition) -> tuple[_Built, dict[int, bytes]]:
+        built = _build(LAYOUT_ABS64, arch, n=12)
+        patches = dict(built.patches)
+        patches[_LOW_TABLE_PHYS] = _plausible_noise(arch, n_pointers=5000)
+        return built, patches
+
+    def test_a_table_behind_thousands_of_decoy_candidates_is_still_found(
+        self, tmp_path: Path,
+    ) -> None:
+        arch = X86_64Arch()
+        built, patches = self._built_with_noise(arch)
+
+        facts, refusal = _carve(tmp_path, patches, arch, va_pa_delta=None)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.table_start == _TABLE_PHYS
+        assert dict(facts.symbols) == built.expected
+
+    def test_a_prefix_sample_of_the_same_size_would_have_missed_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Spreading the sample is the whole of why the bound is affordable
+        # without being blind. Replacing it with a prefix of identical size --
+        # the obvious cheap sample, and the wrong one -- loses the table.
+        arch = X86_64Arch()
+        _, patches = self._built_with_noise(arch)
+        monkeypatch.setattr(
+            "pakunoda.recovery.ksymtab._strided_sample",
+            lambda items, budget: items[:budget],
+        )
+
+        facts, refusal = _carve(tmp_path, patches, arch, va_pa_delta=None)
+
+        assert facts is None
+        assert refusal is not None
+
+    @pytest.mark.parametrize("budget", [_MAX_DELTA_PROBES, 10**9])
+    def test_the_probe_budget_does_not_change_which_table_is_found(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget: int,
+    ) -> None:
+        # 10**9 is past any candidate population this fixture can produce, so
+        # that leg is the unbounded search the bounded one has to agree with,
+        # down to the delta.
+        arch = X86_64Arch()
+        built, patches = self._built_with_noise(arch)
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._MAX_DELTA_PROBES", budget)
+
+        facts, refusal = _carve(tmp_path, patches, arch, va_pa_delta=None)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.table_start == _TABLE_PHYS
+        assert facts.entry_count == 12
+        assert facts.va_pa_delta == built.delta
+        assert dict(facts.symbols) == built.expected
+
+    def test_one_probe_pair_is_enough_when_the_table_is_the_only_candidate(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        arch = X86_64Arch()
+        built = _build(LAYOUT_ABS64, arch, n=12)
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._MAX_DELTA_PROBES", 2)
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=None)
+
+        assert refusal is None
+        assert facts is not None
+        assert dict(facts.symbols) == built.expected
+
+    def test_a_budget_too_small_for_the_population_declines_rather_than_guesses(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The price of the bound, pinned so it stays a known price. Four
+        # sampled positions across five thousand candidates cannot reach a
+        # twelve-entry table, and what that costs is the table -- not a wrong
+        # one. Every run the sweep could still report has to clear `_MIN_RUN`,
+        # the arithmetic naming bound and the authoritative floor, so a sample
+        # that misses loses the answer and never invents one.
+        arch = X86_64Arch()
+        _, patches = self._built_with_noise(arch)
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._MAX_DELTA_PROBES", 8)
+
+        facts, refusal = _carve(tmp_path, patches, arch, va_pa_delta=None)
+
+        assert facts is None
+        assert refusal == KSYMTAB_NO_TABLE_WARNING.format(8)
+
+
+class TestCandidateSampling:
+    """The pieces the bounded search is built from, tested on their own."""
+
+    def test_a_list_shorter_than_the_budget_is_returned_whole(self) -> None:
+        assert _strided_sample([1, 2, 3], 8) == [1, 2, 3]
+        assert _strided_sample([], 8) == []
+
+    def test_a_budget_of_nothing_buys_nothing_rather_than_dividing_by_zero(
+        self,
+    ) -> None:
+        assert _strided_sample([1, 2, 3], 0) == []
+        assert _strided_sample([1, 2, 3], -1) == []
+
+    def test_a_longer_list_is_sampled_evenly_across_its_whole_length(self) -> None:
+        items = list(range(1000))
+
+        sample = _strided_sample(items, 4)
+
+        assert sample == [0, 250, 500, 750]
+
+    def test_the_sample_never_exceeds_the_budget_and_starts_at_the_front(
+        self,
+    ) -> None:
+        items = list(range(1000))
+
+        sample = _strided_sample(items, 7)
+
+        assert len(sample) == 7
+        assert sample[0] == 0
+        assert sample == sorted(sample)
+        assert len(set(sample)) == 7
+
+    def test_the_candidate_gate_keeps_a_plausible_pair_and_drops_the_rest(
+        self,
+    ) -> None:
+        arch = X86_64Arch()
+        ptr = struct.Struct(arch.pointer_format)
+        floor = arch.kernel_image_va_floor
+        buf = (
+            struct.pack("<QQ", 0, 0)                    # zeros: neither is a VA
+            + struct.pack("<QQ", floor + 0x10, floor + 0x20)  # a plausible entry
+            + struct.pack("<QQ", 0x1000, floor + 0x20)  # value is a userspace VA
+        )
+
+        offsets = _abs64_candidate_offsets(arch, ptr, buf, 16)
+
+        # The plausible entry starts at offset 16, past the two zero words. The
+        # gate keeps it and drops every other aligned offset: 0 and 8 read a
+        # zero as the value, 24 reads a userspace address as the name, and 32
+        # reads one as the value.
+        assert offsets == [16]
+
+
+class TestNameGapPreFilter:
+    """The exact, lossless test that keeps a delta probe off most tokens."""
+
+    def test_the_gap_between_two_entries_names_is_returned_signed(self) -> None:
+        arch = X86_64Arch()
+        ptr = struct.Struct(arch.pointer_format)
+        buf = struct.pack("<QQQQ", 0, 0x1000, 0, 0x0F00)
+
+        assert _second_name_gap(ptr, buf, 16, 0x1000) == -0x100
+
+    def test_a_following_entry_past_the_buffer_has_no_gap(self) -> None:
+        arch = X86_64Arch()
+        ptr = struct.Struct(arch.pointer_format)
+        buf = struct.pack("<QQ", 0, 0x1000)
+
+        assert _second_name_gap(ptr, buf, 16, 0x1000) is None
+
+
+class TestArithmeticNamingBound:
+    """The pure-arithmetic half of the naming floor, shared by both delta sites."""
+
+    def test_a_run_that_can_only_spell_one_name_is_refused(self) -> None:
+        def decode(p: int) -> tuple[int, int, int | None]:
+            del p
+            return 0x1000, 0x2000, 0x3000
+
+        assert not _run_can_be_named(0, 15, 16, decode)
+
+    def test_a_run_whose_entries_name_distinct_tokens_is_admitted(self) -> None:
+        def decode(p: int) -> tuple[int, int, int | None]:
+            return p, 0x2000, 0x3000
+
+        assert _run_can_be_named(0, 15, 16, decode)
+
+    def test_a_run_shorter_than_the_absolute_floor_is_refused(self) -> None:
+        def decode(p: int) -> tuple[int, int, int | None]:
+            return p, 0x2000, 0x3000
+
+        assert not _run_can_be_named(0, 4, 16, decode)
+
+
+# ---------------------------------------------------------------------------
+# Real-dump integration: gated on PAKUNODA_TEST_DUMP, skipped by default
+# ---------------------------------------------------------------------------
+
+#: The corpus's only image whose ``__ksymtab`` is a PREL32 record, and the only
+#: one whose strings blob ties: two copies, both 7,379 tokens and six anchors.
+#: The tie-break to the lower address is what makes this record reproducible,
+#: and the record is what the strings-exclusion value gate must not move --
+#: measured before and after, both ``prel32_v2`` / 1,138 / ``0x4b2622b8``.
+_REAL_PREL32_DUMP = "experiments/dumps/acquired/debian-10_4.19.0-27-amd64.lime"
+
+
+@pytest.mark.skipif(
+    not os.environ.get("PAKUNODA_TEST_DUMP"),
+    reason="PAKUNODA_TEST_DUMP not set — skipping real-dump __ksymtab carve",
+)
+def test_the_real_prel32_corpus_dump_carves_its_measured_record() -> None:
+    """Pin the one legitimate PREL32 ``__ksymtab`` record the corpus has.
+
+    Three numbers, and each fails differently. The layout and the entry count
+    are what the carve claims to have found; the table start is where it claims
+    to have found it. A change to the value gate, to the blob tie-break, or to
+    the run sweep that moves any of them is a change someone has to have made
+    on purpose. The absence of symbols is part of the record too: this leg is
+    carved with no delta, so the table is reported and deliberately not named.
+
+    Locating this dump's strings blob costs about 96 seconds on its own, which
+    is why the test is gated rather than merely slow-marked.
+    """
+    from pathlib import Path as _Path
+
+    path = _Path(_REAL_PREL32_DUMP)
+    if not path.exists():
+        pytest.skip(f"{path.name} not available")
+
+    with MemoryDump(path) as dump:
+        facts, reason = carve_ksymtab(dump, X86_64Arch(), PakunodaConfig())
+
+    assert facts is not None
+    assert facts.layout == LAYOUT_PREL32_V2
+    assert facts.entry_count == 1138
+    assert facts.table_start == 0x4B2622B8
+    assert facts.strings_start == 0x4B26BDC4
+    assert facts.symbols == {}
+    assert reason == KSYMTAB_NO_DELTA_WARNING.format(1138, LAYOUT_PREL32_V2)

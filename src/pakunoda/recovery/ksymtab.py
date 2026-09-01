@@ -40,6 +40,31 @@ address without one, so when no ``va_pa_delta`` is supplied this module records
 that the table exists -- its extent and entry count -- and declines to emit
 symbols rather than guess an address it cannot stand behind.
 
+Finding the strings blob is its own problem, and the hard part is not finding
+one but choosing among many. ``__ksymtab_strings`` is unique in a kernel
+*image*, but a memory *dump* also holds every userspace process, and a shared
+library's ``.dynstr`` has the identical shape -- a dense NUL-separated run of C
+identifiers. The blob is therefore selected, not stumbled on: every anchor hit
+in the image is expanded and the densest candidate carrying at least
+``_MIN_ANCHORS`` distinct kernel export names wins, ties going to the lowest
+physical address (``_locate_strings_blob``).
+
+An export's *value* is where the last decoy lives, and it is the one place a
+delta cannot help. A kernel image carries arrays of ``char *`` into
+``__ksymtab_strings``, and one of them read as ``abs64`` entries is a longer
+consecutive run than the real ``__ksymtab``, every entry landing on a token
+start under the image's genuinely correct delta and spelling a genuine export
+name -- bound, though, to the name's own address rather than to the symbol's.
+Right delta, wrong table, and no test on the delta can see it. ``_value_gate``
+is where it dies: an export is a function or a data object, so its address is
+never inside the table of export names.
+
+Finding an ``abs64`` table means finding its delta, and the two are not the
+same search. The delta is one property of the image, so it is derived once
+from a bounded sample of candidates (``_sample_deltas``) and then swept over
+every candidate (``_abs64_self_derive``), rather than re-derived per candidate
+-- which on a real image is a billion hypotheses and twenty-five minutes.
+
 Having a delta is not the same as having the right one, and a wrong delta is
 worse than none: it names something. A delta that folds many entries onto a
 single token satisfies every per-entry test while spelling one symbol, so the
@@ -54,6 +79,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from struct import Struct
@@ -110,6 +136,21 @@ _BLOB_RE = re.compile(rb"(?:" + _TOKEN_BYTE + rb"+\x00)+")
 #: string table and is more likely a coincidental ASCII run.
 _MIN_TOKENS = 64
 
+#: Distinct names from ``_STRINGS_ANCHORS`` a candidate blob must carry before
+#: it is eligible at all. Two, and deliberately not more: ``module_layout``
+#: needs ``CONFIG_MODVERSIONS``, ``__stack_chk_fail`` needs
+#: ``CONFIG_STACKPROTECTOR``, and ``printk`` and ``_printk`` are mutually
+#: exclusive across the 5.15 rename, so a perfectly legitimate export table
+#: carrying two or three anchors is ordinary rather than suspicious. Nor would
+#: a higher floor be safe: measured, a userspace blob on one Debian 10 image
+#: reaches four. Two is what userspace string tables rarely reach -- 11 of the
+#: 111 blobs on a CentOS 7 image -- while staying under any real table's count.
+#:
+#: The floor is also the whole of why a non-Linux image declines. A Windows
+#: dump yields exactly one anchor hit, expanding to a 239-token libgcc symbol
+#: list; ranking by density alone would return it, having nothing to compare.
+_MIN_ANCHORS = 2
+
 #: Consecutive valid entries a candidate ``__ksymtab`` must decode before it is
 #: believed. Eight self-consistent PREL32 hits onto token boundaries is far past
 #: what random bytes produce.
@@ -123,12 +164,79 @@ _MIN_RUN = 8
 #: either must not silently move the other.
 _MIN_NAMED_EXPORTS = 8
 
+#: Probes the ``abs64`` delta search is allowed, each costing one walk of the
+#: strings blob's tokens. Two probes are spent per sampled candidate -- see
+#: ``_sample_deltas`` on the entry-start phase -- so the sample is half as wide
+#: as this number. It is a bound on *work* and not a guess at a population:
+#: the probe count times the token count is the whole cost of deriving a
+#: delta, so fixing the probe count fixes that cost independently of how large
+#: the dump is or how many candidates survive the cheap gate. 512 keeps it at
+#: the same order as the rest of the carve --
+#: measured 0.8 ms per probe against the largest corpus blob, so ~0.4 s against
+#: a 13.2 s whole carve of that image -- while leaving the sample dense enough
+#: to be worth taking: it walks that image's 121,493 candidates in 256 strides
+#: of 475, and the run the carve returns is 1,055 entries, of which the first
+#: 1,048 each confirm the delta on their own -- measured, with no probe in that
+#: run confirming any other delta.
+#:
+#: What the bound costs is completeness, and the shape of the loss is worth
+#: stating. A genuine ``abs64`` table whose run is shorter than the stride can
+#: fall between two probes and never be sampled, in which case no delta is
+#: derived from it and the carve declines. That is a miss, not a fabrication:
+#: the sample decides only *which deltas* are swept, and every run the sweep
+#: then reports still has to clear ``_MIN_RUN``, the arithmetic naming bound,
+#: and the authoritative floor in ``carve_ksymtab``. A short table is lost; a
+#: wrong one is not gained.
+_MAX_DELTA_PROBES = 512
+
+#: Distinct deltas the sample may hand the sweep. An image has exactly one
+#: virtual-to-physical delta, so a second is by construction a decoy and this
+#: could be 1 -- it is 4 so that a sample dominated by one decoy family does
+#: not cost the carve the real answer, since sweeping a wrong delta is merely
+#: two seconds wasted and every run it produces faces the same floors. Were a
+#: sample ever to confirm more than four distinct deltas with the image's own
+#: outside the four most-voted, the carve would decline -- a miss, in the same
+#: direction as the sample's own.
+_MAX_DELTA_HYPOTHESES = 4
+
 #: How far before the strings blob to search for the table. ``__ksymtab`` sits a
 #: few megabytes ahead of ``__ksymtab_strings`` in the same ``.rodata``.
 _TABLE_SEARCH_BACK = 16 << 20
 
-#: Half-width of the window read to expand a strings-anchor hit into its blob.
-_BLOB_RADIUS = 4 << 20
+#: Half-width of the *first* window read to expand a strings-anchor hit, and
+#: the factor that width is multiplied by until the run's ends are proven.
+#: Expansion used to read a fixed 4 MiB either side, and that read is dominated
+#: by ``_BLOB_RE.finditer`` over it, so a radius sized for the largest plausible
+#: export table is paid again on every coincidental ASCII run in userspace, of
+#: which one image has thousands. Measured over all 128 anchor hits of a CentOS
+#: 7 image: 90.7 ms per hit fixed against 1.9 ms grown, for byte-identical
+#: blobs on all 128 -- and the real 159 KB export table, the one case the fixed
+#: radius existed for, expands in 10.1 ms. Multiplying rather than adding keeps
+#: the number of reads logarithmic in the blob's size, so a table an order of
+#: magnitude larger than any seen costs two more passes, not a hundred.
+_BLOB_PROBE_RADIUS = 64 << 10
+_BLOB_GROWTH = 4
+
+#: Unmatched bytes that must separate a matched run from a window edge before
+#: that edge is accepted as the blob's own boundary. A gap alone proves nothing:
+#: ``_BLOB_RE`` matches whole ``token\x00`` pairs, so a window cut in the middle
+#: of a token ends its match short of the window end by that token's remaining
+#: length. A gap longer than any C identifier does prove it. Without this the
+#: growth loop stops early and silently returns a fragment -- a single 64 KiB
+#: probe truncates a real 159 KB table to 3,987 of its 8,329 tokens, which then
+#: loses the density argmax it should have won.
+_BLOB_EDGE_MARGIN = 512
+
+#: The cap ``_locate_strings_blob`` passes to ``scan_patterns``: none. Selection
+#: is an argmax over the candidate blobs, and an argmax over a truncated
+#: candidate list is not an argmax -- on a CentOS 7 image the real
+#: ``__ksymtab_strings`` anchors rank 119 to 124 of 128 hits, so the former cap
+#: of 64 discarded the answer before scoring began. No finite number is safe
+#: either, one Debian 10 image yielding 23,497 hits. ``scan_patterns`` stops on
+#: ``len(results) >= max_results``, so ``sys.maxsize`` is the value that never
+#: trips it, and asking for it here leaves that function's contract -- and its
+#: other, hot caller in ``system_map`` -- untouched.
+_ANCHOR_HIT_CAP = sys.maxsize
 
 #: Candidate table starts are stepped by this; a ``s32`` field is 4-aligned and
 #: the ``abs64`` sweep tightens to pointer alignment on top of it.
@@ -164,7 +272,7 @@ class KsymtabFacts:
 
 #: Recorded when no ``__ksymtab_strings`` blob was found to anchor the carve.
 KSYMTAB_NO_STRINGS_WARNING = (
-    "no __ksymtab_strings blob found (need >= {} tokens)"
+    "no __ksymtab_strings blob found (need >= {} tokens and >= {} anchor names)"
 )
 
 #: Recorded when the strings blob was found but no ``__ksymtab`` array decoded
@@ -206,12 +314,19 @@ class _StringsBlob:
     membership test in O(1), while ``ordered_token_starts`` gives the delta
     search a stable ascending walk. Both are built once, from one set, in
     ``_blob_from_run``.
+
+    ``anchor_count`` is how many of ``_STRINGS_ANCHORS`` the run spells, and it
+    is carried on the blob rather than recomputed at selection time because
+    ``_blob_from_run`` already holds the run's bytes; scoring a candidate later
+    would mean reading them back. It is what separates a kernel export table
+    from a userspace one of the same density.
     """
 
     start: int
     end: int
     token_starts: frozenset[int]
     ordered_token_starts: tuple[int, ...]
+    anchor_count: int
 
 
 @dataclass(frozen=True)
@@ -248,7 +363,7 @@ def carve_ksymtab(
     del config  # unused; see docstring
     blob = _locate_strings_blob(dump, arch)
     if blob is None:
-        return None, KSYMTAB_NO_STRINGS_WARNING.format(_MIN_TOKENS)
+        return None, KSYMTAB_NO_STRINGS_WARNING.format(_MIN_TOKENS, _MIN_ANCHORS)
 
     segment = containing_segment(dump, blob.start)
     match = _locate_table(dump, arch, blob, segment, va_pa_delta)
@@ -355,23 +470,75 @@ def _facts(
 def _locate_strings_blob(
     dump: MemoryDump, arch: ArchDefinition
 ) -> _StringsBlob | None:
-    """Find a ``__ksymtab_strings`` blob via its anchor names, or None.
+    """Find the ``__ksymtab_strings`` blob via its anchor names, or None.
 
-    The first anchor hit that expands into a blob of at least ``_MIN_TOKENS``
-    distinct tokens wins; the strings table is unique in a kernel image, so the
-    first sufficiently dense blob is the one.
+    Every anchor hit in the image is expanded, and the blob with the most
+    tokens wins among those carrying at least ``_MIN_ANCHORS`` distinct anchor
+    names and ``_MIN_TOKENS`` tokens. This used to take the first sufficiently
+    dense hit instead, on the reasoning that the strings table is unique in a
+    kernel image -- true of an image, false of a dump, which also holds every
+    userspace process's string tables, and a shared library's ``.dynstr`` is
+    this same shape. Measured on a CentOS 7 image: the first hit is a krb5
+    ``.dynstr`` of 138 tokens and one anchor, and the kernel's own table of
+    8,329 tokens and six anchors does not surface until rank 119 of 128.
+
+    Density is what separates them on every Linux image measured, but density
+    is not on its own a rule, because an argmax always returns something. On a
+    non-Linux image it returns the densest coincidental ASCII run in the dump,
+    which is why the anchor floor is a floor and not a tie-break: it is the
+    only part of this that can answer "none of these".
     """
     del arch  # anchors are ASCII, identical on every architecture
     regions = [
         ScanRegion(start=start, end=end, alignment=1, description="ksymtab_strings")
         for start, end in dump.format.physical_ranges()
     ]
-    hits = dump.scan_patterns(_STRINGS_ANCHORS, regions, max_results=64)
+    hits = dump.scan_patterns(_STRINGS_ANCHORS, regions, max_results=_ANCHOR_HIT_CAP)
+    eligible = [
+        blob for blob in _distinct_blobs(dump, hits)
+        if len(blob.token_starts) >= _MIN_TOKENS and blob.anchor_count >= _MIN_ANCHORS
+    ]
+    return max(eligible, key=_blob_rank, default=None)
+
+
+def _blob_rank(blob: _StringsBlob) -> tuple[int, int]:
+    """Selection key: most tokens wins, ties going to the lowest address.
+
+    The tie is not hypothetical. One Debian 10 image carries two copies of its
+    ``__ksymtab_strings``, both 7,379 tokens and six anchors, an exact tie at
+    the top of the argmax -- and the tables behind them are not the same table:
+    1,138 entries behind the lower copy, 7,379 behind the higher. Lowest
+    physical address is an arbitrary choice among equals, taken here so that it
+    is at least the same arbitrary choice on every run rather than a consequence
+    of whichever order the hits happened to arrive in.
+    """
+    return len(blob.token_starts), -blob.start
+
+
+def _distinct_blobs(dump: MemoryDump, hits: list[int]) -> list[_StringsBlob]:
+    """Expand each anchor hit, skipping any hit an expanded blob already covers.
+
+    Anchors cluster by construction: the names this module looks for are
+    exactly the ones a real export table carries several of, so one blob
+    answers several hits. Expansion is the whole cost of location, and a hit
+    inside a blob already expanded can only reproduce it, since ``_BLOB_RE``
+    runs are maximal and two maximal runs sharing a byte are one run. Measured:
+    23,497 Debian 10 hits collapse to 18,110 blobs, 128 CentOS 7 hits to 111.
+
+    Only the most recent blob is checked, which is sufficient rather than
+    sloppy: hits arrive in ascending physical order and blobs are disjoint, so
+    a hit past one blob's end can never fall back inside an earlier one. Were
+    that order ever to change the check would merely stop saving work -- a
+    duplicate blob scores identically and cannot move the argmax.
+    """
+    blobs: list[_StringsBlob] = []
     for hit in hits:
+        if blobs and blobs[-1].start <= hit + 1 < blobs[-1].end:
+            continue
         blob = _expand_blob(dump, hit)
-        if blob is not None and len(blob.token_starts) >= _MIN_TOKENS:
-            return blob
-    return None
+        if blob is not None:
+            blobs.append(blob)
+    return blobs
 
 
 def _expand_blob(dump: MemoryDump, hit: int) -> _StringsBlob | None:
@@ -380,20 +547,61 @@ def _expand_blob(dump: MemoryDump, hit: int) -> _StringsBlob | None:
     The anchor matches at a leading NUL, so the token it framed begins one byte
     later; the returned blob is the maximal ``token\\x00`` run spanning that
     token, with a physical offset recorded for every token start inside it.
+
+    The window is grown rather than fixed, because ``_BLOB_RE.finditer`` is
+    essentially the entire cost of an expansion and a fixed radius makes every
+    decoy pay for the largest table imaginable. Growing is only sound if it
+    stops on a boundary it can prove, though: a probe that happens to cut the
+    run returns a fragment, and a fragment is not refused anywhere downstream
+    -- it is simply a lower token count, which quietly loses an argmax it
+    should have won. ``_boundary_is_proven`` is what makes the loop stop for a
+    reason instead of stopping when it feels finished.
     """
     segment = containing_segment(dump, hit)
     if segment is None:
         return None
     seg_start, seg_end = segment
-    win_start = max(seg_start, hit - _BLOB_RADIUS)
-    win_end = min(seg_end, hit + _BLOB_RADIUS)
-    window = dump.read(win_start, win_end - win_start)
+    radius = _BLOB_PROBE_RADIUS
+    while True:
+        win_start = max(seg_start, hit - radius)
+        win_end = min(seg_end, hit + radius)
+        window = dump.read(win_start, win_end - win_start)
+        run = _run_containing(window, (hit - win_start) + 1)
+        if run is None:
+            return None
+        run_start, run_end = run
+        if _boundary_is_proven(
+            run_start, at_segment_edge=win_start == seg_start
+        ) and _boundary_is_proven(
+            len(window) - run_end, at_segment_edge=win_end == seg_end
+        ):
+            return _blob_from_run(window, win_start, run_start, run_end)
+        radius *= _BLOB_GROWTH
 
-    token_rel = (hit - win_start) + 1  # the anchor's own token, past its NUL
+
+def _run_containing(window: bytes, token_rel: int) -> tuple[int, int] | None:
+    """Bounds of the dense run covering *token_rel* in *window*, or None.
+
+    The walk stops at the first run starting past *token_rel* rather than
+    finishing the window: ``finditer`` is lazy, so abandoning it there leaves
+    the bytes beyond the answer unscanned.
+    """
     for run in _BLOB_RE.finditer(window):
-        if run.start() <= token_rel < run.end():
-            return _blob_from_run(window, win_start, run.start(), run.end())
+        if run.start() > token_rel:
+            break
+        if token_rel < run.end():
+            return run.start(), run.end()
     return None
+
+
+def _boundary_is_proven(gap: int, *, at_segment_edge: bool) -> bool:
+    """Whether one end of a matched run is the blob's own end and not a cut.
+
+    Either there is nothing further to read on that side, or the run stops far
+    enough inside the window that the *gap* of unmatched bytes between it and
+    the edge is too long to be the remainder of a token the window cut in half.
+    """
+    return at_segment_edge or gap >= _BLOB_EDGE_MARGIN
 
 
 def _blob_from_run(
@@ -411,7 +619,23 @@ def _blob_from_run(
         end=win_start + run_end,
         token_starts=frozenset(ordered),
         ordered_token_starts=ordered,
+        anchor_count=_count_anchors(window, run_start, run_end),
     )
+
+
+def _count_anchors(window: bytes, run_start: int, run_end: int) -> int:
+    """How many distinct ``_STRINGS_ANCHORS`` names one run spells.
+
+    Counted here, where the run's bytes are already in hand, because a second
+    read to score the candidate later would cost more than the count does:
+    measured 113 us over a 159 KB export table and 6.1 us over a 2.3 KB decoy,
+    against the ~90 ms ``finditer`` a fixed-radius expansion spent to produce
+    that run in the first place. The search starts one byte early so the run's
+    opening token is framed by the leading NUL every anchor carries, exactly as
+    every later token is.
+    """
+    framed = max(0, run_start - 1)
+    return sum(window.find(anchor, framed, run_end) != -1 for anchor in _STRINGS_ANCHORS)
 
 
 def _iter_nul_positions(window: bytes, start: int, end: int) -> list[int]:
@@ -486,7 +710,7 @@ def _best_prel32(
 ) -> _TableMatch | None:
     """Longest validated run for a PREL32 layout, swept over aligned starts."""
     decode = _prel32_decoder(i32, buf, base, delta)
-    value_ok = _value_gate(segment, arch)
+    value_ok = _value_gate(segment, arch, blob)
     return _sweep(buf, base, entry_size, _SCAN_STEP, layout, decode, value_ok, blob, delta)
 
 
@@ -503,7 +727,7 @@ def _best_abs64(
     entry_size = arch.pointer_size * 2
     if delta is not None:
         decode = _abs64_decoder(ptr, buf, base, delta)
-        value_ok = _value_gate(segment, arch)
+        value_ok = _value_gate(segment, arch, blob)
         return _sweep(
             buf, base, entry_size, arch.pointer_size, LAYOUT_ABS64,
             decode, value_ok, blob, delta,
@@ -521,13 +745,29 @@ def _sweep(
     value_ok: _ValueGate,
     blob: _StringsBlob,
     delta: int | None,
+    *,
+    run_ok: _RunGate | None = None,
 ) -> _TableMatch | None:
-    """Return the highest-count validated run over all aligned starts, or None."""
+    """Return the highest-count validated run over all aligned starts, or None.
+
+    *run_ok* is an optional whole-run test applied only to a run that would
+    otherwise become the new best, so its cost is paid a handful of times per
+    sweep rather than once per aligned start. It exists because a sweep run
+    under a delta the caller derived rather than received needs the same
+    arithmetic naming bound the derivation itself applied; without it a
+    degenerate run that folds many entries onto one token can outscore the real
+    table under the very delta that names the real table correctly. The two
+    PREL32 callers pass nothing and are unchanged.
+    """
     best: _TableMatch | None = None
     for offset in range(0, len(buf) - entry_size + 1, step):
-        count = _count_run(base + offset, entry_size, decode, value_ok, blob)
-        if count >= _MIN_RUN and (best is None or count > best.entry_count):
-            best = _TableMatch(base + offset, layout, entry_size, count, delta)
+        start_p = base + offset
+        count = _count_run(start_p, entry_size, decode, value_ok, blob)
+        if count < _MIN_RUN or (best is not None and count <= best.entry_count):
+            continue
+        if run_ok is not None and not run_ok(start_p, count):
+            continue
+        best = _TableMatch(start_p, layout, entry_size, count, delta)
     return best
 
 
@@ -572,6 +812,33 @@ def _naming_is_sufficient(named: int, entry_count: int) -> bool:
     return named >= _MIN_NAMED_EXPORTS and 2 * named >= entry_count
 
 
+def _run_can_be_named(
+    start_p: int, count: int, entry_size: int, decode: _Decoder
+) -> bool:
+    """Whether *count* entries from *start_p* could possibly spell enough names.
+
+    The arithmetic half of the naming floor: ``_distinct_name_starts`` bounds
+    the distinct names a run can spell without reading one, and the bound is
+    fed to the same ``_naming_is_sufficient`` the authoritative check in
+    ``carve_ksymtab`` uses. The two are deliberately not one call: this one is
+    an upper bound that is safe to reject on and never safe to accept on, and
+    it runs where an I/O round trip per hypothesis would be unaffordable, while
+    ``carve_ksymtab`` decides on the names ``_emit_symbols`` really read back.
+    Both delta-hypothesis sites -- the derivation in ``_derive_delta_run`` and
+    the sweep that follows it -- share this one bound.
+    """
+    return _naming_is_sufficient(
+        _distinct_name_starts(start_p, count, entry_size, decode), count
+    )
+
+
+def _namable_run_gate(entry_size: int, decode: _Decoder) -> _RunGate:
+    """Bind ``_run_can_be_named`` to one decoder for use as a ``_sweep`` gate."""
+    def run_ok(start_p: int, count: int) -> bool:
+        return _run_can_be_named(start_p, count, entry_size, decode)
+    return run_ok
+
+
 def _distinct_name_starts(
     start_p: int, count: int, entry_size: int, decode: _Decoder
 ) -> int:
@@ -604,6 +871,8 @@ def _distinct_name_starts(
 _Decoded = tuple[int, int, "int | None"]
 _Decoder = Callable[[int], "_Decoded | None"]
 _ValueGate = Callable[[int, "int | None"], bool]
+#: A whole-run test: (start_phys, entry_count) -> whether the run is worth keeping.
+_RunGate = Callable[[int, int], bool]
 
 
 def _prel32_decoder(i32: Struct, buf: bytes, base: int, delta: int | None) -> _Decoder:
@@ -635,22 +904,44 @@ def _abs64_decoder(ptr: Struct, buf: bytes, base: int, delta: int) -> _Decoder:
     return decode
 
 
-def _value_gate(segment: tuple[int, int], arch: ArchDefinition) -> _ValueGate:
+def _value_gate(
+    segment: tuple[int, int], arch: ArchDefinition, blob: _StringsBlob
+) -> _ValueGate:
     """Return the value-plausibility test, applying every constraint available.
 
-    An export value must satisfy both of the things that are knowable about it,
-    not whichever one is cheaper to reach. It must land inside the dump segment
-    that carries the kernel image -- the image is physically contiguous with the
-    ``.rodata`` this carve anchored on, so a value outside that segment is not
-    an export address -- and, when a delta makes its virtual address knowable,
-    that address must fall in the kernel image window. The known-delta case used
-    to test only the virtual half, which let a self-derived delta place every
-    export outside real memory unchallenged.
+    An export value must satisfy all three of the things that are knowable
+    about it, not whichever one is cheapest to reach. It must land inside the
+    dump segment that carries the kernel image -- the image is physically
+    contiguous with the ``.rodata`` this carve anchored on, so a value outside
+    that segment is not an export address. It must land *outside* the strings
+    blob the carve anchored on, because an export is a function or a data
+    object and its address is never inside the table of export *names*. And,
+    when a delta makes its virtual address knowable, that address must fall in
+    the kernel image window. The known-delta case used to test only the virtual
+    half, which let a self-derived delta place every export outside real memory
+    unchallenged.
+
+    The strings exclusion is what separates a table from the decoy that most
+    resembles one. A kernel image carries arrays of ``char *`` pointing into
+    ``__ksymtab_strings`` -- and one such array, read as ``abs64``
+    ``{value, name}`` pairs, is a longer consecutive run than the real
+    ``__ksymtab``: measured on a CentOS 7 image, 4,168 entries at physical
+    ``0x3bd1cf98`` against 1,055 for the real table, every one of the 4,168
+    landing exactly on a token start under the image's *correct* delta. No
+    delta-sanity test can see that, because the delta is right and only the
+    table is wrong; the naming floor cannot see it either, because the 4,168
+    spell 4,165 genuine, distinct export names -- ``init_task``,
+    ``loops_per_jiffy``, ``amd_pmu_enable_virt`` -- and clear it outright. What
+    is wrong with them is that each name is bound to a *string* address rather
+    than to the symbol's own, and that is visible here and nowhere else.
     """
     seg_start, seg_end = segment
+    strings_start, strings_end = blob.start, blob.end
 
     def gate(value_phys: int, value_va: int | None) -> bool:
         if not seg_start <= value_phys < seg_end:
+            return False
+        if strings_start <= value_phys < strings_end:
             return False
         return value_va is None or arch.is_kernel_image_va(value_va)
     return gate
@@ -674,21 +965,126 @@ def _abs64_self_derive(
     token in the blob, so each token offers a delta hypothesis. A hypothesis is
     kept only when it makes a whole ``_MIN_RUN`` of entries land on token
     boundaries -- validating the layout and yielding the delta at once.
+
+    Deriving a delta *per candidate* is what made that unaffordable, and it was
+    never the right shape: an image has exactly one virtual-to-physical delta,
+    a property of where the kernel is mapped and not of any one candidate. So
+    the two questions are separated. A bounded sample of candidates is used to
+    ask "what is this image's delta"; the answer, or the few answers the sample
+    disagreed on, are then each swept over every aligned start to ask "where is
+    the longest run under it". That turns ``O(candidates x tokens)`` into
+    ``O(sample x tokens) + O(hypotheses x candidates)``. Measured on a CentOS 7
+    image -- 121,493 gate-surviving candidates against an 8,329-token blob --
+    the per-candidate form projects to 25.7 minutes; the sample settles on one
+    delta and its sweep costs 2.3 s, inside a 13.2 s whole carve.
+
+    The sweep is given the same arithmetic naming bound the derivation applied
+    (``_namable_run_gate``), so a degenerate run cannot win the count argmax
+    under a delta that names the real table correctly.
     """
+    value_ok = _value_gate(segment, arch, blob)
+    offsets = _abs64_candidate_offsets(arch, ptr, buf, entry_size)
     best: _TableMatch | None = None
+    for delta in _sample_deltas(ptr, buf, base, blob, value_ok, entry_size, offsets):
+        decode = _abs64_decoder(ptr, buf, base, delta)
+        match = _sweep(
+            buf, base, entry_size, arch.pointer_size, LAYOUT_ABS64,
+            decode, value_ok, blob, delta,
+            run_ok=_namable_run_gate(entry_size, decode),
+        )
+        if match is not None and (best is None or match.entry_count > best.entry_count):
+            best = match
+    return best
+
+
+def _abs64_candidate_offsets(
+    arch: ArchDefinition, ptr: Struct, buf: bytes, entry_size: int
+) -> list[int]:
+    """Buffer offsets whose first ``abs64`` entry is shaped like a real one.
+
+    Everything testable before a delta exists, and nothing that needs one: two
+    unpacks and two virtual-address range tests per pointer-aligned offset. It
+    is complete rather than sampled, and cheap enough to stay that way --
+    measured 0.92 s over a 16 MiB window, cutting 2,097,151 aligned offsets to
+    121,493. The bounded delta sample is drawn from what this returns, so the
+    stride that sample walks is a stride over plausible entries rather than
+    over raw bytes.
+    """
+    offsets: list[int] = []
     for offset in range(0, len(buf) - entry_size + 1, arch.pointer_size):
         first = _read_abs64_first(ptr, buf, offset)
         if first is None:
             continue
         value_va, name_va = first
-        if not arch.is_kernel_image_va(value_va) or not arch.is_kernel_va(name_va):
-            continue
-        found = _derive_delta_run(
-            arch, ptr, buf, base, base + offset, name_va, blob, segment, entry_size
-        )
-        if found is not None and (best is None or found.entry_count > best.entry_count):
-            best = found
-    return best
+        if arch.is_kernel_image_va(value_va) and arch.is_kernel_va(name_va):
+            offsets.append(offset)
+    return offsets
+
+
+def _sample_deltas(
+    ptr: Struct,
+    buf: bytes,
+    base: int,
+    blob: _StringsBlob,
+    value_ok: _ValueGate,
+    entry_size: int,
+    offsets: list[int],
+) -> list[int]:
+    """The image's virtual-to-physical delta, as voted for by a bounded sample.
+
+    Each sampled position is probed twice, at itself and one pointer past it,
+    because an ``abs64`` entry is two pointers wide while the candidate gate
+    steps one pointer at a time: a candidate is either an entry start or
+    exactly half an entry off one, and only an entry start can begin a run.
+    Which of the two a sampled position happens to be is luck, and a sample
+    that depends on that luck is a sample that intermittently loses the table
+    -- one measured 512-position stride over a fixture landed on the wrong
+    phase both times it reached the real table. Probing the pair costs two of
+    the ``_MAX_DELTA_PROBES`` token walks and removes the phase from the
+    sample's luck entirely.
+
+    Each probe that confirms a sound run contributes one vote for the delta it
+    confirmed, and the most-voted deltas are returned, most votes first, ties
+    going to the lower candidate offset. More than one distinct delta means the
+    sample disagreed with itself, which one image cannot genuinely do, so the
+    extras are decoys -- kept anyway, up to
+    ``_MAX_DELTA_HYPOTHESES``, because the caller can afford to sweep a few and
+    take the longest run rather than gamble the whole carve on the sample's
+    plurality being right.
+    """
+    votes: dict[int, int] = {}
+    for offset in _strided_sample(offsets, _MAX_DELTA_PROBES // 2):
+        for probe in (offset, offset + ptr.size):
+            first = _read_abs64_first(ptr, buf, probe)
+            if first is None:
+                continue
+            found = _derive_delta_run(
+                ptr, buf, base, base + probe, first[1], blob, value_ok, entry_size
+            )
+            if found is not None and found.delta is not None:
+                votes[found.delta] = votes.get(found.delta, 0) + 1
+    ranked = sorted(votes, key=lambda delta: -votes[delta])
+    return ranked[:_MAX_DELTA_HYPOTHESES]
+
+
+def _strided_sample(items: list[int], budget: int) -> list[int]:
+    """At most *budget* of *items*, spread evenly over the whole list.
+
+    A non-positive *budget* buys nothing and is answered with nothing, rather
+    than dividing by it.
+
+    Evenly, and not the first *budget*, because a real ``__ksymtab`` is not
+    near the front: on the measured CentOS 7 image the run the carve returns
+    begins at candidate 107,206 of 121,493, so any prefix short enough to be
+    affordable misses it entirely. The sample is a deterministic function of
+    the list's length, so the delta the carve derives does not depend on how
+    the run is scheduled.
+    """
+    if budget <= 0:
+        return []
+    if len(items) <= budget:
+        return items
+    return [items[(i * len(items)) // budget] for i in range(budget)]
 
 
 def _read_abs64_first(ptr: Struct, buf: bytes, offset: int) -> tuple[int, int] | None:
@@ -701,15 +1097,28 @@ def _read_abs64_first(ptr: Struct, buf: bytes, offset: int) -> tuple[int, int] |
     return value_va, name_va
 
 
+def _second_name_gap(
+    ptr: Struct, buf: bytes, next_offset: int, name_va: int
+) -> int | None:
+    """Signed distance from one entry's name pointer to the next entry's, or None.
+
+    None when the following entry cannot be read at all, which is itself an
+    answer: a run of fewer than two entries can never reach ``_MIN_RUN``.
+    """
+    following = _read_abs64_first(ptr, buf, next_offset)
+    if following is None:
+        return None
+    return following[1] - name_va
+
+
 def _derive_delta_run(
-    arch: ArchDefinition,
     ptr: Struct,
     buf: bytes,
     base: int,
     start_p: int,
     name_va: int,
     blob: _StringsBlob,
-    segment: tuple[int, int],
+    value_ok: _ValueGate,
     entry_size: int,
 ) -> _TableMatch | None:
     """Try each token as the first entry's name, keeping the first sound run.
@@ -724,17 +1133,30 @@ def _derive_delta_run(
     Reaching ``_MIN_RUN`` is necessary and not sufficient. A delta that folds
     every entry onto one token makes an arbitrarily long run of entries that all
     "validate", so a surviving hypothesis must additionally be able to name what
-    it found; ``_distinct_name_starts`` bounds that without touching the dump.
+    it found; ``_run_can_be_named`` bounds that without touching the dump.
+
+    Most tokens are eliminated before a decoder is built for them, by a test
+    that costs one set lookup and loses nothing. Any run of two or more entries
+    puts both the first and the second name on a token boundary, and the
+    distance between those two names is fixed by the *entries*, not by the
+    hypothesis: it is ``_second_name_gap``. So a token can only be the first
+    name if that token plus the gap is also a token. The filter is exact rather
+    than heuristic -- it rejects a token if and only if ``_count_run`` from that
+    token would stop short of two entries -- and ``_MIN_RUN`` is 8, so nothing
+    that could have been kept is dropped. Measured, it takes a probe over an
+    8,329-token blob from 6.5 ms to 0.8 ms, which is what makes a sample large
+    enough to be worth trusting also cheap enough to take.
     """
-    value_ok = _value_gate(segment, arch)
+    gap = _second_name_gap(ptr, buf, (start_p - base) + entry_size, name_va)
+    if gap is None:
+        return None
     for token in blob.ordered_token_starts:
+        if token + gap not in blob.token_starts:
+            continue
         delta = name_va - token
         decode = _abs64_decoder(ptr, buf, base, delta)
         count = _count_run(start_p, entry_size, decode, value_ok, blob)
-        if count < _MIN_RUN:
-            continue
-        named = _distinct_name_starts(start_p, count, entry_size, decode)
-        if not _naming_is_sufficient(named, count):
+        if count < _MIN_RUN or not _run_can_be_named(start_p, count, entry_size, decode):
             continue
         return _TableMatch(start_p, LAYOUT_ABS64, entry_size, count, delta)
     return None
