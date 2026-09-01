@@ -88,7 +88,7 @@ from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ScanRegion
 from pakunoda.errors import OutOfBoundsError
-from pakunoda.recovery._reads import containing_segment
+from pakunoda.recovery._reads import containing_segment, read_validated_ascii
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -1204,16 +1204,18 @@ def _entry_decoder(
 
 
 def _read_token(dump: MemoryDump, name_phys: int) -> str | None:
-    """Read the exported-symbol name at *name_phys*, or None if it is not a token."""
-    try:
-        raw = dump.read_cstring(name_phys, max_len=512)
-    except OutOfBoundsError:
-        return None
-    try:
-        name = raw.decode("ascii")
-    except UnicodeDecodeError:
-        return None
-    return name if name and _is_token(name) else None
+    """Read the exported-symbol name at *name_phys*, or None if it is not a token.
+
+    The read/decode/validate ladder is the shared ``read_validated_ascii``, the
+    same one the ``kernel_tables`` and ``utsname`` carves use, rather than a
+    fourth hand-rolled copy. Adopting it also adds a ``containing_segment``
+    guard this path did not have: on the naming path *name_phys* is always a
+    token start inside a located blob, so the guard never fires here, but it
+    makes the primitive safe for any future caller.
+    """
+    return read_validated_ascii(
+        dump, name_phys, 512, lambda name: bool(name) and _is_token(name)
+    )
 
 
 def _is_token(name: str) -> bool:
