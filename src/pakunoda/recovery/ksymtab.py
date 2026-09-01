@@ -85,9 +85,10 @@ from struct import Struct
 from struct import error as struct_error
 from typing import TYPE_CHECKING
 
+from pakunoda.arch.base import physical_regions
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.recovery._reads import containing_segment, read_validated_ascii
-from pakunoda.recovery._scan import UNCAPPED, physical_regions
+from pakunoda.recovery._scan import UNCAPPED
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

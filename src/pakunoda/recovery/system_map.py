@@ -57,8 +57,8 @@ if TYPE_CHECKING:
     from pakunoda.config import PakunodaConfig
     from pakunoda.core.memory_dump import MemoryDump
 
+from pakunoda.arch.base import physical_regions
 from pakunoda.recovery._reads import containing_segment
-from pakunoda.recovery._scan import physical_regions
 
 logger = logging.getLogger(__name__)
 

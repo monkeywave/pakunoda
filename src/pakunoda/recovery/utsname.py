@@ -100,8 +100,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from pakunoda.arch.base import physical_regions
 from pakunoda.recovery._reads import read_validated_ascii
-from pakunoda.recovery._scan import physical_regions
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence

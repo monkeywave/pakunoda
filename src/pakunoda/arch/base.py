@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.core.pagetable import PagingFormat
 
 #: The "this architecture aliases nothing" answer, shared rather than rebuilt
@@ -123,6 +124,42 @@ class ScanRegion:
             raise ValueError(f"start ({self.start:#x}) must be < end ({self.end:#x})")
         if self.alignment < 1:
             raise ValueError(f"alignment must be >= 1, got {self.alignment}")
+
+
+def physical_regions(dump: MemoryDump, description: str) -> list[ScanRegion]:
+    """Every segment of *dump* believed to be memory, as byte-aligned regions.
+
+    Named for ``physical_ranges`` rather than for the dump, because the two are
+    not the same thing and the difference is what this replaces. The idiom stood
+    verbatim in ``ksymtab``'s string-anchor sweep and ``system_map``'s anchor
+    sweep, and two more sweeps wrote a *wrong* version of it -- ``ScanRegion(
+    start=0, end=len(dump))``, which bounds a **physical** range by a **file**
+    length. Those are different numbers on any format with holes: measured, that
+    clip covered only 74.99 % of an 8 GB x86 LiME capture, 49.99 % of a 4 GB one
+    and 49.86 % of a 2 GB arm64 one, and it changed an answer -- the IKCONFIG
+    sweep on ``arch_6.19.10`` found 3 hits and no config where the whole image
+    holds 9 hits and two readable configs, both past the clip.
+
+    ``physical_ranges`` rather than ``readable_ranges``: the dump's own scanners
+    clip to the latter regardless, and the extra span an anchored ``/proc/kcore``
+    reports there describes virtual memory, so a hit inside it is one a physical
+    read refuses on the way to decoding it. Excluding it is a policy these
+    callers are right about, which is the other half of why the name says
+    ``physical`` -- a name promising "the whole dump" would hide the policy from
+    the next caller.
+
+    Alignment is 1 because every caller is looking for an ASCII or magic
+    literal, which no linker promises to align.
+
+    Lives here, beside ``ScanRegion``, rather than beside any one caller: it
+    constructs ``ScanRegion``s, and ``recovery``, ``scanners`` and ``core`` all
+    already depend on this module, so this is the only home that does not make
+    one of them reach into another's internals.
+    """
+    return [
+        ScanRegion(start=start, end=end, alignment=1, description=description)
+        for start, end in dump.format.physical_ranges()
+    ]
 
 
 class ArchDefinition(ABC):

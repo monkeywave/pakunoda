@@ -5,11 +5,13 @@ from __future__ import annotations
 import gzip
 import struct
 import tempfile
+import zlib
 from pathlib import Path
 
 import pytest
 
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.constants import LIME_MAGIC
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.scanners.kernel_config_scanner import KernelConfigScanner
 from pakunoda.scanners.vmcoreinfo_scanner import VMCoreinfoScanner
@@ -20,6 +22,63 @@ def _write_temp(data: bytes) -> Path:
     f.write(data)
     f.close()
     return Path(f.name)
+
+
+def _ikconfig_blob(config_text: bytes) -> bytes:
+    """One IKCFG_ST/IKCFG_ED pair around a gzipped config, as the kernel emits."""
+    return b"IKCFG_ST" + gzip.compress(config_text) + b"IKCFG_ED"
+
+
+def _truncated_gzip() -> bytes:
+    """A gzip stream cut off mid-deflate, which `gzip.decompress` meets with
+    `EOFError` -- not `BadGzipFile`, because the magic and header are intact.
+
+    This is the shape a spliced blob takes: `_extract_config` reads a fixed 1 MB
+    window with no regard for segment boundaries, so on a LiME capture the tail
+    of a config can simply be absent from the window that found its head.
+    """
+    return gzip.compress(b"CONFIG_MIPS=y\nCONFIG_32BIT=y\n" * 64)[:32]
+
+
+def _invalid_deflate() -> bytes:
+    """A valid gzip header over a reserved deflate block type -> `zlib.error`.
+
+    The first payload byte ``0x07`` is BFINAL=1 with BTYPE=11, the reserved
+    value, so inflate rejects it as "invalid block type" on the first block
+    header. `zlib.error` is not an `OSError`, so it escapes a narrower clause
+    exactly as `EOFError` does.
+    """
+    return b"\x1f\x8b\x08\x00" + b"\x00" * 4 + b"\x00\xff" + b"\x07" + b"\x00" * 8
+
+
+def _raw_image_with_config(config_text: bytes) -> bytes:
+    """A flat raw capture holding one embedded config, padded on both sides."""
+    return b"\x00" * 1000 + _ikconfig_blob(config_text) + b"\x00" * 1000
+
+
+def _lime_image(segments: list[tuple[int, bytes]]) -> bytes:
+    """A LiME capture of *segments*, each ``(physical_start, payload)``.
+
+    Written out here rather than reused from a raw fixture because the point of
+    the caller below is that a LiME capture's physical extent and its file
+    length are different numbers.
+    """
+    out = b""
+    for phys_start, payload in segments:
+        out += struct.pack(
+            "<IIQQQ", LIME_MAGIC, 1, phys_start, phys_start + len(payload) - 1, 0
+        )
+        out += payload
+    return out
+
+
+def _scan_config(data: bytes, suffix: str = ".raw") -> list:
+    """Run the scanner over *data* and return its results."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / f"capture{suffix}"
+        path.write_bytes(data)
+        with MemoryDump(path) as dump:
+            return KernelConfigScanner().scan(dump, None, PakunodaConfig())
 
 
 class TestKernelConfigScanner:
@@ -105,6 +164,206 @@ class TestKernelConfigScanner:
                 assert results[0].metadata.get("randstruct_enabled") is False
         finally:
             path.unlink()
+
+    # --- "off" and "never mentioned" are different answers -------------------
+    #
+    # Since 5.19 RANDSTRUCT is a Kconfig *choice*, so a modern kernel with
+    # randomisation off emits no CONFIG_RANDSTRUCT at all and says so only via
+    # CONFIG_RANDSTRUCT_NONE=y. Reading the absence as "off" happens to give the
+    # right answer on `arch_6.19.10`, which is luck, not a property a hard-fail
+    # gate may rest on: without BTF a randomised kernel makes every
+    # field-offset heuristic produce silent garbage. `randstruct_stated` is what
+    # separates "the kernel says it is off" from "this config never said".
+
+    def test_a_config_that_never_mentions_randstruct_states_nothing(self) -> None:
+        results = _scan_config(_raw_image_with_config(b"CONFIG_X86_64=y\n"))
+        assert results[0].metadata.get("randstruct_enabled") is False
+        assert results[0].metadata.get("randstruct_stated") is False
+
+    def test_randstruct_none_is_a_statement_that_it_is_off(self) -> None:
+        """Same `randstruct_enabled` as the test above, opposite `_stated`."""
+        results = _scan_config(
+            _raw_image_with_config(b"CONFIG_X86_64=y\nCONFIG_RANDSTRUCT_NONE=y\n")
+        )
+        assert results[0].metadata.get("randstruct_enabled") is False
+        assert results[0].metadata.get("randstruct_stated") is True
+
+    def test_randstruct_full_is_a_statement_that_it_is_on(self) -> None:
+        results = _scan_config(
+            _raw_image_with_config(b"CONFIG_X86_64=y\nCONFIG_RANDSTRUCT_FULL=y\n")
+        )
+        assert results[0].metadata.get("randstruct_enabled") is True
+        assert results[0].metadata.get("randstruct_stated") is True
+        assert "randstruct_enabled" in results[0].evidence
+
+    # --- what the arch rung is handed ----------------------------------------
+
+    def test_arch_config_carries_the_architecture_keys_only(self) -> None:
+        """A real config holds ~10,500 options and only the architecture ones
+        are worth carrying to `claim_from_kernel_config`. CONFIG_PRINTK is
+        planted here as a stand-in for the other ~10,490."""
+        results = _scan_config(
+            _raw_image_with_config(
+                b"CONFIG_X86_64=y\nCONFIG_X86=y\nCONFIG_64BIT=y\nCONFIG_PRINTK=y\n"
+            )
+        )
+        arch_config = results[0].metadata.get("arch_config")
+        assert arch_config == {
+            "CONFIG_X86_64": "y",
+            "CONFIG_X86": "y",
+            "CONFIG_64BIT": "y",
+        }
+        assert "CONFIG_PRINTK" not in arch_config
+        assert results[0].metadata.get("config_count") == 4
+
+    def test_a_resolving_config_reports_the_abi_it_settled(self) -> None:
+        """Byte order and width, not merely the architecture's name: on a MIPS
+        image these are the two halves nothing else can answer."""
+        results = _scan_config(
+            _raw_image_with_config(b"CONFIG_X86_64=y\nCONFIG_X86=y\nCONFIG_64BIT=y\n")
+        )
+        assert results[0].metadata.get("config_arch") == "x86_64"
+        assert results[0].metadata.get("config_endianness") == "little"
+        assert results[0].metadata.get("config_pointer_size") == 8
+
+    def test_a_byte_order_stated_only_as_a_comment_is_still_read(self) -> None:
+        """The scanner parses through `parse_config_options`, not through a
+        comprehension over lines holding ``=``.
+
+        A little-endian arm64 config states its byte order *only* as
+        ``# CONFIG_CPU_BIG_ENDIAN is not set``. A reader that skipped comments
+        would see no byte order, abstain, and lose the architecture on every
+        ARM64 and little-endian MIPS image -- while still passing every
+        x86 test in this class, because x86 takes its order from the family.
+        """
+        results = _scan_config(
+            _raw_image_with_config(
+                b"CONFIG_ARM64=y\nCONFIG_64BIT=y\n# CONFIG_CPU_BIG_ENDIAN is not set\n"
+            )
+        )
+        assert results[0].metadata.get("arch_config") == {
+            "CONFIG_ARM64": "y",
+            "CONFIG_64BIT": "y",
+            "CONFIG_CPU_BIG_ENDIAN": "n",
+        }
+        assert results[0].metadata.get("config_arch") == "aarch64"
+        assert results[0].metadata.get("config_endianness") == "little"
+
+    def test_an_unmodelled_port_is_reported_by_name(self) -> None:
+        """`config_arch` falls back to the ``uname -m`` spelling rather than
+        going silent, so a decline downstream can say "this is an aarch64_be
+        kernel" instead of "unknown architecture"."""
+        results = _scan_config(
+            _raw_image_with_config(
+                b"CONFIG_ARM64=y\nCONFIG_64BIT=y\nCONFIG_CPU_BIG_ENDIAN=y\n"
+            )
+        )
+        assert results[0].metadata.get("config_arch") == "aarch64_be"
+        assert results[0].metadata.get("config_endianness") == "big"
+
+    def test_decoys_ahead_of_the_real_config_do_not_exhaust_the_hit_cap(self) -> None:
+        """Most `IKCFG_ST` hits are not configs.
+
+        Every non-firing hit measured on the corpus is a page-cached copy of
+        `scripts/extract-ikconfig`, whose source contains the literal. On
+        `arch_6.19.10` four such decoys precede the first real config in
+        physical order, so the former cap of 5 left almost no room. Six decoys
+        here put the real config past that cap.
+        """
+        decoys = b"".join(b"IKCFG_ST" + b"\x00" * 64 for _ in range(6))
+        data = decoys + _ikconfig_blob(b"CONFIG_X86_64=y\n") + b"\x00" * 64
+        results = _scan_config(data)
+        assert len(results) == 1
+        assert results[0].metadata.get("config_arch") == "x86_64"
+
+    # --- a corrupt blob costs one candidate, not the sweep --------------------
+    #
+    # `Scanner.scan` logs and RE-RAISES, so anything `_extract_config` fails to
+    # catch does not merely lose that blob -- it aborts the scanner and takes
+    # every good config found after it. `gzip.BadGzipFile` covers only a bad
+    # magic; a stream whose header is intact fails later and differently, and
+    # neither `EOFError` nor `zlib.error` is an `OSError`. Both are reachable
+    # here because `read_chunk` reads a fixed 1 MB window with no regard for
+    # segment boundaries, and the exposure is 64 hits over the whole image.
+
+    @pytest.mark.parametrize(
+        ("payload", "expected_error"),
+        [(_truncated_gzip(), EOFError), (_invalid_deflate(), zlib.error)],
+        ids=["truncated_stream", "invalid_deflate_block"],
+    )
+    def test_a_corrupt_blob_ahead_of_a_good_one_costs_only_itself(
+        self, payload: bytes, expected_error: type[Exception]
+    ) -> None:
+        """Two blobs, the bad one first, and the good one still comes back.
+
+        The ordering is the whole point: a corrupt blob *after* the last real
+        config would pass against a scanner that aborted on it, so the bad
+        stream is placed where an escaping exception would destroy a result
+        that had already been found.
+        """
+        # Pinned so the fixture cannot quietly become a `BadGzipFile` -- which
+        # the narrower clause already caught, and which would let this test pass
+        # without exercising anything.
+        with pytest.raises(expected_error):
+            gzip.decompress(payload)
+        assert not issubclass(expected_error, OSError), (
+            "an OSError subclass would be caught by the narrower clause and "
+            "this test would prove nothing"
+        )
+
+        image = (
+            b"\x00" * 64
+            + b"IKCFG_ST"
+            + payload
+            + b"IKCFG_ED"
+            + b"\x00" * 64
+            + _ikconfig_blob(b"CONFIG_X86_64=y\nCONFIG_KALLSYMS=y\n")
+            + b"\x00" * 64
+        )
+        results = _scan_config(image)
+        assert len(results) == 1
+        assert results[0].metadata.get("config_arch") == "x86_64"
+        assert results[0].metadata.get("kallsyms_enabled") is True
+
+    def test_a_corrupt_blob_alone_is_reported_as_no_config(self) -> None:
+        """The other half: a bad blob yields nothing rather than raising, so the
+        test above cannot be passing because the corrupt stream decompressed."""
+        image = b"\x00" * 64 + b"IKCFG_ST" + _truncated_gzip() + b"IKCFG_ED" + b"\x00" * 64
+        assert _scan_config(image) == []
+
+    def test_a_big_endian_mips_config_reports_big(self) -> None:
+        """The mirror of the test above, so "little" cannot be a constant."""
+        results = _scan_config(
+            _raw_image_with_config(
+                b"CONFIG_MIPS=y\nCONFIG_32BIT=y\nCONFIG_CPU_BIG_ENDIAN=y\n"
+            )
+        )
+        assert results[0].metadata.get("config_endianness") == "big"
+        assert results[0].metadata.get("config_pointer_size") == 4
+
+    def test_the_sweep_covers_physical_memory_not_the_file_length(self) -> None:
+        """The regions come from `physical_regions`, not `ScanRegion(0, len(dump))`.
+
+        Those are different numbers on any format with holes, because the
+        second bounds a *physical* range by a *file* length. This capture makes
+        the difference decisive rather than cosmetic: two LiME segments, the
+        second based at physical 0x100000, in a file of only ~8 KB. The config
+        sits in the second segment, so the file-length clip covers none of it
+        and the scanner would report nothing at all -- which is exactly what
+        happened on `arch_6.19.10`, where the sweep found 3 hits and no config
+        in an image holding 9 hits and two readable configs past the clip.
+        """
+        payload = _ikconfig_blob(b"CONFIG_X86_64=y\nCONFIG_KALLSYMS=y\n")
+        far = 0x100000
+        data = _lime_image(
+            [(0, b"\x00" * 4096), (far, payload + b"\x00" * (4096 - len(payload)))]
+        )
+        assert len(data) < far, "the clip must be the thing that would exclude it"
+
+        results = _scan_config(data, suffix=".lime")
+        assert len(results) == 1
+        assert results[0].offset >= far
+        assert results[0].metadata.get("config_arch") == "x86_64"
 
 
 class TestVMCoreinfoScanner:

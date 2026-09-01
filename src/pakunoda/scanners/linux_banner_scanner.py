@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
+from pakunoda.arch.base import ArchDefinition, ScannerWave, physical_regions
 from pakunoda.arch.detection import detect_android_gki, detect_arch_from_banner
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
@@ -59,10 +59,7 @@ class LinuxBannerScanner(Scanner):
     ) -> list[ScanResult]:
         # Use C-speed mmap.find() to locate "Linux version " prefixes,
         # then apply regex only at the ~10 match locations.
-        regions = [
-            ScanRegion(start=s, end=e, alignment=1, description="banner")
-            for s, e in dump.format.physical_ranges()
-        ]
+        regions = physical_regions(dump, "banner")
         offsets = dump.scan_pattern(b"Linux version ", regions, max_results=64)
 
         results = [

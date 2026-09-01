@@ -24,9 +24,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from pakunoda.arch.base import physical_regions
 from pakunoda.core.memory_dump import ELFCoreFormat, MemoryDump
 from pakunoda.recovery import ksymtab, utsname
-from pakunoda.recovery._scan import UNCAPPED, iter_scan_chunks, physical_regions
+from pakunoda.recovery._scan import UNCAPPED, iter_scan_chunks
 from pakunoda.recovery.utsname import carve_utsname, find_image_anchors
 
 if TYPE_CHECKING:
@@ -276,7 +277,7 @@ class TestUncapped:
     """
 
     def test_the_sentinel_exceeds_any_hit_count_a_dump_can_hold(self) -> None:
-        assert UNCAPPED == sys.maxsize
+        assert sys.maxsize == UNCAPPED
 
     def test_the_ksymtab_anchor_sweep_is_the_uncapped_caller(self) -> None:
         # Named here rather than left implicit: `UNCAPPED` has one production

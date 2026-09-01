@@ -43,7 +43,7 @@ from __future__ import annotations
 import logging
 import re
 
-from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
+from pakunoda.arch.base import ArchDefinition, ScannerWave, physical_regions
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
@@ -122,10 +122,7 @@ class VMCoreinfoScanner(Scanner):
         # this scanner's product is layout facts, not only symbols, and such
         # a gate cannot see them. See `Pipeline._merge_vmcoreinfo`'s docstring
         # for the measured consequence of reintroducing that gate. Roadmap R34.
-        regions = [
-            ScanRegion(start=s, end=e, alignment=1, description="vmcoreinfo")
-            for s, e in dump.format.physical_ranges()
-        ]
+        regions = physical_regions(dump, "vmcoreinfo")
         # `OSRELEASE=` also appears in page-cached kernel source and in printf
         # format strings, so the cap has to leave room for the decoys: 18 hits
         # in the ARM64 dump, of which 4 are real notes and 14 are source text.
