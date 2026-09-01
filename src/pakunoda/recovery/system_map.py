@@ -57,8 +57,8 @@ if TYPE_CHECKING:
     from pakunoda.config import PakunodaConfig
     from pakunoda.core.memory_dump import MemoryDump
 
-from pakunoda.arch.base import ScanRegion
 from pakunoda.recovery._reads import containing_segment
+from pakunoda.recovery._scan import physical_regions
 
 logger = logging.getLogger(__name__)
 
@@ -308,10 +308,7 @@ def _anchor_hits(dump: MemoryDump) -> list[int]:
     anchor appear here?". `_MAX_ANCHOR_HITS` is now the cap on that single
     combined pass rather than a per-pattern budget spent in `_ANCHORS` order.
     """
-    regions = [
-        ScanRegion(start=start, end=end, alignment=1, description="system_map")
-        for start, end in dump.format.physical_ranges()
-    ]
+    regions = physical_regions(dump, "system_map")
     return dump.scan_patterns(_ANCHORS, regions, max_results=_MAX_ANCHOR_HITS)
 
 

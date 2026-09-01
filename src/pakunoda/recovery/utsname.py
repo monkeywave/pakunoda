@@ -77,6 +77,19 @@ name)`` closes that gap. Naming the returned quantity for the field rather than
 the struct is not pedantry: publishing it as ``init_uts_ns`` would be wrong by a
 version-dependent handful of bytes, and this package would rather abstain than
 publish a well-known symbol at a wrong address.
+
+Whatever it is asked for, this carve reads the whole image, and that is what
+makes it a *lazy* step rather than a routine one. Measured page-cache-warm, a
+full carve costs 0.21 s on a 268 MB dump, 0.81 s on 1.07 GB and 3.35 s on
+4.0 GB, against 0.25 / 1.05 / 4.30 s for the chunked sweep these replaced.
+Cold is the number that matters, and it is much worse: on a 6.0 GB image the
+first pass costs 14.3 s where the second costs 6.3 s, and of that 8 s gap only
+about 1 s is the disk -- the rest is kernel page-in for 6 GB of mapping. No
+arrangement of the sweeps removes it. The cost is the read and the byte search,
+not any copy in between, so the only way to make this cheap is to look at fewer
+bytes. A caller that needs only the kernel's identity passes
+``locate_static=False`` and skips the second sweep; a caller that needs an
+address at all should already have exhausted the cheaper oracles first.
 """
 
 from __future__ import annotations
@@ -88,7 +101,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pakunoda.recovery._reads import read_validated_ascii
-from pakunoda.recovery._scan import iter_scan_chunks
+from pakunoda.recovery._scan import physical_regions
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -141,6 +154,29 @@ _MACHINE_SHAPE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 #: ``/proc/version`` sitting in the page cache.
 _ANCHOR_SIGNATURE = b"%s version %s ("
 
+#: Hits either sweep will hold before it stops looking.
+#:
+#: A bound rather than a tuning knob, and it exists because the in-place search
+#: returns a *list* where the chunked sweep it replaced streamed: only decoded
+#: records used to be retained, and now every match is, at about 47 bytes each.
+#: Measured on a 268 MB image of nothing but repeated ``"Linux\0"`` -- 44.7 M
+#: matches -- the streaming carve peaked at 298 MB and the in-place one at
+#: 2,087 MB, and that grows linearly, so an unbounded sweep over a hostile
+#: 4 GB image is an OOM rather than a slow answer. A memory dump is untrusted
+#: input; this is the same reasoning ``ksymtab`` and ``system_map`` already
+#: cap their anchor sweeps under.
+#:
+#: One million is three orders of magnitude clear of anything real: the corpus
+#: yields 39, 66 and 349 matches on 268 MB, 1.07 GB and 4.0 GB, and the largest
+#: image measured holds one ``linux_proc_banner``. So the bound costs nothing on
+#: a genuine dump, caps each hit list at roughly 47 MB on any other, and either
+#: sweep binding it refuses the address -- the record sweep through
+#: ``hits_truncated``, the anchor sweep through the overflow check in
+#: ``_static_instance``. Pass ``UNCAPPED`` as *max_signature_hits* to lift it on
+#: the record sweep deliberately; the anchor sweep's bound is not overridable,
+#: because a caller wanting a million kernel images wants a different function.
+_MAX_SWEEP_HITS = 1_000_000
+
 #: How far past the anchor the image window reaches.
 #:
 #: The window is forward-only, and that is a linker fact rather than a fitted
@@ -176,6 +212,26 @@ AMBIGUOUS_IMAGE_CANDIDATE_ABSTENTION = (
     "'struct new_utsname' agreeing with the vote falls inside the kernel "
     "image window, so which one is the static instance is undecided. A wrong "
     "address under a well-known symbol's name is worse than an absent one."
+)
+
+#: Recorded when the caller asked for the identity and nothing else.
+STATIC_NOT_SOUGHT_ABSTENTION = (
+    "'&init_uts_ns.name' was not published: the caller passed "
+    "locate_static=False, so the 'linux_proc_banner' sweep that separates the "
+    "static instance from its slab copies never ran. This is a request rather "
+    "than a failure -- the carve declines to publish an address it did not "
+    "look for."
+)
+
+#: Recorded when the record sweep stopped at its cap, so the residence argument
+#: has nothing complete to run over.
+TRUNCATED_SWEEP_ABSTENTION = (
+    "'&init_uts_ns.name' was not published: the record sweep stopped at its "
+    "'max_signature_hits' cap, so the carve read some of the dump's records "
+    "rather than all of them. Which one is the static instance is decided by "
+    "it being the only survivor inside the kernel image, and that argument "
+    "needs a complete enumeration: a cap can hide a second resident and so "
+    "turn the refusal this carve owes into a confident wrong address."
 )
 
 #: Recorded when the delta-free anchor could not be located.
@@ -222,6 +278,10 @@ class UtsnameFacts:
     image_anchors: tuple[int, ...]
     init_uts_ns_name_phys: int | None
     abstention: str | None
+    #: Whether the record sweep stopped at its ``max_signature_hits`` cap. A
+    #: capped sweep saw part of the dump's records, so an unanimous vote over
+    #: them is unanimity among what was looked at -- not among what is there.
+    hits_truncated: bool = False
     provenance: str = PROVENANCE
 
     @property
@@ -241,6 +301,8 @@ def carve_utsname(
     dump: MemoryDump,
     *,
     in_kernel_image: Callable[[int], bool] | None = None,
+    locate_static: bool = True,
+    max_signature_hits: int = _MAX_SWEEP_HITS,
 ) -> UtsnameFacts:
     """Carve every ``struct new_utsname`` in *dump* and name the static one.
 
@@ -249,18 +311,44 @@ def carve_utsname(
     the ``linux_proc_banner`` window stands in, which costs one extra sweep and
     keeps the whole carve free of any virtual-to-physical delta.
 
+    *locate_static* is the caller's answer to "do I need the address, or only
+    the identity?", and it answers that question rather than a question about
+    cost. Usually the two agree: the anchor sweep is 1.1 s of a 3.3 s carve on
+    a 4.0 GB image, and a caller reading ``machine`` to resolve an architecture
+    needs none of it. Where they part -- False alongside an *in_kernel_image*,
+    which makes residence a predicate call over records already carved and so
+    free -- the request still wins, because a carve that answers a question it
+    was told not to ask has published a symbol nobody vouched for.
+
+    *max_signature_hits* bounds how many ``"Linux\\0"`` matches are held, so an
+    adversarial image cannot turn this into unbounded memory -- see
+    ``_MAX_SWEEP_HITS`` for why the default is finite and why it costs a real
+    dump nothing. It is not a speed-up: the sweep costs one pass over the image
+    whatever it finds, and the corpus yields 1 to 8 records out of 39 to 349
+    matches. When the cap binds ``hits_truncated`` says so, because a truncated
+    sweep must not read as a dump that held fewer records, and **no address is
+    published at all** -- residence decides the static instance by uniqueness,
+    which a partial enumeration cannot establish. That makes the rule blunter
+    than the arithmetic suggests: on ``memory.vmem`` the published record is the
+    331st of 349 matches, but a cap of 331 still refuses the address, because
+    truncation is what disqualifies the residence argument rather than the
+    winner falling outside the window. Any cap below the dump's total match
+    count loses the address and keeps the identity. Pass ``_scan.UNCAPPED`` to
+    lift the bound deliberately.
+
     The returned ``init_uts_ns_name_phys`` is a *physical* offset. Turning it
     into the virtual address a profile publishes is the caller's translation to
     make -- see ``resolve_name_va`` -- and reaching ``init_uts_ns`` itself
     additionally costs ``offsetof(uts_namespace, name)`` from BTF.
     """
-    candidates = tuple(_iter_candidates(dump))
+    candidates, truncated = _carve_candidates(dump, max_signature_hits)
     if not candidates:
-        return _empty_facts()
+        return _empty_facts(truncated)
     release, version, machine = _vote(candidates)
     agreeing = [c for c in candidates if c.identity == (release, version, machine)]
-    anchors = () if in_kernel_image else find_image_anchors(dump)
-    resident, abstention = _image_resident(agreeing, in_kernel_image, anchors)
+    anchors, resident, abstention = _static_instance(
+        dump, agreeing, in_kernel_image, locate_static, truncated
+    )
     return UtsnameFacts(
         candidates=candidates,
         image_resident=resident,
@@ -271,6 +359,7 @@ def carve_utsname(
         image_anchors=anchors,
         init_uts_ns_name_phys=resident[0].name_phys if len(resident) == 1 else None,
         abstention=abstention,
+        hits_truncated=truncated,
     )
 
 
@@ -281,12 +370,28 @@ def find_image_anchors(dump: MemoryDump) -> tuple[int, ...]:
     and nothing renders it back into memory. More than one means more than one
     kernel image is present -- a kdump capture kernel beside the crashed one,
     say -- and every one of them bounds a window the caller must consider.
+
+    Searched with ``scan_pattern`` where the record sweep below uses
+    ``scan_patterns``, and that split is measured rather than stylistic.
+    ``scan_pattern`` calls ``mmap.find``, whose cost falls as the literal grows;
+    ``scan_patterns`` compiles a regex, which runs at a flat rate whatever it is
+    given. Over 4.0 GB this 15-byte anchor takes 1.10 s by ``find`` against the
+    regex's 2.19 s, and on the 6-byte record signature the ranking reverses.
+    Folding both into one regex alternation is worse than either sweep alone --
+    22.2 s over the same image, ten times a single pass, because an alternation
+    forfeits CPython's literal-prefix fast path.
+
+    Bounded by ``_MAX_SWEEP_HITS`` for the memory reason recorded there, and
+    asked for one hit beyond it so the caller can tell the bound apart from a
+    dump that really held that many. Every image measured holds exactly one
+    anchor, so a dump reporting a million has already broken the premise that an
+    anchor bounds one image -- and ``_static_instance`` refuses on that overflow
+    rather than proceeding, which also keeps ``_anchor_window`` from being asked
+    a million questions per candidate.
     """
-    return tuple(
-        base + offset
-        for base, chunk in iter_scan_chunks(dump, len(_ANCHOR_SIGNATURE), 1)
-        for offset in _find_all(chunk, _ANCHOR_SIGNATURE, len(_ANCHOR_SIGNATURE))
-    )
+    regions = physical_regions(dump, "linux_proc_banner")
+    hits = dump.scan_pattern(_ANCHOR_SIGNATURE, regions, max_results=_MAX_SWEEP_HITS + 1)
+    return tuple(hits)
 
 
 def resolve_name_va(
@@ -306,7 +411,7 @@ def resolve_name_va(
     return phys_to_va(facts.init_uts_ns_name_phys)
 
 
-def _empty_facts() -> UtsnameFacts:
+def _empty_facts(hits_truncated: bool) -> UtsnameFacts:
     """The all-declined result for a dump holding no ``new_utsname``."""
     return UtsnameFacts(
         candidates=(),
@@ -318,16 +423,42 @@ def _empty_facts() -> UtsnameFacts:
         image_anchors=(),
         init_uts_ns_name_phys=None,
         abstention=NO_CANDIDATE_ABSTENTION,
+        hits_truncated=hits_truncated,
     )
 
 
-def _iter_candidates(dump: MemoryDump) -> Iterator[UtsnameCandidate]:
-    """Every physical offset in *dump* whose bytes decode as a ``new_utsname``."""
-    for base, chunk in iter_scan_chunks(dump, FRAME_LEN, 1):
-        for offset in _find_all(chunk, _SIGNATURE, FRAME_LEN):
-            candidate = _decode(dump, base + offset)
-            if candidate is not None:
-                yield candidate
+def _carve_candidates(
+    dump: MemoryDump, max_signature_hits: int
+) -> tuple[tuple[UtsnameCandidate, ...], bool]:
+    """The records *dump* holds, and whether the sweep stopped at its cap.
+
+    A match too close to the end of its segment to hold a whole frame needs no
+    special case here: ``_decode`` reads through ``read_validated_ascii``, which
+    answers None for a read running past the segment exactly as it does for
+    bytes that are not a ``new_utsname``.
+
+    The sweep asks for one hit more than the cap and then drops it. Asking for
+    exactly the cap cannot distinguish "the dump held this many" from "the dump
+    held more and the sweep stopped": ``scan_patterns`` returns on
+    ``len(results) >= max_results`` and does not say which happened, so a dump
+    holding exactly *max_signature_hits* records would report itself truncated
+    when nothing was lost. The extra hit costs one more match and makes the
+    answer exact.
+
+    A cap below 1 is refused rather than honoured, for the same reason read the
+    other way: ``scan_patterns`` tests its budget after appending, so a cap of 0
+    comes back holding one hit. ``ScanRegion`` refuses a nonsensical alignment
+    the same way.
+    """
+    if max_signature_hits < 1:
+        raise ValueError(f"max_signature_hits must be >= 1, got {max_signature_hits}")
+    regions = physical_regions(dump, "new_utsname")
+    hits = dump.scan_patterns([_SIGNATURE], regions, max_results=max_signature_hits + 1)
+    truncated = len(hits) > max_signature_hits
+    if truncated:
+        del hits[max_signature_hits:]
+    decoded = (_decode(dump, hit) for hit in hits)
+    return tuple(c for c in decoded if c is not None), truncated
 
 
 def _find_all(chunk: bytes, signature: bytes, frame_len: int) -> Iterator[int]:
@@ -414,6 +545,37 @@ def _anchor_window(anchors: Sequence[int]) -> Callable[[int], bool]:
         return any(anchor < phys <= anchor + _IMAGE_SPAN_ABOVE for anchor in anchors)
 
     return contains
+
+
+def _static_instance(
+    dump: MemoryDump,
+    agreeing: Sequence[UtsnameCandidate],
+    in_kernel_image: Callable[[int], bool] | None,
+    locate_static: bool,
+    truncated: bool,
+) -> tuple[tuple[int, ...], tuple[UtsnameCandidate, ...], str | None]:
+    """The anchors, the image-resident records, and why that is not one record.
+
+    Kept apart from the carve so the two ways of not having an address are one
+    branch each in one place: a caller that wants only the identity pays
+    neither the anchor sweep nor an address it did not ask for, and a *capped*
+    sweep publishes none either. That second refusal is the load-bearing one.
+    Residence decides the static instance by uniqueness -- exactly one of the
+    agreeing records lies inside the image -- and uniqueness over a partial
+    enumeration is not uniqueness. Measured: a dump whose two agreeing records
+    both sit in the window abstains with ``AMBIGUOUS_IMAGE_CANDIDATE_ABSTENTION``
+    uncapped, and at ``max_signature_hits=1`` would publish the first of them
+    instead. A cap is a budget for work, never a licence to answer.
+    """
+    if not locate_static:
+        return (), (), STATIC_NOT_SOUGHT_ABSTENTION
+    if truncated:
+        return (), (), TRUNCATED_SWEEP_ABSTENTION
+    anchors = () if in_kernel_image else find_image_anchors(dump)
+    if len(anchors) > _MAX_SWEEP_HITS:
+        return (), (), TRUNCATED_SWEEP_ABSTENTION
+    resident, abstention = _image_resident(agreeing, in_kernel_image, anchors)
+    return anchors, resident, abstention
 
 
 def _image_resident(

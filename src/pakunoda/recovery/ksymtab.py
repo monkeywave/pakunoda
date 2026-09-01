@@ -79,16 +79,15 @@ from __future__ import annotations
 
 import logging
 import re
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from struct import Struct
 from struct import error as struct_error
 from typing import TYPE_CHECKING
 
-from pakunoda.arch.base import ScanRegion
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.recovery._reads import containing_segment, read_validated_ascii
+from pakunoda.recovery._scan import UNCAPPED, physical_regions
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -232,11 +231,14 @@ _BLOB_EDGE_MARGIN = 512
 #: candidate list is not an argmax -- on a CentOS 7 image the real
 #: ``__ksymtab_strings`` anchors rank 119 to 124 of 128 hits, so the former cap
 #: of 64 discarded the answer before scoring began. No finite number is safe
-#: either, one Debian 10 image yielding 23,497 hits. ``scan_patterns`` stops on
-#: ``len(results) >= max_results``, so ``sys.maxsize`` is the value that never
-#: trips it, and asking for it here leaves that function's contract -- and its
-#: other, hot caller in ``system_map`` -- untouched.
-_ANCHOR_HIT_CAP = sys.maxsize
+#: either, one Debian 10 image yielding 23,497 hits. The value itself is
+#: ``_scan.UNCAPPED``, and this is its one production user: the sentinel lives
+#: beside the sweeps rather than here so that the reading of ``scan_patterns``
+#: it encodes is stated once, where the next carve tempted to re-derive
+#: ``sys.maxsize`` will find it. ``utsname`` deliberately does *not* use it --
+#: an unbounded record sweep is an OOM on a hostile image, and only an argmax
+#: like this one genuinely cannot tolerate a bound.
+_ANCHOR_HIT_CAP = UNCAPPED
 
 #: Candidate table starts are stepped by this; a ``s32`` field is 4-aligned and
 #: the ``abs64`` sweep tightens to pointer alignment on top of it.
@@ -489,10 +491,7 @@ def _locate_strings_blob(
     only part of this that can answer "none of these".
     """
     del arch  # anchors are ASCII, identical on every architecture
-    regions = [
-        ScanRegion(start=start, end=end, alignment=1, description="ksymtab_strings")
-        for start, end in dump.format.physical_ranges()
-    ]
+    regions = physical_regions(dump, "ksymtab_strings")
     hits = dump.scan_patterns(_STRINGS_ANCHORS, regions, max_results=_ANCHOR_HIT_CAP)
     eligible = [
         blob for blob in _distinct_blobs(dump, hits)
