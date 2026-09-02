@@ -340,6 +340,7 @@ def synthesize_data_symbols(
     vmcoreinfo: VMCoreinfoFacts | None = None,
     needed: Collection[str] | None = None,
     symbols: Mapping[str, int] | None = None,
+    inferred_va_bits: int | None = None,
 ) -> dict[str, int]:
     """Follow pointers from init_task to synthesize missing data symbols.
 
@@ -401,6 +402,15 @@ def synthesize_data_symbols(
     corpus-fitted default. Without *symbols* the fingerprints are skipped and
     the window falls back to the default, which is why it is optional rather
     than required.
+
+    *inferred_va_bits*, when given, is the virtual address width the KASLR
+    de-shift deduced from the link base that explained ``_text``. It is used
+    only where *vmcoreinfo* published no width of its own, and it exists for the
+    kernels where none ever will: an Android GKI build has ``CONFIG_KEXEC`` and
+    ``CONFIG_CRASH_DUMP`` unset, so it writes no vmcoreinfo note at all, and
+    without this the translator would take the 48-bit default on a 39-bit
+    kernel. A disagreement between the two sources is reported through
+    *warning_sink* rather than silently resolved.
     """
     import struct as _struct
 
@@ -436,7 +446,28 @@ def synthesize_data_symbols(
         image_delta=delta,
         phys_offset=inferred_phys_offset,
         vmcoreinfo=vmcoreinfo,
+        # Second-choice width, consulted only where the note published none. On
+        # a kernel that writes no vmcoreinfo at all -- Android GKI, which builds
+        # with CONFIG_KEXEC and CONFIG_CRASH_DUMP unset -- it is the only source
+        # there is, and the difference it makes is the whole linear map: 39-bit
+        # PAGE_OFFSET is 0xffffff8000000000, not the 48-bit default.
+        inferred_va_bits=inferred_va_bits,
     ).with_image_delta(delta)
+    # Reported, not resolved. `for_dump` prefers vmcoreinfo, but a translator
+    # built on two sources that contradict each other is a fact the caller has
+    # to see: which reading is right changes the level count and the linear map,
+    # and no downstream check can tell a wrong width from a right one.
+    #
+    # Logged whether or not there is a sink, unlike the refusals above. A
+    # refusal without a sink is a caller that asked for less; a contradiction in
+    # the layout the whole translation rests on is not, and there is no other
+    # channel -- `for_dump` renders the sentence but deliberately does not
+    # report it.
+    conflict_warning = translator.va_bits_conflict_warning
+    if conflict_warning is not None:
+        logger.warning("%s", conflict_warning)
+        if warning_sink is not None:
+            warning_sink.append(conflict_warning)
 
     def _va_to_phys(va: int) -> int | None:
         """Convert a kernel VA to a physical address, or None if unreachable.

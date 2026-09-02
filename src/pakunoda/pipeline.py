@@ -55,6 +55,7 @@ from pakunoda.core.deshift import (
     deshift_and_report,
     format_anomaly_warnings,
     format_drop_warnings,
+    inferred_va_bits,
 )
 from pakunoda.core.dump_viability import (
     DumpViability,
@@ -1694,6 +1695,14 @@ class Pipeline:
                         # `sock_*` text symbols for their expected contents;
                         # the pointer chains ignore this entirely.
                         symbols=symbols,
+                        # The width the de-shift's winning link base implied,
+                        # published by `apply_report` above. Read back out of
+                        # metadata rather than from the report itself, which is
+                        # bound inside the kallsyms block and does not exist on
+                        # every path through it. Used only where vmcoreinfo
+                        # published no width -- which on an Android GKI kernel
+                        # is every dump, since it writes no note at all.
+                        inferred_va_bits=inferred_va_bits(result.metadata),
                     )
                     result.warnings.extend(synthesis_warnings)
                     result.metadata[SYNTHESIZED_SYMBOLS_KEY] = dict(data_syms)

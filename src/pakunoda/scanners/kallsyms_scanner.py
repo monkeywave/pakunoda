@@ -1729,8 +1729,6 @@ class KallsymsScanner(Scanner):
         if n_u32 > 0:
             all_vals = struct.unpack_from(f"{endian}{n_u32}I", slice_data, 0)
 
-        va_min = _kernel_va_min(arch)
-
         for range_idx, (num_syms_min_expected, num_syms_max_expected) in enumerate(ranges_to_try):
             if num_syms_min_expected > num_syms_max_expected:
                 continue  # invalid range (marker estimate too small)
@@ -1761,10 +1759,25 @@ class KallsymsScanner(Scanner):
                 # RELA relocation, so an image that never booted still has the
                 # literal 0 the linker emitted, and rejecting it here would skip
                 # un-relocated copies before the readers can classify them.
+                #
+                # The test is `is_kernel_va` -- the full kernel VA range,
+                # spanning every kernel mapping -- and deliberately not the
+                # narrower kernel *text* floor.  This gate only asks whether the
+                # slot plausibly holds a kernel virtual address at all;
+                # `_is_acceptable_base` and `_mostly_in_kernel` downstream are
+                # the gates that judge the table itself.  Measured (defect A28)
+                # on the Pixel 7 Android 16 / kernel 6.1 image, whose
+                # `kallsyms_relative_base` is 0xffffffe027a00000: under the
+                # x86_64 arch (which is what the cascade defaults to when it
+                # cannot identify the target) the text floor 0xffffffff80000000
+                # rejected every one of the 101664 candidates, so
+                # `_read_address_table` was never reached even once and the
+                # scanner reported "kallsyms not found" rather than a rejected
+                # table.
                 if try_offset >= arch.pointer_size:
                     rb_fmt = f"{endian}Q" if arch.pointer_size == 8 else f"{endian}I"
                     pre_val = struct.unpack_from(rb_fmt, backward_data, try_offset - arch.pointer_size)[0]
-                    if pre_val != 0 and pre_val < va_min:
+                    if pre_val != 0 and not arch.is_kernel_va(pre_val):
                         continue
 
                 # Names start after num_syms, aligned to pointer size.
