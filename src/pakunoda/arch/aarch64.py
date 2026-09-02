@@ -3,32 +3,257 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from pakunoda.arch.base import (
     ArchDefinition,
     Endianness,
+    KimageReading,
     ScanRegion,
 )
 from pakunoda.core.pagetable import PagingFormat
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
 
-#: The one granule and address width this codebase has measured. Both are stated
-#: rather than assumed wherever vmcoreinfo publishes them, and any other value
-#: declines the walk instead of approximating it.
+#: The one granule this codebase models. Stated rather than assumed wherever
+#: vmcoreinfo publishes it, and any other value declines the walk instead of
+#: approximating it -- see `AArch64Arch.paging_format` for why the granule is a
+#: precondition here rather than a second table key.
 _AARCH64_4K_GRANULE = 4096
-_AARCH64_VA_BITS = 48
+#: The width assumed when nothing states one. Silence is not another width: it
+#: is the whole measured corpus, every ARM64 dump of which publishes
+#: `NUMBER(VA_BITS)=48`.
+_AARCH64_DEFAULT_VA_BITS = 48
+
+_UINT64_MASK = (1 << 64) - 1
+
+#: The two `VA_BITS_MIN` values arm64 builds with a 4 KiB granule. 48 is the
+#: whole measured corpus; 39 is the Android GKI configuration, and it is here
+#: because its absence was not a gap but a *fabrication*: with only 48-bit
+#: bases declared, a 39-bit `_text` still produced an aligned non-negative
+#: displacement from one of them, and the profile came out symbol-rich in a
+#: frame that does not exist.
+_VA_BITS_MIN_39 = 39
+_VA_BITS_MIN_48 = 48
+
+#: `MODULES_VSIZE` either side of the arm64 module-space growth, SZ_128M to
+#: SZ_2G. This is the constant that moves the link base, because
+#: `KIMAGE_VADDR == MODULES_END == _PAGE_END(VA_BITS_MIN) + MODULES_VSIZE`.
+_MODULES_VSIZE_128M = 128 * 1024 * 1024
+_MODULES_VSIZE_2G = 2 * 1024 * 1024 * 1024
 
 
-def _states_another_width(va_bits: int | None) -> bool:
-    """True when the caller published a width this file does not model.
+def _page_end(va_bits_min: int) -> int:
+    """`_PAGE_END(v) = -(1 << (v - 1))`, as an unsigned 64-bit address."""
+    return -(1 << (va_bits_min - 1)) & _UINT64_MASK
 
-    None is not another width -- it is silence, and silence takes the measured
-    default. Three layout answers below turn on exactly this question, and each
-    of them declines rather than approximating; keeping the rule in one place
-    is what stops a new architecture copied from this file inheriting three
-    chances to get it subtly different.
+
+def _page_offset(va_bits: int) -> int:
+    """`PAGE_OFFSET(v) = -(1 << v)`, as an unsigned 64-bit address.
+
+    The kernel's own `_PAGE_OFFSET(va)`. Note which width each of the two
+    formulas takes: `arch/arm64/include/asm/memory.h` defines `PAGE_OFFSET` from
+    `VA_BITS` and `PAGE_END` from `VA_BITS_MIN`, and the pair only coincides
+    when the two widths are equal. That is why the tables below are keyed by a
+    width for which they *are* equal, and why 52 is absent from them.
     """
-    return va_bits is not None and va_bits != _AARCH64_VA_BITS
+    return -(1 << va_bits) & _UINT64_MASK
+
+
+def sign_extension_width(address: int) -> int:
+    """The `VA_BITS` an arm64 **kernel-image** address implies.
+
+    A kernel VA is sign-extended from bit `VA_BITS - 1`, so complementing it
+    and asking how many bits remain recovers the width: `0xffff800008000000`
+    and `0xffff800080000000` answer 48, `0xffffffc008000000` and
+    `0xffffffc080000000` answer 39.
+
+    **Only ever apply this to an image or module address.** On a linear-map
+    address it is wrong, and quietly so: `0xffffff8000001000`, the 39-bit
+    `PAGE_OFFSET` region, answers 40, and `0xffff000000001000`, the 48-bit one,
+    answers 49.
+
+    It is also **not** a test on a *shifted* `_text`. KASLR displaces the image
+    by up to `BIT(VA_BITS_MIN - 3) + BIT(VA_BITS_MIN - 2)`, which is far enough
+    to clear a sign-extension bit: a 39-bit kernel with the measured Pixel 7
+    offset `0x201fa00000` puts `_text` at `0xffffffe027a00000`, which answers
+    38, not 39. Comparing this width against a candidate's `va_bits_min` would
+    therefore reject exactly the randomised kernels the candidate exists for.
+    Its sound use is on a *base*: `KimageCandidate` checks its own derived
+    `kimage_vaddr` with it, which is what makes the derivation auditable.
+    """
+    return (address ^ _UINT64_MASK).bit_length() + 1
+
+
+@dataclass(frozen=True)
+class KimageCandidate:
+    """One link base arm64 can put the kernel image at, and what it implies.
+
+    Declared as the two kernel constants the base is *made* of rather than as
+    an address literal, so a candidate carries its own identity: the width the
+    kernel was built for and the module-space size that release shipped. That
+    identity is the point. A bare address can be subtracted from `_text` by any
+    other candidate and yield a number that looks like a KASLR offset; a
+    candidate that knows its own `VA_BITS_MIN` also knows how far the kernel is
+    permitted to move, and can refuse.
+    """
+
+    va_bits_min: int
+    modules_vsize: int
+
+    def __post_init__(self) -> None:
+        """Reject a base whose derivation crossed into another width.
+
+        `_PAGE_END(v) + MODULES_VSIZE` is only the link base while the sum
+        stays inside the region `_PAGE_END(v)` opens; a large enough
+        `MODULES_VSIZE` would carry it over a sign-extension bit and produce a
+        plausible address belonging to a different width. Checking the derived
+        base against `sign_extension_width` is the one place that formula can
+        be applied soundly, and it is what makes the table auditable rather
+        than merely asserted.
+        """
+        width = sign_extension_width(self.kimage_vaddr)
+        if width != self.va_bits_min:
+            raise ValueError(
+                f"KIMAGE_VADDR {self.kimage_vaddr:#x} derived for VA_BITS_MIN "
+                f"{self.va_bits_min} sign-extends as width {width}"
+            )
+
+    @property
+    def kimage_vaddr(self) -> int:
+        """`KIMAGE_VADDR == MODULES_END == _PAGE_END(VA_BITS_MIN) + MODULES_VSIZE`."""
+        return _page_end(self.va_bits_min) + self.modules_vsize
+
+    @property
+    def kaslr_ceiling(self) -> int:
+        """One past the largest offset arm64 KASLR can produce at this width.
+
+        `arch/arm64/kernel/pi/kaslr_early.c` masks the seed to
+        `BIT(VA_BITS_MIN - 2)` and then adds `BIT(VA_BITS_MIN - 3)` to "place
+        the kernel in the middle half", so the offset lands in
+        `[BIT(vbm-3), BIT(vbm-3) + BIT(vbm-2))`. That upper end is 96 TiB at
+        `VA_BITS_MIN=48` and 192 GiB at 39.
+        """
+        return (1 << (self.va_bits_min - 3)) + (1 << (self.va_bits_min - 2))
+
+    def read(self, text: int, alignment: int) -> KimageReading | None:
+        """Read *text* as this base plus a KASLR offset, or refuse.
+
+        Three conditions, and the third is the one that was missing. Without a
+        ceiling any 64 KiB-aligned displacement was accepted, so a 39-bit
+        `_text` read against a 48-bit base fabricated an offset of roughly
+        127.75 TiB and de-shifted to a flawless-looking 48-bit address. With
+        it, the two widths' admissible `_text` windows are disjoint by
+        construction: a 48-bit reading cannot reach past
+        `0xffff800080000000 + 96 TiB = 0xffffe00080000000`, and the lowest
+        39-bit base is `0xffffffc008000000`.
+
+        The ceiling is an upper bound and deliberately has no lower companion,
+        even though the kernel's own randomiser never emits an offset below
+        `BIT(VA_BITS_MIN - 3)`. A kernel booted without an entropy source --
+        QEMU direct boot with no EFI RNG and no DT `kaslr-seed`, which is every
+        ARM64 image in this corpus -- is not randomised at all and sits at
+        exactly its link base. A lower bound would reject all three of them.
+        """
+        shift = text - self.kimage_vaddr
+        if shift < 0 or shift % alignment != 0:
+            return None
+        if shift >= self.kaslr_ceiling:
+            return None
+        return KimageReading(
+            kaslr_shift=shift,
+            kimage_vaddr=self.kimage_vaddr,
+            va_bits=self.va_bits_min,
+        )
+
+
+#: Every link base arm64 is known to use, in the order a tie is broken. The
+#: addresses are consequences, not inputs: 0xFFFF_8000_0800_0000,
+#: 0xFFFF_8000_8000_0000, 0xFFFF_FFC0_0800_0000, 0xFFFF_FFC0_8000_0000.
+_KIMAGE_CANDIDATES = (
+    KimageCandidate(_VA_BITS_MIN_48, _MODULES_VSIZE_128M),
+    KimageCandidate(_VA_BITS_MIN_48, _MODULES_VSIZE_2G),
+    KimageCandidate(_VA_BITS_MIN_39, _MODULES_VSIZE_128M),
+    KimageCandidate(_VA_BITS_MIN_39, _MODULES_VSIZE_2G),
+)
+
+#: The candidates the *kallsyms scanner* may be offered, whole and narrowed by
+#: release alike -- the 48-bit ones, deliberately, and the omission is the
+#: interesting part. The scanner tries the bases it is given in order and
+#: accepts the first whose resolved addresses are "mostly in kernel space" -- a
+#: test that passes for a 39-bit base on a 48-bit dump, because both lie above
+#: the kernel VA floor. Offering a width the release cannot rule out would hand
+#: that loop a decision it has no evidence to make. `resolve_kimage` sees the
+#: full table because it has a test that *does* separate the widths: the
+#: per-candidate KASLR ceiling. Recovering a 39-bit `relative_base` needs a
+#: discriminator the scanner does not yet have.
+#:
+#: Named once here rather than re-filtered at each of the two scanner-facing
+#: entry points, so the narrowing cannot come to mean two different things.
+_SCANNER_KIMAGE_CANDIDATES = tuple(
+    candidate
+    for candidate in _KIMAGE_CANDIDATES
+    if candidate.va_bits_min == _VA_BITS_MIN_48
+)
+
+
+#: The widths whose layout this file models: 48, the whole measured corpus, and
+#: 39, the Android GKI configuration. Both are `VA_BITS == VA_BITS_MIN` builds,
+#: which is what makes `PAGE_OFFSET` and `PAGE_END` derivable from one number.
+_AARCH64_MODELLED_VA_BITS = (_VA_BITS_MIN_48, _VA_BITS_MIN_39)
+
+#: Translation levels per width, on a 4 KiB granule: 48 == 12 + 4*9 and
+#: 39 == 12 + 3*9, so every level's index is a full nine bits in both. The
+#: granule is a precondition rather than a second key -- see
+#: `AArch64Arch.paging_format`. Three levels at 39 is measured, not inferred:
+#: the Pixel 7 kernel config carries `CONFIG_ARM64_VA_BITS=39` beside
+#: `CONFIG_PGTABLE_LEVELS=3`, `CONFIG_ARM64_PAGE_SHIFT=12` and
+#: `CONFIG_ARM64_4K_PAGES=y`.
+_AARCH64_LEVELS_BY_VA_BITS = {_VA_BITS_MIN_48: 4, _VA_BITS_MIN_39: 3}
+
+#: Linear-map window per width, `[PAGE_OFFSET, PAGE_END)` stated inclusively.
+#: Derived rather than written out, so the two entries cannot disagree about
+#: the formula: 48 gives (0xffff000000000000, 0xffff7fffffffffff) and 39 gives
+#: (0xffffff8000000000, 0xffffffbfffffffff).
+_AARCH64_LINEAR_MAP_BY_VA_BITS = {
+    width: (_page_offset(width), _page_end(width) - 1)
+    for width in _AARCH64_MODELLED_VA_BITS
+}
+
+#: `PAGE_OFFSET` per width: 0xffff000000000000 at 48, 0xffffff8000000000 at 39.
+#:
+#: Unlike x86_64 this table is *not* narrower than the window table beside it,
+#: and the reason is a property of the architecture rather than an oversight.
+#: x86_64 withholds its LA57 base because `CONFIG_RANDOMIZE_MEMORY` moves
+#: `page_offset_base` away from its link-time value on every dump that can
+#: reach that branch. arm64 randomises `memstart_addr` -- the *physical* start,
+#: which `VirtualTranslator.phys_offset` carries separately -- and never
+#: `PAGE_OFFSET`, which stays the compile-time `-(1 << VA_BITS)`. The same
+#: argument that licenses the 48 entry therefore licenses the 39 one, and both
+#: are the kernel's own formula rather than a fitted constant.
+#:
+#: **What must not be added here is 52.** `ARM64_VA_BITS_52` falls back to 48 at
+#: runtime when the hardware lacks LVA, so a kernel can publish 52 and run a
+#: 48-bit layout; `-(1 << 52)` would then be a base that is wrong on exactly the
+#: dumps that reach it, and `translate` cannot tell a wrong base from a right
+#: one. The same disqualification applies to every width in neither table --
+#: 36, 42 and 47 are all 16 KiB- or 64 KiB-granule configurations whose index
+#: width this file does not model. A missing key answers None, the LINEAR regime
+#: declines, and `capability_gaps` says so out loud; a guessed base says nothing
+#: and is believed.
+_AARCH64_LINEAR_BASE_BY_VA_BITS = {
+    width: _page_offset(width) for width in _AARCH64_MODELLED_VA_BITS
+}
+
+
+def _modelled_width(va_bits: int | None) -> int:
+    """The width to answer for, treating silence as the measured default.
+
+    None is not another width -- it is silence, and silence takes the default.
+    Three layout tables are keyed on the result, and routing them all through
+    one function is what stops a new architecture copied from this file
+    inheriting three chances to read the same `None` differently.
+    """
+    return _AARCH64_DEFAULT_VA_BITS if va_bits is None else va_bits
 
 
 class AArch64Arch(ArchDefinition):
@@ -127,13 +352,23 @@ class AArch64Arch(ArchDefinition):
     def paging_format(
         self, *, va_bits: int | None = None, page_size: int | None = None
     ) -> PagingFormat | None:
-        """Four-level, 4 KiB granule, VA_BITS=48 -- and nothing else.
+        """Four levels at VA_BITS=48, three at 39, on a 4 KiB granule only.
 
-        `VA_BITS=48` with a 4 KiB granule is the whole corpus, and it is the one
-        configuration where 48 == 12 + 4*9 makes every level's index a full nine
-        bits. A 39-bit VA uses three levels and a 16 KiB or 64 KiB granule
-        changes both the index width and the descriptor layout; none of those has
-        ever been measured here, so they are declined rather than approximated.
+        **The granule is a precondition, not a second table key, and that is
+        deliberate.** `39 == 12 + 3*9` holds only at 4 KiB: a 16 KiB-granule
+        kernel at VA_BITS=47 is also three levels but indexes eleven bits at a
+        time, and a 64 KiB one at VA_BITS=42 is two levels of thirteen. Keying
+        this table on `(va_bits, page_size)` would advertise a dimension no
+        entry actually varies along, since neither of those configurations has
+        ever been measured here. So the 4 KiB test above stands, every other
+        granule declines, and **the granule dimension is stated here as
+        unmodelled** -- the way `X86_64Arch.paging_format` states its own limit.
+
+        Keeping it out of the key also keeps the three width-keyed tables in
+        this file consistent with each other: `PAGE_OFFSET = -(1 << VA_BITS)`
+        and `PAGE_END = -(1 << (VA_BITS_MIN - 1))` are granule-independent by
+        construction, so the linear-map tables have no page size to be keyed on
+        and only the level count ever did.
 
         A descriptor is a table pointer when bit 1 is *set*, so a clear bit at an
         intermediate level is a block mapping -- the opposite convention to
@@ -143,10 +378,11 @@ class AArch64Arch(ArchDefinition):
         """
         if page_size is not None and page_size != _AARCH64_4K_GRANULE:
             return None
-        if _states_another_width(va_bits):
+        levels = _AARCH64_LEVELS_BY_VA_BITS.get(_modelled_width(va_bits))
+        if levels is None:
             return None
         return PagingFormat(
-            levels=4,
+            levels=levels,
             page_shift=12,
             index_bits=9,
             descriptor_size=8,
@@ -208,37 +444,47 @@ class AArch64Arch(ArchDefinition):
     def linear_map_va_range(
         self, *, va_bits: int | None = None
     ) -> tuple[int, int] | None:
-        """VA_BITS=48 linear map: `PAGE_OFFSET` to `_PAGE_END(48)` inclusive.
+        """`PAGE_OFFSET` to `PAGE_END` inclusive, for a width this file models.
 
-        Any other published width declines, by the same rule `paging_format`
-        already applies: `VA_BITS=48` is the whole corpus -- all four ARM64
-        dumps publish `NUMBER(VA_BITS)=48` -- and no other layout has been
-        measured here. Note that `-(1 << va_bits)` would *compute* a plausible
+        Two entries. VA_BITS=48 is the whole measured corpus -- all four ARM64
+        dumps publish `NUMBER(VA_BITS)=48` -- and gives
+        (0xffff000000000000, 0xffff7fffffffffff). VA_BITS=39 is the Android GKI
+        configuration and gives (0xffffff8000000000, 0xffffffbfffffffff); the
+        two windows are disjoint, 511.5 TiB apart, so nothing is gained by
+        unioning them and a great deal is lost.
+
+        Any other width declines. `-(1 << va_bits)` would *compute* a plausible
         window for 52, and computing it would be a mistake: `ARM64_VA_BITS_52`
         falls back to 48 at runtime when the hardware lacks LVA, so the
         published width and the live layout can disagree.
         """
-        if _states_another_width(va_bits):
-            return None
-        return (0xFFFF_0000_0000_0000, 0xFFFF_7FFF_FFFF_FFFF)
+        return _AARCH64_LINEAR_MAP_BY_VA_BITS.get(_modelled_width(va_bits))
 
     def default_linear_map_base(self, *, va_bits: int | None = None) -> int | None:
-        """`PAGE_OFFSET = -(1 << VA_BITS)` for VA_BITS=48.
+        """`PAGE_OFFSET = -(1 << VA_BITS)`, for a width this file models.
 
-        Unlike x86_64 this is not randomised, but it does move with `VA_BITS`,
-        so a dump whose vmcoreinfo publishes a different width must override it.
-        *va_bits* is that override: a width other than 48 answers None, which
-        makes the LINEAR regime decline rather than subtract a base drawn from
-        the wrong layout.
+        Unlike x86_64 this is not randomised -- arm64 randomises `memstart_addr`,
+        the physical start, which `VirtualTranslator.phys_offset` carries
+        separately -- but it does move with `VA_BITS`, so a dump that states a
+        different width must be answered from that width. *va_bits* is how:
+        0xffff000000000000 at 48, 0xffffff8000000000 at 39, and None for
+        anything else, which makes the LINEAR regime decline rather than
+        subtract a base drawn from the wrong layout.
+
+        Both modelled widths answer here, so unlike x86_64 this architecture has
+        no width with a window but no base. `_AARCH64_LINEAR_BASE_BY_VA_BITS`
+        carries the argument for why that symmetry is correct here and for the
+        one width -- 52 -- that must never be added to it.
         """
-        if _states_another_width(va_bits):
-            return None
-        return 0xFFFF_0000_0000_0000
+        return _AARCH64_LINEAR_BASE_BY_VA_BITS.get(_modelled_width(va_bits))
 
-    # Known KIMAGE_VADDR values (link-time _text address, no KASLR)
-    _KIMAGE_VADDR_CANDIDATES = (
-        0xFFFF_8000_0800_0000,  # VA_BITS=48, pre-6.6 kernels
-        0xFFFF_8000_8000_0000,  # VA_BITS=48, post-6.6 kernels
+    #: Link bases the *kallsyms scanner* may infer a `relative_base` at:
+    #: 0xFFFF_8000_0800_0000 (VA_BITS=48, pre-6.6) and 0xFFFF_8000_8000_0000
+    #: (VA_BITS=48, post-6.6), derived from `_SCANNER_KIMAGE_CANDIDATES` so
+    #: there is one statement of what the bases are and one statement of why
+    #: they stop at 48.
+    _KIMAGE_VADDR_CANDIDATES = tuple(
+        candidate.kimage_vaddr for candidate in _SCANNER_KIMAGE_CANDIDATES
     )
     _TEXT_OFFSET = 0x10000  # Offset from _text to _stext
 
@@ -266,17 +512,66 @@ class AArch64Arch(ArchDefinition):
         post-6.6 kernel read as a pre-6.6 one displaced by exactly that gap.
         The release is the only signal available from the dump that correlates
         with the layout, and outside the ambiguous window it is decisive.
+
+        Answers 48-bit bases only, for the reason given on
+        `_SCANNER_KIMAGE_CANDIDATES`.
         """
-        pre_6_6, post_6_6 = self._KIMAGE_VADDR_CANDIDATES
+        modules_vsize = self._release_modules_vsize(kernel_version)
+        if modules_vsize is None:
+            return ()
+        return tuple(
+            candidate.kimage_vaddr
+            for candidate in _SCANNER_KIMAGE_CANDIDATES
+            if candidate.modules_vsize == modules_vsize
+        )
+
+    def _release_modules_vsize(self, kernel_version: str) -> int | None:
+        """The `MODULES_VSIZE` this release shipped, or None if undecidable.
+
+        None covers both "the release could not be parsed" and "the release is
+        inside the growth window", because neither carries information and both
+        must leave the caller to fail closed or fall back on its own terms.
+        """
         version = parse_kernel_version(kernel_version)
         if version == VERSION_UNAVAILABLE:
-            return ()
+            return None
         oldest_ambiguous, newest_ambiguous = self._MODULES_VSIZE_GROWTH_WINDOW
         if version < oldest_ambiguous:
-            return (pre_6_6,)
+            return _MODULES_VSIZE_128M
         if version > newest_ambiguous:
-            return (post_6_6,)
-        return ()
+            return _MODULES_VSIZE_2G
+        return None
+
+    def _candidates_for_release(
+        self, kernel_version: str | None
+    ) -> tuple[KimageCandidate, ...]:
+        """Candidates the release admits, across both widths.
+
+        `MODULES_VSIZE` is a kernel-wide constant, so a release pins the
+        module-space size at *every* `VA_BITS_MIN`, not just 48. Narrowing by
+        width here would be the fabrication defect in a new costume: an Android
+        GKI kernel would find only 48-bit bases, and the reading it needs would
+        be gone.
+
+        Falls back to the whole table when the release is absent or ambiguous,
+        rather than returning nothing. This is the opposite of what the kallsyms
+        scanner does with the same gate, and deliberately: the scanner has no
+        test that separates two bases 0x78000000 apart, so an empty answer is
+        the only safe one there. Here the per-candidate KASLR ceiling and the
+        smallest-shift rule still apply, so falling back costs only the
+        intra-width ambiguity the release exists to settle -- and that is
+        exactly the behaviour every caller had before this parameter existed.
+        """
+        if kernel_version is None:
+            return _KIMAGE_CANDIDATES
+        modules_vsize = self._release_modules_vsize(kernel_version)
+        if modules_vsize is None:
+            return _KIMAGE_CANDIDATES
+        return tuple(
+            candidate
+            for candidate in _KIMAGE_CANDIDATES
+            if candidate.modules_vsize == modules_vsize
+        )
 
     @property
     def default_stext(self) -> int:
@@ -297,7 +592,9 @@ class AArch64Arch(ArchDefinition):
         """
         return 0x1_0000
 
-    def resolve_kaslr(self, symbols: Mapping[str, int]) -> tuple[int, int] | None:
+    def resolve_kaslr(
+        self, symbols: Mapping[str, int], *, kernel_version: str | None = None
+    ) -> tuple[int, int] | None:
         """Compute the KASLR shift and link base for ARM64.
 
         ``_text`` sits at exactly ``KIMAGE_VADDR + kaslr_offset``, but
@@ -317,6 +614,32 @@ class AArch64Arch(ArchDefinition):
         Returns None when neither `_text` nor `_stext` is available and when no
         candidate yields an aligned non-negative shift, so that "the shift is
         zero" and "there is no readable shift" stay distinguishable.
+
+        A thin wrapper over `resolve_kimage`, which is where the work happens
+        and which additionally reports the width the winning base implies. The
+        tuple is kept because every existing caller consumes it.
+        """
+        reading = self.resolve_kimage(symbols, kernel_version=kernel_version)
+        if reading is None:
+            return None
+        return (reading.kaslr_shift, reading.kimage_vaddr)
+
+    def resolve_kimage(
+        self, symbols: Mapping[str, int], *, kernel_version: str | None = None
+    ) -> KimageReading | None:
+        """Read `_text` as one of the known link bases plus a KASLR offset.
+
+        Also reports the `VA_BITS_MIN` the winning base implies, which is a
+        real inference and not a restatement: 0xffff800080000000 and
+        0xffffffc080000000 are the *same* release's base at two different
+        widths, so choosing between them is choosing the width.
+
+        *kernel_version*, when supplied, restricts the candidates to the
+        module-space generation that release shipped. That is the only signal
+        that separates the two bases within one width, which are 0x78000000
+        apart -- inside every KASLR range, so no test on the address bits can
+        tell them apart. Omitting it leaves that ambiguity resolved by the
+        smallest-shift rule, which is what every caller did before.
         """
         text = symbols.get("_text")
         if text is None:
@@ -326,23 +649,40 @@ class AArch64Arch(ArchDefinition):
             if stext is None:
                 return None
             text = stext - self._TEXT_OFFSET
-        return self._smallest_plausible_shift(text)
+        return self._smallest_plausible_reading(text, kernel_version)
+
+    def _smallest_plausible_reading(
+        self, text: int, kernel_version: str | None = None
+    ) -> KimageReading | None:
+        """The least-displaced admissible reading of *text*, or None.
+
+        Smallest shift wins, because the true offset is the least displacement
+        consistent with a known link base and every candidate is a real base
+        the kernel could have been linked at. The None distinguishes "below
+        every candidate", "not 64 KiB-aligned" and "further than KASLR can
+        move" from a genuine zero shift.
+        """
+        alignment = self.kaslr_alignment
+        readings = [
+            reading
+            for candidate in self._candidates_for_release(kernel_version)
+            if (reading := candidate.read(text, alignment)) is not None
+        ]
+        if not readings:
+            return None
+        return min(readings, key=lambda r: (r.kaslr_shift, r.kimage_vaddr))
 
     def _smallest_plausible_shift(self, text: int) -> tuple[int, int] | None:
         """(kaslr_shift, kimage_vaddr) for the least plausible reading, or None.
 
         Returning the base alongside the shift makes the link-base decision an
         inspectable output instead of an implicit consequence of candidate
-        ordering, and the None distinguishes "below every candidate" and "not
-        64 KiB-aligned" from a genuine zero shift.
+        ordering.
         """
-        alignment = self.kaslr_alignment
-        readings = [
-            (text - kimage_vaddr, kimage_vaddr)
-            for kimage_vaddr in self._KIMAGE_VADDR_CANDIDATES
-            if text >= kimage_vaddr and (text - kimage_vaddr) % alignment == 0
-        ]
-        return min(readings) if readings else None
+        reading = self._smallest_plausible_reading(text)
+        if reading is None:
+            return None
+        return (reading.kaslr_shift, reading.kimage_vaddr)
 
     @property
     def inapplicable_required_symbols(self) -> frozenset[str]:

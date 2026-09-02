@@ -87,6 +87,27 @@ CAPABILITY_GAP_PROSE: Mapping[Capability, str] = MappingProxyType({
 })
 
 
+@dataclass(frozen=True)
+class KimageReading:
+    """One reading of where the kernel image was linked and where it ran.
+
+    `resolve_kaslr` returns the same first two numbers as a bare tuple, and
+    that tuple is what every existing caller consumes. This carries the third
+    fact the tuple cannot: on an architecture whose link bases differ by
+    virtual address width, the winning base *implies* `VA_BITS`, and that
+    inference is thrown away the moment it is flattened to two integers.
+
+    `va_bits` is None on an architecture that pins one width, which is not the
+    same as "the width is unknown". x86_64 answers None here and settles the
+    width elsewhere; only an architecture whose candidate table is keyed by
+    width has anything to say.
+    """
+
+    kaslr_shift: int
+    kimage_vaddr: int
+    va_bits: int | None = None
+
+
 def describe_capability_gaps(gaps: Iterable[Capability]) -> tuple[str, ...]:
     """Render gaps as operator prose, in a stable order.
 
@@ -640,12 +661,19 @@ class ArchDefinition(ABC):
         """
         return self.kimage_vaddr_candidates
 
-    def resolve_kaslr(self, symbols: Mapping[str, int]) -> tuple[int, int] | None:
+    def resolve_kaslr(
+        self, symbols: Mapping[str, int], *, kernel_version: str | None = None
+    ) -> tuple[int, int] | None:
         """Return `(kaslr_shift, kimage_vaddr)`, or None when undeterminable.
 
         Distinguishes the two outcomes that `compute_kaslr_shift` collapses
         into a bare zero: a kernel genuinely loaded at its link address, and a
         symbol table from which no shift can be read at all.
+
+        *kernel_version* is ignored here and is not a general-purpose hook: it
+        exists because an architecture with several link bases may need the
+        release to choose between them, and only an architecture that declares
+        more than one candidate can use it. One base means nothing to choose.
         """
         stext = symbols.get("_stext") or symbols.get("_text")
         if stext is None:
@@ -654,6 +682,24 @@ class ArchDefinition(ABC):
         if shift >= 0 and shift % self.kaslr_alignment == 0:
             return (shift, self.default_stext)
         return None
+
+    def resolve_kimage(
+        self, symbols: Mapping[str, int], *, kernel_version: str | None = None
+    ) -> KimageReading | None:
+        """Return the full reading `resolve_kaslr` flattens to a tuple.
+
+        The default answers `va_bits=None`, because an architecture that pins
+        one link base infers no width from choosing it. An architecture whose
+        candidates differ by width overrides this method and makes
+        `resolve_kaslr` a wrapper over it, never the reverse -- this default
+        calls `resolve_kaslr`, so a subclass that overrode only `resolve_kaslr`
+        to delegate here would recurse.
+        """
+        reading = self.resolve_kaslr(symbols, kernel_version=kernel_version)
+        if reading is None:
+            return None
+        shift, kimage_vaddr = reading
+        return KimageReading(kaslr_shift=shift, kimage_vaddr=kimage_vaddr)
 
     def compute_kaslr_shift(self, symbols: Mapping[str, int]) -> int:
         """Compute the KASLR shift from runtime symbol addresses.

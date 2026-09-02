@@ -12,6 +12,7 @@ descriptor, pointing at ``0x23fff7000``.
 """
 from __future__ import annotations
 
+import dataclasses
 import struct
 
 import pytest
@@ -233,14 +234,52 @@ class TestArchDeclinesWhatItCannotState:
         """
         assert ArchDefinition.paging_format(AArch64Arch()) is None
 
-    @pytest.mark.parametrize("va_bits", [39, 42, 52])
-    def test_aarch64_declines_any_width_but_48(self, va_bits: int) -> None:
-        """A 39-bit VA is three levels, not four; approximating it is worse."""
+    @pytest.mark.parametrize("va_bits", [36, 42, 47, 52])
+    def test_aarch64_declines_a_width_it_does_not_model(self, va_bits: int) -> None:
+        """The width table is deliberately partial: 48 and 39, nothing else.
+
+        52 is the one that must never be added. `ARM64_VA_BITS_52` falls back to
+        48 at runtime on hardware without LVA, so a kernel can publish 52 and
+        run a 48-bit layout. 36, 42 and 47 are 16 KiB- and 64 KiB-granule
+        configurations whose index width this file does not model at all.
+        """
         assert AArch64Arch().paging_format(va_bits=va_bits) is None
 
+    def test_aarch64_answers_three_levels_at_39_bits(self) -> None:
+        """39 == 12 + 3*9, so every index is still a full nine bits.
+
+        Measured rather than inferred: the Pixel 7 kernel config carries
+        `CONFIG_ARM64_VA_BITS=39` beside `CONFIG_PGTABLE_LEVELS=3`.
+        """
+        fmt = AArch64Arch().paging_format(va_bits=39)
+        assert fmt is not None
+        assert fmt.levels == 3
+        assert fmt.page_shift == 12
+        assert fmt.index_bits == 9
+
+    def test_the_39_bit_format_differs_from_48_only_in_its_level_count(self) -> None:
+        """The descriptor layout is a property of the granule, not of the width."""
+        arch = AArch64Arch()
+        three = arch.paging_format(va_bits=39)
+        four = arch.paging_format(va_bits=48)
+        assert three is not None and four is not None
+        assert dataclasses.replace(three, levels=4) == four
+
     @pytest.mark.parametrize("page_size", [16384, 65536])
-    def test_aarch64_declines_the_larger_granules(self, page_size: int) -> None:
-        assert AArch64Arch().paging_format(page_size=page_size) is None
+    @pytest.mark.parametrize("va_bits", [None, 39, 48])
+    def test_aarch64_declines_the_larger_granules_at_every_width(
+        self, page_size: int, va_bits: int | None
+    ) -> None:
+        """The granule is a precondition, and it outranks the width table.
+
+        `39 == 12 + 3*9` holds only at 4 KiB: a 16 KiB-granule kernel at
+        VA_BITS=47 is also three levels but indexes eleven bits at a time. The
+        table is keyed on the width alone, so the granule test has to be the
+        thing that stops a 16 KiB kernel being handed nine-bit indices.
+        """
+        assert AArch64Arch().paging_format(
+            va_bits=va_bits, page_size=page_size
+        ) is None
 
     def test_x86_64_declines_a_width_that_is_neither_4_nor_5_level(self) -> None:
         assert X86_64Arch().paging_format(va_bits=39) is None

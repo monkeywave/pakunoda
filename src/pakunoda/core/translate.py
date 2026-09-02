@@ -41,6 +41,15 @@ if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.pagetable import PageTableWalker, PagingFormat
 
+#: Rendered when the kernel's own note and the KASLR link base disagree about
+#: the virtual address width. Both readings cannot be right, so neither is
+#: quietly discarded: vmcoreinfo is used and the disagreement is reported.
+VA_BITS_CONFLICT_WARNING = (
+    "VA_BITS conflict: vmcoreinfo states {published} but the KASLR link base "
+    "implies {inferred}; using {published}, but one of the two readings is "
+    "wrong and every layout answer downstream depends on which"
+)
+
 #: Pre-4.15 x86_64 used a fixed ``PAGE_OFFSET``; post-4.15 with
 #: ``CONFIG_RANDOMIZE_MEMORY`` the base is randomised upward at 1 GiB
 #: granularity. The low bound is the pre-4.15 constant so that CentOS 7 /
@@ -83,6 +92,34 @@ def _published_va_bits(
     if not isinstance(numbers, Mapping):
         return None
     return arch.va_bits_from_vmcoreinfo(numbers)
+
+
+def _reconcile_va_bits(
+    published: int | None, inferred: int | None
+) -> tuple[int | None, tuple[int, int] | None]:
+    """Settle the width, and say when the two sources disagreed.
+
+    Returns `(va_bits, conflict)`, where *conflict* is `(published, inferred)`
+    or None.
+
+    **vmcoreinfo wins.** It is the kernel's own statement about itself, while
+    the inferred width is a deduction from which link base best explains
+    `_text` -- and on arm64 that deduction reads `VA_BITS_MIN`, which equals
+    `VA_BITS` at 39 but not necessarily at 48, where a 52-bit kernel also
+    answers 48. Preferring the deduction would let a reconstruction overrule a
+    measurement.
+
+    A disagreement is not resolved by that preference, only decided. One of the
+    two readings is wrong, and which one is wrong changes the linear map, the
+    level count and therefore every walk; silently taking either would leave a
+    profile that looks complete and is built on a contradiction. So the pair is
+    returned for the caller to report.
+    """
+    if published is None:
+        return inferred, None
+    if inferred is not None and inferred != published:
+        return published, (published, inferred)
+    return published, None
 
 
 class MapRegime(Enum):
@@ -178,6 +215,14 @@ class VirtualTranslator:
     #: page-table levels, and on x86_64 it is how LA57 arrives -- 5-level paging
     #: is a 57-bit virtual address.
     va_bits: int | None = None
+    #: `(published, inferred)` when vmcoreinfo and the KASLR link base disagreed
+    #: about that width, else None. `va_bits` above then carries the published
+    #: reading, because vmcoreinfo is the kernel's own statement -- but the
+    #: disagreement itself is a fact about the dump, and a translator that
+    #: silently dropped it would present a contradiction as a clean answer. See
+    #: `va_bits_conflict_warning` for the operator-facing rendering, and
+    #: `_reconcile_va_bits` for why the published reading wins.
+    va_bits_conflict: tuple[int, int] | None = None
     #: A verified page-table walker, or None. This is the only thing that makes
     #: the vmalloc regime answerable: it has no formula, so without a walk
     #: ``translate`` declines there exactly as it always did. Callers must
@@ -224,6 +269,7 @@ class VirtualTranslator:
         image_delta: int | None = None,
         phys_offset: int = 0,
         vmcoreinfo: object | None = None,
+        inferred_va_bits: int | None = None,
     ) -> VirtualTranslator:
         """Build a translator, preferring what the kernel says about itself.
 
@@ -232,13 +278,23 @@ class VirtualTranslator:
         through the scanner package. Anything it supplies overrides the
         inferred arguments, because a value the kernel printed beats one this
         codebase reconstructed.
+
+        *inferred_va_bits* is the width the KASLR de-shift deduced from which
+        link base explained `_text` -- `DeshiftReport.va_bits`. It exists
+        because vmcoreinfo is not merely missing on some dumps but
+        *structurally* absent on a whole class of them: Android GKI builds ship
+        with `CONFIG_KEXEC` and `CONFIG_CRASH_DUMP` unset, so no note is written
+        and the width has no published source at all. It is used only where
+        vmcoreinfo did not state one, and a disagreement between the two is
+        recorded on `va_bits_conflict` rather than resolved in silence.
         """
         # The width is read first because the linear-map default depends on it:
         # x86_64's link-time `page_offset_base` is a 4-level answer, and an LA57
         # kernel maps physical memory somewhere else entirely. Asking for the
         # base before knowing the width is how a 5-level dump would be handed a
         # 4-level constant.
-        va_bits = None if vmcoreinfo is None else _published_va_bits(arch, vmcoreinfo)
+        published = None if vmcoreinfo is None else _published_va_bits(arch, vmcoreinfo)
+        va_bits, va_bits_conflict = _reconcile_va_bits(published, inferred_va_bits)
         linear_base = arch.default_linear_map_base(va_bits=va_bits)
         vmalloc_range: tuple[int, int] | None = None
         image_va_range: tuple[int, int] | None = None
@@ -293,7 +349,28 @@ class VirtualTranslator:
             image_va_range=image_va_range,
             vmalloc_va_range=vmalloc_range,
             va_bits=va_bits,
+            va_bits_conflict=va_bits_conflict,
         )
+
+    @property
+    def va_bits_conflict_warning(self) -> str | None:
+        """`va_bits_conflict` as one operator-facing sentence, or None.
+
+        A property rather than a stored string so the sentence and the pair it
+        describes cannot drift apart, and so a caller with no warning channel
+        pays nothing for it.
+
+        This is the *only* place the sentence is rendered, and `for_dump`
+        deliberately does not report the conflict itself: this module computes
+        and does not log, so the surfacing that keeps a disagreement from being
+        dropped in silence belongs to the caller. `synthesize_data_symbols`,
+        the one caller, logs it unconditionally and adds it to its warning sink
+        when it has one.
+        """
+        if self.va_bits_conflict is None:
+            return None
+        published, inferred = self.va_bits_conflict
+        return VA_BITS_CONFLICT_WARNING.format(published=published, inferred=inferred)
 
     def with_image_delta(self, image_delta: int) -> VirtualTranslator:
         """Return a copy carrying *image_delta*, leaving everything else alone.

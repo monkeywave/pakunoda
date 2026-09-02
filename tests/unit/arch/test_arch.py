@@ -7,7 +7,13 @@ import struct
 import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
-from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion, ScannerWave
+from pakunoda.arch.base import (
+    ArchDefinition,
+    Capability,
+    Endianness,
+    ScanRegion,
+    ScannerWave,
+)
 from pakunoda.arch.detection import detect_android_gki, detect_arch_from_banner
 from pakunoda.arch.registry import _REGISTRY, get_arch, list_archs
 from pakunoda.arch.x86_64 import X86_64Arch
@@ -542,10 +548,13 @@ class TestLinearMapIsWidthAware:
     #: Documentation/arch/x86/x86_64/mm.rst, 5-level table: the direct map runs
     #: from `__PAGE_OFFSET_BASE_L5` for 32 PiB.
     LA57_WINDOW = (0xFF11_0000_0000_0000, 0xFF90_FFFF_FFFF_FFFF)
-    #: A width neither architecture models, used as the "declines" case. x86_64
-    #: has no 39-bit paging at all; AArch64's exists but has never been measured
-    #: here, and `paging_format` already declines it.
+    #: A width x86_64 does not model, used as its "declines" case. x86_64 has no
+    #: 39-bit paging at all. AArch64 *does* model 39 -- it is the Android GKI
+    #: layout -- so it needs its own unmodelled width below.
     UNMODELLED_VA_BITS = 39
+    #: A width AArch64 does not model: 42 is a 64 KiB-granule configuration,
+    #: two levels of thirteen-bit indices, which nothing here has measured.
+    AARCH64_UNMODELLED_VA_BITS = 42
 
     def test_the_la57_window_is_exactly_32_pib_from_the_documented_floor(self) -> None:
         """The upper bound is arithmetic, not a transcription: 32 PiB is 2**55."""
@@ -601,12 +610,17 @@ class TestLinearMapIsWidthAware:
         assert arch.linear_map_va_range(va_bits=57) is not None
         assert arch.default_linear_map_base(va_bits=57) is None
 
-    def test_aarch64_answers_only_for_the_width_it_has_measured(self) -> None:
-        """All four ARM64 dumps publish `NUMBER(VA_BITS)=48`, so 48 is the corpus.
+    def test_aarch64_48_bit_answers_are_exactly_what_the_corpus_relies_on(
+        self,
+    ) -> None:
+        """All three ARM64 corpus rows are VA_BITS=48, and none of them may move.
 
-        52 declines rather than computing `-(1 << 52)`: `ARM64_VA_BITS_52`
-        falls back to 48 at runtime on hardware without LVA, so the published
-        width and the live layout can disagree.
+        `debian-12_6.1.0-28-arm64`, `fedora-40_6.8.5-301.fc40.aarch64` and
+        `ubuntu-24.04-arm64_6.8.0-106-generic` all publish `NUMBER(VA_BITS)=48`
+        via vmcoreinfo, so the 48-bit column is the whole measured behaviour of
+        this architecture. Written as literals rather than as a comparison
+        against the source's own derivation: what is pinned is the *values*, not
+        that the file agrees with itself.
         """
         arch = AArch64Arch()
         assert arch.linear_map_va_range() == arch.linear_map_va_range(va_bits=48)
@@ -614,17 +628,78 @@ class TestLinearMapIsWidthAware:
             0xFFFF_0000_0000_0000,
             0xFFFF_7FFF_FFFF_FFFF,
         )
-        assert arch.linear_map_va_range(va_bits=52) is None
-        assert arch.linear_map_va_range(va_bits=self.UNMODELLED_VA_BITS) is None
-
-    def test_aarch64_default_base_moves_with_the_width_by_declining(self) -> None:
-        arch = AArch64Arch()
         assert arch.default_linear_map_base() == arch.default_linear_map_base(
             va_bits=48
         )
         assert arch.default_linear_map_base() == 0xFFFF_0000_0000_0000
-        assert arch.default_linear_map_base(va_bits=52) is None
-        assert arch.default_linear_map_base(va_bits=self.UNMODELLED_VA_BITS) is None
+        fmt = arch.paging_format(va_bits=48)
+        assert fmt is not None and fmt.levels == 4
+        assert fmt == arch.paging_format()
+
+    def test_aarch64_models_the_39_bit_layout(self) -> None:
+        """`PAGE_OFFSET = -(1 << 39)`, `PAGE_END = -(1 << 38)`, three levels.
+
+        The Android GKI configuration, and the reason the 48-bit gate had to
+        become a table: without it a 39-bit kernel took 48-bit constants and
+        every linear-map translation was 511.5 TiB out.
+        """
+        arch = AArch64Arch()
+        assert arch.linear_map_va_range(va_bits=39) == (
+            0xFFFF_FF80_0000_0000,
+            0xFFFF_FFBF_FFFF_FFFF,
+        )
+        assert arch.default_linear_map_base(va_bits=39) == 0xFFFF_FF80_0000_0000
+        fmt = arch.paging_format(va_bits=39)
+        assert fmt is not None and fmt.levels == 3
+
+    def test_the_two_aarch64_windows_are_disjoint(self) -> None:
+        """The 39-bit map sits 511.5 TiB *above* the 48-bit one, so no union."""
+        arch = AArch64Arch()
+        wide = arch.linear_map_va_range(va_bits=48)
+        narrow = arch.linear_map_va_range(va_bits=39)
+        assert wide is not None and narrow is not None
+        assert wide[1] < narrow[0]
+
+    @pytest.mark.parametrize("va_bits", [36, 42, 47, 52])
+    def test_aarch64_declines_every_width_outside_its_table(
+        self, va_bits: int
+    ) -> None:
+        """The table is partial on purpose, and 52 must never be added to it.
+
+        `ARM64_VA_BITS_52` falls back to 48 at runtime on hardware without LVA,
+        so the published width and the live layout can disagree; 36, 42 and 47
+        are 16 KiB- and 64 KiB-granule layouts this file does not model.
+        """
+        arch = AArch64Arch()
+        assert arch.linear_map_va_range(va_bits=va_bits) is None
+        assert arch.default_linear_map_base(va_bits=va_bits) is None
+        assert arch.paging_format(va_bits=va_bits) is None
+
+    @pytest.mark.parametrize("va_bits", [None, 48, 39])
+    def test_aarch64_reports_no_capability_gaps_at_a_modelled_width(
+        self, va_bits: int | None
+    ) -> None:
+        """Both modelled widths answer all three questions, so the set is empty.
+
+        Deliberately unlike x86_64, which has a window but no trustworthy base
+        at 57 and therefore reports `LINEAR_MAP_BASE` there. arm64 never
+        randomises `PAGE_OFFSET` -- it randomises `memstart_addr`, the physical
+        start -- so the same formula that licenses the 48-bit base licenses the
+        39-bit one.
+        """
+        assert AArch64Arch().capability_gaps(va_bits=va_bits) == frozenset()
+
+    def test_an_unmodelled_aarch64_width_reports_every_gap(self) -> None:
+        """A declared gap is the correct answer; a guessed base is not."""
+        assert AArch64Arch().capability_gaps(
+            va_bits=self.AARCH64_UNMODELLED_VA_BITS
+        ) == frozenset(
+            {
+                Capability.PAGE_TABLE_WALK,
+                Capability.LINEAR_MAP_WINDOW,
+                Capability.LINEAR_MAP_BASE,
+            }
+        )
 
     @pytest.mark.parametrize("va_bits", [None, 39, 48, 52, 57])
     def test_an_architecture_that_models_no_linear_map_says_so_at_every_width(

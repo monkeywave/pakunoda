@@ -49,6 +49,13 @@ LINK_FRAME_WARNING = (
     "of 0 is an assumption, not a measurement"
 )
 
+#: Where `apply_report` publishes the width the winning link base implied, and
+#: where `inferred_va_bits` reads it back. Named rather than spelled twice
+#: because the two ends must agree and nothing else would notice if they stopped
+#: agreeing -- a missing key reads exactly like an architecture that infers no
+#: width.
+KALLSYMS_VA_BITS_KEY = "kallsyms_va_bits"
+
 #: Cap on anomaly warnings per de-shift. An x86_64 profile carries a few hundred
 #: per-CPU symbols that are legitimately not kernel VAs, so an uncapped list
 #: buries every other warning in the run.
@@ -74,6 +81,13 @@ class DeshiftReport:
     #: Empty means the scan reported no type letters, which every consumer reads
     #: as the KERNEL_IMAGE default -- the behaviour before classes existed.
     symbol_classes: dict[str, AddressClass] = field(default_factory=dict)
+    #: The virtual address width the winning link base implies, on an
+    #: architecture whose link bases differ by width. None where the
+    #: architecture pins one width, which is not the same as "unknown" -- see
+    #: `arch.base.KimageReading`. It belongs beside `kimage_vaddr`, which it
+    #: comes from; it sits here only because a defaulted field cannot precede
+    #: an undefaulted one, and every existing caller builds this by keyword.
+    va_bits: int | None = None
 
 
 class SymbolReportSink(Protocol):
@@ -124,6 +138,19 @@ def _classes_from_metadata(
     return classify_kallsyms_symbols(symbol_types, deshifted, arch)
 
 
+def _release_that_chose_the_base(kallsyms_metadata: Mapping[str, Any]) -> str | None:
+    """The kernel release the scan's link-base gate saw, if it saw one.
+
+    Read from the scan metadata rather than from the pipeline's final banner on
+    purpose: the release wanted here is the one that chose the base these
+    addresses are expressed in, and the pipeline may re-select the banner after
+    the scan. An empty or absent value answers None, which every architecture
+    reads as "no release information" rather than as an empty release.
+    """
+    release = kallsyms_metadata.get("base_kernel_version")
+    return release if isinstance(release, str) and release else None
+
+
 def deshift_and_report(
     symbols: Mapping[str, int],
     arch: ArchDefinition,
@@ -131,18 +158,20 @@ def deshift_and_report(
 ) -> DeshiftReport:
     """De-shift *symbols* and collect every fact worth reporting about it.
 
-    Reads the shift with a single `resolve_kaslr` call and keeps the link base
-    it returns, rather than computing the shift twice and discarding the base.
-    `reading is None` implies a shift of zero, so testing the reading alone is
-    exactly equivalent to the `kaslr_shift == 0 and ... is None` conjunction it
-    replaces.
+    Reads the shift with a single `resolve_kimage` call and keeps the link base
+    and implied address width it returns, rather than computing the shift twice
+    and discarding both. `reading is None` implies a shift of zero, so testing
+    the reading alone is exactly equivalent to the `kaslr_shift == 0 and ... is
+    None` conjunction it replaces.
 
     Anomalies are computed but deliberately not turned into warnings here. The
     caller decides, because one of the three paths runs a strictly stronger
     check further downstream and would otherwise report every anomaly twice.
     """
-    reading = arch.resolve_kaslr(symbols)
-    shift = 0 if reading is None else reading[0]
+    reading = arch.resolve_kimage(
+        symbols, kernel_version=_release_that_chose_the_base(kallsyms_metadata)
+    )
+    shift = 0 if reading is None else reading.kaslr_shift
     frame, strategy, warnings = base_provenance(kallsyms_metadata, shift)
     if reading is None:
         warnings += (UNDETERMINABLE_SHIFT_WARNING,)
@@ -156,13 +185,28 @@ def deshift_and_report(
     return DeshiftReport(
         symbols=deshifted,
         kaslr_shift=shift,
-        kimage_vaddr=None if reading is None else reading[1],
+        kimage_vaddr=None if reading is None else reading.kimage_vaddr,
+        va_bits=None if reading is None else reading.va_bits,
         base_frame=frame,
         base_strategy=strategy,
         warnings=warnings,
         anomalies=find_layout_anomalies(deshifted, arch, classes=symbol_classes),
         symbol_classes=symbol_classes,
     )
+
+
+def inferred_va_bits(metadata: Mapping[str, Any]) -> int | None:
+    """The width a de-shift inferred, read back out of a pipeline's metadata.
+
+    The pipeline's synthesis step runs a long way downstream of the de-shift
+    that produced this, in a different block of the same function, so it reads
+    the published fact rather than reaching for a `DeshiftReport` that may
+    never have been built on this path. An absent, null or non-integer value
+    answers None -- the same answer an architecture that infers no width gives,
+    which is what every consumer already handles.
+    """
+    value = metadata.get(KALLSYMS_VA_BITS_KEY)
+    return value if isinstance(value, int) else None
 
 
 def _capped(messages: tuple[str, ...], noun: str, limit: int) -> tuple[str, ...]:
@@ -223,6 +267,7 @@ def apply_report(
     sink.metadata["kallsyms_base_frame"] = report.base_frame
     sink.metadata["kallsyms_base_strategy"] = report.base_strategy
     sink.metadata["kallsyms_kimage_vaddr"] = report.kimage_vaddr
+    sink.metadata[KALLSYMS_VA_BITS_KEY] = report.va_bits
     sink.warnings.extend(report.warnings)
 
     if report_anomalies:

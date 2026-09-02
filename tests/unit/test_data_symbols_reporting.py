@@ -718,3 +718,66 @@ class TestSpecificRefusalSurvivesBackstop:
 
         assert refusals["swapper_pg_dir"] == specific
         assert "no step recorded why" not in refusals["swapper_pg_dir"]
+
+
+class TestVaBitsConflictReachesTheSink:
+    """A width the note and the link base disagree about must not stay private.
+
+    `VirtualTranslator.for_dump` prefers vmcoreinfo, which is right -- it is the
+    kernel's own statement, while the inferred width is a deduction from which
+    link base explains `_text`. But preferring one reading does not make the
+    other go away: one of the two is wrong, and which one changes the level
+    count and the whole linear map. The synthesis is where the translator is
+    built, so it is where the disagreement has to be said out loud.
+
+    The fixture is the shared x86_64 synthetic image, and its LA57 flag is the
+    cheapest published width available here. What is under test is the wiring,
+    not the widths: production x86_64 infers no width at all, because
+    `X86_64Arch` declares one link base and therefore reports
+    `KimageReading.va_bits is None`.
+    """
+
+    @staticmethod
+    def _synthesize(published_la57: int, inferred: int | None) -> list[str]:
+        dump, arch, init_task, btf_table = _synthetic_address_space()
+        sink: list[str] = []
+        synthesize_data_symbols(
+            dump,
+            arch,
+            init_task,
+            0,
+            btf_table,
+            warning_sink=sink,
+            vmcoreinfo=VMCoreinfoFacts(
+                osrelease="6.1.0-test",
+                kernel_offset=0,
+                symbols={},
+                numbers={"pgtable_l5_enabled": published_la57},
+                page_size=None,
+                cross_validated=True,
+                compared_symbols=1,
+            ),
+            inferred_va_bits=inferred,
+        )
+        return sink
+
+    def test_a_disagreement_is_reported(self) -> None:
+        warnings = self._synthesize(published_la57=0, inferred=57)
+        conflicts = [w for w in warnings if "VA_BITS conflict" in w]
+        assert len(conflicts) == 1
+        assert "48" in conflicts[0] and "57" in conflicts[0]
+
+    def test_agreement_says_nothing(self) -> None:
+        assert not [
+            w
+            for w in self._synthesize(published_la57=0, inferred=48)
+            if "VA_BITS conflict" in w
+        ]
+
+    def test_no_inference_says_nothing(self) -> None:
+        """The x86_64 production case: nothing infers a width, so nothing conflicts."""
+        assert not [
+            w
+            for w in self._synthesize(published_la57=1, inferred=None)
+            if "VA_BITS conflict" in w
+        ]

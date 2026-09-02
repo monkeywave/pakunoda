@@ -658,12 +658,12 @@ class TestForDumpResolvesTheWidthFirst:
             assert translator.va_bits is None
             assert translator.linear_map_base == 0xFFFF_8880_0000_0000
 
-    def test_aarch64_at_39_bits_declines_rather_than_answering(self) -> None:
-        """A published width this codebase has never measured buys no arithmetic.
+    def test_aarch64_at_39_bits_takes_the_39_bit_layout(self) -> None:
+        """A published 39 is now answered, and answered from *its own* constants.
 
-        All four ARM64 dumps publish `VA_BITS=48`, so nothing in the corpus
-        reaches this. A dump that did would previously have been handed the
-        48-bit `PAGE_OFFSET` and a number computed from the wrong layout.
+        The 48-bit `PAGE_OFFSET` is not merely a different number here, it is
+        outside the 39-bit linear map entirely: `0xffff000012345000` is not a
+        39-bit linear address at all, so it must not be translated as one.
         """
         translator = VirtualTranslator.for_dump(
             AARCH64,
@@ -673,9 +673,120 @@ class TestForDumpResolvesTheWidthFirst:
         )
 
         assert translator.va_bits == 39
+        assert translator.linear_map_base == 0xFFFF_FF80_0000_0000
+        assert translator.linear_map_window == (
+            0xFFFF_FF80_0000_0000,
+            0xFFFF_FFBF_FFFF_FFFF,
+        )
+        assert translator.regime(0xFFFF_FF80_1234_5000) is MapRegime.LINEAR
+        assert (
+            translator.translate(0xFFFF_FF80_1234_5000)
+            == 0x1234_5000 + ARM64_PHYS_OFFSET
+        )
+        assert translator.regime(0xFFFF_0000_1234_5000) is not MapRegime.LINEAR
+
+    def test_aarch64_at_an_unmodelled_width_still_declines(self) -> None:
+        """The table stays partial: 42 is a 64 KiB-granule layout, unmeasured."""
+        translator = VirtualTranslator.for_dump(
+            AARCH64,
+            image_delta=ARM64_KIMAGE_VOFFSET,
+            phys_offset=ARM64_PHYS_OFFSET,
+            vmcoreinfo=_Note(VA_BITS=42),
+        )
+
+        assert translator.va_bits == 42
         assert translator.linear_map_base is None
         assert translator.linear_map_window is None
         assert translator.translate(0xFFFF_0000_1234_5000) is None
+
+
+class TestTheInferredWidthFillsInForAMissingNote:
+    """Android GKI writes no vmcoreinfo, so the KASLR link base is the only source.
+
+    `CONFIG_KEXEC` and `CONFIG_CRASH_DUMP` are unset on a GKI build, so there is
+    no note to publish `NUMBER(VA_BITS)` -- the width is not merely missing on
+    such a dump, it is structurally absent. `DeshiftReport.va_bits` carries the
+    width the winning link base implied, and this is where it lands.
+    """
+
+    def test_an_inferred_width_is_used_when_the_note_says_nothing(self) -> None:
+        translator = VirtualTranslator.for_dump(
+            AARCH64, vmcoreinfo=None, inferred_va_bits=39
+        )
+
+        assert translator.va_bits == 39
+        assert translator.va_bits_conflict is None
+        assert translator.linear_map_base == 0xFFFF_FF80_0000_0000
+
+    def test_a_note_present_but_silent_still_leaves_room_for_the_inference(
+        self,
+    ) -> None:
+        """Silence in a note is not a statement, so it does not outrank anything."""
+        translator = VirtualTranslator.for_dump(
+            AARCH64, vmcoreinfo=_Note(), inferred_va_bits=39
+        )
+        assert translator.va_bits == 39
+
+    def test_vmcoreinfo_wins_when_both_agree(self) -> None:
+        translator = VirtualTranslator.for_dump(
+            AARCH64, vmcoreinfo=_Note(VA_BITS=48), inferred_va_bits=48
+        )
+        assert translator.va_bits == 48
+        assert translator.va_bits_conflict is None
+
+    def test_vmcoreinfo_wins_a_disagreement_and_the_disagreement_is_reported(
+        self,
+    ) -> None:
+        """The kernel's own statement beats a deduction -- but not silently.
+
+        On arm64 the inferred width is `VA_BITS_MIN`, which equals `VA_BITS` at
+        39 but not necessarily at 48, where a 52-bit kernel also answers 48. So
+        the deduction must never overrule the measurement. It must also not
+        vanish: one of the two readings is wrong, and which one changes the
+        level count and the whole linear map.
+        """
+        translator = VirtualTranslator.for_dump(
+            AARCH64, vmcoreinfo=_Note(VA_BITS=48), inferred_va_bits=39
+        )
+
+        assert translator.va_bits == 48
+        assert translator.va_bits_conflict == (48, 39)
+        warning = translator.va_bits_conflict_warning
+        assert warning is not None
+        assert "48" in warning and "39" in warning
+        assert translator.linear_map_base == 0xFFFF_0000_0000_0000
+
+    def test_no_conflict_means_no_warning(self) -> None:
+        assert VirtualTranslator(arch=AARCH64).va_bits_conflict_warning is None
+
+    def test_the_three_arm64_corpus_rows_are_untouched_by_the_inference(
+        self,
+    ) -> None:
+        """All three publish `NUMBER(VA_BITS)=48`, so the note decides regardless.
+
+        Parametrised over what the de-shift might have inferred *including*
+        None, because an inference that could move a corpus row's answer is the
+        regression this whole change has to avoid.
+        """
+        for inferred in (None, 48):
+            translator = VirtualTranslator.for_dump(
+                AARCH64,
+                image_delta=ARM64_KIMAGE_VOFFSET,
+                phys_offset=ARM64_PHYS_OFFSET,
+                vmcoreinfo=_Note(VA_BITS=48),
+                inferred_va_bits=inferred,
+            )
+            assert translator.va_bits == 48
+            assert translator.va_bits_conflict is None
+            assert translator.linear_map_base == 0xFFFF_0000_0000_0000
+            assert translator.translate(ARM64_INIT_TASK_VA) == ARM64_INIT_TASK_PHYS
+
+    def test_x86_64_infers_no_width_so_nothing_changes_there(self) -> None:
+        """`KimageReading.va_bits` is None on an architecture with one link base."""
+        assert AARCH64.resolve_kimage({"_text": 0xFFFF_8000_0800_0000}) is not None
+        reading = X86_64.resolve_kimage({"_stext": X86_64.default_stext})
+        assert reading is not None
+        assert reading.va_bits is None
 
 
 class TestTheResolvedWindowCannotGoStale:
