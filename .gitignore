@@ -305,3 +305,4 @@ experiments/plugin_coverage_results/*/
 # pakunoda artifacts
 vol3-sweep-*
 recovered_fs.tar.gz
+experiments/ground_truth/isf_cache.snapshot*
