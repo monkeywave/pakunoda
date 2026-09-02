@@ -45,7 +45,7 @@ Usage::
     python experiments/ground_truth_harness.py --force-extract # re-run the cascade
     python experiments/ground_truth_harness.py --only memory_vmem
 
-The corpus is the five validation images plus every ``*.lime`` in
+The corpus is the six validation images plus every ``*.lime`` in
 ``experiments/dumps/acquired``; the latter is discovered from disk because that
 directory is gitignored and ships via Zenodo.
 """
@@ -85,7 +85,14 @@ from pakunoda.core.constants import (  # noqa: E402
 #: everything taken from a fossil profile, which is an earlier run's and not
 #: this row's, and the symbol buckets wherever no profile was written at all.  A
 #: row that once carried ``exact``/``absent``/``agreement`` may carry none of them.
-SCHEMA_VERSION = "1.1.0"
+#:
+#: 1.2.0 changes what ``expected.cascade_should_decline`` means.  It used to be
+#: an assertion held only by the negative control; it is now also a pin on a
+#: known defect, and the new ``decline_is_a_defect`` key beside it (and inside
+#: ``negative_control``) says which of the two a row is.  A reader diffing a
+#: 1.1.0 artifact against this one must not take a ``true`` there for a claim
+#: that declining is correct without reading that key first.
+SCHEMA_VERSION = "1.2.0"
 
 #: Where the committed artifact lands.  Versioned in the repo on purpose: T0.3
 #: and every regression run after it diff against this file, and a scratchpad
@@ -133,10 +140,16 @@ GroundTruthKind = Literal["paired_isf", "system_map", "none"]
 class CorpusImage:
     """One image under test, with whatever ground truth exists for it.
 
-    ``expects_decline`` marks the negative control.  ``mem.raw`` is a Windows
-    capture with no Linux kernel in it, so the only correct behaviour is to
-    decline; success there would be the harness catching a false positive, which
-    is exactly what a negative control is for.
+    ``expects_decline`` records that this image is declined today.  On
+    ``mem.raw`` that is the negative control: a Windows capture with no Linux
+    kernel in it, where the only correct behaviour is to decline and success
+    would be the harness catching a false positive.  On ``pixel7_android16``
+    the same flag records the opposite kind of fact -- a decline the cascade
+    should not be producing -- which is what ``decline_is_a_defect`` exists to
+    keep apart.  A row with ``expects_decline`` set and
+    ``decline_is_a_defect`` unset is a negative control; a row with both set is
+    a defect pinned at its current behaviour, and its expectation is due to
+    flip to ``False`` when the defect is fixed.
     """
 
     image_id: str
@@ -150,6 +163,11 @@ class CorpusImage:
     #: Why types cannot be scored, when they cannot.  Stated in the artifact
     #: rather than left as a silent zero; see `TYPE_GT_ABSENT_REASON`.
     type_unmeasured_reason: str | None = None
+    #: Set only when ``expects_decline`` pins a defect rather than asserting a
+    #: negative control.  Carrying the reason in the row is what stops a reader
+    #: -- or a later regression diff -- from taking a green ``declined: true``
+    #: for a passing control when it is in fact a bug reproduced on schedule.
+    decline_is_a_defect: str | None = None
 
 
 #: The reason ``dump.mem`` has no type metrics.  Its only type ground truth is
@@ -194,13 +212,69 @@ ABSENT_ISF_REASON = (
 )
 
 
-def default_corpus(downloads: Path | None = None) -> tuple[CorpusImage, ...]:
-    """The five images T0.2 measures, with their ground truth.
+#: Where the Pixel 7 acquisition lives.  It is not under ``downloads`` and not
+#: under ``experiments/dumps/acquired`` -- it was captured with LEMON into a
+#: scratch checkout beside this repository -- so it gets a root of its own
+#: rather than being wedged into either.  Derived from `REPO_ROOT` instead of
+#: spelled absolutely: a sibling directory of the repository is a relationship
+#: that survives being cloned elsewhere, where ``/Users/<name>/...`` is not.
+#: Overridable through ``--pixel7-root`` for anyone who keeps it somewhere else.
+PIXEL7_ROOT = REPO_ROOT.parent / "pakunoda_spielwiese" / "dumps" / "pixel7"
+
+#: Why the Pixel 7 row is pinned to ``expects_decline=True`` while being the
+#: opposite of a negative control.  This image is a real ARM64 Linux kernel with
+#: BTF in it; declining is a bug, not a result.  Defect A27 is that
+#: ``AArch64Arch`` is fixed at ``VA_BITS=48`` and carries no 39-bit
+#: ``KIMAGE_VADDR`` candidate, so every absolute address this dump yields lands
+#: in a fabricated frame; A28 is that the cascade never selects aarch64 for it
+#: in the first place and falls back to x86_64.  The expectation recorded here
+#: is today's measured behaviour, kept so the fix is visible as a change in this
+#: artifact -- when A27 and A28 land it must flip to ``False``, and a run that
+#: still declines afterwards is a regression.
+PIXEL7_DECLINE_IS_A_DEFECT = (
+    "declining is defect A27 (AArch64Arch hardcodes VA_BITS=48 and has no "
+    "39-bit KIMAGE_VADDR candidate) compounded by A28 (the cascade selects "
+    "x86_64 for this image); this is a real ARM64 Linux kernel with BTF and "
+    "the cascade must eventually accept it. Flip expects_decline to False when "
+    "A27+A28 land."
+)
+
+#: Why the Pixel 7 row scores symbols against ``/proc/kallsyms`` rather than
+#: against the ``btf2json`` ISF sitting beside it.  Both are ground truth taken
+#: off the live device, but the kallsyms file is the raw one -- the ISF is
+#: another tool's reading of it, and of ``btf_symb`` -- so the row is scored
+#: against the source rather than against a peer reconstruction.  The ISF
+#: remains available at ``volatility-symbols/pixel7_profile.json`` if a later
+#: task wants type agreement, which a ``system_map`` row cannot give.
+PIXEL7_GROUND_TRUTH_NOTE = (
+    "ground truth is the device's own /proc/kallsyms, which carries symbol "
+    "addresses and no type layout at all (295,133 lines, of which 193,469 are "
+    "module symbols the cascade cannot be expected to emit, so the absent "
+    "bucket is floored well above zero by construction). A btf2json ISF built "
+    "from the same kallsyms plus the device's btf_symb sits beside it at "
+    "volatility-symbols/pixel7_profile.json; switching this row to paired_isf "
+    "would score types too, at the cost of scoring against another tool's "
+    "reading rather than against the raw source"
+)
+
+
+def default_corpus(
+    downloads: Path | None = None, pixel7_root: Path | None = None
+) -> tuple[CorpusImage, ...]:
+    """The six validation images, with their ground truth.
 
     Paths are taken from *downloads* so a test can point the corpus at a fixture
-    tree; nothing else in the harness knows where an image lives.
+    tree; nothing else in the harness knows where an image lives.  The Pixel 7
+    row is the one exception, because it is the one image not under that root;
+    it follows *pixel7_root* instead, defaulting to `PIXEL7_ROOT`.
+
+    A row whose files are absent is still a row.  ``run_cascade`` invokes the
+    cascade on the path it is given and records whatever exit code comes back,
+    so an operator without this dump gets a failed row rather than a harness
+    that will not start -- the same thing the other five already do.
     """
     home = downloads if downloads is not None else Path.home() / "Downloads"
+    pixel7 = pixel7_root if pixel7_root is not None else PIXEL7_ROOT
     extract = home / "temp_extract_dir 2"
     ulysses = extract / "Ulysses"
     debian_map = ulysses / "Debian5_26" / "boot" / "System.map-2.6.26-2-686"
@@ -254,6 +328,30 @@ def default_corpus(downloads: Path | None = None) -> tuple[CorpusImage, ...]:
             ground_truth_path=None,
             expects_decline=True,
             type_unmeasured_reason=TYPE_GT_NONE_REASON,
+        ),
+        # The only ARM64 image in the validation set, and the only Android one.
+        # It is here to make A27/A28 measurable: ``expects_decline`` below is
+        # today's behaviour, not the behaviour wanted -- see
+        # `PIXEL7_DECLINE_IS_A_DEFECT`.
+        CorpusImage(
+            image_id="pixel7_android16_6.1.134",
+            description=(
+                "Pixel 7, Android 16, 6.1.134-android14-11, aarch64, "
+                "VA_BITS=39, 3-level 4 KiB paging, BTF present, LiME"
+            ),
+            dump_path=pixel7 / "pixel7_android16_kernel6_1.lime",
+            ground_truth_kind="system_map",
+            # /proc/kallsyms, not a System.map: same
+            # ``<hex> <letter> <name>`` columns, plus a fourth ``[module]``
+            # column on module symbols that ``parse_system_map_line`` ignores
+            # by reading only the first three fields.  The ``system_map`` kind
+            # therefore consumes it unmodified.
+            ground_truth_path=pixel7 / "kallsyms",
+            expected_release="6.1.134-android14-11-g66e758f7d0c0-ab13748739",
+            expected_architecture="aarch64",
+            expects_decline=True,
+            decline_is_a_defect=PIXEL7_DECLINE_IS_A_DEFECT,
+            type_unmeasured_reason=PIXEL7_GROUND_TRUTH_NOTE,
         ),
     )
 
@@ -372,14 +470,16 @@ def acquired_corpus(root: Path | None = None) -> tuple[CorpusImage, ...]:
 
 
 def full_corpus(
-    downloads: Path | None = None, acquired_root: Path | None = None
+    downloads: Path | None = None,
+    acquired_root: Path | None = None,
+    pixel7_root: Path | None = None,
 ) -> tuple[CorpusImage, ...]:
     """The validation images followed by the acquired corpus, in artifact order.
 
-    Kept separate from `default_corpus` so the five ground-truth-rich validation
+    Kept separate from `default_corpus` so the six ground-truth-rich validation
     images stay callable on their own; the artifact records both.
     """
-    return default_corpus(downloads) + acquired_corpus(acquired_root)
+    return default_corpus(downloads, pixel7_root) + acquired_corpus(acquired_root)
 
 
 
@@ -1053,6 +1153,10 @@ def measure_image(
             "release": image.expected_release,
             "architecture": image.expected_architecture,
             "cascade_should_decline": image.expects_decline,
+            # Non-null turns the line above from an assertion into a pin: the
+            # decline is recorded because it happens, not because it is
+            # wanted.  See `CorpusImage.decline_is_a_defect`.
+            "decline_is_a_defect": image.decline_is_a_defect,
         },
         "run": {
             "exit_code": run.exit_code,
@@ -1226,6 +1330,10 @@ def _negative_control(
     stdout = run.stdout or {}
     declined = run.exit_code != 0 or stdout.get("success") is not True
     return {
+        # Read this first.  Null means the row is a genuine negative control and
+        # ``declined: true`` below is the wanted answer; non-null means the
+        # decline is a defect held still so its fix shows up as a diff here.
+        "decline_is_a_defect": image.decline_is_a_defect,
         "declined": declined,
         "exit_code": run.exit_code,
         "isf_written": run.isf_path is not None,
@@ -1377,13 +1485,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="directory of acquired *.lime dumps (default: experiments/dumps/acquired)",
     )
+    parser.add_argument(
+        "--pixel7-root",
+        type=Path,
+        default=None,
+        help=(
+            "directory holding the Pixel 7 LiME dump and its kallsyms "
+            "(default: ../pakunoda_spielwiese/dumps/pixel7)"
+        ),
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Measure every selected image, write the artifact, print the summary."""
     args = parse_args(argv)
-    every_image = full_corpus(args.downloads, args.acquired_root)
+    every_image = full_corpus(args.downloads, args.acquired_root, args.pixel7_root)
     corpus = every_image
     if args.only:
         wanted = set(args.only)

@@ -465,10 +465,10 @@ def test_render_table_handles_an_unmeasured_image() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_corpus_has_the_five_images_with_distinct_ids() -> None:
+def test_corpus_has_the_six_images_with_distinct_ids() -> None:
     corpus = default_corpus(Path("/nowhere"))
     ids = [i.image_id for i in corpus]
-    assert len(ids) == 5 == len(set(ids))
+    assert len(ids) == 6 == len(set(ids))
 
 
 def test_corpus_covers_all_three_ground_truth_kinds() -> None:
@@ -477,8 +477,40 @@ def test_corpus_covers_all_three_ground_truth_kinds() -> None:
 
 
 def test_exactly_one_image_is_a_negative_control() -> None:
+    """Two images are declined; only one of them is declined on purpose.
+
+    ``decline_is_a_defect`` is what separates them, so the negative control is
+    the row that expects a decline and carries no defect note.
+    """
     corpus = default_corpus(Path("/nowhere"))
-    assert [i.image_id for i in corpus if i.expects_decline] == ["mem_raw_windows"]
+    controls = [
+        i.image_id
+        for i in corpus
+        if i.expects_decline and i.decline_is_a_defect is None
+    ]
+    assert controls == ["mem_raw_windows"]
+
+
+def test_the_pixel7_decline_is_pinned_as_a_defect_not_asserted() -> None:
+    """A27/A28 must be readable off the row, or the flag reads as approval."""
+    pixel7 = {i.image_id: i for i in default_corpus(Path("/nowhere"))}[
+        "pixel7_android16_6.1.134"
+    ]
+    assert pixel7.expects_decline is True
+    assert pixel7.decline_is_a_defect is not None
+    assert "A27" in pixel7.decline_is_a_defect
+    assert pixel7.expected_architecture == "aarch64"
+
+
+def test_the_pixel7_row_follows_its_own_root() -> None:
+    """It is the one validation image that does not live under ``downloads``."""
+    pixel7 = {
+        i.image_id: i
+        for i in default_corpus(Path("/nowhere"), Path("/pixel7"))
+    }["pixel7_android16_6.1.134"]
+    assert str(pixel7.dump_path).startswith("/pixel7")
+    assert pixel7.ground_truth_path is not None
+    assert str(pixel7.ground_truth_path).startswith("/pixel7")
 
 
 def test_the_two_victoria_images_share_one_system_map() -> None:
@@ -490,8 +522,12 @@ def test_the_two_victoria_images_share_one_system_map() -> None:
 
 
 def test_corpus_paths_follow_the_downloads_root() -> None:
-    corpus = default_corpus(Path("/fixtures"))
-    assert all(str(i.dump_path).startswith("/fixtures") for i in corpus)
+    """Every image but the Pixel 7, which has a root of its own."""
+    corpus = default_corpus(Path("/fixtures"), Path("/pixel7"))
+    under_downloads = [
+        i for i in corpus if i.image_id != "pixel7_android16_6.1.134"
+    ]
+    assert all(str(i.dump_path).startswith("/fixtures") for i in under_downloads)
 
 
 def test_reuse_cache_is_the_default() -> None:
@@ -600,8 +636,8 @@ def test_a_missing_acquired_root_is_an_empty_corpus_not_an_error(tmp_path: Path)
 def test_full_corpus_is_the_validation_images_then_the_acquired_ones(tmp_path: Path) -> None:
     every = full_corpus(Path("/nowhere"), _acquired_tree(tmp_path))
     ids = [i.image_id for i in every]
-    assert ids[:5] == [i.image_id for i in default_corpus(Path("/nowhere"))]
-    assert len(ids) == 9 == len(set(ids))
+    assert ids[:6] == [i.image_id for i in default_corpus(Path("/nowhere"))]
+    assert len(ids) == 10 == len(set(ids))
 
 
 def test_acquired_ids_are_usable_as_cache_filenames(tmp_path: Path) -> None:
@@ -612,6 +648,10 @@ def test_acquired_ids_are_usable_as_cache_filenames(tmp_path: Path) -> None:
 
 def test_acquired_root_flag_is_parsed() -> None:
     assert parse_args(["--acquired-root", "/dumps"]).acquired_root == Path("/dumps")
+
+
+def test_pixel7_root_flag_is_parsed() -> None:
+    assert parse_args(["--pixel7-root", "/p7"]).pixel7_root == Path("/p7")
     assert parse_args([]).acquired_root is None
 
 
