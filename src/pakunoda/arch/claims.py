@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+from pakunoda.arch.btf_names import read_btf_name_arch
 from pakunoda.arch.detection import detect_arch_from_dump_header, read_banner_arch
 from pakunoda.arch.evidence import ArchClaim, ArchSupport, ClaimStrength
 from pakunoda.arch.kernel_config import read_kernel_config
@@ -65,6 +66,9 @@ UTSNAME_RUNG = "utsname"
 
 #: Rung name for the BTF-header byte-order probe.
 BTF_ORIENTATION_RUNG = "btf_orientation"
+
+#: Rung name for the arch-exclusive type names in a BTF string section.
+BTF_NAMES_RUNG = "btf_type_names"
 
 #: Rung name for the kallsyms ``token_index`` byte-order probe.
 TOKEN_INDEX_RUNG = "token_index"
@@ -113,6 +117,22 @@ _UNRECOGNISED_UTS_MACHINE = (
 _NO_ORIENTATION_WINDOW = (
     "no window was handed to the byte-order probe (the scanner located no "
     "region worth probing, so nothing was read rather than nothing was found)"
+)
+
+_NO_BTF_STRING_SECTION = (
+    "no BTF string section was handed to this rung (the scanner located no BTF "
+    "blob, or the cascade never escalated to one), so nothing was read rather "
+    "than nothing was found"
+)
+
+#: The last-resort prose for the BTF-names rung, and it should be unreachable:
+#: `read_btf_name_arch` gives every abstention a reason of its own, and
+#: `read_machine` gives every unrecognised token one. It exists so that a rung
+#: whose reader ever returned a bare None still names itself and says something,
+#: which is the one thing `ArchClaim` forbids omitting.
+_BTF_NAMES_ESTABLISHED_NOTHING = (
+    "the BTF type names established no architecture, and the reader gave no "
+    "reason"
 )
 
 
@@ -484,6 +504,111 @@ def claim_from_utsname(facts: UtsnameFacts | None) -> ArchClaim:
         pointer_size=reading.pointer_size,
         machine=reading.machine,
         evidence=_with_note(_utsname_evidence(facts, reading.machine), reading.note),
+    )
+
+
+def claim_from_btf_type_names(strings: bytes | None) -> ArchClaim:
+    """Read the arch-exclusive type names in a BTF string section as a claim.
+
+    STRONG, and the level's own definition nearly fits as written: "a structural
+    invariant only one ABI satisfies". A vmlinux BTF describes the types that
+    were compiled into *that* kernel, so ``arm64_ftr_reg`` appearing in it is
+    the compiler's record that ``arch/arm64/kernel/cpufeature.c`` was built, and
+    no x86-64 kernel can produce it. Measured on the two images
+    `btf_names` names: 656 aarch64-exclusive identifiers against 0 x86-64 ones
+    on the Pixel 7 capture, and 435 against 0 the other way on Ubuntu 6.5.0-41
+    x86_64. That is the same register as its sibling `claim_from_btf_orientation`,
+    which is STRONG on 108-against-0, and it sits at the same level for the same
+    reason: both read an invariant out of bytes the kernel emitted for another
+    purpose.
+
+    **Not DECISIVE, and the gap is provenance rather than confidence.** The two
+    DECISIVE rungs read a field whose only content is the answer -- an ELF
+    ``e_machine`` belongs to the container that was written, and
+    ``new_utsname.machine`` is written once by the build and cannot be rewritten
+    by a running system. A BTF blob has no such uniqueness argument. A dump can
+    hold more than one: a per-module ``.BTF`` split out of an out-of-tree
+    driver, an eBPF program's BTF loaded by userspace, a page-cache copy of a
+    ``vmlinux`` that is not the running kernel -- a container image's, or a
+    cross-built one on a developer's machine. This rung reads whichever section
+    it is handed and cannot prove the blob is the kernel it is booted into, and
+    the measured x86_64 image makes that concrete: its banner-local window holds
+    a 530-byte eBPF program BTF whose string section names no architecture at
+    all, next to the vmlinux BTF that names 435. So it ranks with
+    `claim_from_kernel_config`, which carries exactly the same exposure -- a
+    ``.config`` in the page cache need not be the running kernel's -- and below
+    the two rungs that can defend their uniqueness.
+
+    The conflict case is `btf_names`' to decide and not this constructor's: two
+    architectures both clearing the threshold publish nothing, so a mixture
+    reaches here as an abstention carrying both counts rather than as a claim.
+
+    *strings* is the BTF string section -- the ``str_len`` bytes at ``hdr_len +
+    str_off`` -- and None when no blob was located. Takes bytes rather than a
+    dump, the discipline `claim_from_kernel_config` states: locating and carving
+    the blob is a scanner's job.
+
+    **Escalation, not the cheap tier**, and that is measured rather than
+    assumed. On both corpus images the vmlinux BTF *header* falls inside the
+    8 MiB `base.ORIENTATION_RADIUS` window around the top-ranked banner, but its
+    string section does not: the section starts roughly 1.3 MB past the window's
+    far edge and covering it would need a radius of 11.46 MiB on the Pixel 7 and
+    11.39 MiB on ``memory.vmem``. The cheap tier therefore cannot feed this rung
+    today, and the only BTF strings inside that window on the x86_64 image
+    belong to the 530-byte eBPF blob, which names nothing. The section has to
+    come from the BTF scanner's own located blob.
+
+    One caveat the strength does not cover, stated because the reading cannot:
+    ``aarch64_be`` compiles the identical ``arch/arm64`` sources, so its BTF
+    names are indistinguishable from little-endian arm64's and
+    `machine.read_machine` resolves the token to the little-endian definition.
+    `machine.KNOWN_UNMODELLED_MACHINES` lists that port for exactly this reason.
+    The byte order published here is the definition's rather than a measurement,
+    and `claim_from_btf_orientation` reads the real one from header arithmetic
+    at the same strength -- so on such an image the two disagree and
+    `resolve_architecture` records the conflict instead of one quietly winning.
+    """
+    if strings is None:
+        return _silent(BTF_NAMES_RUNG, ClaimStrength.STRONG, _NO_BTF_STRING_SECTION)
+
+    reading = read_btf_name_arch(strings)
+    if reading.machine is None:
+        return _silent(
+            BTF_NAMES_RUNG, ClaimStrength.STRONG, reading.note or _BTF_NAMES_ESTABLISHED_NOTHING
+        )
+
+    # `read_machine` makes the one decision this module deliberately does not:
+    # whether the named port has an `ArchDefinition` in this build, or must be
+    # declined *by name*. Every token `btf_names` can publish is either in the
+    # registry or in `KNOWN_UNMODELLED_MACHINES`, so the reading below always
+    # establishes something -- but the test is written out rather than assumed,
+    # for `claim_from_utsname`'s reason: a sixth architecture added to the token
+    # table with no machine entry must abstain here, not publish an empty claim.
+    machine_reading = read_machine(reading.machine)
+    established_nothing = not any(
+        (
+            machine_reading.arch,
+            machine_reading.endianness,
+            machine_reading.pointer_size,
+            machine_reading.support is ArchSupport.UNIMPLEMENTED,
+        )
+    )
+    if established_nothing:
+        return _silent(
+            BTF_NAMES_RUNG,
+            ClaimStrength.STRONG,
+            machine_reading.note or _BTF_NAMES_ESTABLISHED_NOTHING,
+        )
+
+    return ArchClaim(
+        rung=BTF_NAMES_RUNG,
+        strength=ClaimStrength.STRONG,
+        support=machine_reading.support,
+        arch=machine_reading.arch,
+        endianness=machine_reading.endianness,
+        pointer_size=machine_reading.pointer_size,
+        machine=machine_reading.machine,
+        evidence=_with_note(reading.evidence, machine_reading.note),
     )
 
 
