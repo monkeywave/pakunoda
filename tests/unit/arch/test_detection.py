@@ -10,10 +10,16 @@ import pytest
 
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.detection import (
+    RELEASE_FLAVOUR_ARCHITECTURES,
+    _BANNER_RULES,
+    _BannerFacts,
+    _BannerRule,
+    _first_reading,
     _has_x86_32_target_triple,
     _is_debian_x86_32_release,
     _is_x86_32_release,
     _mentions_x86_32_token,
+    _release_flavour_arch,
     detect_android_gki,
     detect_arch_from_banner,
     detect_arch_from_dump_header,
@@ -30,6 +36,11 @@ from pakunoda.arch.registry import (
     MIPS64BE,
     X86_32,
     X86_64,
+    get_arch,
+)
+from tests.unit.arch.banners import (
+    CROSS_BUILT_GENERIC_ON_AMD64_BANNER,
+    CROSS_BUILT_I386_ON_AMD64_BANNER,
 )
 
 
@@ -79,7 +90,12 @@ class TestDetectArchFromBanner:
         banner = "Linux version 6.1.0 (gcc) x86-64"
         assert detect_arch_from_banner(banner) is X86_64
 
-    def test_amd64_keyword(self) -> None:
+    def test_amd64_release_flavour(self) -> None:
+        """``cloud-amd64`` is a release flavour, so the anchored rule reads it.
+
+        Named for the flavour and not for the ``amd64`` substring rule, which
+        never runs on this banner: the release names the architecture outright.
+        """
         banner = (
             "Linux version 5.10.0-39-cloud-amd64 "
             "(debian-kernel@lists.debian.org)"
@@ -99,7 +115,7 @@ class TestDetectArchFromBanner:
         assert detect_arch_from_banner(banner) is AARCH64
 
     def test_aarch64_wins_over_amd64(self) -> None:
-        """When both aarch64 and amd64 appear, aarch64 wins (checked first)."""
+        """When both aarch64 and amd64 appear, aarch64 wins: it is anchored."""
         banner = (
             "Linux version 6.8.0-106-generic (buildd@bos03-amd64-013) "
             "(aarch64-linux-gnu-gcc-13) #106-Ubuntu"
@@ -160,7 +176,7 @@ class TestDetectArchFromBanner:
         assert detect_arch_from_banner(banner) is None
 
     def test_i686_host_with_debian_flavour_release_still_x86_32(self) -> None:
-        """A noisy hostname must not suppress V-1a's anchored release rule."""
+        """A noisy hostname must not suppress the anchored release rule."""
         banner = (
             "Linux version 2.6.26-2-686 (Debian 2.6.26-26lenny1) "
             "(dannf@i686-builder-03) (gcc version 4.1.3) #1 SMP"
@@ -168,7 +184,13 @@ class TestDetectArchFromBanner:
         assert detect_arch_from_banner(banner) is X86_32
 
     def test_i686_host_on_x86_64_kernel_still_x86_64(self) -> None:
-        """The 64-bit checks keep precedence over every 32-bit rule."""
+        """An anchored 64-bit triple outranks a 32-bit token in a hostname.
+
+        Both are anchored rules and ``x86_64`` is the more specific, so it is
+        tried first.  This is specificity within the anchored class, not a
+        blanket precedence of 64-bit rules: an anchored 32-bit rule beats the
+        unanchored ``amd64`` one, which is what A14 fixed.
+        """
         banner = (
             "Linux version 6.5.0-41-generic (buildd@i686-builder-03) "
             "(x86_64-linux-gnu-gcc-12) #41-Ubuntu SMP"
@@ -209,7 +231,13 @@ class TestDetectArchFromBanner:
         assert detect_arch_from_banner(banner) is X86_64
 
     def test_686_in_gcc_version_is_not_x86_32(self) -> None:
-        """A '686' inside a version string must not reach the Debian rule."""
+        """A '686' inside a version string is in no position that anchors.
+
+        It is not a release component, so `release-flavour` cannot see it.  The
+        x86-64 answer here comes from the unanchored ``amd64`` build host and is
+        marked WEAK accordingly -- pinned in
+        `TestAnUnanchoredRuleIsMarkedUnanchored`.
+        """
         banner = (
             "Linux version 5.4.0-216-generic (buildd@lcy02-amd64-014) "
             "(gcc version 4.6.86 686) #236-Ubuntu SMP"
@@ -222,7 +250,12 @@ class TestDetectArchFromBanner:
         assert detect_arch_from_banner(banner) is None
 
     def test_debian_amd64_release_still_x86_64(self) -> None:
-        """The amd64 check keeps precedence over the 32-bit flavour rule."""
+        """An amd64 flavour is read by the same anchored rule as a 686 one.
+
+        The answer is unchanged, but the route is not.  ``amd64`` occupies a
+        whole release component here, so the anchored `release-flavour` rule
+        reaches it and the unanchored substring never gets a turn.
+        """
         banner = (
             "Linux version 3.16.0-4-amd64 (debian-kernel@lists.debian.org) "
             "(gcc version 4.8.4 (Debian 4.8.4-1)) #1 SMP Debian 3.16.7"
@@ -230,7 +263,7 @@ class TestDetectArchFromBanner:
         assert detect_arch_from_banner(banner) is X86_64
 
     def test_debian_arm64_release_still_aarch64(self) -> None:
-        """An arm64 flavour must not be dragged into the 32-bit branch."""
+        """An arm64 flavour must not be dragged into an IA-32 rule."""
         banner = (
             "Linux version 6.1.0-44-cloud-arm64 "
             "(debian-kernel@lists.debian.org) (gcc-12) #1 SMP Debian"
@@ -468,7 +501,22 @@ class TestExtractRelease:
 
 
 class TestIsDebianX8632Release:
-    """Test the Debian CPU-family flavour rule in isolation."""
+    """The superseded IA-32-only predicate, pinned as the narrower thing it is.
+
+    `_is_debian_x86_32_release` is no longer on any evaluation path: A19
+    replaced it with `_release_flavour_arch`, which reads every architecture a
+    release component can name rather than only Debian's 32-bit families.  The
+    function is retained pending the owner's approval to remove it, and these
+    tests describe *it* rather than the rule that ships.
+
+    Read `test_rejects_other_flavours` with that in mind.  It asserts that
+    ``3.16.0-4-amd64`` and ``6.1.0-44-cloud-arm64`` are not 32-bit flavours,
+    which is all this predicate was ever asked; the live rule reads both as
+    flavours and names x86-64 and AArch64 for them, asserted in
+    `TestTheReleaseFlavourNamesEveryArchitectureAndNotOnlyIA32`.  The two are
+    not in conflict -- they are two questions -- but nothing here should be
+    read as a statement about what the reader currently does.
+    """
 
     @pytest.mark.parametrize(
         "release",
@@ -484,6 +532,7 @@ class TestIsDebianX8632Release:
          "5.14.0-427.el9.x86_64", "6.8.5-301.fc40.aarch64", "686", ""],
     )
     def test_rejects_other_flavours(self, release: str) -> None:
+        """Not "these name no architecture" -- only "these are not IA-32"."""
         assert _is_debian_x86_32_release(release) is False
 
 
@@ -577,14 +626,10 @@ DEBIAN_LENNY_I386_BANNER = (
     "#1 SMP Thu Nov 25 01:53:57 UTC 2010"
 )
 
-#: A 32-bit kernel whose build host is an amd64 machine.  Constructed rather
-#: than quoted: no image in the corpus is cross-built, which is exactly why the
-#: WEAK marking cannot be validated by a corpus pass.
-CROSS_BUILT_I386_ON_AMD64_BANNER = (
-    "Linux version 3.16.0-4-686-pae (debian-kernel@lists.debian.org) "
-    "(gcc version 4.8.4 (Debian 4.8.4-1)) "
-    "#1 SMP Debian 3.16.7-ckt25-2 (2016-04-08) buildd@x86-csail-01-amd64"
-)
+
+# The two cross-built banners this module pins the *reading* of, and
+# `test_claims` pins the *claim* of, are defined once in `banners` and imported
+# at the top of this file.  Their provenance lives there.
 
 
 class TestAnAnchoredRuleReportsItsProvenance:
@@ -608,7 +653,13 @@ class TestAnAnchoredRuleReportsItsProvenance:
                 X86_32,
                 "x86_32-release-component",
             ),
-            (DEBIAN_LENNY_I386_BANNER, X86_32, "debian-x86_32-flavour"),
+            (DEBIAN_LENNY_I386_BANNER, X86_32, "release-flavour"),
+            (
+                "Linux version 6.1.0-44-cloud-amd64 (debian-kernel@lists.debian.org) "
+                "(gcc-12 (Debian 12.2.0-14)) #1 SMP PREEMPT_DYNAMIC Debian 6.1.129-1",
+                X86_64,
+                "release-flavour",
+            ),
         ],
     )
     def test_names_the_arch_and_marks_itself_anchored(
@@ -629,12 +680,7 @@ class TestAnUnanchoredRuleIsMarkedUnanchored:
     @pytest.mark.parametrize(
         ("banner", "arch", "rule"),
         [
-            (
-                "Linux version 5.10.0-39-cloud-amd64 (debian-kernel@lists.debian.org) "
-                "(gcc-10) #1 SMP Debian 5.10.216-1",
-                X86_64,
-                "amd64",
-            ),
+            (CROSS_BUILT_GENERIC_ON_AMD64_BANNER, X86_64, "amd64"),
             ("Linux version 5.10.0 (arm-linux-gnueabihf-gcc)", ARM32, "arm-substring"),
             ("Linux version 4.14.0 (mips-linux-gnu-gcc)", MIPS32, "mips-substring"),
             (
@@ -653,26 +699,114 @@ class TestAnUnanchoredRuleIsMarkedUnanchored:
         assert reading.rule == rule
 
     def test_carries_a_note_saying_how_the_rule_is_known_to_fail(self) -> None:
-        reading = read_banner_arch(CROSS_BUILT_I386_ON_AMD64_BANNER)
+        reading = read_banner_arch(CROSS_BUILT_GENERIC_ON_AMD64_BANNER)
         assert reading.note is not None
         assert "amd64" in reading.note
 
 
-class TestACrossBuiltKernelIsAnsweredWeakly:
-    """The case the split exists for, and the one no corpus image covers."""
+class TestACrossBuiltKernelIsAnsweredFromItsReleaseAndNotItsBuildHost:
+    """The case the anchored-first evaluation exists for (defect A14).
 
-    def test_the_amd64_build_host_answers_for_a_32_bit_kernel(self) -> None:
-        """The answer is wrong; only the marking lets the cascade catch it."""
+    A 32-bit Debian kernel compiled on an ``amd64`` machine carries both an
+    anchored flavour in its release and an unanchored package-arch token in its
+    build host.  Whichever runs first decides the answer, and only one of the
+    two is about the kernel.
+    """
+
+    def test_the_release_flavour_wins_over_the_amd64_build_host(self) -> None:
+        """The anchored rule now runs first, so the answer is right, not weak."""
         reading = read_banner_arch(CROSS_BUILT_I386_ON_AMD64_BANNER)
+        assert reading.arch is X86_32
+        assert reading.rule == "release-flavour"
+        assert reading.anchored is True
+
+    def test_the_pae_variant_does_not_hide_the_flavour_behind_it(self) -> None:
+        """``3.16.0-4-686-pae`` ends in ``pae``; the flavour is one earlier."""
+        assert extract_release(CROSS_BUILT_I386_ON_AMD64_BANNER) == "3.16.0-4-686-pae"
+        assert read_banner_arch(CROSS_BUILT_I386_ON_AMD64_BANNER).arch is X86_32
+
+    def test_the_same_kernel_built_natively_reads_anchored(self) -> None:
+        """Without the amd64 host, the release flavour decides it the same way."""
+        reading = read_banner_arch(DEBIAN_LENNY_I386_BANNER)
+        assert reading.arch is X86_32
+        assert reading.anchored is True
+
+    def test_a_release_with_no_flavour_still_falls_to_the_build_host(self) -> None:
+        """Ubuntu's ``-generic`` anchors nothing, so the hazard survives there.
+
+        This is the residue A14 cannot remove: the banner offers no position
+        that means an architecture, so a weak answer marked weak is the most the
+        rung can honestly produce.
+        """
+        reading = read_banner_arch(CROSS_BUILT_GENERIC_ON_AMD64_BANNER)
         assert reading.arch is X86_64
         assert reading.rule == "amd64"
         assert reading.anchored is False
 
-    def test_the_same_kernel_built_natively_reads_anchored(self) -> None:
-        """Without the amd64 host, the release flavour decides it correctly."""
-        reading = read_banner_arch(DEBIAN_LENNY_I386_BANNER)
+
+class TestAPositionalRuleOutranksABareSubstringWithinTheAnchoredClass:
+    """A14's other half: ordering *inside* the anchored class.
+
+    Three rules in that class -- ``aarch64``, ``x86_64`` and ``mips64`` -- are
+    bare substring tests over the whole lowered banner, and are anchored only
+    because `_BannerRule.anchored` reads ``note is None``.  Ranked above the
+    genuinely positional rules they reproduced, one class up, the same defect
+    the ``amd64`` demotion fixed.  These are the two banners that were measured
+    on the old order: the first is corrected by the new one, the second is not,
+    and both are pinned so neither result can drift unnoticed.
+    """
+
+    #: A 32-bit Debian kernel whose *compiler* is an x86-64 cross-compiler.
+    #: ``x86_64-linux-gnu-gcc`` names the build machine's toolchain, never the
+    #: target; ``686-pae`` in the release names the target.
+    CROSS_COMPILED_686_BANNER = (
+        "Linux version 4.19.0-12-686-pae "
+        "(... x86_64-linux-gnu-gcc (Debian 8.3.0)) #1 SMP"
+    )
+
+    #: A 32-bit ARM kernel built on one of Debian's arm64 buildds.  ``armmp``
+    #: is not a flavour `RELEASE_FLAVOUR_ARCHITECTURES` names, so no positional
+    #: rule fires and the substring still decides.
+    ARM32_ON_ARM64_BUILDD_BANNER = (
+        "Linux version 6.1.0-13-armmp (...) buildd@bos03-arm64-021"
+    )
+
+    def test_the_release_flavour_outranks_an_x86_64_compiler_triple(self) -> None:
+        """Measured mis-read, now corrected: was ``(x86_64, True, 'x86_64')``."""
+        reading = read_banner_arch(self.CROSS_COMPILED_686_BANNER)
         assert reading.arch is X86_32
         assert reading.anchored is True
+        assert reading.rule == "release-flavour"
+
+    def test_an_arm64_build_host_still_answers_for_a_32_bit_arm_kernel(self) -> None:
+        """Measured mis-read the reorder does **not** reach, pinned as-is.
+
+        Nothing in the release anchors ARM32, so the ``aarch64`` substring rule
+        is the only one that fires and it is still nominally anchored.  Closing
+        this needs the scheduled follow-up that demotes the three substring
+        rules to the unanchored class, where the same answer survives as a weak
+        claim and escalates to a rung that opens the dump.  Asserting the wrong
+        answer deliberately is the point: when that lands, this test fails and
+        names exactly what changed.
+        """
+        reading = read_banner_arch(self.ARM32_ON_ARM64_BUILDD_BANNER)
+        assert reading.arch is AARCH64
+        assert reading.anchored is True
+        assert reading.rule == "aarch64"
+
+    def test_every_positional_rule_precedes_every_substring_rule(self) -> None:
+        """The property behind the fix, so a re-sort cannot silently undo it."""
+        substring_rules = {"aarch64", "x86_64", "mips64"}
+        anchored = [rule.name for rule in _BANNER_RULES if rule.anchored]
+        first_substring = min(
+            index for index, name in enumerate(anchored) if name in substring_rules
+        )
+        last_positional = max(
+            index
+            for index, name in enumerate(anchored)
+            if name not in substring_rules
+        )
+        assert last_positional < first_substring
 
 
 class TestAnUndecidableBannerDeclinesWithItsReason:
@@ -709,7 +843,291 @@ class TestResolvedTracksWhetherAnArchWasNamed:
 
     def test_is_true_even_when_the_naming_rule_was_unanchored(self) -> None:
         """Resolution and firmness are separate questions."""
-        assert read_banner_arch(CROSS_BUILT_I386_ON_AMD64_BANNER).resolved is True
+        assert read_banner_arch(CROSS_BUILT_GENERIC_ON_AMD64_BANNER).resolved is True
+
+
+class TestTheFlavourTableAgreesWithTheRegistry:
+    """The half of this vocabulary the registry also spells must not drift.
+
+    `RELEASE_FLAVOUR_ARCHITECTURES` is a Debian packaging vocabulary and the
+    registry is a free-form one, so they are deliberately different token sets:
+    the CPU families ``386``/``486``/``586``/``686`` are flavours and not
+    registry names, while ``x86``, ``arm`` and ``armhf`` are registry names
+    that must never be read as flavours.  Where the two *do* share a spelling
+    they have to name the same architecture, and prose cannot pin that.
+    """
+
+    def test_every_value_is_a_registry_singleton(self) -> None:
+        """Not merely equal to one -- the same object, so identity comparisons
+        elsewhere in the cascade hold.
+
+        The subset relation is asserted in both directions of emptiness.
+        ``values() <= known`` is vacuously true of an empty mapping, so a table
+        that had lost every entry -- and with it every anchored release-flavour
+        reading -- passed this test unchanged. The keys are therefore pinned as
+        well: the four Debian IA-32 families derived from
+        `DEBIAN_X86_32_FLAVOURS`, plus the two 64-bit flavours spelled here.
+        """
+        known = {X86_32, X86_64, AARCH64, ARM32, MIPS32, MIPS64}
+        assert set(RELEASE_FLAVOUR_ARCHITECTURES) == {
+            "386",
+            "486",
+            "586",
+            "686",
+            "amd64",
+            "arm64",
+        }
+        assert set(RELEASE_FLAVOUR_ARCHITECTURES.values()) == {X86_32, X86_64, AARCH64}
+        assert set(RELEASE_FLAVOUR_ARCHITECTURES.values()) <= known
+
+    @pytest.mark.parametrize("token", ["amd64", "arm64"])
+    def test_a_shared_spelling_resolves_the_same_way_in_both(
+        self, token: str
+    ) -> None:
+        assert RELEASE_FLAVOUR_ARCHITECTURES[token] is get_arch(token)
+
+    def test_the_table_cannot_be_mutated_after_import(self) -> None:
+        """An architecture lookup is not a monkeypatch surface."""
+        with pytest.raises(TypeError):
+            RELEASE_FLAVOUR_ARCHITECTURES["riscv64"] = X86_64  # type: ignore[index]
+
+
+class TestTheReleaseFlavourNamesEveryArchitectureAndNotOnlyIA32:
+    """The general form of the rule that used to know only Debian's ``686``."""
+
+    @pytest.mark.parametrize(
+        ("release", "arch"),
+        [
+            ("2.6.26-2-686", X86_32),
+            ("2.6.18-6-386", X86_32),
+            ("2.6.32-5-486", X86_32),
+            ("2.6.32-5-586", X86_32),
+            ("3.16.0-4-686-pae", X86_32),
+            ("3.2.0-4-686-bigmem", X86_32),
+            ("2.6.32-5-486-pae", X86_32),
+            ("3.16.0-4-amd64", X86_64),
+            ("6.1.0-28-amd64", X86_64),
+            ("5.10.0-39-cloud-amd64", X86_64),
+            ("4.19.0-27-rt-amd64", X86_64),
+            ("6.1.0-28-arm64", AARCH64),
+            ("6.1.0-44-cloud-arm64", AARCH64),
+        ],
+    )
+    def test_a_component_naming_an_architecture_names_it(
+        self, release: str, arch: ArchDefinition
+    ) -> None:
+        assert _release_flavour_arch(release) is arch
+
+    @pytest.mark.parametrize(
+        "release",
+        [
+            "5.15.0-173-generic",
+            "6.8.0-52-generic",
+            "4.15.0-213-generic",
+            "5.4.0-216-lowlatency",
+            "6.19.10-arch1-1",
+            "6.4.0-150600.23-default",
+            "6.19.12-1-default",
+            "6.11.4-301.fc41.x86_64",
+            "3.10.0-1062.el7.x86_64",
+            "5.14.0-427.el9.x86_64",
+            "6.8.5-301.fc40.aarch64",
+            "2.6.18-1.2798.fc6.i686",
+            "4.19.0-6-marvell",
+            "5.10.0-armmp-lpae",
+            "5.4.0",
+            "686",
+            "amd64",
+            "",
+        ],
+    )
+    def test_a_release_outside_the_convention_names_nothing(
+        self, release: str
+    ) -> None:
+        """Ubuntu, Arch, openSUSE and the RPM family must all fall through.
+
+        The RPM releases are dot-delimited and are decided elsewhere -- the
+        64-bit ones by the literal ``x86_64``/``aarch64`` rules, the Fedora
+        ``.i686`` one by `x86_32-release-component` -- so this rule seeing
+        nothing in them is what keeps their attribution unchanged.
+        """
+        assert _release_flavour_arch(release) is None
+
+    def test_the_version_itself_is_never_read_as_a_flavour(self) -> None:
+        """Only components after the version are candidates."""
+        assert _release_flavour_arch("686") is None
+        assert _release_flavour_arch("amd64") is None
+
+    def test_the_rightmost_component_wins_because_the_flavour_is_the_tail(
+        self,
+    ) -> None:
+        """A contrived release with two arch components resolves to the last.
+
+        Debian's own ABI numbers never collide with a flavour name, so this
+        cannot arise in practice; the scan direction is pinned anyway because it
+        is the tie-break the rule's reasoning depends on.
+        """
+        assert _release_flavour_arch("4.19.0-686-amd64") is X86_64
+
+    @pytest.mark.parametrize(
+        ("banner", "arch", "anchored", "rule"),
+        [
+            (
+                "Linux version 5.10.0-39-cloud-amd64 (debian-kernel@lists.debian.org) "
+                "(gcc-10 (Debian 10.2.1-6) 10.2.1) #1 SMP Debian 5.10.216-1",
+                X86_64,
+                True,
+                "release-flavour",
+            ),
+            (
+                "Linux version 4.19.0-27-rt-amd64 (debian-kernel@lists.debian.org) "
+                "(gcc 8.3.0 (Debian 8.3.0-6)) #1 SMP Debian 4.19.316-1",
+                X86_64,
+                True,
+                "release-flavour",
+            ),
+            (
+                "Linux version 5.15.0-173-generic (buildd@lcy02-amd64-034) "
+                "(gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0) #183-Ubuntu SMP",
+                X86_64,
+                False,
+                "amd64",
+            ),
+            (
+                "Linux version 6.19.10-arch1-1 (linux@archlinux) "
+                "(gcc (GCC) 15.2.1 20260209) #1 SMP PREEMPT_DYNAMIC",
+                None,
+                False,
+                None,
+            ),
+            (
+                "Linux version 6.4.0-150600.23-default (geeko@buildhost) "
+                "(gcc (SUSE Linux) 7.5.0) #1 SMP PREEMPT_DYNAMIC",
+                None,
+                False,
+                None,
+            ),
+            (CENTOS_7_BANNER, X86_64, True, "x86_64"),
+            (
+                "Linux version 6.11.4-301.fc41.x86_64 (mockbuild@9b6b614) "
+                "(gcc (GCC) 14.2.1 20240912) #1 SMP PREEMPT_DYNAMIC",
+                X86_64,
+                True,
+                "x86_64",
+            ),
+        ],
+    )
+    def test_whole_banners_land_where_the_flavour_rule_says_they_should(
+        self, banner: str, arch: ArchDefinition | None, anchored: bool, rule: str | None
+    ) -> None:
+        reading = read_banner_arch(banner)
+        assert reading.arch is arch
+        assert reading.anchored is anchored
+        assert reading.rule == rule
+
+
+#: A spread of banner shapes wide enough to sweep the ordering property against
+#: rather than checking it on a chosen one: both cross-build hazards, every
+#: anchored rule, every unanchored rule, the undecidable case, an unmodelled
+#: port and the empty string.  Not every banner in the file -- the distro
+#: release shapes at `TestTheReleaseFlavourNamesEveryArchitectureAndNotOnlyIA32`
+#: are parametrised there with their expected rule named, which is a stronger
+#: check than this sweep makes.
+ALL_SAMPLE_BANNERS = (
+    UBUNTU_X86_64_BANNER,
+    UBUNTU_AARCH64_BANNER,
+    CENTOS_7_BANNER,
+    DEBIAN_LENNY_I386_BANNER,
+    CROSS_BUILT_I386_ON_AMD64_BANNER,
+    CROSS_BUILT_GENERIC_ON_AMD64_BANNER,
+    "Linux version 5.4.0 (mips64-linux-gnu-gcc)",
+    "Linux version 4.14.0 (mips-linux-gnu-gcc)",
+    "Linux version 5.10.0 (arm-linux-gnueabihf-gcc)",
+    "Linux version 6.0.0 compiled for Intel 64-bit",
+    "Linux version 4.15.0-212-generic (buildd@i686-builder-03) #1",
+    "Linux version 6.1.0 (gcc) riscv64-linux-gnu",
+    "Linux version 6.1.0-44-cloud-arm64 (debian-kernel) (gcc-12) #1 SMP",
+    "Linux version 5.10.0-39-cloud-amd64 (debian-kernel) (gcc-10) #1 SMP",
+    "",
+)
+
+
+class TestAnchoredRulesAreEvaluatedBeforeUnanchoredOnes:
+    """Defect A14, expressed as the property rather than as one banner.
+
+    The guarantee has to come from how the table is *evaluated*, not from how it
+    happens to be sorted, because a rule added later inherits only the former.
+    """
+
+    def test_the_class_filter_holds_on_a_table_sorted_the_wrong_way_round(
+        self,
+    ) -> None:
+        """An unanchored rule placed first must still lose to an anchored one."""
+        wrong_way_round = tuple(
+            sorted(_BANNER_RULES, key=lambda rule: rule.anchored)
+        )
+        assert wrong_way_round[0].anchored is False
+        facts = _BannerFacts.of(CROSS_BUILT_I386_ON_AMD64_BANNER)
+        reading = _first_reading(wrong_way_round, facts, anchored=True)
+        assert reading is not None
+        assert reading.arch is X86_32
+        assert reading.anchored is True
+
+    def test_no_unanchored_rule_can_answer_the_anchored_pass(self) -> None:
+        """The filter is on the rule's own class, so the pass cannot leak."""
+        for banner in ALL_SAMPLE_BANNERS:
+            reading = _first_reading(
+                _BANNER_RULES, _BannerFacts.of(banner), anchored=True
+            )
+            assert reading is None or reading.anchored is True
+
+    def test_no_anchored_rule_can_answer_the_unanchored_pass(self) -> None:
+        for banner in ALL_SAMPLE_BANNERS:
+            reading = _first_reading(
+                _BANNER_RULES, _BannerFacts.of(banner), anchored=False
+            )
+            assert reading is None or reading.anchored is False
+
+    def test_a_rules_strength_is_derived_from_its_note_and_cannot_disagree(
+        self,
+    ) -> None:
+        """One field carries both, so an anchored rule with a caveat is
+        unrepresentable rather than merely discouraged."""
+        for rule in _BANNER_RULES:
+            assert rule.anchored is (rule.note is None)
+
+    @pytest.mark.parametrize(
+        ("anchored_fragment", "expected"),
+        [
+            ("aarch64-linux-gnu-gcc-13", AARCH64),
+            ("x86_64-linux-gnu-gcc-12", X86_64),
+            ("mips64-linux-gnu-gcc", MIPS64),
+            ("i686-linux-gnu-gcc-4.9", X86_32),
+        ],
+    )
+    def test_an_anchored_token_beats_an_amd64_build_host_in_the_same_banner(
+        self, anchored_fragment: str, expected: ArchDefinition
+    ) -> None:
+        """The concrete shape of the defect: both classes match, anchored wins."""
+        banner = (
+            f"Linux version 5.10.0-1 (buildd@lcy02-amd64-116) "
+            f"({anchored_fragment}) #1 SMP"
+        )
+        reading = read_banner_arch(banner)
+        assert reading.arch is expected
+        assert reading.anchored is True
+
+    def test_a_rule_added_to_the_table_inherits_the_ordering(self) -> None:
+        """Appended after every unanchored rule, an anchored rule still wins."""
+        appended = (
+            *_BANNER_RULES,
+            _BannerRule("late-anchored", lambda facts: MIPS32BE),
+        )
+        facts = _BannerFacts.of(CROSS_BUILT_GENERIC_ON_AMD64_BANNER)
+        reading = _first_reading(appended, facts, anchored=True)
+        assert reading is not None
+        assert reading.arch is MIPS32BE
+        assert reading.rule == "late-anchored"
 
 
 class TestDetectArchFromBannerStillAnswersExactlyAsTheReadingDoes:
@@ -723,6 +1141,7 @@ class TestDetectArchFromBannerStillAnswersExactlyAsTheReadingDoes:
             CENTOS_7_BANNER,
             DEBIAN_LENNY_I386_BANNER,
             CROSS_BUILT_I386_ON_AMD64_BANNER,
+            CROSS_BUILT_GENERIC_ON_AMD64_BANNER,
             "Linux version 5.4.0 (mips64-linux-gnu-gcc)",
             "Linux version 4.14.0 (mips-linux-gnu-gcc)",
             "Linux version 5.10.0 (arm-linux-gnueabihf-gcc)",

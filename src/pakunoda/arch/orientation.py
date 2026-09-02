@@ -107,12 +107,13 @@ from pakunoda.core.constants import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
 __all__ = [
     "BTF_HEADER_LAYOUT",
     "OrientationReading",
     "btf_magic_pattern",
+    "combine_orientation",
     "is_self_consistent_btf_header",
     "is_valid_token_index",
     "read_btf_orientation",
@@ -414,6 +415,84 @@ def _reading(
         )
     return OrientationReading(
         endianness=order, little=little, big=big, evidence=evidence
+    )
+
+
+#: What a combined reading reports when it was handed no window at all. A
+#: different finding from every window scoring zero, and the distinction is the
+#: one `claims._orientation_claim` already draws for a single window: this text
+#: sends an operator to the scanner that located no region, while the `absent`
+#: prose below sends them to another rung.
+_NO_WINDOW_PROBED = (
+    "no window was probed, so nothing was read rather than nothing was found "
+    "(the caller located no region worth handing to this probe)"
+)
+
+#: The other way a combined reading can hold nothing: windows were read, and
+#: none of them held a structure either order accepts. Both are `_reading`'s
+#: `absent` branch -- zero against zero -- and the note is what separates them.
+_NO_STRUCTURE_IN_ANY_WINDOW = (
+    "no window held a structure this probe could read under either byte order, "
+    "so the byte order must come from another rung"
+)
+
+
+def combine_orientation(readings: Sequence[OrientationReading]) -> OrientationReading:
+    """Sum little/big across windows and apply the separation rule to the totals.
+
+    **Sum the readings; never concatenate the windows.** The two are not
+    equivalent and the difference is measured: on
+    ``ubuntu-22.04-x86_5.15.0-173-generic``, summing per-window readings finds
+    **6** valid ``token_index`` tables where probing one concatenated buffer
+    finds **4**. The cause is parity, not a structure straddling a join.
+    Clipping a window to a physical range produces odd lengths -- 8,388,607
+    bytes in that run -- and `_token_index_candidates` keeps only offsets that
+    are even *within the buffer it is handed*, so one odd-length region flips
+    the parity of every region spliced after it and two real tables fell out on
+    ``pos % 2``. Concatenation also manufactures a join that exists in no
+    image, which is the same artefact `base.banner_local_regions` refuses to
+    create by splitting a span at a physical-range boundary.
+
+    The separation rule is applied **once, to the totals**, through `_reading`
+    -- the same helper the two single-window probes use, so exclusivity stays
+    defined in exactly one place. Applying it per window and voting would be a
+    different rule: a window that abstains 2/1 contributes to both totals here,
+    where a vote would discard it, and on the CentOS 7 image the window that
+    scores 50 tables in the *wrong* order is precisely the one a vote would let
+    win. Summing keeps the losing count visible, which is what makes the
+    combined reading abstain instead of answering backwards.
+
+    Every window's evidence fragments are preserved under a ``w<n>.`` prefix, so
+    a reader can see which window contributed which count and re-decide from
+    them. Per-window `note` text is not carried: a note explains why *one*
+    window established nothing, and the combined reading has its own answer to
+    that question over the whole set.
+
+    An empty sequence returns an abstaining reading with both counts zero and
+    `_NO_WINDOW_PROBED` as its note -- "nothing was read", which is a different
+    finding from "the windows held nothing", and never an exception: this
+    module's failure mode is silence. It reaches that through `_reading` like
+    every other outcome, rather than by an early return that would have to keep
+    an abstaining reading's shape in step with `_reading` by hand.
+    """
+    counts = {
+        Endianness.LITTLE: sum(reading.little for reading in readings),
+        Endianness.BIG: sum(reading.big for reading in readings),
+    }
+    evidence = [f"orientation.windows={len(readings)}"]
+    for index, reading in enumerate(readings):
+        evidence.extend(f"w{index}.{fragment}" for fragment in reading.evidence)
+
+    return _reading(
+        counts,
+        tuple(evidence),
+        ambiguous=(
+            "structures in these windows are self-consistent under both byte "
+            "orders once the counts are summed, so the exclusivity rule "
+            "establishes nothing; the per-window fragments say which window "
+            "contributed what"
+        ),
+        absent=_NO_WINDOW_PROBED if not readings else _NO_STRUCTURE_IN_ANY_WINDOW,
     )
 
 

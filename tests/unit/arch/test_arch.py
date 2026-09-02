@@ -694,7 +694,14 @@ class TestArchDetection:
         assert detect_arch_from_banner(banner) is None
 
     def test_detect_x86_64_from_debian_amd64_banner(self) -> None:
-        """Debian uses 'cloud-amd64' / 'amd64' in banners, never 'x86_64'."""
+        """Debian names the flavour in the release, never 'x86_64'.
+
+        ``cloud-amd64`` occupies whole release components, so this is read by
+        the anchored `release-flavour` rule.  Its Ubuntu sibling below carries
+        ``amd64`` only in a build host and is read by the unanchored rule --
+        the same two spellings, but two different rules and two different
+        strengths.
+        """
         banner = (
             "Linux version 5.10.0-39-cloud-amd64 "
             "(debian-kernel@lists.debian.org) (gcc-10 (Debian 10.2.1-6) "
@@ -716,7 +723,11 @@ class TestArchDetection:
         assert arch.name == "x86_64"
 
     def test_aarch64_wins_over_amd64_in_buildd_host(self) -> None:
-        """A banner built on an amd64 host for aarch64 must still detect aarch64."""
+        """A kernel built on an amd64 host for aarch64 still detects aarch64.
+
+        The two are not in competition: ``aarch64`` is anchored and ``amd64``
+        is not, so the build host is never consulted.
+        """
         banner = (
             "Linux version 6.8.0-106-generic (buildd@bos03-amd64-013) "
             "(aarch64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0) "

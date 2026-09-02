@@ -18,6 +18,7 @@ facts object and quotes that module's own abstention prose.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.detection import detect_arch_from_dump_header, read_banner_arch
@@ -26,13 +27,14 @@ from pakunoda.arch.kernel_config import read_kernel_config
 from pakunoda.arch.machine import read_machine
 from pakunoda.arch.mips import MIPS32Arch, MIPS64Arch
 from pakunoda.arch.orientation import (
+    combine_orientation,
     read_btf_orientation,
     read_token_index_orientation,
 )
 from pakunoda.core.memory_dump import ELFCoreFormat
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.arch.orientation import OrientationReading
@@ -112,6 +114,25 @@ _NO_ORIENTATION_WINDOW = (
     "no window was handed to the byte-order probe (the scanner located no "
     "region worth probing, so nothing was read rather than nothing was found)"
 )
+
+
+@dataclass(frozen=True)
+class HintAccounting:
+    """How many banner hints a caller acted on, out of how many it had.
+
+    One object rather than two optional integers, so the half-stated case is
+    unconstructible. A caller that passed only `used` would otherwise publish
+    ``orientation.hints=unstated`` and silently drop the number it did state --
+    which is the very cap-in-silence the fragment exists to prevent.
+    """
+
+    used: int
+    offered: int
+
+    def __str__(self) -> str:
+        """The fragment's value: ``used/offered``."""
+        return f"{self.used}/{self.offered}"
+
 
 _ORIENTATION_DID_NOT_SEPARATE = (
     "the byte-order probe read its window and neither order separated from the "
@@ -545,6 +566,70 @@ def claim_from_token_index_orientation(window: bytes | None) -> ArchClaim:
     )
 
 
+def claim_from_btf_orientation_windows(
+    windows: Sequence[bytes],
+    *,
+    hints: HintAccounting | None = None,
+) -> ArchClaim:
+    """`claim_from_btf_orientation` over several banner-local windows at once.
+
+    The same rung at the same strength, reading more than one neighbourhood.
+    Several windows exist because `base.banner_local_regions` splits a
+    +/-radius span at every physical-range boundary rather than clipping to the
+    union -- `MemoryDump.read` splices across such a gap in silence, so one
+    buffer spanning a join holds bytes that were never contiguous.
+
+    The windows are **summed, never concatenated**; `combine_orientation`
+    carries the measurement behind that and is the one place it is stated. The
+    same discipline applies here even though the BTF probe imposes no parity of
+    its own, since a rung whose combination rule depended on which probe it
+    wrapped would be a rule in two places.
+
+    *hints* is accounting, not policy. A later graduated escalation -- top-1
+    hint, then top-3, then all -- belongs to the caller that owns the hints;
+    this rung only records what it was actually given, because the project's
+    rule is that a cap is never silent. It defaults to None, which publishes
+    ``orientation.hints=unstated`` rather than a number nobody measured.
+    """
+    return _orientation_windows_claim(
+        BTF_ORIENTATION_RUNG,
+        ClaimStrength.STRONG,
+        windows,
+        read_btf_orientation,
+        hints,
+    )
+
+
+def claim_from_token_index_orientation_windows(
+    windows: Sequence[bytes],
+    *,
+    hints: HintAccounting | None = None,
+) -> ArchClaim:
+    """`claim_from_token_index_orientation` over several banner-local windows.
+
+    The rung this multi-window shape matters most for, because its probe is the
+    one with a parity assumption: ``token_index`` is a ``u16[256]`` and
+    ``orientation._token_index_candidates`` keeps only offsets that are even
+    *within the buffer it is handed*. Two consequences follow, and both are
+    somebody else's job rather than this rung's. `base.banner_local_regions`
+    aligns every window start, and `combine_orientation` sums the readings
+    rather than splicing them; each states the measurement that forced it.
+
+    Still WEAK, and combining does not raise it. Summing more windows raises
+    both counts, and this predicate's failure mode is that the wrong order also
+    counts -- see `claim_from_token_index_orientation` for that measurement.
+    More evidence for a predicate known to fire both ways is more of the same
+    evidence.
+    """
+    return _orientation_windows_claim(
+        TOKEN_INDEX_RUNG,
+        ClaimStrength.WEAK,
+        windows,
+        read_token_index_orientation,
+        hints,
+    )
+
+
 def _utsname_evidence(facts: UtsnameFacts, machine: str) -> tuple[str, ...]:
     """The counting argument behind a utsname claim, in auditable fragments.
 
@@ -618,6 +703,53 @@ def _orientation_claim(
         support=ArchSupport.UNKNOWN,
         endianness=reading.endianness,
         evidence=reading.evidence,
+    )
+
+
+def _orientation_windows_claim(
+    rung: str,
+    strength: ClaimStrength,
+    windows: Sequence[bytes],
+    probe: Callable[[bytes], OrientationReading],
+    hints: HintAccounting | None,
+) -> ArchClaim:
+    """Probe every window, combine the readings, publish what was read.
+
+    `_orientation_claim` is reused unchanged, so the two multi-window rungs and
+    the two single-window ones build their claims through one constructor and
+    take one decision about what silence means. The only thing added here is the
+    accounting, appended after that call rather than folded into the reading's
+    evidence -- deliberately, because `_silent` carries no evidence at all, and
+    the accounting is worth *most* on the branch where the probe established
+    nothing. "Three windows, 25 MB, one hint of four" is what tells an operator
+    whether to escalate; dropping it exactly when the rung fell silent would
+    hide the cap this project's rules forbid hiding.
+    """
+    reading = combine_orientation([probe(window) for window in windows])
+    claim = _orientation_claim(rung, strength, reading)
+    accounting = _window_accounting(windows, hints)
+    return replace(claim, evidence=claim.evidence + accounting)
+
+
+def _window_accounting(
+    windows: Sequence[bytes], hints: HintAccounting | None
+) -> tuple[str, ...]:
+    """How much was read and how much was offered, as auditable fragments.
+
+    The window count restates what `combine_orientation` already publishes as
+    ``orientation.windows``, and the redundancy is the point: that fragment
+    lives on the *reading*, and an abstaining claim keeps none of the reading's
+    evidence.
+
+    The hint fragment is emitted even when nothing was stated, spelled
+    ``unstated`` rather than omitted. An absent fragment reads as "no hints were
+    involved"; this one says "the rung was not told", which is the difference
+    between a caller that offered one hint and a caller that never counted.
+    """
+    return (
+        f"orientation.windows_probed={len(windows)}",
+        f"orientation.window_bytes={sum(len(window) for window in windows)}",
+        f"orientation.hints={hints if hints is not None else 'unstated'}",
     )
 
 

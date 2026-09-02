@@ -40,11 +40,14 @@ from pakunoda.arch.claims import (
     KERNEL_CONFIG_RUNG,
     TOKEN_INDEX_RUNG,
     UTSNAME_RUNG,
+    HintAccounting,
     claim_from_banner,
     claim_from_btf_orientation,
+    claim_from_btf_orientation_windows,
     claim_from_dump_header,
     claim_from_kernel_config,
     claim_from_token_index_orientation,
+    claim_from_token_index_orientation_windows,
     claim_from_utsname,
 )
 from pakunoda.arch.detection import BannerReading, read_banner_arch
@@ -57,7 +60,11 @@ from pakunoda.arch.evidence import (
 )
 from pakunoda.arch.kernel_config import parse_config_options
 from pakunoda.arch.machine import MachineReading, read_machine
-from pakunoda.arch.orientation import OrientationReading
+from pakunoda.arch.orientation import (
+    _NO_STRUCTURE_IN_ANY_WINDOW,
+    OrientationReading,
+    read_btf_orientation,
+)
 from pakunoda.arch.registry import (
     AARCH64,
     ARM32,
@@ -80,6 +87,10 @@ from tests.fixtures.generate_fixtures import (
     byteswapped_btf_header,
     probe_btf,
     probe_token_index,
+)
+from tests.unit.arch.banners import (
+    CROSS_BUILT_GENERIC_ON_AMD64_BANNER,
+    CROSS_BUILT_I386_ON_AMD64_BANNER,
 )
 
 if TYPE_CHECKING:
@@ -429,19 +440,22 @@ _AARCH64_BANNER = (
     "(gcc 13.2.0) #106-Ubuntu SMP Wed Sep 10 12:00:00 UTC 2025"
 )
 
-#: Anchored: an RPM-style release component naming the architecture outright.
+#: Anchored, though not by position: ``x86_64`` has only the one meaning, so the
+#: literal rule matches it wherever it appears and this banner carries it in the
+#: release and in the build host alike.
 _X86_64_BANNER = (
     "Linux version 5.14.0-427.el9.x86_64 (mockbuild@x86-64-01.build.eng) "
     "(gcc 11.4.1) #1 SMP PREEMPT_DYNAMIC Fri May 3 10:00:00 UTC 2024"
 )
 
-#: The case no corpus image can expose: a genuinely 32-bit Debian kernel whose
-#: *build host* is an amd64 machine.  `amd64` fires, the reading is unanchored,
-#: and the architecture it names is wrong.
-_CROSS_BUILT_686_BANNER = (
-    "Linux version 3.16.0-4-686-pae (debian-kernel@lists.debian.org) "
-    "(gcc-4.8) #1 SMP Debian 3.16.7 (2016-01-17) buildd@lcy02-amd64-116"
-)
+# The two cross-built banners are `banners.CROSS_BUILT_GENERIC_ON_AMD64_BANNER`
+# (whose *only* architecture token is its build host, so the rung must mark the
+# claim WEAK) and `banners.CROSS_BUILT_I386_ON_AMD64_BANNER` (where the release
+# anchors and the rung may answer MODERATE).  `test_detection` pins the readings
+# of the same two strings.  They used to be respelled here under private names,
+# with a comment in each file asserting the correspondence and nothing checking
+# it; they are imported at the top of this file now, so the correspondence is
+# the definition.
 
 #: An `i686` token in the one position that is not evidence -- a hostname.
 #: `read_banner_arch` declines here rather than letting the unanchored rules
@@ -465,6 +479,9 @@ class TestAnAnchoredBannerAnswerIsModerate:
         [
             (_AARCH64_BANNER, AARCH64),
             (_X86_64_BANNER, X86_64),
+            # The 32-bit anchored case is not a row here: it needs its own
+            # class, because what matters about it is *which* rule fired.  See
+            # `TestAReleaseFlavourOutranksAnAmd64BuildHost`.
         ],
     )
     def test_it_names_the_architecture_at_moderate(
@@ -489,6 +506,45 @@ class TestAnAnchoredBannerAnswerIsModerate:
         assert "banner.anchored=True" in claim.evidence
 
 
+class TestAReleaseFlavourOutranksAnAmd64BuildHost:
+    """The rung's side of defects A14 and A19, pinned at the claim.
+
+    This banner used to be answered ``x86_64`` WEAK: the unanchored ``amd64``
+    substring was evaluated ahead of the anchored Debian flavour rule, so the
+    build host decided a question the release had already settled.  Anchored
+    rules now run as a class before any unanchored one, and the flavour rule
+    reads every architecture a release component can name rather than only
+    Debian's IA-32 families -- so the claim is both right and firm.
+
+    What these tests pin is the outcome at the rung: drop the general flavour
+    rule and this banner falls straight back to ``amd64`` WEAK.  The structural
+    half -- that the class filter, and not the order of `_BANNER_RULES`, is
+    what keeps an unanchored rule from answering first -- is pinned in
+    `test_detection` against a table deliberately sorted the wrong way round.
+    """
+
+    def test_the_claim_names_the_kernel_and_not_the_machine_that_built_it(
+        self,
+    ) -> None:
+        """MODERATE rather than WEAK is the whole consequence of the fix: it is
+        what lets the cascade stop here instead of opening the dump."""
+        claim = claim_from_banner(CROSS_BUILT_I386_ON_AMD64_BANNER)
+        assert claim.arch is X86_32
+        assert claim.pointer_size == X86_32.pointer_size
+        assert claim.strength is ClaimStrength.MODERATE
+        assert "banner.anchored=True" in claim.evidence
+
+    def test_the_evidence_names_the_general_rule_and_not_a_debian_special_case(
+        self,
+    ) -> None:
+        """A19 widened the rule past ``686``; the rule name records that, and
+        the claim carries no note because an anchored rule has no known
+        misfire to disclose."""
+        claim = claim_from_banner(CROSS_BUILT_I386_ON_AMD64_BANNER)
+        assert "banner.rule=release-flavour" in claim.evidence
+        assert not any("build host" in fragment for fragment in claim.evidence)
+
+
 class TestAnUnanchoredBannerAnswerIsWeak:
     """The rung's whole reason for reporting provenance.
 
@@ -500,7 +556,7 @@ class TestAnUnanchoredBannerAnswerIsWeak:
     @pytest.mark.parametrize(
         ("banner", "expected"),
         [
-            (_CROSS_BUILT_686_BANNER, X86_64),
+            (CROSS_BUILT_GENERIC_ON_AMD64_BANNER, X86_64),
             (
                 "Linux version 3.2.0 (gcc arm-linux-gnueabi 4.6) #1 PREEMPT",
                 ARM32,
@@ -522,23 +578,25 @@ class TestAnUnanchoredBannerAnswerIsWeak:
         assert claim.arch is expected
         assert claim.strength is ClaimStrength.WEAK
 
-    def test_the_cross_built_kernel_is_named_wrongly_and_that_is_the_point(
+    def test_a_build_host_is_not_evidence_of_the_target_so_this_stays_weak(
         self,
     ) -> None:
-        """`3.16.0-4-686-pae` is a 32-bit kernel; the rung answers x86_64.
+        """``amd64`` names the machine that compiled the kernel, not the kernel.
 
-        The banner is read by specificity and `amd64` is tested before the
-        Debian flavour rule, so the anchored rule that would have said x86_32
-        never runs.  WEAK is what keeps the cascade from acting on it.
+        Every anchored rule runs before this one and none can reach this
+        banner: an Ubuntu release names no flavour, so the build host is the
+        only architecture token present.  The rung answers rather than
+        abstaining -- a lead is worth having -- but WEAK is what stops the
+        cascade from acting on a token about the wrong machine.
         """
-        claim = claim_from_banner(_CROSS_BUILT_686_BANNER)
+        claim = claim_from_banner(CROSS_BUILT_GENERIC_ON_AMD64_BANNER)
         assert claim.arch is X86_64
         assert claim.strength is ClaimStrength.WEAK
 
     def test_the_way_the_rule_fails_survives_into_the_evidence(self) -> None:
         """`abstention` is unavailable on a claim that speaks, so the reading's
         note is the only place recording how this rule is known to misfire."""
-        claim = claim_from_banner(_CROSS_BUILT_686_BANNER)
+        claim = claim_from_banner(CROSS_BUILT_GENERIC_ON_AMD64_BANNER)
         assert any("build host" in fragment for fragment in claim.evidence)
         assert "banner.anchored=False" in claim.evidence
 
@@ -1238,15 +1296,21 @@ class TestTheMachineFieldIsAUnameSpellingAndNeverAComparisonKey:
 class TestTheCascadeCombinesTheseRungs:
     """One test per shape the four new rungs make possible together."""
 
-    def test_a_weak_only_winner_escalates(self) -> None:
+    def test_a_weak_only_winner_escalates_because_the_banner_cannot_settle_it(
+        self,
+    ) -> None:
         """The first live exercise of `needs_escalation`'s WEAK-only branch.
 
-        The cross-built banner is the only rung naming an architecture and it
-        names the wrong one, so the cascade resolves and must still go on to a
-        rung that opens the dump.
+        A build-host-only banner is the case no reading of the banner can fix.
+        A kernel built for a target other than its build host carries bytes
+        indistinguishable from a native build of that host's architecture, so
+        the rung that names x86-64 here is right about the machine and unable
+        to be either right or wrong about the kernel.  It resolves, because a
+        lead is worth having, and it must still escalate to a rung that opens
+        the dump -- which is what the expensive tier is for.
         """
         verdict = resolve_architecture([
-            claim_from_banner(_CROSS_BUILT_686_BANNER),
+            claim_from_banner(CROSS_BUILT_GENERIC_ON_AMD64_BANNER),
             claim_from_btf_orientation(None),
         ])
         assert verdict.resolved
@@ -1357,3 +1421,193 @@ class TestTheCascadeCombinesTheseRungs:
         assert not verdict.resolved
         assert verdict.pointer_size == 8
         assert needs_escalation(verdict)
+
+
+class TestTheMultiWindowOrientationRungsReadEveryWindowTheyAreGiven:
+    """Several windows exist because a physical-range gap splits one.
+
+    `base.banner_local_regions` refuses to build a window across such a gap --
+    `MemoryDump.read` splices over it in silence -- so the cheap tier hands
+    these rungs a list rather than a buffer. The rung and its strength do not
+    change; what changes is that the counts are summed and that the claim says
+    how much was read.
+    """
+
+    def test_two_windows_speak_together_at_the_same_strength(self) -> None:
+        claim = claim_from_btf_orientation_windows(
+            [PROBE_FILLER + probe_btf(), PROBE_FILLER + probe_btf()]
+        )
+
+        assert claim.speaks
+        assert claim.rung == BTF_ORIENTATION_RUNG
+        assert claim.strength is ClaimStrength.STRONG
+        assert claim.endianness is Endianness.LITTLE
+        assert claim.arch is None
+        assert claim.pointer_size is None
+
+    def test_windows_disagreeing_abstain_rather_than_voting(self) -> None:
+        """A 1-against-1 *disagreement* reaching the rung, not two silent windows.
+
+        ``not speaks``, ``abstention is not None`` and ``endianness is None``
+        are all satisfied by two windows holding no BTF whatsoever -- a
+        0-against-0 reading in which the exclusivity rule never ran. So the
+        per-window counts are asserted before the claim is built, and the
+        abstention is pinned to the ambiguity prose rather than merely to being
+        non-None. Those two facts are what separate a declined disagreement
+        from silence, and this test's name promises the former.
+        """
+        windows = [
+            PROBE_FILLER + probe_btf(),
+            PROBE_FILLER + byteswapped_btf_header(probe_btf()),
+        ]
+        reads_little, reads_big = (read_btf_orientation(window) for window in windows)
+        assert (reads_little.little, reads_little.big) == (1, 0)
+        assert (reads_big.little, reads_big.big) == (0, 1)
+
+        claim = claim_from_btf_orientation_windows(windows)
+
+        assert not claim.speaks
+        assert claim.endianness is None
+        assert claim.abstention is not None
+        assert "self-consistent under both byte orders" in claim.abstention
+        assert "once the counts are summed" in claim.abstention
+        assert claim.abstention != _NO_STRUCTURE_IN_ANY_WINDOW
+
+    def test_windows_that_hold_nothing_are_a_different_silence(self) -> None:
+        """The finding the test above must not be mistaken for.
+
+        Two windows with no BTF in them also abstain, and the rung has to say
+        so in its own words: this one sends an operator to another rung, while
+        the ambiguity prose tells them the probe read structures and could not
+        separate the orders.
+        """
+        claim = claim_from_btf_orientation_windows([PROBE_FILLER, PROBE_FILLER])
+
+        assert not claim.speaks
+        assert claim.endianness is None
+        assert claim.abstention == _NO_STRUCTURE_IN_ANY_WINDOW
+
+    def test_no_window_at_all_abstains_saying_nothing_was_read(self) -> None:
+        claim = claim_from_btf_orientation_windows([])
+
+        assert not claim.speaks
+        assert claim.abstention is not None
+        # Not merely "no window": three different production strings open that
+        # way, and this rung must give the one meaning nothing was *read*.
+        assert "no window was probed" in claim.abstention
+
+    def test_the_token_index_wrapper_stays_weak(self) -> None:
+        """Summing more windows raises both counts. More evidence for a
+        predicate known to fire both ways is more of the same evidence."""
+        claim = claim_from_token_index_orientation_windows(
+            [
+                PROBE_FILLER + probe_token_index("<") + PROBE_FILLER,
+                PROBE_FILLER + probe_token_index("<") + PROBE_FILLER,
+            ]
+        )
+
+        assert claim.speaks
+        assert claim.rung == TOKEN_INDEX_RUNG
+        assert claim.strength is ClaimStrength.WEAK
+        assert claim.endianness is Endianness.LITTLE
+
+    def test_the_single_window_rungs_are_untouched(self) -> None:
+        """The multi-window shape is an addition, not a replacement.
+
+        `evidence` is compared too, not only the verdict fields: the tempting
+        unification is to make the single-window rung call the multi-window one
+        with a list of one, and what that would silently change is the evidence
+        -- three accounting fragments appended to every single-window claim.
+        """
+        window = PROBE_FILLER + probe_btf() + PROBE_FILLER
+        single = claim_from_btf_orientation(window)
+        multi = claim_from_btf_orientation_windows([window])
+
+        assert single.rung == multi.rung
+        assert single.strength is multi.strength
+        assert single.endianness is multi.endianness
+        assert "orientation.windows_probed=1" not in single.evidence
+
+    def test_the_two_silences_keep_their_own_prose(self) -> None:
+        """The other half of the same guard, on the abstaining branch.
+
+        A `None` window and an empty list are near-identical findings with
+        deliberately different operator-facing text, and that difference is
+        what a unification would erase.
+        """
+        single = claim_from_btf_orientation(None)
+        multi = claim_from_btf_orientation_windows([])
+
+        assert single.abstention is not None
+        assert multi.abstention is not None
+        assert single.abstention != multi.abstention
+
+
+class TestTheMultiWindowRungsPublishWhatTheyRead:
+    """No silent caps: a claim must say how much of the image it looked at.
+
+    A graduated top-1 -> top-3 -> all-hints escalation is the caller's policy,
+    and it arrives later. These fragments are what make its decision legible
+    when it does, which is why they are recorded even on the branch where the
+    probe established nothing.
+    """
+
+    def test_a_speaking_claim_reports_windows_and_bytes(self) -> None:
+        windows = [PROBE_FILLER + probe_btf(), PROBE_FILLER + probe_btf()]
+
+        claim = claim_from_btf_orientation_windows(windows)
+
+        assert "orientation.windows_probed=2" in claim.evidence
+        total = sum(len(window) for window in windows)
+        assert f"orientation.window_bytes={total}" in claim.evidence
+
+    def test_a_speaking_claim_keeps_the_per_window_counts_too(self) -> None:
+        claim = claim_from_btf_orientation_windows(
+            [PROBE_FILLER + probe_btf(), PROBE_FILLER]
+        )
+
+        assert any(f.startswith("w0.btf.") for f in claim.evidence)
+        assert any(f.startswith("w1.btf.") for f in claim.evidence)
+
+    def test_the_accounting_survives_an_abstention(self) -> None:
+        """`_silent` carries no evidence, and the accounting is worth most on
+        exactly that branch."""
+        claim = claim_from_btf_orientation_windows([PROBE_FILLER, PROBE_FILLER])
+
+        assert not claim.speaks
+        assert "orientation.windows_probed=2" in claim.evidence
+        assert f"orientation.window_bytes={2 * len(PROBE_FILLER)}" in claim.evidence
+
+    def test_hints_used_out_of_offered_is_recorded(self) -> None:
+        claim = claim_from_token_index_orientation_windows(
+            [PROBE_FILLER + probe_token_index("<")],
+            hints=HintAccounting(used=1, offered=4),
+        )
+
+        assert "orientation.hints=1/4" in claim.evidence
+
+    def test_a_half_stated_count_cannot_be_expressed(self) -> None:
+        """The pair is one object, so "used but not offered" has no spelling.
+
+        Two optional integers would have let a caller state `used` alone and be
+        answered ``unstated``, dropping the number it did state -- the silent
+        cap the fragment exists to prevent.
+        """
+        with pytest.raises(TypeError):
+            HintAccounting(used=1)  # type: ignore[call-arg]
+
+    def test_unstated_hints_are_said_rather_than_omitted(self) -> None:
+        """An absent fragment reads as "no hints were involved"; this one says
+        the rung was not told."""
+        claim = claim_from_btf_orientation_windows([PROBE_FILLER + probe_btf()])
+
+        assert "orientation.hints=unstated" in claim.evidence
+
+    def test_an_empty_window_list_still_accounts_for_itself(self) -> None:
+        claim = claim_from_btf_orientation_windows(
+            [], hints=HintAccounting(used=0, offered=3)
+        )
+
+        assert "orientation.windows_probed=0" in claim.evidence
+        assert "orientation.window_bytes=0" in claim.evidence
+        assert "orientation.hints=0/3" in claim.evidence

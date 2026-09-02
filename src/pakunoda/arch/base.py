@@ -18,6 +18,8 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.core.pagetable import PagingFormat
 
@@ -160,6 +162,154 @@ def physical_regions(dump: MemoryDump, description: str) -> list[ScanRegion]:
         ScanRegion(start=start, end=end, alignment=1, description=description)
         for start, end in dump.format.physical_ranges()
     ]
+
+
+#: Radius the banner-local orientation tier reads around each banner hit. Eight
+#: megabytes because the banner, the vmlinux BTF and the kallsyms tables are all
+#: emitted into ``.rodata`` and sit within a few megabytes of one another, and
+#: because a byte-order probe costs a sweep per order -- roughly 20 s per
+#: gigabyte for the ``token_index`` one -- so reading the whole image to answer
+#: a question the neighbourhood answers would spend the run's whole budget.
+ORIENTATION_RADIUS: int = 8 * 1024 * 1024
+
+#: What a banner-local window is for, carried on every region built from one so
+#: a region cannot be mistaken for a whole-image sweep further down.
+ORIENTATION_DESCRIPTION: str = "banner-local orientation window"
+
+
+def banner_local_regions(
+    dump: MemoryDump,
+    hints: Sequence[int],
+    radius: int = ORIENTATION_RADIUS,
+    *,
+    alignment: int = 8,
+) -> tuple[ScanRegion, ...]:
+    """Windows of *radius* bytes around each physical address in *hints*.
+
+    The cheap tier of the architecture cascade probes bytes near the banner
+    rather than the whole image. `ORIENTATION_RADIUS` is the default reach and
+    the constant carries that argument; the four properties below are what make
+    a window from this function safe to hand to `arch.orientation`, and each of
+    them is a measurement rather than tidiness.
+
+    **Starts are rounded up to *alignment*, and that is correctness.**
+    ``orientation._token_index_candidates`` keeps only *even* offsets, because a
+    ``token_index`` is a ``u16[256]`` and is 2-byte aligned in the image -- and
+    that parity is relative to the window it is handed, which is the one
+    assumption that module makes about its caller. Breaking it does not produce
+    silence. Shifting every window start by +1 on ``victoria-v8.memdump.img``
+    and ``victoria-v8.kcore.img`` scores ``little=0, big=1`` and publishes
+    `Endianness.BIG` for a little-endian i386 image, because image-odd offsets
+    are exactly where that image's phantom tables sit; +3 does the same, while
+    +2 and +4 give the correct 2/0 LITTLE. `ScanRegion` will not do this for a
+    caller: its ``__post_init__`` validates only ``start < end`` and
+    ``alignment >= 1``, and the `alignment` field filters *match* addresses
+    inside `MemoryDump.scan_pattern` rather than constraining `start`. Two is
+    the correctness minimum, and this function enforces it rather than merely
+    documenting it: an odd *alignment* leaves the rounding a no-op on odd starts
+    and publishes the inverted byte order above, so 1, 3, 5 and 7 are refused
+    alongside 0. The default of eight is headroom for a later probe that wants a
+    word. The alignment holds in the **physical** frame, which is
+    the frame `MemoryDump.read` addresses and the frame the kernel aligned
+    ``token_index`` in -- not the file frame, which a LiME segment header
+    offsets by an arbitrary amount.
+
+    **No region spans a gap between two physical ranges.** `MemoryDump.read`
+    splices across such a gap in silence: measured on the CentOS 7 LiME capture,
+    ``read(0x3fedf000, 0x2000)`` returns 8192 bytes and raises nothing, although
+    the second half physically lives at ``0x3ff00fe0`` and a 4 KiB hole was
+    elided on the way. Bytes read across a join are not physically contiguous,
+    so a structure "found" straddling one is an artefact of the splice. A
+    +/-*radius* span crossing a boundary is therefore split into one region per
+    range rather than clipped to their union.
+
+    **Clipped to ``physical_ranges``, not ``readable_ranges``**, for
+    `physical_regions`' reason and one of this tier's own. On
+    ``victoria-v8.kcore.img`` the vmalloc ``PT_LOAD`` maps the same kernel
+    ``.rodata`` under a second derived physical address, so a window reaching
+    both counts the same BTF header and the same ``token_index`` twice. It
+    inflates ``little`` only and so cannot flip an answer, but the counts *are*
+    what this cascade publishes as evidence, and a doubled count is a wrong
+    number in an audit trail.
+
+    **Overlapping and adjacent windows are merged**, after clipping and within
+    one range. Measured savings on the four Linux images of the validation set:
+    30 %, 0 %, 20 % and 23 %. Merging bounds redundancy and not cost -- how many
+    hints to offer is the caller's policy, and this function reads every one it
+    is given.
+
+    Regions come back in ascending physical order within each range, ranges in
+    the order the format reports them. An empty *hints*, a zero *radius*, or a
+    hint whose whole window falls outside every physical range all yield an
+    empty tuple: having nothing worth probing is a finding, not an error.
+    """
+    if alignment < 2 or alignment % 2:
+        raise ValueError(
+            "alignment must be an even number >= 2 so a window start keeps the "
+            "2-byte parity orientation's token_index sweep depends on, got "
+            f"{alignment}"
+        )
+    if radius < 0:
+        raise ValueError(f"radius must be >= 0, got {radius}")
+
+    regions: list[ScanRegion] = []
+    for range_start, range_end in dump.format.physical_ranges():
+        spans = _aligned_spans(
+            hints, radius, range_start, range_end, alignment=alignment
+        )
+        regions.extend(
+            ScanRegion(
+                start=start,
+                end=end,
+                alignment=alignment,
+                description=ORIENTATION_DESCRIPTION,
+            )
+            for start, end in _merge_spans(spans)
+        )
+    return tuple(regions)
+
+
+def _aligned_spans(
+    hints: Sequence[int],
+    radius: int,
+    range_start: int,
+    range_end: int,
+    *,
+    alignment: int,
+) -> list[tuple[int, int]]:
+    """Each hint's window, clipped to one physical range and aligned upward.
+
+    Rounding *up* rather than down is what keeps the span inside the range: a
+    downward round on a range whose own start is unaligned would place the first
+    byte before any byte the dump can serve.
+    """
+    spans: list[tuple[int, int]] = []
+    for hint in hints:
+        start = max(hint - radius, range_start)
+        end = min(hint + radius, range_end)
+        start += -start % alignment
+        if start < end:
+            spans.append((start, end))
+    return spans
+
+
+def _merge_spans(spans: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Overlapping and touching spans, collapsed into the fewest that cover them.
+
+    ``start <= previous_end`` rather than ``<``, so two windows that merely touch
+    become one region instead of two abutting ones -- probing the join twice
+    finds nothing new and costs a second pass. Every merged span begins at some
+    input span's start, so the alignment `_aligned_spans` established survives
+    the merge without being re-imposed.
+    """
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            previous_start, previous_end = merged[-1]
+            merged[-1] = (previous_start, max(previous_end, end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 class ArchDefinition(ABC):

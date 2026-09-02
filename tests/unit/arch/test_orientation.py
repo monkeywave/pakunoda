@@ -37,6 +37,7 @@ from pakunoda.arch.base import Endianness
 from pakunoda.arch.orientation import (
     OrientationReading,
     btf_magic_pattern,
+    combine_orientation,
     is_self_consistent_btf_header,
     is_valid_token_index,
     read_btf_orientation,
@@ -345,9 +346,20 @@ def _token_index_answer(
     return valid, len(values), values[:3], values[-1] if values else None
 
 
-#: A table whose second step is 60 bytes wide: inside every other bound, and
-#: rejected only by ``1 <= diff <= 48``.
-_STEP_TOO_WIDE = struct.pack("<256H", 0, 5, *(5 + 60 * index for index in range(1, 255)))
+#: A table rejected by the step bound and by nothing else: every entry rises by
+#: 4 except the one step into ``values[128]``, which rises by 60.
+#:
+#: The extra width has to be spent **once** rather than on every step, and that
+#: is the whole construction. The first version stepped by 60 throughout, which
+#: drove ``values[255]`` to 15,245 -- far over `_LAST_TOKEN_MAX` -- so the
+#: last-entry bound rejected it before the step loop ever ran, making it a second
+#: copy of ``last_entry_over_ceiling_le`` carrying a name that said otherwise.
+#: Here ``values[255]`` is 1077, inside ``200..4000``, and the step loop is the
+#: only clause left that can fire. `TestEachRejectionBranchIsReachedByItsOwnWindow`
+#: pins that rather than leaving it to this comment.
+_STEP_TOO_WIDE = struct.pack(
+    "<256H", 0, 5, *(5 + 4 * (i - 1) + (56 if i >= 128 else 0) for i in range(2, 256))
+)
 
 #: `probe_token_index`'s highest accepted first token, pushed one past it, so
 #: the sweep's ``1 <= values[1] <= 31`` is the only clause that fires.
@@ -385,9 +397,11 @@ _PRE_LIFT_WINDOWS: dict[str, tuple[bytes, str]] = {
 #: What `KallsymsScanner._is_valid_token_index_fast` answered **before** the
 #: predicate was lifted into `arch.orientation`, in `_token_index_answer`'s
 #: shape. Captured by running the pre-lift body -- taken read-only out of
-#: ``git show HEAD:src/pakunoda/scanners/kallsyms_scanner.py`` -- over each
-#: window above, and written out as literals so that the lift is pinned against
-#: what the scanner used to say rather than against a copy of itself.
+#: ``git show 49a3114^:src/pakunoda/scanners/kallsyms_scanner.py``, the commit
+#: before the lift -- over each window above, and written out as literals so
+#: that the lift is pinned against what the scanner used to say rather than
+#: against a copy of itself. The commit is named rather than spelled ``HEAD``
+#: because HEAD moves and this provenance must not.
 _PRE_LIFT_ANSWERS: dict[str, tuple[bool, int, list[int], int | None]] = {
     "le_table_read_le": (True, 256, [0, 5, 9], 1021),
     "le_table_read_be": (False, 256, [0, 1280, 2304], 64771),
@@ -399,7 +413,7 @@ _PRE_LIFT_ANSWERS: dict[str, tuple[bool, int, list[int], int | None]] = {
     "filler_be": (False, 256, [16705, 16705, 16705], 16705),
     "last_entry_over_ceiling_le": (False, 256, [0, 5, 9], 60000),
     "last_entry_over_ceiling_be": (False, 256, [0, 5, 9], 60000),
-    "step_too_wide_le": (False, 256, [0, 5, 65], 15245),
+    "step_too_wide_le": (False, 256, [0, 5, 9], 1077),
     "first_token_over_max_le": (False, 256, [0, 32, 35], 1047),
     "first_token_at_max_le": (True, 256, [0, 31, 35], 1047),
     "first_token_at_min_le": (True, 256, [0, 1, 5], 1017),
@@ -436,6 +450,37 @@ class TestTheScannerKeepsTheAnswersItHadBeforeTheLift:
         valid, values = is_valid_token_index(data, 0, endian)
 
         assert _token_index_answer(valid, values) == _PRE_LIFT_ANSWERS[case]
+
+
+class TestEachRejectionBranchIsReachedByItsOwnWindow:
+    """`_PRE_LIFT_WINDOWS` claims one window per rejection branch; check it.
+
+    A window that fails an *earlier* bound never reaches the branch it is named
+    for, and the recorded answer is then a duplicate of another row's under a
+    misleading label. That is what `_STEP_TOO_WIDE` used to be: stepping by 60
+    throughout put ``values[255]`` at 15,245, so ``200 <= values[255] <= 4000``
+    rejected it and the ``1 <= diff <= 48`` loop it was built for never ran.
+    """
+
+    def test_the_step_window_clears_every_bound_the_step_loop_follows(self) -> None:
+        values = list(struct.unpack("<256H", _STEP_TOO_WIDE))
+
+        assert values[0] == 0
+        assert 1 <= values[1] <= 31
+        assert 200 <= values[-1] <= 4000
+        steps = [values[i] - values[i - 1] for i in range(1, len(values))]
+        assert [step for step in steps if not 1 <= step <= 48] == [60]
+        assert not is_valid_token_index(_STEP_TOO_WIDE, 0, "<")[0]
+
+    def test_the_last_entry_window_is_rejected_before_the_step_loop(self) -> None:
+        """Its sibling branch, so the two rows are not the same rejection twice."""
+        window, endian = _PRE_LIFT_WINDOWS["last_entry_over_ceiling_le"]
+        values = list(struct.unpack(f"{endian}256H", window))
+
+        assert values[-1] > 4000
+        steps = [values[i] - values[i - 1] for i in range(1, len(values) - 1)]
+        assert all(1 <= step <= 48 for step in steps)
+        assert not is_valid_token_index(window, 0, endian)[0]
 
 
 class TestAnOrderThisModuleDoesNotRecogniseIsDeclined:
@@ -596,3 +641,166 @@ class TestTheSeparationRuleIsTheSameForBothProbes:
 
         with pytest.raises(AttributeError):
             reading.little = 1  # type: ignore[misc]
+
+
+class TestCombiningWindowsSumsRatherThanConcatenates:
+    """The one operation that must not be done the obvious way.
+
+    Splicing several windows into one buffer and probing that is wrong twice
+    over. It manufactures a join that exists in no image, and -- measured on
+    ``ubuntu-22.04-x86_5.15.0-173-generic`` -- it loses tables: 6 valid
+    ``token_index`` tables summed against 4 concatenated, because clipping a
+    window to a physical range produces odd lengths and one odd-length region
+    flips window parity for every region spliced after it. The last test in
+    this class reproduces that parity cascade with two windows.
+    """
+
+    def test_two_windows_each_scoring_one_little_establish_little(self) -> None:
+        readings = [
+            read_btf_orientation(PROBE_FILLER + probe_btf()),
+            read_btf_orientation(PROBE_FILLER + probe_btf()),
+        ]
+
+        combined = combine_orientation(readings)
+
+        assert combined.endianness is Endianness.LITTLE
+        assert (combined.little, combined.big) == (2, 0)
+
+    def test_one_window_each_way_abstains(self) -> None:
+        """The symmetric disagreement: 1 little against 1 big establishes nothing.
+
+        What this pins is the exclusivity rule surviving the combine at all --
+        two windows that each answered on their own produce a combined reading
+        that answers neither way. What it does **not** pin is summing against
+        voting: a per-window vote on one-against-one is a 1--1 tie and abstains
+        for its own reason, so both rules pass here. The asymmetric case below
+        is the one that separates them, and it carries that claim alone.
+        """
+        readings = [
+            read_btf_orientation(PROBE_FILLER + probe_btf()),
+            read_btf_orientation(PROBE_FILLER + byteswapped_btf_header(probe_btf())),
+        ]
+
+        combined = combine_orientation(readings)
+
+        assert combined.endianness is None
+        assert (combined.little, combined.big) == (1, 1)
+        assert combined.note is not None
+
+    def test_a_window_majority_cannot_outvote_the_totals(self) -> None:
+        """Summing against voting, on the one shape where they disagree.
+
+        Three windows: two holding a single byteswapped header apiece, one
+        holding two native ones. Per window the readings are BIG, BIG and
+        LITTLE, so a per-window vote returns BIG two-to-one -- a confident byte
+        order on evidence whose totals are 2 against 2 and favour neither.
+        Summing first reaches the tie and abstains, which is the module's rule
+        and the reason `combine_orientation` calls `_reading` once at the end
+        rather than per window.
+
+        This is the asymmetry the symmetric case above cannot supply: there,
+        sum and vote agree by accident. Here they answer differently, and the
+        per-window readings are asserted first so a future change that stopped
+        the windows separating on their own would fail loudly rather than turn
+        this into another tie.
+        """
+        big_window = PROBE_FILLER + byteswapped_btf_header(probe_btf())
+        readings = [
+            read_btf_orientation(big_window),
+            read_btf_orientation(big_window),
+            read_btf_orientation(PROBE_FILLER + probe_btf() + PROBE_FILLER + probe_btf()),
+        ]
+        assert [(r.little, r.big) for r in readings] == [(0, 1), (0, 1), (2, 0)]
+        assert [r.endianness for r in readings] == [
+            Endianness.BIG,
+            Endianness.BIG,
+            Endianness.LITTLE,
+        ]
+
+        combined = combine_orientation(readings)
+
+        assert combined.endianness is None
+        assert (combined.little, combined.big) == (2, 2)
+        assert combined.note is not None
+        assert "summed" in combined.note
+
+    def test_a_window_that_holds_nothing_contributes_nothing(self) -> None:
+        readings = [
+            read_btf_orientation(PROBE_FILLER),
+            read_btf_orientation(PROBE_FILLER + probe_btf()),
+        ]
+
+        combined = combine_orientation(readings)
+
+        assert combined.endianness is Endianness.LITTLE
+        assert (combined.little, combined.big) == (1, 0)
+
+    def test_every_windows_evidence_survives_under_its_own_prefix(self) -> None:
+        readings = [
+            read_btf_orientation(PROBE_FILLER + probe_btf()),
+            read_btf_orientation(PROBE_FILLER),
+        ]
+
+        combined = combine_orientation(readings)
+
+        assert "orientation.windows=2" in combined.evidence
+        assert any(f.startswith("w0.btf.") for f in combined.evidence)
+        assert any(f.startswith("w1.btf.") for f in combined.evidence)
+        for reading, prefix in zip(readings, ("w0.", "w1."), strict=True):
+            for fragment in reading.evidence:
+                assert prefix + fragment in combined.evidence
+
+    def test_an_empty_sequence_reports_that_nothing_was_read(self) -> None:
+        """A different finding from "the windows held nothing", and never an
+        exception: this module's failure mode is silence."""
+        combined = combine_orientation([])
+
+        assert combined.endianness is None
+        assert (combined.little, combined.big) == (0, 0)
+        assert combined.note is not None
+        assert "no window was probed" in combined.note
+        assert combined.evidence == ("orientation.windows=0",)
+
+    def test_an_empty_sequence_is_not_the_same_silence_as_empty_windows(
+        self,
+    ) -> None:
+        """Two 0-against-0 abstentions, told apart only by their prose.
+
+        The inequality alone would hold for any two distinct strings, including
+        two that both said the wrong thing, so each note is pinned to the
+        constant it must be. `_NO_STRUCTURE_IN_ANY_WINDOW` has no other
+        assertion anywhere: swap the two constants at the call site and only
+        this test notices.
+        """
+        nothing_read = combine_orientation([])
+        nothing_found = combine_orientation([read_btf_orientation(PROBE_FILLER)])
+
+        assert nothing_read.note != nothing_found.note
+        assert nothing_read.note == orientation._NO_WINDOW_PROBED
+        assert nothing_found.note == orientation._NO_STRUCTURE_IN_ANY_WINDOW
+        assert "no window held a structure" in orientation._NO_STRUCTURE_IN_ANY_WINDOW
+
+    def test_an_odd_length_window_would_hide_a_table_from_a_concatenation(
+        self,
+    ) -> None:
+        """The parity cascade, in miniature.
+
+        Both windows hold a `token_index` at an even offset within themselves,
+        so both probe as LITTLE on their own. Concatenated, the first window's
+        odd length moves the second table onto an odd offset, where
+        ``pos % 2`` drops it -- the 6-against-4 shape, with 2 against 1.
+        """
+        table = probe_token_index("<")
+        pad = PROBE_FILLER[:0x100]
+        first = pad + table + pad + PROBE_FILLER[:1]
+        second = pad + table + pad
+        assert len(first) % 2 == 1
+
+        summed = combine_orientation(
+            [read_token_index_orientation(first), read_token_index_orientation(second)]
+        )
+        concatenated = read_token_index_orientation(first + second)
+
+        assert summed.little == 2
+        assert concatenated.little == 1
+        assert summed.endianness is concatenated.endianness is Endianness.LITTLE
