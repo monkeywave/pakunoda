@@ -9,27 +9,63 @@ It lives apart from `arch/detection.py` deliberately. Four modules import
 `detection` (`pipeline`, `machine`, `linux_banner_scanner`, `isf_validator`)
 and none of them has any business depending on the evidence model, so the
 dependency runs one way: claims -> detection, never the reverse.
+
+The same rule crossing a package boundary is why the `utsname` rung's carve is
+imported type-only. `recovery` depends on `arch`; `arch` must not depend back on
+`recovery`, and this rung needs none of it at runtime -- it reads fields off a
+facts object and quotes that module's own abstention prose.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pakunoda.arch.detection import detect_arch_from_dump_header
+from pakunoda.arch.detection import detect_arch_from_dump_header, read_banner_arch
 from pakunoda.arch.evidence import ArchClaim, ArchSupport, ClaimStrength
 from pakunoda.arch.kernel_config import read_kernel_config
+from pakunoda.arch.machine import read_machine
+from pakunoda.arch.mips import MIPS32Arch, MIPS64Arch
+from pakunoda.arch.orientation import (
+    read_btf_orientation,
+    read_token_index_orientation,
+)
 from pakunoda.core.memory_dump import ELFCoreFormat
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from pakunoda.arch.base import ArchDefinition
+    from pakunoda.arch.orientation import OrientationReading
     from pakunoda.core.memory_dump import MemoryDump
+
+    # Type-only, and the import cycle is the reason rather than a preference.
+    # `recovery.utsname` imports `arch.base` for `physical_regions`, so a
+    # runtime import here would make `arch` depend on `recovery` while
+    # `recovery` depends on `arch`. Nothing from that module is needed at
+    # runtime: this rung reads fields off the facts object and quotes the
+    # carve's own abstention prose rather than re-deriving it, so the
+    # `TCH`-selected type-only form costs nothing and keeps the layering
+    # one-directional -- the same discipline the module docstring states for
+    # `detection`.
+    from pakunoda.recovery.utsname import UtsnameFacts
 
 #: Rung name, used as the claim's identity in conflicts and in `agreeing`.
 DUMP_HEADER_RUNG = "elf_header"
 
 #: Rung name for the kernel's own embedded ``.config``.
 KERNEL_CONFIG_RUNG = "kernel_config"
+
+#: Rung name for the ``Linux version ...`` banner.
+BANNER_RUNG = "banner"
+
+#: Rung name for the carved ``new_utsname.machine`` token.
+UTSNAME_RUNG = "utsname"
+
+#: Rung name for the BTF-header byte-order probe.
+BTF_ORIENTATION_RUNG = "btf_orientation"
+
+#: Rung name for the kallsyms ``token_index`` byte-order probe.
+TOKEN_INDEX_RUNG = "token_index"
 
 _NO_CONFIG_FOUND = (
     "the kernel carries no readable embedded configuration (it was built "
@@ -43,6 +79,64 @@ _NOT_AN_ELF_CORE = (
 
 _UNRECOGNISED_MACHINE = (
     "the ELF core's e_machine names no architecture this build recognises"
+)
+
+_NO_BANNER = (
+    "no Linux banner was located (the capture is not a Linux image, the "
+    "banner's page is absent from the dump, or the scanner ranked no "
+    "candidate high enough to publish)"
+)
+
+_BANNER_NAMES_NOTHING = (
+    "the banner names no architecture in any position this reader treats as "
+    "one (its tokens are a build host or a compiler name, or it carries none)"
+)
+
+_NO_UTSNAME_CARVE = (
+    "the 'struct new_utsname' carve was not run for this image (the cascade "
+    "never escalated to it, or an earlier rung answered first)"
+)
+
+_NO_UTSNAME_IDENTITY = (
+    "the carve published no kernel identity (no record was found, or the vote "
+    "over the carved records ended level)"
+)
+
+_UNRECOGNISED_UTS_MACHINE = (
+    "the carved 'new_utsname.machine' names no architecture and no Linux port "
+    "this build knows of (the field is empty, or its bytes are not a machine "
+    "token at all)"
+)
+
+_NO_ORIENTATION_WINDOW = (
+    "no window was handed to the byte-order probe (the scanner located no "
+    "region worth probing, so nothing was read rather than nothing was found)"
+)
+
+_ORIENTATION_DID_NOT_SEPARATE = (
+    "the byte-order probe read its window and neither order separated from the "
+    "other (the window holds no structure of the kind this probe tests, or it "
+    "holds structures that both orders accept, so nothing was established "
+    "rather than nothing was read)"
+)
+
+#: The MIPS family, for the one reading `claim_from_banner` declines to publish.
+#: Tested by class rather than by identity against the registry singletons, and
+#: the reason is what each test would be trusting. Identity trusts
+#: `read_banner_arch` to return *the* singleton and trusts this tuple to have
+#: been extended whenever a MIPS definition is; the class hierarchy already
+#: states the family relation this rung cares about -- `MIPS32BEArch` subclasses
+#: `MIPS32Arch` and `MIPS64BEArch` subclasses `MIPS64Arch` -- so two names cover
+#: all four definitions and any variant a later port adds beneath them. A
+#: ``name.startswith("mips")`` test would key an ABI decision off a display
+#: string, which is the shape of mistake this cascade exists to remove.
+_MIPS_FAMILY: tuple[type[ArchDefinition], ...] = (MIPS32Arch, MIPS64Arch)
+
+_MIPS_BANNER_STATES_NO_BYTE_ORDER = (
+    "this banner names the MIPS family and the pointer width but not the byte "
+    "order, which no MIPS machine token carries; the reader answers with a "
+    "little-endian definition and that half of its answer is withheld here "
+    "rather than published as a measurement"
 )
 
 
@@ -138,23 +232,424 @@ def claim_from_kernel_config(options: Mapping[str, str] | None) -> ArchClaim:
         # The note joins the evidence rather than being dropped: it is the only
         # place that says *which* half went unstated, and `abstention` is not
         # available on a claim that speaks.
-        evidence=reading.evidence + ((reading.note,) if reading.note else ()),
+        evidence=_with_note(reading.evidence, reading.note),
     )
+
+
+def claim_from_banner(banner: str | None) -> ArchClaim:
+    """Read the architecture a banner names, at the strength its position earns.
+
+    The one rung whose strength is not fixed, and the variation is the point.
+    ``Linux version %s (%s@%s) (%s) %s`` splices the release, the build user,
+    the build *host* and the compiler into a single free-text string, so the
+    same token means an architecture in one position and a machine name in
+    another. `read_banner_arch` reports which rule fired; this maps that to a
+    level, and nothing else about the claim differs between the two.
+
+    **Anchored rules are MODERATE**, which is that level's definition applied
+    unchanged: a compiler target triple, a whole dot-delimited release
+    component, or a spelling such as ``aarch64`` that occurs nowhere else. Not
+    STRONG, because none of it is a structural invariant -- it is a string in a
+    position convention reserves, not arithmetic that works out in one ABI. And
+    no banner rule can be DECISIVE: the kernel does not *state* its
+    architecture here, it describes its build, and the neighbouring level is
+    reserved for a field that exists to name the architecture.
+
+    **Unanchored rules are WEAK**, and that is a finding rather than a hedge.
+    ``amd64`` is a distro package-arch token that also names Debian and Ubuntu
+    build hosts, so a 32-bit kernel cross-built on ``buildd@lcy02-amd64-116``
+    carries it while being nothing of the sort. This constructor is therefore
+    the first producer for `needs_escalation`'s WEAK-only branch, which exists
+    to send exactly that image to a rung that opens the dump. No image in the
+    25-image corpus can expose the mistake -- every corpus banner is a native
+    x86_64 or aarch64 build, where the anchored and unanchored rules agree --
+    so collapsing the two levels would look correct on every dump available and
+    be wrong on the ones this cascade was built for.
+
+    **MIPS is the asymmetry in this rung**, and it is deliberate: the reading
+    names an architecture that the claim then declines to publish. A banner's
+    ``mips64`` token states a family and a pointer width, and it does not state
+    a byte order -- no MIPS machine token does, which `machine._read_mips`
+    establishes out of ``arch/mips/Makefile``. `read_banner_arch` nonetheless
+    answers with `MIPS64`, a little-endian singleton, because that rule predates
+    the cascade, has production callers and a differential test pinning its
+    behaviour. `_mips_banner_claim` filters it here instead, so a big-endian
+    MIPS image reaches a decline carrying its width rather than another
+    architecture's byte order.
+
+    Cheap enough for the unconditional tier, in the register
+    `claim_from_dump_header` uses: **free**. The banner is already scanned
+    unconditionally to obtain ``kernel_version``, so this rung adds one
+    ``str.lower`` and a handful of substring tests over a string already in
+    hand, and costs no pass over the image at all.
+
+    *banner* is None where none was found. ``mem.raw``, the Windows negative
+    control, has no banner and must reach a refusal rather than an architecture.
+    """
+    # An abstaining banner claim is labelled WEAK, the floor of the range this
+    # rung can produce. `_abstains` and `_config_abstains` preserve "the rung's"
+    # strength because their rungs have one; this rung's strength is a property
+    # of the rule that fired, and here no rule fired. Resolution never reads it
+    # -- `_winners` and `_no_winner_verdict` both filter on speaking claims --
+    # so the only consumer is a person reading the claim record, and labelling
+    # silence with the best level the rung *might* have reached would overstate
+    # what happened.
+    if not banner:
+        return _silent(BANNER_RUNG, ClaimStrength.WEAK, _NO_BANNER)
+
+    reading = read_banner_arch(banner)
+    # Spelled as the field test rather than as `not reading.resolved`, which
+    # says the same thing: only the `is None` form narrows `reading.arch` for
+    # the `ArchSupport.for_arch` call below, and mypy runs strict here.
+    if reading.arch is None:
+        # `read_banner_arch` distinguishes "an i686 token in no position that
+        # makes it an architecture" from "nothing matched at all", and its note
+        # is the only place that difference survives.
+        return _silent(
+            BANNER_RUNG, ClaimStrength.WEAK, reading.note or _BANNER_NAMES_NOTHING
+        )
+
+    strength = ClaimStrength.MODERATE if reading.anchored else ClaimStrength.WEAK
+    # The note says how the rule that fired is known to fail, and it joins the
+    # evidence rather than being dropped: `abstention` is unavailable on a claim
+    # that speaks, and an unanchored reading's caveat is the most useful thing
+    # it carries.
+    evidence = _with_note(
+        (f"banner.rule={reading.rule}", f"banner.anchored={reading.anchored}"),
+        reading.note,
+    )
+
+    if isinstance(reading.arch, _MIPS_FAMILY):
+        return _mips_banner_claim(reading.arch, strength, evidence)
+
+    return ArchClaim(
+        rung=BANNER_RUNG,
+        strength=strength,
+        support=ArchSupport.for_arch(reading.arch),
+        arch=reading.arch,
+        endianness=reading.arch.endianness,
+        pointer_size=reading.arch.pointer_size,
+        evidence=evidence,
+    )
+
+
+def _mips_banner_claim(
+    arch: ArchDefinition, strength: ClaimStrength, evidence: tuple[str, ...]
+) -> ArchClaim:
+    """A MIPS banner reading, published as the width it read and nothing more.
+
+    `read_banner_arch` maps ``mips64`` to `MIPS64` and a bare ``mips`` substring
+    to `MIPS32`, and both are little-endian singletons. That is a guess wearing
+    a measurement's clothes, in `machine._read_mips`'s words: ``UTS_MACHINE`` is
+    ``mips`` or ``mips64`` and carries no endianness component at all, and
+    ``mipsel``/``mips64el`` are cross-compiler tool prefixes rather than machine
+    names, so nothing a banner can say about MIPS fixes the byte order.
+    Publishing the little-endian definition would put another architecture's
+    constant into the verdict as an anchored MODERATE claim, with no conflict to
+    record because no other rung would have contradicted it -- and on a
+    big-endian image every subsequent read would be byte-swapped while the run
+    reported "no BTF found".
+
+    So the claim keeps what the banner did establish and withholds what it did
+    not: `pointer_size` from the definition, `arch` and `endianness` None. That
+    is the shape `claim_from_kernel_config` publishes for a config naming a
+    family without a byte order, and the shape `MachineReading` publishes for
+    the same token one rung over. Such a claim *speaks*: it filters the
+    cascade's winner rather than competing with it, and abstaining outright
+    would trade a wrong answer for a smaller true one by discarding the width.
+    """
+    return ArchClaim(
+        rung=BANNER_RUNG,
+        strength=strength,
+        # UNKNOWN for `_orientation_claim`'s reason and `_read_mips`'s: this
+        # claim recognises no architecture, which is what UNKNOWN means.
+        # `ArchSupport.for_arch(arch)` would describe the support of a
+        # definition the claim is deliberately not publishing.
+        support=ArchSupport.UNKNOWN,
+        arch=None,
+        endianness=None,
+        pointer_size=arch.pointer_size,
+        evidence=evidence + (_MIPS_BANNER_STATES_NO_BYTE_ORDER,),
+    )
+
+
+def claim_from_utsname(facts: UtsnameFacts | None) -> ArchClaim:
+    """Read the kernel's own ``uname -m`` token as an architecture claim.
+
+    DECISIVE, and `ClaimStrength.DECISIVE` names this very field to define the
+    level: the kernel states it in its own words, and this is not a heuristic
+    over such a statement but the statement itself. Seen from the neighbouring
+    level, it is the argument `claim_from_kernel_config` makes in reverse -- a
+    ``.config`` states build options from which the architecture is *derived*,
+    one inference step away, while ``new_utsname.machine`` is a fixed-width
+    ASCII field whose only writer is the build and whose only content is the
+    answer.
+
+    The evidence is a count of agreeing records rather than a score, and it is
+    recomputed here because `UtsnameFacts` does not publish one: the carve votes
+    over ``(release, version, machine)`` triples and then discards the agreeing
+    list, keeping `unanimous` and the full candidate tuple. `image_resident` is
+    not that count -- it is the image-resident subset, and it is empty whenever
+    the caller passed ``locate_static=False``, which is exactly what a caller
+    wanting only the architecture should pass.
+
+    ``hits_truncated`` invalidates that counting argument and is handled rather
+    than ignored: unanimity over a capped sweep is unanimity among what was
+    looked at, not among what is there, so the count is reported as a floor and
+    the evidence says the sweep was capped. The claim still speaks and is still
+    DECISIVE, because truncation makes *which* record won uncertain and not
+    *what a record says* -- every copy is a ``clone_uts_ns`` memcpy of a field
+    no running system can rewrite, so the token reads the same in all of them.
+
+    The gate is ``facts.machine``, never ``facts.fired``. A tied vote publishes
+    its records and withholds the identity, so ``fired`` can be True while
+    ``identity`` is None, and gating on ``fired`` would read a withheld
+    identity as an answer.
+
+    An incomplete reading speaks, for the reason `claim_from_kernel_config`
+    gives: a token naming the MIPS family and its pointer width without stating
+    byte order has established something real -- `read_machine` proves out of
+    ``arch/mips/Makefile`` that ``UTS_MACHINE`` never carries an endianness
+    component -- and a claim pinning half an ABI filters the cascade's winner
+    rather than competing with it. Abstaining would throw the width away.
+
+    **Escalation only, never the cheap tier.** The carve reads the whole image:
+    measured page-cache-warm at 0.21 s on 268 MB, 0.81 s on 1.07 GB, 3.35 s on
+    4.0 GB and 5.22 s on 6.0 GB, and cold on that 6.0 GB image the first pass
+    costs 14.3 s -- against the 23.7 s end-to-end figure this project's thesis
+    sentence pins. Running it unconditionally would spend most of a run's budget
+    to answer a question the banner answers for free on 22 of 25 corpus images.
+
+    *facts* is None when the carve was never run, which is a different finding
+    from a carve that ran and found nothing.
+    """
+    if facts is None:
+        return _silent(UTSNAME_RUNG, ClaimStrength.DECISIVE, _NO_UTSNAME_CARVE)
+    if facts.machine is None:
+        return _silent(
+            UTSNAME_RUNG,
+            ClaimStrength.DECISIVE,
+            facts.abstention or _NO_UTSNAME_IDENTITY,
+        )
+
+    reading = read_machine(facts.machine)
+    # The config rung's "established nothing" test reads `reading.machine`,
+    # because `KernelConfigReading.machine` is populated only for a
+    # named-but-unmodelled port. `MachineReading.machine` is *always* populated
+    # -- it is the token this reader was handed -- so the same expression here
+    # would make every unrecognised token speak. The two rungs differ in what
+    # they have available, not in what the field means; see `ArchClaim.machine`.
+    established_nothing = not any(
+        (
+            reading.arch,
+            reading.endianness,
+            reading.pointer_size,
+            reading.support is ArchSupport.UNIMPLEMENTED,
+        )
+    )
+    if established_nothing:
+        return _silent(
+            UTSNAME_RUNG,
+            ClaimStrength.DECISIVE,
+            reading.note or _UNRECOGNISED_UTS_MACHINE,
+        )
+
+    return ArchClaim(
+        rung=UTSNAME_RUNG,
+        strength=ClaimStrength.DECISIVE,
+        support=reading.support,
+        arch=reading.arch,
+        endianness=reading.endianness,
+        pointer_size=reading.pointer_size,
+        machine=reading.machine,
+        evidence=_with_note(_utsname_evidence(facts, reading.machine), reading.note),
+    )
+
+
+def claim_from_btf_orientation(window: bytes | None) -> ArchClaim:
+    """Decide a window's byte order from the BTF headers in it, naming no arch.
+
+    The canonical partial claim, and `ArchClaim`'s own docstring names this
+    probe as such: a rung may pin endianness without naming an architecture, and
+    such a claim filters the winner rather than competing with it. `arch` and
+    `pointer_size` stay None deliberately. A BTF header says nothing about
+    pointer width, and reading one out of "BTF is present, so this is probably a
+    modern 64-bit kernel" is precisely the fall-through this cascade exists to
+    remove.
+
+    STRONG is the level's own definition read literally -- "a structural
+    invariant only one ABI satisfies -- a BTF header that is self-consistent in
+    exactly one byte order". ``str_off == type_off + type_len`` is an equality
+    between three ``u32`` fields laid out end to end, so a header states its own
+    arithmetic twice and the two statements agree in one interpretation.
+    Measured on the 4.0 GB Ubuntu 6.5.0-41 image: **108 self-consistent headers
+    little-endian against 0 big-endian**, and that count is unchanged across
+    four searches whose raw magic-hit totals vary fiftyfold, so the arithmetic
+    is doing all of the discriminating.
+
+    Not DECISIVE: nothing here is the kernel stating its byte order, it is an
+    invariant this code checks over bytes the kernel emitted for another
+    purpose. Two levels above `claim_from_token_index_orientation`, and the gap
+    is what the counts buy -- where no BTF exists this probe scores 0/0 and
+    abstains, so it is never wrong, only silent, which is what lets it run
+    first and unconditionally rather than being gated on a prior belief.
+
+    Takes a window rather than a dump, the discipline `claim_from_kernel_config`
+    states: locating a region worth probing needs a `MemoryDump` and is a
+    scanner's job, while deciding a window's byte order needs only the bytes.
+    Cost is two `bytes.find` sweeps of the window plus a 24-byte arithmetic test
+    per magic hit -- eleven seconds over a whole 4.0 GB image, so a
+    ``.rodata``-sized window is free. *window* is None where none was located,
+    which is a different finding from a window holding no BTF.
+    """
+    return _orientation_claim(
+        BTF_ORIENTATION_RUNG,
+        ClaimStrength.STRONG,
+        None if window is None else read_btf_orientation(window),
+    )
+
+
+def claim_from_token_index_orientation(window: bytes | None) -> ArchClaim:
+    """Decide a window's byte order from the kallsyms ``token_index`` in it.
+
+    The same partial shape as `claim_from_btf_orientation` -- endianness only,
+    `arch` and `pointer_size` None -- two levels down, and the distance is a
+    measurement rather than a reputation. This predicate is not an equality but
+    a chain of 256 bounded differences, which byte-swapped data satisfies often
+    enough that on the CentOS 7 image the **wrong** byte order scores 50 valid
+    tables against the right order's 9. The probe's exclusivity rule -- an order
+    is established only when the other counts exactly zero -- makes that window
+    abstain rather than answer backwards, so this rung cannot in fact publish a
+    wrong order. WEAK is nonetheless right, because strength asks how hard the
+    answer is and a predicate that came 50-against-9 from firing in the wrong
+    direction is the definition of "known to fire both ways".
+
+    Not MODERATE: that level is for an *anchored* reading, a position that can
+    only mean one thing, and 50-against-9 is the opposite of anchored. WEAK also
+    places it in `needs_escalation`'s WEAK-only branch, which is where a byte
+    order established this way belongs -- though, naming no architecture, such a
+    claim can never be the winner that branch tests, so it escalates by leaving
+    the verdict unresolved rather than by being weak.
+
+    It earns a rung by covering exactly the images the decisive probe cannot: a
+    pre-BTF kernel has a ``token_index`` and no BTF at all, and on the Debian
+    i386 image this probe answers 9 against 0 where `read_btf_orientation` is
+    silent. Cost is two regex sweeps, one per order, plus a two-byte prefilter
+    per hit -- 5.5 s over the whole 268 MB Debian i386 image, so roughly 20 s
+    per gigabyte, which is why the cascade hands it a window and not a dump.
+    """
+    return _orientation_claim(
+        TOKEN_INDEX_RUNG,
+        ClaimStrength.WEAK,
+        None if window is None else read_token_index_orientation(window),
+    )
+
+
+def _utsname_evidence(facts: UtsnameFacts, machine: str) -> tuple[str, ...]:
+    """The counting argument behind a utsname claim, in auditable fragments.
+
+    The agreeing count is recomputed from the candidates because the carve keeps
+    no such field, and it is reported as ``>=`` when the sweep was capped: a
+    truncated enumeration bounds the count from below and says nothing about the
+    records it never reached.
+    """
+    agreeing = sum(1 for c in facts.candidates if c.identity == facts.identity)
+    relation = ">=" if facts.hits_truncated else "="
+    fragments = [
+        f"utsname.machine={machine!r}",
+        f"utsname.agreeing_records{relation}{agreeing}",
+        f"utsname.records{relation}{len(facts.candidates)}",
+        f"utsname.unanimous={facts.unanimous}",
+    ]
+    if facts.hits_truncated:
+        fragments.append(
+            "the record sweep stopped at its 'max_signature_hits' cap, so these "
+            "counts are over what was looked at rather than over what is there"
+        )
+    return tuple(fragments)
+
+
+def _with_note(evidence: tuple[str, ...], note: str | None) -> tuple[str, ...]:
+    """A speaking claim's evidence, with the reading's caveat appended.
+
+    Three rungs need this and each needs it for the same reason: `abstention`
+    is unavailable on a claim that speaks, so a reading's `note` -- the only
+    place that says which half of an ABI went unstated, or how the rule that
+    fired is known to fail -- would otherwise be dropped at exactly the moment
+    it is worth most. One helper rather than three copies of the conditional,
+    so a rung cannot silently start testing `is not None` where its neighbours
+    test truthiness and keep an empty note as a blank evidence fragment.
+    """
+    return evidence + ((note,) if note else ())
+
+
+def _orientation_claim(
+    rung: str, strength: ClaimStrength, reading: OrientationReading | None
+) -> ArchClaim:
+    """One byte-order probe's reading as a claim, or its silence as one.
+
+    Shared by both orientation rungs because they differ in exactly two things
+    -- the rung name and the strength -- and every argument for why they differ
+    is in their docstrings, where a reader looking for it will be. Duplicating
+    the four-line construction would put the two probes' *shape* in two places
+    while their reasoning stayed in one, which is the wrong half to duplicate.
+
+    The two silences take **different** prose, and that is not a nicety: this
+    text is what reaches an operator when the whole cascade declines, so it is
+    the text they act on. "No window was handed over" sends them to the scanner
+    that failed to locate one; "the window was read and the orders did not
+    separate" sends them to another rung. Falling back to the first on a branch
+    where a window *was* read and *was* probed would send them to fix a scanner
+    that had run correctly.
+    """
+    if reading is None:
+        return _silent(rung, strength, _NO_ORIENTATION_WINDOW)
+    if reading.endianness is None:
+        return _silent(rung, strength, reading.note or _ORIENTATION_DID_NOT_SEPARATE)
+
+    return ArchClaim(
+        rung=rung,
+        strength=strength,
+        # UNKNOWN rather than a computed support, and correctly so: this rung
+        # recognised no architecture, which is what UNKNOWN means. Nothing is
+        # lost by it -- `resolve_architecture` recomputes the winner's support
+        # from the winner's own gaps, and a claim naming no arch can never be
+        # the winner.
+        support=ArchSupport.UNKNOWN,
+        endianness=reading.endianness,
+        evidence=reading.evidence,
+    )
+
+
+def _silent(rung: str, strength: ClaimStrength, why: str) -> ArchClaim:
+    """A rung with nothing to say, and the reason it has nothing to say.
+
+    Parametrised, and the banner rung is what forces it: that rung's strength
+    is a property of the rule that fired rather than of the rung, so no
+    fixed-strength helper can serve it. Once strength is an argument the rung
+    may as well be one too -- further five-line functions differing in two
+    constants would be more places for an abstention to lose its rung name, and
+    a decline that cannot say which rung stayed silent is the one thing
+    `ArchClaim` forbids.
+
+    The one place any rung's silence is built, `_abstains` and
+    `_config_abstains` included: those two bind this function's first two
+    arguments rather than constructing an `ArchClaim` of their own.
+    """
+    return ArchClaim(rung=rung, strength=strength, abstention=why)
 
 
 def _abstains(why: str) -> ArchClaim:
-    """This rung with nothing to say, and the reason it has nothing to say."""
-    return ArchClaim(
-        rung=DUMP_HEADER_RUNG,
-        strength=ClaimStrength.DECISIVE,
-        abstention=why,
-    )
+    """The ELF rung with nothing to say, and the reason it has nothing to say.
+
+    Its rung and strength are both fixed, so it is `_silent` with two arguments
+    bound. Kept as a name because the call sites read better for it, but it
+    builds nothing itself: one constructor means an abstention cannot acquire a
+    different shape depending on which rung produced it.
+    """
+    return _silent(DUMP_HEADER_RUNG, ClaimStrength.DECISIVE, why)
 
 
 def _config_abstains(why: str) -> ArchClaim:
-    """The config rung with nothing to say, and why."""
-    return ArchClaim(
-        rung=KERNEL_CONFIG_RUNG,
-        strength=ClaimStrength.STRONG,
-        abstention=why,
-    )
+    """The config rung with nothing to say, and why. `_abstains` one rung over."""
+    return _silent(KERNEL_CONFIG_RUNG, ClaimStrength.STRONG, why)

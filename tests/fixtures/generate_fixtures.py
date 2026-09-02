@@ -3,96 +3,391 @@
 Generates synthetic BTF blobs, kallsyms data, and micro-dumps
 for unit and integration testing. Run directly to regenerate:
     python tests/fixtures/generate_fixtures.py
+
+Every byte-order-sensitive generator here takes a :class:`SyntheticAbi`, and
+that parameter exists because the project's validation corpus cannot supply the
+evidence the architecture cascade needs. All twenty-five images in it are
+little-endian and every banner is a native x86_64 or aarch64 build, so no
+corpus run can distinguish a rung that answers a big-endian or 32-bit image
+*correctly* from one that answers it *wrongly*. A synthesised image is the only
+possible witness for that property, which makes these builders part of the
+argument rather than a convenience.
+
+The default ABI is little-endian x86_64 -- exactly what every generator here
+produced before it was parametrised -- so a caller that passes no ABI gets
+byte-identical output and no existing suite changes behaviour.
 """
 
 from __future__ import annotations
 
 import struct
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+from pakunoda.arch.base import Endianness
+from pakunoda.arch.orientation import BTF_HEADER_LAYOUT
+from pakunoda.core.constants import (
+    BANNER_CONSTANT_DATA_SUFFIX,
+    BTF_HDR_MIN_SIZE,
+    BTF_MAGIC,
+    BTF_VERSION,
+    KALLSYMS_TOKEN_COUNT,
+    KERNEL_BTF_FINGERPRINTS,
+)
+from pakunoda.recovery.utsname import FIELD_LEN, FIELD_NAMES
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+__all__ = [
+    "ABI_AARCH64",
+    "ABI_MIPS32BE",
+    "ABI_MIPS64BE",
+    "ABI_X86_32",
+    "ABI_X86_64",
+    "DEFAULT_ABI",
+    "DEFAULT_BANNER_OFFSET",
+    "DEFAULT_BTF_OFFSET",
+    "DEFAULT_DUMP_SIZE",
+    "DEFAULT_TOKEN_INDEX_OFFSET",
+    "DEFAULT_UTSNAME_OFFSET",
+    "PROBE_FILLER",
+    "SYNTHETIC_ABIS",
+    "SYNTHETIC_BTF_MIN_SIZE",
+    "SyntheticAbi",
+    "SyntheticDump",
+    "btf_header_is_self_consistent",
+    "build_synthetic_dump",
+    "byteswapped_btf_header",
+    "generate_bitfield_btf",
+    "generate_enum_btf",
+    "generate_micro_dump",
+    "generate_minimal_btf",
+    "generate_struct_btf",
+    "make_btf_blob",
+    "make_btf_type",
+    "opposite_order",
+    "probe_btf",
+    "probe_token_index",
+    "synthetic_abi",
+    "synthetic_banner",
+    "synthetic_btf",
+    "synthetic_release",
+    "synthetic_token_index",
+    "synthetic_utsname",
+]
 
 FIXTURE_DIR = Path(__file__).parent
 
 
-def make_btf_type(name_off: int, kind: int, vlen: int, size_or_type: int, kflag: int = 0) -> bytes:
+# ---------------------------------------------------------------------------
+# The ABI a fixture is built for
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SyntheticAbi:
+    """The four facts a fixture needs to be built for one target ABI.
+
+    Deliberately not an `ArchDefinition`. That class answers questions about
+    *reading* a dump -- scan regions, VA windows, paging -- and a fixture
+    builder needs the opposite direction: what to write, and how a kernel for
+    this target spells itself. Reusing `ArchDefinition` here would also make
+    every fixture depend on the very code under test, so a scan region drifting
+    would silently move the bytes the test plants.
+
+    `name` is a canonical `pakunoda.arch.registry` spelling on purpose, so one
+    string serves both this builder and the `--arch` flag a test forces.
+    """
+
+    #: Canonical registry name, e.g. ``"x86_64"``, ``"mips32be"``. The same
+    #: string ``get_arch`` accepts, so a test can build for an ABI and then
+    #: force the pipeline to that ABI without a translation table.
+    name: str
+
+    #: Byte order every multi-byte field of a generated structure is packed in.
+    endianness: Endianness
+
+    #: Pointer width in bytes, 4 or 8.
+    pointer_size: int
+
+    #: The ``uname -m`` token, which is also ``new_utsname.machine``. Not
+    #: derivable from `name`: ``x86_32`` reports itself as ``i686`` and
+    #: ``mips32be`` as a bare ``mips``.
+    machine: str
+
+    #: The GNU target triple a cross-compiler for this ABI carries, spliced
+    #: into a synthetic banner's compiler clause. Byte order is invisible here
+    #: -- ``mips-linux-gnu`` names no endianness -- which is precisely why a
+    #: banner alone cannot settle the question these fixtures exist to test.
+    gnu_triple: str
+
+    def __post_init__(self) -> None:
+        if self.pointer_size not in (4, 8):
+            raise ValueError(f"pointer_size must be 4 or 8, got {self.pointer_size}")
+
+    def pack(self, fmt: str, *values: int) -> bytes:
+        """Pack *values* in this ABI's byte order.
+
+        Every generator goes through here rather than writing its own prefixed
+        format string, so there is one place a byte order can be got wrong and
+        one place a test can prove it is not.
+        """
+        return struct.pack(f"{self.endianness.value}{fmt}", *values)
+
+
+ABI_X86_64 = SyntheticAbi(
+    name="x86_64",
+    endianness=Endianness.LITTLE,
+    pointer_size=8,
+    machine="x86_64",
+    gnu_triple="x86_64-linux-gnu",
+)
+
+ABI_X86_32 = SyntheticAbi(
+    name="x86_32",
+    endianness=Endianness.LITTLE,
+    pointer_size=4,
+    machine="i686",
+    gnu_triple="i686-linux-gnu",
+)
+
+ABI_AARCH64 = SyntheticAbi(
+    name="aarch64",
+    endianness=Endianness.LITTLE,
+    pointer_size=8,
+    machine="aarch64",
+    gnu_triple="aarch64-linux-gnu",
+)
+
+ABI_MIPS32BE = SyntheticAbi(
+    name="mips32be",
+    endianness=Endianness.BIG,
+    pointer_size=4,
+    machine="mips",
+    gnu_triple="mips-linux-gnu",
+)
+
+ABI_MIPS64BE = SyntheticAbi(
+    name="mips64be",
+    endianness=Endianness.BIG,
+    pointer_size=8,
+    machine="mips64",
+    gnu_triple="mips64-linux-gnuabi64",
+)
+
+#: Both byte orders crossed with both pointer widths, which is the smallest set
+#: that can show a rung answering correctly or abstaining across the whole
+#: space rather than only where the corpus happens to sit.
+SYNTHETIC_ABIS: tuple[SyntheticAbi, ...] = (
+    ABI_X86_64,
+    ABI_X86_32,
+    ABI_AARCH64,
+    ABI_MIPS32BE,
+    ABI_MIPS64BE,
+)
+
+#: What every generator here emitted before it was parametrised. Keeping the
+#: default explicit rather than inlining `ABI_X86_64` at each call site says
+#: that little-endian x86_64 is a backwards-compatibility commitment, not a
+#: preference.
+DEFAULT_ABI = ABI_X86_64
+
+
+def synthetic_abi(name: str) -> SyntheticAbi:
+    """Look up a `SyntheticAbi` by its canonical registry name."""
+    for abi in SYNTHETIC_ABIS:
+        if abi.name == name:
+            return abi
+    raise KeyError(f"no synthetic ABI named {name!r}")
+
+
+def opposite_order(endianness: Endianness) -> Endianness:
+    """The other byte order.
+
+    Exists so a test can spell "read this the wrong way" once. A fixture is
+    only evidence if it is *inconsistent* under the opposite order, and that
+    negative half has to be as easy to write as the positive one or it does not
+    get written.
+    """
+    return Endianness.BIG if endianness is Endianness.LITTLE else Endianness.LITTLE
+
+
+# ---------------------------------------------------------------------------
+# BTF
+# ---------------------------------------------------------------------------
+
+
+def make_btf_type(
+    name_off: int,
+    kind: int,
+    vlen: int,
+    size_or_type: int,
+    kflag: int = 0,
+    *,
+    abi: SyntheticAbi = DEFAULT_ABI,
+) -> bytes:
     info = (vlen & 0xFFFF) | ((kind & 0x1F) << 24) | ((kflag & 1) << 31)
-    return struct.pack("<III", name_off, info, size_or_type)
+    return abi.pack("III", name_off, info, size_or_type)
 
 
-def make_btf_blob(types_data: bytes, strings_data: bytes) -> bytes:
-    hdr_len = 24
-    header = struct.pack(
-        "<HBBI IIII", 0xEB9F, 1, 0, hdr_len,
+def make_btf_blob(
+    types_data: bytes, strings_data: bytes, *, abi: SyntheticAbi = DEFAULT_ABI
+) -> bytes:
+    hdr_len = BTF_HDR_MIN_SIZE
+    header = abi.pack(
+        "HBBI IIII", BTF_MAGIC, BTF_VERSION, 0, hdr_len,
         0, len(types_data), len(types_data), len(strings_data),
     )
     return header + types_data + strings_data
 
 
-def generate_minimal_btf() -> bytes:
+def btf_header_is_self_consistent(blob: bytes, endianness: Endianness) -> bool:
+    """Whether *blob*'s header reads as a whole BTF header under *endianness*.
+
+    Four properties, and all four are needed. ``str_off == type_off + type_len``
+    is the one the section layout turns on, but on its own it survives a byte
+    swap whenever ``type_off`` is zero -- which it is in every real vmlinux BTF
+    -- because ``0 + x == x`` holds under any order. The magic, the version and
+    the header length are what actually break, so a byte-order claim about a
+    BTF blob has to rest on all of them together.
+    """
+    if len(blob) < BTF_HDR_MIN_SIZE:
+        return False
+    magic, version, _flags, hdr_len, type_off, type_len, str_off, str_len = (
+        struct.unpack_from(f"{endianness.value}{BTF_HEADER_LAYOUT}", blob, 0)
+    )
+    return bool(
+        magic == BTF_MAGIC
+        and version == BTF_VERSION
+        and hdr_len == BTF_HDR_MIN_SIZE
+        and str_off == type_off + type_len
+        and hdr_len + str_off + str_len == len(blob)
+    )
+
+
+def generate_minimal_btf(*, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
     """BTF with just an INT type."""
     strings = b"\x00int\x00"
-    types = make_btf_type(1, 1, 0, 4)  # INT
-    types += struct.pack("<I", (0x01 << 24) | 32)  # signed, 32 bits
-    return make_btf_blob(types, strings)
+    types = make_btf_type(1, 1, 0, 4, abi=abi)  # INT
+    types += abi.pack("I", (0x01 << 24) | 32)  # signed, 32 bits
+    return make_btf_blob(types, strings, abi=abi)
 
 
-def generate_struct_btf() -> bytes:
+def generate_struct_btf(*, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
     """BTF with task_struct-like struct, INT, PTR types."""
+    types, strings = _struct_btf_parts(abi)
+    return make_btf_blob(types, strings, abi=abi)
+
+
+def _struct_btf_parts(abi: SyntheticAbi) -> tuple[bytes, bytes]:
+    """The type and string sections `generate_struct_btf` assembles.
+
+    Split out so `synthetic_btf` can extend the string section without
+    re-deriving the type graph or reaching into an assembled blob's header.
+    """
     strings = b"\x00task_struct\x00pid\x00tgid\x00comm\x00int\x00char\x00mm_struct\x00mm\x00"
     types = b""
     # type 1: INT "int" (name_off=38)
-    types += make_btf_type(38, 1, 0, 4)
-    types += struct.pack("<I", (0x01 << 24) | 32)
+    types += make_btf_type(38, 1, 0, 4, abi=abi)
+    types += abi.pack("I", (0x01 << 24) | 32)
     # type 2: INT "char" (name_off=42)
-    types += make_btf_type(42, 1, 0, 1)
-    types += struct.pack("<I", (0x03 << 24) | 8)  # SIGNED|CHAR
+    types += make_btf_type(42, 1, 0, 1, abi=abi)
+    types += abi.pack("I", (0x03 << 24) | 8)  # SIGNED|CHAR
     # type 3: ARRAY of char[16] for comm
-    types += make_btf_type(0, 3, 0, 0)
-    types += struct.pack("<III", 2, 1, 16)  # elem=char, idx=int, count=16
+    types += make_btf_type(0, 3, 0, 0, abi=abi)
+    types += abi.pack("III", 2, 1, 16)  # elem=char, idx=int, count=16
     # type 4: STRUCT "mm_struct" (name_off=47, empty placeholder)
-    types += make_btf_type(47, 4, 0, 0)
+    types += make_btf_type(47, 4, 0, 0, abi=abi)
     # type 5: PTR to mm_struct
-    types += make_btf_type(0, 2, 0, 4)
+    types += make_btf_type(0, 2, 0, 4, abi=abi)
     # type 6: STRUCT "task_struct" (name_off=1) with 4 members
-    types += make_btf_type(1, 4, 4, 32)
-    types += struct.pack("<III", 13, 1, 0)     # pid: int @ offset 0
-    types += struct.pack("<III", 17, 1, 32)    # tgid: int @ offset 32
-    types += struct.pack("<III", 22, 3, 64)    # comm: char[16] @ offset 64
-    types += struct.pack("<III", 56, 5, 192)   # mm: ptr to mm_struct @ offset 192
-    return make_btf_blob(types, strings)
+    types += make_btf_type(1, 4, 4, 32, abi=abi)
+    types += abi.pack("III", 13, 1, 0)     # pid: int @ offset 0
+    types += abi.pack("III", 17, 1, 32)    # tgid: int @ offset 32
+    types += abi.pack("III", 22, 3, 64)    # comm: char[16] @ offset 64
+    types += abi.pack("III", 56, 5, 192)   # mm: ptr to mm_struct @ offset 192
+    return types, strings
 
 
-def generate_bitfield_btf() -> bytes:
+#: `BTFScanner` refuses any blob under `PakunodaConfig.min_btf_size_bytes`
+#: (1 KiB), on the sound grounds that a real vmlinux BTF is megabytes and
+#: anything that small belongs to an eBPF program. `generate_struct_btf`'s blob
+#: is about 150 bytes, so a dump built from it would hold a BTF no scanner will
+#: ever report -- a fixture that looks complete and proves nothing. Padding the
+#: string section past the floor is the one change that buys admission without
+#: altering any other property of the blob.
+SYNTHETIC_BTF_MIN_SIZE = 4096
+
+
+def synthetic_btf(
+    abi: SyntheticAbi = DEFAULT_ABI, *, min_size: int = SYNTHETIC_BTF_MIN_SIZE
+) -> bytes:
+    """A `generate_struct_btf` blob padded until `BTFScanner` will report it.
+
+    The padding leads with the names a kernel BTF is fingerprinted by, so the
+    blob earns its ``strong_kernel_fingerprint`` the way a real one does rather
+    than by a threshold this module talked down. Everything after those names
+    is inert filler: unreferenced strings cost a BTF parser nothing, and the
+    header `make_btf_blob` writes keeps ``str_off == type_off + type_len``
+    whatever the section lengths become.
+    """
+    types, strings = _struct_btf_parts(abi)
+    sections = [strings, *(name + b"\x00" for name in KERNEL_BTF_FINGERPRINTS)]
+    # Accumulated and joined once rather than concatenated in the loop: `bytes`
+    # is immutable, so `strings += pad` reallocates and copies the whole buffer
+    # each time and the padding is quadratic in *min_size*. At the 4 KiB default
+    # that is 0.17 ms and invisible; at the 1 MiB a realistically-sized fixture
+    # would want it is 0.9 s per blob. The output is byte-identical because the
+    # pad text is derived from the running length either way.
+    filled = len(strings) + sum(len(section) for section in sections[1:])
+    while BTF_HDR_MIN_SIZE + len(types) + filled < min_size:
+        pad = f"pad_{filled:06d}".encode("ascii") + b"\x00"
+        sections.append(pad)
+        filled += len(pad)
+    return make_btf_blob(types, b"".join(sections), abi=abi)
+
+
+def generate_bitfield_btf(*, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
     """BTF with struct containing bitfields (kflag=1)."""
     strings = b"\x00bitfield_struct\x00flags\x00mode\x00int\x00"
     types = b""
     # type 1: INT "int"
-    types += make_btf_type(30, 1, 0, 4)
-    types += struct.pack("<I", (0x01 << 24) | 32)
+    types += make_btf_type(30, 1, 0, 4, abi=abi)
+    types += abi.pack("I", (0x01 << 24) | 32)
     # type 2: STRUCT with kflag=1, 2 bitfield members
-    types += make_btf_type(1, 4, 2, 4, kflag=1)
-    types += struct.pack("<III", 17, 1, (3 << 24) | 0)   # flags: 3 bits at offset 0
-    types += struct.pack("<III", 23, 1, (5 << 24) | 3)   # mode: 5 bits at offset 3
-    return make_btf_blob(types, strings)
+    types += make_btf_type(1, 4, 2, 4, kflag=1, abi=abi)
+    types += abi.pack("III", 17, 1, (3 << 24) | 0)   # flags: 3 bits at offset 0
+    types += abi.pack("III", 23, 1, (5 << 24) | 3)   # mode: 5 bits at offset 3
+    return make_btf_blob(types, strings, abi=abi)
 
 
-def generate_enum_btf() -> bytes:
+def generate_enum_btf(*, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
     """BTF with ENUM and ENUM64 types."""
     strings = b"\x00my_enum\x00A\x00B\x00C\x00my_enum64\x00X\x00Y\x00"
     types = b""
     # type 1: ENUM "my_enum" (3 values)
-    types += make_btf_type(1, 6, 3, 4)
-    types += struct.pack("<Ii", 9, 0)    # A=0
-    types += struct.pack("<Ii", 11, 1)   # B=1
-    types += struct.pack("<Ii", 13, 2)   # C=2
+    types += make_btf_type(1, 6, 3, 4, abi=abi)
+    types += abi.pack("Ii", 9, 0)    # A=0
+    types += abi.pack("Ii", 11, 1)   # B=1
+    types += abi.pack("Ii", 13, 2)   # C=2
     # type 2: ENUM64 "my_enum64" (2 values)
-    types += make_btf_type(15, 19, 2, 8)
-    types += struct.pack("<III", 25, 0xFFFF_FFFF, 1)  # X = 0x1_FFFFFFFF
-    types += struct.pack("<III", 27, 0, 0)             # Y = 0
-    return make_btf_blob(types, strings)
+    types += make_btf_type(15, 19, 2, 8, abi=abi)
+    types += abi.pack("III", 25, 0xFFFF_FFFF, 1)  # X = 0x1_FFFFFFFF
+    types += abi.pack("III", 27, 0, 0)             # Y = 0
+    return make_btf_blob(types, strings, abi=abi)
 
 
 def generate_micro_dump(btf_blob: bytes | None = None) -> bytes:
-    """Generate a ~4MB synthetic memory dump with embedded artifacts."""
+    """Generate a ~4MB synthetic memory dump with embedded artifacts.
+
+    Left un-parametrised, and superseded rather than extended: this materialises
+    four dense megabytes of zeros for two blobs, and its banner is an x86_64
+    literal that would be a lie in any other ABI's image. `build_synthetic_dump`
+    is the multi-ABI replacement -- sparse, optionally incomplete, and placed
+    where the caller says.
+    """
     dump = bytearray(4 * 1024 * 1024)
 
     # Place banner at offset 0x100
@@ -105,6 +400,327 @@ def generate_micro_dump(btf_blob: bytes | None = None) -> bytes:
     dump[0x10_0000:0x10_0000 + len(btf_blob)] = btf_blob
 
     return bytes(dump)
+
+
+# ---------------------------------------------------------------------------
+# The four evidence structures the architecture cascade reads
+# ---------------------------------------------------------------------------
+
+#: A fixed build date, so two runs of the same builder produce the same bytes
+#: and a fixture can be compared against itself.
+_BUILD_DATE = "Tue Sep  1 00:00:00 UTC 2026"
+
+#: Steps between consecutive `token_index` entries. Any value in 1..15 keeps
+#: the table valid; 8 is the neighbourhood a real table sits in, since kallsyms
+#: tokens are a byte or two of text plus a terminator.
+_TOKEN_INDEX_STEP = 8
+
+
+def synthetic_release(abi: SyntheticAbi) -> str:
+    """A `UTS_RELEASE` for *abi*, shaped the way both readers of one demand.
+
+    Three dotted components because the banner scanner's pattern requires them,
+    and the ABI name as the local suffix so a test reading a carved release can
+    tell which image it came from without a second lookup.
+    """
+    return f"6.6.0-2-{abi.name}"
+
+
+def synthetic_banner(
+    abi: SyntheticAbi = DEFAULT_ABI, *, release: str | None = None, build: int = 1
+) -> bytes:
+    """The `linux_banner` a kernel for *abi* would carry, terminated ``\\n\\x00``.
+
+    The termination is the point. A version digit does not separate the real
+    banner from the copies beside it -- the corpus's CentOS 7 image holds three
+    digit-qualified 163-byte candidates and the true one is the middle -- and
+    only the live `linux_banner` ends with a newline before its NUL. A fixture
+    that omitted it would let a scanner pass this image while failing the dump
+    the rule was written for.
+    """
+    release = synthetic_release(abi) if release is None else release
+    text = (
+        f"Linux version {release} (builder@pakunoda) "
+        f"({abi.gnu_triple}-gcc-12 (GCC) 12.2.0, GNU ld (GNU Binutils) 2.40) "
+        f"#{build} SMP PREEMPT_DYNAMIC {_BUILD_DATE}"
+    )
+    return text.encode("ascii") + BANNER_CONSTANT_DATA_SUFFIX
+
+
+def synthetic_token_index(
+    abi: SyntheticAbi = DEFAULT_ABI, *, step: int = _TOKEN_INDEX_STEP
+) -> bytes:
+    """A `kallsyms_token_index` (``u16[256]``) valid under *abi*'s byte order.
+
+    The scanner accepts a table on four properties: it opens at zero, its
+    second entry lies in 1..31, its last in 200..4000, and no step exceeds 48.
+    A constant step satisfies all four, and it is what makes this table a
+    byte-order probe rather than a lucky one: read the wrong way every entry
+    becomes its own byte swap, entry 1 reads 2048, and the second rule refuses
+    the table outright. The permitted *step* range is what those bounds leave
+    -- below 1 the table stops ascending, above 15 its last entry passes 4000.
+    """
+    if not 1 <= step <= 15:
+        raise ValueError(f"step must be in 1..15 to keep the table valid, got {step}")
+    return abi.pack(
+        f"{KALLSYMS_TOKEN_COUNT}H", *_token_index_values(first=step, step=step)
+    )
+
+
+def _token_index_values(*, first: int, step: int) -> list[int]:
+    """``[0, first, first + step, ...]``, the 256 entries of a valid table.
+
+    The one place the table's arithmetic lives, shared by the ABI-driven
+    `synthetic_token_index` and the endian-driven `probe_token_index`. Passing
+    ``first == step`` gives the plain ``index * step`` ramp the former wants.
+    """
+    values = [0, first]
+    while len(values) < KALLSYMS_TOKEN_COUNT:
+        values.append(values[-1] + step)
+    return values
+
+
+# ---------------------------------------------------------------------------
+# Windows for the byte-order probes
+# ---------------------------------------------------------------------------
+#
+# `arch.orientation` takes a window of raw bytes rather than a dump, so its
+# tests -- and the tests of the two claim constructors wrapping it -- build
+# windows instead of images. Both suites need the same four pieces, and both
+# had grown their own copy; a probe fixture that is subtly wrong makes a
+# big-endian test pass for the wrong reason, which is the one failure this
+# fixture layer exists to prevent, so it gets built once.
+
+#: Filler for a probe window: it holds neither BTF magic in either byte order
+#: nor a run of two zero bytes, so padding with it contributes no candidate to
+#: either probe and a count in a test is a count of what the test planted.
+PROBE_FILLER = b"\x41" * 4096
+
+
+def probe_btf(abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
+    """A blob whose header is self-consistent read in *abi*'s byte order.
+
+    Deliberately not `synthetic_btf`: that one pads past `BTFScanner`'s 1 KiB
+    floor, and `is_self_consistent_btf_header` drops exactly that floor on
+    purpose -- the probe counts a 32-byte eBPF program's header as readily as a
+    vmlinux one, because their arithmetic discriminates byte order equally
+    well. The size here is therefore arbitrary and says nothing.
+    """
+    return make_btf_blob(b"\x00" * 800, b"\x00" * 400, abi=abi)
+
+
+def byteswapped_btf_header(blob: bytes) -> bytes:
+    """*blob* with every header field rewritten in the opposite byte order.
+
+    The only way to reach the big-endian path at all: every image in the
+    validation corpus is little-endian, so a big-endian header has to be
+    manufactured from one known good in the other order. The layout comes from
+    `arch.orientation.BTF_HEADER_LAYOUT` rather than being spelled here, so a
+    fixture cannot drift from the header the probe reads.
+    """
+    fields = struct.unpack_from(f"<{BTF_HEADER_LAYOUT}", blob, 0)
+    return struct.pack(f">{BTF_HEADER_LAYOUT}", *fields) + blob[BTF_HDR_MIN_SIZE:]
+
+
+def probe_token_index(endian: str, first: int = 5, *, step: int = 4) -> bytes:
+    """512 bytes satisfying the token_index predicate read as *endian*.
+
+    Takes a `struct` byte-order character rather than a `SyntheticAbi`, which
+    is what separates it from `synthetic_token_index`: a probe test asks what
+    one window says under each of the two orders, and never has an ABI in hand
+    -- deciding the order is the question, so assuming one would beg it.
+
+    *first* is free because ``1 <= values[1] <= 31`` is the bound the sweep has
+    to cover in full, and a table whose first token is above 15 is one the
+    predicate accepts but a narrower sweep would never offer.
+    """
+    values = _token_index_values(first=first, step=step)
+    return struct.pack(f"{endian}{KALLSYMS_TOKEN_COUNT}H", *values)
+
+
+def synthetic_utsname(
+    abi: SyntheticAbi = DEFAULT_ABI,
+    *,
+    release: str | None = None,
+    nodename: str = "pakunoda",
+    version: str | None = None,
+    domainname: str = "(none)",
+) -> bytes:
+    """A `struct new_utsname`: six NUL-padded 65-byte fields, no padding between.
+
+    Takes an ABI only to fill `machine` and `release`. The record itself holds
+    no integer and no pointer, so it reads identically at either byte order --
+    which is exactly why a big-endian test that only checks this field passes
+    for the wrong reason, and why the negative control has to look at BTF and
+    kallsyms instead.
+    """
+    fields = (
+        "Linux",
+        nodename,
+        synthetic_release(abi) if release is None else release,
+        f"#1 SMP PREEMPT_DYNAMIC {_BUILD_DATE}" if version is None else version,
+        abi.machine,
+        domainname,
+    )
+    _refuse_oversized_fields(fields)
+    return b"".join(field.encode("ascii").ljust(FIELD_LEN, b"\x00") for field in fields)
+
+
+def _refuse_oversized_fields(fields: Sequence[str]) -> None:
+    """Fail loudly on a field that would run into its neighbour.
+
+    A field of 65 characters or more never terminates inside its own slot, and
+    the carve then reads it joined to the next one and rejects the whole record
+    -- as an abstention, indistinguishable from the ones the cascade is
+    supposed to produce. A fixture that silently becomes uncarvable would make
+    an abstention test pass without testing anything.
+    """
+    for name, value in zip(FIELD_NAMES, fields, strict=True):
+        if len(value.encode("ascii")) >= FIELD_LEN:
+            raise ValueError(f"{name} must be under {FIELD_LEN} bytes: {value!r}")
+
+
+# ---------------------------------------------------------------------------
+# Whole synthetic dumps
+# ---------------------------------------------------------------------------
+
+#: Placements chosen to sit inside every architecture's BTF scan regions at
+#: once. The intersection over x86_64, x86_32, aarch64, arm32 and the MIPS
+#: family within a 64 MiB image is [16 MiB, 32 MiB), so a default outside it
+#: would make a cross-ABI comparison measure region coverage rather than byte
+#: order. The banner sits 1 MiB below the BTF blob, inside the cascade's cheap
+#: ±4 MiB window; a test that wants BTF outside that window passes its own
+#: offset.
+DEFAULT_BANNER_OFFSET = 0x0100_0000
+DEFAULT_BTF_OFFSET = 0x0110_0000
+DEFAULT_TOKEN_INDEX_OFFSET = 0x0108_0000
+DEFAULT_UTSNAME_OFFSET = 0x0120_0000
+DEFAULT_DUMP_SIZE = 64 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class SyntheticDump:
+    """A written image, and where each structure went.
+
+    Reports the offsets rather than leaving the caller to remember its own
+    arguments, because the defaults are the common case and a test asserting
+    "the banner is at the expected physical offset" should read that offset
+    from the builder rather than restate a constant.
+    """
+
+    #: The image on disk. A real `Path`, because `MemoryDump` stats and mmaps
+    #: it and has no from-bytes constructor.
+    path: Path
+
+    #: The ABI every structure in the image was built for.
+    abi: SyntheticAbi
+
+    #: Length of the image, holes included.
+    size: int
+
+    #: The kernel release the banner and the utsname record agree on.
+    release: str
+
+    #: Physical offset of each structure, or None where it was omitted.
+    banner_offset: int | None
+    btf_offset: int | None
+    token_index_offset: int | None
+    utsname_offset: int | None
+
+
+def build_synthetic_dump(
+    path: Path,
+    abi: SyntheticAbi = DEFAULT_ABI,
+    *,
+    banner_offset: int | None = DEFAULT_BANNER_OFFSET,
+    btf_offset: int | None = DEFAULT_BTF_OFFSET,
+    token_index_offset: int | None = DEFAULT_TOKEN_INDEX_OFFSET,
+    utsname_offset: int | None = DEFAULT_UTSNAME_OFFSET,
+    btf_blob: bytes | None = None,
+    release: str | None = None,
+    nodename: str = "pakunoda",
+    size: int = DEFAULT_DUMP_SIZE,
+) -> SyntheticDump:
+    """Write a raw image for *abi* holding the cascade's four evidence structures.
+
+    Each structure is placed where the caller says and omitted by passing None
+    for its offset, because the cascade's interesting behaviour is what it does
+    with *incomplete* evidence -- a banner with no BTF beside it, a BTF blob
+    outside the cheap window -- and an image that always holds everything can
+    only test the easy rung.
+
+    The file is sparse: seek to each blob, write only the blob, truncate to
+    *size*. A 64 MiB image therefore costs a few kilobytes of disk, which is
+    what makes a default large enough to place a structure outside a ±4 MiB
+    window affordable in a unit test.
+    """
+    release = synthetic_release(abi) if release is None else release
+    blobs = _evidence_blobs(
+        abi,
+        release=release,
+        nodename=nodename,
+        btf_blob=btf_blob,
+        offsets=(banner_offset, btf_offset, token_index_offset, utsname_offset),
+    )
+    _write_sparse(path, blobs, size)
+    return SyntheticDump(
+        path=path,
+        abi=abi,
+        size=size,
+        release=release,
+        banner_offset=banner_offset,
+        btf_offset=btf_offset,
+        token_index_offset=token_index_offset,
+        utsname_offset=utsname_offset,
+    )
+
+
+def _evidence_blobs(
+    abi: SyntheticAbi,
+    *,
+    release: str,
+    nodename: str,
+    btf_blob: bytes | None,
+    offsets: tuple[int | None, int | None, int | None, int | None],
+) -> list[tuple[int, bytes]]:
+    """Pair each requested structure with its offset, dropping the omitted ones."""
+    banner_offset, btf_offset, token_index_offset, utsname_offset = offsets
+    requested: tuple[tuple[int | None, Callable[[], bytes]], ...] = (
+        (banner_offset, lambda: synthetic_banner(abi, release=release)),
+        (btf_offset, lambda: synthetic_btf(abi) if btf_blob is None else btf_blob),
+        (token_index_offset, lambda: synthetic_token_index(abi)),
+        (utsname_offset, lambda: synthetic_utsname(abi, release=release, nodename=nodename)),
+    )
+    return [(offset, build()) for offset, build in requested if offset is not None]
+
+
+def _write_sparse(path: Path, blobs: Sequence[tuple[int, bytes]], size: int) -> None:
+    """Write *blobs* at their offsets into a *size*-byte file, holes left unwritten."""
+    _refuse_bad_placement(sorted(blobs), size)
+    with path.open("wb") as image:
+        for offset, blob in blobs:
+            image.seek(offset)
+            image.write(blob)
+        image.truncate(size)
+
+
+def _refuse_bad_placement(ordered: Sequence[tuple[int, bytes]], size: int) -> None:
+    """Reject overlapping structures, or any that runs past the image's end.
+
+    Two structures written over each other corrupt both, and the sweep that
+    then finds neither reports the same abstention a correct refusal does. The
+    builder has to fail here instead, where the offsets are still visible.
+    """
+    filled_to = 0
+    for offset, blob in ordered:
+        if offset < filled_to:
+            raise ValueError(
+                f"structure at {offset:#x} overlaps the one ending at {filled_to:#x}"
+            )
+        filled_to = offset + len(blob)
+    if filled_to > size:
+        raise ValueError(f"dump of {size:#x} bytes cannot hold a structure ending at "
+                         f"{filled_to:#x}")
 
 
 def main() -> None:

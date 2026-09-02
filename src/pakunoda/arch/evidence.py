@@ -130,8 +130,31 @@ class ArchClaim:
     arch: ArchDefinition | None = None
     endianness: Endianness | None = None
     pointer_size: int | None = None
-    #: The verbatim token the kernel used, kept even when it names no
-    #: `ArchDefinition` -- "riscv64" is the whole content of a useful refusal.
+    #: The ``uname -m`` spelling of the architecture, whenever this rung has
+    #: one. It is the content of a by-name refusal -- "riscv64" is the whole
+    #: content of a useful refusal -- so it is kept even when the token names no
+    #: `ArchDefinition`, and it is the field `_no_winner_verdict` declines from.
+    #:
+    #: Rungs differ in *availability*, never in meaning. The utsname rung always
+    #: has a token, because reading that field is what it does; the config rung
+    #: has one only where it can defend a ``uname -m`` spelling, and otherwise
+    #: keeps the family it read (``"x86"``) in `KernelConfigReading.family`,
+    #: where this field cannot see it. Populating `machine` with whatever name
+    #: each rung happened to have would put ``"x86"`` and ``"x86_64"`` here for
+    #: the same machine.
+    #:
+    #: So this is **never a cross-rung comparison key**: two rungs' `machine`
+    #: values must not be tested against each other for equality or agreement.
+    #: Compare `arch`, which every rung means identically. A conflict between
+    #: rungs is `_contradicts`'s question, and it asks about architecture, byte
+    #: order and pointer width -- not about tokens.
+    #:
+    #: The consequence a consumer must absorb: `ArchVerdict.machine` is None on
+    #: every resolved verdict the ELF and config rungs can produce, the first
+    #: because it never sets this field and the second because it sets it only
+    #: on unmodelled ports, which by definition never resolve. The utsname rung
+    #: is the first that populates it on a *resolved* verdict. "No token"
+    #: therefore never means "unknown architecture".
     machine: str | None = None
     #: Why this rung believes what it does, in auditable fragments -- counts
     #: rather than a normalised score. See the module docstring.

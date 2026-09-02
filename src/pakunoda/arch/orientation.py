@@ -1,0 +1,584 @@
+"""Establish a memory image's byte order from structures that add up in only one.
+
+Every rung above this one needs an endianness before it can read a single
+multi-byte field, and two of them cannot supply it. `machine.read_machine`
+proves out of ``arch/mips/Makefile`` that ``UTS_MACHINE`` is ``mips`` or
+``mips64`` and never carries a byte-order component, so it fixes the family and
+the pointer width and deliberately abstains on the order.
+`kernel_config.read_kernel_config` closes that gap only where the build set
+``CONFIG_IKCONFIG``. An image with neither has to get its byte order from the
+bytes themselves, and the way to do that without an architecture is to find a
+structure whose *internal arithmetic* only works out under one interpretation.
+
+Two such structures exist in a Linux image, and the measurements below say they
+are nowhere near equally strong.
+
+**A BTF header is decisive.** ``str_off == type_off + type_len`` is an equality
+between three ``u32`` fields laid out end to end; byte-swapping turns three
+numbers of order 10^6 into three of order 10^14 whose sum relation survives with
+probability around 2^-32. Upstream ``Documentation/bpf/btf.rst`` endorses
+exactly this test. Measured on the 4.0 GB Ubuntu 6.5.0-41 image, and measured
+four ways because the search should not be what decides:
+
+===================================  ==========  ==========
+search                               little      big
+===================================  ==========  ==========
+2-byte magic, every offset           6694 / 108  9755 / 0
+2-byte magic, 4-byte aligned         1025 / 108  1994 / 0
+4-byte magic, every offset            137 / 108      8 / 0
+4-byte magic, 4-byte aligned          124 / 108      1 / 0
+===================================  ==========  ==========
+
+Raw magic hits vary fiftyfold across those rows and the self-consistent count
+does not move: **108 against 0** every time. The arithmetic is doing all of the
+discriminating, which is the property that makes this rung worth trusting.
+`read_btf_orientation` takes the third row, the cheapest search that reaches the
+same answer without assuming anything about how the window is aligned.
+
+**A kallsyms ``token_index`` is indicative at best, and can lean the wrong way.**
+Its predicate is a chain of bounded differences rather than an equality, and
+byte-swapped data satisfies that far too often. Measured, valid tables per order:
+
+=========================  ==========  =========
+image                      little      big
+=========================  ==========  =========
+Debian i386, every offset           9          3
+Debian i386, 2-byte aligned         9          0
+CentOS 7, every offset             56         51
+CentOS 7, 2-byte aligned            9         50
+=========================  ==========  =========
+
+Both images are little-endian, and on CentOS 7 the **wrong** order scores 50
+against 9. That single number decides two design questions. It is why the
+separation rule below is exclusivity rather than a ratio, and it is why this
+module deliberately exposes no "leaning" or majority-order field: on the one
+corpus image where a majority exists and is not unanimous, the majority is
+wrong, so publishing it would hand an operator a confident falsehood dressed as
+a hint. The counts are on the reading and in the evidence; what they are not is
+an answer.
+
+The separation rule is **exclusivity, not dominance**: an order is established
+when it counts at least one self-consistent structure and the other counts
+exactly zero. Both probes are self-consistency tests, and such a test earns its
+authority by being *impossible* to satisfy in the wrong orientation rather than
+merely rarer there. A nonzero count on the losing side is therefore evidence
+about the predicate -- that on these bytes it is not discriminating -- and any
+threshold chosen to keep 9 against 3 as an answer would also have to keep 9
+against 50, in the wrong direction, or be tuned on the one image that exposed
+it. Such a window abstains and says which of the two ways it declined.
+
+Both probes are **pure functions over `bytes`**, and that is a dependency
+decision rather than a convenience. `arch` is imported by `scanners`, never the
+reverse -- `claims` states the same discipline for `detection`, and
+`kernel_config` puts it plainly: nothing here opens a dump. Locating the window
+worth probing is a scanner's job and needs a `MemoryDump`; deciding what a
+window's byte order is needs only the bytes, so it belongs on this side of the
+line, where the cascade can call it before any architecture exists.
+
+The failure mode this leaves is silence, never error. A window with no structure
+scores 0/0 and abstains; garbage, truncation and a buffer shorter than a header
+all reach the same abstention. Nothing here raises, and that sentence is load
+bearing rather than decorative: a byte order reaches `struct` as a format
+character, and a character `struct` does not know raises while several it *does*
+know are silently wrong -- ``"x"`` prepends a pad byte and shifts the whole
+layout, ``""`` and ``"@"`` select native alignment. So the two BTF helpers take
+an `Endianness` and apply `.value` at the `struct` boundary, and
+`is_valid_token_index`, which keeps a string parameter for `KallsymsScanner`,
+rejects any character outside `_ORDER_CHARS` instead of answering over the wrong
+bytes.
+"""
+
+from __future__ import annotations
+
+import re
+import struct
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from pakunoda.arch.base import Endianness
+from pakunoda.core.constants import (
+    BTF_HDR_MAX_SIZE,
+    BTF_HDR_MIN_SIZE,
+    BTF_MAGIC,
+    BTF_MAX_SIZE,
+    BTF_VERSION,
+    KALLSYMS_TOKEN_COUNT,
+    KALLSYMS_TOKEN_INDEX_SIZE,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+__all__ = [
+    "BTF_HEADER_LAYOUT",
+    "OrientationReading",
+    "btf_magic_pattern",
+    "is_self_consistent_btf_header",
+    "is_valid_token_index",
+    "read_btf_orientation",
+    "read_token_index_orientation",
+]
+
+#: The two orders, in the sequence the evidence fragments report them.
+_ORDERS: tuple[Endianness, ...] = (Endianness.LITTLE, Endianness.BIG)
+
+#: The `struct` format characters those two orders spell, and the only ones this
+#: module will read bytes under. `Endianness.value` *is* such a character by
+#: construction, so a caller holding an `Endianness` needs no table -- which is
+#: why the two BTF helpers take the enum and convert at the `struct` call.
+#: `is_valid_token_index` cannot: `KallsymsScanner._is_valid_token_index_fast`
+#: delegates to it from five call sites with a character in hand, so it keeps
+#: the string parameter and tests membership here instead. The set matters
+#: because `struct` fails in two different ways -- ``"z"`` raises, while ``"x"``,
+#: ``""``, ``"@"``, ``"="`` and ``"!"`` all parse and quietly change the layout.
+_ORDER_CHARS: frozenset[str] = frozenset(order.value for order in _ORDERS)
+
+#: A whole BTF header as one `struct` format, minus the byte-order prefix a
+#: caller supplies: ``magic``, ``version``, ``flags``, ``hdr_len``, then the
+#: four section offsets and lengths. Exactly `BTF_HDR_MIN_SIZE` bytes wide, and
+#: public because a test that byte-swaps a header must re-pack the same layout
+#: rather than spell it again -- a fixture whose layout has drifted from this
+#: one would fail the probe for a reason that has nothing to do with byte order.
+BTF_HEADER_LAYOUT = "HBBIIIII"
+
+#: Lowest and highest first-token offset a real ``token_index`` starts with, the
+#: window the last one must fall in, and the widest step between consecutive
+#: entries. Lifted verbatim with the predicate from
+#: `KallsymsScanner._is_valid_token_index_fast`, bounds widened after the Ubuntu
+#: 6.8 aarch64 regression included -- moving a predicate and retuning it at the
+#: same time would destroy the one property that makes the move safe, that the
+#: scanner's answers cannot have changed.
+_FIRST_TOKEN_MIN = 1
+_FIRST_TOKEN_MAX = 31
+_LAST_TOKEN_MIN = 200
+_LAST_TOKEN_MAX = 4000
+_TOKEN_STEP_MAX = 48
+
+#: Byte offset of the last ``u16`` in a ``token_index``, read directly during the
+#: sweep as a prefilter -- see `_last_entry`.
+_LAST_ENTRY_OFFSET = KALLSYMS_TOKEN_INDEX_SIZE - 2
+
+#: ``values[1]``'s permitted byte, as a regex class built from the bounds above
+#: so the sweep and the predicate cannot drift apart. Safe to splice into a
+#: class unescaped because the whole range is control bytes: ``]``, ``^``, ``-``
+#: and ``\`` are all above 31.
+_FIRST_TOKEN_CLASS = (
+    b"[" + bytes((_FIRST_TOKEN_MIN,)) + b"-" + bytes((_FIRST_TOKEN_MAX,)) + b"]"
+)
+
+#: One pattern per order, replacing the 31-per-order literal sweep the first
+#: version ran. ``values[0] == 0`` fixes the first two bytes and
+#: ``1 <= values[1] <= _FIRST_TOKEN_MAX`` the next two, and expressing the
+#: second half as a *lookahead* is what makes one pass equal to 31: the match
+#: consumes only the two zero bytes, so `finditer` still offers every position
+#: an overlapping literal search would.
+#:
+#: Complete rather than merely faster. `finditer` resumes at ``pos + 2``, so the
+#: only position it can skip is ``pos + 1``, and a match there would need both
+#: ``window[pos + 2] == 0`` and ``window[pos + 3]`` in ``1..31``. Each order
+#: contradicts a different one of those two, so the argument has to be made
+#: twice:
+#:
+#: * **Little-endian.** The lookahead pins ``window[pos + 2]`` to ``1..31``, so
+#:   it is not zero and the skipped position fails on its first byte.
+#: * **Big-endian.** The lookahead *requires* ``window[pos + 2] == 0``, so it
+#:   establishes that clause rather than ruling it out. The skipped position
+#:   dies one byte later instead: the lookahead pins ``window[pos + 3]`` to
+#:   ``1..31``, where a match at ``pos + 1`` needs it to be zero.
+#:
+#: Measured against the literal sweep on the CentOS 7 capture the candidate sets
+#: are set-equal (36,070 little / 12,263 big), and on the Debian i386 image the
+#: published counts are unchanged.
+#:
+#: The two orders stay two passes. Merging them into one alternation is 20%
+#: cheaper and wrong: a big-endian match at an odd offset consumes the bytes a
+#: little-endian match at the next even offset needs, and the Debian i386 image
+#: loses 142,530 of its 200,327 little-endian candidates that way.
+_CANDIDATE_PATTERNS: dict[str, re.Pattern[bytes]] = {
+    Endianness.LITTLE.value: re.compile(b"\x00\x00(?=" + _FIRST_TOKEN_CLASS + b"\x00)"),
+    Endianness.BIG.value: re.compile(b"\x00\x00(?=\x00" + _FIRST_TOKEN_CLASS + b")"),
+}
+
+
+@dataclass(frozen=True)
+class OrientationReading:
+    """What a byte-order probe established over one window, and on what count.
+
+    Shaped like `machine.MachineReading` and `kernel_config.KernelConfigReading`
+    on purpose: three pure readings of one piece of self-description, and a
+    caller that has learned one should not have to learn the third. As there,
+    `endianness` is None only when the counts genuinely did not separate the
+    orders, never as a stand-in for LITTLE.
+
+    There is deliberately no field for the larger of the two counts. See the
+    module docstring: on CentOS 7 the larger count is the wrong order.
+    """
+
+    #: The order the window established, or None when it established none.
+    endianness: Endianness | None
+    #: Structures that were self-consistent read little-endian.
+    little: int
+    #: ... and big-endian.
+    big: int
+    #: Auditable fragments: the counts this rests on, never a score. A reader
+    #: who disagrees with the separation rule can re-decide from these.
+    evidence: tuple[str, ...] = ()
+    #: Why nothing was established, when nothing was. None when something was.
+    note: str | None = None
+
+    @property
+    def resolved(self) -> bool:
+        return self.endianness is not None
+
+
+def btf_magic_pattern(order: Endianness) -> bytes:
+    """The four bytes a BTF header begins with, in the byte order *order*.
+
+    Takes the enum rather than a `struct` format character, and that is the
+    module docstring's "nothing here raises" made true rather than a style
+    preference. Its only caller is `read_btf_orientation`, which had an
+    `Endianness` in hand and spelled ``order.value`` at the call; taking the
+    string back meant ``"z"`` raised here and ``"x"`` did something worse,
+    packing a pad byte and returning a five-byte pattern that matches nothing.
+    Converting at the `struct` boundary makes both unreachable by construction.
+
+    Four rather than the two `btf_scanner` searches, and the difference is
+    fiftyfold in candidates to test: 137 against 6694 on the measured image, for
+    the same 108 self-consistent headers. The extra two bytes are ``version``
+    and ``flags``, so the pattern carries the version check the scanner performs
+    separately -- built from `BTF_VERSION` here rather than written as a literal,
+    so the two cannot drift.
+
+    It also *requires* ``flags == 0``, which `btf_scanner._validate_candidate`
+    only logs. Stated rather than left implicit: no kernel has emitted a nonzero
+    BTF flags field, and the table in the module docstring shows this pattern
+    reaching the same count as the two-byte one that assumes nothing, so the
+    assumption is measured rather than hoped for.
+    """
+    return struct.pack(f"{order.value}HBB", BTF_MAGIC, BTF_VERSION, 0)
+
+
+def is_self_consistent_btf_header(data: bytes, pos: int, order: Endianness) -> bool:
+    """Whether the 24 bytes at *pos* are a BTF header that adds up in *order*.
+
+    Takes the enum for `btf_magic_pattern`'s reason, and with more at stake: an
+    order character `struct` accepts but this module did not mean would realign
+    or shift the 24-byte layout, and the arithmetic would then be checked over
+    the wrong fields and answered with a confident True or False rather than an
+    abstention. There is no legacy caller to accommodate -- `read_btf_orientation`
+    is the only one -- so the string never enters.
+
+    The load-bearing clause is ``str_off == type_off + type_len``: the sections
+    are laid out end to end, so a header states its own arithmetic twice and the
+    two statements agree in exactly one interpretation. The bounds around it are
+    the ones `btf_scanner._validate_candidate` applies, minus every stage that
+    needs a dump -- this reads the header and nothing beyond it, so it cannot
+    probe the string section and does not pretend to.
+
+    One of the scanner's bounds is deliberately absent: the 1 KB **floor** on
+    total size. That floor asks "is this the vmlinux BTF rather than some eBPF
+    program's", which is the scanner's question and not this one. Applying it
+    here discards 30 of the 108 self-consistent headers on the measured image,
+    every one of them a real BTF whose arithmetic is exactly as
+    byte-order-discriminating as the kernel's own. The ceiling stays, as a guard
+    against fields that are arithmetically consistent and absurd.
+    """
+    if pos < 0 or pos + BTF_HDR_MIN_SIZE > len(data):
+        return False
+
+    # One unpack rather than three: `BTF_HEADER_LAYOUT` spans exactly bytes
+    # 0..23, which is `BTF_HDR_MIN_SIZE`, so the three reads this used to make
+    # were three passes over the same bounds-checked 24 bytes. Annotated rather
+    # than unpacked straight into names because `unpack_from` is typed as
+    # returning `Any`, and under mypy's strict mode that Any would propagate out
+    # through the final comparison's return.
+    header: tuple[int, int, int, int, int, int, int, int] = struct.unpack_from(
+        f"{order.value}{BTF_HEADER_LAYOUT}", data, pos
+    )
+    _magic, version, _flags, hdr_len, type_off, type_len, str_off, str_len = header
+
+    if version != BTF_VERSION:
+        return False
+
+    if not (BTF_HDR_MIN_SIZE <= hdr_len <= BTF_HDR_MAX_SIZE):
+        return False
+
+    if str_off != type_off + type_len:
+        return False
+    if type_len == 0 or str_len == 0:
+        return False
+
+    return hdr_len + max(type_off + type_len, str_off + str_len) <= BTF_MAX_SIZE
+
+
+def is_valid_token_index(
+    data: bytes, pos: int, endian: str
+) -> tuple[bool, list[int]]:
+    """Validate 512 bytes as a kallsyms token_index (u16[256]).
+
+    Returns (is_valid, values). Much faster than full token_table parsing since
+    it operates on a fixed-size binary structure.
+
+    Lives here rather than on `KallsymsScanner` because the cascade needs it
+    before any architecture exists, and `arch` is imported by `scanners` and
+    never the reverse. The scanner keeps calling it under its old name with its
+    old signature, so this is a move and not a rewrite.
+
+    The one thing added by the move is the `_ORDER_CHARS` guard, and it is the
+    same guard `_token_index_candidates` already applies to its pattern table.
+    This is the module's only public entry point that still takes a `struct`
+    format character, and an unrecognised one has two failure modes rather than
+    one: ``"z"`` raises, which contradicts the contract the sweep leans on,
+    while ``"x"``, ``""``, ``"@"``, ``"="`` and ``"!"`` all unpack and answer
+    over a shifted or realigned 512 bytes. Declining both keeps the failure mode
+    silence, which is what the rest of the module promises.
+    """
+    if endian not in _ORDER_CHARS:
+        return False, []
+    if pos < 0 or pos + KALLSYMS_TOKEN_INDEX_SIZE > len(data):
+        return False, []
+
+    values = list(
+        struct.unpack_from(f"{endian}{KALLSYMS_TOKEN_COUNT}H", data, pos)
+    )
+
+    if values[0] != 0:
+        return False, values
+    if not (_FIRST_TOKEN_MIN <= values[1] <= _FIRST_TOKEN_MAX):
+        return False, values
+    # Bounds widened after Ubuntu 6.8 aarch64 regression: observed
+    # last_val=966, x86_64 5.15 goes up to ~2500; diff up to 22 bytes
+    # for compound-literal tokens (old ceiling was 20).
+    if not (_LAST_TOKEN_MIN <= values[-1] <= _LAST_TOKEN_MAX):
+        return False, values
+    for i in range(1, KALLSYMS_TOKEN_COUNT):
+        diff = values[i] - values[i - 1]
+        if diff < 1 or diff > _TOKEN_STEP_MAX:
+            return False, values
+
+    return True, values
+
+
+def _occurrences(data: bytes, pattern: bytes) -> Iterator[int]:
+    """Every offset of *pattern* in *data*, overlapping matches included.
+
+    Every offset, and any alignment a probe wants is that probe's to impose:
+    `read_btf_orientation` imposes none, because the module docstring's table
+    shows the self-consistent count is the same aligned or not, while
+    `_token_index_candidates` keeps only even offsets for a reason it states.
+    The caller is handed a window and not a dump, so nothing here may assume
+    where the window's start sits relative to the structures.
+
+    Yielded rather than collected because a sweep can produce millions of these
+    on a whole image, and materialising them costs more than testing them.
+
+    Used by the BTF probe only. The token_index sweep needs 31 first-token
+    spellings rather than one literal, and 31 passes of this cost 4.8x what a
+    single regex with a lookahead costs -- see `_CANDIDATE_PATTERNS`. A four-byte
+    `bytes.find` is nonetheless the faster primitive per pass: replacing the BTF
+    probe's two literal sweeps with a regex measured 4.4x *slower*, so the two
+    probes searching differently is a measurement rather than an inconsistency.
+    """
+    pos = data.find(pattern)
+    while pos != -1:
+        yield pos
+        pos = data.find(pattern, pos + 1)
+
+
+def _reading(
+    counts: dict[Endianness, int],
+    evidence: tuple[str, ...],
+    ambiguous: str,
+    absent: str,
+) -> OrientationReading:
+    """Apply the exclusivity rule to two counts.
+
+    One place rather than two, because the rule is the module's argument and a
+    probe that quietly used a different one would be indistinguishable from a
+    probe that was simply weaker. *ambiguous* and *absent* are the two ways it
+    can decline, which are different findings: one window held no such structure
+    at all, the other held structures that both orders accepted.
+    """
+    little, big = counts[Endianness.LITTLE], counts[Endianness.BIG]
+    if little and not big:
+        order = Endianness.LITTLE
+    elif big and not little:
+        order = Endianness.BIG
+    else:
+        return OrientationReading(
+            endianness=None,
+            little=little,
+            big=big,
+            evidence=evidence,
+            note=absent if little == big == 0 else ambiguous,
+        )
+    return OrientationReading(
+        endianness=order, little=little, big=big, evidence=evidence
+    )
+
+
+def read_btf_orientation(window: bytes) -> OrientationReading:
+    """Decide a window's byte order from the BTF headers inside it.
+
+    The strongest endianness rung there is, and the cheapest to justify: a BTF
+    header states ``str_off`` and states ``type_off + type_len``, and the two
+    agree under one interpretation of the bytes. It is also **never wrong, only
+    silent** -- a window with no BTF scores 0/0 and abstains -- which is why it
+    can run first and unconditionally rather than being gated on some prior
+    belief that BTF is present.
+
+    Cost is two `bytes.find` sweeps of the window plus a 24-byte arithmetic test
+    per magic hit, of which the measured 4.0 GB image produced 137 and 8: eleven
+    seconds over the whole image, so a window is comfortably free.
+    """
+    counts: dict[Endianness, int] = {}
+    evidence: list[str] = []
+    for order in _ORDERS:
+        hits = consistent = 0
+        for pos in _occurrences(window, btf_magic_pattern(order)):
+            hits += 1
+            if is_self_consistent_btf_header(window, pos, order):
+                consistent += 1
+        counts[order] = consistent
+        evidence.append(f"btf.magic_hits.{order}={hits}")
+        evidence.append(f"btf.self_consistent.{order}={consistent}")
+
+    return _reading(
+        counts,
+        tuple(evidence),
+        ambiguous=(
+            "BTF headers are self-consistent under both byte orders in this "
+            "window, which the layout arithmetic should make impossible; the "
+            "bytes are more likely spliced than big-endian"
+        ),
+        absent=(
+            "no BTF header in this window is self-consistent under either byte "
+            "order, so this kernel carries no readable BTF and the byte order "
+            "must come from another rung"
+        ),
+    )
+
+
+def _last_entry(window: bytes, pos: int, endian: str) -> int:
+    """``values[255]`` of a candidate token_index, read as two bytes.
+
+    A prefilter, and the difference between a probe and a stall. The sweep below
+    produces millions of candidates on a whole image -- 6.4 million under
+    little-endian on the CentOS 7 capture -- and unpacking 256 values for each
+    is minutes of work. The last entry is the tightest of the predicate's bounds
+    (``200..4000``, against a candidate population that is mostly zeroes), and
+    testing it first cuts what reaches `is_valid_token_index` twenty-five-fold.
+
+    Reading two bytes by index rather than through `struct` is the point: the
+    saving is in not calling into `struct` at all.
+
+    Spelled as "big-endian when the character says big" rather than as its
+    negation, which is not a rearrangement. The old ``!= "<"`` form treated
+    every character it did not recognise as big-endian, so a caller passing
+    ``"="`` had this prefilter read the window one way while
+    `is_valid_token_index` read the same window the other -- a disagreement
+    between a filter and the predicate it filters for. Both now decline such a
+    character instead: nothing outside `_ORDER_CHARS` reaches here, because
+    `_token_index_candidates` has already found no pattern for it and returned.
+    """
+    low, high = window[pos + _LAST_ENTRY_OFFSET], window[pos + _LAST_ENTRY_OFFSET + 1]
+    if endian == Endianness.BIG.value:
+        return (low << 8) | high
+    return low | (high << 8)
+
+
+def _token_index_candidates(window: bytes, endian: str) -> Iterator[int]:
+    """Offsets in *window* that could hold a token_index read as *endian*.
+
+    Complete with respect to the predicate rather than copied from the scanner:
+    ``values[0] == 0`` fixes the first two bytes and ``1 <= values[1] <= 31``
+    the next two, and `_CANDIDATE_PATTERNS` expresses both halves as one pattern
+    per order. `KallsymsScanner` sweeps only ``1..15`` over a dump; the wider
+    range found no additional table on either corpus image, but it is the range
+    the predicate actually states, and as a lookahead it is free -- a class of
+    31 bytes costs exactly what a class of 15 does.
+
+    Offsets are filtered to even ones because ``token_index`` is a ``u16``
+    array and is 2-byte aligned in the image. That parity is relative to the
+    *window*, which is the one assumption this module makes about its caller:
+    hand it a window whose start is even in the image -- any page- or
+    word-aligned window is -- or the probe finds nothing and abstains. It is
+    worth the assumption because it is what removes the odd-offset phantoms:
+    the Debian i386 image scores 3 spurious big-endian tables at every offset
+    and 0 on even ones.
+
+    The scan stops rather than skips once past *limit*: matches arrive in
+    ascending order, so the first one that cannot hold a whole table proves
+    every later one cannot either.
+    """
+    # Looked up rather than indexed, so a byte order this module has no pattern
+    # for yields no candidate instead of a KeyError. `is_valid_token_index`
+    # applies the same rule against `_ORDER_CHARS`, which is this table's key
+    # set spelled once, so the sweep and the predicate decline exactly the same
+    # characters and the module's contract holds: the failure mode is silence.
+    pattern = _CANDIDATE_PATTERNS.get(endian)
+    if pattern is None:
+        return
+
+    limit = len(window) - KALLSYMS_TOKEN_INDEX_SIZE
+    for match in pattern.finditer(window):
+        pos = match.start()
+        if pos > limit:
+            return
+        if pos % 2:
+            continue
+        if _LAST_TOKEN_MIN <= _last_entry(window, pos, endian) <= _LAST_TOKEN_MAX:
+            yield pos
+
+
+def read_token_index_orientation(window: bytes) -> OrientationReading:
+    """Decide a window's byte order from the kallsyms token_index tables in it.
+
+    Weak on purpose, and weaker than its neighbour by a measured margin rather
+    than by reputation. `read_btf_orientation` tests an equality between three
+    fields; this tests that 256 differences all fall in ``1..48``, which
+    byte-swapped data satisfies often enough that on the CentOS 7 image the
+    **wrong** order scores 50 tables against the right order's 9. Under the
+    exclusivity rule that window abstains, which is the only honest outcome: the
+    probe answers on the Debian i386 image (9 against 0) and declines on CentOS,
+    and there is no threshold that could have kept the CentOS reading without
+    keeping it backwards.
+
+    Its value is that it needs no BTF, so it covers precisely the images where
+    the decisive probe is silent. Treat a reading from it as one voice among
+    several and never as the answer -- and note that it can only ever *fail* to
+    answer, because a window that would answer wrongly is a window where both
+    counts are nonzero.
+
+    Cost is two regex sweeps, one per order, plus a two-byte test per hit:
+    5.5 s over the whole 268 MB Debian i386 image, so roughly 20 s per gigabyte.
+    That is still an order of magnitude above `read_btf_orientation`, which is
+    why the cascade should hand this probe a window and not a dump.
+    """
+    counts: dict[Endianness, int] = {}
+    evidence: list[str] = []
+    for order in _ORDERS:
+        endian = order.value
+        candidates = valid = 0
+        for pos in _token_index_candidates(window, endian):
+            candidates += 1
+            if is_valid_token_index(window, pos, endian)[0]:
+                valid += 1
+        counts[order] = valid
+        evidence.append(f"token_index.candidates.{order}={candidates}")
+        evidence.append(f"token_index.valid.{order}={valid}")
+
+    return _reading(
+        counts,
+        tuple(evidence),
+        ambiguous=(
+            "kallsyms token_index tables validate under both byte orders in "
+            "this window, which this predicate is known to permit (measured 9 "
+            "little against 50 big on a little-endian CentOS 7 image), so it "
+            "establishes nothing here"
+        ),
+        absent=(
+            "no kallsyms token_index in this window validates under either byte "
+            "order, so the byte order must come from another rung"
+        ),
+    )

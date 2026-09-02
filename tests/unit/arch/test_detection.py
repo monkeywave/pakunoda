@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.detection import (
     _has_x86_32_target_triple,
     _is_debian_x86_32_release,
@@ -17,6 +18,7 @@ from pakunoda.arch.detection import (
     detect_arch_from_banner,
     detect_arch_from_dump_header,
     extract_release,
+    read_banner_arch,
 )
 from pakunoda.arch.registry import (
     AARCH64,
@@ -541,3 +543,195 @@ class TestMentionsX8632Token:
     )
     def test_reports_absent_tokens(self, banner: str) -> None:
         assert _mentions_x86_32_token(banner) is False
+
+
+# ── read_banner_arch: provenance ─────────────────────────────────────
+
+#: Real banner shapes from the project's validation set, quoted at the length a
+#: kernel actually carries them: a short fragment cannot exercise the positional
+#: rules, because position is the entire question this reader answers.
+UBUNTU_X86_64_BANNER = (
+    "Linux version 6.5.0-41-generic (buildd@lcy02-amd64-081) "
+    "(x86_64-linux-gnu-gcc-12 (Ubuntu 12.3.0-1ubuntu1~22.04) 12.3.0, "
+    "GNU ld (GNU Binutils for Ubuntu) 2.38) "
+    "#41~22.04.2-Ubuntu SMP PREEMPT_DYNAMIC Mon Jun 3 11:32:55 UTC 2024"
+)
+
+UBUNTU_AARCH64_BANNER = (
+    "Linux version 6.8.0-106-generic (buildd@bos03-arm64-013) "
+    "(aarch64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04) 13.3.0, "
+    "GNU ld (GNU Binutils for Ubuntu) 2.42) "
+    "#106-Ubuntu SMP PREEMPT_DYNAMIC Thu Jul 3 09:12:03 UTC 2025"
+)
+
+CENTOS_7_BANNER = (
+    "Linux version 3.10.0-1062.el7.x86_64 "
+    "(mockbuild@kbuilder.bsys.centos.org) "
+    "(gcc version 4.8.5 20150623 (Red Hat 4.8.5-36) (GCC) ) "
+    "#1 SMP Wed Aug 7 18:08:02 UTC 2019"
+)
+
+DEBIAN_LENNY_I386_BANNER = (
+    "Linux version 2.6.26-2-686 (Debian 2.6.26-26lenny1) (dannf@debian.org) "
+    "(gcc version 4.1.3 20080704 (prerelease) (Debian 4.1.2-25)) "
+    "#1 SMP Thu Nov 25 01:53:57 UTC 2010"
+)
+
+#: A 32-bit kernel whose build host is an amd64 machine.  Constructed rather
+#: than quoted: no image in the corpus is cross-built, which is exactly why the
+#: WEAK marking cannot be validated by a corpus pass.
+CROSS_BUILT_I386_ON_AMD64_BANNER = (
+    "Linux version 3.16.0-4-686-pae (debian-kernel@lists.debian.org) "
+    "(gcc version 4.8.4 (Debian 4.8.4-1)) "
+    "#1 SMP Debian 3.16.7-ckt25-2 (2016-04-08) buildd@x86-csail-01-amd64"
+)
+
+
+class TestAnAnchoredRuleReportsItsProvenance:
+    """A rule that matched a position only an architecture can occupy."""
+
+    @pytest.mark.parametrize(
+        ("banner", "arch", "rule"),
+        [
+            (UBUNTU_AARCH64_BANNER, AARCH64, "aarch64"),
+            (UBUNTU_X86_64_BANNER, X86_64, "x86_64"),
+            (CENTOS_7_BANNER, X86_64, "x86_64"),
+            ("Linux version 5.4.0 (mips64-linux-gnu-gcc)", MIPS64, "mips64"),
+            (
+                "Linux version 4.15.0-212-generic (builder@host) (i686-linux-gnu-gcc) #1",
+                X86_32,
+                "x86_32-target-triple",
+            ),
+            (
+                "Linux version 2.6.18-1.2798.fc6.i686 (brewbuilder@hs20-bc1-7.redhat.com) "
+                "(gcc version 4.1.1 20061011) #1 SMP",
+                X86_32,
+                "x86_32-release-component",
+            ),
+            (DEBIAN_LENNY_I386_BANNER, X86_32, "debian-x86_32-flavour"),
+        ],
+    )
+    def test_names_the_arch_and_marks_itself_anchored(
+        self, banner: str, arch: ArchDefinition, rule: str
+    ) -> None:
+        reading = read_banner_arch(banner)
+        assert reading.arch is arch
+        assert reading.anchored is True
+        assert reading.rule == rule
+
+    def test_leaves_the_note_empty_because_nothing_is_unstated(self) -> None:
+        assert read_banner_arch(UBUNTU_X86_64_BANNER).note is None
+
+
+class TestAnUnanchoredRuleIsMarkedUnanchored:
+    """A bare substring answers, but must never end the cascade."""
+
+    @pytest.mark.parametrize(
+        ("banner", "arch", "rule"),
+        [
+            (
+                "Linux version 5.10.0-39-cloud-amd64 (debian-kernel@lists.debian.org) "
+                "(gcc-10) #1 SMP Debian 5.10.216-1",
+                X86_64,
+                "amd64",
+            ),
+            ("Linux version 5.10.0 (arm-linux-gnueabihf-gcc)", ARM32, "arm-substring"),
+            ("Linux version 4.14.0 (mips-linux-gnu-gcc)", MIPS32, "mips-substring"),
+            (
+                "Linux version 6.0.0 compiled for Intel 64-bit",
+                X86_64,
+                "intel-64-substring",
+            ),
+        ],
+    )
+    def test_names_the_arch_but_declares_the_rule_unanchored(
+        self, banner: str, arch: ArchDefinition, rule: str
+    ) -> None:
+        reading = read_banner_arch(banner)
+        assert reading.arch is arch
+        assert reading.anchored is False
+        assert reading.rule == rule
+
+    def test_carries_a_note_saying_how_the_rule_is_known_to_fail(self) -> None:
+        reading = read_banner_arch(CROSS_BUILT_I386_ON_AMD64_BANNER)
+        assert reading.note is not None
+        assert "amd64" in reading.note
+
+
+class TestACrossBuiltKernelIsAnsweredWeakly:
+    """The case the split exists for, and the one no corpus image covers."""
+
+    def test_the_amd64_build_host_answers_for_a_32_bit_kernel(self) -> None:
+        """The answer is wrong; only the marking lets the cascade catch it."""
+        reading = read_banner_arch(CROSS_BUILT_I386_ON_AMD64_BANNER)
+        assert reading.arch is X86_64
+        assert reading.rule == "amd64"
+        assert reading.anchored is False
+
+    def test_the_same_kernel_built_natively_reads_anchored(self) -> None:
+        """Without the amd64 host, the release flavour decides it correctly."""
+        reading = read_banner_arch(DEBIAN_LENNY_I386_BANNER)
+        assert reading.arch is X86_32
+        assert reading.anchored is True
+
+
+class TestAnUndecidableBannerDeclinesWithItsReason:
+    """The token is present, but a build host is not an architecture."""
+
+    def test_declines_and_says_why_rather_than_reaching_the_fallbacks(self) -> None:
+        banner = (
+            "Linux version 4.15.0-212-generic (buildd@i686-arm-builder) "
+            "(gcc version 4.6.86 686) #1 SMP"
+        )
+        reading = read_banner_arch(banner)
+        assert reading.arch is None
+        assert reading.anchored is False
+        assert reading.rule == "x86_32-token-unanchored"
+        assert reading.note is not None
+
+    def test_a_banner_naming_nothing_reports_no_rule_at_all(self) -> None:
+        reading = read_banner_arch("Linux version 6.1.0 (gcc) riscv64-linux-gnu")
+        assert reading.arch is None
+        assert reading.rule is None
+        assert reading.note is not None
+
+    def test_an_empty_banner_is_read_without_raising(self) -> None:
+        reading = read_banner_arch("")
+        assert reading.arch is None
+        assert reading.resolved is False
+
+
+class TestResolvedTracksWhetherAnArchWasNamed:
+    """The property the other readings in this package expose under one name."""
+
+    def test_is_true_for_a_named_arch(self) -> None:
+        assert read_banner_arch(UBUNTU_AARCH64_BANNER).resolved is True
+
+    def test_is_true_even_when_the_naming_rule_was_unanchored(self) -> None:
+        """Resolution and firmness are separate questions."""
+        assert read_banner_arch(CROSS_BUILT_I386_ON_AMD64_BANNER).resolved is True
+
+
+class TestDetectArchFromBannerStillAnswersExactlyAsTheReadingDoes:
+    """The legacy entry point is the reading with its provenance discarded."""
+
+    @pytest.mark.parametrize(
+        "banner",
+        [
+            UBUNTU_X86_64_BANNER,
+            UBUNTU_AARCH64_BANNER,
+            CENTOS_7_BANNER,
+            DEBIAN_LENNY_I386_BANNER,
+            CROSS_BUILT_I386_ON_AMD64_BANNER,
+            "Linux version 5.4.0 (mips64-linux-gnu-gcc)",
+            "Linux version 4.14.0 (mips-linux-gnu-gcc)",
+            "Linux version 5.10.0 (arm-linux-gnueabihf-gcc)",
+            "Linux version 6.0.0 compiled for Intel 64-bit",
+            "Linux version 4.15.0-212-generic (buildd@i686-builder-03) #1",
+            "Linux version 6.1.0 (gcc) riscv64-linux-gnu",
+            "Linux version 6.1.0 X86_64-LINUX-GNU-GCC",
+            "",
+        ],
+    )
+    def test_returns_the_readings_arch(self, banner: str) -> None:
+        assert detect_arch_from_banner(banner) is read_banner_arch(banner).arch

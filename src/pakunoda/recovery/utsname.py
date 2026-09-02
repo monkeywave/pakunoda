@@ -36,7 +36,10 @@ loses that vote instead of poisoning the answer, and so does a second record
 the corpus turns up inside the image itself: a companion whose ``version``
 carries no build number (``"# SMP ..."`` where the live one reads
 ``"#1 SMP ..."``), which is outvoted before it can be mistaken for the
-kernel's own.
+kernel's own. A vote that ends level elects nobody: the copies that would have
+broken it were not in what the sweep read, and the alternative -- taking
+whichever tied record the sweep happened to meet first -- publishes the dump's
+address order as if it were the kernel's identity.
 
 Which hit is ``init_uts_ns`` is the separate question, and it is answered the
 way ``list_sentinels`` answers it for ``struct net``: by where the object lives.
@@ -198,6 +201,19 @@ NO_CANDIDATE_ABSTENTION = (
     "or the record is outside the ranges the dump format can serve."
 )
 
+#: Recorded when two or more distinct identities are carved the same number of
+#: times, so the vote has no single winner.
+TIED_VOTE_ABSTENTION = (
+    "no kernel identity was published: two or more distinct "
+    "'(release, version, machine)' triples were carved the same number of "
+    "times, so no majority says which kernel produced this dump. The image "
+    "holds a second kernel beside the running one, or the slab copies that "
+    "would have outvoted a decoy fell outside the ranges searched or past the "
+    "'max_signature_hits' cap. Naming one of the tied triples would name "
+    "whichever the sweep reached first, which is a fact about where the "
+    "records sit rather than about the kernel."
+)
+
 #: Recorded when records were found but none could be attributed to the image.
 NO_IMAGE_CANDIDATE_ABSTENTION = (
     "'&init_uts_ns.name' was not published: 'struct new_utsname' records were "
@@ -336,6 +352,11 @@ def carve_utsname(
     count loses the address and keeps the identity. Pass ``_scan.UNCAPPED`` to
     lift the bound deliberately.
 
+    Firing is not the same as answering. A carve that found records whose vote
+    ends level publishes them and no identity -- see ``_vote`` and
+    ``_tied_facts`` -- so ``fired`` can be True while ``identity`` is None, and
+    a caller reading ``release`` must read the abstention beside it.
+
     The returned ``init_uts_ns_name_phys`` is a *physical* offset. Turning it
     into the virtual address a profile publishes is the caller's translation to
     make -- see ``resolve_name_va`` -- and reaching ``init_uts_ns`` itself
@@ -344,7 +365,10 @@ def carve_utsname(
     candidates, truncated = _carve_candidates(dump, max_signature_hits)
     if not candidates:
         return _empty_facts(truncated)
-    release, version, machine = _vote(candidates)
+    voted = _vote(candidates)
+    if voted is None:
+        return _tied_facts(candidates, truncated)
+    release, version, machine = voted
     agreeing = [c for c in candidates if c.identity == (release, version, machine)]
     anchors, resident, abstention = _static_instance(
         dump, agreeing, in_kernel_image, locate_static, truncated
@@ -423,6 +447,41 @@ def _empty_facts(hits_truncated: bool) -> UtsnameFacts:
         image_anchors=(),
         init_uts_ns_name_phys=None,
         abstention=NO_CANDIDATE_ABSTENTION,
+        hits_truncated=hits_truncated,
+    )
+
+
+def _tied_facts(
+    candidates: tuple[UtsnameCandidate, ...], hits_truncated: bool
+) -> UtsnameFacts:
+    """The result for a dump whose vote ended level.
+
+    The records are published and the identity is withheld, because those are
+    two different claims: the records were genuinely carved and a caller can
+    read the tie itself off them, while the identity would be a choice this
+    carve has no grounds to make. ``image_resident`` and ``image_anchors`` stay
+    empty because residence is only ever computed over the records agreeing
+    with the vote and there is no vote to agree with -- the anchor sweep is
+    skipped for that reason rather than to save the pass. ``unanimous`` is
+    False by construction: a tie needs two distinct identities, which is the
+    opposite of the copies agreeing.
+
+    The tie replaces whatever the address would have declined for, since
+    ``UtsnameFacts`` carries one ``abstention``. That ordering is right: no
+    identity is the larger refusal, and the reasons ``_static_instance`` gives
+    are all about which record is the static one, a question that only arises
+    once there is a triple to be static about.
+    """
+    return UtsnameFacts(
+        candidates=candidates,
+        image_resident=(),
+        release=None,
+        version=None,
+        machine=None,
+        unanimous=False,
+        image_anchors=(),
+        init_uts_ns_name_phys=None,
+        abstention=TIED_VOTE_ABSTENTION,
         hits_truncated=hits_truncated,
     )
 
@@ -527,15 +586,32 @@ _VALIDATORS: Mapping[str, Callable[[str], bool]] = MappingProxyType(
 )
 
 
-def _vote(candidates: Sequence[UtsnameCandidate]) -> tuple[str, str, str]:
-    """The most common ``(release, version, machine)`` across *candidates*.
+def _vote(candidates: Sequence[UtsnameCandidate]) -> tuple[str, str, str] | None:
+    """The most common ``(release, version, machine)``, or None if it is tied.
 
     Voted as one tuple rather than field by field, so the answer is always a
     triple some record actually carried; three independent majorities could
     assemble a combination that never existed in the dump.
+
+    A tie at the top count elects nobody, and that is this module's own ethos
+    applied to the vote. ``Counter.most_common`` answers a one-all split as
+    readily as a landslide, and what it answers is insertion order -- the order
+    the sweep met the records in, which is the dump's layout and not a
+    statement the kernel made. Elsewhere this package would rather abstain than
+    publish a well-known symbol at a wrong address; an identity taken out of a
+    tie is that same mistake three fields wide, and it is the one a caller is
+    least able to check.
+
+    Only *distinct* identities can tie. Many records carrying one triple are
+    the ``clone_uts_ns`` copies agreeing by construction, which is the vote
+    working rather than failing, so the test below counts triples at the top
+    count and never candidates.
     """
-    winner, _ = Counter(c.identity for c in candidates).most_common(1)[0]
-    return winner
+    tally = Counter(c.identity for c in candidates).most_common()
+    top_votes = tally[0][1]
+    if sum(1 for _, votes in tally if votes == top_votes) > 1:
+        return None
+    return tally[0][0]
 
 
 def _anchor_window(anchors: Sequence[int]) -> Callable[[int], bool]:

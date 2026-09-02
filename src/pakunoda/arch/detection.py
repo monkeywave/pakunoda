@@ -1,8 +1,33 @@
-"""Architecture auto-detection from banner strings and dump headers."""
+"""Architecture auto-detection from banner strings and dump headers.
+
+The banner is the cheapest architecture evidence a Linux image carries and the
+weakest. ``Linux version %s (%s@%s) (%s) %s`` splices the release, the build
+user, the build *host* and the compiler into one free-text string, so the same
+token means an architecture in one position and a machine name in another.
+`read_banner_arch` therefore reports not only *what* it read but *where from*,
+because the cascade in `evidence` ranks a rung by how hard its answer is:
+
+* An **anchored** rule matched a position that can only mean an architecture --
+  a compiler target triple, a whole dot-delimited release component, or a
+  spelling like ``aarch64`` that appears nowhere else. That is
+  `ClaimStrength.MODERATE`, and it may be the reason the cascade stops.
+* An **unanchored** rule matched a bare substring, and is known to fire both
+  ways. ``amd64`` is the case that matters: it is a Debian package-arch token
+  that also names Debian's build hosts, so a 32-bit kernel cross-built on
+  ``buildd@lcy02-amd64-116`` carries it while being nothing of the sort. That is
+  `ClaimStrength.WEAK`, and it must escalate to a rung that opens the dump.
+
+Collapsing the two would re-create the single-signal defect it is here to
+remove, and would do so invisibly: every banner in the validation corpus is a
+native x86_64 or aarch64 build, where the two classes agree. The cross-built and
+the 32-bit images -- exactly the ones needing the expensive rung -- are the ones
+a corpus pass cannot warn about.
+"""
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -108,61 +133,185 @@ def _mentions_x86_32_token(banner_lower: str) -> bool:
     return _X86_32_TOKEN_RE.search(banner_lower) is not None
 
 
+@dataclass(frozen=True)
+class BannerReading:
+    """What a banner establishes, and how firmly it establishes it.
+
+    Shaped like `machine.MachineReading` and `kernel_config.KernelConfigReading`
+    on purpose: all three are pure readings of one piece of kernel
+    self-description, and a caller that has learned one should not have to learn
+    the others.
+
+    `anchored` is the field the other two have no use for. A ``uname -m`` token
+    and a ``.config`` option each live in a field that means nothing else, so
+    every reading of them is equally firm. A banner offers no such guarantee, and
+    a reading of it is worth exactly what the *position* of the token was worth.
+    False therefore means "this named an architecture and is known to fire on
+    kernels that are not it", which is a different state from naming none at all
+    -- and the two must stay distinguishable, because they send the cascade to
+    different places.
+
+    There is no `support` field, unlike the other two. Every architecture
+    reachable from here is one this build defines, and a banner naming a port
+    that is not -- ``riscv64-linux-gnu`` -- matches no rule and yields an
+    unresolved reading rather than an UNIMPLEMENTED one. Naming an unmodelled
+    port is the `machine` rung's job, where the kernel's own word for itself
+    makes the refusal actionable.
+    """
+
+    arch: ArchDefinition | None
+    #: Whether the rule that fired matched a position that can only mean an
+    #: architecture.  False whenever nothing fired.
+    anchored: bool = False
+    #: Which rule fired, for the claim's evidence.  None when none did.
+    rule: str | None = None
+    #: Why this reading is not firm, or why it is empty.  None when the rule
+    #: that fired settles the question by itself.
+    note: str | None = None
+
+    @property
+    def resolved(self) -> bool:
+        return self.arch is not None
+
+
+#: Debian's package-arch token, which names the *build host* as readily as the
+#: target: every Ubuntu banner in the corpus carries ``buildd@lcy02-amd64-116``.
+#: A 32-bit or cross-built kernel compiled on such a machine says ``amd64`` while
+#: being nothing of the sort, which is the whole reason this rung can be wrong.
+_AMD64_NOTE = (
+    "'amd64' is a distro package-arch token that also names Debian and Ubuntu "
+    "build hosts, so it appears on kernels cross-built on an amd64 machine "
+    "whatever they were built for"
+)
+
+#: ``arm`` is a substring of ordinary English and of unrelated identifiers, and
+#: the absence of ``64`` is a proxy for 32-bit rather than a statement of it.
+_ARM_NOTE = (
+    "'arm' with no '64' anywhere is a substring test, not a position: it reads "
+    "32-bit from the absence of evidence rather than from evidence"
+)
+
+#: Same shape as `_ARM_NOTE`, one family over.  The 64-bit spelling has already
+#: been ruled out by the time this fires, so this is the residue.
+_MIPS_NOTE = (
+    "'mips' is a substring test that has only ruled out the 64-bit spelling; it "
+    "does not establish the width, and MIPS never states its byte order"
+)
+
+#: The vaguest rule in the file: two common words, in any position, in any order.
+_INTEL_NOTE = (
+    "'intel' near '64' is a free-text guess over a vendor name, reached only "
+    "after every spelling of an architecture has failed to match"
+)
+
+#: The token is present but in none of the positions that would make it
+#: evidence, so the banner is undecidable.  Declining is terminal here: the
+#: unanchored fallbacks would otherwise answer a question these bytes do not.
+_UNANCHORED_X86_32_NOTE = (
+    "an i386/i686 token appears but in no position that makes it an "
+    "architecture -- a build host is not one -- so this banner is undecidable "
+    "and the unanchored rules must not be allowed to answer for it"
+)
+
+_SILENT_NOTE = "the banner names no architecture in any form this reader knows"
+
+
+def _anchored(arch: ArchDefinition, rule: str) -> BannerReading:
+    """A reading from a position that can only mean an architecture."""
+    return BannerReading(arch=arch, anchored=True, rule=rule)
+
+
+def _unanchored(arch: ArchDefinition, rule: str, note: str) -> BannerReading:
+    """A reading from a bare substring, carrying the way it is known to fail."""
+    return BannerReading(arch=arch, anchored=False, rule=rule, note=note)
+
+
+def _read_64_bit(banner_lower: str) -> BannerReading | None:
+    """The 64-bit spellings, tested first because they are the most specific.
+
+    ``amd64`` sits among them for *ordering* and not for strength. It has to
+    lose to ``aarch64`` on an ARM64 kernel built by ``buildd@bos03-amd64-013``,
+    which puts it here; it is still the one rule in this group that a build host
+    can satisfy on its own, which keeps it unanchored.
+    """
+    if "aarch64" in banner_lower or "arm64" in banner_lower:
+        return _anchored(AARCH64, "aarch64")
+    if "x86_64" in banner_lower or "x86-64" in banner_lower:
+        return _anchored(X86_64, "x86_64")
+    if "amd64" in banner_lower:
+        return _unanchored(X86_64, "amd64", _AMD64_NOTE)
+    if "mips64" in banner_lower:
+        return _anchored(MIPS64, "mips64")
+    return None
+
+
+def _read_x86_32(banner_lower: str) -> BannerReading | None:
+    """The IA-32 rules, every one anchored, and the abstention that follows them.
+
+    Each genuine form of ``i686`` is a position rather than a substring, so each
+    gets its own rule: a compiler target triple, an RPM-style release component,
+    or a Debian CPU-family flavour -- ``2.6.26-2-686`` names a 32-bit x86 kernel
+    without ever spelling ``i386``. A token in none of those positions is a build
+    host, and the reading declines rather than falling through to the unanchored
+    rules, which cannot answer this banner either.
+    """
+    release = extract_release(banner_lower)
+    if _has_x86_32_target_triple(banner_lower):
+        return _anchored(X86_32, "x86_32-target-triple")
+    if release is not None and _is_x86_32_release(release):
+        return _anchored(X86_32, "x86_32-release-component")
+    if release is not None and _is_debian_x86_32_release(release):
+        return _anchored(X86_32, "debian-x86_32-flavour")
+    if _mentions_x86_32_token(banner_lower):
+        return BannerReading(
+            arch=None,
+            rule="x86_32-token-unanchored",
+            note=_UNANCHORED_X86_32_NOTE,
+        )
+    return None
+
+
+def _read_unanchored(banner_lower: str) -> BannerReading:
+    """The bare-substring fallbacks, and the silence when none of them fires."""
+    if "arm" in banner_lower and "64" not in banner_lower:
+        return _unanchored(ARM32, "arm-substring", _ARM_NOTE)
+    if "mips" in banner_lower:
+        return _unanchored(MIPS32, "mips-substring", _MIPS_NOTE)
+    if "intel" in banner_lower and "64" in banner_lower:
+        return _unanchored(X86_64, "intel-64-substring", _INTEL_NOTE)
+    return BannerReading(arch=None, note=_SILENT_NOTE)
+
+
+def read_banner_arch(banner: str) -> BannerReading:
+    """Read the architecture a Linux banner names, and say where it read it.
+
+    Never raises and never guesses -- with one qualification a banner forces and
+    the other readers in this package do not need. Three of these rules *are*
+    guesses by construction, and the discipline is that they are labelled rather
+    than withheld: an unanchored reading is still worth having, and what would be
+    unsafe is a caller unable to tell it from an anchored one.
+
+    Rule order is by specificity and is unchanged from when this returned a bare
+    architecture, so ``aarch64`` still beats ``amd64`` on a banner carrying both.
+    Order and strength are independent: a rule tested early can still be weak.
+    """
+    banner_lower = banner.lower()
+    return (
+        _read_64_bit(banner_lower)
+        or _read_x86_32(banner_lower)
+        or _read_unanchored(banner_lower)
+    )
+
+
 def detect_arch_from_banner(banner: str) -> ArchDefinition | None:
     """Detect architecture from a Linux kernel banner string.
 
-    Parses compiler target triples and architecture-specific keywords
-    from the banner (e.g., 'x86_64-linux-gnu', 'aarch64-linux-gnu').
-
-    64-bit architectures are checked first since their patterns are
-    more specific (e.g., 'x86_64' should match before 'x86').
+    The same rules as `read_banner_arch`, with the provenance discarded. Kept
+    for the callers that predate the evidence cascade and only ever wanted the
+    answer; anything deciding whether to escalate wants the reading instead,
+    because the two classes of answer are indistinguishable here.
     """
-    banner_lower = banner.lower()
-
-    # 64-bit architectures first (more specific patterns)
-    if "aarch64" in banner_lower or "arm64" in banner_lower:
-        return AARCH64
-    if "x86_64" in banner_lower or "x86-64" in banner_lower:
-        return X86_64
-    # Distro package-arch naming used by Debian / Ubuntu banners
-    # ("cloud-amd64", "buildd@host-amd64-NN", "generic-amd64", ...).
-    # Checked after aarch64/arm64 so we don't misfire on hosts like
-    # "buildd@bos03-arm64-013" where "amd64" could not appear but we
-    # want aarch64 to win anyway.
-    if "amd64" in banner_lower:
-        return X86_64
-    if "mips64" in banner_lower:
-        return MIPS64
-
-    # 32-bit architectures.  Every IA-32 rule is anchored on the position that
-    # makes the token mean an architecture: a compiler target triple, or a
-    # component of the release.  An "i686" anywhere else is a build host.
-    release = extract_release(banner_lower)
-    if _has_x86_32_target_triple(banner_lower):
-        return X86_32
-    if release is not None and _is_x86_32_release(release):
-        return X86_32
-    # Debian CPU-family flavours ("2.6.26-2-686") name a 32-bit x86 kernel
-    # without ever spelling "i386".  Anchored on the release token so a
-    # build host or gcc version mentioning "686" in an otherwise 64-bit
-    # banner cannot reach here.
-    if release is not None and _is_debian_x86_32_release(release):
-        return X86_32
-    # The token is present but in none of the positions that would make it
-    # evidence, so the banner is undecidable.  Decline rather than guess:
-    # the fallbacks below would answer a question we cannot answer.
-    if _mentions_x86_32_token(banner_lower):
-        return None
-    if "arm" in banner_lower and "64" not in banner_lower:
-        return ARM32
-    if "mips" in banner_lower:
-        return MIPS32
-
-    # Architecture-specific patterns (fallback)
-    if "intel" in banner_lower and "64" in banner_lower:
-        return X86_64
-
-    return None
+    return read_banner_arch(banner).arch
 
 
 def detect_android_gki(banner: str) -> dict[str, str] | None:

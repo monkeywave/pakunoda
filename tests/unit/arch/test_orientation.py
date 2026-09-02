@@ -1,0 +1,598 @@
+"""Tests for deciding a memory image's byte order from the bytes alone.
+
+Two properties carry this file. The first is that **the two probes are not
+equally strong, and the module says so in its answers**. A BTF header states its
+own section arithmetic twice and the two statements agree in exactly one
+interpretation, so the wrong order scores zero; a kallsyms ``token_index`` is a
+chain of bounded differences, which byte-swapped data satisfies by accident
+often enough that on the little-endian CentOS 7 image the wrong order scores 50
+tables against the right order's 9. The first and fifth classes below pin that
+contrast, one probe against the other.
+
+The second is the separation rule: an order is established only when the other
+counts exactly zero. Nothing here tunes a ratio, so 0/0 and 2/1 both abstain and
+say which of the two they are.
+
+The big-endian path has no corpus image behind it -- every dump in the working
+set is little-endian -- so it is exercised by byte-swapping a header that is
+known good in the other order, which is the only honest way to reach it.
+
+Everything here is a pure bytes-to-reading test: the module never opens a dump,
+so neither does this file, and `TestTheModuleCannotOpenADump` pins that as a
+dependency rule rather than a habit.
+"""
+
+from __future__ import annotations
+
+import ast
+import inspect
+import random
+import struct
+from pathlib import Path
+
+import pytest
+
+from pakunoda.arch import orientation
+from pakunoda.arch.base import Endianness
+from pakunoda.arch.orientation import (
+    OrientationReading,
+    btf_magic_pattern,
+    is_self_consistent_btf_header,
+    is_valid_token_index,
+    read_btf_orientation,
+    read_token_index_orientation,
+)
+from pakunoda.core.constants import BTF_HDR_MIN_SIZE, KALLSYMS_TOKEN_INDEX_SIZE
+from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
+from tests.fixtures.generate_fixtures import (
+    PROBE_FILLER,
+    byteswapped_btf_header,
+    make_btf_blob,
+    probe_btf,
+    probe_token_index,
+)
+
+
+def with_field(blob: bytes, offset: int, value: int) -> bytes:
+    """*blob* with the little-endian u32 at *offset* replaced."""
+    return blob[:offset] + struct.pack("<I", value) + blob[offset + 4:]
+
+
+#: Byte offset of ``str_off`` in a BTF header: the fourth u32 after the
+#: two-byte magic, the version and the flags byte, per `BTF_HEADER_LAYOUT`.
+_STR_OFF_OFFSET = 16
+
+
+def arithmetically_broken_be_btf_header(blob: bytes) -> bytes:
+    """*blob* byteswapped, then with ``str_off`` set to disagree with the rest.
+
+    A header the big-endian magic search finds and the big-endian arithmetic
+    rejects, which is the only way to build a window where the two orders draw
+    level on magic hits and separate on self-consistency. Breaking ``str_off``
+    specifically is deliberate: ``str_off == type_off + type_len`` is the clause
+    `is_self_consistent_btf_header`'s docstring calls load-bearing.
+    """
+    swapped = byteswapped_btf_header(blob)
+    return (
+        swapped[:_STR_OFF_OFFSET]
+        + struct.pack(">I", 0xDEAD)
+        + swapped[_STR_OFF_OFFSET + 4:]
+    )
+
+
+class TestABtfHeaderIsSelfConsistentInExactlyOneByteOrder:
+    """The decisive probe, and the reason it is decisive."""
+
+    def test_a_little_endian_header_establishes_little(self) -> None:
+        reading = read_btf_orientation(PROBE_FILLER + probe_btf() + PROBE_FILLER)
+
+        assert reading.endianness is Endianness.LITTLE
+        assert reading.little == 1
+        assert reading.big == 0
+        assert reading.note is None
+
+    def test_the_same_header_byteswapped_establishes_big(self) -> None:
+        window = PROBE_FILLER + byteswapped_btf_header(probe_btf()) + PROBE_FILLER
+
+        reading = read_btf_orientation(window)
+
+        assert reading.endianness is Endianness.BIG
+        assert reading.big == 1
+        assert reading.little == 0
+
+    def test_the_magic_alone_does_not_separate_the_orders(self) -> None:
+        """Both patterns are found; only the arithmetic rejects one of them.
+
+        The module's central claim, and a window holding only a native header
+        cannot state it: there the magic search alone separates the orders and
+        the arithmetic contributes nothing. So a second header is planted whose
+        magic reads as big-endian and whose sections do not add up, and the two
+        counts then say different things -- one magic hit per order, one
+        self-consistent header in one of them.
+        """
+        window = (
+            PROBE_FILLER + probe_btf()
+            + PROBE_FILLER + arithmetically_broken_be_btf_header(probe_btf())
+            + PROBE_FILLER
+        )
+
+        reading = read_btf_orientation(window)
+
+        assert btf_magic_pattern(Endianness.LITTLE) in window
+        assert btf_magic_pattern(Endianness.BIG) in window
+        assert btf_magic_pattern(Endianness.LITTLE) == b"\x9f\xeb\x01\x00"
+        assert btf_magic_pattern(Endianness.BIG) == b"\xeb\x9f\x01\x00"
+        assert "btf.magic_hits.big=1" in reading.evidence
+        assert "btf.self_consistent.big=0" in reading.evidence
+        assert "btf.magic_hits.little=1" in reading.evidence
+        assert "btf.self_consistent.little=1" in reading.evidence
+        assert reading.endianness is Endianness.LITTLE
+
+    def test_the_evidence_reports_counts_rather_than_a_score(self) -> None:
+        reading = read_btf_orientation(PROBE_FILLER + probe_btf() + PROBE_FILLER)
+
+        assert "btf.self_consistent.little=1" in reading.evidence
+        assert "btf.self_consistent.big=0" in reading.evidence
+        assert "btf.magic_hits.little=1" in reading.evidence
+
+
+class TestAWindowWithNoBtfAbstainsRatherThanGuessing:
+    """The failure mode that makes the probe safe to run unconditionally."""
+
+    def test_filler_establishes_nothing(self) -> None:
+        reading = read_btf_orientation(PROBE_FILLER)
+
+        assert reading.endianness is None
+        assert reading.little == 0
+        assert reading.big == 0
+        assert reading.note is not None
+        assert "another rung" in reading.note
+
+    def test_an_empty_window_establishes_nothing(self) -> None:
+        reading = read_btf_orientation(b"")
+
+        assert reading.endianness is None
+        assert reading.little == reading.big == 0
+
+    def test_a_reading_offers_no_majority_field_to_be_misread(self) -> None:
+        """On CentOS 7 the majority order is the wrong one, so there is none."""
+        assert not hasattr(read_btf_orientation(PROBE_FILLER), "leaning")
+
+
+class TestAHeaderThatDoesNotAddUpIsNotCounted:
+    """The mutual-consistency clause, which is what the whole probe rests on."""
+
+    def test_a_broken_section_relation_is_rejected(self) -> None:
+        # str_off sits at +16 and must equal type_off + type_len.
+        window = PROBE_FILLER + with_field(probe_btf(), 16, 999) + PROBE_FILLER
+
+        reading = read_btf_orientation(window)
+
+        assert reading.endianness is None
+        assert reading.little == reading.big == 0
+
+    @pytest.mark.parametrize(
+        ("description", "edits"),
+        [
+            ("hdr_len below the minimum", [(4, 8)]),
+            ("hdr_len above the maximum", [(4, 4096)]),
+            # type_len and str_off together, so the section relation still holds
+            # and the empty type section is the only thing left to reject on.
+            ("an empty type section", [(12, 0), (16, 0)]),
+            ("an empty string section", [(20, 0)]),
+        ],
+    )
+    def test_a_header_failing_a_bound_is_rejected(
+        self, description: str, edits: list[tuple[int, int]]
+    ) -> None:
+        blob = probe_btf()
+        for offset, value in edits:
+            blob = with_field(blob, offset, value)
+
+        assert not is_self_consistent_btf_header(blob, 0, Endianness.LITTLE)
+
+    def test_a_tiny_program_btf_still_establishes_the_order(self) -> None:
+        """The scanner's 1 KB floor asks a different question and is not applied.
+
+        A sub-kilobyte BTF is an eBPF program's rather than the kernel's, which
+        matters to a scanner looking for vmlinux and not at all to a byte-order
+        test: the arithmetic discriminates identically. Thirty of the measured
+        image's 108 self-consistent headers are this size.
+        """
+        tiny = make_btf_blob(b"\x00" * 4, b"\x00" * 4)
+
+        assert is_self_consistent_btf_header(tiny, 0, Endianness.LITTLE)
+        assert read_btf_orientation(PROBE_FILLER + tiny + PROBE_FILLER).endianness is (
+            Endianness.LITTLE
+        )
+
+
+class TestATruncatedWindowAbstainsInsteadOfRaising:
+    """This package never raises; a short buffer is an abstention."""
+
+    def test_a_header_cut_short_yields_no_reading(self) -> None:
+        cut = probe_btf()[: BTF_HDR_MIN_SIZE - 4]
+
+        reading = read_btf_orientation(cut)
+
+        assert reading.endianness is None
+        assert reading.little == reading.big == 0
+
+    @pytest.mark.parametrize(
+        ("data", "pos"),
+        [
+            (b"", 0),
+            (b"\x9f\xeb\x01\x00", 0),
+            (b"\x00" * 64, 60),
+            (b"\x00" * 64, -1),
+        ],
+    )
+    def test_the_header_predicate_never_raises(self, data: bytes, pos: int) -> None:
+        assert not is_self_consistent_btf_header(data, pos, Endianness.LITTLE)
+
+    @pytest.mark.parametrize(
+        ("data", "pos"),
+        [
+            (b"", 0),
+            (b"\x00" * 16, 0),
+            (probe_token_index("<"), 4),
+            (probe_token_index("<"), -1),
+        ],
+    )
+    def test_the_token_index_predicate_never_raises(
+        self, data: bytes, pos: int
+    ) -> None:
+        valid, _ = is_valid_token_index(data, pos, "<")
+
+        assert not valid
+
+
+class TestTheTokenIndexProbeDeclinesWhereBothOrdersValidate:
+    """The weak rung, and the measured reason it is weak."""
+
+    def test_a_little_endian_table_establishes_little(self) -> None:
+        reading = read_token_index_orientation(PROBE_FILLER + probe_token_index("<") + PROBE_FILLER)
+
+        assert reading.endianness is Endianness.LITTLE
+        assert reading.little == 1
+        assert reading.big == 0
+
+    def test_a_byteswapped_table_establishes_big(self) -> None:
+        reading = read_token_index_orientation(PROBE_FILLER + probe_token_index(">") + PROBE_FILLER)
+
+        assert reading.endianness is Endianness.BIG
+        assert reading.big == 1
+
+    def test_tables_in_both_orders_establish_nothing(self) -> None:
+        """The CentOS 7 shape in miniature: 9 against 50 becomes 2 against 1.
+
+        Both counts are nonzero, so the exclusivity rule declines rather than
+        taking the majority -- and on the image this imitates, the majority is
+        the wrong order.
+        """
+        window = (
+            PROBE_FILLER + probe_token_index("<") + PROBE_FILLER + probe_token_index(">")
+            + PROBE_FILLER + probe_token_index("<") + PROBE_FILLER
+        )
+
+        reading = read_token_index_orientation(window)
+
+        assert reading.endianness is None
+        assert (reading.little, reading.big) == (2, 1)
+        assert reading.note is not None
+        assert "both byte orders" in reading.note
+
+    def test_one_table_cannot_validate_in_both_orders_at_once(self) -> None:
+        """Why the ambiguity above needs two tables and not one.
+
+        The second entry must fall in ``1..31``, so its high byte is zero read
+        one way and its value is at least 256 read the other. A single position
+        therefore never counts twice, and every ambiguous window is a window
+        holding structures of genuinely different provenance.
+        """
+        table = probe_token_index("<")
+
+        assert is_valid_token_index(table, 0, "<")[0]
+        assert not is_valid_token_index(table, 0, ">")[0]
+
+    @pytest.mark.parametrize("first", [1, 15, 16, 31])
+    def test_the_sweep_covers_the_whole_first_token_range(self, first: int) -> None:
+        """31 patterns, not the 15 `KallsymsScanner` sweeps over a dump.
+
+        ``1 <= values[1] <= 31`` is what the predicate states, so a table with a
+        first token above 15 is one the predicate accepts and a narrower sweep
+        would never offer it.
+        """
+        window = PROBE_FILLER + probe_token_index("<", first) + PROBE_FILLER
+
+        assert read_token_index_orientation(window).little == 1
+
+    def test_a_table_at_an_odd_offset_is_not_seen(self) -> None:
+        """The module's one assumption about its caller, made visible.
+
+        ``token_index`` is a ``u16`` array and is 2-byte aligned in the image,
+        so the sweep only looks at even offsets; a window whose start has the
+        wrong parity finds nothing and abstains. Silence, never a wrong answer,
+        and it is what removes the odd-offset phantoms that give the Debian i386
+        image 3 spurious big-endian tables.
+        """
+        window = PROBE_FILLER + b"\x41" + probe_token_index("<") + PROBE_FILLER
+
+        reading = read_token_index_orientation(window)
+
+        assert reading.endianness is None
+        assert reading.little == reading.big == 0
+
+    def test_a_window_with_no_table_abstains(self) -> None:
+        reading = read_token_index_orientation(PROBE_FILLER)
+
+        assert reading.endianness is None
+        assert reading.little == reading.big == 0
+        assert reading.note is not None
+        assert "another rung" in reading.note
+
+
+def _token_index_answer(
+    valid: bool, values: list[int]
+) -> tuple[bool, int, list[int], int | None]:
+    """A predicate answer reduced to the part worth recording as a literal.
+
+    The verdict, how many entries were unpacked, the three the bounds are
+    stated over and the last one -- ``values[255]`` being the tightest bound
+    there is. Writing 256 integers out four times over would hide which of them
+    the predicate actually reads.
+    """
+    return valid, len(values), values[:3], values[-1] if values else None
+
+
+#: A table whose second step is 60 bytes wide: inside every other bound, and
+#: rejected only by ``1 <= diff <= 48``.
+_STEP_TOO_WIDE = struct.pack("<256H", 0, 5, *(5 + 60 * index for index in range(1, 255)))
+
+#: `probe_token_index`'s highest accepted first token, pushed one past it, so
+#: the sweep's ``1 <= values[1] <= 31`` is the only clause that fires.
+_FIRST_TOKEN_AT_MAX = probe_token_index("<", 31)
+_FIRST_TOKEN_OVER_MAX = (
+    _FIRST_TOKEN_AT_MAX[:2] + struct.pack("<H", 32) + _FIRST_TOKEN_AT_MAX[4:]
+)
+
+#: The windows the recorded answers below were taken over: an accepted table in
+#: each order, each order's table read the wrong way, and one window per
+#: rejection branch the predicate has.
+_PRE_LIFT_WINDOWS: dict[str, tuple[bytes, str]] = {
+    "le_table_read_le": (probe_token_index("<"), "<"),
+    "le_table_read_be": (probe_token_index("<"), ">"),
+    "be_table_read_be": (probe_token_index(">"), ">"),
+    "be_table_read_le": (probe_token_index(">"), "<"),
+    "zeros_le": (b"\x00" * KALLSYMS_TOKEN_INDEX_SIZE, "<"),
+    "zeros_be": (b"\x00" * KALLSYMS_TOKEN_INDEX_SIZE, ">"),
+    "filler_le": (PROBE_FILLER[:KALLSYMS_TOKEN_INDEX_SIZE], "<"),
+    "filler_be": (PROBE_FILLER[:KALLSYMS_TOKEN_INDEX_SIZE], ">"),
+    "last_entry_over_ceiling_le": (
+        probe_token_index("<")[:-2] + struct.pack("<H", 60000), "<"
+    ),
+    "last_entry_over_ceiling_be": (
+        probe_token_index(">")[:-2] + struct.pack(">H", 60000), ">"
+    ),
+    "step_too_wide_le": (_STEP_TOO_WIDE, "<"),
+    "first_token_over_max_le": (_FIRST_TOKEN_OVER_MAX, "<"),
+    "first_token_at_max_le": (_FIRST_TOKEN_AT_MAX, "<"),
+    "first_token_at_min_le": (probe_token_index("<", 1), "<"),
+    "one_byte_short_le": (probe_token_index("<")[:-1], "<"),
+    "empty_le": (b"", "<"),
+}
+
+#: What `KallsymsScanner._is_valid_token_index_fast` answered **before** the
+#: predicate was lifted into `arch.orientation`, in `_token_index_answer`'s
+#: shape. Captured by running the pre-lift body -- taken read-only out of
+#: ``git show HEAD:src/pakunoda/scanners/kallsyms_scanner.py`` -- over each
+#: window above, and written out as literals so that the lift is pinned against
+#: what the scanner used to say rather than against a copy of itself.
+_PRE_LIFT_ANSWERS: dict[str, tuple[bool, int, list[int], int | None]] = {
+    "le_table_read_le": (True, 256, [0, 5, 9], 1021),
+    "le_table_read_be": (False, 256, [0, 1280, 2304], 64771),
+    "be_table_read_be": (True, 256, [0, 5, 9], 1021),
+    "be_table_read_le": (False, 256, [0, 1280, 2304], 64771),
+    "zeros_le": (False, 256, [0, 0, 0], 0),
+    "zeros_be": (False, 256, [0, 0, 0], 0),
+    "filler_le": (False, 256, [16705, 16705, 16705], 16705),
+    "filler_be": (False, 256, [16705, 16705, 16705], 16705),
+    "last_entry_over_ceiling_le": (False, 256, [0, 5, 9], 60000),
+    "last_entry_over_ceiling_be": (False, 256, [0, 5, 9], 60000),
+    "step_too_wide_le": (False, 256, [0, 5, 65], 15245),
+    "first_token_over_max_le": (False, 256, [0, 32, 35], 1047),
+    "first_token_at_max_le": (True, 256, [0, 31, 35], 1047),
+    "first_token_at_min_le": (True, 256, [0, 1, 5], 1017),
+    "one_byte_short_le": (False, 0, [], None),
+    "empty_le": (False, 0, [], None),
+}
+
+
+class TestTheScannerKeepsTheAnswersItHadBeforeTheLift:
+    """`is_valid_token_index` moved out of `KallsymsScanner`; nothing else did.
+
+    Comparing the scanner's method against the lifted function cannot show
+    that. `_is_valid_token_index_fast` is now ``return is_valid_token_index(
+    data, pos, endian)`` over the same imported object, so such a comparison is
+    one function against itself and holds for any implementation of it,
+    including a wrong one. The answers below are recorded instead: the pre-lift
+    body run over an accepted table and every rejection branch, in both byte
+    orders, baked in as literals.
+    """
+
+    @pytest.mark.parametrize("case", sorted(_PRE_LIFT_WINDOWS))
+    def test_the_scanner_still_gives_the_pre_lift_answer(self, case: str) -> None:
+        data, endian = _PRE_LIFT_WINDOWS[case]
+
+        valid, values = KallsymsScanner._is_valid_token_index_fast(data, 0, endian)
+
+        assert _token_index_answer(valid, values) == _PRE_LIFT_ANSWERS[case]
+
+    @pytest.mark.parametrize("case", sorted(_PRE_LIFT_WINDOWS))
+    def test_the_lifted_predicate_gives_it_too(self, case: str) -> None:
+        """The other half: the move landed the same predicate, not a variant."""
+        data, endian = _PRE_LIFT_WINDOWS[case]
+
+        valid, values = is_valid_token_index(data, 0, endian)
+
+        assert _token_index_answer(valid, values) == _PRE_LIFT_ANSWERS[case]
+
+
+class TestAnOrderThisModuleDoesNotRecogniseIsDeclined:
+    """"Nothing here raises" is a contract, and `struct` breaks it two ways.
+
+    A byte order reaches `struct` as a format character. ``"z"`` raises, which
+    contradicts the module docstring outright; ``"x"``, ``""``, ``"@"``, ``"="``
+    and ``"!"`` do **not** raise, which is worse -- ``"x"`` prepends a pad byte
+    and shifts the layout, and the empty string and ``"@"`` select native
+    alignment, so the predicate answers confidently over the wrong bytes. The
+    two BTF helpers put both out of reach by taking an `Endianness`;
+    `is_valid_token_index` keeps its string parameter for `KallsymsScanner` and
+    declines instead.
+    """
+
+    #: The raiser first, then the five that silently change the layout.
+    UNRECOGNISED = ["z", "Q", "x", "", "@", "=", "!"]
+
+    @pytest.mark.parametrize("endian", UNRECOGNISED)
+    def test_the_token_index_predicate_declines_rather_than_raising(
+        self, endian: str
+    ) -> None:
+        valid, values = is_valid_token_index(probe_token_index("<"), 0, endian)
+
+        assert not valid
+        assert values == []
+
+    @pytest.mark.parametrize("endian", ["<", ">"])
+    def test_a_recognised_order_still_reads_the_table(self, endian: str) -> None:
+        """The guard rejects only what the module has no pattern for."""
+        valid, values = is_valid_token_index(probe_token_index(endian), 0, endian)
+
+        assert valid
+        assert len(values) == 256
+
+    @pytest.mark.parametrize("endian", UNRECOGNISED)
+    def test_the_sweep_declines_the_same_characters_as_the_predicate(
+        self, endian: str
+    ) -> None:
+        """Prefilter and predicate must agree on which orders they will read.
+
+        `_last_entry` used to treat every character that was not ``"<"`` as
+        big-endian, so ``"="`` had the sweep reading the last entry one way
+        while `is_valid_token_index` read the same window the other. Neither
+        reads it now.
+        """
+        window = PROBE_FILLER + probe_token_index("<") + PROBE_FILLER
+
+        assert list(orientation._token_index_candidates(window, endian)) == []
+
+    def test_the_btf_helpers_take_the_enum_and_cannot_be_handed_a_character(
+        self,
+    ) -> None:
+        """The conversion happens at the `struct` boundary, once, in the module.
+
+        Pinned by signature rather than by behaviour because that is the whole
+        fix: there is no bad character to test for when the parameter cannot
+        hold one.
+        """
+        for func in (btf_magic_pattern, is_self_consistent_btf_header):
+            annotations = inspect.get_annotations(func, eval_str=True)
+            assert Endianness in annotations.values()
+            assert str not in annotations.values()
+
+
+class TestTheCandidateSweepSkipsNoPositionItsPredicateWouldAccept:
+    """One regex replaced 31 literal sweeps per order; completeness is the claim.
+
+    `finditer` resumes two bytes past each match, so it could in principle step
+    over a candidate starting at ``pos + 1``. It cannot, and the argument runs
+    differently per order: the little-endian lookahead pins ``window[pos + 2]``
+    to ``1..31`` so the skipped position fails immediately, while the big-endian
+    lookahead *requires* ``window[pos + 2] == 0`` and kills the skipped position
+    one byte later on ``window[pos + 3]``. Checked here against a brute-force
+    enumeration of the same constraint rather than trusted from the comment.
+    """
+
+    @staticmethod
+    def _adversarial_window(seed: int = 20260901, size: int = 8192) -> bytes:
+        """Bytes weighted towards the values both patterns care about.
+
+        Uniform random bytes would produce almost no candidates in either
+        order, so this draws from zeroes, the ``1..31`` first-token range and
+        the high bytes a plausible last entry needs.
+        """
+        rng = random.Random(seed)
+        pool = bytes(range(1, 32)) + b"\x00" * 48 + bytes(range(200, 256))
+        body = bytes(rng.choice(pool) for _ in range(size))
+        return probe_token_index("<") + body + probe_token_index(">") + body
+
+    @staticmethod
+    def _brute_force(window: bytes, endian: str) -> set[int]:
+        """Every even offset the sweep is obliged to offer, found the slow way."""
+        limit = len(window) - KALLSYMS_TOKEN_INDEX_SIZE
+        found = set()
+        for pos in range(0, limit + 1, 2):
+            first, second = struct.unpack_from(f"{endian}HH", window, pos)
+            last = struct.unpack_from(
+                f"{endian}H", window, pos + KALLSYMS_TOKEN_INDEX_SIZE - 2
+            )[0]
+            if first == 0 and 1 <= second <= 31 and 200 <= last <= 4000:
+                found.add(pos)
+        return found
+
+    @pytest.mark.parametrize("endian", ["<", ">"])
+    def test_the_regex_sweep_and_a_literal_enumeration_agree(
+        self, endian: str
+    ) -> None:
+        window = self._adversarial_window()
+
+        swept = set(orientation._token_index_candidates(window, endian))
+
+        assert swept == self._brute_force(window, endian)
+
+    @pytest.mark.parametrize("endian", ["<", ">"])
+    def test_the_window_actually_exercises_the_claim(self, endian: str) -> None:
+        """A sweep that agrees on an empty set proves nothing."""
+        assert len(self._brute_force(self._adversarial_window(), endian)) > 10
+
+
+class TestTheModuleCannotOpenADump:
+    """`arch` is imported by `scanners`, never the reverse."""
+
+    def test_it_imports_no_scanner_and_no_recovery_module(self) -> None:
+        tree = ast.parse(Path(inspect.getfile(orientation)).read_text())
+        imported = {
+            node.module
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module is not None
+        }
+
+        assert not [name for name in imported if "scanners" in name]
+        assert not [name for name in imported if "recovery" in name]
+        assert not [name for name in imported if "memory_dump" in name]
+
+
+class TestTheSeparationRuleIsTheSameForBothProbes:
+    """One rule, applied in one place, so a probe cannot quietly relax it."""
+
+    @pytest.mark.parametrize(
+        ("window", "expected"),
+        [
+            (PROBE_FILLER + probe_btf(), Endianness.LITTLE),
+            (PROBE_FILLER + byteswapped_btf_header(probe_btf()), Endianness.BIG),
+            (PROBE_FILLER, None),
+        ],
+    )
+    def test_a_reading_resolves_only_when_it_names_an_order(
+        self, window: bytes, expected: Endianness | None
+    ) -> None:
+        reading = read_btf_orientation(window)
+
+        assert reading.endianness is expected
+        assert reading.resolved is (expected is not None)
+
+    def test_a_reading_is_frozen(self) -> None:
+        reading = OrientationReading(endianness=None, little=0, big=0)
+
+        with pytest.raises(AttributeError):
+            reading.little = 1  # type: ignore[misc]

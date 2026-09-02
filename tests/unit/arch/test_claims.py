@@ -1,12 +1,22 @@
-"""Tests for the ELF-header architecture rung.
+"""Tests for the adapter that turns each detector's reading into an `ArchClaim`.
 
-This rung matters out of proportion to how often it fires: it is the **only**
-one that can reach a big-endian `ArchDefinition`. `uname -m` cannot -- MIPS's
-`UTS_MACHINE` carries no endianness component -- and a banner cannot either.
-So the big-endian cases below are the point of the file, not padding.
+The file opens on the ELF-header rung, which matters out of proportion to how
+often it fires: it is the **only** one that can reach a big-endian
+`ArchDefinition`. `uname -m` cannot -- MIPS's `UTS_MACHINE` carries no
+endianness component -- and a banner cannot either. So the big-endian cases
+below are the point of that section, not padding. On the 25-image corpus it
+fires exactly once, on `victoria-v8.kcore.img` (ELF32 `EM_386` -> `x86_32`);
+the other 24 are LiME or raw and must abstain.
 
-On the 25-image corpus it fires exactly once, on `victoria-v8.kcore.img`
-(ELF32 `EM_386` -> `x86_32`); the other 24 are LiME or raw and must abstain.
+The sections that follow cover the other five rungs, and each is here for one
+property the cascade would otherwise get wrong. The banner is the only rung
+whose strength *varies*, and the unanchored half is the first producer for
+`needs_escalation`'s WEAK-only branch. The utsname rung is DECISIVE and must
+gate on the published identity rather than on `fired`, because a tied vote now
+yields neither. The two byte-order probes name no architecture at all and sit
+two strength levels apart on a measured margin. And every rung must abstain
+with a reason and carry its own name on both paths, because that prose is what
+reaches the operator when the whole cascade declines.
 """
 
 from __future__ import annotations
@@ -16,25 +26,64 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from pakunoda.arch import claims
 from pakunoda.arch.base import Endianness
 from pakunoda.arch.claims import (
+    _BANNER_NAMES_NOTHING,
+    _NO_BANNER,
+    _NO_UTSNAME_CARVE,
+    _NO_UTSNAME_IDENTITY,
+    _UNRECOGNISED_UTS_MACHINE,
+    BANNER_RUNG,
+    BTF_ORIENTATION_RUNG,
     DUMP_HEADER_RUNG,
     KERNEL_CONFIG_RUNG,
+    TOKEN_INDEX_RUNG,
+    UTSNAME_RUNG,
+    claim_from_banner,
+    claim_from_btf_orientation,
     claim_from_dump_header,
     claim_from_kernel_config,
+    claim_from_token_index_orientation,
+    claim_from_utsname,
 )
+from pakunoda.arch.detection import BannerReading, read_banner_arch
 from pakunoda.arch.evidence import (
     ArchClaim,
     ArchSupport,
     ClaimStrength,
+    needs_escalation,
     resolve_architecture,
 )
 from pakunoda.arch.kernel_config import parse_config_options
-from pakunoda.arch.registry import AARCH64, ARM32BE, MIPS32, MIPS32BE, X86_32, X86_64
+from pakunoda.arch.machine import MachineReading, read_machine
+from pakunoda.arch.orientation import OrientationReading
+from pakunoda.arch.registry import (
+    AARCH64,
+    ARM32,
+    ARM32BE,
+    MIPS32,
+    MIPS32BE,
+    MIPS64,
+    X86_32,
+    X86_64,
+)
 from pakunoda.core.constants import LIME_MAGIC
 from pakunoda.core.memory_dump import ELFCoreFormat, MemoryDump
+from pakunoda.recovery.utsname import (
+    TIED_VOTE_ABSTENTION,
+    UtsnameCandidate,
+    UtsnameFacts,
+)
+from tests.fixtures.generate_fixtures import (
+    PROBE_FILLER,
+    byteswapped_btf_header,
+    probe_btf,
+    probe_token_index,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 EM_386, EM_ARM, EM_MIPS, EM_X86_64, EM_AARCH64 = 3, 40, 8, 62, 183
@@ -364,3 +413,947 @@ class TestADecisiveRungOutranksTheConfigButTheClashIsRecorded:
         assert DUMP_HEADER_RUNG in detail
         assert verdict.conflicts[0].resolved_to == DUMP_HEADER_RUNG
         assert detail in verdict.warnings()
+
+
+# --- The banner rung --------------------------------------------------------
+#
+# The only rung whose strength varies, because the banner is one free-text
+# string in which the same token means an architecture in one position and a
+# build host in another.  The split below is the crux of this file: an anchored
+# rule may stop the cascade, an unanchored one must never be the reason it
+# stops.
+
+#: Anchored: `arm64` is a spelling nothing but the architecture uses.
+_AARCH64_BANNER = (
+    "Linux version 6.8.0-106-generic (buildd@bos03-arm64-013) "
+    "(gcc 13.2.0) #106-Ubuntu SMP Wed Sep 10 12:00:00 UTC 2025"
+)
+
+#: Anchored: an RPM-style release component naming the architecture outright.
+_X86_64_BANNER = (
+    "Linux version 5.14.0-427.el9.x86_64 (mockbuild@x86-64-01.build.eng) "
+    "(gcc 11.4.1) #1 SMP PREEMPT_DYNAMIC Fri May 3 10:00:00 UTC 2024"
+)
+
+#: The case no corpus image can expose: a genuinely 32-bit Debian kernel whose
+#: *build host* is an amd64 machine.  `amd64` fires, the reading is unanchored,
+#: and the architecture it names is wrong.
+_CROSS_BUILT_686_BANNER = (
+    "Linux version 3.16.0-4-686-pae (debian-kernel@lists.debian.org) "
+    "(gcc-4.8) #1 SMP Debian 3.16.7 (2016-01-17) buildd@lcy02-amd64-116"
+)
+
+#: An `i686` token in the one position that is not evidence -- a hostname.
+#: `read_banner_arch` declines here rather than letting the unanchored rules
+#: answer, so the rung must abstain and say which of the two silences it is.
+_UNANCHORED_686_BANNER = (
+    "Linux version 2.6.32-5 (buildd@i686-builder-03) (gcc 4.4.5) "
+    "#1 SMP Mon Jan 16 16:04:25 UTC 2012"
+)
+
+
+class TestAnAnchoredBannerAnswerIsModerate:
+    """A position convention reserves, and nothing stronger.
+
+    Not STRONG -- no arithmetic works out here, only a string sits where an
+    architecture conventionally sits -- and not DECISIVE, because the kernel
+    does not state its architecture in the banner, it describes its build.
+    """
+
+    @pytest.mark.parametrize(
+        ("banner", "expected"),
+        [
+            (_AARCH64_BANNER, AARCH64),
+            (_X86_64_BANNER, X86_64),
+        ],
+    )
+    def test_it_names_the_architecture_at_moderate(
+        self, banner: str, expected: object
+    ) -> None:
+        claim = claim_from_banner(banner)
+        assert claim.speaks
+        assert claim.names_arch
+        assert claim.arch is expected
+        assert claim.strength is ClaimStrength.MODERATE
+
+    def test_the_claim_pins_the_abi_of_the_architecture_it_named(self) -> None:
+        claim = claim_from_banner(_AARCH64_BANNER)
+        assert claim.endianness is AARCH64.endianness
+        assert claim.pointer_size == AARCH64.pointer_size
+
+    def test_the_evidence_names_the_rule_that_fired(self) -> None:
+        """Auditable fragments, so a reviewer can check which position matched
+        rather than trusting a level that was chosen somewhere else."""
+        claim = claim_from_banner(_AARCH64_BANNER)
+        assert "banner.rule=aarch64" in claim.evidence
+        assert "banner.anchored=True" in claim.evidence
+
+
+class TestAnUnanchoredBannerAnswerIsWeak:
+    """The rung's whole reason for reporting provenance.
+
+    Every one of these rules is a bare substring test known to fire on kernels
+    that are not what it names, so an architecture reached this way is a lead
+    and never a conclusion.
+    """
+
+    @pytest.mark.parametrize(
+        ("banner", "expected"),
+        [
+            (_CROSS_BUILT_686_BANNER, X86_64),
+            (
+                "Linux version 3.2.0 (gcc arm-linux-gnueabi 4.6) #1 PREEMPT",
+                ARM32,
+            ),
+            # No MIPS banner belongs in this list: `read_banner_arch` names an
+            # architecture for one, and the rung withholds it.  See
+            # `TestAMipsBannerPublishesItsWidthAndNotItsByteOrder`.
+            (
+                "Linux version 4.9.0 (Intel(R) 64 compiler 17.0) #1 SMP",
+                X86_64,
+            ),
+        ],
+    )
+    def test_it_names_an_architecture_but_only_weakly(
+        self, banner: str, expected: object
+    ) -> None:
+        claim = claim_from_banner(banner)
+        assert claim.names_arch
+        assert claim.arch is expected
+        assert claim.strength is ClaimStrength.WEAK
+
+    def test_the_cross_built_kernel_is_named_wrongly_and_that_is_the_point(
+        self,
+    ) -> None:
+        """`3.16.0-4-686-pae` is a 32-bit kernel; the rung answers x86_64.
+
+        The banner is read by specificity and `amd64` is tested before the
+        Debian flavour rule, so the anchored rule that would have said x86_32
+        never runs.  WEAK is what keeps the cascade from acting on it.
+        """
+        claim = claim_from_banner(_CROSS_BUILT_686_BANNER)
+        assert claim.arch is X86_64
+        assert claim.strength is ClaimStrength.WEAK
+
+    def test_the_way_the_rule_fails_survives_into_the_evidence(self) -> None:
+        """`abstention` is unavailable on a claim that speaks, so the reading's
+        note is the only place recording how this rule is known to misfire."""
+        claim = claim_from_banner(_CROSS_BUILT_686_BANNER)
+        assert any("build host" in fragment for fragment in claim.evidence)
+        assert "banner.anchored=False" in claim.evidence
+
+
+#: Anchored by `read_banner_arch`'s own rule, and answered with `MIPS64` -- a
+#: little-endian singleton -- even though the token states only a family and a
+#: width.
+_MIPS64_BANNER = "Linux version 5.4.0 (mips64-linux-gnu-gcc) #1 SMP"
+
+#: The unanchored half of the same problem: a bare `mips` substring, answered
+#: with `MIPS32`, also little-endian.
+_MIPS32_BANNER = "Linux version 4.14.0 (mips-linux-gnu-gcc) #1 SMP"
+
+
+class TestAMipsBannerPublishesItsWidthAndNotItsByteOrder:
+    """The rung's one asymmetry: it reads an architecture it will not publish.
+
+    `arch/mips/Makefile` sets ``UTS_MACHINE`` to ``mips`` or ``mips64`` with no
+    endianness component, and ``mipsel``/``mips64el`` are cross-compiler tool
+    prefixes rather than machine names, so nothing a banner can say about MIPS
+    fixes the byte order.  `read_banner_arch` answers with a little-endian
+    definition anyway -- a pre-existing rule with production callers and a
+    differential test pinning it -- so this rung filters it rather than
+    changing it.  The width survives; the byte order does not.
+    """
+
+    @pytest.mark.parametrize(
+        ("banner", "width", "strength"),
+        [
+            (_MIPS64_BANNER, 8, ClaimStrength.MODERATE),
+            (_MIPS32_BANNER, 4, ClaimStrength.WEAK),
+        ],
+    )
+    def test_it_speaks_as_a_partial_rather_than_naming_an_architecture(
+        self, banner: str, width: int, strength: ClaimStrength
+    ) -> None:
+        claim = claim_from_banner(banner)
+
+        assert claim.speaks
+        assert not claim.names_arch
+        assert claim.arch is None
+        assert claim.endianness is None
+        assert claim.pointer_size == width
+        assert claim.strength is strength
+
+    def test_the_reader_still_names_the_definition_this_rung_withholds(
+        self,
+    ) -> None:
+        """The asymmetry stated as a test: the reading and the claim disagree,
+        and that is the fix rather than an inconsistency."""
+        assert read_banner_arch(_MIPS64_BANNER).arch is MIPS64
+        assert MIPS64.endianness is Endianness.LITTLE
+        assert claim_from_banner(_MIPS64_BANNER).arch is None
+
+    def test_the_evidence_says_which_half_was_withheld_and_why(self) -> None:
+        """`abstention` is unavailable on a claim that speaks, so the reason a
+        MIPS banner pins no byte order has to travel in the evidence."""
+        claim = claim_from_banner(_MIPS64_BANNER)
+
+        assert "banner.rule=mips64" in claim.evidence
+        assert any("byte order" in fragment for fragment in claim.evidence)
+
+    def test_it_claims_no_support_for_an_architecture_it_did_not_name(
+        self,
+    ) -> None:
+        assert claim_from_banner(_MIPS64_BANNER).support is ArchSupport.UNKNOWN
+
+
+class TestTheBannerRungAbstainsWithAReason:
+    def test_no_banner_at_all_abstains(self) -> None:
+        """`mem.raw`, the Windows negative control, carries none.
+
+        Pinned by identity rather than by "something was said": this prose is
+        what an operator acts on when the whole cascade declines, so a silence
+        that no longer names *this* reason is a regression even though it is
+        still a silence.
+        """
+        claim = claim_from_banner(None)
+        assert not claim.speaks
+        assert claim.abstention == _NO_BANNER
+        assert claim.arch is None
+
+    def test_a_banner_naming_no_architecture_abstains(self) -> None:
+        """The rung quotes the reader's own note rather than restating it."""
+        banner = "Linux version 6.6.0 (gcc 13) #1 SMP"
+        claim = claim_from_banner(banner)
+        assert not claim.speaks
+        assert claim.abstention == read_banner_arch(banner).note
+        assert claim.arch is None
+
+    def test_a_reading_with_no_note_still_says_the_banner_named_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The fallback branch, which `read_banner_arch`'s notes normally cover.
+
+        Every rule that declines attaches a note, so this reaches the rung's own
+        words by handing it a note-less reading -- the one case where a shared
+        constant would be the whole message.
+        """
+        monkeypatch.setattr(
+            claims,
+            "read_banner_arch",
+            lambda banner: BannerReading(arch=None, rule="none", anchored=False),
+        )
+
+        claim = claim_from_banner("Linux version 6.6.0 (gcc 13) #1 SMP")
+
+        assert claim.abstention == _BANNER_NAMES_NOTHING
+
+    def test_an_unanchored_token_abstains_rather_than_falling_through(
+        self,
+    ) -> None:
+        """The two silences must stay distinguishable: "this banner names
+        nothing" and "this banner names something in a position that is not
+        evidence" send an operator to different next steps."""
+        claim = claim_from_banner(_UNANCHORED_686_BANNER)
+        assert not claim.speaks
+        assert claim.abstention is not None
+        assert "build host" in claim.abstention
+
+    def test_an_abstaining_claim_is_labelled_at_the_rungs_floor(self) -> None:
+        """The rung has no single strength, so silence takes the weakest level
+        it could have produced rather than the best one it might have."""
+        assert claim_from_banner(None).strength is ClaimStrength.WEAK
+
+
+class TestTheBannerRungIsAlwaysIdentified:
+    def test_a_speaking_claim_carries_the_rung_name(self) -> None:
+        assert claim_from_banner(_AARCH64_BANNER).rung == BANNER_RUNG
+
+    def test_an_abstaining_claim_carries_it_too(self) -> None:
+        assert claim_from_banner(None).rung == BANNER_RUNG
+
+
+# --- The utsname rung -------------------------------------------------------
+#
+# `ClaimStrength.DECISIVE` names `new_utsname.machine` to define itself, so
+# these tests are about what the carve leaves the rung to work out: a vote that
+# ended level, a sweep that stopped at its cap, and a token that fixes the
+# width while refusing to state the byte order.
+
+_RELEASE = "6.5.0-41-generic"
+_VERSION = "#41-Ubuntu SMP PREEMPT_DYNAMIC"
+
+
+def _candidate(machine: str, *, phys: int = 0, version: str = _VERSION):
+    """One decoded record, of the shape `carve_utsname` publishes."""
+    return UtsnameCandidate(
+        name_phys=phys,
+        sysname="Linux",
+        nodename="host",
+        release=_RELEASE,
+        version=version,
+        machine=machine,
+        domainname="(none)",
+    )
+
+
+def _utsname_facts(
+    *,
+    machine: str = "x86_64",
+    copies: int = 3,
+    dissenters: int = 0,
+    hits_truncated: bool = False,
+) -> UtsnameFacts:
+    """A carve that voted: *copies* records agreeing, *dissenters* outvoted.
+
+    A dissenter is a well-formed record carrying a different `version`, so it
+    is a distinct identity to the one the vote published. Real carves produce
+    them -- a second kernel image in the dump, a stale slab copy -- and with
+    *dissenters* left at zero the agreeing count and the record total are the
+    same number, which is precisely the distinction `_utsname_evidence`
+    recomputes the count in order to make.
+    """
+    agreeing = tuple(
+        _candidate(machine, phys=index * 0x1000) for index in range(copies)
+    )
+    outvoted = tuple(
+        _candidate(machine, phys=(copies + index) * 0x1000, version="#9 SMP OTHER")
+        for index in range(dissenters)
+    )
+    return UtsnameFacts(
+        candidates=agreeing + outvoted,
+        image_resident=(),
+        release=_RELEASE,
+        version=_VERSION,
+        machine=machine,
+        unanimous=dissenters == 0,
+        image_anchors=(),
+        init_uts_ns_name_phys=None,
+        abstention=None,
+        hits_truncated=hits_truncated,
+    )
+
+
+def _tied_facts() -> UtsnameFacts:
+    """A carve whose vote ended level: records published, identity withheld."""
+    return UtsnameFacts(
+        candidates=(
+            _candidate("x86_64", phys=0x1000),
+            _candidate("x86_64", phys=0x2000, version="# SMP PREEMPT_DYNAMIC"),
+        ),
+        image_resident=(),
+        release=None,
+        version=None,
+        machine=None,
+        unanimous=False,
+        image_anchors=(),
+        init_uts_ns_name_phys=None,
+        abstention=TIED_VOTE_ABSTENTION,
+    )
+
+
+class TestAUtsnameTokenIsDecisive:
+    """The kernel's own word for what it is, not a heuristic over one."""
+
+    def test_the_claim_carries_the_architecture_and_its_abi(self) -> None:
+        claim = claim_from_utsname(_utsname_facts())
+        assert claim.speaks
+        assert claim.names_arch
+        assert claim.arch is X86_64
+        assert claim.strength is ClaimStrength.DECISIVE
+        assert claim.endianness is Endianness.LITTLE
+        assert claim.pointer_size == 8
+        assert claim.rung == UTSNAME_RUNG
+
+    def test_the_evidence_counts_the_agreeing_records(self) -> None:
+        """`UtsnameFacts` publishes no such count -- it votes and discards the
+        agreeing list -- so the rung recomputes it rather than citing
+        `image_resident`, which is a different quantity and is empty whenever
+        the caller asked for the identity alone."""
+        claim = claim_from_utsname(_utsname_facts(copies=3))
+        assert "utsname.agreeing_records=3" in claim.evidence
+
+    def test_the_token_is_carried_as_the_machine_field(self) -> None:
+        assert claim_from_utsname(_utsname_facts()).machine == "x86_64"
+
+
+class TestATiedVoteAbstains:
+    """A carve can fire and still publish no identity, so `fired` is not a gate.
+
+    Taking one of the tied triples would publish whichever record the sweep
+    reached first, which is a fact about the dump's layout rather than about
+    the kernel.
+    """
+
+    def test_the_facts_fired_without_naming_a_kernel(self) -> None:
+        facts = _tied_facts()
+        assert facts.fired
+        assert facts.identity is None
+
+    def test_the_rung_abstains_and_quotes_the_carves_own_reason(self) -> None:
+        claim = claim_from_utsname(_tied_facts())
+        assert not claim.speaks
+        assert claim.arch is None
+        assert claim.abstention == TIED_VOTE_ABSTENTION
+
+
+class TestTheEvidenceCountsAgreementRatherThanRecords:
+    """`_utsname_evidence` recomputes the agreeing count for a reason.
+
+    The carve keeps no such field, and the number it would otherwise reach for
+    -- how many records were carved -- is a different quantity that happens to
+    coincide whenever every record agrees. It stops coinciding the moment a
+    dump holds a record the vote outvoted: a second kernel image, a stale slab
+    copy. Reporting the total there would overstate the support behind a
+    DECISIVE claim by exactly the dissenters it beat, and the fragment is the
+    only place a reader can check that support.
+    """
+
+    def test_only_the_records_backing_the_identity_are_counted(self) -> None:
+        claim = claim_from_utsname(_utsname_facts(copies=3, dissenters=2))
+
+        assert "utsname.agreeing_records=3" in claim.evidence
+        assert "utsname.records=5" in claim.evidence
+
+    def test_the_two_counts_are_reported_side_by_side(self) -> None:
+        """Both numbers travel, so a reader sees the margin and not just the
+        winner's tally."""
+        claim = claim_from_utsname(_utsname_facts(copies=3, dissenters=2))
+
+        assert "utsname.unanimous=False" in claim.evidence
+
+    def test_a_capped_sweep_bounds_the_agreement_from_below(self) -> None:
+        """The ``>=`` form still counts agreement rather than records: a
+        truncated enumeration bounds both numbers, and they are still two."""
+        claim = claim_from_utsname(
+            _utsname_facts(copies=3, dissenters=2, hits_truncated=True)
+        )
+
+        assert "utsname.agreeing_records>=3" in claim.evidence
+        assert "utsname.records>=5" in claim.evidence
+
+    def test_unanimous_records_make_the_two_counts_coincide(self) -> None:
+        """The case every other fixture builds, stated as the special case it
+        is rather than left as the only one tested."""
+        claim = claim_from_utsname(_utsname_facts(copies=4))
+
+        assert "utsname.agreeing_records=4" in claim.evidence
+        assert "utsname.records=4" in claim.evidence
+        assert "utsname.unanimous=True" in claim.evidence
+
+
+class TestATruncatedSweepIsDeclaredRatherThanHidden:
+    """Unanimity over a capped sweep is unanimity among what was looked at.
+
+    The claim still speaks -- truncation makes *which* record won uncertain,
+    not what a record says, and every copy is a memcpy of one immutable field
+    -- but the counting argument is reported as a bound rather than a total.
+    """
+
+    def test_it_still_speaks_decisively(self) -> None:
+        claim = claim_from_utsname(_utsname_facts(hits_truncated=True))
+        assert claim.speaks
+        assert claim.arch is X86_64
+        assert claim.strength is ClaimStrength.DECISIVE
+
+    def test_the_counts_are_reported_as_a_floor(self) -> None:
+        claim = claim_from_utsname(_utsname_facts(copies=3, hits_truncated=True))
+        assert "utsname.agreeing_records>=3" in claim.evidence
+        assert "utsname.agreeing_records=3" not in claim.evidence
+
+    def test_the_evidence_says_the_sweep_was_capped(self) -> None:
+        claim = claim_from_utsname(_utsname_facts(hits_truncated=True))
+        assert any("cap" in fragment for fragment in claim.evidence)
+
+
+class TestAMipsTokenSpeaksWithoutNamingAnArchitecture:
+    """`UTS_MACHINE` never carries a byte-order component on MIPS.
+
+    So the token fixes the family and the width and leaves the order open, and
+    the claim that results filters the cascade's winner rather than competing
+    with it.  Abstaining would throw the width away.
+    """
+
+    def test_it_speaks_and_pins_the_width_only(self) -> None:
+        claim = claim_from_utsname(_utsname_facts(machine="mips64"))
+        assert claim.speaks
+        assert claim.arch is None
+        assert not claim.names_arch
+        assert claim.pointer_size == 8
+        assert claim.endianness is None
+
+    def test_the_note_survives_into_the_evidence(self) -> None:
+        claim = claim_from_utsname(_utsname_facts(machine="mips64"))
+        assert any("byte order" in fragment for fragment in claim.evidence)
+
+    def test_the_pinned_width_reaches_the_verdict(self) -> None:
+        verdict = resolve_architecture(
+            [claim_from_utsname(_utsname_facts(machine="mips64"))]
+        )
+        assert not verdict.resolved
+        assert verdict.pointer_size == 8
+        assert verdict.decline_reason is not None
+        assert "8-byte pointers" in verdict.decline_reason
+
+
+class TestAnUnmodelledPortIsDeclinedByItsOwnName:
+    def test_the_claim_names_the_port_it_cannot_serve(self) -> None:
+        claim = claim_from_utsname(_utsname_facts(machine="riscv64"))
+        assert claim.speaks
+        assert claim.arch is None
+        assert claim.support is ArchSupport.UNIMPLEMENTED
+        assert claim.machine == "riscv64"
+
+    def test_the_verdict_declines_by_name(self) -> None:
+        verdict = resolve_architecture(
+            [claim_from_utsname(_utsname_facts(machine="riscv64"))]
+        )
+        assert verdict.support is ArchSupport.UNIMPLEMENTED
+        assert verdict.decline_reason is not None
+        assert "riscv64" in verdict.decline_reason
+
+
+class TestTheUtsnameRungAbstainsWithAReason:
+    def test_a_carve_that_never_ran_abstains(self) -> None:
+        """Different from a carve that ran and found nothing, and the operator
+        needs to be able to tell which happened.
+
+        Pinned by identity: "still a silence" is not the property, since a
+        carve that never ran and a carve that published nothing send an
+        operator to different next steps.
+        """
+        claim = claim_from_utsname(None)
+        assert not claim.speaks
+        assert claim.abstention == _NO_UTSNAME_CARVE
+        assert claim.arch is None
+
+    def test_a_carve_that_published_no_identity_abstains_differently(self) -> None:
+        """The carve ran, found nothing it could vote on, and recorded no
+        reason of its own, so the rung supplies its own words."""
+        silent_carve = UtsnameFacts(
+            candidates=(),
+            image_resident=(),
+            release=None,
+            version=None,
+            machine=None,
+            unanimous=False,
+            image_anchors=(),
+            init_uts_ns_name_phys=None,
+            abstention=None,
+            hits_truncated=False,
+        )
+
+        claim = claim_from_utsname(silent_carve)
+
+        assert not claim.speaks
+        assert claim.abstention == _NO_UTSNAME_IDENTITY
+
+    def test_a_token_that_is_no_architecture_at_all_abstains(self) -> None:
+        """The rung quotes `read_machine`'s note rather than restating it."""
+        claim = claim_from_utsname(_utsname_facts(machine="notanarch"))
+        assert not claim.speaks
+        assert claim.abstention == read_machine("notanarch").note
+        assert claim.abstention is not None
+        assert "notanarch" in claim.abstention
+
+    def test_a_reading_with_no_note_still_says_the_token_named_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The fallback branch, which `read_machine`'s notes normally cover.
+
+        Every unrecognised token gets a note, so this reaches the rung's own
+        words by handing it a note-less reading -- the one case where a shared
+        constant would be the whole message.
+        """
+        monkeypatch.setattr(
+            claims,
+            "read_machine",
+            lambda machine: MachineReading(
+                machine=machine, arch=None, support=ArchSupport.UNKNOWN
+            ),
+        )
+
+        claim = claim_from_utsname(_utsname_facts(machine="notanarch"))
+
+        assert claim.abstention == _UNRECOGNISED_UTS_MACHINE
+
+
+class TestTheRungsSilencesAreFiveDifferentSilences:
+    """Collapsing any two of these would be invisible to a `is not None` test.
+
+    The prose is what reaches an operator when the whole cascade declines, and
+    each of the five sends them somewhere else: to the banner scanner, to
+    another rung, to the escalation decision, to the carve, or to the machine
+    table. `TestTheTwoOrientationSilencesAreNotTheSameSilence` makes the same
+    argument for the byte-order rungs; this is that argument over the banner
+    and utsname rungs, which have five constants between them rather than two.
+    """
+
+    SILENCES = (
+        _NO_BANNER,
+        _BANNER_NAMES_NOTHING,
+        _NO_UTSNAME_CARVE,
+        _NO_UTSNAME_IDENTITY,
+        _UNRECOGNISED_UTS_MACHINE,
+    )
+
+    def test_no_two_of_them_are_the_same_string(self) -> None:
+        assert len(set(self.SILENCES)) == len(self.SILENCES)
+
+    @pytest.mark.parametrize("silence", SILENCES)
+    def test_each_of_them_says_something(self, silence: str) -> None:
+        """An empty constant is distinct from the other four and useless to
+        the operator, so distinctness alone is not the whole property."""
+        assert silence.strip()
+
+
+class TestTheUtsnameRungIsAlwaysIdentified:
+    def test_a_speaking_claim_carries_the_rung_name(self) -> None:
+        assert claim_from_utsname(_utsname_facts()).rung == UTSNAME_RUNG
+
+    def test_an_abstaining_claim_carries_it_too(self) -> None:
+        assert claim_from_utsname(None).rung == UTSNAME_RUNG
+
+
+# --- The two byte-order rungs -----------------------------------------------
+#
+# Both name no architecture at all: they pin endianness and let it filter the
+# winner.  They sit two strength levels apart, and the gap is a measurement --
+# 108 against 0 for BTF on the Ubuntu image, against a token_index predicate
+# that scores the *wrong* order 50 to 9 on CentOS 7.
+
+# The window builders are the shared ones in `generate_fixtures`, which
+# `test_orientation` uses too: a probe fixture that is subtly wrong makes a
+# big-endian test pass for the wrong reason, so it is built in one place.
+
+
+class TestTheBtfOrientationRungPinsByteOrderAndNothingElse:
+    """`ArchClaim`'s docstring names this probe as the canonical partial."""
+
+    def test_it_establishes_little_endian_without_naming_an_architecture(
+        self,
+    ) -> None:
+        claim = claim_from_btf_orientation(PROBE_FILLER + probe_btf() + PROBE_FILLER)
+        assert claim.speaks
+        assert claim.arch is None
+        assert not claim.names_arch
+        assert claim.endianness is Endianness.LITTLE
+        assert claim.pointer_size is None
+        assert claim.strength is ClaimStrength.STRONG
+
+    def test_the_byteswapped_header_establishes_big_endian(self) -> None:
+        """The mirror, so the test above cannot be passing for a fixed answer."""
+        claim = claim_from_btf_orientation(
+            PROBE_FILLER + byteswapped_btf_header(probe_btf()) + PROBE_FILLER
+        )
+        assert claim.endianness is Endianness.BIG
+
+    def test_the_evidence_carries_the_counts_it_rests_on(self) -> None:
+        claim = claim_from_btf_orientation(PROBE_FILLER + probe_btf() + PROBE_FILLER)
+        assert any("self_consistent" in fragment for fragment in claim.evidence)
+
+    def test_a_window_with_no_btf_abstains_rather_than_guessing(self) -> None:
+        """0/0 is silence, never LITTLE.  This probe is never wrong, only
+        quiet, which is what lets it run unconditionally."""
+        claim = claim_from_btf_orientation(PROBE_FILLER)
+        assert not claim.speaks
+        assert claim.abstention is not None
+        assert claim.endianness is None
+
+    def test_no_window_at_all_abstains_for_a_different_reason(self) -> None:
+        claim = claim_from_btf_orientation(None)
+        assert not claim.speaks
+        assert claim.abstention is not None
+        assert "no window" in claim.abstention
+
+
+class TestTheTokenIndexOrientationRungIsWeakByMeasurement:
+    """50 against 9 in the wrong direction on CentOS 7 is why this is WEAK."""
+
+    def test_it_establishes_little_endian_without_naming_an_architecture(
+        self,
+    ) -> None:
+        claim = claim_from_token_index_orientation(
+            PROBE_FILLER + probe_token_index("<") + PROBE_FILLER
+        )
+        assert claim.speaks
+        assert claim.arch is None
+        assert claim.endianness is Endianness.LITTLE
+        assert claim.pointer_size is None
+        assert claim.strength is ClaimStrength.WEAK
+
+    def test_it_sits_two_levels_below_the_btf_probe(self) -> None:
+        """Both pin the same quantity; only the strength separates them, and
+        the separation is the whole argument for keeping both rungs."""
+        btf = claim_from_btf_orientation(PROBE_FILLER + probe_btf() + PROBE_FILLER)
+        tokens = claim_from_token_index_orientation(
+            PROBE_FILLER + probe_token_index("<") + PROBE_FILLER
+        )
+        assert btf.endianness is tokens.endianness
+        assert tokens.strength < btf.strength
+
+    def test_a_window_with_no_table_abstains(self) -> None:
+        claim = claim_from_token_index_orientation(PROBE_FILLER)
+        assert not claim.speaks
+        assert claim.abstention is not None
+        assert claim.endianness is None
+
+    def test_no_window_at_all_abstains(self) -> None:
+        claim = claim_from_token_index_orientation(None)
+        assert not claim.speaks
+        assert claim.abstention is not None
+
+
+class TestTheTwoOrientationSilencesAreNotTheSameSilence:
+    """This prose is what reaches an operator when the whole cascade declines.
+
+    "No window was handed over" is a report about the scanner: it located no
+    region worth probing, so nothing was read.  "The window was read and the
+    orders did not separate" is a report about the bytes, and sends the
+    operator to another rung.  Collapsing the two would send someone to fix a
+    scanner that had run correctly.
+    """
+
+    @pytest.mark.parametrize(
+        "constructor",
+        [claim_from_btf_orientation, claim_from_token_index_orientation],
+    )
+    def test_a_probed_window_does_not_claim_it_was_never_handed_one(
+        self, constructor: Callable[[bytes | None], ArchClaim]
+    ) -> None:
+        no_window = constructor(None)
+        probed = constructor(PROBE_FILLER)
+
+        assert no_window.abstention is not None
+        assert probed.abstention is not None
+        assert probed.abstention != no_window.abstention
+        assert "no window was handed" in no_window.abstention
+        assert "no window was handed" not in probed.abstention
+
+    def test_a_reading_with_no_note_still_says_the_window_was_read(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The fallback branch, which the probes' own notes normally cover.
+
+        Both probes always attach a note when they decline, so this reaches the
+        default by handing the constructor a note-less reading -- the one case
+        where the wrong constant used to be the whole message.
+        """
+        monkeypatch.setattr(
+            claims,
+            "read_btf_orientation",
+            lambda window: OrientationReading(endianness=None, little=0, big=0),
+        )
+
+        claim = claim_from_btf_orientation(PROBE_FILLER)
+
+        assert claim.abstention is not None
+        assert "no window was handed" not in claim.abstention
+        assert "read its window" in claim.abstention
+
+
+class TestTheOrientationRungsAreAlwaysIdentified:
+    @pytest.mark.parametrize(
+        ("constructor", "rung"),
+        [
+            (claim_from_btf_orientation, BTF_ORIENTATION_RUNG),
+            (claim_from_token_index_orientation, TOKEN_INDEX_RUNG),
+        ],
+    )
+    def test_a_speaking_claim_carries_the_rung_name(
+        self, constructor: Callable[[bytes | None], ArchClaim], rung: str
+    ) -> None:
+        window = PROBE_FILLER + probe_btf() + probe_token_index("<") + PROBE_FILLER
+        claim = constructor(window)
+        assert claim.speaks
+        assert claim.rung == rung
+
+    @pytest.mark.parametrize(
+        ("constructor", "rung"),
+        [
+            (claim_from_btf_orientation, BTF_ORIENTATION_RUNG),
+            (claim_from_token_index_orientation, TOKEN_INDEX_RUNG),
+        ],
+    )
+    def test_an_abstaining_claim_carries_it_too(
+        self, constructor: Callable[[bytes | None], ArchClaim], rung: str
+    ) -> None:
+        claim = constructor(None)
+        assert not claim.speaks
+        assert claim.rung == rung
+
+
+# --- Defect A12: what `ArchClaim.machine` means ------------------------------
+
+
+class TestTheMachineFieldIsAUnameSpellingAndNeverAComparisonKey:
+    """The two rungs that populate it differ in *availability*, not in meaning.
+
+    utsname always has a `uname -m` token because reading that field is what it
+    does; the config rung has one only where it can defend a `uname -m`
+    spelling.  Comparing the two would be comparing "has a token" against "has
+    an architecture", which is why `arch` is the key that compares.
+    """
+
+    def test_the_utsname_rung_populates_it_on_a_resolved_verdict(self) -> None:
+        """The first rung that does.  A consumer must not read "no token" as
+        "unknown architecture", because until now there was never a token."""
+        verdict = resolve_architecture([claim_from_utsname(_utsname_facts())])
+        assert verdict.resolved
+        assert verdict.machine == "x86_64"
+
+    def test_the_config_rung_leaves_it_empty_on_a_resolved_verdict(self) -> None:
+        verdict = resolve_architecture([_config_claim(_X86_64_CONFIG)])
+        assert verdict.resolved
+        assert verdict.machine is None
+
+    def test_the_elf_rung_leaves_it_empty_too(self, tmp_path: Path) -> None:
+        claim, _ = _claim_for(tmp_path, _elf_core(machine=EM_X86_64))
+        assert claim.names_arch
+        assert claim.machine is None
+
+    def test_two_rungs_agreeing_on_an_architecture_may_disagree_on_the_token(
+        self,
+    ) -> None:
+        """The same machine, one token, one None -- so equality on `machine`
+        would report a disagreement that does not exist."""
+        utsname = claim_from_utsname(_utsname_facts())
+        config = _config_claim(_X86_64_CONFIG)
+        assert utsname.arch is config.arch
+        assert utsname.machine != config.machine
+
+    def test_the_verdict_records_no_conflict_between_them(self) -> None:
+        """`_contradicts` asks about architecture, byte order and width; it
+        does not ask about tokens, and this pins that it must not start."""
+        verdict = resolve_architecture(
+            [claim_from_utsname(_utsname_facts()), _config_claim(_X86_64_CONFIG)]
+        )
+        assert verdict.arch is X86_64
+        assert verdict.conflicts == ()
+
+
+# --- The rungs combined ------------------------------------------------------
+
+
+class TestTheCascadeCombinesTheseRungs:
+    """One test per shape the four new rungs make possible together."""
+
+    def test_a_weak_only_winner_escalates(self) -> None:
+        """The first live exercise of `needs_escalation`'s WEAK-only branch.
+
+        The cross-built banner is the only rung naming an architecture and it
+        names the wrong one, so the cascade resolves and must still go on to a
+        rung that opens the dump.
+        """
+        verdict = resolve_architecture([
+            claim_from_banner(_CROSS_BUILT_686_BANNER),
+            claim_from_btf_orientation(None),
+        ])
+        assert verdict.resolved
+        assert verdict.arch is X86_64
+        assert needs_escalation(verdict)
+
+    def test_an_anchored_banner_with_an_agreeing_orientation_stops(self) -> None:
+        """An endianness-only claim *filters* rather than competes: it backs no
+        architecture, so it never appears in `agreeing`, and it does not stop
+        the anchored banner from ending the cascade."""
+        verdict = resolve_architecture([
+            claim_from_banner(_AARCH64_BANNER),
+            claim_from_btf_orientation(PROBE_FILLER + probe_btf() + PROBE_FILLER),
+        ])
+        assert verdict.arch is AARCH64
+        assert verdict.agreeing == (BANNER_RUNG,)
+        assert verdict.endianness is Endianness.LITTLE
+        assert verdict.conflicts == ()
+        assert not needs_escalation(verdict)
+
+    def test_a_contradicting_orientation_is_recorded_and_escalates(self) -> None:
+        """The partial cannot win -- it names no architecture -- but a byte
+        order that contradicts the winner is exactly the shape a wrong answer
+        takes, so it must be visible and it must escalate."""
+        verdict = resolve_architecture([
+            claim_from_banner(_AARCH64_BANNER),
+            claim_from_btf_orientation(
+                PROBE_FILLER + byteswapped_btf_header(probe_btf()) + PROBE_FILLER
+            ),
+        ])
+        assert verdict.arch is AARCH64
+        assert verdict.conflicts
+        assert BTF_ORIENTATION_RUNG in verdict.conflicts[0].detail
+        assert needs_escalation(verdict)
+
+    def test_the_utsname_rung_outranks_the_banner_it_contradicts(self) -> None:
+        """DECISIVE over MODERATE, with the disagreement kept in the verdict."""
+        verdict = resolve_architecture([
+            claim_from_banner(_X86_64_BANNER),
+            claim_from_utsname(_utsname_facts(machine="aarch64")),
+        ])
+        assert verdict.arch is AARCH64
+        assert verdict.agreeing == (UTSNAME_RUNG,)
+        assert verdict.conflicts[0].resolved_to == UTSNAME_RUNG
+        assert BANNER_RUNG in verdict.conflicts[0].detail
+
+    def test_a_mips_partial_and_a_byte_order_rung_still_do_not_resolve(
+        self,
+    ) -> None:
+        """The pair a big-endian MIPS image would produce.  Between them they
+        establish the width and the order and name no architecture, and the
+        refusal says so rather than saying nothing.
+
+        The planted table is byte-swapped, so the byte order the verdict reports
+        is the big-endian one this docstring describes.  It used to be a
+        little-endian window, which made the test true of a different image
+        from the one it named.
+        """
+        verdict = resolve_architecture([
+            claim_from_utsname(_utsname_facts(machine="mips")),
+            claim_from_token_index_orientation(
+                PROBE_FILLER + probe_token_index(">") + PROBE_FILLER
+            ),
+        ])
+        assert not verdict.resolved
+        assert verdict.pointer_size == 4
+        assert verdict.endianness is Endianness.BIG
+        assert needs_escalation(verdict)
+
+    def test_a_big_endian_mips_image_never_resolves_to_a_little_endian_arch(
+        self,
+    ) -> None:
+        """The defect this rung's MIPS filter exists to prevent, end to end.
+
+        A big-endian MIPS64 image whose utsname rung correctly withholds the
+        byte order, whose BTF probe finds no BTF and whose ``token_index`` probe
+        finds no table.  The banner is the only rung with anything to say, and
+        `read_banner_arch` answers `MIPS64`, which is little-endian.  Published
+        as an architecture that would resolve the cascade to a little-endian
+        definition with no conflict recorded and no escalation asked for -- an
+        answer indistinguishable from a measured one, on an image where every
+        subsequent read would be byte-swapped.
+        """
+        verdict = resolve_architecture([
+            claim_from_banner(_MIPS64_BANNER),
+            claim_from_utsname(_utsname_facts(machine="mips64")),
+            claim_from_btf_orientation(PROBE_FILLER),
+            claim_from_token_index_orientation(PROBE_FILLER),
+        ])
+
+        assert not verdict.resolved
+        assert verdict.arch is None
+        assert verdict.endianness is None
+        assert verdict.decline_reason is not None
+
+    def test_the_declined_mips_verdict_still_carries_the_width_both_rungs_read(
+        self,
+    ) -> None:
+        """Declining is not discarding.  Both MIPS rungs publish partials, so
+        the refusal names the pointer width even though it names no
+        architecture -- which is the whole reason the banner rung withholds half
+        an answer instead of abstaining outright."""
+        verdict = resolve_architecture([
+            claim_from_banner(_MIPS64_BANNER),
+            claim_from_utsname(_utsname_facts(machine="mips64")),
+        ])
+
+        assert not verdict.resolved
+        assert verdict.pointer_size == 8
+        assert needs_escalation(verdict)

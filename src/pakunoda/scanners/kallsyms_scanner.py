@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
+from pakunoda.arch.orientation import is_valid_token_index
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import (
     KALLSYMS_TOKEN_COUNT,
@@ -863,27 +864,14 @@ class KallsymsScanner(Scanner):
 
         Returns (is_valid, values).  Much faster than full token_table
         parsing since it operates on a fixed-size binary structure.
+
+        The predicate itself now lives in `arch.orientation`, which needs it to
+        guess a byte order before any architecture is known and cannot import a
+        scanner to get it -- `arch` is imported by `scanners`, never the
+        reverse. This stays as the scanner's own name for it so that every call
+        site, here and in the tests, is unchanged by the move.
         """
-        if pos + KALLSYMS_TOKEN_INDEX_SIZE > len(data):
-            return False, []
-
-        values = list(struct.unpack_from(f"{endian}256H", data, pos))
-
-        if values[0] != 0:
-            return False, values
-        if not (1 <= values[1] <= 31):
-            return False, values
-        # Bounds widened after Ubuntu 6.8 aarch64 regression: observed
-        # last_val=966, x86_64 5.15 goes up to ~2500; diff up to 22 bytes
-        # for compound-literal tokens (old ceiling was 20).
-        if not (200 <= values[255] <= 4000):
-            return False, values
-        for i in range(1, 256):
-            diff = values[i] - values[i - 1]
-            if diff < 1 or diff > 48:
-                return False, values
-
-        return True, values
+        return is_valid_token_index(data, pos, endian)
 
     @staticmethod
     def _reconstruct_token_table_backward(

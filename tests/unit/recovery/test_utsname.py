@@ -37,6 +37,7 @@ from pakunoda.recovery.utsname import (
     NO_IMAGE_CANDIDATE_ABSTENTION,
     PROVENANCE,
     STATIC_NOT_SOUGHT_ABSTENTION,
+    TIED_VOTE_ABSTENTION,
     TRUNCATED_SWEEP_ABSTENTION,
     UtsnameCandidate,
     UtsnameFacts,
@@ -377,6 +378,161 @@ class TestVote:
         )
         facts = carve_utsname(dump)
         assert (facts.release, facts.machine) == ("5.10.0", "x86_64")
+
+
+#: A second, entirely different kernel, for the tie tests below. Every field
+#: the vote reads differs from `utsname_bytes`'s defaults, so two records built
+#: from these two sets are two distinct identities rather than one.
+OTHER_KERNEL = {"release": "6.1.0-21-amd64", "version": "#42 SMP", "machine": "x86_64"}
+
+
+class TestTiedVote:
+    """A vote with no single winner elects nobody.
+
+    ``Counter.most_common`` answers a level vote as readily as a landslide, and
+    what it answers is insertion order -- here, the order the sweep met the
+    records in. An identity read off that is a statement about where the
+    records sit in the dump, not about the kernel, so the carve withholds it
+    the same way it withholds an address it cannot pin. The records themselves
+    are still published: they were genuinely carved, and the tie is visible in
+    them.
+    """
+
+    @pytest.mark.parametrize("swapped", [False, True])
+    def test_a_level_vote_yields_no_identity_whichever_order_it_is_met_in(
+        self, swapped: bool, dump_holding: DumpFactory
+    ) -> None:
+        # The defect itself: before this, the lower address won, so these two
+        # dumps -- the same two kernels, planted the other way round -- named
+        # different kernels.
+        records = [utsname_bytes(), utsname_bytes(**OTHER_KERNEL)]
+        if swapped:
+            records.reverse()
+        dump = dump_holding(
+            (0x1000, ANCHOR), (0x2000, records[0]), (0x3000, records[1])
+        )
+        facts = carve_utsname(dump)
+        assert facts.identity is None
+        assert facts.release is None
+        assert facts.version is None
+        assert facts.machine is None
+        assert facts.abstention == TIED_VOTE_ABSTENTION
+
+    def test_the_tied_records_are_still_handed_over(
+        self, dump_holding: DumpFactory
+    ) -> None:
+        # The identity is withheld, not the evidence. A caller that knows which
+        # of two loaded images the page tables run can still settle the tie,
+        # and should not have to sweep the dump again to see what it was.
+        dump = dump_holding(
+            (0x1000, ANCHOR),
+            (0x2000, utsname_bytes()),
+            (0x3000, utsname_bytes(**OTHER_KERNEL)),
+        )
+        facts = carve_utsname(dump)
+        assert facts.fired is True
+        assert [c.name_phys for c in facts.candidates] == [0x2000, 0x3000]
+        assert facts.unanimous is False
+        assert facts.image_resident == ()
+        assert facts.image_anchors == ()
+        assert facts.init_uts_ns_name_phys is None
+
+    def test_a_three_way_tie_abstains_as_well(
+        self, dump_holding: DumpFactory
+    ) -> None:
+        # The check is "more than one triple at the top count", not "exactly
+        # two", so three kernels seen once each is the same refusal.
+        dump = dump_holding(
+            (0x1000, ANCHOR),
+            (0x2000, utsname_bytes()),
+            (0x3000, utsname_bytes(**OTHER_KERNEL)),
+            (0x4000, utsname_bytes(release="5.10.0", version="#7 SMP", machine="ppc64")),
+        )
+        facts = carve_utsname(dump)
+        assert len(facts.candidates) == 3
+        assert facts.identity is None
+        assert facts.abstention == TIED_VOTE_ABSTENTION
+
+    def test_a_majority_of_one_still_decides(self, dump_holding: DumpFactory) -> None:
+        # The regression guard for the whole change: refusing a tie must not
+        # become refusing a vote. Two against one is a winner and is published.
+        dump = dump_holding(
+            (0x1000, ANCHOR),
+            (0x2000, utsname_bytes(nodename="a")),
+            (0x3000, utsname_bytes(**OTHER_KERNEL)),
+            (0x4000, utsname_bytes(nodename="b")),
+        )
+        facts = carve_utsname(dump)
+        assert facts.release == "2.6.26-2-686"
+        assert facts.machine == "i686"
+        assert facts.abstention != TIED_VOTE_ABSTENTION
+
+    def test_two_copies_each_of_two_kernels_is_a_tie_as_much_as_one_each_is(
+        self, dump_holding: DumpFactory
+    ) -> None:
+        # A level vote is level at any height. Every other tie test here is
+        # all-singletons, which a rule reading "tied only when the top count is
+        # one" satisfies as readily as the real one; two against two is the
+        # case that separates them, and it is the realistic one, since
+        # `clone_uts_ns` gives a kernel its copies rather than leaving it with
+        # a single record.
+        dump = dump_holding(
+            (0x1000, ANCHOR),
+            (0x2000, utsname_bytes(nodename="a")),
+            (0x3000, utsname_bytes(nodename="b", **OTHER_KERNEL)),
+            (0x4000, utsname_bytes(nodename="c")),
+            (0x5000, utsname_bytes(nodename="d", **OTHER_KERNEL)),
+        )
+
+        facts = carve_utsname(dump)
+
+        assert len(facts.candidates) == 4
+        assert facts.identity is None
+        assert facts.release is None
+        assert facts.version is None
+        assert facts.machine is None
+        assert facts.abstention == TIED_VOTE_ABSTENTION
+
+    def test_three_against_two_elects_the_majority(
+        self, dump_holding: DumpFactory
+    ) -> None:
+        # The other side of that boundary: refusing a level vote must not
+        # become refusing any vote whose runner-up polled more than once.
+        dump = dump_holding(
+            (0x1000, ANCHOR),
+            (0x2000, utsname_bytes(nodename="a")),
+            (0x3000, utsname_bytes(nodename="b", **OTHER_KERNEL)),
+            (0x4000, utsname_bytes(nodename="c")),
+            (0x5000, utsname_bytes(nodename="d", **OTHER_KERNEL)),
+            (0x6000, utsname_bytes(nodename="e")),
+        )
+
+        facts = carve_utsname(dump)
+
+        assert len(facts.candidates) == 5
+        assert facts.release == "2.6.26-2-686"
+        assert facts.machine == "i686"
+        assert facts.unanimous is False
+        assert facts.abstention != TIED_VOTE_ABSTENTION
+
+    def test_many_copies_of_one_identity_are_agreement_not_a_tie(
+        self, dump_holding: DumpFactory
+    ) -> None:
+        # "Tie" counts distinct identities, never candidates. Five slab copies
+        # of one kernel are `clone_uts_ns` doing what it does, and a vote that
+        # called that undecided would abstain on every real dump.
+        copies = [
+            (0x2000 + index * 0x1000, utsname_bytes(nodename=f"host-{index}"))
+            for index in range(5)
+        ]
+        facts = carve_utsname(dump_holding((0x1000, ANCHOR), *copies))
+        assert len(facts.candidates) == 5
+        assert facts.identity == (
+            "2.6.26-2-686",
+            "#1 SMP Thu Nov 25 01:53:57 UTC 2010",
+            "i686",
+        )
+        assert facts.unanimous is True
 
 
 class TestImageAnchor:
