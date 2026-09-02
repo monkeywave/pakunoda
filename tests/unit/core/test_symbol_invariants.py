@@ -875,17 +875,27 @@ class ProfileExpectation(NamedTuple):
     kernel_symbol_size: int
     entries_per_table: tuple[int, ...]
     slot_symbols: int
-    #: Whether the profile carries the `kallsyms_num_syms` anchor. Pakunoda's
-    #: own output does, because it read kallsyms; the CentOS 7 donor does not,
-    #: because dwarf2json reads DWARF and `scripts/kallsyms` emits its tables as
-    #: generated assembly with no debug information attached.
+    #: Whether the profile carries the `kallsyms_num_syms` anchor. All three
+    #: profiles do, as of 2026-09-02c. Pakunoda's own two outputs carry it
+    #: because they read kallsyms, and the regenerated CentOS 7 donor carries it
+    #: too, along with five sibling anchors (`kallsyms_addresses`,
+    #: `kallsyms_markers`, `kallsyms_names`, `kallsyms_token_index`,
+    #: `kallsyms_token_table`); all six match the paired dwarf2json ground truth
+    #: byte-exactly in both address and type.
+    #:
+    #: This field read `False` for CentOS 7 until 2026-09-02c. That expectation
+    #: was authored in `b9436f2` — the commit that added `kallsyms_anchors.py` —
+    #: but was measured against an ISF cache written 11.5 hours earlier that
+    #: morning, so it never described the code it shipped with: it pinned
+    #: wrong-but-actual behaviour rather than the anchor recovery the same
+    #: commit introduced.
     has_num_syms_anchor: bool
 
 
 REAL_PROFILE_EXPECTATIONS = {
     "debian-6.12-x86_64": ProfileExpectation(12, (5138, 6144), 11282, True),
     "centos-7-3.10-x86_64": ProfileExpectation(
-        16, (4699, 3668, 0, 0, 0), 8367, False
+        16, (4699, 3668, 0, 0, 0), 8367, True
     ),
     "ubuntu-24.04-6.8-arm64": ProfileExpectation(12, (6465, 7873), 14338, True),
 }
