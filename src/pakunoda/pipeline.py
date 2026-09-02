@@ -23,10 +23,20 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
-from pakunoda.arch.base import ArchDefinition, Endianness
+    from pakunoda.arch.evidence import ArchClaim, ArchVerdict
+
+from pakunoda.arch.base import ArchDefinition, Endianness, banner_local_regions
+from pakunoda.arch.claims import (
+    HintAccounting,
+    claim_from_banner,
+    claim_from_btf_orientation_windows,
+    claim_from_dump_header,
+    claim_from_token_index_orientation_windows,
+)
 from pakunoda.arch.detection import detect_arch_from_banner
+from pakunoda.arch.evidence import needs_escalation, resolve_architecture
 from pakunoda.arch.registry import get_arch, list_archs
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import (
@@ -380,6 +390,26 @@ class PipelineResult:
     #: separates `indeterminate` from `missing` to avoid.
     loadability: Vol3Loadability | None = None
 
+
+#: ``PipelineResult.metadata`` key holding the architecture cascade's verdict:
+#: ``{"arch", "support", "endianness", "pointer_size", "machine", "resolved",
+#: "needs_escalation", "decline_reason", "window_error", "conflicts", "caveats",
+#: "explicit_arch", "claims"}``, every value a JSON-native primitive --
+#: `cli._extract_payload` hands ``result.metadata`` to ``json.dumps(...,
+#: default=str)`` unchanged, so an enum or a dataclass left in here would reach a
+#: reader as an unparseable repr.
+#:
+#: Without it a run records only the architecture it *used*, and on this path that
+#: is `detect_arch_from_banner`'s answer or the x86_64 fall-through below it.
+#: Neither says what the evidence was, whether any rung contradicted it, or
+#: whether the fall-through invented it -- and the byte order, the pointer width
+#: and each rung's own prose for its silence appear in no other key and in no part
+#: of the emitted ISF.
+#:
+#: Recorded on every discovery wave, the one where every rung abstains included:
+#: "nothing could speak, and here is each rung's reason" is the finding, where an
+#: absent key would read as "the tier never ran".
+ARCH_VERDICT_KEY = "arch_verdict"
 
 #: ``PipelineResult.metadata`` key holding every data symbol recovered from
 #: memory content, before the merge that lets kallsyms win.
@@ -847,6 +877,106 @@ def _resolve_explicit_arch(config: PakunodaConfig) -> ArchDefinition | None:
             f"Supported: {', '.join(list_archs())}"
         )
     return arch
+
+
+def _orientation_windows(
+    dump: MemoryDump, hints: Sequence[int]
+) -> tuple[tuple[bytes, ...], str | None]:
+    """The banner-local windows the byte-order probes read, and why not.
+
+    Every read goes through `banner_local_regions` and none through a computed
+    offset. That is not tidiness: the regions it returns are clipped to
+    ``physical_ranges`` and split at every gap, so a window from here holds bytes
+    that were physically contiguous, where `MemoryDump.read` over a computed span
+    splices across a hole in silence. It also means a dump reporting no ranges
+    yields no regions, so nothing is read at all and the two probe rungs abstain
+    with "no window was probed" rather than raising.
+
+    The reason a read failed is returned rather than swallowed, and the caught
+    set is deliberately narrow: this project abstains with a named reason, so an
+    unexpected failure must still reach the operator as an exception.
+    `MemoryAccessError` is in the set because `MemoryDump.read` raises
+    `OutOfBoundsError` under it, and that is a `PakunodaError` rather than an
+    `OSError` or a `ValueError`.
+    """
+    try:
+        regions = banner_local_regions(dump, hints)
+        windows = tuple(
+            dump.read(region.start, region.end - region.start) for region in regions
+        )
+    except (OSError, ValueError, MemoryAccessError) as exc:
+        return (), f"{type(exc).__name__}: {exc}"
+    return windows, None
+
+
+def _endianness_word(endianness: Endianness | None) -> str | None:
+    """The byte order as the word ``little``, never the format character ``<``.
+
+    ``str(Endianness.LITTLE)`` is the word where ``.value`` is the struct format
+    prefix. The decline prose the same cascade writes already spells it as the
+    word, and one block spelling one fact two ways is a block a reader cannot
+    join up. Both records below carry the field, so the choice is made here once
+    rather than restated at each of them.
+    """
+    return str(endianness) if endianness is not None else None
+
+
+def _arch_claim_record(claim: ArchClaim) -> dict[str, Any]:
+    """One rung's answer, as JSON-native primitives. See `ARCH_VERDICT_KEY`.
+
+    `evidence` is copied into a list rather than left as the tuple it is, because
+    ``json.dumps`` renders a tuple as an array and reads one back as a list: a
+    consumer comparing the recorded block against a re-read of its own output
+    would otherwise find them unequal for no reason it could act on.
+    """
+    return {
+        "rung": claim.rung,
+        "strength": claim.strength.name,
+        "support": claim.support.name,
+        "arch": claim.arch.name if claim.arch is not None else None,
+        "endianness": _endianness_word(claim.endianness),
+        "pointer_size": claim.pointer_size,
+        "machine": claim.machine,
+        "evidence": list(claim.evidence),
+        "abstention": claim.abstention,
+    }
+
+
+def _arch_verdict_block(
+    verdict: ArchVerdict,
+    *,
+    escalate: bool,
+    explicit_arch: str | None,
+    window_error: str | None,
+) -> dict[str, Any]:
+    """The cascade's verdict, as JSON-native primitives. See `ARCH_VERDICT_KEY`.
+
+    *explicit_arch* is recorded because no rung constructs an EXPLICIT claim
+    today: on a run where the operator named the architecture with ``--arch``,
+    the cascade is never told, and its verdict can read UNKNOWN beside a run that
+    had an answer all along. Carrying the name the operator gave keeps the two
+    facts side by side rather than letting the first be read as a finding about
+    the second.
+
+    *window_error* is present on both outcomes, ``None`` when the windows were
+    read, so the key set does not depend on the branch -- the reason
+    `cli._extract_payload` gives for always emitting ``unusable_reason``.
+    """
+    return {
+        "arch": verdict.arch.name if verdict.arch is not None else None,
+        "support": verdict.support.name,
+        "endianness": _endianness_word(verdict.endianness),
+        "pointer_size": verdict.pointer_size,
+        "machine": verdict.machine,
+        "resolved": verdict.resolved,
+        "needs_escalation": escalate,
+        "decline_reason": verdict.decline_reason,
+        "window_error": window_error,
+        "conflicts": [conflict.detail for conflict in verdict.conflicts],
+        "caveats": list(verdict.caveats),
+        "explicit_arch": explicit_arch,
+        "claims": [_arch_claim_record(claim) for claim in verdict.claims],
+    }
 
 
 class Pipeline:
@@ -1821,6 +1951,10 @@ class Pipeline:
             dtb_results = dtb_scanner.scan(dump, arch, config)
             result.scan_results.extend(dtb_results)
 
+        # Records a verdict and decides nothing; see `_record_arch_evidence`.
+        # Before the fall-through below, deliberately.
+        self._record_arch_evidence(dump, config, banner_results, result)
+
         # Default to x86_64 if nothing detected
         if arch is None:
             from pakunoda.arch.registry import X86_64
@@ -1831,6 +1965,66 @@ class Pipeline:
             )
 
         return arch
+
+    @staticmethod
+    def _record_arch_evidence(
+        dump: MemoryDump,
+        config: PakunodaConfig,
+        banner_results: list[ScanResult],
+        result: PipelineResult,
+    ) -> None:
+        """Run the cheap architecture-resolution tier and record what it found.
+
+        It records and it decides nothing. `_discovery_wave` keeps
+        `detect_arch_from_banner`'s answer and its x86_64 fall-through exactly as
+        they were, and nothing here reaches `result.warnings`, `result.errors` or
+        `result.timings` -- the first of those is diffed by the corpus gate, and
+        an architecture declaring capability gaps would fail two Debian i386 rows
+        on prose alone. The verdict lands under `ARCH_VERDICT_KEY`, where a person
+        reads it and the pipeline does not.
+
+        Called *before* the fall-through, which is the whole of the ordering
+        argument: after it, the verdict would be recorded beside an architecture
+        the run invented, and this tier's byte order would arrive as a second
+        opinion on a constant rather than as evidence about the image.
+
+        *banner_results* is the ranked local list from `_discovery_wave`, never
+        `result.scan_results`: that list is extended before the sort and stays in
+        the scanner's own order, so its element 0 is not the best banner.
+
+        Only the top-ranked banner becomes a hint, and the cap is published
+        rather than kept: `HintAccounting` carries used-out-of-offered into both
+        window rungs' evidence, so a reader can see that three candidates were
+        available and one was probed. Graduating to top-3 is this caller's
+        decision to make later, not the rung's.
+
+        Cheap by construction: one 64-byte ELF read that a non-ELF capture
+        declines outright, a handful of substring tests over a banner already in
+        hand, and two sweeps over a window bounded by `ORIENTATION_RADIUS` rather
+        than over the image.
+        """
+        best_banner = banner_results[0] if banner_results else None
+        if best_banner is None:
+            hints: list[int] = []
+            banner_text: str | None = None
+        else:
+            hints = [best_banner.offset]
+            banner_text = str(best_banner.metadata.get("banner_text", ""))
+        windows, window_error = _orientation_windows(dump, hints)
+        accounting = HintAccounting(used=len(hints), offered=len(banner_results))
+        verdict = resolve_architecture([
+            claim_from_dump_header(dump),
+            claim_from_banner(banner_text),
+            claim_from_btf_orientation_windows(windows, hints=accounting),
+            claim_from_token_index_orientation_windows(windows, hints=accounting),
+        ])
+        result.metadata[ARCH_VERDICT_KEY] = _arch_verdict_block(
+            verdict,
+            escalate=needs_escalation(verdict),
+            # Recorded, not consumed: see `_arch_verdict_block`.
+            explicit_arch=config.arch if config.arch != "auto" else None,
+            window_error=window_error,
+        )
 
     @staticmethod
     def _merge_vmcoreinfo(
