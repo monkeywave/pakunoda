@@ -223,20 +223,42 @@ PIXEL7_ROOT = REPO_ROOT.parent / "pakunoda_spielwiese" / "dumps" / "pixel7"
 
 #: Why the Pixel 7 row is pinned to ``expects_decline=True`` while being the
 #: opposite of a negative control.  This image is a real ARM64 Linux kernel with
-#: BTF in it; declining is a bug, not a result.  Defect A27 is that
-#: ``AArch64Arch`` is fixed at ``VA_BITS=48`` and carries no 39-bit
-#: ``KIMAGE_VADDR`` candidate, so every absolute address this dump yields lands
-#: in a fabricated frame; A28 is that the cascade never selects aarch64 for it
-#: in the first place and falls back to x86_64.  The expectation recorded here
-#: is today's measured behaviour, kept so the fix is visible as a change in this
-#: artifact -- when A27 and A28 land it must flip to ``False``, and a run that
-#: still declines afterwards is a regression.
+#: BTF in it; failing is a bug, not a result.  Defect A27 is that
+#: ``AArch64Arch`` was fixed at ``VA_BITS=48`` and carried no 39-bit
+#: ``KIMAGE_VADDR`` candidate, so every absolute address this dump yielded landed
+#: in a fabricated frame; A28 is that the kallsyms backward ``num_syms`` walk
+#: pre-filtered candidate bases against one architecture's text floor.  The
+#: expectation recorded here is today's measured behaviour, kept so the fix is
+#: visible as a change in this artifact.
+#:
+#: **Corrected 2026-09-03 (H2a): the earlier instruction to flip on A27+A28 was
+#: falsified by the event it predicted, and it misnamed A28.**  A27 landed
+#: 2026-09-02 and A28 landed 2026-09-02d; this row was unchanged by both.  A28
+#: shipped as defence-in-depth only, because the binding gate moved downstream
+#: to ``_is_acceptable_base``, which still carries the x86_64 text floor
+#: ``0xffffffff80000000``.  The row fails for the reason upstream of both: the
+#: cascade resolves **x86_64** for an ARM64 image, so every width-dependent gate
+#: below it is asked the wrong question.  The unlock is **S6** -- the escalation
+#: tier, where ``claim_from_kernel_config`` and ``claim_from_utsname`` can bind
+#: the verdict -- not A27+A28.  Flip on S6, and treat a still-failing run before
+#: S6 as expected rather than as a regression.
+#:
+#: Note also that this row does **not** decline, so the field it hangs off names
+#: the wrong thing: it exits **3** (``cli._EXIT_UNUSABLE_PROFILE``) having
+#: written a non-fossil ISF of 13,631 types and 0 symbols, where a decline is
+#: exit 2 with no file at all.  Keeping the two classes apart is **S12**.
 PIXEL7_DECLINE_IS_A_DEFECT = (
-    "declining is defect A27 (AArch64Arch hardcodes VA_BITS=48 and has no "
-    "39-bit KIMAGE_VADDR candidate) compounded by A28 (the cascade selects "
-    "x86_64 for this image); this is a real ARM64 Linux kernel with BTF and "
-    "the cascade must eventually accept it. Flip expects_decline to False when "
-    "A27+A28 land."
+    "this row is pinned at a defect, not at a wanted result: it is a real ARM64 "
+    "Linux kernel with BTF and the cascade must eventually accept it. It also "
+    "does not decline -- it exits 3 with a written, non-fossil ISF of 13,631 "
+    "types and 0 symbols, where a decline is exit 2 with no file at all (S12 "
+    "keeps the two classes apart). A27 (AArch64Arch hardcoded VA_BITS=48 with "
+    "no 39-bit KIMAGE_VADDR candidate) landed 2026-09-02 and A28 (the kallsyms "
+    "num_syms pre-filter) landed 2026-09-02d, and this row was unchanged by "
+    "both, so the earlier instruction to flip on A27+A28 was wrong. The unlock "
+    "is S6, the escalation tier: the cascade resolves x86_64 for this image and "
+    "every width-dependent gate below inherits that. Flip expects_decline to "
+    "False when S6 lands."
 )
 
 #: Why the Pixel 7 row scores symbols against ``/proc/kallsyms`` rather than
@@ -330,9 +352,10 @@ def default_corpus(
             type_unmeasured_reason=TYPE_GT_NONE_REASON,
         ),
         # The only ARM64 image in the validation set, and the only Android one.
-        # It is here to make A27/A28 measurable: ``expects_decline`` below is
-        # today's behaviour, not the behaviour wanted -- see
-        # `PIXEL7_DECLINE_IS_A_DEFECT`.
+        # It was added to make A27/A28 measurable; both have since landed without
+        # moving it, so what it now measures is S6 -- ``expects_decline`` below is
+        # today's behaviour, not the behaviour wanted, and the row does not in
+        # fact decline.  See `PIXEL7_DECLINE_IS_A_DEFECT`.
         CorpusImage(
             image_id="pixel7_android16_6.1.134",
             description=(
