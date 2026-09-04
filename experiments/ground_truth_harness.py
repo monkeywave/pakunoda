@@ -247,6 +247,22 @@ PIXEL7_ROOT = REPO_ROOT.parent / "pakunoda_spielwiese" / "dumps" / "pixel7"
 #: the wrong thing: it exits **3** (``cli._EXIT_UNUSABLE_PROFILE``) having
 #: written a non-fossil ISF of 13,631 types and 0 symbols, where a decline is
 #: exit 2 with no file at all.  Keeping the two classes apart is **S12**.
+#:
+#: **SUPERSEDED 2026-09-03 by the event it predicted: S6 landed and the row now
+#: passes.** Measured on the 26-row corpus gate — exit **0**, ``aarch64``,
+#: **98,036 symbols**, ``success: True``, no ``unusable_reason``, zero warnings,
+#: against exit 3 / x86_64 / 0 symbols / 37 warnings before. The row's
+#: ``expects_decline`` was flipped to ``False`` and its ``decline_is_a_defect``
+#: back to ``None`` in the same change, so **this constant now has no
+#: consumer**. It is retained unreferenced rather than removed, per this
+#: repository's rule against deleting code without the owner's say-so, and
+#: because the two corrections it carries — that the unlock was S6 and not
+#: A27+A28, and that an exit-3 row is not a decline — are the reasoning behind
+#: a flag flip that would otherwise look unexplained in the diff. **Deleting it
+#: is an outstanding owner decision.** Note the exit-3 observation it records is
+#: now the corpus's only trace of that class: after S6 the corpus holds 23 rows
+#: at exit 0 and 3 at exit 2, and no row at exit 3 at all, which is what S12
+#: exists to keep representable.
 PIXEL7_DECLINE_IS_A_DEFECT = (
     "this row is pinned at a defect, not at a wanted result: it is a real ARM64 "
     "Linux kernel with BTF and the cascade must eventually accept it. It also "
@@ -372,8 +388,15 @@ def default_corpus(
             ground_truth_path=pixel7 / "kallsyms",
             expected_release="6.1.134-android14-11-g66e758f7d0c0-ab13748739",
             expected_architecture="aarch64",
-            expects_decline=True,
-            decline_is_a_defect=PIXEL7_DECLINE_IS_A_DEFECT,
+            # Flipped 2026-09-03 when S6 landed, which is exactly what
+            # `PIXEL7_DECLINE_IS_A_DEFECT` said to do. Measured on the 26-row
+            # gate: this row now exits **0** with `architecture: aarch64` and
+            # 98,036 symbols, against exit 3 / x86_64 / 0 symbols before. It no
+            # longer declines and no longer fails, so a pin saying otherwise
+            # would be the false claim the defect note existed to remove.
+            # `decline_is_a_defect` goes back to None with it: non-null means
+            # "a defect held still", and there is no longer a defect here.
+            expects_decline=False,
             type_unmeasured_reason=PIXEL7_GROUND_TRUTH_NOTE,
         ),
     )

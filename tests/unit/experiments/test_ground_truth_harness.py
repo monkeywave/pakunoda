@@ -491,14 +491,30 @@ def test_exactly_one_image_is_a_negative_control() -> None:
     assert controls == ["mem_raw_windows"]
 
 
-def test_the_pixel7_decline_is_pinned_as_a_defect_not_asserted() -> None:
-    """A27/A28 must be readable off the row, or the flag reads as approval."""
+def test_the_pixel7_row_expects_success_now_that_s6_has_landed() -> None:
+    """The defect this row pinned is fixed, so the pin is gone with it.
+
+    **Rewritten 2026-09-03, and the premise changed rather than the
+    assertion being weakened.** This test was
+    `test_the_pixel7_decline_is_pinned_as_a_defect_not_asserted`, and it
+    required `expects_decline is True`, a non-null `decline_is_a_defect`, and
+    the token "A27" in it -- because the row declined, that was a bug, and a
+    bare `expects_decline` flag would have read as approval of the bug.
+
+    S6 removed the bug. Measured on the 26-row corpus gate: the row now exits
+    **0** with `architecture: aarch64` and 98,036 symbols, where it previously
+    exited 3 with x86_64 and none. So every clause of the old contract is now
+    a false statement about this row, and keeping any of them would reinstate
+    exactly the misreading the defect note was written to prevent -- this time
+    pointing the other way. What replaces them is the stronger claim: the row
+    is expected to *succeed*, and a decline here is now a regression rather
+    than a recorded defect.
+    """
     pixel7 = {i.image_id: i for i in default_corpus(Path("/nowhere"))}[
         "pixel7_android16_6.1.134"
     ]
-    assert pixel7.expects_decline is True
-    assert pixel7.decline_is_a_defect is not None
-    assert "A27" in pixel7.decline_is_a_defect
+    assert pixel7.expects_decline is False
+    assert pixel7.decline_is_a_defect is None
     assert pixel7.expected_architecture == "aarch64"
 
 

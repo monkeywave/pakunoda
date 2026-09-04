@@ -1,11 +1,21 @@
 """Architecture resolution as an evidence cascade.
 
-Architecture is read from one signal today -- the banner -- and an undecidable
-banner falls through to x86_64 at `pipeline._discovery_wave`. That is the
-defect this module is being built to remove: a dump whose ABI cannot be
-established must produce a *refusal*, never another architecture's constants.
-The fall-through is still live; this module is the policy the rungs will feed,
-not yet the code path that replaces it.
+Architecture used to be read from one signal -- the banner -- with an
+undecidable banner falling through to x86_64 at `pipeline._discovery_wave`.
+That is the defect this module is being built to remove: a dump whose ABI
+cannot be established must produce a *refusal*, never another architecture's
+constants.
+
+**Status, corrected at S6 (2026-09-03): partially replaced.** Six rungs feed
+this module and its verdict now *binds* -- `pipeline._resolve_arch_evidence`
+returns it and `_discovery_wave` takes its ``arch`` on any image where neither
+``--arch`` nor the banner answered. This module is therefore the code path for
+those rows, not merely the policy behind them; the sentence that used to stand
+here ("one signal today", "not yet the code path") was true before S6 and is
+false after it. **The fall-through is still live and still catches a declined
+verdict**, which is deliberate: replacing it with a refusal is S7's task, and
+it may not land until S6 has re-confirmed the three rows the fall-through
+currently carries.
 
 The model is deliberately not a confidence score. Each rung reports an
 `ArchClaim` carrying the evidence it measured -- 108 self-consistent BTF

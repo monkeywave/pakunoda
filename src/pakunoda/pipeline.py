@@ -33,7 +33,9 @@ from pakunoda.arch.claims import (
     claim_from_banner,
     claim_from_btf_orientation_windows,
     claim_from_dump_header,
+    claim_from_kernel_config,
     claim_from_token_index_orientation_windows,
+    claim_from_utsname,
 )
 from pakunoda.arch.detection import detect_arch_from_banner
 from pakunoda.arch.evidence import needs_escalation, resolve_architecture
@@ -147,10 +149,12 @@ from pakunoda.recovery.system_map import (
     SystemMapFacts,
     recover_page_cache_system_map,
 )
+from pakunoda.recovery.utsname import carve_utsname
 from pakunoda.research.base import ResearchContext, ResearchResult
 from pakunoda.scanners.btf_scanner import BTFScanner
 from pakunoda.scanners.dtb_scanner import DTBScanner
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
+from pakunoda.scanners.kernel_config_scanner import KernelConfigScanner
 from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
 from pakunoda.scanners.vmcoreinfo_scanner import VMCoreinfoScanner
 
@@ -400,12 +404,17 @@ class PipelineResult:
 #: default=str)`` unchanged, so an enum or a dataclass left in here would reach a
 #: reader as an unparseable repr.
 #:
-#: Without it a run records only the architecture it *used*, and on this path that
-#: is `detect_arch_from_banner`'s answer or the x86_64 fall-through below it.
-#: Neither says what the evidence was, whether any rung contradicted it, or
-#: whether the fall-through invented it -- and the byte order, the pointer width
-#: and each rung's own prose for its silence appear in no other key and in no part
-#: of the emitted ISF.
+#: Without it a run records only the architecture it *used*, and since S6 that
+#: has three possible sources: `_resolve_explicit_arch`, `detect_arch_from_banner`,
+#: and -- where neither answered -- this verdict's own ``arch``, with the x86_64
+#: fall-through below catching whatever is left. None of them says what the
+#: evidence was, whether any rung contradicted it, or whether the fall-through
+#: invented it -- and the byte order, the pointer width and each rung's own prose
+#: for its silence appear in no other key and in no part of the emitted ISF.
+#:
+#: Corrected at S6: this note previously named only two sources and said the run
+#: records "only the architecture it *used*" as though that were never this
+#: block's answer. On a banner-silent image it now is.
 #:
 #: Recorded on every discovery wave, the one where every rung abstains included:
 #: "nothing could speak, and here is each rung's reason" is the finding, where an
@@ -941,6 +950,72 @@ def _arch_claim_record(claim: ArchClaim) -> dict[str, Any]:
         "evidence": list(claim.evidence),
         "abstention": claim.abstention,
     }
+
+
+def _kernel_config_options(found: ScanResult) -> Mapping[str, str] | None:
+    """The projected ``CONFIG_`` mapping a config scan carries, or None.
+
+    `KernelConfigScanner` has already parsed the blob and projected it to
+    `ARCH_CONFIG_KEYS`, which is by construction every key
+    `read_kernel_config` consults, so handing on the subset costs the rung
+    nothing against the full option table. The narrowing is only that
+    `ScanResult.metadata` is ``dict[str, object]``: the value is a
+    ``dict[str, str]`` and the type says so at the point it was built and
+    nowhere after. The *value* types are guaranteed by the producer rather than
+    checked here -- `isinstance(x, dict)` inspects neither keys nor values, and
+    a runtime walk of a mapping the same repository built one module away would
+    cost more than it could catch.
+    """
+    options = found.metadata.get("arch_config")
+    return options if isinstance(options, dict) else None
+
+
+def _escalation_claims(dump: MemoryDump, config: PakunodaConfig) -> list[ArchClaim]:
+    """The expensive rungs, run only when the cheap tier could not settle it.
+
+    Both read the whole image -- the ``IKCFG_ST`` sweep is a full linear pass
+    at roughly 0.5 GB/s, and the utsname record sweep is another -- so this is
+    an escalation tier by cost, not by preference. `carve_utsname` is asked
+    with *locate_static* False because the caller wants the identity and not
+    the address, and True pays a second full sweep in `find_image_anchors` for
+    an address no rung here reads.
+
+    **There is no config-blob selection policy, and none is needed.** A dump
+    can hold several ``IKCFG_ST`` blobs: most hits are page-cached copies of
+    `scripts/extract-ikconfig`, whose source contains the literal, and a real
+    config need not belong to the running kernel. So every blob that
+    decompressed speaks for itself and `resolve_architecture` settles them.
+    Agreement resolves; disagreement is an equal-strength tie, which declines
+    rather than picking by physical order. Ranking them here would be inventing
+    an oracle, and the cascade already owns that judgement -- a contested image
+    falls back to exactly what it did before this tier existed.
+
+    A scan finding nothing still speaks, as an abstention naming the reason:
+    an absent rung reads as "the tier never ran", which is the distinction
+    `ARCH_VERDICT_KEY` exists to keep.
+
+    Nothing is caught here. `Scanner.scan` re-raises deliberately, and
+    `Pipeline.run` already records `MemoryAccessError`, `PakunodaError` and the
+    rest into `result.errors`, so a failure reaches the operator rather than
+    arriving as an abstention that reads like a finding about the image.
+    """
+    config_hits = KernelConfigScanner().scan(dump, None, config)
+    # Several page-cached copies of one config are one fact, not several. The
+    # dedup is on the projected *reading* rather than on the blob: identical
+    # readings cannot disagree, so collapsing them cannot change a verdict, and
+    # N identical STRONG claims say nothing the first did not. It also bounds
+    # the recorded block, which `MAX_CONFIG_HITS` otherwise caps at 64 entries.
+    readings: list[Mapping[str, str] | None] = []
+    for hit in config_hits:
+        options = _kernel_config_options(hit)
+        if options not in readings:
+            readings.append(options)
+    # `or [None]` on the readings, not on the claims: no blob is still a
+    # reading, and saying so once here beats naming the factory a second time.
+    return [
+        *(claim_from_kernel_config(options) for options in readings or [None]),
+        claim_from_utsname(carve_utsname(dump, locate_static=False)),
+    ]
 
 
 def _arch_verdict_block(
@@ -1960,9 +2035,23 @@ class Pipeline:
             dtb_results = dtb_scanner.scan(dump, arch, config)
             result.scan_results.extend(dtb_results)
 
-        # Records a verdict and decides nothing; see `_record_arch_evidence`.
-        # Before the fall-through below, deliberately.
-        self._record_arch_evidence(dump, config, banner_results, result)
+        # Runs the cheap tier, escalates when that cannot settle the question,
+        # and returns what the cascade resolved. Before the fall-through below,
+        # deliberately; see `_resolve_arch_evidence`.
+        verdict = self._resolve_arch_evidence(dump, config, banner_results, result)
+
+        # S6: the cascade answers where nothing above it did, and only there. A
+        # verdict contradicting a banner reading is recorded and not acted on --
+        # this binds the rows that reach here with no answer at all, which is the
+        # Android image and the three the fall-through has been carrying, and it
+        # cannot disturb the rows where the banner already spoke.
+        # `verdict.arch is not None` *is* the definition of `ArchVerdict.resolved`
+        # (`arch/evidence.py`), spelled out here rather than called: a property
+        # does not narrow the Optional for the type checker, and an assert to
+        # buy that back would be a worse trade than one inlined predicate.
+        if arch is None and verdict.arch is not None:
+            arch = verdict.arch
+            logger.info("Resolved arch from the evidence cascade: %s", arch.name)
 
         # Default to x86_64 if nothing detected
         if arch is None:
@@ -1976,21 +2065,48 @@ class Pipeline:
         return arch
 
     @staticmethod
-    def _record_arch_evidence(
+    def _resolve_arch_evidence(
         dump: MemoryDump,
         config: PakunodaConfig,
         banner_results: list[ScanResult],
         result: PipelineResult,
-    ) -> None:
-        """Run the cheap architecture-resolution tier and record what it found.
+    ) -> ArchVerdict:
+        """Resolve the architecture from evidence, and record how.
 
-        It records and it decides nothing. `_discovery_wave` keeps
-        `detect_arch_from_banner`'s answer and its x86_64 fall-through exactly as
-        they were, and nothing here reaches `result.warnings`, `result.errors` or
-        `result.timings` -- the first of those is diffed by the corpus gate, and
-        an architecture declaring capability gaps would fail two Debian i386 rows
-        on prose alone. The verdict lands under `ARCH_VERDICT_KEY`, where a person
-        reads it and the pipeline does not.
+        Runs the cheap tier always; when `needs_escalation` says the cheap tier
+        could not settle the question, runs the expensive one
+        (`_escalation_claims`) and re-resolves over both.
+
+        Returns the whole `ArchVerdict` rather than just its ``arch``, to keep
+        ``support`` and ``caveats`` reachable: S7 has to decide whether a
+        resolved-but-PARTIAL verdict may bind at all, and that question cannot
+        be asked of a bare `ArchDefinition`. The caller reads ``verdict.arch``
+        directly rather than the `resolved` property, for the typing reason
+        given at that call site.
+
+        **Changed at S6: it now decides, where it previously only recorded.**
+        The caller binds the returned architecture *only* where nothing above it
+        answered, so `detect_arch_from_banner`'s reading and the x86_64
+        fall-through both survive untouched -- replacing the fall-through is
+        S7's. A verdict that contradicts a banner reading is therefore recorded
+        and not acted on, which is deliberate: re-deciding an already-answered
+        image is a larger change than this one, on 22 rows this one must not
+        disturb.
+
+        Still nothing here reaches `result.warnings`, `result.errors` or
+        `result.timings`. The first is diffed by the corpus gate, and an
+        architecture declaring capability gaps would fail two Debian i386 rows on
+        prose alone; the third is asserted empty by
+        `test_warnings_errors_and_timings_are_unchanged_by_the_tier` on a fixture
+        that escalates. The escalation tier's cost is therefore not recorded
+        separately -- it lands in the `discovery_wave` bucket the caller already
+        brackets, which is where it should be measured from.
+
+        *escalate* keeps its pre-S6 meaning and is computed on the **cheap**
+        verdict, so the recorded ``needs_escalation`` still answers "could the
+        cheap tier settle this?" rather than "did the expensive one run?". That
+        the expensive rungs ran is recorded by their own entries in ``claims``,
+        which `resolve_architecture` retains whether they spoke or abstained.
 
         Called *before* the fall-through, which is the whole of the ordering
         argument: after it, the verdict would be recorded beside an architecture
@@ -2007,10 +2123,26 @@ class Pipeline:
         available and one was probed. Graduating to top-3 is this caller's
         decision to make later, not the rung's.
 
-        Cheap by construction: one 64-byte ELF read that a non-ELF capture
-        declines outright, a handful of substring tests over a banner already in
-        hand, and two sweeps over a window bounded by `ORIENTATION_RADIUS` rather
-        than over the image.
+        The **cheap tier** is cheap by construction: one 64-byte ELF read that a
+        non-ELF capture declines outright, a handful of substring tests over a
+        banner already in hand, and two sweeps over a window bounded by
+        `ORIENTATION_RADIUS` rather than over the image. **The escalation tier is
+        not, and that asymmetry is the reason for the gate** -- it pays a full
+        `IKCFG_ST` pass *and* a full utsname carve, both over the whole image.
+        Measured page-cache-warm over a 4.3-8.6 GB sample: **+4.3 to +8.7 wall
+        seconds** on rows that escalate and 0 s on rows that do not, of which
+        the config sweep alone is 1.8-3.6 s. Do not reconcile that against the
+        ~0.5 GB/s rate `scanners.kernel_config_scanner` publishes -- that figure
+        is the cold, first-touch one, and these are warm.
+
+        How many corpus rows escalate is **not settled**; see the escalation
+        census in `dfrws_roadmap.md`, which S6 measured as contested. Four of a
+        six-image sample escalated. No count is restated here, because three
+        documents restating one unmeasured number is how the last such figure
+        went stale.
+
+        Corrected at S6: this paragraph previously claimed the whole method read
+        "rather than over the image", which the escalation tier makes false.
         """
         best_banner = banner_results[0] if banner_results else None
         if best_banner is None:
@@ -2021,19 +2153,24 @@ class Pipeline:
             banner_text = str(best_banner.metadata.get("banner_text", ""))
         windows, window_error = _orientation_windows(dump, hints)
         accounting = HintAccounting(used=len(hints), offered=len(banner_results))
-        verdict = resolve_architecture([
+        cheap_claims = [
             claim_from_dump_header(dump),
             claim_from_banner(banner_text),
             claim_from_btf_orientation_windows(windows, hints=accounting),
             claim_from_token_index_orientation_windows(windows, hints=accounting),
-        ])
+        ]
+        verdict = resolve_architecture(cheap_claims)
+        escalate = needs_escalation(verdict)
+        if escalate:
+            verdict = resolve_architecture(cheap_claims + _escalation_claims(dump, config))
         result.metadata[ARCH_VERDICT_KEY] = _arch_verdict_block(
             verdict,
-            escalate=needs_escalation(verdict),
+            escalate=escalate,
             # Recorded, not consumed: see `_arch_verdict_block`.
             explicit_arch=config.arch if config.arch != "auto" else None,
             window_error=window_error,
         )
+        return verdict
 
     @staticmethod
     def _merge_vmcoreinfo(
