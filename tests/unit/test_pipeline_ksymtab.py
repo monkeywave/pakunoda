@@ -22,6 +22,7 @@ from pakunoda.pipeline import (
     MODULES_SYMBOL_KEY,
     Pipeline,
     PipelineResult,
+    _ksymtab_va_pa_delta,
     _physical_pointer_reader,
 )
 from pakunoda.recovery.ksymtab import (
@@ -290,3 +291,31 @@ class TestPhysicalPointerReader:
         read_ptr = _physical_pointer_reader(_Dump(), _ARCH)  # type: ignore[arg-type]
         assert read_ptr(0x0) == 0xABCD
         assert read_ptr(0x1000) is None
+
+
+class TestKsymtabVaPaDelta:
+    """`_ksymtab_va_pa_delta` is the single reader of the self-derived delta.
+
+    Two later rungs ask it the same question and read the answer differently,
+    so it is pinned directly here rather than only through those call sites.
+    """
+
+    def test_none_when_no_ksymtab_rung_ran(self) -> None:
+        result = PipelineResult(kernel_version="4.9.0")
+        assert result.ksymtab is None
+        assert _ksymtab_va_pa_delta(result) is None
+
+    def test_returns_the_carved_delta_when_present(self) -> None:
+        result = PipelineResult(kernel_version="4.9.0")
+        result.ksymtab = _facts(symbols={"init_task": 0x1234}, entry_count=1)
+        assert _ksymtab_va_pa_delta(result) == _DELTA
+
+    def test_passes_through_a_ksymtab_that_derived_no_delta(self) -> None:
+        result = PipelineResult(kernel_version="4.9.0")
+        result.ksymtab = _facts(
+            symbols={"init_task": 0x1234},
+            entry_count=1,
+            layout=LAYOUT_PREL32_V3,
+            va_pa_delta=None,
+        )
+        assert _ksymtab_va_pa_delta(result) is None

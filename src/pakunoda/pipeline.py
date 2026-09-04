@@ -566,6 +566,77 @@ TRACEPOINTS_ADOPTED_KEY = "tracepoints_adopted"
 #: the fingerprint's future consumer (donor ranking) lives.
 BUG_TABLE_KEY = "bug_table"
 
+#: Recorded when the ``__tracepoints_ptrs`` carve was not attempted at all
+#: because no image VA/PA delta existed to name anything it might find.
+#:
+#: Deliberately distinct from `TRACEPOINTS_NO_DELTA_WARNING`, which the carve
+#: itself emits after locating a table and then declining to name it. That one
+#: means "we swept the dump and rejected what we found"; this one means "we
+#: never swept". The sweep is a full-dump scan costing minutes on a multi-GB
+#: image, and a delta-free run provably adopts no symbol from it, so the two
+#: states must not read alike in a run's warnings.
+#:
+#: The skip costs observability, on one measured corpus image. Because
+#: `TRACEPOINTS_ADOPTED_KEY` is what tells the ground-truth harness this rung
+#: fired (see `_BUG_TABLE_FINGERPRINT_HAS_CONSUMER` below for the mechanism),
+#: skipping the sweep makes the rung report "never ran" where it used to report
+#: "located a table, named nothing". That flip happens on exactly one image,
+#: ``debian-10_4.19.0-27-amd64``, which today records ``fired=True,
+#: answered=0`` with a real 426-entry PREL32 extent. It does not happen on the
+#: two CentOS 7 images -- their ``abs64`` ksymtab self-derives a real delta, so
+#: this guard never fires there -- nor on ``ubuntu-18.04_4.15.0-213-generic``,
+#: whose carve already declined. Accepted deliberately: the extent named no
+#: symbol and cost 264.8 seconds. Do not generalise this to "every PREL32-era
+#: image"; it is one row, and the measurement says so.
+TRACEPOINTS_SKIPPED_NO_DELTA_WARNING = (
+    "__tracepoints_ptrs skipped: requires va_pa_delta"
+)
+
+#: Whether anything consumes the ``__bug_table`` build fingerprint.
+#:
+#: Nothing in ``src/`` does: `Pipeline._carve_bug_table` writes
+#: `result.bug_table` and `BUG_TABLE_KEY`, and no other module in the package
+#: reads either, because donor selection ranks on the banner -- donor profiles
+#: carry no fingerprint to rank against.
+#:
+#: One consumer does exist outside the package, and it is not incidental:
+#: ``experiments/ground_truth_harness.py``, the paper's measurement instrument,
+#: declares this rung at its line 572 and derives *fired* from the mere presence
+#: of the key (``fired = rung.metadata_key in metadata``, line 1087). Its `Rung`
+#: docstring says why: the pipeline records these blocks even when the rung
+#: adopted nothing, "precisely so 'located but contributed nothing' can be told
+#: apart from 'never ran'". Gating the carve off therefore makes that rung report
+#: "never ran" rather than "fired, contributed nothing" -- a real loss of
+#: observability, accepted deliberately here. The cost is latent rather than
+#: current: on all four corpus images that reach this carve, ``bug_table`` is
+#: already ``fired=False``, so no row's reported status changes today.
+#:
+#: The harness hardcodes the string ``"bug_table"``, not this module's constant,
+#: which is why a search for the Python names found no reader. **For a consumer
+#: across a process boundary the literal is the contract, not the symbol** --
+#: check the literal before concluding something is write-only.
+#:
+#: The carve is a full-dump sweep costing three to six minutes on a multi-GB
+#: image, and on a kernel built without ``CONFIG_DEBUG_BUGVERBOSE`` -- the
+#: measured CentOS 7 case -- it pays that to record an empty fingerprint.
+#:
+#: **To re-enable when a real consumer lands: flip this to True.** Nothing else
+#: needs to change -- `carve_bug_table` and its wiring are intact and tested, and
+#: the real `va_pa_delta` is passed through unconditionally, so every layout the
+#: carve supports is reachable. This is deliberately a build-time constant rather
+#: than a `PakunodaConfig` flag: it describes what exists in the tree, not a
+#: choice a run may make.
+_BUG_TABLE_FINGERPRINT_HAS_CONSUMER = False
+
+#: Logged, not warned, when the gate above holds the carve off. A
+#: `result.warnings` entry describes something about the *image*; this describes
+#: the state of the tree and would read identically on every run, so it belongs
+#: in the log rather than in a per-image findings list.
+_BUG_TABLE_NO_CONSUMER_SKIP = (
+    "__bug_table skipped: the build fingerprint has no consumer yet "
+    "(_BUG_TABLE_FINGERPRINT_HAS_CONSUMER is False)"
+)
+
 #: ``PipelineResult.metadata`` key recording the module-list recovery's outcome:
 #: ``{"address", "provenance"}`` when the ``modules`` head was adopted, or
 #: ``{"refused": reason}`` when it declined. A refusal is the honest common case
@@ -826,6 +897,21 @@ def _attempt_modules_symbol(
         "address": link_frame_va,
         "provenance": MODULE_LIST_PROVENANCE,
     }
+
+
+def _ksymtab_va_pa_delta(result: PipelineResult) -> int | None:
+    """The image VA/PA delta the ``__ksymtab`` rung self-derived, or None.
+
+    The ``abs64`` (< 4.19) ksymtab layout is the one delta that can exist on the
+    no-BTF branch before the page-table tier runs, so every later rung that needs
+    a delta reads it from here. Named once because two rungs ask the same
+    question and a duplicated conditional is a place for the two to drift apart.
+    The two read it differently -- `Pipeline._merge_tracepoints` treats None as a
+    precondition failure and skips, `Pipeline._carve_bug_table` passes None
+    straight through as a legitimate input -- so this answers the question
+    without deciding what the answer means.
+    """
+    return result.ksymtab.va_pa_delta if result.ksymtab is not None else None
 
 
 def _symbols_needing_recovery(
@@ -1257,7 +1343,8 @@ class Pipeline:
                 # donor path -- the sweep is not paid when an exact-metadata leg
                 # above already returned. The fingerprint is sharper than the
                 # banner but donor selection cannot consume it yet (donors carry
-                # none), so today it is recorded for forensics and future ranking.
+                # none), so the carve is held off by
+                # `_BUG_TABLE_FINGERPRINT_HAS_CONSUMER` until one can.
                 if arch is not None:
                     self._carve_bug_table(result, dump, arch, config)
 
@@ -2468,10 +2555,13 @@ class Pipeline:
 
         The delta comes from `result.ksymtab`: the ``abs64`` self-derive (N2)
         is the one image delta that can exist at this point in the branch, and
-        coherently so -- pre-4.19 kernels are the absolute-tracepoint era.
-        PREL32-era kernels reach here with no delta and get a locate-only
-        carve (existence and extent recorded, anchors unnamed) until the
-        page-table tier (N4) supplies one.
+        coherently so -- pre-4.19 kernels are the absolute-tracepoint era. It is
+        also a precondition, not merely an input: without it the carve can only
+        locate a table it cannot name, so it adopts no symbol and changes no
+        emitted profile, while still paying a full-dump sweep that costs minutes
+        on a multi-GB image. A delta-free run therefore skips the sweep and
+        records why, leaving the naming to the page-table tier (N4) that will
+        supply a delta.
         """
         from pakunoda.core.constants import unsatisfied_required_symbols
 
@@ -2481,8 +2571,13 @@ class Pipeline:
         if not missing:
             return
 
-        delta = result.ksymtab.va_pa_delta if result.ksymtab is not None else None
+        delta = _ksymtab_va_pa_delta(result)
         t0 = time.monotonic()
+        if delta is None:
+            result.timings["tracepoints"] = time.monotonic() - t0
+            result.warnings.append(TRACEPOINTS_SKIPPED_NO_DELTA_WARNING)
+            logger.info("%s", TRACEPOINTS_SKIPPED_NO_DELTA_WARNING)
+            return
         try:
             facts, reason = carve_tracepoint_anchors(
                 dump, arch, config, va_pa_delta=delta
@@ -2502,9 +2597,12 @@ class Pipeline:
         result.tracepoints = facts
         # A located-but-unnamed table returns facts AND a warning (the tri-state
         # contract): the facts record its existence, the warning explains why no
-        # anchor could be named -- no delta, or a delta the names refused.
-        # Surface that explanation rather than dropping it -- the empty symbols
-        # list below is the fact, this is the reason. Appended verbatim: the
+        # anchor could be named. Reaching here that means a delta the names
+        # refused (`TRACEPOINTS_BAD_DELTA_WARNING`) and no longer the delta-free
+        # case -- the guard above returns before the carve when there is no
+        # delta, so `TRACEPOINTS_NO_DELTA_WARNING` is unreachable from this call
+        # site. Surface that explanation rather than dropping it -- the empty
+        # symbols list below is the fact, this is the reason. Appended verbatim: the
         # carve's warnings already open with "__tracepoints_ptrs located
         # (...)", so any prefix here would only stutter.
         if reason is not None:
@@ -2562,10 +2660,22 @@ class Pipeline:
         The fingerprint is the ``(source_file, line)`` set every ``BUG()``/
         ``WARN()`` site embeds -- a build identity far sharper than the banner,
         which two differently configured kernels of one release share. It feeds
-        no symbols: this carve records facts, never merges into *symbols*. For
-        the common relative-verbose layout the fingerprint is delta-free, so
-        `va_pa_delta` is passed as None; an absolute-layout kernel declines here
-        for want of a delta, which is itself recorded.
+        no symbols: this carve records facts, never merges into *symbols*.
+
+        One precondition gates the sweep: `_BUG_TABLE_FINGERPRINT_HAS_CONSUMER`,
+        which is False while the fingerprint has no real reader. Flipping that
+        constant is the whole re-enablement; every line below it is intact and
+        tested.
+
+        The delta is an input, not a gate. It comes from `result.ksymtab` -- the
+        ``abs64`` self-derive (N2), the one delta that can exist at this point in
+        the branch -- and was previously hardcoded to None here, so an
+        absolute-layout table could never be read even on a run whose ksymtab
+        rung had derived a delta; passing the real one closes that. It is
+        deliberately not a precondition: only `_resolve_absolute` needs a delta,
+        while the common ``rel_verbose`` fingerprint is delta-free, so refusing
+        the whole rung for want of one would turn a layout-specific refusal into
+        a rung-wide skip and leave the reachable layouts unreachable.
 
         Records `result.bug_table` and `BUG_TABLE_KEY` whether the fingerprint
         was buildable (``rel_verbose``) or only the table's existence was
@@ -2575,8 +2685,13 @@ class Pipeline:
         kept for forensic reporting and future donor ranking.
         """
         t0 = time.monotonic()
+        if not _BUG_TABLE_FINGERPRINT_HAS_CONSUMER:
+            result.timings["bug_table"] = time.monotonic() - t0
+            logger.info("%s", _BUG_TABLE_NO_CONSUMER_SKIP)
+            return
+        delta = _ksymtab_va_pa_delta(result)
         try:
-            facts, reason = carve_bug_table(dump, arch, config, va_pa_delta=None)
+            facts, reason = carve_bug_table(dump, arch, config, va_pa_delta=delta)
         except PakunodaError as exc:
             result.warnings.append(f"__bug_table carve failed: {exc}")
             logger.warning("__bug_table carve failed: %s", exc)

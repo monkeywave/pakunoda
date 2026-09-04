@@ -17,7 +17,7 @@ Fixes from prototype:
 - Supports base-relative i32 (4.6+), absolute u64 (pre-6.2), absolute u32 (32-bit)
 - Auto-detects address format by sampling values
 - Stores real symbol addresses (not placeholder 0)
-- ULEB128 name lengths for kernel 6.6+
+- ULEB128 name lengths for kernel 6.1+
 - Uses join() not string concatenation (O(n) not O(n^2))
 - Passes arch endianness to token_index validation
 """
@@ -270,6 +270,29 @@ _SLOW_PATH_STEP_BYTES: int = _SLOW_PATH_CHUNK_BYTES - _SLOW_PATH_OVERLAP_BYTES
 # banner radius cannot suppress the broader fallback search — the exact
 # bug class that bit BTFScanner on ARM64 Ubuntu.
 _MIN_KERNEL_NUM_SYMBOLS = 10_000
+
+#: `KSYM_NAME_LEN` (include/linux/kallsyms.h): 128 before 6.1, 512 from 6.1.
+#: A `kallsyms_names` entry stores the *compressed* token count, which is at
+#: most the decoded length, so this bounds both. Anything larger is not a
+#: symbol -- it is the ULEB128 branch reading machine code as a length.
+#: There is zero margin here: 512 is both the largest legitimate value and the
+#: accept/reject boundary. If a future kernel raises `KSYM_NAME_LEN` again, the
+#: over-long entries are *silently dropped* -- `_names_span` returns None and
+#: `_decode_first_n_symbols` stops early, both indistinguishable from a
+#: genuinely bad candidate -- so the symptom is a short or missing symbol
+#: table, never a loud failure. Raise this constant alongside the kernel.
+_MAX_KALLSYMS_NAME_LEN = 512
+
+#: Largest shift `_read_name_length` will consume a ULEB128 continuation byte
+#: at. This bounds the *encoding* length -- at most four length bytes -- and
+#: not the name length, which is what `_MAX_KALLSYMS_NAME_LEN` bounds. The two
+#: are not redundant: a caller cannot apply the name-length bound until the
+#: whole chain has been read, so a run of continuation bytes in non-name data
+#: (an 0xFF-filled page, an MMIO hole) would first grow a bignum one byte at a
+#: time across the entire run -- O(N^2) in buffers that reach 16 MB. 14 still
+#: admits the full three-byte chain a 16384-byte length needs, and a real
+#: entry, capped at `_MAX_KALLSYMS_NAME_LEN`, never needs more than two bytes.
+_MAX_ULEB128_SHIFT = 14
 
 # Graduated radius search around each hint (banner or BTF). Banner, BTF,
 # and kallsyms all live in .rodata — typically within single-digit MB
@@ -2466,14 +2489,21 @@ class KallsymsScanner(Scanner):
         """One ``kallsyms_names`` entry's length, and where its bytes start.
 
         The length is a single byte below 128 and a ULEB128 sequence from
-        kernel 6.6 (commit 73bbb94466fd, "kallsyms: support "big" kernel
-        symbols"). Reading it is the only thing `_names_span` and
+        kernel 6.1 (commit 73bbb94466fd, "kallsyms: support "big" kernel
+        symbols"), which is the same Rust-enablement series that raised
+        `KSYM_NAME_LEN` from 128 to 512 -- the encoding and the bound
+        `_MAX_KALLSYMS_NAME_LEN` records arrived together. Volatility 3's own
+        kallsyms reader dates that commit the same way ("kernels >= 6.1",
+        `framework/symbols/linux/kallsyms.py`). Reading it is the only thing
+        `_names_span` and
         `_decode_first_n_symbols` share: one walks the entries to measure a
         byte span, the other to expand them, and both must agree on where the
         next entry begins or the two measurements are not comparable.
 
         *pos* must be a readable index; the callers check that first because
-        each has its own answer for a walk that runs off the end.
+        each has its own answer for a walk that runs off the end. The chain
+        itself is bounded by `_MAX_ULEB128_SHIFT`, so this reads at most four
+        length bytes however many continuation bytes actually follow.
         """
         name_len = data[pos]
         pos += 1
@@ -2481,7 +2511,7 @@ class KallsymsScanner(Scanner):
             # ULEB128 continuation
             name_len = name_len & 0x7F
             shift = 7
-            while pos < len(data) and data[pos] & 0x80:
+            while pos < len(data) and data[pos] & 0x80 and shift <= _MAX_ULEB128_SHIFT:
                 name_len |= (data[pos] & 0x7F) << shift
                 shift += 7
                 pos += 1
@@ -2505,7 +2535,7 @@ class KallsymsScanner(Scanner):
             if pos >= len(data):
                 return None
             name_len, pos = cls._read_name_length(data, pos)
-            if name_len == 0 or pos + name_len > len(data):
+            if name_len == 0 or name_len > _MAX_KALLSYMS_NAME_LEN or pos + name_len > len(data):
                 return None
             pos += name_len
         return pos - names_start
@@ -2527,7 +2557,7 @@ class KallsymsScanner(Scanner):
 
             name_len, pos = self._read_name_length(data, pos)
 
-            if name_len == 0 or pos + name_len > len(data):
+            if name_len == 0 or name_len > _MAX_KALLSYMS_NAME_LEN or pos + name_len > len(data):
                 break
 
             # Decompress: each byte indexes into token table (O(n) via join)

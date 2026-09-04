@@ -21,6 +21,7 @@ from pakunoda.errors import OutOfBoundsError
 from pakunoda.pipeline import (
     TRACEPOINTS_ADOPTED_KEY,
     TRACEPOINTS_PROVENANCE,
+    TRACEPOINTS_SKIPPED_NO_DELTA_WARNING,
     Pipeline,
     PipelineResult,
 )
@@ -75,6 +76,10 @@ def _ksymtab_facts(va_pa_delta: int | None) -> KsymtabFacts:
     )
 
 
+#: The delta-bearing ksymtab every case below the skip gate presupposes.
+_KSYMTAB_WITH_DELTA = _ksymtab_facts(_DELTA)
+
+
 def _merge(
     monkeypatch: pytest.MonkeyPatch,
     symbols: dict[str, int],
@@ -82,14 +87,16 @@ def _merge(
     missing: list[str],
     carve: Any,
     kaslr_shift: int = 0,
-    ksymtab: KsymtabFacts | None = None,
+    ksymtab: KsymtabFacts | None = _KSYMTAB_WITH_DELTA,
 ) -> PipelineResult:
     """Drive `_merge_tracepoints` with the carve and the cost gate patched.
 
     *missing* is what the (locally imported) cost gate reports and *carve*
     stands in for `carve_tracepoint_anchors`. *ksymtab* is placed on the result
     before the call, because the wiring reads `result.ksymtab` for the abs64
-    self-derived delta. *kaslr_shift* is the slide the wiring de-shifts carved
+    self-derived delta; it defaults to a delta-bearing table, since a delta is a
+    precondition of the carve running at all and every case below the skip gate
+    presupposes one. *kaslr_shift* is the slide the wiring de-shifts carved
     runtime VAs by; it defaults to 0, the identity, for the cases that do not
     care about the frame.
     """
@@ -311,11 +318,13 @@ class TestSectionBoundsAdoption:
 
 
 class TestDeltaPlumbing:
-    """The carve receives the ksymtab abs64 self-derived delta, or None.
+    """The carve receives the ksymtab abs64 self-derived delta, and only that.
 
     `result.ksymtab.va_pa_delta` is the one image delta that can exist at this
-    point in the branch; a run whose ksymtab rung carved nothing hands the
-    tracepoint carve None and gets a locate-only result.
+    point in the branch, so it is what reaches `carve_tracepoint_anchors`. A run
+    whose ksymtab rung carved nothing has nothing to hand over and never reaches
+    the carve at all -- the delta is a precondition here, not an optional
+    argument, which `TestDeltaPrecondition` below pins in full.
     """
 
     def test_ksymtab_delta_is_passed(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -328,14 +337,81 @@ class TestDeltaPlumbing:
 
         assert seen["va_pa_delta"] == _DELTA
 
-    def test_no_ksymtab_means_no_delta(
+    def test_no_ksymtab_means_the_carve_never_runs(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # A run whose ksymtab rung carved nothing has no delta to hand over, and
+        # the carve is a precondition-guarded sweep rather than a delta-optional
+        # one, so nothing reaches `carve_tracepoint_anchors` at all.
         seen, carve = _capturing_carve()
 
         _merge(monkeypatch, {}, missing=["printk"], carve=carve, ksymtab=None)
 
-        assert seen["va_pa_delta"] is None
+        assert seen == {}
+
+
+class TestDeltaPrecondition:
+    """No delta means no sweep: the carve is skipped, not run and rejected.
+
+    Without a delta the carve can only locate a table it cannot name, adopting
+    no symbol and changing no emitted profile, while still paying a full-dump
+    scan that costs minutes on a multi-GB image. The skip is recorded in its own
+    words so a reader can tell "never swept" from the carve's own "located, then
+    declined to name".
+    """
+
+    def test_no_delta_skips_the_carve(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _boom(*a: Any, **k: Any) -> Any:
+            raise AssertionError("carve_tracepoint_anchors must not be called")
+
+        symbols = {"init_task": 1}
+        result = _merge(
+            monkeypatch, symbols, missing=["printk"], carve=_boom, ksymtab=None
+        )
+
+        assert result.tracepoints is None
+        assert TRACEPOINTS_ADOPTED_KEY not in result.metadata
+        assert symbols == {"init_task": 1}
+        assert result.warnings == [TRACEPOINTS_SKIPPED_NO_DELTA_WARNING]
+
+    def test_skip_keeps_the_timing_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Downstream consumers read `timings["tracepoints"]`; a dropped key would
+        # read as "the rung never existed" rather than "the rung cost nothing".
+        # The stub raises rather than returning: a stub that returned would let
+        # this pass with the gate deleted, since the carve's own `finally` sets
+        # the key too. Only an uncalled carve proves the *guard* set it.
+        def _boom(*a: Any, **k: Any) -> Any:
+            raise AssertionError("carve_tracepoint_anchors must not be called")
+
+        result = _merge(
+            monkeypatch, {}, missing=["printk"], carve=_boom, ksymtab=None
+        )
+
+        assert "tracepoints" in result.timings
+
+    def test_skip_warning_differs_from_the_carves_own_refusal(self) -> None:
+        # The two states are semantically different and must not read alike.
+        assert TRACEPOINTS_SKIPPED_NO_DELTA_WARNING != TRACEPOINTS_NO_DELTA_WARNING
+        assert "skipped" in TRACEPOINTS_SKIPPED_NO_DELTA_WARNING
+        assert "located" in TRACEPOINTS_NO_DELTA_WARNING
+
+    def test_a_delta_still_runs_the_carve(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The guard is a precondition, not a disablement: a delta-bearing run
+        # sweeps exactly as before and records nothing about a skip.
+        facts = _facts(anchors={"__tracepoint_sched_switch": 0xBEEF}, entry_count=1)
+        result = _merge(
+            monkeypatch, {}, missing=["printk"],
+            carve=lambda *a, **k: (facts, None),
+            ksymtab=_KSYMTAB_WITH_DELTA,
+        )
+
+        assert result.tracepoints is facts
+        assert TRACEPOINTS_ADOPTED_KEY in result.metadata
+        assert TRACEPOINTS_SKIPPED_NO_DELTA_WARNING not in result.warnings
 
 
 class TestCarveErrorIsCaught:
