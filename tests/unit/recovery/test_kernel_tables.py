@@ -60,6 +60,7 @@ from pakunoda.recovery.kernel_tables import (
     carve_bug_table,
     carve_tracepoint_anchors,
 )
+from tests.conftest import image_va_floor
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -99,7 +100,7 @@ def _delta_for(arch: ArchDefinition) -> int:
     Every planted instruction target then lands in the image window, so the
     delta-aware gates and the virtual-address keys can be exercised.
     """
-    return arch.kernel_image_va_floor - _TEXT_PHYS
+    return image_va_floor(arch) - _TEXT_PHYS
 
 
 def _build_strings(paths: list[str]) -> tuple[bytes, dict[str, int]]:

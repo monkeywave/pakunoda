@@ -189,6 +189,7 @@ def find_layout_anomalies(
     *,
     classes: Mapping[str, AddressClass] | None = None,
     physical_ranges: Sequence[tuple[int, int]] = (),
+    kernel_version: str | None = None,
 ) -> tuple[SymbolAnomaly, ...]:
     """Return symbols whose addresses contradict the layout their class implies.
 
@@ -201,9 +202,27 @@ def find_layout_anomalies(
 
     *physical_ranges* bounds the PHYSICAL class and is empty by default, which
     that class reads as no opinion.
+
+    *kernel_version* is the kernel release these addresses belong to, and it
+    reaches `kernel_image_va_range`, where it picks the link-base generation on
+    an architecture whose image base moved between kernel versions. A caller
+    holding no release passes nothing and the architecture answers with the
+    *lowest* of its candidate windows, which is narrower than their union but
+    no narrower than any one of them. That is the direction this check wants to
+    fail in: a floor lower than the real one declines to convict an address the
+    release would have convicted, where a floor guessed too high would convict
+    one it should have cleared, and a conviction here deletes the symbol
+    downstream.
+
+    The release is resolved into a window once, here, rather than per symbol.
+    `percpu_offset_span` is hoisted for the same reason and threads the same
+    way: a table holds six figures of names, both answers are the same for
+    every one of them, and re-deriving the window per symbol re-runs the
+    release parse behind it a hundred thousand times.
     """
     classes = classes or {}
     span = percpu_offset_span(symbols)
+    image_window = arch.kernel_image_va_range(kernel_version=kernel_version)
     anomalies = [
         anomaly
         for name, address in sorted(symbols.items())
@@ -215,6 +234,7 @@ def find_layout_anomalies(
                 arch,
                 span,
                 physical_ranges,
+                image_window,
             )
         )
         is not None
@@ -229,13 +249,28 @@ def _class_anomaly(
     arch: ArchDefinition,
     percpu_span: int | None,
     physical_ranges: Sequence[tuple[int, int]],
+    image_window: tuple[int, int] | None,
 ) -> SymbolAnomaly | None:
-    """Apply the one invariant *address_class* licenses, or none at all."""
+    """Apply the one invariant *address_class* licenses, or none at all.
+
+    *image_window* is the architecture's already-resolved kernel-image bounds,
+    spent only on the two image-window classes because no other invariant here
+    consults that window. It arrives resolved rather than as the kernel release
+    it was keyed on, so the caller's loop derives it once instead of once per
+    symbol; *percpu_span* reaches here the same way and for the same reason.
+    None is the architecture's decline, and it carries no default, like every
+    other parameter here -- a default would make a forgotten argument
+    indistinguishable from a deliberate decline.
+    """
     match address_class:
         case AddressClass.KERNEL_IMAGE:
-            return _image_anomaly(name, address, arch, address_class, "static kernel")
+            return _image_anomaly(
+                name, address, arch, address_class, "static kernel", image_window
+            )
         case AddressClass.MODULE:
-            return _image_anomaly(name, address, arch, address_class, "module")
+            return _image_anomaly(
+                name, address, arch, address_class, "module", image_window
+            )
         case AddressClass.PERCPU_OFFSET:
             return _percpu_anomaly(name, address, percpu_span)
         case AddressClass.PHYSICAL:
@@ -250,20 +285,34 @@ def _image_anomaly(
     arch: ArchDefinition,
     address_class: AddressClass,
     noun: str,
+    window: tuple[int, int] | None,
 ) -> SymbolAnomaly | None:
     """Flag an address that cannot belong to any kernel mapping above the floor.
 
     Shared by KERNEL_IMAGE and MODULE because the two differ only in a ceiling
     that is not yet knowable: `_end` is absent from every `CONFIG_KALLSYMS_ALL=n`
-    kernel in the corpus, and `AArch64Arch.kernel_image_va_span` is a documented
-    stopgap. Phase 1.4's page-table walker is what makes a real ceiling
-    available; until then the honest bound is the floor alone.
+    kernel in the corpus, and the reach an architecture overriding
+    `kernel_image_va_range` has to supply in its place is a documented stopgap.
+    Phase 1.4's page-table walker is what makes a real ceiling available; until
+    then the honest bound is the low bound of that window alone, which is why
+    the message below names one address rather than a range.
+
+    *window* is what the architecture answered for the image bounds, resolved by
+    the caller. A None window -- an architecture that cannot state the window at
+    this address width -- is not made to accuse anything. Its decline is the
+    absence of a published floor, not the claim that every address is below one,
+    and the verdict this function returns deletes the symbol downstream, so a
+    floor invented for an unmodelled width would convict on an assumption. The
+    kernel-VA test below still runs first, and it is the half of the check that
+    never depended on the image window.
     """
-    floor = arch.kernel_image_va_floor
     if not arch.is_kernel_va(address):
         return SymbolAnomaly(
             name, address, "not a kernel virtual address", address_class
         )
+    if window is None:
+        return None
+    floor = window[0]
     if arch.mask_pointer(address) < floor:
         return SymbolAnomaly(
             name,

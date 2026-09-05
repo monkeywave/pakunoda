@@ -212,7 +212,14 @@ class TestDeltaPreconditions:
 
 
 class TestImageContainment:
-    """A kallsyms table lives in `.rodata`, so it lies inside `[_stext, _end)`."""
+    """A kallsyms table lives in `.rodata`, so it lies inside the image.
+
+    The kernel's own bracket is half-open -- ``_end`` is one past the last byte
+    of the image -- but `VirtualTranslator.image_va_range` publishes *inclusive*
+    bounds, so `_image_window` hands it ``(_stext, _end - 1)``. The two forms
+    differ by exactly one address, and `TestImageWindowIsInclusive` below pins
+    that address rather than leaving it to the gross out-of-range cases here.
+    """
 
     def test_an_address_below_stext_withholds_the_set(self) -> None:
         symbols = dict(SYMBOLS) | {"_stext": TOKEN_TABLE_PHYS + DELTA + 0x1000}
@@ -258,6 +265,41 @@ class TestImageContainment:
             resolution = _resolve(dump, symbols=symbols)
         assert resolution.symbols == {}
         assert "outside the kernel image" in (resolution.declined or "")
+
+
+class TestImageWindowIsInclusive:
+    """`_end` itself is one past the image, and must classify as outside.
+
+    `VirtualTranslator.image_va_range` became inclusive, and `_image_window`
+    fed it ``(_stext, _stext + span)`` -- the kernel's half-open pair -- for a
+    while afterwards. That off-by-one made ``_end``, the first address *after*
+    the image, read as IMAGE and collect the image delta. Every other case in
+    `TestImageContainment` moves an anchor far outside the bracket and passes
+    under both forms, so the difference is only visible at the boundary itself.
+
+    The highest anchor the scan measured is ``kallsyms_token_table``, so these
+    two cases place ``_end`` one address apart around it: at it, and one past
+    it. Exactly one of the two forms of `_image_window` satisfies both.
+    """
+
+    _HIGHEST_ANCHOR = TOKEN_TABLE_PHYS + DELTA
+
+    def test_an_anchor_exactly_at_end_is_outside(self) -> None:
+        symbols = dict(SYMBOLS) | {"_end": self._HIGHEST_ANCHOR}
+        with _dump() as dump:
+            resolution = _resolve(dump, symbols=symbols)
+        assert resolution.symbols == {}
+        assert "outside the kernel image" in (resolution.declined or "")
+        assert "kallsyms_token_table" in (resolution.declined or "")
+
+    def test_an_anchor_one_below_end_is_inside(self) -> None:
+        symbols = dict(SYMBOLS) | {"_end": self._HIGHEST_ANCHOR + 1}
+        with _dump() as dump:
+            resolution = _resolve(dump, symbols=symbols)
+        assert resolution.declined is None
+        assert resolution.symbols == {
+            name: phys + DELTA for name, phys in OFFSETS.items()
+        }
 
 
 class TestAgreeOrShout:

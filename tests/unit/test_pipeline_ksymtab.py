@@ -70,6 +70,7 @@ def _merge(
     carve: Any,
     recover: Any = None,
     kaslr_shift: int = 0,
+    kernel_version: str = "4.9.0",
 ) -> PipelineResult:
     """Drive `_merge_ksymtab` with the two recoveries and the cost gate patched.
 
@@ -78,7 +79,9 @@ def _merge(
     a recovery left None raises if the wiring reaches it, which is what several
     cases assert against. *kaslr_shift* is the slide the wiring de-shifts carved
     runtime VAs by; it defaults to 0, the identity, for the cases that do not
-    care about the frame.
+    care about the frame. *kernel_version* is the release the result carries,
+    which the wiring forwards to the carve as ``version_hint``; the cost gate
+    is patched out, so it reaches nothing else here.
     """
     monkeypatch.setattr(
         "pakunoda.core.constants.unsatisfied_required_symbols",
@@ -92,7 +95,7 @@ def _merge(
     monkeypatch.setattr(
         "pakunoda.pipeline.recover_modules_symbol", recover or _forbidden
     )
-    result = PipelineResult(kernel_version="4.9.0")
+    result = PipelineResult(kernel_version=kernel_version)
     Pipeline._merge_ksymtab(
         result, MagicMock(name="dump"), _ARCH, _CONFIG, symbols, kaslr_shift
     )
@@ -291,6 +294,52 @@ class TestPhysicalPointerReader:
         read_ptr = _physical_pointer_reader(_Dump(), _ARCH)  # type: ignore[arg-type]
         assert read_ptr(0x0) == 0xABCD
         assert read_ptr(0x1000) is None
+
+
+class TestVersionHintPlumbing:
+    """The carve receives the recovered release, and "" arrives as None.
+
+    `carve_ksymtab` takes a `version_hint` so it can prefer the ``__ksymtab``
+    layout that release used -- the format changed twice across the range this
+    tool covers. The pipeline passes ``result.kernel_version or None``, and both
+    halves of that expression matter: the release must reach the carve at all,
+    and an *empty* release -- the state a run that never identified a kernel is
+    left in -- must arrive as None, "unstated", rather than as ``""``, a release
+    that matches nothing. Deleting the argument outright used to fail no test,
+    because the carve stubs swallow ``**kwargs``.
+    """
+
+    @staticmethod
+    def _capturing_carve() -> tuple[dict[str, Any], Any]:
+        """A declining carve stub that records the keyword arguments given."""
+        seen: dict[str, Any] = {}
+
+        def _stub(*a: Any, **k: Any) -> Any:
+            seen.update(k)
+            return None, "no table"
+
+        return seen, _stub
+
+    def test_the_recovered_release_is_passed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen, carve = self._capturing_carve()
+
+        _merge(
+            monkeypatch, {}, missing=["printk"], carve=carve,
+            kernel_version="5.15.0",
+        )
+
+        assert seen["version_hint"] == "5.15.0"
+
+    def test_an_empty_release_arrives_as_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen, carve = self._capturing_carve()
+
+        _merge(monkeypatch, {}, missing=["printk"], carve=carve, kernel_version="")
+
+        assert seen["version_hint"] is None
 
 
 class TestKsymtabVaPaDelta:

@@ -806,11 +806,22 @@ def _check_merged_anchors(
     class that default already names. ``physical_ranges`` is likewise omitted
     because it bounds only the PHYSICAL class, which no anchor can be in
     without a classes map to put it there.
+
+    The kernel release *is* passed, read off *result* rather than off the donor
+    profile. It picks the link-base generation the image window is drawn for,
+    and these anchors are addresses out of the dump's own kallsyms tables, so
+    the dump's release is the one that describes them -- the donor's release
+    describes a different kernel's layout and would be the wrong key. It is the
+    same value `_scan_live_kallsyms` handed the extraction that produced them,
+    so the window and the base agree. An absent or empty release is passed as
+    None, which every architecture reads as "no generation stated" rather than
+    as an empty one.
     """
     if arch is None:
         return
+    release = str(getattr(result, "kernel_version", "") or "") or None
     added = {name: symbols[name] for name in symbols.keys() - adopted}
-    anomalies = find_layout_anomalies(added, arch)
+    anomalies = find_layout_anomalies(added, arch, kernel_version=release)
     if not anomalies:
         return
     _, dropped = omit_anomalous_symbols(added, anomalies)

@@ -234,6 +234,15 @@ def recover_modules_symbol(
     inside the image window (the head lives in ``.data``); it is never
     applied to vmalloc, where a delta is meaningless.  *config* is accepted
     for signature uniformity with the package's other recoveries and unused.
+
+    *version_hint* is the captured kernel's release.  It answers two questions
+    at once and both must be asked of the same release: which ``struct
+    module`` layout to read (`resolve_module_layout`), and which generation of
+    the kernel-image window separates the head from the modules on its ring.
+    None means the release is unknown, leaving the default layout and the
+    lowest of the architecture's candidate windows -- lowest rather than
+    narrowest, the candidates being equally wide, and wrong in both directions
+    rather than merely stricter, as `_in_image_window` sets out.
     """
     del config  # accepted for uniformity with sibling recoveries; nothing here is tunable
     layout = resolve_module_layout(version_hint)
@@ -241,11 +250,16 @@ def recover_modules_symbol(
     if not candidates:
         return None, MODULE_LIST_NO_CANDIDATES_WARNING
 
-    to_phys = _delta_backed_translator(dump, arch, va_to_phys, va_pa_delta)
+    to_phys = _delta_backed_translator(
+        dump, arch, va_to_phys, va_pa_delta, version_hint=version_hint
+    )
     confirmed: list[int] = []
     translation_blocked = False
-    for head_va in _nominated_heads(arch, candidates):
-        verdict = _confirm_ring(dump, arch, head_va, layout, read_ptr, to_phys)
+    for head_va in _nominated_heads(arch, candidates, version_hint=version_hint):
+        verdict = _confirm_ring(
+            dump, arch, head_va, layout, read_ptr, to_phys,
+            version_hint=version_hint,
+        )
         if verdict is _RingVerdict.CONFIRMED:
             confirmed.append(head_va)
         elif verdict is _RingVerdict.UNTRANSLATABLE:
@@ -349,18 +363,49 @@ def _collect_candidates(
             return
 
 
-def _in_image_window(arch: ArchDefinition, va: int) -> bool:
+def _in_image_window(
+    arch: ArchDefinition, va: int, *, version_hint: str | None = None
+) -> bool:
     """Whether *va* lies in the kernel image, where the ``modules`` head must.
 
     The discriminator this whole recovery turns on: every ``module.list``
     entry is in vmalloc/module space, and the one ring member in the image
-    window is the global head in ``.data``.
+    window is the global head in ``.data``.  That separation is now enforced
+    by the window's own floor, which starts at the image base rather than at
+    the start of module space, so a module address falls below the window
+    instead of merely failing to reach its ceiling.  The discriminator used to
+    rest entirely on that ceiling being narrow, which made it an accident of
+    one constant's size; it is now a property of where the window begins.
+
+    *version_hint* is the captured kernel's release, and it picks which
+    generation of that window applies.  It is load bearing on arm64, where a
+    release strictly above 6.7 links the image 1.875 GiB higher while module
+    space keeps its own start: the base moves by the growth in
+    ``MODULES_VSIZE``, from 128 MiB to 2 GiB, not by the 2 GiB itself.  A 6.7
+    release still takes the pre-growth base, because the architecture treats
+    the whole 6.2-to-6.7 span as ambiguous and answers it with the lower
+    generation.  The wrong generation puts the genuine head outside the window
+    and this recovery nominates nothing at all.  None asks the architecture for
+    the lowest of its candidate windows.  Lowest, not narrowest: both
+    candidates are exactly as wide as each other, both carrying
+    ``_AARCH64_IMAGE_REACH``, so the choice is safe because either one is
+    narrower than the union spanning them, not because one is narrower than the
+    other.  What it leaves is a two-sided error rather than a conservative one:
+    on a post-6.6 image that window sits a generation too low, so it refuses
+    the genuine head and fails closed, and it accepts a module address in that
+    same band as image and fails open.  Both directions need a dump with no
+    vmcoreinfo and no readable release -- an Android GKI build -- because a
+    note stating a module region anchors the window on the measured
+    ``MODULES_END`` and never consults the generation at all.
     """
-    return arch.is_kernel_image_va(va)
+    return arch.is_kernel_image_va(va, kernel_version=version_hint)
 
 
 def _nominated_heads(
-    arch: ArchDefinition, candidates: list[_Candidate]
+    arch: ArchDefinition,
+    candidates: list[_Candidate],
+    *,
+    version_hint: str | None = None,
 ) -> list[int]:
     """Distinct image-window VAs the candidates' ring pointers nominate.
 
@@ -368,11 +413,14 @@ def _nominated_heads(
     nominate nothing.  Ordered by nomination count (a genuine head is named
     twice, once by each neighbour) then by address for determinism, and
     capped so noise cannot buy unbounded ring walks.
+
+    *version_hint* reaches `_in_image_window` and decides which VAs are
+    eligible to be nominated at all.
     """
     counts: dict[int, int] = {}
     for candidate in candidates:
         for va in (candidate.next_va, candidate.prev_va):
-            if _in_image_window(arch, va):
+            if _in_image_window(arch, va, version_hint=version_hint):
                 counts[va] = counts.get(va, 0) + 1
     ordered = sorted(counts, key=lambda va: (-counts[va], va))
     return ordered[:_MAX_HEAD_CANDIDATES]
@@ -383,6 +431,8 @@ def _delta_backed_translator(
     arch: ArchDefinition,
     va_to_phys: Callable[[int], int | None],
     va_pa_delta: int | None,
+    *,
+    version_hint: str | None = None,
 ) -> Callable[[int], int | None]:
     """Extend *va_to_phys* with the image delta, for image-window VAs only.
 
@@ -391,12 +441,20 @@ def _delta_backed_translator(
     outside the image window -- for vmalloc it fabricates plausible garbage
     -- and a delta result is only trusted when it lands inside a mapped
     physical segment.
+
+    *version_hint* must be the same release `_nominated_heads` was given.  The
+    two windows have to agree: a head nominated under one generation and then
+    handed to a translator using another is refused translation and reported
+    as untranslatable, which reads as a missing walker rather than as the
+    disagreement it is.
     """
     def to_phys(va: int) -> int | None:
         phys = va_to_phys(va)
         if phys is not None:
             return phys
-        if va_pa_delta is None or not _in_image_window(arch, va):
+        if va_pa_delta is None or not _in_image_window(
+            arch, va, version_hint=version_hint
+        ):
             return None
         candidate = arch.mask_pointer(va) - va_pa_delta
         if candidate < 0 or containing_segment(dump, candidate) is None:
@@ -413,6 +471,8 @@ def _confirm_ring(
     layout: _ModuleLayout,
     read_ptr: Callable[[int], int | None],
     to_phys: Callable[[int], int | None],
+    *,
+    version_hint: str | None = None,
 ) -> _RingVerdict:
     """Walk the ring anchored at *head_va*; conclusive confirmation or refusal.
 
@@ -427,6 +487,11 @@ def _confirm_ring(
     An empty ring (``head.next == head``) is UNCONFIRMED, not confirmed: a
     ring with no modules on it proves nothing about what the head is, and
     every static ``list_head`` in ``.data`` heads one.
+
+    *version_hint* selects the same image window the head was nominated
+    under, because the walk rejects a ring node that falls inside it: a wider
+    or lower window here would refuse a genuine module's ``list`` field, and a
+    narrower one would let a second static ``list_head`` pass as a module.
     """
     ptr_size = arch.pointer_size
     first = read_ptr_at_va(head_va, read_ptr, to_phys)
@@ -448,8 +513,9 @@ def _confirm_ring(
                 _RingVerdict.CONFIRMED if closed_and_nonempty
                 else _RingVerdict.UNCONFIRMED
             )
-        if _in_image_window(arch, node):
-            return _RingVerdict.UNCONFIRMED  # a module's list field cannot be in the image
+        if _in_image_window(arch, node, version_hint=version_hint):
+            # a module's list field cannot be in the image
+            return _RingVerdict.UNCONFIRMED
         node_phys = to_phys(node)
         if node_phys is None:
             return _RingVerdict.UNTRANSLATABLE

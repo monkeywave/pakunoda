@@ -23,15 +23,17 @@ from pakunoda.core.translate import (
     banner_image_delta,
     translate_va_to_pa,
 )
+from tests.conftest import ARM64_DEBIAN_12_END, ARM64_LOWEST_MODULE_ALLOCATION
 
 #: Measured on `debian-12_6.1.0-28-arm64.lime`.
 ARM64_KIMAGE_VOFFSET = 0xFFFF_7FFE_3440_0000
 ARM64_PHYS_OFFSET = 0x4000_0000
 ARM64_INIT_TASK_VA = 0xFFFF_8000_0985_8C80
 ARM64_INIT_TASK_PHYS = 0x1D5458C80
-#: A real `struct module.list` entry from the same dump: vmalloc, unreachable
-#: without a page-table walk.
-ARM64_MODULE_ENTRY_VA = 0xFFFF_8000_2018_00C8
+
+# `ARM64_LOWEST_MODULE_ALLOCATION`, imported above, is a real
+# `struct module.list` entry from this same dump: vmalloc, and so unreachable
+# without a page-table walk. `ARM64_DEBIAN_12_END` is that dump's `_end`.
 
 #: Measured on `alma-8_4.18.0-553.16.1.el8_10.lime`, an x86_64 kernel with
 #: `CONFIG_RANDOMIZE_MEMORY`, whose real `page_offset_base` is
@@ -203,8 +205,8 @@ class TestAArch64:
         page-table walk" from "not a kernel address".
         """
         translator = _arm64()
-        assert translator.regime(ARM64_MODULE_ENTRY_VA) is MapRegime.VMALLOC
-        assert translator.translate(ARM64_MODULE_ENTRY_VA) is None
+        assert translator.regime(ARM64_LOWEST_MODULE_ALLOCATION) is MapRegime.VMALLOC
+        assert translator.translate(ARM64_LOWEST_MODULE_ALLOCATION) is None
 
     def test_published_vmalloc_bounds_narrow_the_verdict(self) -> None:
         """With VMALLOC_START/END from vmcoreinfo, out-of-range is not vmalloc."""
@@ -215,27 +217,66 @@ class TestAArch64:
             phys_offset=ARM64_PHYS_OFFSET,
             vmalloc_va_range=(0xFFFF_8000_0800_0000, 0xFFFF_FBFF_F000_0000),
         )
-        assert translator.regime(ARM64_MODULE_ENTRY_VA) is MapRegime.VMALLOC
+        assert translator.regime(ARM64_LOWEST_MODULE_ALLOCATION) is MapRegime.VMALLOC
         assert translator.regime(0xFFFF_FE00_0000_0000) is None
 
-    def test_the_image_span_separates_image_from_vmalloc(self) -> None:
-        """KIMAGE_VADDR == MODULES_END == VMALLOC_START, so only the span divides them."""
+    def test_the_image_window_separates_image_from_vmalloc(self) -> None:
+        """Inverted deliberately: 16 MiB above `MODULES_VADDR` is module space.
+
+        This used to assert IMAGE for `kernel_image_va_floor + 0x0100_0000`
+        while that floor was `MODULES_VADDR`. Sixteen MiB above `MODULES_VADDR`
+        is sixteen MiB *into module space* -- the image is linked
+        `MODULES_VSIZE` higher -- and `translate` records exactly what naming
+        such an address IMAGE costs: it takes the image delta and comes back a
+        confidently wrong physical address rather than declining. With the floor
+        raised to `KIMAGE_VADDR` the same address is VMALLOC, which has no
+        formula and therefore declines.
+
+        The other half of the original claim is kept, because it is still true
+        and still the only thing that holds at the top:
+        `KIMAGE_VADDR == MODULES_END == VMALLOC_START`, so above the base
+        nothing but the reach divides the image from vmalloc.
+        """
         translator = _arm64()
-        floor = AARCH64.kernel_image_va_floor
-        assert translator.regime(floor + 0x0100_0000) is MapRegime.IMAGE
-        assert translator.regime(floor + AARCH64.kernel_image_va_span) is MapRegime.VMALLOC
+        window = AARCH64.kernel_image_va_range()
+        assert window is not None
+        low, high = window
+        modules_vaddr = low - 128 * 1024 * 1024
 
-    def test_the_span_brackets_the_measured_image_and_the_measured_module(self) -> None:
-        """The two numbers the span has to sit between, both from the real dump.
+        assert translator.regime(modules_vaddr + 0x0100_0000) is MapRegime.VMALLOC
+        assert translator.regime(low) is MapRegime.IMAGE
+        assert translator.regime(high + 1) is MapRegime.VMALLOC
 
-        `_end` is 155 MB above the floor and the lowest real `struct module`
-        allocation is 538 MB above it. A span outside that window either stops
+    def test_the_reach_sits_between_the_measured_end_and_the_measured_module(
+        self,
+    ) -> None:
+        """The two numbers the reach has to sit between, both from the real dump.
+
+        Stated as distances in MiB and as an arithmetic bracket on the reach
+        itself, which is what distinguishes it from
+        `tests/unit/arch/test_arch.py`'s
+        `test_the_window_admits_every_measured_end_and_no_module_allocation`:
+        that one asks the `is_kernel_image_va` predicate about three kernels'
+        addresses, this one pins the single width the translator divides IMAGE
+        from VMALLOC at.
+
+        Restated against `KIMAGE_VADDR` rather than `MODULES_VADDR`: the frame
+        moved with the window, the measurements did not. On
+        `debian-12_6.1.0-28-arm64` the base is 0xffff800008000000, `_end` sits
+        26.6 MiB above it, and the lowest real `struct module` allocation sits
+        385.5 MiB above it. A reach outside that bracket either stops
         translating image addresses or hands a vmalloc address the image delta.
         """
-        span = AARCH64.kernel_image_va_span
-        floor = AARCH64.kernel_image_va_floor
-        measured_end = 0xFFFF_8000_09AA_0000
-        assert measured_end - floor < span < ARM64_MODULE_ENTRY_VA - floor
+        window = AARCH64.kernel_image_va_range()
+        assert window is not None
+        base, top = window
+        reach = top - base + 1
+
+        assert round((ARM64_DEBIAN_12_END - base) / 1024**2, 1) == 26.6
+        assert round((ARM64_LOWEST_MODULE_ALLOCATION - base) / 1024**2, 1) == 385.5
+        assert (
+            ARM64_DEBIAN_12_END - base < reach < ARM64_LOWEST_MODULE_ALLOCATION - base
+        )
 
     def test_published_module_bounds_move_the_image_start_up(self) -> None:
         """`MODULES_END` is `KIMAGE_VADDR`, which is 128 MB above the floor here.
@@ -359,18 +400,18 @@ class TestWalkerMakesVmallocAnswerable:
     """The one regime with no formula, and the only thing that changes it."""
 
     def test_vmalloc_declines_without_a_walker(self) -> None:
-        assert _arm64().translate(ARM64_MODULE_ENTRY_VA) is None
+        assert _arm64().translate(ARM64_LOWEST_MODULE_ALLOCATION) is None
 
     def test_vmalloc_resolves_through_an_attached_walker(self) -> None:
-        walker = _StubWalker({ARM64_MODULE_ENTRY_VA: 0x1_0382_E0C8})
+        walker = _StubWalker({ARM64_LOWEST_MODULE_ALLOCATION: 0x1_0382_E0C8})
         translator = _arm64().with_walker(walker)
 
-        assert translator.translate(ARM64_MODULE_ENTRY_VA) == 0x1_0382_E0C8
-        assert walker.calls == [ARM64_MODULE_ENTRY_VA]
+        assert translator.translate(ARM64_LOWEST_MODULE_ALLOCATION) == 0x1_0382_E0C8
+        assert walker.calls == [ARM64_LOWEST_MODULE_ALLOCATION]
 
     def test_an_unmapped_vmalloc_address_still_declines(self) -> None:
         translator = _arm64().with_walker(_StubWalker({}))
-        assert translator.translate(ARM64_MODULE_ENTRY_VA) is None
+        assert translator.translate(ARM64_LOWEST_MODULE_ALLOCATION) is None
 
     def test_the_image_regime_never_consults_the_walker(self) -> None:
         """Arithmetic where arithmetic works -- once the range is measured.
@@ -381,10 +422,16 @@ class TestWalkerMakesVmallocAnswerable:
         would be slower, not safer, and must not even be attempted.
         """
         walker = _StubWalker({})
-        # Same window `for_dump` would compute from `TestFromVmcoreinfo._Facts`
-        # (`MODULES_END`, `MODULES_END + kernel_image_va_span`), set directly
-        # so this test does not have to reach into another test class for a
-        # vmcoreinfo double just to get a measured `image_va_range`.
+        # A hand-written measured window, set directly so this test does not
+        # have to reach into another test class for a vmcoreinfo double just to
+        # get a measured `image_va_range`. It shares its base with the window
+        # `for_dump` computes from `TestFromVmcoreinfo._Facts` -- `MODULES_END`
+        # -- but no longer its top: that window now ends one reach above the
+        # base, at 0xFFFF_8000_0FFF_FFFF, where this literal ends 128 MiB
+        # higher. Deliberately left divergent, because what is under test here
+        # is the provenance and not the bounds, and pinning the reach here would
+        # duplicate `test_the_reach_sits_between_the_measured_end_and_the_measured_module`,
+        # which owns it.
         translator = replace(
             _arm64(), image_va_range=(0xFFFF_8000_0800_0000, 0xFFFF_8000_1800_0000)
         ).with_walker(walker)
@@ -434,10 +481,13 @@ class TestInferredImageDefersToTheWalker:
     """The AArch64 defect this fix closes.
 
     `_arm64()` never sets `image_va_range`, so its IMAGE window is the one
-    inferred from `arch.kernel_image_va_floor` -- `MODULES_VADDR` on AArch64,
-    below `KIMAGE_VADDR` -- which is exactly the window that can swallow a real
-    module address. `regime()` still calls that IMAGE, but `translate` no
-    longer trusts the label at face value when a verified walker can check it.
+    derived from `arch.kernel_image_va_range()` -- and derived with neither a
+    width nor a release, so it is the narrowest modelled window rather than a
+    measurement. On a post-6.6 arm64 kernel that window sits 1.875 GiB below
+    the true base and lies wholly inside module space, which is exactly the
+    window that can swallow a real module address. `regime()` still calls such
+    an address IMAGE, but `translate` no longer trusts the label at face value
+    when a verified walker can check it.
     """
 
     def test_a_walked_answer_overrides_the_image_arithmetic(self) -> None:
@@ -787,6 +837,215 @@ class TestTheInferredWidthFillsInForAMissingNote:
         reading = X86_64.resolve_kimage({"_stext": X86_64.default_stext})
         assert reading is not None
         assert reading.va_bits is None
+
+
+class TestTheReleaseReachesTheImageWindow:
+    """The arm64 link base moved with `MODULES_VSIZE`, so a width alone is not enough.
+
+    `KIMAGE_VADDR == MODULES_END`, and `MODULES_VSIZE` grew from SZ_128M to
+    SZ_2G in the 6.5-6.6 era, so one width names two disjoint windows 0x78000000
+    apart and only the release chooses between them. `POST_6_6_TEXT` below is
+    the measured `_text` of both post-6.6 ARM64 corpus images -- fedora-40
+    aarch64 and ubuntu-24.04 arm64 -- so an address that must classify as IMAGE
+    on those two dumps and did not before the release reached the window.
+    """
+
+    #: `symbols._text.address` in both post-6.6 ARM64 ground-truth profiles.
+    POST_6_6_TEXT = 0xFFFF_8000_8000_0000
+
+    def _translator(self, kernel_version: str | None) -> VirtualTranslator:
+        return VirtualTranslator.for_dump(
+            AARCH64,
+            image_delta=ARM64_KIMAGE_VOFFSET,
+            phys_offset=ARM64_PHYS_OFFSET,
+            kernel_version=kernel_version,
+        )
+
+    def test_a_post_6_6_release_puts_the_measured_text_in_the_image(self) -> None:
+        """The regression test for the defect: without the release this read VMALLOC."""
+        translator = self._translator("6.8.0-106-generic")
+
+        assert translator.kernel_version == "6.8.0-106-generic"
+        assert translator.regime(self.POST_6_6_TEXT) is MapRegime.IMAGE
+
+    def test_without_a_release_the_same_address_is_not_image(self) -> None:
+        """Silence takes the narrowest window, which is the pre-6.6 one.
+
+        Not a defect left in place but the fail-closed answer: the narrow window
+        is a subset of what the old 256 MiB one admitted, so nothing that used
+        to be rejected is newly accepted, and a caller with no release gets a
+        decline rather than a guess at the wrong generation.
+        """
+        translator = self._translator(None)
+
+        assert translator.kernel_version is None
+        assert translator.regime(self.POST_6_6_TEXT) is MapRegime.VMALLOC
+
+    def test_a_pre_6_6_release_keeps_the_pre_6_6_dump_where_it_was(self) -> None:
+        """The other generation is unmoved: debian-12's init_task is still IMAGE."""
+        translator = self._translator("6.1.0-28-arm64")
+
+        assert translator.regime(ARM64_INIT_TASK_VA) is MapRegime.IMAGE
+        assert translator.translate(ARM64_INIT_TASK_VA) == ARM64_INIT_TASK_PHYS
+        assert translator.regime(self.POST_6_6_TEXT) is MapRegime.VMALLOC
+
+    def test_the_release_is_carried_rather_than_re_derived_per_address(self) -> None:
+        """`regime` runs millions of times per scan, so the release is settled once."""
+        translator = replace(self._translator(None), kernel_version="6.8.0-106-generic")
+        assert translator.regime(self.POST_6_6_TEXT) is MapRegime.IMAGE
+
+
+class TestAnUnmodelledWidthDeclinesRatherThanGuessing:
+    """A width whose window cannot be stated must not be answered from another one."""
+
+    def test_the_architecture_states_no_window_at_52_bits(self) -> None:
+        assert AARCH64.kernel_image_va_range(va_bits=52) is None
+
+    def test_regime_does_not_name_image_where_the_window_is_absent(self) -> None:
+        """The 48-bit answer is the one being withheld, so it is asserted alongside.
+
+        Without the baseline this would pass just as happily if the address were
+        outside every window for an unrelated reason.
+        """
+        modelled = _arm64()
+        unmodelled = replace(modelled, va_bits=52)
+
+        assert modelled.regime(ARM64_INIT_TASK_VA) is MapRegime.IMAGE
+        assert unmodelled.regime(ARM64_INIT_TASK_VA) is not MapRegime.IMAGE
+        assert unmodelled.regime(ARM64_INIT_TASK_VA) is MapRegime.VMALLOC
+
+    def test_the_decline_costs_the_answer_rather_than_producing_a_wrong_one(
+        self,
+    ) -> None:
+        """VMALLOC has no formula and no walker here, so translation declines."""
+        unmodelled = replace(_arm64(), va_bits=52)
+        assert unmodelled.translate(ARM64_INIT_TASK_VA) is None
+
+
+class TestTheImageWindowIsInclusiveAtBothEnds:
+    """The convention change: `kernel_image_va_range` publishes the last address.
+
+    The two properties this replaced implied a half-open `floor <= x < floor +
+    span`, so the top address of the image was outside its own window. Both
+    provenances are pinned here because both go through the same comparison in
+    `regime`, and a half-open comparison surviving in either would lose exactly
+    one page at the top of the image.
+    """
+
+    def test_the_derived_window_includes_its_last_address(self) -> None:
+        translator = _arm64()
+        window = AARCH64.kernel_image_va_range()
+        assert window is not None
+
+        assert translator.regime(window[1]) is MapRegime.IMAGE
+        assert translator.regime(window[1] + 1) is MapRegime.VMALLOC
+
+    def test_the_anchored_window_includes_its_last_address(self) -> None:
+        translator = VirtualTranslator.for_dump(
+            AARCH64,
+            image_delta=ARM64_KIMAGE_VOFFSET,
+            vmcoreinfo=TestFromVmcoreinfo._Facts(),
+        )
+        assert translator.image_va_range is not None
+        high = translator.image_va_range[1]
+
+        assert translator.regime(high) is MapRegime.IMAGE
+        assert translator.regime(high + 1) is MapRegime.VMALLOC
+
+
+class TestPublishedModuleBoundsAnchorTheWindow:
+    """A measured base and a derived one go through one function, and stay apart.
+
+    On arm64 `KIMAGE_VADDR == MODULES_END`, so the upper bound of vmcoreinfo's
+    `modules_range` *is* the image base. `for_dump` hands it to the architecture
+    as `image_base` rather than doing the arithmetic itself, which is what keeps
+    the anchored window the same shape as the derived one -- the reach is
+    applied once, by the code that owns it.
+    """
+
+    def test_a_published_modules_end_becomes_the_base_and_gets_the_reach(self) -> None:
+        translator = VirtualTranslator.for_dump(
+            AARCH64,
+            image_delta=ARM64_KIMAGE_VOFFSET,
+            vmcoreinfo=TestFromVmcoreinfo._Facts(),
+        )
+
+        assert translator.image_va_range == (0xFFFF_8000_0800_0000, 0xFFFF_8000_0FFF_FFFF)
+        assert translator.image_va_range == AARCH64.kernel_image_va_range(
+            image_base=0xFFFF_8000_0800_0000
+        )
+        assert translator.image_va_measured is True
+
+    def test_a_derived_window_is_never_written_into_the_field(self) -> None:
+        """Provenance is what decides whether `translate` walks first.
+
+        Populating `image_va_range` from the architecture would make a
+        reconstruction indistinguishable from a measurement, and `translate`
+        would stop preferring the walker on exactly the dumps whose window is a
+        guess. The derived window is still in force -- the last assertion proves
+        it classifies -- it is simply not stored.
+        """
+        derived = (
+            VirtualTranslator.for_dump(AARCH64, image_delta=ARM64_KIMAGE_VOFFSET),
+            VirtualTranslator.for_dump(
+                AARCH64, image_delta=ARM64_KIMAGE_VOFFSET, vmcoreinfo=_Note(VA_BITS=48)
+            ),
+            VirtualTranslator.for_dump(
+                AARCH64,
+                image_delta=ARM64_KIMAGE_VOFFSET,
+                kernel_version="6.1.0-28-arm64",
+            ),
+        )
+        for translator in derived:
+            assert translator.image_va_range is None
+            assert translator.image_va_measured is False
+            assert translator.regime(ARM64_INIT_TASK_VA) is MapRegime.IMAGE
+
+    def test_measured_is_exactly_the_presence_of_a_range(self) -> None:
+        """The provenance question has one answer, asked in one place."""
+        anchored = VirtualTranslator.for_dump(
+            AARCH64,
+            image_delta=ARM64_KIMAGE_VOFFSET,
+            vmcoreinfo=TestFromVmcoreinfo._Facts(),
+        )
+        derived = VirtualTranslator.for_dump(AARCH64, image_delta=ARM64_KIMAGE_VOFFSET)
+
+        for translator in (anchored, derived):
+            assert translator.image_va_measured is (
+                translator.image_va_range is not None
+            )
+
+
+class TestThirtyNineBitLayoutEndToEnd:
+    """Android GKI's width, which the image window could not previously state.
+
+    `kernel_image_va_floor` was a bare property returning the 48-bit literal, so
+    at 39 bits the window sat 127.75 TiB away from the real one and every image
+    address on such a kernel classified VMALLOC. The linear map was already
+    per-width and must stay exactly where it was.
+    """
+
+    def _translator(self, va_bits: int) -> VirtualTranslator:
+        return VirtualTranslator.for_dump(
+            AARCH64,
+            image_delta=ARM64_KIMAGE_VOFFSET,
+            phys_offset=ARM64_PHYS_OFFSET,
+            vmcoreinfo=_Note(VA_BITS=va_bits),
+        )
+
+    def test_a_39_bit_image_address_is_image(self) -> None:
+        """It answered VMALLOC before the width reached `kernel_image_va_range`."""
+        assert self._translator(39).regime(0xFFFF_FFC0_0800_0000) is MapRegime.IMAGE
+
+    def test_a_48_bit_translator_still_declines_the_same_address(self) -> None:
+        """The switch is a switch, not a union: 39-bit bases are not 48-bit ones."""
+        assert self._translator(48).regime(0xFFFF_FFC0_0800_0000) is MapRegime.VMALLOC
+
+    def test_the_39_bit_linear_map_is_unchanged(self) -> None:
+        assert self._translator(39).linear_map_window == (
+            0xFFFF_FF80_0000_0000,
+            0xFFFF_FFBF_FFFF_FFFF,
+        )
 
 
 class TestTheResolvedWindowCannotGoStale:

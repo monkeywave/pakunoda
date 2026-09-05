@@ -6,6 +6,10 @@ the suite kept re-deriving: the minimal ISF skeleton (:func:`isf`,
 (:func:`banner_result` and friends). Import them directly --
 ``from tests.conftest import isf`` -- rather than copying a skeleton, and keep a
 thin local wrapper in the test module when a suite needs its own defaults.
+
+It also holds the measured ARM64 address landmarks several suites pin
+independently, and :func:`image_va_floor`, the guarded way to ask an
+``ArchDefinition`` for its kernel-image floor.
 """
 
 from __future__ import annotations
@@ -31,6 +35,8 @@ from pakunoda.core.type_store import TypeStore
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
+
+    from pakunoda.arch.base import ArchDefinition
 
 
 @pytest.fixture
@@ -109,6 +115,55 @@ def isf_file(
         stamp = mtime.timestamp() if isinstance(mtime, datetime) else float(mtime)
         os.utime(path, (stamp, stamp))
     return path
+
+
+# ---------------------------------------------------------------------------
+# Measured ARM64 address landmarks
+# ---------------------------------------------------------------------------
+#
+# Three addresses that several suites pin independently. They live here so that
+# correcting a measurement is one edit rather than a hunt across files under
+# different names. Two are re-derivable from the ground-truth ISFs under
+# `experiments/dumps/acquired/` and were checked against them; the third is a
+# vmalloc allocation and appears in no ISF, so it is only ever a recorded
+# measurement.
+
+#: `_end` of `debian-12_6.1.0-28-arm64`, from `symbols._end.address` in that
+#: image's `.gt.isf.json`. 26.6 MiB above its `KIMAGE_VADDR` of
+#: 0xFFFF_8000_0800_0000, and so the measurement that says how far the image
+#: window has to reach on a pre-6.6 arm64 kernel.
+ARM64_DEBIAN_12_END = 0xFFFF_8000_09AA_0000
+
+#: The lowest real `struct module` allocation measured on
+#: `debian-12_6.1.0-28-arm64`, 385.5 MiB above that same `KIMAGE_VADDR`. The
+#: upper half of the bracket the image reach was chosen inside, and a vmalloc
+#: address, so it cannot be re-derived from any ISF.
+ARM64_LOWEST_MODULE_ALLOCATION = 0xFFFF_8000_2018_00C8
+
+#: The global `modules` list head of `fedora-40_6.8.5-301.fc40.aarch64`, from
+#: `symbols.modules.address` in that image's `.gt.isf.json`. A post-6.6 kernel,
+#: so it sits ~2 GiB above where a release-less window would put it -- which is
+#: what makes it the address the version-keyed window exists to admit.
+ARM64_FEDORA_40_MODULES_HEAD = 0xFFFF_8000_82E1_9640
+
+
+def image_va_floor(arch: ArchDefinition, version_hint: str | None = None) -> int:
+    """The inclusive low bound of *arch*'s kernel-image window.
+
+    `ArchDefinition.kernel_image_va_range` returns None when it cannot state a
+    window at the requested width, and `mypy` does not cover `tests/`, so a bare
+    ``[0]`` on it fails as a `TypeError` from inside whichever fixture builder
+    happened to call it. This asserts instead, so a future architecture or a
+    changed default width surfaces as a readable failure at the call site.
+
+    The window is version-keyed on arm64, so the release a fixture is pretending
+    to be must be the release the bound is derived from; passing None asks for
+    the architecture's narrowest modelled window, which is what a recovery with
+    no release in hand also gets.
+    """
+    window = arch.kernel_image_va_range(kernel_version=version_hint)
+    assert window is not None, f"{arch.name} states no image window at its default width"
+    return window[0]
 
 
 # ---------------------------------------------------------------------------

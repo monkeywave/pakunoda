@@ -67,6 +67,13 @@ class Capability(Enum):
     #: separate question from `LINEAR_MAP_WINDOW`, not a consequence of it.
     LINEAR_MAP_BASE = "linear_map_base"
 
+    #: `kernel_image_va_range` declined, so a statically-linked address cannot
+    #: be told apart from a module or a vmalloc one. Recovery must refuse such
+    #: an address rather than accept it: every image predicate in the pipeline
+    #: is built on that window, and an architecture that cannot state it at this
+    #: width has no narrower answer left to fall back to.
+    KERNEL_IMAGE_WINDOW = "kernel_image_window"
+
 
 #: Operator-facing wording for each gap. Kept beside the enum, as
 #: `recovery.utsname` keeps its abstention prose beside the carve, so the
@@ -83,6 +90,11 @@ CAPABILITY_GAP_PROSE: Mapping[Capability, str] = MappingProxyType({
     Capability.LINEAR_MAP_BASE: (
         "no link-time linear-map base: the direct map's start is unknown at "
         "this virtual address width"
+    ),
+    Capability.KERNEL_IMAGE_WINDOW: (
+        "no kernel-image window: statically-linked addresses cannot be "
+        "distinguished from module or vmalloc ones at this virtual address "
+        "width"
     ),
 })
 
@@ -413,56 +425,120 @@ class ArchDefinition(ABC):
         va_lo, va_hi = self.kernel_va_range
         return va_lo <= masked <= va_hi
 
-    def is_kernel_image_va(self, value: int) -> bool:
+    def is_kernel_image_va(
+        self,
+        value: int,
+        *,
+        va_bits: int | None = None,
+        kernel_version: str | None = None,
+    ) -> bool:
         """Return True if `value` falls within the kernel *image* window.
 
-        Narrower than `is_kernel_va`: the image window excludes the linear map
-        and vmalloc, so a statically-linked symbol or an export target lands
-        here while a heap or module pointer does not. Applies `mask_pointer`
-        first, for the same reason `is_kernel_va` does -- so tagged-pointer
-        architectures match and the masking cannot be forgotten by a future
-        inline call site.
+        Narrower than `is_kernel_va`: the image window excludes the linear map,
+        vmalloc and module space, so a statically-linked symbol or an export
+        target lands here while a heap or module pointer does not. Applies
+        `mask_pointer` first, for the same reason `is_kernel_va` does -- so
+        tagged-pointer architectures match and the masking cannot be forgotten
+        by a future inline call site.
+
+        *va_bits* and *kernel_version* are keyword-with-default so that every
+        existing call site still compiles unchanged, not so that every caller
+        keeps the answer it had. On AArch64 the argument-free answer moved, and
+        moved deliberately: the window's floor rose 128 MiB from
+        `MODULES_VADDR` to `KIMAGE_VADDR`, so the release-free window is now
+        `[0xffff800008000000, 0xffff80000fffffff]` where it used to start at
+        `0xffff800000000000`. The window is the image alone, with module space
+        no longer beneath it, which is what lets `recovery.module_list` tell a
+        list head in `.data` from a `struct module` in a module's own vmalloc
+        allocation. Supplying either argument narrows it further, to the layout
+        the captured kernel actually runs. Both are passed straight to
+        `kernel_image_va_range`, which owns what they mean.
+
+        A None window -- the architecture cannot state where the image is at
+        this width -- answers False. Accepting an address the architecture
+        cannot place is the fall-through `Capability.KERNEL_IMAGE_WINDOW` exists
+        to prevent, and an over-wide default would be believed rather than
+        questioned.
         """
         masked = self.mask_pointer(value)
-        floor = self.kernel_image_va_floor
-        return floor <= masked < floor + self.kernel_image_va_span
+        window = self.kernel_image_va_range(
+            va_bits=va_bits, kernel_version=kernel_version
+        )
+        if window is None:
+            return False
+        return window[0] <= masked <= window[1]
 
     @property
     def default_kernel_base(self) -> int:
         """Default kernel text virtual base (no KASLR)."""
         return self.kernel_text_vaddr_range[0]
 
-    @property
-    def kernel_image_va_floor(self) -> int:
-        """Lowest virtual address a statically-linked kernel symbol can occupy.
+    def kernel_image_va_range(
+        self,
+        *,
+        va_bits: int | None = None,
+        kernel_version: str | None = None,
+        image_base: int | None = None,
+    ) -> tuple[int, int] | None:
+        """Inclusive VA bounds of the kernel image, or None if unmodelled.
 
         Distinct from `kernel_va_range`, which spans every kernel mapping
-        including the linear map and vmalloc. A static kernel symbol lives in
-        the image, so an address below this floor identifies a recovery failure
-        rather than an unusual layout.
+        including the linear map and vmalloc. A statically linked kernel symbol
+        lives in the image, so an address outside this window identifies a
+        recovery failure rather than an unusual layout.
 
-        Defaults to the start of the kernel text range, which is correct wherever
-        that range describes the image; architectures whose text range is drawn
-        wider must override.
-        """
-        return self.kernel_text_vaddr_range[0]
+        Replaces the two bare properties this window used to be published as, a
+        floor and a span. Nothing forced a caller to read them together, and on
+        an architecture whose base moves with the kernel release that is exactly
+        the mistake that was made: the one site able to re-anchor the start from
+        vmcoreinfo went on to add a span derived from the base it had just
+        discarded. One function returning both bounds is what makes them move
+        together.
 
-    @property
-    def kernel_image_va_span(self) -> int:
-        """How far above `kernel_image_va_floor` the kernel image can reach.
+        **The bounds are inclusive**, matching `linear_map_va_range` and
+        deliberately unlike the half-open ``floor <= x < floor + span`` the two
+        properties implied. Every comparison against this window is ``<=`` at
+        both ends.
 
-        Bounds the image so an address past it can be recognised as vmalloc
-        rather than translated with the image delta. `_end` would answer this
+        None means "this architecture cannot state where the image is *at this
+        address width*" -- the same shape and the same meaning
+        `linear_map_va_range` gives its None. `capability_gaps` reports it as
+        `Capability.KERNEL_IMAGE_WINDOW`, and a caller must refuse the address
+        rather than fall through: accepting one the architecture cannot place is
+        the failure that capability exists to prevent.
+
+        *va_bits* and *kernel_version* are the two halves of one key. The width
+        selects the layout, exactly as in `linear_map_va_range`; the release
+        selects the link-base *generation* within that layout, for an
+        architecture whose base moved between kernel versions. Either may be
+        None, and an architecture that cannot decide must answer with the lowest
+        of its candidate windows rather than with their union. Lowest rather
+        than narrowest: where the candidates share one reach they are equally
+        wide, so there is no narrowest among them, and the property the choice
+        rests on is that any single candidate is narrower than the union. A
+        window drawn as wide as that union hands a module or vmalloc address the
+        image delta and a confidently wrong physical address, which nothing
+        downstream can tell from a right one.
+
+        *image_base*, when supplied, is the image's own base as the dump
+        published it, and it replaces the derived base outright -- a measured
+        anchor beats a release-keyed derivation, and the release then no longer
+        matters. It is a parameter rather than an adjustment made at the call
+        site so that the measured window and the derived one are computed by the
+        same code, at the same width, with the same reach.
+
+        The default derives both bounds from `kernel_text_vaddr_range`, which is
+        exactly right wherever that range describes the image and nothing else;
+        architectures whose text range is drawn wider must override. The reach
+        such an override has to supply is a stopgap: `_end` would settle it
         exactly, but it is a data symbol and `CONFIG_KALLSYMS_ALL=n` kernels do
         not carry it -- on the one dump that needs this, the highest recovered
         text symbol sits *below* both `modules` and `module_kset`, so it cannot
         serve as a ceiling either.
-
-        Defaults to the width of the text range, which is exactly right
-        wherever that range describes the image and nothing else.
         """
         low, high = self.kernel_text_vaddr_range
-        return high - low
+        base = low if image_base is None else image_base
+        return (base, base + (high - low) - 1)
 
     def linear_map_va_range(
         self, *, va_bits: int | None = None
@@ -614,7 +690,7 @@ class ArchDefinition(ABC):
         **A gap is a property of `(architecture, va_bits)`, not of the
         architecture alone**, which is why this takes the width and is not a
         cached property. x86_64 answers every question at 48 bits and has no
-        trustworthy `default_linear_map_base` at 57; AArch64 declines all three
+        trustworthy `default_linear_map_base` at 57; AArch64 declines all four
         at any width it has not modelled. Asking without a width answers for
         this build's default layout, which is the right answer before
         vmcoreinfo has been read and the wrong one afterwards -- callers that
@@ -627,6 +703,23 @@ class ArchDefinition(ABC):
         constants. Broadening support may only add answers; it may never widen
         an assumption.
 
+        The image-window probe deliberately asks without a kernel release, and
+        this signature deliberately has nowhere to put one. An unstated release
+        is not reported as a gap: `kernel_image_va_range` answers it with the
+        lowest of its candidate windows, which is a real window and a usable
+        one. That is a decision rather than a free lunch, and the residual
+        hazard runs in both directions. On AArch64 the release-free window is
+        `[0xffff800008000000, 0xffff80000fffffff]`, so on a post-6.6 kernel --
+        whose image was linked above the 2 GiB module space that starts at
+        `0xffff800000000000` -- a genuine image address falls outside it and is
+        refused, which fails closed, while a module address inside that same
+        band is accepted as image, which fails open. The mitigation is that the
+        release is available on the pipeline's own path and the callers there
+        supply it; declining outright instead would turn every caller that
+        cannot into a refusal, which is worse than either direction of the
+        residual error. The gap is therefore reserved for a *width* at which no
+        window can be stated at all, exactly as the other three reserve theirs.
+
         Returns identifiers rather than sentences so a caller can test for a
         *particular* gap and deduplicate across rungs. `CAPABILITY_GAP_PROSE`
         renders them for an operator.
@@ -638,6 +731,8 @@ class ArchDefinition(ABC):
             gaps.add(Capability.LINEAR_MAP_WINDOW)
         if self.default_linear_map_base(va_bits=va_bits) is None:
             gaps.add(Capability.LINEAR_MAP_BASE)
+        if self.kernel_image_va_range(va_bits=va_bits) is None:
+            gaps.add(Capability.KERNEL_IMAGE_WINDOW)
         return frozenset(gaps)
 
     @property

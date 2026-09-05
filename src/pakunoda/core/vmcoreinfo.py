@@ -176,19 +176,45 @@ class VMCoreinfoFacts:
 
 
 def _static_kernel_symbols(
-    symbols: Mapping[str, int], arch: ArchDefinition
+    symbols: Mapping[str, int],
+    arch: ArchDefinition,
+    *,
+    kernel_release: str | None = None,
 ) -> dict[str, int]:
     """Keep only entries that could be the address of a static kernel symbol.
 
     Drops anything outside the kernel image, which is what separates a genuine
     ``SYMBOL()`` address from a pointer value the kernel printed under a symbol
     name. See the module docstring on ``mem_section``.
+
+    *kernel_release* is the release the note claims to describe. It settles the
+    second half of the key `kernel_image_va_range` needs: the address width
+    picks the layout, and the release picks the link-base generation within it,
+    on an architecture whose image base moved between kernel versions. None
+    means the generation is unstated rather than old, and the architecture then
+    answers with the lowest of its candidate windows -- narrower than their
+    union, though no narrower than any one of them, since candidates sharing a
+    reach are equally wide. Such a floor keeps entries a decisive release would
+    have dropped, which is the direction this filter should fail in: a survivor
+    is still made to agree on a single displacement with kallsyms before it
+    decides anything, while an entry wrongly dropped here is simply gone from
+    that agreement.
+
+    Only the window's low bound is applied, because its top is a stopgap on
+    every architecture that has to state one and an address above it is
+    therefore unusual rather than impossible. An architecture that cannot state
+    the window at all at this width excludes nothing on those grounds: it has
+    published no floor, and inventing one would reject a note on an assumption
+    instead of on a measurement. The kernel-VA test still runs, and it is the
+    half of this filter that never depended on the image window.
     """
-    floor = arch.kernel_image_va_floor
+    window = arch.kernel_image_va_range(kernel_version=kernel_release)
+    floor = None if window is None else window[0]
     return {
         name: address
         for name, address in symbols.items()
-        if arch.is_kernel_va(address) and arch.mask_pointer(address) >= floor
+        if arch.is_kernel_va(address)
+        and (floor is None or arch.mask_pointer(address) >= floor)
     }
 
 
@@ -294,7 +320,9 @@ def select_vmcoreinfo(
 
         raw_symbols = result.metadata.get("symbols")
         note_symbols = _static_kernel_symbols(
-            raw_symbols if isinstance(raw_symbols, dict) else {}, arch
+            raw_symbols if isinstance(raw_symbols, dict) else {},
+            arch,
+            kernel_release=kernel_release or None,
         )
         stated = result.metadata.get("kernel_offset")
         stated_offset = stated if isinstance(stated, int) else None
@@ -307,7 +335,9 @@ def select_vmcoreinfo(
             continue
 
         link_symbols = _static_kernel_symbols(
-            {name: address - offset for name, address in note_symbols.items()}, arch
+            {name: address - offset for name, address in note_symbols.items()},
+            arch,
+            kernel_release=kernel_release or None,
         )
         raw_numbers = result.metadata.get("numbers")
         page_size = result.metadata.get("pagesize")

@@ -334,10 +334,14 @@ def _walk_first(
       produces.
     * ``ubuntu-22.04`` (AArch64): the ring runs through ``module_kobject``s
       embedded in ``struct module``, which lives in module space -- and module
-      space sits *inside* ``kernel_image_va_floor``, so a dump whose vmcoreinfo
-      publishes no vmalloc range classifies it ``IMAGE`` and applies the image
-      delta to it.  The ring diverged at node 98 of 149 and stalled two hops
-      later, which the ring-open guard correctly reported as a refusal.
+      space then sat *inside* the window, because that window began at
+      ``MODULES_VADDR``.  A dump whose vmcoreinfo publishes no vmalloc range
+      therefore classified it ``IMAGE`` and applied the image delta to it.  The
+      ring diverged at node 98 of 149 and stalled two hops later, which the
+      ring-open guard correctly reported as a refusal.  This particular cause
+      is now closed at its source as well: `kernel_image_va_range` starts the
+      window at ``KIMAGE_VADDR``, so module space falls below it rather than
+      within it.
 
     Preferring the walk fixes both and changed no dump's answer where the
     formula was already right: 7 of 7 correct, against 5 of 7.  Both causes are

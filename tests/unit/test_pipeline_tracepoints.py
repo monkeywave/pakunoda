@@ -88,6 +88,7 @@ def _merge(
     carve: Any,
     kaslr_shift: int = 0,
     ksymtab: KsymtabFacts | None = _KSYMTAB_WITH_DELTA,
+    kernel_version: str = "4.9.0",
 ) -> PipelineResult:
     """Drive `_merge_tracepoints` with the carve and the cost gate patched.
 
@@ -98,14 +99,16 @@ def _merge(
     precondition of the carve running at all and every case below the skip gate
     presupposes one. *kaslr_shift* is the slide the wiring de-shifts carved
     runtime VAs by; it defaults to 0, the identity, for the cases that do not
-    care about the frame.
+    care about the frame. *kernel_version* is the release the result carries,
+    which the wiring forwards to the carve as ``version_hint``; the cost gate
+    is patched out, so it reaches nothing else here.
     """
     monkeypatch.setattr(
         "pakunoda.core.constants.unsatisfied_required_symbols",
         lambda *a, **k: missing,
     )
     monkeypatch.setattr("pakunoda.pipeline.carve_tracepoint_anchors", carve)
-    result = PipelineResult(kernel_version="4.9.0")
+    result = PipelineResult(kernel_version=kernel_version)
     result.ksymtab = ksymtab
     Pipeline._merge_tracepoints(
         result, MagicMock(name="dump"), _ARCH, _CONFIG, symbols, kaslr_shift
@@ -348,6 +351,40 @@ class TestDeltaPlumbing:
         _merge(monkeypatch, {}, missing=["printk"], carve=carve, ksymtab=None)
 
         assert seen == {}
+
+
+class TestVersionHintPlumbing:
+    """The carve receives the recovered release, and "" arrives as None.
+
+    `carve_tracepoint_anchors` takes a `version_hint` so it can prefer the
+    layout that release used. The pipeline passes ``result.kernel_version or
+    None``, and both halves of that expression matter: the release must reach
+    the carve at all, and an *empty* release -- the state a run that never
+    identified a kernel is left in -- must arrive as None, "unstated", rather
+    than as ``""``, a release that matches nothing. Deleting the argument
+    outright used to fail no test, because the carve stubs swallow ``**kwargs``.
+    """
+
+    def test_the_recovered_release_is_passed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen, carve = _capturing_carve()
+
+        _merge(
+            monkeypatch, {}, missing=["printk"], carve=carve,
+            kernel_version="5.15.0",
+        )
+
+        assert seen["version_hint"] == "5.15.0"
+
+    def test_an_empty_release_arrives_as_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen, carve = _capturing_carve()
+
+        _merge(monkeypatch, {}, missing=["printk"], carve=carve, kernel_version="")
+
+        assert seen["version_hint"] is None
 
 
 class TestDeltaPrecondition:

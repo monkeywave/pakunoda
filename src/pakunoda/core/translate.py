@@ -200,12 +200,16 @@ class VirtualTranslator:
     #: trust arithmetic that has earned nothing.
     linear_map_measured: bool = False
     phys_offset: int = 0
-    #: Explicit ``[start, end)`` for the kernel image, when something measured
-    #: it. Otherwise derived from the architecture -- and an inferred window is
-    #: a guess, not a fact: on AArch64 without vmcoreinfo it starts at
-    #: ``MODULES_VADDR``, well below ``KIMAGE_VADDR``, so it can classify a real
-    #: module address as IMAGE. ``translate`` defers to a walker when this is
-    #: ``None``, precisely because it is unmeasured.
+    #: Explicit **inclusive** ``[start, end]`` for the kernel image, when
+    #: something measured it. Otherwise derived from the architecture -- and a
+    #: derived window is a reconstruction, not a fact, so ``translate`` defers to
+    #: a walker when this is ``None``, precisely because it is unmeasured.
+    #:
+    #: The convention is inclusive because
+    #: ``ArchDefinition.kernel_image_va_range`` is, and the two are the same
+    #: window from two provenances; they were half-open when the architecture
+    #: published a floor and a span instead. A caller writing this field by hand
+    #: must give the last address in the image, not one past it.
     image_va_range: tuple[int, int] | None = None
     #: Explicit ``[start, end)`` for vmalloc, e.g. from vmcoreinfo's
     #: ``VMALLOC_START``/``VMALLOC_END``. Used to *name* the regime; whether it
@@ -223,6 +227,23 @@ class VirtualTranslator:
     #: `va_bits_conflict_warning` for the operator-facing rendering, and
     #: `_reconcile_va_bits` for why the published reading wins.
     va_bits_conflict: tuple[int, int] | None = None
+    #: The kernel release, where something read one. It is the second half of
+    #: the ``(width, generation)`` key the kernel-image window is drawn from,
+    #: whose first half ``va_bits`` already is: on arm64 the link base moved
+    #: with ``MODULES_VSIZE`` between 6.5 and 6.6, so a width alone names two
+    #: disjoint windows and only the release chooses between them. ``None``
+    #: means no release was available, which is answered by the narrowest
+    #: modelled window rather than by a decline -- see
+    #: ``ArchDefinition.kernel_image_va_range``.
+    #:
+    #: Carried on the translator for the reason ``va_bits`` is carried here
+    #: rather than passed per call: ``_image_range`` is consulted once for every
+    #: address ``regime`` classifies, inside scans that run to millions of
+    #: iterations, so the release has to be settled at construction -- and,
+    #: because settling the string is not the same as settling the window it
+    #: keys, the window itself is resolved at construction too. See
+    #: ``derived_image_window`` for what re-deriving it per address cost.
+    kernel_version: str | None = None
     #: A verified page-table walker, or None. This is the only thing that makes
     #: the vmalloc regime answerable: it has no formula, so without a walk
     #: ``translate`` declines there exactly as it always did. Callers must
@@ -253,12 +274,46 @@ class VirtualTranslator:
     linear_map_window: tuple[int, int] | None = field(
         init=False, compare=False, repr=False, default=None
     )
+    #: The architecture's kernel-image window for this translator's `va_bits`
+    #: and `kernel_version`, resolved once at construction. The `init=False`
+    #: sibling of `linear_map_window`, built for the same reason and kept honest
+    #: the same way -- `dataclasses.replace` does not forward `init=False`
+    #: fields and does re-run `__post_init__`, so a copy that changes either
+    #: half of the key recomputes the window and a stale one cannot exist.
+    #:
+    #: The saving here is larger than its sibling's, because the call it
+    #: replaces parses a version string. Measured on this tree over 200k
+    #: iterations, min of 7: `regime` cost **1.92 us** re-deriving the window
+    #: with a release in hand and **1.05 us** without one, against **0.44 us**
+    #: when a measured `image_va_range` meant no architecture call happened at
+    #: all. Resolving the derived window here returns the first two to roughly
+    #: that 0.44 us, so a translator built without vmcoreinfo no longer pays
+    #: 4.4x per classified address for carrying the release that makes its
+    #: window correct.
+    #:
+    #: **Derived, and it must stay separable from measured.** This is not
+    #: written into `image_va_range`, even though `_image_range` returns one or
+    #: the other: `image_va_measured` is exactly `image_va_range is not None`,
+    #: and `translate` uses that flag to decide whether to prefer a page-table
+    #: walk over image arithmetic. A derived window stored as a measured one
+    #: would silently stop the walk from going first, which is the correctness
+    #: regression this separation exists to prevent.
+    derived_image_window: tuple[int, int] | None = field(
+        init=False, compare=False, repr=False, default=None
+    )
 
     def __post_init__(self) -> None:
         object.__setattr__(
             self,
             "linear_map_window",
             self.arch.linear_map_va_range(va_bits=self.va_bits),
+        )
+        object.__setattr__(
+            self,
+            "derived_image_window",
+            self.arch.kernel_image_va_range(
+                va_bits=self.va_bits, kernel_version=self.kernel_version
+            ),
         )
 
     @classmethod
@@ -270,6 +325,7 @@ class VirtualTranslator:
         phys_offset: int = 0,
         vmcoreinfo: object | None = None,
         inferred_va_bits: int | None = None,
+        kernel_version: str | None = None,
     ) -> VirtualTranslator:
         """Build a translator, preferring what the kernel says about itself.
 
@@ -287,6 +343,22 @@ class VirtualTranslator:
         and the width has no published source at all. It is used only where
         vmcoreinfo did not state one, and a disagreement between the two is
         recorded on `va_bits_conflict` rather than resolved in silence.
+
+        *kernel_version* is the release the pipeline already read from the
+        banner or the utsname carve. It settles the *generation* half of the
+        kernel-image window's key and is stored rather than consumed here, so
+        that a translator asked to classify an address answers from the layout
+        the captured kernel was built with. Omitting it is not an error: the
+        architecture then answers with the lowest of its candidate windows --
+        lowest rather than narrowest, since both candidates carry the same
+        image reach and are exactly as wide as each other, so what makes the
+        choice safe is that either is narrower than the union spanning them.
+        The error that leaves is two-sided: on a post-6.6 arm64 image the
+        release-free window refuses a genuine image address and accepts a
+        module address in the same band as image. A vmcoreinfo note carrying a
+        module region avoids it whatever the release says, because the
+        anchoring below draws the window from the measured `MODULES_END`
+        instead; a note without one does not.
         """
         # The width is read first because the linear-map default depends on it:
         # x86_64's link-time `page_offset_base` is a 4-level answer, and an LA57
@@ -315,17 +387,31 @@ class VirtualTranslator:
             vmalloc_range = getattr(vmcoreinfo, "vmalloc_range", None)
 
             # On AArch64 `KIMAGE_VADDR == MODULES_END`, so a published module
-            # region tells us exactly where the image starts -- tighter than
-            # `kernel_image_va_floor`, which is `MODULES_VADDR`, 128 MB lower.
-            # Narrowing the start also narrows the top, since the span is
-            # measured from it, so this can only make classification stricter.
+            # region states exactly where the image starts. Handing that base to
+            # the architecture rather than doing the arithmetic here is what
+            # keeps the measured window and the derived one the same shape: the
+            # reach is applied once, by the code that owns it, instead of a
+            # re-anchored start being paired with a span drawn from the base it
+            # replaced. Narrowing the start also narrows the top, so this can
+            # only make classification stricter.
             modules_range = getattr(vmcoreinfo, "modules_range", None)
             if modules_range is not None:
-                image_start = modules_range[1]
-                image_va_range = (
-                    image_start,
-                    image_start + arch.kernel_image_va_span,
+                # The decline is guarded rather than assigned through. A None
+                # from `kernel_image_va_range` means "this architecture cannot
+                # state where the image is at this width", which is not a
+                # measurement; writing it into `image_va_range` would leave
+                # `image_va_measured` reading False on a translator that did
+                # have a published image base, and `translate` would then answer
+                # the image regime by arithmetic instead of preferring the walk.
+                # Leaving the field None instead falls through to the derived
+                # window, which is the same answer the decline describes.
+                anchored_window = arch.kernel_image_va_range(
+                    va_bits=va_bits,
+                    kernel_version=kernel_version,
+                    image_base=modules_range[1],
                 )
+                if anchored_window is not None:
+                    image_va_range = anchored_window
                 # The module region is mapped by page tables just as vmalloc is,
                 # so it belongs to the same non-linear span. Keeping them
                 # separate would make a module-region address classify as "not a
@@ -350,6 +436,7 @@ class VirtualTranslator:
             vmalloc_va_range=vmalloc_range,
             va_bits=va_bits,
             va_bits_conflict=va_bits_conflict,
+            kernel_version=kernel_version,
         )
 
     @property
@@ -392,11 +479,28 @@ class VirtualTranslator:
         return replace(self, walker=walker)
 
     @property
-    def _image_range(self) -> tuple[int, int]:
+    def _image_range(self) -> tuple[int, int] | None:
+        """The image window to classify against, measured or derived, or None.
+
+        None means the architecture declines to state where the image is at
+        this width -- `Capability.KERNEL_IMAGE_WINDOW` -- and `regime` must then
+        fall through rather than name a regime it cannot place. Both bounds are
+        inclusive, in either provenance.
+
+        The derived answer is asked for with this translator's own `va_bits`
+        *and* `kernel_version`, because the arm64 link base moves with both and
+        answering from either alone picks a window up to 1.875 GiB away from the
+        real one. It is asked for once, in `__post_init__`, and read out of
+        `derived_image_window` here: this property is consulted once per address
+        `regime` classifies, and re-deriving the window per address made a
+        release-carrying translator 4.4x more expensive than one whose window
+        was measured. Preferring the measured field over the resolved derived
+        one is a two-field read, which is what keeps the two provenances
+        distinguishable at no cost.
+        """
         if self.image_va_range is not None:
             return self.image_va_range
-        floor = self.arch.kernel_image_va_floor
-        return (floor, floor + self.arch.kernel_image_va_span)
+        return self.derived_image_window
 
     @property
     def image_va_measured(self) -> bool:
@@ -442,7 +546,18 @@ class VirtualTranslator:
         construction for this translator's `va_bits`, so an LA57 dump is
         classified against the 5-level direct map rather than the 4-level one.
         Reading the resolved field rather than re-asking the architecture keeps
-        this loop-body free of a method call.
+        this loop-body free of a method call. The image window is resolved the
+        same way and for the same reason -- `_image_range` returns either the
+        measured `image_va_range` or the construction-time
+        `derived_image_window`, so neither branch calls into the architecture
+        here.
+
+        The image window is tested inclusively at both ends, because that is the
+        convention `ArchDefinition.kernel_image_va_range` and `image_va_range`
+        both publish. An absent window -- an architecture that cannot state
+        where the image is at this width -- falls through to the vmalloc test
+        rather than claiming IMAGE: an address it cannot place still needs a
+        walk, and naming it IMAGE would hand it the image delta.
         """
         masked = self.arch.mask_pointer(va)
         if not self.arch.is_kernel_va(masked):
@@ -452,8 +567,8 @@ class VirtualTranslator:
         if linear is not None and linear[0] <= masked <= linear[1]:
             return MapRegime.LINEAR
 
-        image_lo, image_hi = self._image_range
-        if image_lo <= masked < image_hi:
+        image = self._image_range
+        if image is not None and image[0] <= masked <= image[1]:
             return MapRegime.IMAGE
 
         vmalloc = self.vmalloc_va_range
@@ -483,9 +598,11 @@ class VirtualTranslator:
         this fix's job. But *answering* an unproven regime by arithmetic risks a
         confidently wrong number, and both regimes have been measured doing it.
 
-        On AArch64 an inferred image floor is ``MODULES_VADDR``, below
-        ``KIMAGE_VADDR``, so a real module address in that gap reads as IMAGE
-        and the image delta hands back the wrong physical address. On
+        On AArch64 a derived image window is keyed on the kernel release, and a
+        dump whose release could not be read takes the narrowest candidate. On a
+        post-6.6 kernel that window sits 1.875 GiB below the true base and lies
+        wholly inside module space, so a real module address there reads as
+        IMAGE and the image delta hands back the wrong physical address. On
         x86_64 ``CONFIG_RANDOMIZE_MEMORY`` moves ``page_offset_base`` away from
         the link-time default by a per-dump amount -- 726 GiB on ``alma-8``, and
         elsewhere in this corpus anywhere from 3288 GiB to 18781 GiB -- so the

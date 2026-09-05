@@ -36,6 +36,7 @@ from pakunoda.core.symbol_invariants import (
     symbol_span,
 )
 from pakunoda.pipeline import _apply_symbol_aliases, _research_symbol_class
+from tests.conftest import image_va_floor
 
 # --- debian-12_6.1.0-28-arm64, as actually emitted -------------------------
 DEBIAN_12_ARM64 = {
@@ -66,19 +67,39 @@ ALMA_8_X86_64 = {
 
 
 class TestKernelImageFloor:
-    def test_arm64_floor_excludes_the_linear_map(self) -> None:
-        """MODULES_VADDR = _PAGE_END(48); PAGE_OFFSET is a full 0x8000... lower."""
-        assert AArch64Arch().kernel_image_va_floor == 0xFFFF_8000_0000_0000
+    def test_arm64_floor_excludes_module_space_as_well_as_the_linear_map(self) -> None:
+        """Inverted deliberately: the floor is `KIMAGE_VADDR`, not `MODULES_VADDR`.
+
+        This test used to pin 0xFFFF_8000_0000_0000, which is `MODULES_VADDR`
+        == `_PAGE_END(48)`: the bottom of module space, a full 0x8000... above
+        `PAGE_OFFSET` but `MODULES_VSIZE` below where the image is actually
+        linked. The window now begins at `KIMAGE_VADDR == MODULES_END`, so it
+        excludes module space as well as the linear map, and that is what every
+        consumer of it asks for. Not one of them wants a module address to
+        count as image, and `recovery.module_list` uses the exclusion of module
+        space as its only discriminator: every `module.list` entry lives in a
+        module's own allocation, and the single ring member inside the image
+        window is the global list head in `.data`.
+
+        The old literal is kept below as the thing the new floor is measured
+        against, so this inversion reads as the deliberate change it is rather
+        than as a mistyped constant: the two differ by exactly `MODULES_VSIZE`.
+        """
+        floor = image_va_floor(AArch64Arch())
+        modules_vaddr = 0xFFFF_8000_0000_0000
+        assert floor == 0xFFFF_8000_0800_0000
+        assert floor - modules_vaddr == 128 * 1024 * 1024
 
     def test_arm64_floor_is_above_its_own_kernel_va_range_start(self) -> None:
         """The wide range must stay wide so pointer-following keeps working."""
         arch = AArch64Arch()
-        assert arch.kernel_va_range[0] < arch.kernel_image_va_floor
+        assert arch.kernel_va_range[0] < image_va_floor(arch)
 
     def test_x86_64_inherits_a_correct_floor(self) -> None:
         arch = X86_64Arch()
-        assert arch.kernel_image_va_floor == 0xFFFF_FFFF_8000_0000
-        assert arch.kernel_image_va_floor == arch.kernel_text_vaddr_range[0]
+        floor = image_va_floor(arch)
+        assert floor == 0xFFFF_FFFF_8000_0000
+        assert floor == arch.kernel_text_vaddr_range[0]
 
 
 class TestLayoutAnomalies:

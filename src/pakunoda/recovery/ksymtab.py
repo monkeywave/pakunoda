@@ -349,6 +349,7 @@ def carve_ksymtab(
     config: PakunodaConfig,
     *,
     va_pa_delta: int | None = None,
+    version_hint: str | None = None,
 ) -> tuple[KsymtabFacts | None, str | None]:
     """Carve ``__ksymtab`` and return its exported symbols, or decline.
 
@@ -362,6 +363,30 @@ def carve_ksymtab(
 
     *config* is accepted rather than read -- nothing here is tunable per run --
     so a caller iterating recoveries need not special-case this one's arity.
+
+    *version_hint* is the captured kernel's release, and it settles which
+    generation of the kernel-image window an export value is tested against.
+    Every value gate in this carve asks `is_kernel_image_va`, and on an
+    architecture whose image base moved between releases -- arm64 links its
+    image 1.875 GiB higher on releases strictly above 6.7, that figure being
+    the growth in `MODULES_VSIZE` from 128 MiB to 2 GiB rather than the 2 GiB
+    itself -- the wrong generation puts a genuine export outside the window and
+    loses the table. None means the release is not
+    known, and the architecture then answers with the lowest of its candidate
+    windows. Lowest, not narrowest: both candidates carry the same
+    `_AARCH64_IMAGE_REACH` and are therefore exactly as wide as each other, so
+    what makes the choice safe is that either one is narrower than the union
+    spanning them, never that one is narrower than the other.
+
+    The residual error that leaves is two-sided rather than conservative. On a
+    post-6.6 image the release-free window sits a generation below the real
+    link base, so it refuses a genuine export address -- failing closed, which
+    loses the table -- while accepting a module address inside that same band
+    as image, which fails open. Neither direction is reachable from the
+    pipeline's own path, where the release is supplied, nor from a capture
+    whose vmcoreinfo states a module region, which anchors the window on the
+    measured `MODULES_END`. It bites on a dump that publishes neither, an
+    Android GKI build being the case that actually exists.
     """
     del config  # unused; see docstring
     blob = _locate_strings_blob(dump, arch)
@@ -369,7 +394,9 @@ def carve_ksymtab(
         return None, KSYMTAB_NO_STRINGS_WARNING.format(_MIN_TOKENS, _MIN_ANCHORS)
 
     segment = containing_segment(dump, blob.start)
-    match = _locate_table(dump, arch, blob, segment, va_pa_delta)
+    match = _locate_table(
+        dump, arch, blob, segment, va_pa_delta, version_hint=version_hint
+    )
     if match is None:
         return None, KSYMTAB_NO_TABLE_WARNING.format(_MIN_RUN)
 
@@ -657,8 +684,14 @@ def _locate_table(
     blob: _StringsBlob,
     segment: tuple[int, int] | None,
     va_pa_delta: int | None,
+    *,
+    version_hint: str | None = None,
 ) -> _TableMatch | None:
-    """Find the ``__ksymtab`` array before *blob*, best layout by longest run."""
+    """Find the ``__ksymtab`` array before *blob*, best layout by longest run.
+
+    *version_hint* is carried untouched down to the value gates, which are the
+    only things here that ask where the kernel image is.
+    """
     if segment is None:
         return None
     seg_start, _ = segment
@@ -672,7 +705,10 @@ def _locate_table(
         return None
 
     best: _TableMatch | None = None
-    for match in _candidate_tables(arch, buf, search_start, blob, segment, va_pa_delta):
+    for match in _candidate_tables(
+        arch, buf, search_start, blob, segment, va_pa_delta,
+        version_hint=version_hint,
+    ):
         if best is None or match.entry_count > best.entry_count:
             best = match
     return best
@@ -685,14 +721,25 @@ def _candidate_tables(
     blob: _StringsBlob,
     segment: tuple[int, int],
     va_pa_delta: int | None,
+    *,
+    version_hint: str | None = None,
 ) -> list[_TableMatch]:
     """Best ``_TableMatch`` for each of the three layouts, where one validated."""
     i32 = Struct(arch.struct_format("i"))
     ptr = Struct(arch.pointer_format)
     candidates = (
-        _best_prel32(LAYOUT_PREL32_V3, 12, arch, i32, buf, base, blob, segment, va_pa_delta),
-        _best_prel32(LAYOUT_PREL32_V2, 8, arch, i32, buf, base, blob, segment, va_pa_delta),
-        _best_abs64(arch, ptr, buf, base, blob, segment, va_pa_delta),
+        _best_prel32(
+            LAYOUT_PREL32_V3, 12, arch, i32, buf, base, blob, segment, va_pa_delta,
+            version_hint=version_hint,
+        ),
+        _best_prel32(
+            LAYOUT_PREL32_V2, 8, arch, i32, buf, base, blob, segment, va_pa_delta,
+            version_hint=version_hint,
+        ),
+        _best_abs64(
+            arch, ptr, buf, base, blob, segment, va_pa_delta,
+            version_hint=version_hint,
+        ),
     )
     return [match for match in candidates if match is not None]
 
@@ -707,10 +754,12 @@ def _best_prel32(
     blob: _StringsBlob,
     segment: tuple[int, int],
     delta: int | None,
+    *,
+    version_hint: str | None = None,
 ) -> _TableMatch | None:
     """Longest validated run for a PREL32 layout, swept over aligned starts."""
     decode = _prel32_decoder(i32, buf, base, delta)
-    value_ok = _value_gate(segment, arch, blob)
+    value_ok = _value_gate(segment, arch, blob, version_hint=version_hint)
     return _sweep(buf, base, entry_size, _SCAN_STEP, layout, decode, value_ok, blob, delta)
 
 
@@ -722,17 +771,21 @@ def _best_abs64(
     blob: _StringsBlob,
     segment: tuple[int, int],
     delta: int | None,
+    *,
+    version_hint: str | None = None,
 ) -> _TableMatch | None:
     """Longest validated ``abs64`` run, using a passed or self-derived delta."""
     entry_size = arch.pointer_size * 2
     if delta is not None:
         decode = _abs64_decoder(ptr, buf, base, delta)
-        value_ok = _value_gate(segment, arch, blob)
+        value_ok = _value_gate(segment, arch, blob, version_hint=version_hint)
         return _sweep(
             buf, base, entry_size, arch.pointer_size, LAYOUT_ABS64,
             decode, value_ok, blob, delta,
         )
-    return _abs64_self_derive(arch, ptr, buf, base, blob, segment, entry_size)
+    return _abs64_self_derive(
+        arch, ptr, buf, base, blob, segment, entry_size, version_hint=version_hint
+    )
 
 
 def _sweep(
@@ -905,7 +958,11 @@ def _abs64_decoder(ptr: Struct, buf: bytes, base: int, delta: int) -> _Decoder:
 
 
 def _value_gate(
-    segment: tuple[int, int], arch: ArchDefinition, blob: _StringsBlob
+    segment: tuple[int, int],
+    arch: ArchDefinition,
+    blob: _StringsBlob,
+    *,
+    version_hint: str | None = None,
 ) -> _ValueGate:
     """Return the value-plausibility test, applying every constraint available.
 
@@ -934,16 +991,40 @@ def _value_gate(
     ``loops_per_jiffy``, ``amd_pmu_enable_virt`` -- and clear it outright. What
     is wrong with them is that each name is bound to a *string* address rather
     than to the symbol's own, and that is visible here and nowhere else.
+
+    *version_hint* is the captured kernel's release, and it chooses which
+    generation of the image window the virtual half is tested against. The
+    release does not vary across a carve, so neither does the window it keys,
+    and both are resolved here rather than inside the returned closure --
+    which is called on the order of a million times, and on arm64 pays a
+    kernel-release parse and a candidate filter every time it asks the
+    architecture afresh. None leaves the architecture free to answer with the
+    lowest of its candidate windows -- lowest rather than narrowest, the
+    candidates being equally wide -- whose error against the right generation
+    runs both ways, as the entry-point docstring above sets out.
+
+    Resolving the window here means the bounds test is written out rather than
+    delegated, so `mask_pointer` has to be applied by hand -- exactly the
+    forgotten-masking hazard `is_kernel_image_va` warns about, which is why it
+    is applied on the line below and not at any caller of this gate.
     """
     seg_start, seg_end = segment
     strings_start, strings_end = blob.start, blob.end
+    mask_pointer = arch.mask_pointer
+    window = arch.kernel_image_va_range(kernel_version=version_hint)
+    # An architecture that cannot place its image refuses every virtual value,
+    # which is what `is_kernel_image_va` answers on the same None. An empty
+    # interval says that in the shape the gate already tests -- no integer
+    # satisfies ``1 <= x <= 0`` -- so the hot path stays one comparison rather
+    # than branching on a condition that is constant for the whole carve.
+    image_lo, image_hi = window if window is not None else (1, 0)
 
     def gate(value_phys: int, value_va: int | None) -> bool:
         if not seg_start <= value_phys < seg_end:
             return False
         if strings_start <= value_phys < strings_end:
             return False
-        return value_va is None or arch.is_kernel_image_va(value_va)
+        return value_va is None or image_lo <= mask_pointer(value_va) <= image_hi
     return gate
 
 
@@ -958,6 +1039,8 @@ def _abs64_self_derive(
     blob: _StringsBlob,
     segment: tuple[int, int],
     entry_size: int,
+    *,
+    version_hint: str | None = None,
 ) -> _TableMatch | None:
     """Find an ``abs64`` table and its delta together, with no delta supplied.
 
@@ -981,9 +1064,16 @@ def _abs64_self_derive(
     The sweep is given the same arithmetic naming bound the derivation applied
     (``_namable_run_gate``), so a degenerate run cannot win the count argmax
     under a delta that names the real table correctly.
+
+    *version_hint* reaches both halves of that split -- the candidate filter
+    and the value gate -- so the two agree on where the image is. Disagreeing
+    would be worse than either being wrong alone: the sample would be drawn
+    from candidates the sweep then refuses.
     """
-    value_ok = _value_gate(segment, arch, blob)
-    offsets = _abs64_candidate_offsets(arch, ptr, buf, entry_size)
+    value_ok = _value_gate(segment, arch, blob, version_hint=version_hint)
+    offsets = _abs64_candidate_offsets(
+        arch, ptr, buf, entry_size, version_hint=version_hint
+    )
     best: _TableMatch | None = None
     for delta in _sample_deltas(ptr, buf, base, blob, value_ok, entry_size, offsets):
         decode = _abs64_decoder(ptr, buf, base, delta)
@@ -998,7 +1088,12 @@ def _abs64_self_derive(
 
 
 def _abs64_candidate_offsets(
-    arch: ArchDefinition, ptr: Struct, buf: bytes, entry_size: int
+    arch: ArchDefinition,
+    ptr: Struct,
+    buf: bytes,
+    entry_size: int,
+    *,
+    version_hint: str | None = None,
 ) -> list[int]:
     """Buffer offsets whose first ``abs64`` entry is shaped like a real one.
 
@@ -1009,14 +1104,40 @@ def _abs64_candidate_offsets(
     121,493. The bounded delta sample is drawn from what this returns, so the
     stride that sample walks is a stride over plausible entries rather than
     over raw bytes.
+
+    *version_hint* narrows the image window the value half is tested against.
+    The measured survivor count above was taken without one; supplying a
+    release can only make the window smaller, so it can only cut harder, and
+    the sample drawn from a shorter list is drawn from candidates that survive
+    the same test the sweep will apply.
+
+    The window is resolved once above the loop, because the release is fixed
+    for the whole carve while the loop is not: asking the architecture per
+    offset costs 1.63 us on arm64 against 0.14 us for the hoisted comparison,
+    which over the 2,097,151 offsets measured above is three seconds spent
+    re-deriving a constant. The masking `is_kernel_image_va` would have applied
+    is applied here instead, for the same reason and with the same care.
     """
+    window = arch.kernel_image_va_range(kernel_version=version_hint)
+    if window is None:
+        # The architecture cannot place its image at this width, so every value
+        # would fail the test below. Declining here spares the sweep, and
+        # matches what `is_kernel_image_va` answers on the same None.
+        return []
+    image_lo, image_hi = window
+    mask_pointer = arch.mask_pointer
+    is_kernel_va = arch.is_kernel_va
+
     offsets: list[int] = []
     for offset in range(0, len(buf) - entry_size + 1, arch.pointer_size):
         first = _read_abs64_first(ptr, buf, offset)
         if first is None:
             continue
         value_va, name_va = first
-        if arch.is_kernel_image_va(value_va) and arch.is_kernel_va(name_va):
+        # Image window first: hoisted it is both the cheaper test (0.14 us
+        # against 0.19 us for `is_kernel_va` on arm64) and by far the more
+        # selective one, so it is what should short-circuit the pair.
+        if image_lo <= mask_pointer(value_va) <= image_hi and is_kernel_va(name_va):
             offsets.append(offset)
     return offsets
 

@@ -51,10 +51,11 @@ logger = logging.getLogger(__name__)
 #: enough that the search costs ~0.03 s rather than the ~14 s a whole-dump scan
 #: measures on the same image.
 #:
-#: Deliberately not on `ArchDefinition`, even though `kernel_image_va_span`
-#: sits there and answers a superficially similar question. That property
-#: describes the architecture's *virtual layout* -- and on AArch64 it is a
-#: documented stopgap guess. This bound describes the kernel's *linker script*:
+#: Deliberately not on `ArchDefinition`, even though `kernel_image_va_range`
+#: sits there and answers a superficially similar question. That method
+#: describes the architecture's *virtual layout* -- and on AArch64 its reach is
+#: a documented stopgap guess. This bound describes the kernel's *linker
+#: script*:
 #: `.rodata` follows `.text`, on every Linux port, within a few megabytes. A
 #: constant is the right shape for a fact that does not vary by architecture,
 #: and inheriting a guess would make the window's soundness depend on it.

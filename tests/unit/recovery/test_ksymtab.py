@@ -91,6 +91,7 @@ from pakunoda.recovery.ksymtab import (
     _value_gate,
     carve_ksymtab,
 )
+from tests.conftest import image_va_floor
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -259,7 +260,7 @@ def _build(
     tables can share one dump, and *strings_phys* moves the blob with it so the
     two are rival *images* rather than two arrays behind one blob.
     """
-    floor = arch.kernel_image_va_floor
+    floor = image_va_floor(arch)
     delta = floor - _TABLE_PHYS  # value_va == floor  <=>  value_phys == _TABLE_PHYS
     entry_size = arch.pointer_size * 2 if layout == LAYOUT_ABS64 else _PREL32_ENTRY[layout]
 
@@ -345,7 +346,7 @@ def _plausible_noise(arch: ArchDefinition, *, n_pointers: int, endian: str = "<"
     consecutive name pointers is not a multiple of the fixture blob's uniform
     token width and no run of entries can keep landing on token starts.
     """
-    floor = arch.kernel_image_va_floor
+    floor = image_va_floor(arch)
     return b"".join(
         struct.pack(f"{endian}Q", floor + 0x2000 + i * 0x37) for i in range(n_pointers)
     )
@@ -1089,7 +1090,7 @@ class TestExportValuesAreNeverStrings:
             anchor_count=4,
         )
         gate = _value_gate((0, _DUMP_SIZE), arch, blob)
-        floor = arch.kernel_image_va_floor
+        floor = image_va_floor(arch)
 
         assert not gate(0x8_0000, floor)  # first byte of the blob
         assert not gate(0x8_0FFF, floor)  # last byte of the blob
@@ -1247,7 +1248,7 @@ class TestCandidateSampling:
     ) -> None:
         arch = X86_64Arch()
         ptr = struct.Struct(arch.pointer_format)
-        floor = arch.kernel_image_va_floor
+        floor = image_va_floor(arch)
         buf = (
             struct.pack("<QQ", 0, 0)                    # zeros: neither is a VA
             + struct.pack("<QQ", floor + 0x10, floor + 0x20)  # a plausible entry

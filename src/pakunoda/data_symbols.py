@@ -57,11 +57,16 @@ SYNTHESIZABLE_SYMBOLS: frozenset[str] = frozenset(
     | {signature.symbol for signature in TABLE_SIGNATURES}
 )
 
-# The boundary between the linear map and the kernel image is a property of
-# the architecture, not of this module: `ArchDefinition.kernel_image_va_floor`
-# is 0xFFFF_8000_0000_0000 on AArch64 VA_BITS=48 and 0xFFFF_FFFF_8000_0000 on
-# x86_64. A module-level literal here read as ARM64-only but was applied to
-# every 64-bit architecture, which is the defect `core.translate` replaces.
+# Where the kernel image sits is a property of the architecture, not of this
+# module: `ArchDefinition.kernel_image_va_range` answers it as an inclusive
+# window keyed on the address width and the kernel release, and it declines
+# outright at a width it does not model. A module-level literal here read as
+# ARM64-only but was applied to every 64-bit architecture, which is the defect
+# `core.translate` replaces. The window supersedes the bare floor this comment
+# used to name, and supersedes it in both directions: a floor alone failed open,
+# so a module or vmalloc address above it read as image, and on AArch64 that
+# floor was a 48-bit literal that sits 127.75 TiB away from a 39-bit kernel's
+# real image. Neither error is expressible once both bounds move together.
 
 #: Appended to *warning_sink* when a borrowed ``active_mm`` had to be withdrawn.
 #:
@@ -341,6 +346,7 @@ def synthesize_data_symbols(
     needed: Collection[str] | None = None,
     symbols: Mapping[str, int] | None = None,
     inferred_va_bits: int | None = None,
+    kernel_version: str | None = None,
 ) -> dict[str, int]:
     """Follow pointers from init_task to synthesize missing data symbols.
 
@@ -411,6 +417,22 @@ def synthesize_data_symbols(
     without this the translator would take the 48-bit default on a 39-bit
     kernel. A disagreement between the two sources is reported through
     *warning_sink* rather than silently resolved.
+
+    *kernel_version*, when given, is the kernel release the banner or the
+    utsname carve already yielded. It settles the *generation* half of the key
+    the kernel-image window is drawn from, whose other half *inferred_va_bits*
+    already is: on arm64 the image link base moved 1.875 GiB upwards when
+    ``MODULES_VSIZE`` grew from 128 MiB to 2 GiB between 6.5 and 6.6 -- the
+    base moves by the growth, not by the 2 GiB -- so an address width on its own
+    names two disjoint windows and only the release chooses between them. It is
+    preferred over ``vmcoreinfo.osrelease``, which is consulted only when this
+    argument is None and a note was parsed, because the caller read its release
+    from the banner of the kernel that is in the dump while a note is a separate
+    artifact a mismatched capture can carry from another build. With neither,
+    the architecture answers with the lowest of its candidate windows -- lowest
+    rather than narrowest, the candidates being equally wide -- which is still a
+    subset of what the old bare floor admitted and so cannot newly accept an
+    address this function used to reject.
     """
     import struct as _struct
 
@@ -441,6 +463,16 @@ def synthesize_data_symbols(
     # where it is available; this is the inferred fallback.
     phys_ranges = dump.format.physical_ranges()
     inferred_phys_offset = min(start for start, _ in phys_ranges) if phys_ranges else 0
+    # Settled once, here, so that every kernel-image window this function draws
+    # -- the translator's, the `init_mm.pgd` test's and the `.data` scan's -- is
+    # keyed on the same release. The explicit argument wins over the note for
+    # the reason the docstring gives; the note is still better than nothing,
+    # which is what the fallback is for. An empty ``osrelease`` is no release at
+    # all, and passing "" would key the generation table on a string that
+    # matches no version.
+    release = kernel_version
+    if release is None and vmcoreinfo is not None:
+        release = vmcoreinfo.osrelease or None
     translator = VirtualTranslator.for_dump(
         arch,
         image_delta=delta,
@@ -452,6 +484,11 @@ def synthesize_data_symbols(
         # there is, and the difference it makes is the whole linear map: 39-bit
         # PAGE_OFFSET is 0xffffff8000000000, not the 48-bit default.
         inferred_va_bits=inferred_va_bits,
+        # The generation half of the kernel-image window's key. Without it a
+        # post-6.6 arm64 dump is classified against the pre-6.6 window, which
+        # is 1.875 GiB below where its image actually is -- 0x78000000, the
+        # growth in MODULES_VSIZE from 128 MiB to 2 GiB.
+        kernel_version=release,
     ).with_image_delta(delta)
     # Reported, not resolved. `for_dump` prefers vmcoreinfo, but a translator
     # built on two sources that contradict each other is a fact the caller has
@@ -543,14 +580,31 @@ def synthesize_data_symbols(
     pgd_off = btf_member_offset(btf_table, "mm_struct", "pgd")
     swapper_pgd_va: int | None = None
 
+    # Resolved once, above the branch that reads it, and asked with the same
+    # width and release the translator was built from so the two cannot disagree
+    # about where the image is. None means the architecture declines to place
+    # the image at this width; the branch below then falls through to the .data
+    # scan, which is the fail-closed reading -- adopting a pgd the architecture
+    # cannot place would name `swapper_pg_dir` from whichever mapping happened
+    # to sit above a floor.
+    image_window = arch.kernel_image_va_range(
+        va_bits=translator.va_bits, kernel_version=release
+    )
+
     if mm_va is not None and pgd_off is not None:
         mm_phys = _va_to_phys(mm_va)
         if mm_phys is not None:
             pgd_va = _read_ptr(mm_phys + pgd_off)
             if pgd_va is not None:
-                # Check: is pgd in kernel-image range?  If yes this
-                # is the real init_mm and pgd == swapper_pg_dir.
-                if pgd_va >= arch.kernel_image_va_floor:
+                # Check: is pgd inside the kernel-image window?  If yes this
+                # is the real init_mm and pgd == swapper_pg_dir.  The upper
+                # bound is what the bare floor never had: a user mm's pgd in
+                # the linear map fell below the floor and was rejected, but a
+                # module or vmalloc pgd above it was accepted as image and
+                # emitted under a static symbol's name.
+                if image_window is not None and (
+                    image_window[0] <= pgd_va <= image_window[1]
+                ):
                     swapper_pgd_va = pgd_va
                     logger.debug(
                         "Pointer-following: init_mm.pgd=%#x "
@@ -608,6 +662,12 @@ def synthesize_data_symbols(
             mm_users_off=mm_users_off,
             expected_pgd_va=expected_pgd_va,
             refusal_sink=init_mm_scan_causes,
+            # The scan filters candidates on a kernel-image window, so it needs
+            # the same two halves of that window's key this function settled
+            # above. Defaulting them would hand a 39-bit kernel the 48-bit
+            # window and reject every real candidate.
+            va_bits=translator.va_bits,
+            kernel_version=release,
         )
         if candidate is not None:
             swapper_pgd_va = candidate.pgd_va
@@ -1085,6 +1145,8 @@ def _scan_for_init_mm(
     mm_users_off: int | None = None,
     expected_pgd_va: int | None = None,
     refusal_sink: list[str] | None = None,
+    va_bits: int | None = None,
+    kernel_version: str | None = None,
 ) -> InitMmCandidate | None:
     """Find ``init_mm`` by scanning ``.data`` near ``init_task``.
 
@@ -1112,6 +1174,19 @@ def _scan_for_init_mm(
     Scans ±4 MB around *init_task_phys* at pointer alignment. *image_delta*
     converts a physical slot back to its runtime VA; ``init_mm`` is a static
     ``.data`` symbol, so the kernel-image regime is the right one.
+
+    *va_bits* and *kernel_version* are the two halves of the key the kernel-image
+    window is drawn from, and a caller that has them must pass them, because the
+    ``pgd`` filter below is a *window* and no longer a floor. The two fail in
+    opposite directions: a floor set for the wrong address width failed open and
+    merely let extra candidates through, whereas a window set for the wrong
+    width rejects every real one. A 39-bit arm64 kernel maps its image at
+    ``0xffffffc0…`` and the 48-bit default window sits 127.75 TiB away from it,
+    so the width is not a detail this scan can afford to default. Both may be
+    None, and the architecture then answers with the lowest of its candidate
+    windows -- lowest rather than narrowest, the candidates being equally wide;
+    where it cannot place the image at that width at all it answers None, and
+    this function refuses rather than scanning with no upper bound.
 
     *refusal_sink*, when given, receives the specific reason on every ``None``
     return -- one of :data:`INIT_MM_SCAN_UNREADABLE_WARNING`,
@@ -1142,6 +1217,24 @@ def _scan_for_init_mm(
     scan_size = 2 * SCAN_RADIUS
     need = scan_size + max_field
 
+    # Resolved before the read, because a window the architecture declines to
+    # state is not something the scan can work around: every slot would fail the
+    # filter below, at the cost of an 8 MB read on the way to the same answer.
+    # The cause is filed as the no-candidate one rather than under a fifth
+    # constant, because that is precisely what happened -- the window admitted
+    # nothing -- and a caller composing a refusal needs the outcome, not the
+    # internal reason the bound was unavailable.
+    image_window = arch.kernel_image_va_range(
+        va_bits=va_bits, kernel_version=kernel_version
+    )
+    if image_window is None:
+        if refusal_sink is not None:
+            refusal_sink.append(
+                INIT_MM_SCAN_NO_CANDIDATE_WARNING.format(scan_size),
+            )
+        return None
+    image_lo, image_hi = image_window
+
     try:
         window = dump.read(scan_start, need)
     except Exception:
@@ -1166,8 +1259,10 @@ def _scan_for_init_mm(
         if pgd_val == 0:
             continue
         masked = arch.mask_pointer(pgd_val)
-        # Must be in kernel-image range AND page-aligned (≥4 KB).
-        if masked < arch.kernel_image_va_floor or (masked & 0xFFF) != 0:
+        # Must be inside the kernel-image window AND page-aligned (≥4 KB).
+        # The bounds are read from locals rather than re-asked per slot: this
+        # loop body runs a million times over the 8 MB window.
+        if not (image_lo <= masked <= image_hi) or (masked & 0xFFF) != 0:
             continue
 
         # Validate mm_count: init_mm has mm_count ≥ 1 (always
@@ -1242,6 +1337,8 @@ def _scan_for_kernel_pgd(
     *,
     mm_count_off: int | None = None,
     mm_users_off: int | None = None,
+    va_bits: int | None = None,
+    kernel_version: str | None = None,
 ) -> int | None:
     """Return just the ``swapper_pg_dir`` VA from :func:`_scan_for_init_mm`.
 
@@ -1249,12 +1346,20 @@ def _scan_for_kernel_pgd(
     It cannot confirm anything -- confirmation needs an ``expected_pgd_va``,
     and a caller asking for the pgd is by definition the one that does not have
     it -- so this is always the nearest-candidate guess.
+
+    *va_bits* and *kernel_version* are forwarded unchanged to the scan, and they
+    are published here rather than left to the default so that a caller of this
+    thinner entry point is not silently held to the 48-bit window while the
+    caller of the wider one is not. Their meaning belongs to
+    :func:`_scan_for_init_mm`, which documents what a wrong width costs.
     """
     candidate = _scan_for_init_mm(
         dump, arch, init_task_phys, pgd_byte_offset,
         image_delta=0,
         mm_count_off=mm_count_off,
         mm_users_off=mm_users_off,
+        va_bits=va_bits,
+        kernel_version=kernel_version,
     )
     return None if candidate is None else candidate.pgd_va
 

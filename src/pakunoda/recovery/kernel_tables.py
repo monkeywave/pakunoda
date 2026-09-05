@@ -234,6 +234,7 @@ def carve_bug_table(
     config: PakunodaConfig,
     *,
     va_pa_delta: int | None = None,
+    version_hint: str | None = None,
 ) -> tuple[BugTableFacts | None, str | None]:
     """Carve ``__bug_table`` into a build fingerprint, or decline.
 
@@ -247,10 +248,33 @@ def carve_bug_table(
 
     *config* is accepted rather than read -- nothing here is tunable per run --
     so a caller iterating recoveries need not special-case this one's arity.
+
+    *version_hint* is the captured kernel's release. Every layout here gates on
+    the kernel-image window -- a faulting instruction is text, and an absolute
+    entry's ``bug_addr`` is text -- and on an architecture whose image base
+    moved between releases the wrong generation puts real text outside the
+    window and loses the whole table. None means the release is unknown, and
+    the architecture answers with the lowest of its candidate windows. Lowest,
+    not narrowest: both candidates carry the same image reach and are exactly
+    as wide as each other, so the choice is safe because either is narrower
+    than the union spanning them, not because one is narrower than the other.
+    What it leaves is a two-sided error rather than a strictness. On a post-6.6
+    arm64 image that window sits a generation too low, so it refuses genuine
+    text and loses the table, and it accepts a module address in the same band
+    as text. Only a dump publishing neither a release nor a vmcoreinfo note
+    carrying a module region reaches either outcome, an Android GKI build being
+    the case that actually exists.
+
+    The release is turned into that window here and the window, not the
+    release, is what travels: this is the frame that holds both, the layouts
+    below all want the same one, and re-deriving it inside a sweep that visits
+    every pointer-aligned offset of the dump costs 1.63 us per offset on arm64
+    against 0.14 us for a comparison against resolved bounds.
     """
     del config  # unused; see docstring
+    image_window = arch.kernel_image_va_range(kernel_version=version_hint)
 
-    relative = _carve_relative_verbose(dump, arch, va_pa_delta)
+    relative = _carve_relative_verbose(dump, arch, va_pa_delta, image_window)
     if relative is not None:
         facts = _build_facts(relative, LAYOUT_REL_VERBOSE, va_pa_delta)
         logger.debug(
@@ -259,13 +283,15 @@ def carve_bug_table(
         )
         return facts, None
 
-    absolute = _locate_absolute_verbose(dump, arch)
+    absolute = _locate_absolute_verbose(dump, arch, image_window)
     if absolute is not None:
         result = _resolve_absolute(dump, arch, absolute, va_pa_delta)
         if result is not None:
             return result
 
-    nonverbose = _locate_relative_nonverbose(dump, arch, va_pa_delta)
+    nonverbose = _locate_relative_nonverbose(
+        dump, arch, va_pa_delta, image_window
+    )
     if nonverbose is not None:
         count, start = len(nonverbose), nonverbose[0]
         logger.debug(
@@ -312,15 +338,23 @@ def _resolve_absolute(
 
 
 def _carve_relative_verbose(
-    dump: MemoryDump, arch: ArchDefinition, delta: int | None
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    delta: int | None,
+    image_window: tuple[int, int] | None,
 ) -> list[_Entry] | None:
-    """Longest run of valid 12-byte relative-verbose entries, or None."""
+    """Longest run of valid 12-byte relative-verbose entries, or None.
+
+    *image_window* is the caller's already-resolved kernel-image bounds, passed
+    down in place of the release they were keyed on so that no gate on the
+    per-offset path re-derives them.
+    """
     i32 = Struct(arch.struct_format("i"))
     u16 = Struct(arch.struct_format("H"))
     seeds = _collect(
         dump, _REL_VERBOSE_SIZE,
         lambda phys, chunk, off: _decode_relative_verbose(
-            dump, arch, phys, chunk, off, i32, u16, delta
+            dump, arch, phys, chunk, off, i32, u16, delta, image_window,
         ),
     )
     return _longest_run(seeds, _entry_phys_of, _REL_VERBOSE_SIZE, _MIN_RUN)
@@ -335,6 +369,7 @@ def _decode_relative_verbose(
     i32: Struct,
     u16: Struct,
     delta: int | None,
+    image_window: tuple[int, int] | None,
 ) -> _Entry | None:
     """Decode and validate one relative-verbose entry, cheapest gate first."""
     bug_disp = int(i32.unpack_from(chunk, off)[0])
@@ -346,7 +381,7 @@ def _decode_relative_verbose(
     if not (1 <= line <= _MAX_LINE) or flags > _MAX_FLAGS:
         return None
     insn_phys = entry_phys + bug_disp
-    if not _insn_in_image(dump, arch, insn_phys, delta):
+    if not _insn_in_image(dump, arch, insn_phys, delta, image_window):
         return None
     file_phys = (entry_phys + 4) + file_disp
     path = _read_source_path(dump, file_phys)
@@ -359,11 +394,20 @@ def _decode_relative_verbose(
 
 
 def _locate_absolute_verbose(
-    dump: MemoryDump, arch: ArchDefinition
+    dump: MemoryDump, arch: ArchDefinition, image_window: tuple[int, int] | None
 ) -> list[_AbsSeed] | None:
-    """Longest run of absolute-layout entries whose pointers are kernel VAs."""
+    """Longest run of absolute-layout entries whose pointers are kernel VAs.
+
+    Declines outright on a None *image_window*. ``bug_addr`` is the first thing
+    every entry is tested on, so an architecture that cannot place its image
+    would reject every candidate anyway; refusing here spares a sweep of the
+    whole dump on the way to the same answer.
+    """
+    if image_window is None:
+        return None
     u64 = Struct(arch.pointer_format)
     u16 = Struct(arch.struct_format("H"))
+    image_lo, image_hi = image_window
     # The absolute entry leads with a pointer, so the struct's alignment is the
     # pointer width and its array entries start on pointer boundaries -- stepping
     # by 4 like the s32-led relative layouts would decode a misaligned phantom
@@ -371,7 +415,7 @@ def _locate_absolute_verbose(
     seeds = _collect(
         dump, _ABS_VERBOSE_SIZE,
         lambda phys, chunk, off: _decode_absolute_verbose(
-            arch, phys, chunk, off, u64, u16
+            arch, phys, chunk, off, u64, u16, image_lo, image_hi
         ),
         step=arch.pointer_size,
     )
@@ -404,11 +448,23 @@ def _decode_absolute_verbose(
     off: int,
     u64: Struct,
     u16: Struct,
+    image_lo: int,
+    image_hi: int,
 ) -> _AbsSeed | None:
-    """Decode and validate one absolute-layout entry from its VA ranges alone."""
+    """Decode and validate one absolute-layout entry from its VA ranges alone.
+
+    *image_lo* and *image_hi* are the caller's resolved kernel-image bounds, and
+    the masking `is_kernel_image_va` would have applied is applied here in its
+    place. That delegation was affordable when the window was two attribute
+    reads; it is not on a sweep visiting every aligned offset of the dump, where
+    re-deriving it costs 1.63 us per offset on arm64 against 0.14 us for the
+    comparison below.
+    """
     bug_addr = int(u64.unpack_from(chunk, off)[0])
     file_va = int(u64.unpack_from(chunk, off + 8)[0])
-    if not arch.is_kernel_image_va(bug_addr) or not arch.is_kernel_va(file_va):
+    if not image_lo <= arch.mask_pointer(bug_addr) <= image_hi:
+        return None
+    if not arch.is_kernel_va(file_va):
         return None
     line = int(u16.unpack_from(chunk, off + 16)[0])
     flags = int(u16.unpack_from(chunk, off + 18)[0])
@@ -421,15 +477,23 @@ def _decode_absolute_verbose(
 
 
 def _locate_relative_nonverbose(
-    dump: MemoryDump, arch: ArchDefinition, delta: int | None
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    delta: int | None,
+    image_window: tuple[int, int] | None,
 ) -> list[int] | None:
-    """Longest run of non-verbose 8-byte entry starts (physical), or None."""
+    """Longest run of non-verbose 8-byte entry starts (physical), or None.
+
+    *image_window* is the caller's already-resolved kernel-image bounds, carried
+    down for the same reason `_carve_relative_verbose` carries them: the gate
+    that wants them runs once per candidate entry.
+    """
     i32 = Struct(arch.struct_format("i"))
     u16 = Struct(arch.struct_format("H"))
     seeds = _collect(
         dump, _REL_NONVERBOSE_SIZE,
         lambda phys, chunk, off: _decode_relative_nonverbose(
-            dump, arch, phys, chunk, off, i32, u16, delta
+            dump, arch, phys, chunk, off, i32, u16, delta, image_window,
         ),
     )
     return _longest_run(seeds, _identity, _REL_NONVERBOSE_SIZE, _MIN_RUN_NONVERBOSE)
@@ -444,6 +508,7 @@ def _decode_relative_nonverbose(
     i32: Struct,
     u16: Struct,
     delta: int | None,
+    image_window: tuple[int, int] | None,
 ) -> int | None:
     """Validate one non-verbose entry: a displacement, small flags, zeroed pad."""
     bug_disp = int(i32.unpack_from(chunk, off)[0])
@@ -454,7 +519,7 @@ def _decode_relative_nonverbose(
     if flags > _MAX_FLAGS or pad != 0:
         return None
     insn_phys = entry_phys + bug_disp
-    if not _insn_in_image(dump, arch, insn_phys, delta):
+    if not _insn_in_image(dump, arch, insn_phys, delta, image_window):
         return None
     return entry_phys
 
@@ -538,19 +603,35 @@ def _collect(
 
 
 def _insn_in_image(
-    dump: MemoryDump, arch: ArchDefinition, insn_phys: int, delta: int | None
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    insn_phys: int,
+    delta: int | None,
+    image_window: tuple[int, int] | None,
 ) -> bool:
     """Whether a faulting-instruction physical address is plausible.
 
     Always requires the address to fall inside a mapped physical segment; when a
     delta is known it further requires the virtual address to land in the kernel
     image window, where kernel text lives.
+
+    *image_window* is that window, resolved once by the carve rather than looked
+    up here. It matters more than the physical test does: the segment check is
+    satisfied by most of the dump, so the window carries the whole
+    discriminating weight of this gate whenever a delta exists. A None window
+    refuses, exactly as `is_kernel_image_va` does on the same None -- an
+    architecture that cannot place its image cannot vouch for an address in it.
+    The masking that delegation would have applied is applied below in its
+    place, since the comparison is written out here.
     """
     if containing_segment(dump, insn_phys) is None:
         return False
     if delta is None:
         return True
-    return arch.is_kernel_image_va(insn_phys + delta)
+    if image_window is None:
+        return False
+    image_lo, image_hi = image_window
+    return image_lo <= arch.mask_pointer(insn_phys + delta) <= image_hi
 
 
 def _read_source_path(dump: MemoryDump, file_phys: int) -> str | None:
@@ -781,6 +862,7 @@ def carve_tracepoint_anchors(
     config: PakunodaConfig,
     *,
     va_pa_delta: int | None = None,
+    version_hint: str | None = None,
 ) -> tuple[TracepointFacts | None, str | None]:
     """Carve ``__tracepoints_ptrs`` into ``__tracepoint_*`` anchors, or decline.
 
@@ -805,15 +887,31 @@ def carve_tracepoint_anchors(
 
     *config* is accepted rather than read -- nothing here is tunable per run --
     so a caller iterating recoveries need not special-case this one's arity.
+
+    *version_hint* is the captured kernel's release, and it picks the
+    generation of the kernel-image window both layouts gate on. A
+    ``struct tracepoint``'s ``name`` pointer is the one content check either
+    decode makes, so a window drawn for the wrong generation rejects every
+    genuine element and the carve declines with the table sitting right there.
+    None asks the architecture for the lowest of its candidate windows --
+    lowest rather than narrowest, the candidates being equally wide -- and that
+    window errs in both directions against the right generation rather than
+    being uniformly stricter, as `carve_bug_table` above sets out.
+
+    The release is resolved into that window once here, and it is the window
+    that travels down. Both layouts sweep every aligned offset of the dump and
+    ask the same question of each, so a per-element derivation would pay a
+    kernel-release parse millions of times for an answer that cannot change.
     """
     del config  # unused; see docstring
+    image_window = arch.kernel_image_va_range(kernel_version=version_hint)
 
-    prel = _locate_prel32_tracepoints(dump, arch)
+    prel = _locate_prel32_tracepoints(dump, arch, image_window)
     if prel is not None:
         return _resolve_tracepoints(dump, arch, prel, TP_LAYOUT_PREL32, va_pa_delta)
 
     if va_pa_delta is not None:
-        absolute = _locate_abs_tracepoints(dump, arch, va_pa_delta)
+        absolute = _locate_abs_tracepoints(dump, arch, va_pa_delta, image_window)
         if absolute is not None:
             return _resolve_tracepoints(
                 dump, arch, absolute, TP_LAYOUT_ABS, va_pa_delta
@@ -823,15 +921,24 @@ def carve_tracepoint_anchors(
 
 
 def _locate_prel32_tracepoints(
-    dump: MemoryDump, arch: ArchDefinition
+    dump: MemoryDump, arch: ArchDefinition, image_window: tuple[int, int] | None
 ) -> list[_TpSeed] | None:
-    """Longest run of valid PREL32 elements, located with no delta."""
+    """Longest run of valid PREL32 elements, located with no delta.
+
+    Declines outright on a None *image_window*. The ``name`` pointer test is
+    the one content check this layout makes, so an architecture that cannot
+    place its image would reject every element; refusing here spares a sweep of
+    the whole dump on the way to the same answer.
+    """
+    if image_window is None:
+        return None
     i32 = Struct(arch.struct_format("i"))
     ptr = Struct(arch.pointer_format)
+    image_lo, image_hi = image_window
     seeds = _collect(
         dump, TP_PREL32_ENTRY_SIZE,
         lambda phys, chunk, off: _decode_prel32_tracepoint(
-            dump, arch, phys, chunk, off, i32, ptr
+            dump, arch, phys, chunk, off, i32, ptr, image_lo, image_hi
         ),
     )
     return _longest_run(
@@ -847,6 +954,8 @@ def _decode_prel32_tracepoint(
     off: int,
     i32: Struct,
     ptr: Struct,
+    image_lo: int,
+    image_hi: int,
 ) -> _TpSeed | None:
     """Decode and validate one PREL32 element, cheapest gate first.
 
@@ -854,6 +963,11 @@ def _decode_prel32_tracepoint(
     target (``struct tracepoint`` leads with a pointer, so it is pointer
     aligned) reject 7/8 of random words before any segment lookup, which
     matters on a sweep that visits every 4-aligned offset of a multi-GB dump.
+
+    *image_lo* and *image_hi* are the caller's resolved kernel-image bounds,
+    and the masking `is_kernel_image_va` would have applied is applied here in
+    its place. Keeping the cheapest gate first only means anything if the
+    remaining gates are themselves as cheap as they can be.
     """
     disp = int(i32.unpack_from(chunk, off)[0])
     if disp == 0:
@@ -868,25 +982,35 @@ def _decode_prel32_tracepoint(
     except OutOfBoundsError:
         return None
     name_va = int(ptr.unpack(first_word)[0])
-    if not arch.is_kernel_image_va(name_va):
+    if not image_lo <= arch.mask_pointer(name_va) <= image_hi:
         return None
     return _TpSeed(entry_phys, target, name_va)
 
 
 def _locate_abs_tracepoints(
-    dump: MemoryDump, arch: ArchDefinition, delta: int
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    delta: int,
+    image_window: tuple[int, int] | None,
 ) -> list[_TpSeed] | None:
     """Longest run of absolute elements whose structs prove out under *delta*.
 
     Called only with a delta in hand (see `carve_tracepoint_anchors`): the
     delta is what lets each candidate's ``struct tracepoint`` be read and
     content-checked at locate time, mirroring the PREL32 gate.
+
+    Declines outright on a None *image_window*, for the reason
+    `_locate_prel32_tracepoints` does: the image test is this layout's first
+    gate as well as its last, so no element could survive it.
     """
+    if image_window is None:
+        return None
     ptr = Struct(arch.pointer_format)
+    image_lo, image_hi = image_window
     seeds = _collect(
         dump, arch.pointer_size,
         lambda phys, chunk, off: _decode_abs_tracepoint(
-            dump, arch, phys, chunk, off, ptr, delta
+            dump, arch, phys, chunk, off, ptr, delta, image_lo, image_hi
         ),
         step=arch.pointer_size,
     )
@@ -901,6 +1025,8 @@ def _decode_abs_tracepoint(
     off: int,
     ptr: Struct,
     delta: int,
+    image_lo: int,
+    image_hi: int,
 ) -> _TpSeed | None:
     """Validate one pre-4.19 element by the content it points at.
 
@@ -910,11 +1036,16 @@ def _decode_abs_tracepoint(
     (the ``name`` pointer) is itself a kernel-image VA, exactly the check the
     PREL32 decode makes. The cheap arithmetic gates run before any dump read,
     which matters on a sweep visiting every aligned offset of the dump.
+
+    *image_lo* and *image_hi* are the caller's resolved kernel-image bounds.
+    Comparing against them directly is what keeps the first gate the cheapest
+    one, and it lets the masking that gate needs be shared with the alignment
+    test below instead of being applied twice to the same pointer.
     """
     raw_va = int(ptr.unpack_from(chunk, off)[0])
-    if not arch.is_kernel_image_va(raw_va):
-        return None
     struct_va = arch.mask_pointer(raw_va)
+    if not image_lo <= struct_va <= image_hi:
+        return None
     if struct_va % arch.pointer_size != 0:
         return None
     struct_phys = struct_va - delta
@@ -925,7 +1056,7 @@ def _decode_abs_tracepoint(
     except OutOfBoundsError:
         return None
     name_va = int(ptr.unpack(first_word)[0])
-    if not arch.is_kernel_image_va(name_va):
+    if not image_lo <= arch.mask_pointer(name_va) <= image_hi:
         return None
     return _TpSeed(entry_phys, struct_phys, name_va)
 

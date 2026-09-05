@@ -45,6 +45,7 @@ from pakunoda.recovery.module_list import (
     recover_modules_symbol,
     resolve_module_layout,
 )
+from tests.conftest import ARM64_FEDORA_40_MODULES_HEAD, image_va_floor
 
 
 def _install_layout(monkeypatch: pytest.MonkeyPatch, layout: _ModuleLayout) -> None:
@@ -209,23 +210,29 @@ def _recover(
 
 def _image_va(arch: ArchDefinition) -> int:
     """A VA comfortably inside the kernel-image window, where the head lives."""
-    return arch.kernel_image_va_floor + 0x1000
+    return image_va_floor(arch) + 0x1000
 
 
 def _module_va(arch: ArchDefinition) -> int:
     """A VA outside the image window, standing for vmalloc/module space.
 
     On both arches the image floor sits above the linear map, so an address
-    one span below the floor is a kernel VA that is not in the image -- exactly
-    the region every real ``module.list`` entry occupies.
+    one megabyte below the floor is a kernel VA that is not in the image --
+    exactly the region every real ``module.list`` entry occupies.  On arm64
+    the floor is now ``KIMAGE_VADDR`` rather than ``MODULES_VADDR``, so this
+    address lands 1 MiB inside module space proper instead of 1 MiB below it;
+    that is what the fixture always meant, and it is now literally true.
     """
-    return arch.kernel_image_va_floor - 0x10_0000
+    return image_va_floor(arch) - 0x10_0000
 
 
 def _ring_world(
     arch: ArchDefinition,
     layout: _ModuleLayout,
     module_count: int,
+    *,
+    head_va: int | None = None,
+    module_va_base: int | None = None,
 ) -> tuple[_FakeDump, _Translator, int]:
     """Build a closed module ring of *module_count* nodes through an image head.
 
@@ -233,14 +240,23 @@ def _ring_world(
     carved into the physical image (so the scan finds it) and mapped through
     the translator by its ``list`` VA (so the ring walk reads it); the ring
     closes through a head placed in the kernel-image window.
+
+    *head_va* and *module_va_base* default to the architecture's narrowest
+    modelled window, which is what a recovery with no release in hand sees.
+    A test that wants a different generation's window states both explicitly,
+    because moving the head without moving the modules would put them in the
+    same region and dissolve the discriminator the recovery turns on.
     """
-    head_va = _image_va(arch)
+    if head_va is None:
+        head_va = _image_va(arch)
+    if module_va_base is None:
+        module_va_base = _module_va(arch)
     ptr_size = arch.pointer_size
     builder = _ImageBuilder(arch, layout)
     translator = _Translator()
 
     module_bases = [0x2000 + i * 0x1000 for i in range(module_count)]
-    list_vas = [_module_va(arch) + i * 0x1000 for i in range(module_count)]
+    list_vas = [module_va_base + i * 0x1000 for i in range(module_count)]
 
     for i, (phys, list_va) in enumerate(zip(module_bases, list_vas, strict=True)):
         next_va = list_vas[(i + 1) % module_count] if i + 1 < module_count else head_va
@@ -302,7 +318,7 @@ class TestHappyPath:
         found, _ = _recover(dump, arch, translator)
 
         assert found == head_va
-        assert found >= arch.kernel_image_va_floor
+        assert found >= image_va_floor(arch)
         assert found not in translator.phys_of_va.values()
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
@@ -322,6 +338,80 @@ class TestHappyPath:
 
         assert found == head_va
         assert provenance == PROVENANCE
+
+
+#: The release whose generation of the arm64 image window this fixture uses.
+#: Any 6.8 release keys the same generation, so the ubuntu-24.04 string stands
+#: in for the fedora-40 kernel the address below was measured on.
+_POST_66_ARM64_RELEASE = "6.8.0-106-generic"
+
+# ``ARM64_FEDORA_40_MODULES_HEAD``, imported from ``tests.conftest``, is the
+# ``modules`` global head measured on fedora-40 6.8.5-301.fc40.aarch64.  A
+# post-6.6 arm64 kernel grows ``MODULES_VSIZE`` from 128 MiB to 2 GiB, which
+# carries ``KIMAGE_VADDR`` up with it, so this address sits 2 GiB above the base
+# the pre-6.7 generation derives and fell outside the old window entirely.  It
+# stays a recorded measurement rather than a computed one on purpose: a test
+# that recomputed it from the same table it is meant to police would prove
+# nothing.
+
+#: A VA inside arm64 module space under either generation, well clear of both
+#: the pre-6.7 window and the post-6.6 one, standing for where every real
+#: ``struct module`` allocation lives.
+_POST_66_ARM64_MODULE_BASE = 0xFFFF_8000_4000_0000
+
+
+class TestPost66Arm64Window:
+    """The release reaches the window, and a measured 6.8 head proves it.
+
+    This is the concrete defect the release threading fixes.  Before it, the
+    arm64 image window was pinned to the pre-6.7 generation at every release,
+    and the head measured on a real 6.8 kernel lands 2 GiB above that window's
+    top -- so ``_nominated_heads`` nominated nothing, the ring was never
+    walked, and the recovery refused an answer it had all the evidence for.
+    """
+
+    def test_a_measured_6_8_head_is_recovered_when_the_release_is_given(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With the release, the 6.8 window contains the measured head."""
+        arch = AArch64Arch()
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, head_va = _ring_world(
+            arch, _LAYOUT, module_count=3,
+            head_va=ARM64_FEDORA_40_MODULES_HEAD,
+            module_va_base=_POST_66_ARM64_MODULE_BASE,
+        )
+
+        found, provenance = _recover(
+            dump, arch, translator, version_hint=_POST_66_ARM64_RELEASE
+        )
+
+        assert found == head_va == ARM64_FEDORA_40_MODULES_HEAD
+        assert provenance == PROVENANCE
+
+    def test_the_same_head_is_refused_without_the_release(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without the release the narrowest window applies and excludes it.
+
+        The refusal names the carved candidates rather than a translation
+        failure: all three modules were found and read, and the head was
+        rejected only because no release said where the image is.  Refusing is
+        the right answer at that point -- an unstated generation must not be
+        allowed to admit an address the architecture cannot place.
+        """
+        arch = AArch64Arch()
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, _head_va = _ring_world(
+            arch, _LAYOUT, module_count=3,
+            head_va=ARM64_FEDORA_40_MODULES_HEAD,
+            module_va_base=_POST_66_ARM64_MODULE_BASE,
+        )
+
+        found, reason = _recover(dump, arch, translator)
+
+        assert found is None
+        assert reason == MODULE_LIST_RING_UNCONFIRMED_WARNING.format(3)
 
 
 class TestImageDelta:
@@ -506,9 +596,9 @@ def _two_ring_world(
     ptr_size = arch.pointer_size
     builder = _ImageBuilder(arch, layout)
     translator = _Translator()
-    heads = (arch.kernel_image_va_floor + 0x1000, arch.kernel_image_va_floor + 0x2000)
+    heads = (image_va_floor(arch) + 0x1000, image_va_floor(arch) + 0x2000)
     head_phys = (0x100, 0x200)
-    module_va_base = arch.kernel_image_va_floor - 0x10_0000
+    module_va_base = image_va_floor(arch) - 0x10_0000
 
     for ring, (head_va, hphys) in enumerate(zip(heads, head_phys, strict=True)):
         bases = [0x2000 + (ring * 3 + i) * 0x1000 for i in range(3)]

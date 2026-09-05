@@ -164,13 +164,19 @@ def deshift_and_report(
     the reading alone is exactly equivalent to the `kaslr_shift == 0 and ... is
     None` conjunction it replaces.
 
+    The release that chose the link base is spent twice, on purpose and from one
+    local: `resolve_kimage` uses it to pick the base these addresses are
+    expressed in, and the layout check uses it to pick the kernel-image window
+    they are then judged against. Reading it twice would let the two disagree,
+    and a window keyed on a different release than the base is a floor drawn for
+    a layout the addresses are not in.
+
     Anomalies are computed but deliberately not turned into warnings here. The
     caller decides, because one of the three paths runs a strictly stronger
     check further downstream and would otherwise report every anomaly twice.
     """
-    reading = arch.resolve_kimage(
-        symbols, kernel_version=_release_that_chose_the_base(kallsyms_metadata)
-    )
+    release = _release_that_chose_the_base(kallsyms_metadata)
+    reading = arch.resolve_kimage(symbols, kernel_version=release)
     shift = 0 if reading is None else reading.kaslr_shift
     frame, strategy, warnings = base_provenance(kallsyms_metadata, shift)
     if reading is None:
@@ -190,7 +196,9 @@ def deshift_and_report(
         base_frame=frame,
         base_strategy=strategy,
         warnings=warnings,
-        anomalies=find_layout_anomalies(deshifted, arch, classes=symbol_classes),
+        anomalies=find_layout_anomalies(
+            deshifted, arch, classes=symbol_classes, kernel_version=release
+        ),
         symbol_classes=symbol_classes,
     )
 

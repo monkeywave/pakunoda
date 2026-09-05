@@ -760,7 +760,7 @@ class TestComputeBannerVa:
         # `itr.phys + delta` did not equal `itr.va` and the banner VA landed
         # below x86_64's real image floor. It passed anyway because the floor
         # being compared against was the ARM64 literal 0xFFFF_8000_0000_0000,
-        # applied to every architecture. With `arch.kernel_image_va_floor` the
+        # applied to every architecture. With `arch.kernel_image_va_range()` the
         # fixture has to be internally consistent.
         delta = 0xFFFF_FFFF_8000_0000
         banner_phys = 0x100_5000

@@ -23,10 +23,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# The linear-map/kernel-image boundary is `ArchDefinition.kernel_image_va_floor`,
-# which differs per architecture (0xFFFF_8000_0000_0000 on AArch64 VA_BITS=48,
-# 0xFFFF_FFFF_8000_0000 on x86_64). It used to be a literal here, named for
-# ARM64 and applied to everything.
+# Where the kernel image sits is `ArchDefinition.kernel_image_va_range`, an
+# inclusive window that differs per architecture and, on AArch64, per address
+# width and kernel release. It used to be a literal here, named for ARM64 and
+# applied to everything, and then a bare floor on the architecture -- which was
+# still only half an answer, because a floor cannot exclude the module and
+# vmalloc space that sits above the image on every port.
 
 #: Largest plausible distance from ``_stext`` to ``init_task``, in bytes.
 #:
@@ -820,6 +822,9 @@ def compute_banner_va(
     init_task_result: InitTaskResult | None,
     arch: ArchDefinition | None,
     kaslr_shift: int,
+    *,
+    va_bits: int | None = None,
+    kernel_version: str | None = None,
 ) -> int:
     """Compute the linux_banner VA for the ISF symbol table.
 
@@ -827,13 +832,36 @@ def compute_banner_va(
     (dmesg log, /proc/version, modules).  Only the copy in the
     kernel image's ``.rodata`` has the correct VA.  We identify it
     by applying the kernel-image VA-to-PA delta from init_task and
-    checking that the result is in the kernel-image VA range
-    (>= 0xFFFF_8000_0000_0000 on ARM64 VA_BITS=48).
+    checking that the result falls inside the architecture's
+    kernel-image window.
+
+    *va_bits* and *kernel_version* are the two halves of the key that window is
+    drawn from: the address width selects the layout and the kernel release
+    selects the link-base generation within it, because the arm64 image base
+    moved 1.875 GiB upwards when ``MODULES_VSIZE`` grew between 6.5 and 6.6 --
+    the base moves by the growth, from 128 MiB to 2 GiB, not by the 2 GiB. A
+    caller that has either should pass it. The window replaced a bare floor
+    here, and the two fail in opposite directions -- a floor that is too low
+    fails open and merely admits a spurious copy from module or vmalloc space,
+    while a window drawn at the wrong width fails closed and admits nothing. A
+    39-bit arm64 kernel maps its image at ``0xffffffc0…``, which the 48-bit
+    default window misses by 127.75 TiB, so defaulting the width is not free.
+    With neither argument the architecture answers with the lowest of its
+    candidate windows -- lowest rather than narrowest, since the candidates are
+    equally wide and it is the union of them that is too wide to be useful --
+    and where it cannot state the window at all this function finds no
+    banner rather than accepting a copy it cannot place.
 
     Returns a de-shifted VA, or 0 if the VA cannot be determined.
     """
     if init_task_result is None or arch is None:
         return 0
+
+    # Resolved once, outside the loop: it is the same window for every candidate
+    # copy, and the loop runs over every banner hit in the dump.
+    image_window = arch.kernel_image_va_range(
+        va_bits=va_bits, kernel_version=kernel_version
+    )
 
     delta = init_task_result.va_to_pa_delta
     best_va = 0
@@ -848,7 +876,9 @@ def compute_banner_va(
             continue
         raw_va = sr.offset + delta
         masked = arch.mask_pointer(raw_va & ((1 << 64) - 1))
-        if masked < arch.kernel_image_va_floor:
+        if image_window is None or not (
+            image_window[0] <= masked <= image_window[1]
+        ):
             continue  # not in kernel image — spurious copy
         de_shifted = arch.mask_pointer(
             (masked - kaslr_shift) & ((1 << 64) - 1)

@@ -17,6 +17,12 @@ from pakunoda.arch.base import (
 from pakunoda.arch.detection import detect_android_gki, detect_arch_from_banner
 from pakunoda.arch.registry import _REGISTRY, get_arch, list_archs
 from pakunoda.arch.x86_64 import X86_64Arch
+from tests.conftest import (
+    ARM64_DEBIAN_12_END,
+    ARM64_FEDORA_40_MODULES_HEAD,
+    ARM64_LOWEST_MODULE_ALLOCATION,
+    image_va_floor,
+)
 
 #: One instance per distinct architecture, deduplicated from the registry's
 #: many aliases -- the same set `tests/unit/arch/test_deshift.py` sweeps.
@@ -116,17 +122,27 @@ class TestIsKernelImageVa:
         "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
     )
     def test_floor_is_inside_and_below_it_is_out(self, arch: ArchDefinition) -> None:
-        floor = arch.kernel_image_va_floor
-        assert arch.is_kernel_image_va(floor)
-        assert not arch.is_kernel_image_va(floor - 1)
+        low = image_va_floor(arch)
+        assert arch.is_kernel_image_va(low)
+        assert not arch.is_kernel_image_va(low - 1)
 
     @pytest.mark.parametrize(
         "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
     )
-    def test_the_span_is_a_half_open_upper_bound(self, arch: ArchDefinition) -> None:
-        top = arch.kernel_image_va_floor + arch.kernel_image_va_span
-        assert arch.is_kernel_image_va(top - 1)
-        assert not arch.is_kernel_image_va(top)
+    def test_the_upper_bound_is_inclusive(self, arch: ArchDefinition) -> None:
+        """The window's top address is *in* the window, one past it is not.
+
+        `kernel_image_va_range` replaced a floor and a half-open span with an
+        inclusive pair, matching `linear_map_va_range`. That convention change
+        is invisible to every caller except at exactly this one address, so it
+        is the address the test names: reverting the bound to a half-open one
+        makes `high` fall outside and this assertion fail.
+        """
+        window = arch.kernel_image_va_range()
+        assert window is not None
+        _low, high = window
+        assert arch.is_kernel_image_va(high)
+        assert not arch.is_kernel_image_va(high + 1)
 
     @pytest.mark.parametrize(
         "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
@@ -143,12 +159,13 @@ class TestIsKernelImageVa:
         this test rather than pass it silently. On a non-tagging arch the mask is
         the identity, so the planted value stays genuinely out of range.
         """
-        floor = arch.kernel_image_va_floor
-        span = arch.kernel_image_va_span
-        tagged = (floor & 0x00FF_FFFF_FFFF_FFFF) | (0x0F << 56)
-        raw_in_range = floor <= tagged < floor + span
+        window = arch.kernel_image_va_range()
+        assert window is not None
+        low, high = window
+        tagged = (low & 0x00FF_FFFF_FFFF_FFFF) | (0x0F << 56)
+        raw_in_range = low <= tagged <= high
         assert not raw_in_range  # the planted tag byte puts the raw value out of range
-        if arch.mask_pointer(tagged) == floor:
+        if arch.mask_pointer(tagged) == low:
             # tagging arch: the mask is load-bearing -- it recovers the floor
             assert arch.is_kernel_image_va(tagged)
         else:
@@ -159,11 +176,398 @@ class TestIsKernelImageVa:
         "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
     )
     def test_is_narrower_than_is_kernel_va(self, arch: ArchDefinition) -> None:
-        """Everything in the image window is a kernel VA, but not the reverse."""
-        floor = arch.kernel_image_va_floor
-        sample = floor + arch.kernel_image_va_span // 2
+        """Everything in the image window is a kernel VA, but not the reverse.
+
+        Both halves are asserted. The window's midpoint proves the inclusion;
+        the top of `kernel_va_range` proves the inclusion is *strict*, and it
+        has to, because a window that had silently widened to the whole kernel
+        VA range would satisfy the first half on every architecture. That top
+        address is outside the image window on all nine of them -- the image is
+        a bounded region inside a kernel address space that also holds the
+        linear map, vmalloc and module space.
+        """
+        window = arch.kernel_image_va_range()
+        assert window is not None
+        low, high = window
+        sample = (low + high) // 2
         assert arch.is_kernel_image_va(sample)
         assert arch.is_kernel_va(sample)
+
+        outside = arch.kernel_va_range[1]
+        assert arch.is_kernel_va(outside)
+        assert not arch.is_kernel_image_va(outside)
+
+
+class TestKernelImageVaRange:
+    """The image window as a `(va_bits, kernel_release)`-keyed pair of bounds.
+
+    The window used to be published as a bare floor and a bare span, neither of
+    which took a width or a release, so on arm64 it named the 48-bit pre-6.6
+    layout on every dump. This class pins what the replacement answers, and the
+    ground-truth cases below are what tie the numbers to measurement rather
+    than to the source agreeing with itself.
+    """
+
+    #: `_text`, `_end` and `modules` as `dwarf2json` recorded them in the three
+    #: ARM64 ground-truth profiles under `experiments/dumps/acquired/`. Two
+    #: cells are named rather than written out because sibling suites pin the
+    #: same two measurements; `tests/conftest` is where they are defined. The
+    #: release is the one the acquisition metadata detected in the guest, which
+    #: is not always the one the image id carries: debian-12's directory says
+    #: `6.1.0-28-arm64` while the running kernel was `6.1.0-44-cloud-arm64`.
+    #:
+    #: `modules` is the global `struct list_head` in `.data` -- a statically
+    #: linked address, and the one address `recovery.module_list`'s image-window
+    #: test has to admit while rejecting every ring member, which lives in a
+    #: module's own vmalloc allocation.
+    ARM64_GROUND_TRUTH = (
+        (
+            "debian-12_6.1.0-28-arm64",
+            "6.1.0-44-cloud-arm64",
+            0xFFFF_8000_0800_0000,  # _text
+            ARM64_DEBIAN_12_END,  # _end
+            0xFFFF_8000_098A_C610,  # modules
+        ),
+        (
+            "fedora-40_6.8.5-301.fc40.aarch64",
+            "6.8.5-301.fc40.aarch64",
+            0xFFFF_8000_8000_0000,
+            0xFFFF_8000_83B6_0000,
+            ARM64_FEDORA_40_MODULES_HEAD,
+        ),
+        (
+            "ubuntu-24.04-arm64_6.8.0-106-generic",
+            "6.8.0-106-generic",
+            0xFFFF_8000_8000_0000,
+            0xFFFF_8000_8398_0000,
+            0xFFFF_8000_8345_D530,
+        ),
+    )
+
+    #: The two post-6.6 rows above, whose `KIMAGE_VADDR` moved 0x78000000 up
+    #: when `MODULES_VSIZE` grew from SZ_128M to SZ_2G. Named separately
+    #: because they are the ones the release has to be supplied for.
+    ARM64_POST_6_6_GROUND_TRUTH = ARM64_GROUND_TRUTH[1:]
+
+    #: A release inside `_MODULES_VSIZE_GROWTH_WINDOW` -- the corpus dates the
+    #: growth only to the 6.5-6.6 era, so 6.5 admits both generations and
+    #: decides nothing.
+    AMBIGUOUS_ARM64_RELEASE = "6.5.0-41-generic"
+
+    #: The 48-bit post-6.6 link base, and therefore the lowest address the
+    #: *union* of the two ambiguous candidate windows would contain that the
+    #: narrower answer must not.
+    ARM64_POST_6_6_BASE = 0xFFFF_8000_8000_0000
+
+    @pytest.mark.parametrize(
+        ("arch", "kwargs", "expected"),
+        [
+            (
+                AArch64Arch(),
+                {},
+                (0xFFFF_8000_0800_0000, 0xFFFF_8000_0FFF_FFFF),
+            ),
+            (
+                AArch64Arch(),
+                {"va_bits": 48, "kernel_version": "6.1.0-44-cloud-arm64"},
+                (0xFFFF_8000_0800_0000, 0xFFFF_8000_0FFF_FFFF),
+            ),
+            (
+                AArch64Arch(),
+                {"va_bits": 48, "kernel_version": "6.8.0-106-generic"},
+                (0xFFFF_8000_8000_0000, 0xFFFF_8000_87FF_FFFF),
+            ),
+            (
+                AArch64Arch(),
+                {"va_bits": 48, "kernel_version": "6.5.0-41-generic"},
+                (0xFFFF_8000_0800_0000, 0xFFFF_8000_0FFF_FFFF),
+            ),
+            (
+                AArch64Arch(),
+                {"va_bits": 39},
+                (0xFFFF_FFC0_0800_0000, 0xFFFF_FFC0_0FFF_FFFF),
+            ),
+            (
+                AArch64Arch(),
+                {
+                    "va_bits": 39,
+                    "kernel_version": (
+                        "6.1.134-android14-11-g66e758f7d0c0-ab13748739"
+                    ),
+                },
+                (0xFFFF_FFC0_0800_0000, 0xFFFF_FFC0_0FFF_FFFF),
+            ),
+            (
+                AArch64Arch(),
+                {"va_bits": 39, "kernel_version": "6.8.0"},
+                (0xFFFF_FFC0_8000_0000, 0xFFFF_FFC0_87FF_FFFF),
+            ),
+            (AArch64Arch(), {"va_bits": 52}, None),
+            (
+                AArch64Arch(),
+                {"image_base": 0xFFFF_8000_0800_0000},
+                (0xFFFF_8000_0800_0000, 0xFFFF_8000_0FFF_FFFF),
+            ),
+            (
+                X86_64Arch(),
+                {},
+                (0xFFFF_FFFF_8000_0000, 0xFFFF_FFFF_BFFF_FFFF),
+            ),
+            (
+                X86_64Arch(),
+                {"va_bits": 48},
+                (0xFFFF_FFFF_8000_0000, 0xFFFF_FFFF_BFFF_FFFF),
+            ),
+            (
+                X86_64Arch(),
+                {"va_bits": 57},
+                (0xFFFF_FFFF_8000_0000, 0xFFFF_FFFF_BFFF_FFFF),
+            ),
+        ],
+        ids=[
+            "aarch64-silent",
+            "aarch64-48-pre-6.6",
+            "aarch64-48-post-6.6",
+            "aarch64-48-ambiguous",
+            "aarch64-39-silent",
+            "aarch64-39-android-gki",
+            "aarch64-39-post-6.6",
+            "aarch64-52-unmodelled",
+            "aarch64-measured-image-base",
+            "x86_64-silent",
+            "x86_64-48",
+            "x86_64-57-la57",
+        ],
+    )
+    def test_the_window_each_key_answers_with(
+        self,
+        arch: ArchDefinition,
+        kwargs: dict[str, object],
+        expected: tuple[int, int] | None,
+    ) -> None:
+        """Every `(width, release)` combination this codebase models, as literals.
+
+        Written out rather than re-derived from `_KIMAGE_CANDIDATES` and
+        `_AARCH64_IMAGE_REACH`, so a change to either constant is a visible
+        diff here instead of a table that silently agrees with itself. Both
+        bounds are pinned: the reach is what separates the kernel image from
+        the vmalloc region it is embedded in, and it has no other statement.
+
+        x86_64 is here to pin that it did *not* move. LA57 relocates
+        `PAGE_OFFSET`, the vmalloc base and `vmemmap`, but not
+        `__START_KERNEL_map`, so the x86_64 window is correct at every width
+        and answering it from the inherited default must stay byte-identical.
+        """
+        assert arch.kernel_image_va_range(**kwargs) == expected  # type: ignore[arg-type]
+
+    def test_the_derived_window_equals_the_measured_one(self) -> None:
+        """A decisive release derives exactly the base a dump would publish.
+
+        On arm64 `KIMAGE_VADDR == MODULES_END`, so the upper bound of
+        vmcoreinfo's `modules_range` *is* the image base, and `image_base`
+        carries it. These are the two paths a caller can reach the window
+        through -- one measured out of the dump, one derived from the release
+        -- and they must not drift apart: if they did, whether an address
+        classifies as image would depend on which note the dump happened to
+        carry rather than on where the kernel was linked.
+        """
+        arch = AArch64Arch()
+        derived = arch.kernel_image_va_range(
+            va_bits=48, kernel_version="6.1.0-44-cloud-arm64"
+        )
+        measured = arch.kernel_image_va_range(image_base=0xFFFF_8000_0800_0000)
+        assert derived == measured
+
+        derived_post_6_6 = arch.kernel_image_va_range(
+            va_bits=48, kernel_version="6.8.0-106-generic"
+        )
+        measured_post_6_6 = arch.kernel_image_va_range(
+            image_base=self.ARM64_POST_6_6_BASE
+        )
+        assert derived_post_6_6 == measured_post_6_6
+
+    @pytest.mark.parametrize(
+        ("release", "text", "end", "modules"),
+        [row[1:] for row in ARM64_GROUND_TRUTH],
+        ids=[row[0] for row in ARM64_GROUND_TRUTH],
+    )
+    def test_the_window_admits_every_measured_static_arm64_address(
+        self, release: str, text: int, end: int, modules: int
+    ) -> None:
+        """`_text`, `_end` and `modules` from three ground-truth ARM64 profiles.
+
+        These are the addresses `dwarf2json` recorded, not addresses this
+        codebase computed, which is what makes the assertion evidence rather
+        than a restatement. All three are statically linked and all three must
+        be inside the window; `modules` matters most, because
+        `recovery.module_list` uses membership of this window as its only
+        discriminator between the global list head in `.data` and the ring
+        members that live in module vmalloc allocations. It sits 24.7, 46.1 and
+        52.4 MiB above `KIMAGE_VADDR` on the three kernels, which is what pins
+        the reach to a measurement instead of to a round number.
+
+        `_text` is additionally the window's own low bound: arm64 links the
+        image at `KIMAGE_VADDR`, and none of these three guests randomised
+        (QEMU direct boot with no EFI RNG offers no entropy source).
+        """
+        arch = AArch64Arch()
+        window = arch.kernel_image_va_range(va_bits=48, kernel_version=release)
+        assert window is not None
+        assert window[0] == text
+        for address in (text, end, modules):
+            assert arch.is_kernel_image_va(
+                address, va_bits=48, kernel_version=release
+            )
+
+    @pytest.mark.parametrize(
+        ("release", "modules"),
+        [(row[1], row[4]) for row in ARM64_POST_6_6_GROUND_TRUTH],
+        ids=[row[0] for row in ARM64_POST_6_6_GROUND_TRUTH],
+    )
+    def test_a_post_6_6_module_head_is_lost_without_the_release(
+        self, release: str, modules: int
+    ) -> None:
+        """The defect the release parameter exists to fix, stated as an address.
+
+        Asked without a release the window is the pre-6.6 one, and both
+        post-6.6 `modules` heads sit roughly 2 GiB above it -- so the predicate
+        that is supposed to single out the global list head rejected it, on two
+        of the four ARM64 corpus rows. The same address with the release
+        supplied is admitted. A window that answered the same way either way
+        would fail the second half of this test.
+        """
+        arch = AArch64Arch()
+        assert not arch.is_kernel_image_va(modules, va_bits=48)
+        assert arch.is_kernel_image_va(modules, va_bits=48, kernel_version=release)
+
+    def test_the_window_admits_every_measured_end_and_no_module_allocation(
+        self,
+    ) -> None:
+        """The window clears every measured `_end` and no measured module.
+
+        Two-sided, because being wrong in either direction costs something
+        real: too short and a genuine image address stops translating, too long
+        and a vmalloc address takes the image delta and gets a confidently
+        wrong physical answer. The highest measured `_end` is 59.4 MiB above
+        its `KIMAGE_VADDR` (fedora-40), and the lowest real `struct module`
+        allocation measured on debian-12 is 385.5 MiB above its own. Any reach
+        strictly between those two is defensible; 128 MiB is the one chosen,
+        and this asserts it stays inside the bracket rather than restating it.
+        """
+        arch = AArch64Arch()
+        for _image_id, release, _text, end, _modules in self.ARM64_GROUND_TRUTH:
+            assert arch.is_kernel_image_va(
+                end, va_bits=48, kernel_version=release
+            )
+        assert not arch.is_kernel_image_va(
+            ARM64_LOWEST_MODULE_ALLOCATION,
+            va_bits=48,
+            kernel_version="6.1.0-44-cloud-arm64",
+        )
+
+    def test_an_ambiguous_release_takes_the_narrowest_window_not_the_union(
+        self,
+    ) -> None:
+        """6.5 admits both generations, and the answer is the lower one alone.
+
+        Checking only the returned tuple cannot tell "narrowest" from "union",
+        because the union's low bound *is* the narrow window's low bound. So
+        this asks about an address the two answers disagree on: the post-6.6
+        link base, which the union would contain and the narrow window must
+        not. That address is a real base rather than a contrived one -- the
+        decisive post-6.6 release places its own window's floor exactly there
+        -- so rejecting it is a deliberate narrowing and not an accident of
+        arithmetic.
+        """
+        arch = AArch64Arch()
+        ambiguous = arch.kernel_image_va_range(
+            va_bits=48, kernel_version=self.AMBIGUOUS_ARM64_RELEASE
+        )
+        decisive = arch.kernel_image_va_range(
+            va_bits=48, kernel_version="6.8.0-106-generic"
+        )
+        assert ambiguous is not None and decisive is not None
+        assert decisive[0] == self.ARM64_POST_6_6_BASE
+        assert ambiguous[1] < self.ARM64_POST_6_6_BASE
+        assert not arch.is_kernel_image_va(
+            self.ARM64_POST_6_6_BASE,
+            va_bits=48,
+            kernel_version=self.AMBIGUOUS_ARM64_RELEASE,
+        )
+
+    @pytest.mark.parametrize("va_bits", [36, 42, 47, 52])
+    def test_an_unstateable_window_refuses_rather_than_falling_through(
+        self, va_bits: int
+    ) -> None:
+        """No window means no image address, not "the default window".
+
+        A width with no `KIMAGE_VADDR` candidate answers None, and
+        `is_kernel_image_va` must turn that into False for *every* address --
+        including ones a modelled width would accept. Returning True there
+        would be the fall-through `Capability.KERNEL_IMAGE_WINDOW` exists to
+        prevent: an address the architecture cannot place would be accepted and
+        then handed the image delta.
+        """
+        arch = AArch64Arch()
+        assert arch.kernel_image_va_range(va_bits=va_bits) is None
+        for address in (0xFFFF_8000_0800_0000, self.ARM64_POST_6_6_BASE, 0):
+            assert not arch.is_kernel_image_va(address, va_bits=va_bits)
+
+    @pytest.mark.parametrize("va_bits", [36, 42, 47, 52])
+    def test_an_unstateable_window_is_reported_as_a_capability_gap(
+        self, va_bits: int
+    ) -> None:
+        """A decline the operator can read, rather than a silent False."""
+        assert (
+            Capability.KERNEL_IMAGE_WINDOW
+            in AArch64Arch().capability_gaps(va_bits=va_bits)
+        )
+
+    @pytest.mark.parametrize("va_bits", [None, 39, 48])
+    def test_a_modelled_aarch64_width_reports_no_image_window_gap(
+        self, va_bits: int | None
+    ) -> None:
+        """Both modelled widths state a window, and silence takes the default.
+
+        An unstated *release* is deliberately not a gap either: it is answered
+        with the narrowest window the candidates admit, which is a real window
+        and a usable one, and `capability_gaps` accordingly has nowhere to put
+        a release.
+        """
+        assert (
+            Capability.KERNEL_IMAGE_WINDOW
+            not in AArch64Arch().capability_gaps(va_bits=va_bits)
+        )
+
+    @pytest.mark.parametrize("va_bits", [None, 48, 57])
+    def test_x86_64_never_reports_an_image_window_gap(
+        self, va_bits: int | None
+    ) -> None:
+        """x86_64 inherits the window and its text range is the image exactly.
+
+        Deliberately including 57: LA57 costs x86_64 its
+        `default_linear_map_base`, and it would be easy to assume it costs the
+        image window too. It does not -- `__START_KERNEL_map` is the same
+        address under both paging modes -- so a `KERNEL_IMAGE_WINDOW` gap
+        appearing here would be an over-report, not a stricter answer.
+        """
+        assert (
+            Capability.KERNEL_IMAGE_WINDOW
+            not in X86_64Arch().capability_gaps(va_bits=va_bits)
+        )
+
+    def test_the_new_gap_renders_as_operator_prose(self) -> None:
+        """`describe_capability_gaps` subscripts `CAPABILITY_GAP_PROSE` unguarded.
+
+        A capability added to the enum without a prose entry is a `KeyError` on
+        the verdict path, and mypy cannot see it because the mapping is typed by
+        the enum rather than by its members. This is the tripwire.
+        """
+        from pakunoda.arch.base import describe_capability_gaps
+
+        rendered = describe_capability_gaps({Capability.KERNEL_IMAGE_WINDOW})
+        assert len(rendered) == 1
+        assert "kernel-image window" in rendered[0]
 
 
 class TestAArch64Arch:
@@ -679,18 +1083,31 @@ class TestLinearMapIsWidthAware:
     def test_aarch64_reports_no_capability_gaps_at_a_modelled_width(
         self, va_bits: int | None
     ) -> None:
-        """Both modelled widths answer all three questions, so the set is empty.
+        """Both modelled widths answer all four questions, so the set is empty.
 
         Deliberately unlike x86_64, which has a window but no trustworthy base
         at 57 and therefore reports `LINEAR_MAP_BASE` there. arm64 never
         randomises `PAGE_OFFSET` -- it randomises `memstart_addr`, the physical
         start -- so the same formula that licenses the 48-bit base licenses the
         39-bit one.
+
+        The 39-bit case is the one that had to *stay* green when the image
+        window became width-aware. A width-blind window would have made 39 an
+        unanswerable question rather than a differently-answered one, and an
+        unstated kernel release is likewise not a gap: it is answered with the
+        narrowest window the candidates admit.
         """
         assert AArch64Arch().capability_gaps(va_bits=va_bits) == frozenset()
 
     def test_an_unmodelled_aarch64_width_reports_every_gap(self) -> None:
-        """A declared gap is the correct answer; a guessed base is not."""
+        """A declared gap is the correct answer; a guessed base is not.
+
+        Four members, not three: `KERNEL_IMAGE_WINDOW` joined the enum when the
+        image window became width-aware, and at a width with no `KIMAGE_VADDR`
+        candidate there is no window to state either. The set is written out
+        rather than compared against `frozenset(Capability)` so that adding a
+        fifth capability is a visible diff here instead of a silent pass.
+        """
         assert AArch64Arch().capability_gaps(
             va_bits=self.AARCH64_UNMODELLED_VA_BITS
         ) == frozenset(
@@ -698,6 +1115,7 @@ class TestLinearMapIsWidthAware:
                 Capability.PAGE_TABLE_WALK,
                 Capability.LINEAR_MAP_WINDOW,
                 Capability.LINEAR_MAP_BASE,
+                Capability.KERNEL_IMAGE_WINDOW,
             }
         )
 

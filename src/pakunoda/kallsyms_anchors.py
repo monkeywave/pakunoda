@@ -143,12 +143,23 @@ class AnchorResolution:
 def _image_window(
     symbols: Mapping[str, int], arch: ArchDefinition
 ) -> tuple[int, int] | None:
-    """``[_stext, _end)`` as kallsyms reports it, or None when it does not.
+    """The image window ``_stext .. _end - 1`` as kallsyms reports it, or None.
 
     Every kallsyms table is emitted into ``.rodata``, which lies between these
     two, so this is the tightest containment test available without a profile.
     `symbol_span` decides whether the pair is usable at all -- it is the shared
     statement of "both names present and ``_end`` after ``_stext``".
+
+    **The returned bounds are inclusive**, because that is the convention
+    `VirtualTranslator.image_va_range` publishes and this window is written
+    straight into that field: `VirtualTranslator.regime` tests it as
+    ``start <= va <= end``. The kernel's own pair is half-open -- ``_end`` is
+    one past the last byte of the image -- so the last address *in* the image
+    is ``_end - 1``, and that is what the second bound carries. Returning
+    ``_end`` itself would classify the first address after the image as IMAGE
+    and hand it the image delta. The subtraction cannot underflow: `symbol_span`
+    already refuses a pair whose ``_end`` does not come strictly after
+    ``_stext``, so the span it returns is at least one.
 
     A ``_stext`` that is not a kernel address describes no window, and None
     hands the question to the architecture's own image range rather than to a
@@ -158,7 +169,7 @@ def _image_window(
     span = symbol_span(symbols, "_stext", "_end")
     if start is None or span is None or not arch.is_kernel_va(start):
         return None
-    return start, start + span
+    return start, start + span - 1
 
 
 def _image_translator(

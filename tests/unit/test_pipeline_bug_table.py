@@ -92,6 +92,7 @@ def _carve(
     *,
     ksymtab: KsymtabFacts | None = _KSYMTAB_WITH_DELTA,
     has_consumer: bool = True,
+    kernel_version: str = "4.9.0",
 ) -> PipelineResult:
     """Drive `_carve_bug_table` with `carve_bug_table` patched to *carve*.
 
@@ -103,13 +104,15 @@ def _carve(
     what `TestDeltaPlumbing` pins. *has_consumer*
     stands in for `_BUG_TABLE_FINGERPRINT_HAS_CONSUMER` and defaults to True --
     the tree's own value is False today, and every case here but the gate's own
-    tests describes what the carve does once a consumer lands.
+    tests describes what the carve does once a consumer lands. *kernel_version*
+    is the release the result carries, which the wiring forwards to the carve
+    as ``version_hint``.
     """
     monkeypatch.setattr(
         "pakunoda.pipeline._BUG_TABLE_FINGERPRINT_HAS_CONSUMER", has_consumer
     )
     monkeypatch.setattr("pakunoda.pipeline.carve_bug_table", carve)
-    result = PipelineResult(kernel_version="4.9.0")
+    result = PipelineResult(kernel_version=kernel_version)
     result.ksymtab = ksymtab
     Pipeline._carve_bug_table(result, MagicMock(name="dump"), _ARCH, _CONFIG)
     return result
@@ -280,6 +283,48 @@ class TestDeltaPlumbing:
         assert seen["va_pa_delta"] is None
         assert result.bug_table is facts
         assert BUG_TABLE_KEY in result.metadata
+
+
+class TestVersionHintPlumbing:
+    """The carve receives the recovered release, and "" arrives as None.
+
+    `carve_bug_table` takes a `version_hint` so it can prefer the ``bug_entry``
+    layout that release used. The pipeline passes ``result.kernel_version or
+    None``, and both halves of that expression matter: the release must reach
+    the carve at all, and an *empty* release -- the state a run that never
+    identified a kernel is left in -- must arrive as None, "unstated", rather
+    than as ``""``, a release that matches nothing. Deleting the argument
+    outright used to fail no test, because the carve stubs swallow ``**kwargs``.
+    """
+
+    @staticmethod
+    def _capturing_carve() -> tuple[dict[str, Any], Any]:
+        """A declining carve stub that records the keyword arguments given."""
+        seen: dict[str, Any] = {}
+
+        def _stub(*a: Any, **k: Any) -> Any:
+            seen.update(k)
+            return None, "no table"
+
+        return seen, _stub
+
+    def test_the_recovered_release_is_passed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen, carve = self._capturing_carve()
+
+        _carve(monkeypatch, carve, kernel_version="5.15.0")
+
+        assert seen["version_hint"] == "5.15.0"
+
+    def test_an_empty_release_arrives_as_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen, carve = self._capturing_carve()
+
+        _carve(monkeypatch, carve, kernel_version="")
+
+        assert seen["version_hint"] is None
 
 
 class TestCarveErrorIsCaught:

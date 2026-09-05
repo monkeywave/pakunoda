@@ -1865,6 +1865,7 @@ class Pipeline:
                         # published no width -- which on an Android GKI kernel
                         # is every dump, since it writes no note at all.
                         inferred_va_bits=inferred_va_bits(result.metadata),
+                        kernel_version=result.kernel_version or None,
                     )
                     result.warnings.extend(synthesis_warnings)
                     result.metadata[SYNTHESIZED_SYMBOLS_KEY] = dict(data_syms)
@@ -1927,6 +1928,17 @@ class Pipeline:
                 banner_va = compute_banner_va(
                     result.scan_results, result.banner_bytes,
                     init_task_result, arch, kaslr_shift,
+                    # The width is not optional here. The floor test this
+                    # function used to apply became a full window test, which
+                    # fails closed where the old one failed open: without a
+                    # width a 39-bit ARM64 kernel is measured against the
+                    # 48-bit window, every banner copy lands outside it, and
+                    # the function returns address 0 -- the exact value the
+                    # block above exists to avoid. The release is the
+                    # generation half of the same key, and picks between the
+                    # 128 MiB and 2 GiB module regions that move the window.
+                    va_bits=inferred_va_bits(result.metadata),
+                    kernel_version=result.kernel_version or None,
                 )
                 symbols["linux_banner"] = banner_va
 
@@ -2497,7 +2509,10 @@ class Pipeline:
 
         t0 = time.monotonic()
         try:
-            facts, reason = carve_ksymtab(dump, arch, config, va_pa_delta=None)
+            facts, reason = carve_ksymtab(
+                dump, arch, config, va_pa_delta=None,
+                version_hint=result.kernel_version or None,
+            )
         except PakunodaError as exc:
             result.warnings.append(f"__ksymtab carve failed: {exc}")
             logger.warning("__ksymtab carve failed: %s", exc)
@@ -2580,7 +2595,8 @@ class Pipeline:
             return
         try:
             facts, reason = carve_tracepoint_anchors(
-                dump, arch, config, va_pa_delta=delta
+                dump, arch, config, va_pa_delta=delta,
+                version_hint=result.kernel_version or None,
             )
         except PakunodaError as exc:
             result.warnings.append(f"__tracepoints_ptrs carve failed: {exc}")
@@ -2691,7 +2707,10 @@ class Pipeline:
             return
         delta = _ksymtab_va_pa_delta(result)
         try:
-            facts, reason = carve_bug_table(dump, arch, config, va_pa_delta=delta)
+            facts, reason = carve_bug_table(
+                dump, arch, config, va_pa_delta=delta,
+                version_hint=result.kernel_version or None,
+            )
         except PakunodaError as exc:
             result.warnings.append(f"__bug_table carve failed: {exc}")
             logger.warning("__bug_table carve failed: %s", exc)
@@ -2938,6 +2957,7 @@ class Pipeline:
             arch,
             classes=classes,
             physical_ranges=tuple(dump.format.physical_ranges()),
+            kernel_version=result.kernel_version or None,
         )
         for warning in format_anomaly_warnings(
             tuple(a for a in anomalies if a.symbol not in already_reported)

@@ -41,6 +41,48 @@ _VA_BITS_MIN_48 = 48
 _MODULES_VSIZE_128M = 128 * 1024 * 1024
 _MODULES_VSIZE_2G = 2 * 1024 * 1024 * 1024
 
+#: How far above `KIMAGE_VADDR` the kernel image itself reaches.
+#:
+#: The window this replaces was 256 MiB wide and measured from `MODULES_VADDR`,
+#: which fused two quantities into one number that could not tell them apart:
+#: 128 MiB of `MODULES_VSIZE` and 128 MiB of image reach. Separating them is
+#: what lets the window follow the link base when `MODULES_VSIZE` grows from
+#: SZ_128M to SZ_2G, because `KIMAGE_VADDR == MODULES_END` moves with it while
+#: the image's own extent does not.
+#:
+#: Measured rather than chosen for roundness, and bracketed from both sides.
+#: The lower bound is the largest image actually observed: `_end` sits
+#: **26.6 MiB** above `KIMAGE_VADDR` on `debian-12_6.1.0-28-arm64`, **57.5 MiB**
+#: on `ubuntu-24.04-arm64_6.8.0-106-generic` and **59.4 MiB** on
+#: `fedora-40_6.8.5-301.fc40.aarch64`, so a reach below 59.4 MiB would already
+#: cut a measured kernel in half. The upper bound is the lowest real
+#: `struct module` allocation, 0xffff8000201800c8 on debian-12, **385.5 MiB**
+#: above that kernel's own base. 128 MiB clears every measured image with a
+#: 68.6 MiB margin and still leaves that allocation unmistakably outside.
+#:
+#: Note which base each figure is measured from: the three `_end` readings are
+#: each above *their own* `KIMAGE_VADDR`, which differs by 1.875 GiB between the
+#: two generations. That is the whole point of measuring the reach from the link
+#: base rather than from `MODULES_VADDR` -- against `MODULES_VADDR` the same
+#: three images would read 154.6, 2105.5 and 2107.4 MiB and would look like
+#: evidence for three different constants.
+#:
+#: It is a stopgap, and being wrong in either direction is a real risk: too low
+#: and image addresses stop translating, too high and a vmalloc address takes
+#: the image delta and gets a confidently wrong answer. `_end` would settle it
+#: exactly but is a data symbol, absent under `CONFIG_KALLSYMS_ALL=n` -- on the
+#: one dump that needs this, the highest recovered text symbol sits *below*
+#: both `modules` and `module_kset`, so it cannot serve as a ceiling either.
+#:
+#: **Still a stopgap after the page-table walker landed.** `core.pagetable`
+#: made the vmalloc regime *answerable*, which lowers the cost of drawing this
+#: line in the wrong place -- a misclassified vmalloc address is now walked
+#: rather than mistranslated -- but `translate` still consults `regime()`
+#: first, and `regime()` still needs this reach to tell image from vmalloc.
+#: Retiring it means walking every kernel VA and treating the arithmetic as a
+#: fast path only, which is a design change nothing has needed yet.
+_AARCH64_IMAGE_REACH = 128 * 1024 * 1024
+
 
 def _page_end(va_bits_min: int) -> int:
     """`_PAGE_END(v) = -(1 << (v - 1))`, as an unsigned 64-bit address."""
@@ -394,52 +436,87 @@ class AArch64Arch(ArchDefinition):
             leaf_required_bits=0b10,
         )
 
-    @property
-    def kernel_image_va_floor(self) -> int:
-        """Floor of module and kernel-image space for VA_BITS=48.
+    def kernel_image_va_range(
+        self,
+        *,
+        va_bits: int | None = None,
+        kernel_version: str | None = None,
+        image_base: int | None = None,
+    ) -> tuple[int, int] | None:
+        """`KIMAGE_VADDR` and one reach above it, for a width this file models.
 
-        The inherited default would be `kernel_text_vaddr_range[0]`, but that
-        range is deliberately drawn wide enough to include the linear map
-        (PAGE_OFFSET = 0xFFFF_0000_0000_0000) so that pointer-following accepts
-        heap pointers. A *statically linked* symbol cannot be there: it lives at
-        or above MODULES_VADDR = _PAGE_END(48) = 0xFFFF_8000_0000_0000. Using the
-        wide floor let a slab-allocated `mm_struct` be emitted as `init_mm`.
+        The inherited default derives both bounds from
+        `kernel_text_vaddr_range`, and that range is deliberately drawn wide
+        enough to include the linear map (`PAGE_OFFSET =
+        0xFFFF_0000_0000_0000`) so that pointer-following accepts heap
+        pointers. Inheriting it would swallow the whole 128 TiB vmalloc region,
+        and it once let a slab-allocated `mm_struct` be emitted as `init_mm`. A
+        real bound is needed at the top for the mirror-image reason:
+        `KIMAGE_VADDR == MODULES_END == VMALLOC_START`, so the kernel image sits
+        *inside* what vmcoreinfo calls vmalloc and no published constant
+        separates the two.
+
+        **The floor is `KIMAGE_VADDR`, not `MODULES_VADDR`**, which is where the
+        window used to start, and the difference between them is
+        `MODULES_VSIZE`. Not one consumer of `is_kernel_image_va` wants a module
+        address to count as image, and one of them --
+        `recovery.module_list`'s image-window test -- uses the exclusion of
+        module space as its only discriminator: every `module.list` entry lives
+        in a module's own vmalloc allocation, and the single ring member inside
+        the image window is the global list head in `.data`. Keeping the floor
+        at `MODULES_VADDR` while raising the top far enough to clear a post-6.6
+        image would make the window 2 GiB wide and 94 % module space, destroying
+        that discriminator. `core.translate` documents the same failure from the
+        other end: a window whose floor sits below `KIMAGE_VADDR` admits real
+        module addresses, which then read as IMAGE and take the image delta to a
+        confidently wrong physical address. Raising the floor closes that gap
+        instead of widening it.
+
+        The base is read out of `_KIMAGE_CANDIDATES` rather than written as a
+        literal, so this file states the four `(VA_BITS_MIN, MODULES_VSIZE)`
+        bases exactly once. *va_bits* picks the width; *kernel_version* picks
+        the module-space generation, through the same `_candidates_for_release`
+        gate `resolve_kimage` uses. A width this file does not model leaves no
+        candidates and answers None -- the same decline `linear_map_va_range`
+        gives at the same widths, and what makes `capability_gaps` report
+        `Capability.KERNEL_IMAGE_WINDOW` there.
+
+        **Silence and ambiguity take the lowest base, never the union.** A
+        release that is absent, unparseable, or inside
+        `_MODULES_VSIZE_GROWTH_WINDOW` admits both generations at the chosen
+        width, and the two windows are disjoint -- 0x78000000 apart -- so no
+        single pair of bounds can express both. Lowest, not narrowest: both
+        candidates carry `_AARCH64_IMAGE_REACH` and are therefore exactly as
+        wide as each other, and what the argument below rests on is that either
+        one is narrower than the union that spans them. Three reasons to answer
+        with the lowest rather than to decline. It is necessarily a subset of
+        what the old 256 MiB window admitted, so it cannot newly accept an
+        address today's code rejects. It matches the smallest-wins tie-break
+        this file already applies in `_smallest_plausible_reading`. And
+        declining would turn every caller that cannot supply a release into a
+        refusal, which is a regression rather than a fail-closed improvement,
+        because a single candidate window is already the fail-closed answer
+        here. `ArchDefinition.capability_gaps` records what that costs: on a
+        post-6.6 image the release-free window sits wholly inside module space,
+        so it refuses a real image address and accepts a module one.
+
+        *image_base* short-circuits all of that with a measurement. On arm64
+        `KIMAGE_VADDR == MODULES_END`, so the upper bound of vmcoreinfo's
+        published `modules_range` *is* this base, and a dump that states it
+        needs no release to be guessed at.
         """
-        return 0xFFFF_8000_0000_0000
-
-    @property
-    def kernel_image_va_span(self) -> int:
-        """256 MB above the kernel-image floor.
-
-        The inherited default is the width of `kernel_text_vaddr_range`, which
-        on AArch64 is drawn to span every kernel mapping and would swallow the
-        whole 128 TB vmalloc region. A real bound is needed because
-        `KIMAGE_VADDR == MODULES_END == VMALLOC_START`: the image sits *inside*
-        what vmcoreinfo calls vmalloc, so no published constant separates them.
-
-        The value is bracketed by measurement rather than chosen for roundness.
-        On `debian-12_6.1.0-28-arm64`, `_end` is `0xffff8000_09aa0000`, which is
-        **155 MB** above this floor, while the lowest real `struct module`
-        allocation on the same kernel sits at `0xffff8000_201800c8` -- **538 MB**
-        above it. 256 MB clears the image with a 100 MB margin and still leaves
-        the module region unmistakably outside.
-
-        It is a stopgap, and being wrong in either direction is a real risk: too
-        low and image addresses stop translating, too high and a vmalloc address
-        gets the image delta and a confidently wrong answer. `_end` would settle
-        it exactly but is a data symbol, absent under `CONFIG_KALLSYMS_ALL=n`.
-
-        **Still a stopgap after the page-table walker landed.** An earlier draft
-        of this docstring said the walker "removes the need for the guess
-        entirely"; that is not what happened. `core.pagetable` made the vmalloc
-        regime *answerable*, which lowers the cost of drawing this line in the
-        wrong place -- a misclassified vmalloc address is now walked rather than
-        mistranslated -- but `translate` still consults `regime()` first, and
-        `regime()` still needs this span to tell image from vmalloc. Retiring it
-        means walking every kernel VA and treating the arithmetic as a fast path
-        only, which is a design change nothing has needed yet.
-        """
-        return 256 * 1024 * 1024
+        if image_base is not None:
+            return (image_base, image_base + _AARCH64_IMAGE_REACH - 1)
+        width = _modelled_width(va_bits)
+        bases = [
+            candidate.kimage_vaddr
+            for candidate in self._candidates_for_release(kernel_version)
+            if candidate.va_bits_min == width
+        ]
+        if not bases:
+            return None
+        base = min(bases)
+        return (base, base + _AARCH64_IMAGE_REACH - 1)
 
     def linear_map_va_range(
         self, *, va_bits: int | None = None
