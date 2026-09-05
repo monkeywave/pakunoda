@@ -191,10 +191,16 @@ class KimageCandidate:
 
         The ceiling is an upper bound and deliberately has no lower companion,
         even though the kernel's own randomiser never emits an offset below
-        `BIT(VA_BITS_MIN - 3)`. A kernel booted without an entropy source --
-        QEMU direct boot with no EFI RNG and no DT `kaslr-seed`, which is every
-        ARM64 image in this corpus -- is not randomised at all and sits at
-        exactly its link base. A lower bound would reject all three of them.
+        `BIT(VA_BITS_MIN - 3)`. Two cases would fall through a floor. A kernel
+        booted with no entropy at all -- no EFI RNG, no DT `kaslr-seed` -- sits
+        at exactly its link base, and a lower bound would reject it outright.
+        The ARM64 images in this corpus are *not* that case, contrary to an
+        earlier note here: `acquire_dump.sh:491` boots every arm64 guest through
+        EDK2 UEFI pflash, which does supply an RNG, and the offsets measured on
+        them are small but real -- 0x40000 on Debian 12 and 0x180000 on Ubuntu
+        22.04 arm64, far below `BIT(VA_BITS_MIN - 3)`. A lower bound would
+        reject those too. See `kaslr_alignment` below, whose 64 KiB granularity
+        rests on the same two measurements.
         """
         shift = text - self.kimage_vaddr
         if shift < 0 or shift % alignment != 0:
@@ -662,10 +668,11 @@ class AArch64Arch(ArchDefinition):
         Not the base class's 2 MiB. ``SEGMENT_ALIGN`` is ``SZ_64K`` on arm64 for
         4 KiB and 16 KiB page kernels (arch/arm64/include/asm/memory.h), and the
         real offsets measured in the corpus -- 0x40000 on Debian 12 arm64 and
-        0x180000 on Ubuntu 22.04 arm64 -- are 64 KiB- but not 2 MiB-aligned. A
-        2 MiB test rejects the true shift, and because a rejected shift falls
-        through to zero, the profile is then emitted at its runtime addresses
-        with no indication anything went wrong.
+        0x180000 on Ubuntu 22.04 arm64, non-zero because the arm64 guests boot
+        through EDK2 UEFI pflash and therefore do have an RNG -- are 64 KiB- but
+        not 2 MiB-aligned. A 2 MiB test rejects the true shift, and because a
+        rejected shift falls through to zero, the profile is then emitted at its
+        runtime addresses with no indication anything went wrong.
         """
         return 0x1_0000
 

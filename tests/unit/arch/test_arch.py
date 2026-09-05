@@ -407,8 +407,11 @@ class TestKernelImageVaRange:
         the reach to a measurement instead of to a round number.
 
         `_text` is additionally the window's own low bound: arm64 links the
-        image at `KIMAGE_VADDR`, and none of these three guests randomised
-        (QEMU direct boot with no EFI RNG offers no entropy source).
+        image at `KIMAGE_VADDR`, and these are the link-time addresses
+        `dwarf2json` read out of the vmlinux, so they carry no KASLR offset by
+        construction. The guests themselves were randomised -- they boot
+        through EDK2 UEFI pflash, which supplies an RNG -- but none of that
+        reaches a profile built from the image on disk.
         """
         arch = AArch64Arch()
         window = arch.kernel_image_va_range(va_bits=48, kernel_version=release)

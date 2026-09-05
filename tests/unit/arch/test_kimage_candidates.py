@@ -106,8 +106,14 @@ class TestCandidateDerivation:
 class TestCorpusRowsAreUnchanged:
     """The three ARM64 corpus images, at their cached-ISF link-time addresses.
 
-    All three were QEMU direct boots with no EFI RNG and no DT `kaslr-seed`, so
-    the measured true shift is exactly 0 on every one of them.
+    The rows are link-frame addresses -- already de-shifted -- so a correct
+    reading answers 0 here whatever the guest's runtime KASLR offset was. That
+    is what these rows pin: a de-shifted table still resolves to its own link
+    base. They are not evidence that the guests were unrandomised. The arm64
+    guests boot through EDK2 UEFI pflash, which supplies an RNG, and the
+    offsets measured on them are small but non-zero (0x40000 on Debian 12,
+    0x180000 on Ubuntu 22.04 arm64). A zero in this frame cannot distinguish a
+    correct de-shift of a real shift from a shift that was never there.
     """
 
     ROWS = [
