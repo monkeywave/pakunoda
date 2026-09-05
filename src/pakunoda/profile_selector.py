@@ -1016,29 +1016,58 @@ def _gate_selected_profile(
     config: PakunodaConfig,
     result: Any,
     isf_dict: dict[str, Any],
-    profile_name: str,
+    profile: dict[str, Any],
+    tier: str,
     symbols: dict[str, int],
     kaslr_shift: int,
+    *,
+    init_task_phys: int | None = None,
 ) -> bool:
-    """Structurally validate a donor profile against the dump.
+    """Structurally validate a donor profile against the dump, and record it.
 
     A near-miss profile resolves every field name and yields wrong offsets, so
     version matching alone cannot tell a correct profile from a broken one. The
     verdict is recorded either way, so a run can be audited after the fact.
 
+    **Stamping the outcome belongs here, not in the callers.** The metadata
+    naming a donor is the run's claim that it describes this dump, and it used
+    to be written by each leg *before* calling this function -- so a refusal
+    left behind a claim the gate had just denied. Two legs each remembering to
+    stamp after the gate is a convention; doing it here is a guarantee, and a
+    third leg cannot reintroduce the bug.
+
+    ``init_task_phys`` is the anchor both no-BTF legs have already located by
+    scanning for ``swapper/0``. It used to stop here: the probe re-derived its
+    own anchor from the banner and, when that failed, accepted the donor on no
+    evidence -- while this frame held an address that would have let every
+    offset check run. Handing it down costs nothing and cannot change a verdict
+    the banner delta could already reach.
+
     Returns False when the profile should be refused, which lets the caller fall
     through to structural recovery rather than emit a silently wrong answer.
     """
+    profile_name = profile.get("filename", "?")
     verdict = probe_profile(
         dump, arch, isf_dict, _banner_phys(result), symbols, kaslr_shift,
+        init_task_phys=init_task_phys,
     )
     result.metadata["profile_probe"] = verdict.to_metadata()
 
     if verdict.accepted:
-        logger.info(
-            "Profile '%s' passed the init_task probe: %s",
-            profile_name, verdict.summary(),
-        )
+        # An accept backed by no check that read the dump is not a validation,
+        # and the operator is the one who has to know the difference. The
+        # default log level is WARNING, so an INFO line here is invisible.
+        if verdict.evidence:
+            logger.info(
+                "Profile '%s' passed the init_task probe: %s",
+                profile_name, verdict.summary(),
+            )
+        else:
+            logger.warning(
+                "Profile '%s' accepted WITHOUT structural validation: %s",
+                profile_name, verdict.summary(),
+            )
+        _stamp_selected_donor(result, profile, tier)
         return True
 
     message = (
@@ -1053,6 +1082,7 @@ def _gate_selected_profile(
             f"--allow-unvalidated-profile was given; offsets are unreliable."
         )
         logger.warning("%s (accepted under override)", message)
+        _stamp_selected_donor(result, profile, tier)
         return True
 
     result.warnings.append(
@@ -1061,7 +1091,62 @@ def _gate_selected_profile(
         f"inspect it anyway."
     )
     logger.warning("%s — refusing it", message)
+    _record_refused_donor(result, profile, tier)
     return False
+
+
+def _donor_facts(profile: dict[str, Any], tier: str) -> dict[str, Any]:
+    """The four facts that identify a donor, however the gate ruled on it.
+
+    Extracted once so the accept and refuse records cannot describe the same
+    donor differently. Key names are `pipeline._donor_provenance`'s, so a
+    refused record reads against a selected one without a translation table.
+    """
+    return {
+        "filename": profile.get("filename", "?"),
+        "kernel_version": profile.get("kernel_version", "?"),
+        # The donor's own architecture, derived exactly as the compatibility
+        # check derives it. None stays None: provenance then reports
+        # `arch: null` rather than borrowing the dump's architecture for a
+        # donor that never declared one.
+        "arch": _profile_arch(profile),
+        "selection_tier": tier,
+    }
+
+
+def _stamp_selected_donor(result: Any, profile: dict[str, Any], tier: str) -> None:
+    """Record which donor this run is using, once the gate has kept it.
+
+    Written *after* the gate, never before. These keys are the run's claim that
+    a donor profile describes this dump, and a refused donor is exactly the
+    case where that claim is false -- yet the metadata used to be stamped ahead
+    of the gate and left behind on the refusal path, so a run that correctly
+    declined still named a profile it had rejected. The corpus harness reads
+    `profile_selected`'s mere presence as "the donor rung fired"
+    (`experiments/ground_truth_harness.py`), so the leak reported a refused
+    donor as a successful selection.
+    """
+    facts = _donor_facts(profile, tier)
+    result.metadata["profile_selected"] = facts["filename"]
+    # Recorded so provenance stamping can hash the file that was actually
+    # loaded: an entry carrying `isf_path` (the ARM64 harvest convention)
+    # resolves outside ISF_CACHE_DIR, where a filename-only lookup misses.
+    if isf_path := str(profile.get("isf_path") or ""):
+        result.metadata["profile_isf_path"] = isf_path
+    result.metadata["profile_arch"] = facts["arch"]
+    result.metadata["profile_version"] = facts["kernel_version"]
+    result.metadata[PROFILE_SELECTION_TIER_KEY] = facts["selection_tier"]
+
+
+def _record_refused_donor(result: Any, profile: dict[str, Any], tier: str) -> None:
+    """Record which donor was refused, under a key that cannot be mistaken.
+
+    The audit trail the pre-gate stamping provided is worth keeping; what is
+    not is recording it under the keys that mean "this is the profile this run
+    used". A separate key says the same thing without any consumer reading it
+    as a selection. `profile_probe` already holds the verdict that explains it.
+    """
+    result.metadata["profile_refused"] = _donor_facts(profile, tier)
 
 
 # ------------------------------------------------------------------
@@ -1199,7 +1284,7 @@ def no_btf_fallback(
         # a second time.
         return no_btf_best_effort_fallback(
             dump, arch, config, result, dump_version,
-            syms=syms, kaslr_shift=kaslr_shift,
+            syms=syms, kaslr_shift=kaslr_shift, init_task_phys=init_task_phys,
         )
 
     logger.info(
@@ -1226,25 +1311,10 @@ def no_btf_fallback(
     if result.banner_bytes and "symbols" in isf_dict:
         stamp_banner_constant_data(isf_dict, result.banner_bytes)
 
-    result.metadata["profile_selected"] = profile.get("filename", "?")
-    # Recorded so provenance stamping can hash the file that was actually
-    # loaded: an entry carrying `isf_path` (the ARM64 harvest convention)
-    # resolves outside ISF_CACHE_DIR, where a filename-only lookup misses.
-    if isf_path := str(profile.get("isf_path") or ""):
-        result.metadata["profile_isf_path"] = isf_path
-    # The donor's own architecture, derived exactly as the compatibility
-    # check derives it. None stays None: provenance then reports `arch: null`
-    # rather than borrowing the dump's architecture for a donor that never
-    # declared one.
-    result.metadata["profile_arch"] = _profile_arch(profile)
-    result.metadata["profile_version"] = profile.get("kernel_version", "?")
-    result.metadata[PROFILE_SELECTION_TIER_KEY] = (
-        matched_tiers[0] if matched_tiers else SELECTION_TIER_UNKNOWN
-    )
-
+    tier = matched_tiers[0] if matched_tiers else SELECTION_TIER_UNKNOWN
     if not _gate_selected_profile(
-        dump, arch, config, result, isf_dict,
-        profile.get("filename", "?"), syms, kaslr_shift,
+        dump, arch, config, result, isf_dict, profile, tier, syms, kaslr_shift,
+        init_task_phys=init_task_phys,
     ):
         return None
 
@@ -1266,6 +1336,7 @@ def no_btf_best_effort_fallback(
     *,
     syms: dict[str, int] | None = None,
     kaslr_shift: int = 0,
+    init_task_phys: int | None = None,
 ) -> dict[str, Any] | None:
     """Secondary no-BTF fallback: closest profile types + live kallsyms.
 
@@ -1281,6 +1352,14 @@ def no_btf_best_effort_fallback(
     ``no_btf_live_kallsyms`` timing entry that would overwrite the real cost
     with a near-zero one. When omitted, this function scans for itself, so it
     keeps working for any other caller.
+
+    ``init_task_phys`` travels the same channel and for the same reason: the
+    structural gate needs an anchor, ``no_btf_fallback`` already located one,
+    and a second ``swapper/0`` sweep would cost seconds. It is a parameter
+    rather than a read of ``result.metadata`` so that a caller which never
+    located one is refused an anchor visibly rather than silently -- an
+    unanchored gate accepts on no evidence, which is the failure this whole
+    path exists to close.
     """
     logger.warning(
         "No exact profile match for '%s' — attempting best-effort ISF",
@@ -1317,26 +1396,16 @@ def no_btf_best_effort_fallback(
     if result.banner_bytes and "symbols" in isf_dict:
         stamp_banner_constant_data(isf_dict, result.banner_bytes)
 
-    result.metadata["profile_selected"] = closest.get("filename", "?")
-    # Recorded for the same reason as on the primary leg: an `isf_path` donor
-    # (the ARM64 harvest convention) resolves outside ISF_CACHE_DIR, and
-    # without this record provenance stamping hashes nothing and stamps
-    # `sha256: null` for a donor that exists and was loaded.
-    if isf_path := str(closest.get("isf_path") or ""):
-        result.metadata["profile_isf_path"] = isf_path
-    # The donor's own architecture, None-preserving -- see the primary leg.
-    result.metadata["profile_arch"] = _profile_arch(closest)
-    result.metadata["profile_version"] = closest.get("kernel_version", "?")
-    result.metadata[PROFILE_SELECTION_TIER_KEY] = SELECTION_TIER_CLOSEST_VERSION
-    result.metadata["best_effort"] = True
-
     # A best-effort profile is by definition a near miss, so the structural
     # gate matters more here than on the version-matched path.
     if not _gate_selected_profile(
-        dump, arch, config, result, isf_dict,
-        closest.get("filename", "?"), syms, kaslr_shift,
+        dump, arch, config, result, isf_dict, closest,
+        SELECTION_TIER_CLOSEST_VERSION, syms, kaslr_shift,
+        init_task_phys=init_task_phys,
     ):
         return None
+
+    result.metadata["best_effort"] = True
     result.warnings.append(
         f"Best-effort ISF: types from approximate profile "
         f"'{closest.get('kernel_version', '?')}', symbols from "

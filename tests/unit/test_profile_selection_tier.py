@@ -34,6 +34,9 @@ from pakunoda.profile_selector import (
     no_btf_fallback,
     select_profile_from_manifest,
 )
+from tests.conftest import probeable_arch as _probeable_arch
+from tests.conftest import probeable_dump as _probeable_dump
+from tests.conftest import probeable_task_struct as _donor_types
 
 
 @dataclass
@@ -170,7 +173,7 @@ class TestFallbackRecordsTheTier:
             ),
             patch(
                 "pakunoda.profile_selector.load_profile_isf",
-                return_value={"symbols": {}, "user_types": {}},
+                return_value={"symbols": {}, "user_types": _donor_types()},
             ),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
@@ -178,7 +181,7 @@ class TestFallbackRecordsTheTier:
             ),
         ):
             assert no_btf_fallback(
-                MagicMock(), MagicMock(), PakunodaConfig(), result,
+                _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
             ) is not None
         return result
 
@@ -209,7 +212,7 @@ class TestFallbackRecordsTheTier:
             ),
             patch(
                 "pakunoda.profile_selector.load_profile_isf",
-                return_value={"symbols": {}, "user_types": {}},
+                return_value={"symbols": {}, "user_types": _donor_types()},
             ),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
@@ -217,7 +220,7 @@ class TestFallbackRecordsTheTier:
             ),
         ):
             assert no_btf_fallback(
-                MagicMock(), MagicMock(), PakunodaConfig(), result,
+                _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
             ) is not None
         assert result.metadata[PROFILE_SELECTION_TIER_KEY] == SELECTION_TIER_UNKNOWN
 
@@ -234,7 +237,7 @@ class TestBestEffortTier:
             ),
             patch(
                 "pakunoda.profile_selector.load_profile_isf",
-                return_value={"symbols": {}, "user_types": {}},
+                return_value={"symbols": {}, "user_types": _donor_types()},
             ),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
@@ -259,7 +262,7 @@ class TestBestEffortTier:
             ),
             patch(
                 "pakunoda.profile_selector.load_profile_isf",
-                return_value={"symbols": {}, "user_types": {}},
+                return_value={"symbols": {}, "user_types": _donor_types()},
             ),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",

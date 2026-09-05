@@ -201,11 +201,15 @@ class KernelConfigScanner(Scanner):
             # covers only a bad *magic*: a truncated stream raises `EOFError`
             # and a flipped byte mid-deflate raises `zlib.error`, and
             # `Scanner.scan` logs and RE-RAISES, so either one would kill every
-            # good config found after the bad one. Both are reachable here --
-            # `read_chunk` reads a fixed 1 MB window with no regard for segment
-            # boundaries, so on a LiME image it can splice a segment header into
-            # the middle of a blob. This diff also widened the exposure, from a
-            # cap of 5 hits over part of the image to 64 over all of it.
+            # good config found after the bad one. Both are reachable here.
+            # `read_chunk` clamps its 1 MB window to the end of the physical
+            # range it starts in, so a blob beginning near a segment tail is
+            # served SHORT rather than spliced, and a deflate stream cut off
+            # part-way raises `EOFError`. `zlib.error` needs no segment at all:
+            # a false-positive gzip magic anywhere in unrelated memory passes
+            # the magic check and then fails mid-stream. This diff also widened
+            # the exposure, from a cap of 5 hits over part of the image to 64
+            # over all of it.
             # `UnicodeDecodeError` is deliberately not listed: `errors="replace"`
             # means `.decode` cannot raise it.
             return None

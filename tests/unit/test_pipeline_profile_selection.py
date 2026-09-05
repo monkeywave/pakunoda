@@ -24,6 +24,8 @@ from pakunoda.core.scan_result import ScanResult
 from pakunoda.generators.isf_validator import dangling_type_references
 from pakunoda.profile_selector import (
     KallsymsExtraction,
+    PROFILE_SELECTION_TIER_KEY,
+    SELECTION_TIER_UNKNOWN,
     extract_and_deshift_kallsyms,
     load_profile_isf,
     no_btf_best_effort_fallback,
@@ -34,6 +36,9 @@ from pakunoda.profile_selector import (
     select_profile_from_manifest,
     stamp_banner_constant_data,
 )
+from tests.conftest import probeable_arch as _probeable_arch
+from tests.conftest import probeable_dump as _probeable_dump
+from tests.conftest import probeable_task_struct as _donor_types
 
 #: x86_64 link-time _stext, for de-shift tests that need a real architecture.
 X86_LINK_STEXT = 0xFFFF_FFFF_8100_0000
@@ -687,8 +692,8 @@ class TestNoBtfFallback:
         mock_best.assert_called_once()
 
     def test_loads_profile_and_returns_isf(self, tmp_path: Path) -> None:
-        dump = MagicMock()
-        arch = MagicMock()
+        dump = _probeable_dump()
+        arch = _probeable_arch()
         config = PakunodaConfig()
         result = _StubResult(
             kernel_version="5.4.0-42-generic",
@@ -696,7 +701,9 @@ class TestNoBtfFallback:
             scan_results=[],
         )
         profile = _profile("5.4.0-42-generic")
-        fake_isf = {"symbols": {"linux_banner": {"address": 1}}, "user_types": {}}
+        fake_isf = {
+            "symbols": {"linux_banner": {"address": 1}}, "user_types": _donor_types(),
+        }
 
         with (
             patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
@@ -730,7 +737,7 @@ class TestNoBtfFallback:
         profile = _profile("5.4.0-42-generic")
         profile["isf_path"] = "/harvest/arm64/donor.json.xz"
         profile["arch"] = "arm64"
-        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": _donor_types()}
 
         with (
             patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
@@ -741,7 +748,9 @@ class TestNoBtfFallback:
                 return_value=no_kallsyms(),
             ),
         ):
-            isf = no_btf_fallback(MagicMock(), MagicMock(), PakunodaConfig(), result)
+            isf = no_btf_fallback(
+                _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
+            )
 
         assert isf is not None
         assert result.metadata["profile_isf_path"] == "/harvest/arm64/donor.json.xz"
@@ -754,7 +763,7 @@ class TestNoBtfFallback:
             scan_results=[],
         )
         profile = _profile("5.4.0-42-generic")  # no isf_path, arch-less path
-        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": _donor_types()}
 
         with (
             patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
@@ -765,7 +774,9 @@ class TestNoBtfFallback:
                 return_value=no_kallsyms(),
             ),
         ):
-            isf = no_btf_fallback(MagicMock(), MagicMock(), PakunodaConfig(), result)
+            isf = no_btf_fallback(
+                _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
+            )
 
         assert isf is not None
         assert "profile_isf_path" not in result.metadata
@@ -781,7 +792,7 @@ class TestNoBtfFallback:
         """
         profile = _profile("5.4.0-42-generic")
         fake_isf: dict[str, Any] = {
-            "symbols": {"linux_banner": {"address": 1}}, "user_types": {},
+            "symbols": {"linux_banner": {"address": 1}}, "user_types": _donor_types(),
         }
         report = DeshiftReport(
             symbols={"init_task": 0xFFFF_FFFF_8200_0000},
@@ -810,7 +821,7 @@ class TestNoBtfFallback:
 
                 scan.side_effect = _scan
                 return no_btf_fallback(
-                    MagicMock(), MagicMock(), PakunodaConfig(), result,
+                    _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
                     kallsyms_sink=sink,
                 )
 
@@ -840,15 +851,15 @@ class TestNoBtfFallback:
         assert any("failed to load ISF" in w for w in result.warnings)
 
     def test_injects_live_kallsyms_into_profile(self) -> None:
-        dump = MagicMock()
-        arch = MagicMock()
+        dump = _probeable_dump()
+        arch = _probeable_arch()
         config = PakunodaConfig()
         result = _StubResult(
             kernel_version="5.4.0-42-generic",
             scan_results=[],
         )
         profile = _profile("5.4.0-42-generic")
-        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": _donor_types()}
         live_syms = {"_stext": 0xFFFF_1000, "init_task": 0xFFFF_2000}
 
         with (
@@ -917,7 +928,7 @@ class TestNoBtfBestEffortFallback:
         closest = _profile("5.4.0-40-generic")
         closest["isf_path"] = "/harvest/arm64/donor.json.xz"
         closest["arch"] = "arm64"
-        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": _donor_types()}
         live_syms = {"_stext": 0xFFFF_1000}
 
         with (
@@ -940,7 +951,7 @@ class TestNoBtfBestEffortFallback:
     def test_a_cache_only_donor_records_no_isf_path_and_a_null_arch(self) -> None:
         result = _StubResult(scan_results=[])
         closest = _profile("5.4.0-40-generic")  # no isf_path, arch-less path
-        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": _donor_types()}
 
         with (
             patch("pakunoda.profile_selector.select_closest_profile", return_value=closest),
@@ -970,7 +981,7 @@ class TestNoBtfBestEffortFallback:
         closest = _profile("5.4.0-40-generic")
         fake_isf: dict[str, Any] = {
             "symbols": {"linux_banner": {"address": 1}},
-            "user_types": {"task_struct": {}},
+            "user_types": _donor_types(),
         }
         # Include linux_banner in live_syms so stamp_banner can find it
         live_syms = {"_stext": 0xFFFF_1000, "linux_banner": 0xFFFF_2000}
@@ -999,7 +1010,7 @@ class TestNoBtfBestEffortFallback:
         closest = _profile("5.4.0-40-generic")
         fake_isf: dict[str, Any] = {
             "symbols": {"init_task": {"address": 1}},
-            "user_types": {},
+            "user_types": _donor_types(),
         }
 
         with (
@@ -1233,7 +1244,9 @@ class TestProfileGate:
             scan_results=[],
         )
         profile = _profile("4.19.0-27-cloud-amd64")
-        fake_isf = {"symbols": {"linux_banner": {"address": 1}}, "user_types": {}}
+        fake_isf = {
+            "symbols": {"linux_banner": {"address": 1}}, "user_types": _donor_types(),
+        }
 
         with (
             patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
@@ -1290,6 +1303,119 @@ class TestProfileGate:
         assert result.metadata["profile_probe"]["accepted"] is True
         assert result.metadata["profile_probe"]["init_task_phys"] == 0x201000
 
+    def test_a_refused_donor_is_not_recorded_as_the_selected_profile(self) -> None:
+        """The metadata naming a donor is the run's claim that it fits.
+
+        These keys used to be stamped *before* the gate and left behind on the
+        refusal path, so a run that correctly declined still named the profile
+        it had rejected -- and the corpus harness reads `profile_selected`'s
+        mere presence as "the donor rung fired", so a refusal was reported as a
+        successful selection.
+        """
+        from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
+
+        verdict = ProbeVerdict(
+            accepted=False,
+            checks=(ProbeCheck("comm", CheckOutcome.FAILED, "mismatch"),),
+        )
+        isf, result = self._run(PakunodaConfig(), verdict)
+
+        assert isf is None
+        assert "profile_selected" not in result.metadata
+        assert "profile_arch" not in result.metadata
+        assert "profile_version" not in result.metadata
+        assert PROFILE_SELECTION_TIER_KEY not in result.metadata
+
+    def test_an_evidence_free_accept_is_logged_where_an_operator_sees_it(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The operator-visible half of the change, and the easiest to lose.
+
+        An accept backed by no check that read the dump is not a validation.
+        The default log level is WARNING (`cli.py`), so recording it at INFO --
+        as every accept used to be -- makes it invisible on exactly the runs
+        where it matters most.
+        """
+        from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
+
+        verdict = ProbeVerdict(
+            accepted=True,
+            checks=(
+                ProbeCheck("anchor", CheckOutcome.INCONCLUSIVE, "no anchor available"),
+            ),
+        )
+        with caplog.at_level(logging.WARNING, logger="pakunoda.profile_selector"):
+            isf, _result = self._run(PakunodaConfig(), verdict)
+
+        assert isf is not None
+        assert any(
+            record.levelno == logging.WARNING
+            and "accepted WITHOUT structural validation" in record.getMessage()
+            for record in caplog.records
+        )
+
+    def test_an_accept_on_real_evidence_stays_quiet(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The other arm: a validated donor must not cry wolf at WARNING."""
+        from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
+
+        verdict = ProbeVerdict(
+            accepted=True,
+            checks=(ProbeCheck("comm", CheckOutcome.PASSED, "swapper/0"),),
+        )
+        with caplog.at_level(logging.WARNING, logger="pakunoda.profile_selector"):
+            isf, _result = self._run(PakunodaConfig(), verdict)
+
+        assert isf is not None
+        assert not [
+            record
+            for record in caplog.records
+            if record.levelno >= logging.WARNING
+            and "structural validation" in record.getMessage()
+        ]
+
+    def test_a_refused_donor_is_still_recorded_under_its_own_key(self) -> None:
+        """Refusing must not cost the audit trail, only the selection claim."""
+        from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
+
+        verdict = ProbeVerdict(
+            accepted=False,
+            checks=(ProbeCheck("comm", CheckOutcome.FAILED, "mismatch"),),
+        )
+        _isf, result = self._run(PakunodaConfig(), verdict)
+
+        refused = result.metadata["profile_refused"]
+        assert refused["filename"] == "Test_4.19.0-27-cloud-amd64.json.xz"
+        assert refused["kernel_version"] == "4.19.0-27-cloud-amd64"
+        # The whole fact set, under `pipeline._donor_provenance`'s key names so
+        # a refused record reads against a selected one without translation.
+        # The stub selector reports no tier, so this is the unknown fallback --
+        # which is itself worth pinning: a refusal must not invent a tier.
+        assert refused["selection_tier"] == SELECTION_TIER_UNKNOWN
+        # None-preserving: a donor that declared no architecture reports null
+        # rather than borrowing the dump's.
+        assert refused["arch"] is None
+
+    def test_an_override_accept_still_records_the_selection(self) -> None:
+        """Moving the stamp past the gate must not lose the override path."""
+        from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
+
+        verdict = ProbeVerdict(
+            accepted=False,
+            checks=(ProbeCheck("comm", CheckOutcome.FAILED, "mismatch"),),
+        )
+        isf, result = self._run(
+            PakunodaConfig(allow_unvalidated_profile=True), verdict,
+        )
+
+        assert isf is not None
+        assert result.metadata["profile_selected"] == (
+            "Test_4.19.0-27-cloud-amd64.json.xz"
+        )
+        assert "profile_refused" not in result.metadata
+
+
     def test_best_effort_path_is_gated_too(self) -> None:
         from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
 
@@ -1316,7 +1442,70 @@ class TestProfileGate:
 
         assert isf is None
         assert any("refused" in w for w in result.warnings)
+        # `best_effort` moved past the gate with the rest of the stamp: a
+        # refused donor claims nothing, not even that a best-effort ISF exists.
+        assert "best_effort" not in result.metadata
+        assert "profile_selected" not in result.metadata
 
+
+class TestTheGateGetsTheScanAnchor:
+    """Both donor legs already know where init_task is; the gate must be told.
+
+    `no_btf_fallback` returns None outright when `find_init_task_blind` fails,
+    so reaching either gate guarantees a non-None anchor -- and the best-effort
+    leg is only ever called from inside the primary one, so it inherits the
+    same address at no extra cost.
+    """
+
+    @staticmethod
+    def _captured_anchor(*, best_effort: bool) -> Any:
+        seen: dict[str, Any] = {}
+
+        def _probe(*args: Any, **kwargs: Any) -> Any:
+            from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
+
+            seen["init_task_phys"] = kwargs.get("init_task_phys")
+            return ProbeVerdict(
+                accepted=True,
+                checks=(ProbeCheck("comm", CheckOutcome.PASSED, "swapper/0"),),
+            )
+
+        result = _StubResult(kernel_version="5.4.0-42-generic", scan_results=[])
+        profile = _profile("5.4.0-42-generic")
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": _donor_types()}
+
+        with (
+            patch(
+                "pakunoda.profile_selector.find_init_task_blind",
+                return_value=0x100_0000,
+            ),
+            patch(
+                "pakunoda.profile_selector.select_profile_from_manifest",
+                return_value=None if best_effort else profile,
+            ),
+            patch(
+                "pakunoda.profile_selector.select_closest_profile",
+                return_value=profile,
+            ),
+            patch(
+                "pakunoda.profile_selector.load_profile_isf", return_value=fake_isf,
+            ),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=no_kallsyms(),
+            ),
+            patch("pakunoda.profile_selector.probe_profile", side_effect=_probe),
+        ):
+            no_btf_fallback(
+                _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
+            )
+        return seen["init_task_phys"]
+
+    def test_the_primary_leg_hands_the_anchor_down(self) -> None:
+        assert self._captured_anchor(best_effort=False) == 0x100_0000
+
+    def test_the_best_effort_leg_hands_the_anchor_down(self) -> None:
+        assert self._captured_anchor(best_effort=True) == 0x100_0000
 
 class TestBannerPhys:
     """The probe must anchor on the .rodata banner, not linux_proc_banner."""
@@ -2047,7 +2236,7 @@ class TestBestEffortAvoidsDoubleScan:
         config = PakunodaConfig()
         result = _StubResult(scan_results=[])
         closest = _profile("5.4.0-40-generic")
-        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": _donor_types()}
         live_syms = {"_stext": 0xFFFF_1000}
 
         with (
@@ -2077,7 +2266,7 @@ class TestBestEffortAvoidsDoubleScan:
         config = PakunodaConfig()
         result = _StubResult(scan_results=[])
         closest = _profile("5.4.0-40-generic")
-        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": {}}
+        fake_isf: dict[str, Any] = {"symbols": {}, "user_types": _donor_types()}
         live_syms = {"_stext": 0xFFFF_6000}
 
         with (

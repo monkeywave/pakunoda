@@ -67,9 +67,13 @@ than assumed:
 Two configurations are refused outright rather than answered, because both would
 otherwise produce a confident wrong architecture. A config naming **more than
 one** family cannot come from a real build -- ``arch/Kconfig`` sources exactly
-one architecture subtree -- so it is corruption, and corruption is reachable
-here: the scanner reads a fixed window that can splice across a segment
-boundary. And a **User-Mode Linux** kernel sets ``CONFIG_UML``, ``CONFIG_UML_X86``
+one architecture subtree -- so it is corruption, and corruption is still
+reachable here, though by a narrower route than it once was. Not a spliced
+read: the scanner's window is clamped to the physical range it starts in, and a
+blob served short loses options rather than inventing a second family. What
+remains is a false-positive ``IKCFG`` or gzip magic in unrelated memory that
+decompresses to something which was never a kernel config at all.
+And a **User-Mode Linux** kernel sets ``CONFIG_UML``, ``CONFIG_UML_X86``
 and ``CONFIG_X86_64`` while *not* setting ``CONFIG_X86`` (``arch/x86/um/Kconfig``
 sources only ``Kconfig.cpu``), so the direct-key shortcut below would call it
 bare-metal x86_64 -- an address layout it does not have.
@@ -301,9 +305,11 @@ def _named_families(options: Mapping[str, str]) -> list[_Family]:
     Returned as a list rather than the first match because more than one is a
     fact worth refusing on. No real build can produce it -- ``arch/Kconfig``
     does ``source "arch/$(SRCARCH)/Kconfig"``, so exactly one architecture
-    subtree is ever parsed -- but the scanner reads a fixed window that can
-    splice across a segment boundary, so a two-family mapping means the bytes
-    are corrupt, not that the kernel was strange.
+    subtree is ever parsed -- so a two-family mapping means the bytes are
+    corrupt, not that the kernel was strange. The route to corrupt bytes is a
+    false-positive ``IKCFG`` or gzip magic in unrelated memory, not a spliced
+    read: the scanner's window is clamped to one physical range, and the short
+    blob that clamping produces can only lose options, never add a family.
     """
     return [family for family in _FAMILIES if _is_set(options, family.key)]
 

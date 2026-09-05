@@ -573,6 +573,17 @@ def _validator(field: str) -> Callable[[str], bool]:
     A field longer than 64 characters never terminated inside its own 65 bytes
     -- ``read_cstring`` hands back the whole window when it finds no NUL -- so
     the length test is what refuses a record whose fields have run together.
+    That is the ordinary case, and the one this predicate is written for: the
+    utsname blob sits mid-segment, so its 65 bytes are served whole and the
+    over-long text arrives here to be measured.
+
+    A record straddling the end of a physical range or of the dump never gets
+    that far. ``read_cstring`` will not answer a terminator-less window it had
+    to cut short, because a prefix cannot be told from a complete short string;
+    it raises, and `read_validated_ascii` turns the `OutOfBoundsError` into
+    None before any predicate runs. Both paths refuse the same record for the
+    same reason -- the field did not end where a field must end -- and which
+    one does it is a fact about where the record sits, not about the record.
     """
     def accepts(text: str) -> bool:
         return len(text) < FIELD_LEN and text.isprintable() and _shaped(field, text)

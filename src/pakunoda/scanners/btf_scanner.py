@@ -23,6 +23,7 @@ from pakunoda.core.constants import (
 )
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.base import Scanner, has_min_metadata_value
 
 logger = logging.getLogger(__name__)
@@ -331,14 +332,19 @@ class BTFScanner(Scanner):
                 if type_id_off != 0:
                     logger.debug("BTF at %#x: split BTF (module), skipping", offset)
                     return None
-            except (OSError, struct.error):
+            # A candidate whose header runs off the end of its physical range
+            # cannot be probed for split BTF; treat it as unmarked, not fatal.
+            except (OutOfBoundsError, OSError, struct.error):
                 pass
 
         # Stage 3: String section probe
         str_section_start = offset + hdr_len + str_off
         try:
             str_sample = dump.read(str_section_start, min(4096, str_len))
-        except (OSError, struct.error):
+        # str_off/str_len come from an unverified header and can point past the
+        # end of the range the header sits in — that is a rejected candidate,
+        # not a failed scan.
+        except (OutOfBoundsError, OSError, struct.error):
             return None
 
         if len(str_sample) == 0 or str_sample[0] != 0:

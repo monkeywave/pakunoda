@@ -13,10 +13,14 @@ little-endian kernel. `TestAnOddStartAnswersBackwards` reproduces that shape --
 one window, two starts one byte apart, two opposite answers -- so the guard is
 held in place by the failure it prevents.
 
-The second is that a region never spans a gap between two physical ranges.
-`MemoryDump.read` splices across such a gap in silence, and
-`TestTheSpliceIsReal` pins that premise on a LiME dump built for it before
-`TestNoWindowSpansAGap` asserts that no region can reach one.
+The second is that a region never spans a gap between two physical ranges. The
+bytes on the far side of a join were never the continuation of the bytes before
+it, and `MemoryDump.read` now says so instead of handing them over, so a region
+that reached across a gap would turn every read derived from it into a refusal.
+`TestTheSpliceIsRefused` pins that behaviour on a LiME dump built for it before
+`TestNoWindowSpansAGap` asserts that no region can reach one. The property is
+the same as when the read was silent; only the way it fails has changed, from a
+wrong answer to no answer.
 
 Everything here drives a **real** `MemoryDump` over a sparse temporary file, in
 the shape `tests/unit/recovery/test_utsname.py` established: no mock format can
@@ -25,7 +29,6 @@ tell us whether the clipping matches what the dump will actually serve.
 
 from __future__ import annotations
 
-import struct
 from contextlib import ExitStack
 from itertools import count
 from typing import TYPE_CHECKING, Protocol
@@ -40,14 +43,17 @@ from pakunoda.arch.base import (
     banner_local_regions,
 )
 from pakunoda.arch.orientation import read_token_index_orientation
-from pakunoda.core.constants import LIME_MAGIC
 from pakunoda.core.memory_dump import MemoryDump
-from tests.conftest import lime_header
+from pakunoda.errors import OutOfBoundsError
 from tests.fixtures.generate_fixtures import PROBE_FILLER, probe_token_index
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
     from pathlib import Path
+
+    # The `lime_dump` fixture itself resolves out of `conftest` without an
+    # import; only its type is named here.
+    from tests.conftest import LimeFactory
 
 #: Filler that holds no structure either probe would count, so every table a
 #: test plants is a table the test put there. Taken from `PROBE_FILLER` rather
@@ -60,12 +66,6 @@ class RawFactory(Protocol):
     """Builds a raw dump of *size* bytes holding each blob at its offset."""
 
     def __call__(self, *blobs: tuple[int, bytes], size: int = ...) -> MemoryDump: ...
-
-
-class LimeFactory(Protocol):
-    """Builds a LiME dump from ``(physical_start, payload)`` segments."""
-
-    def __call__(self, *segments: tuple[int, bytes]) -> MemoryDump: ...
 
 
 @pytest.fixture
@@ -88,34 +88,6 @@ def raw_dump(tmp_path: Path) -> Iterator[RawFactory]:
                     image.seek(offset)
                     image.write(blob)
                 image.truncate(size)
-            return stack.enter_context(MemoryDump(path))
-
-        yield build
-
-
-@pytest.fixture
-def lime_dump(tmp_path: Path) -> Iterator[LimeFactory]:
-    """A factory for real LiME `MemoryDump`s with a gap between the segments.
-
-    What makes the gap real is the declared extents, not the packing: each
-    segment states its own physical start, so two segments whose extents do not
-    touch produce a ``physical_ranges`` list with a hole in it -- the exact
-    shape the CentOS 7 capture has, and the one `MemoryDump.read` splices
-    across in silence. The extents are arguments to `conftest.lime_header`, so
-    this builds on that rather than re-deriving the layout, which that helper
-    exists to keep in one place.
-    """
-    with ExitStack() as stack:
-        counter = count()
-
-        def build(*segments: tuple[int, bytes]) -> MemoryDump:
-            path = tmp_path / f"lime-{next(counter)}.lime"
-            with path.open("wb") as image:
-                for phys_start, payload in segments:
-                    image.write(
-                        lime_header(phys_start, phys_start + len(payload) - 1)
-                    )
-                    image.write(payload)
             return stack.enter_context(MemoryDump(path))
 
         yield build
@@ -233,28 +205,62 @@ class TestAnOddStartAnswersBackwards:
         assert (reading.little, reading.big) == (0, 1)
 
 
-class TestTheSpliceIsReal:
-    """Why a region may not span a gap: `MemoryDump.read` will not say it did.
+class TestTheSpliceIsRefused:
+    """Why a region may not span a gap: `MemoryDump.read` refuses to cross one.
 
-    Measured on the CentOS 7 LiME capture, ``read(0x3fedf000, 0x2000)`` returns
-    8192 bytes and raises nothing although the second half lives at
-    ``0x3ff00fe0``. Reproduced here in miniature, because every later assertion
-    in this file rests on the premise that such a read is silent.
+    This used to be the other way round. Measured on the CentOS 7 LiME capture,
+    ``read(0x3fedf000, 0x2000)`` returned 8192 bytes and raised nothing although
+    the second half lived at ``0x3ff00fe0``, past a 128 KiB hole -- a spliced
+    answer a caller could not tell from a whole one. `MemoryDump.read` now
+    bounds a span against the end of the physical range it starts in and raises
+    `OutOfBoundsError` when it leaves, so the same shape reproduced here in
+    miniature refuses rather than answers.
     """
 
-    def test_reading_past_a_segment_returns_the_next_segments_header(
+    #: Two segments with a hole between them. A read of 0x20 from 0x0FF0 ends
+    #: 16 bytes past the first segment's tail.
+    SEGMENTS = ((0x0, 0x1000), (0x9000, 0x1000))
+
+    def gapped(self, lime_dump: LimeFactory) -> MemoryDump:
+        return lime_dump(*(
+            (start, FILLER * length) for start, length in self.SEGMENTS
+        ))
+
+    def test_reading_past_a_segment_is_refused(
         self, lime_dump: LimeFactory
     ) -> None:
-        dump = lime_dump((0x0, FILLER * 0x1000), (0x9000, FILLER * 0x1000))
+        # What the old read handed back here was sixteen bytes of the first
+        # segment followed by the *second segment's LiME header* -- bytes no
+        # physical address in this dump names, served as though they were the
+        # continuation of the first. That is the wrong answer the refusal
+        # exists to prevent.
+        dump = self.gapped(lime_dump)
 
-        spliced = dump.read(0x0FF0, 0x20)
+        with pytest.raises(OutOfBoundsError, match="leaves the physical range"):
+            dump.read(0x0FF0, 0x20)
 
-        # Sixteen bytes of the first segment, then the *second segment's
-        # header* -- bytes no physical address in this dump names, handed over
-        # as though they were the continuation of the first.
-        assert len(spliced) == 0x20
-        assert spliced[:0x10] == FILLER * 0x10
-        assert spliced[0x10:0x14] == struct.pack("<I", LIME_MAGIC)
+    def test_the_refusal_names_the_range_it_would_have_left(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        """A caller has to be able to see *which* range ran out, or the message
+        is indistinguishable from running off the end of the file."""
+        dump = self.gapped(lime_dump)
+
+        with pytest.raises(OutOfBoundsError, match=r"\[0x0, 0x1000\)"):
+            dump.read(0x0FF0, 0x20)
+
+    def test_a_read_ending_exactly_at_the_tail_still_succeeds(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        """The boundary is where it stops, not merely that big reads fail.
+
+        ``0x0FF0 + 0x10`` is the first segment's last byte plus one, so this is
+        the largest read the range can serve -- and the one a ``<=`` written
+        for a ``<`` would wrongly refuse.
+        """
+        dump = self.gapped(lime_dump)
+
+        assert dump.read(0x0FF0, 0x10) == FILLER * 0x10
 
 
 class TestNoWindowSpansAGap:
@@ -295,13 +301,14 @@ class TestNoWindowSpansAGap:
     ) -> None:
         """Containment, checked against the declared extents, not against a read.
 
-        A read cannot answer this question. `TestTheSpliceIsReal` above exists
-        to show that `MemoryDump.read` spans a gap and still returns the full
-        length, so ``len(read(...)) == n`` holds for exactly the regions this
-        test must reject. `containing_ranges` asks the dump which of its
-        physical ranges wholly contains the region, which no spliced span can
-        answer -- and the count is pinned at one rather than at "some", so a
-        region reaching into the hole from either side fails.
+        A read still cannot answer this question, even now that it refuses to
+        cross a gap. A read reports on the one span it was asked for, so it
+        cannot distinguish a region reaching *into* the hole from one lying
+        wholly inside it -- both simply fail. `containing_ranges` asks the dump
+        which of its physical ranges wholly contains the region, which tells
+        the two apart, and the count is pinned at exactly one rather than at
+        "some", so a region reaching into the hole from either side fails while
+        a region resting in a single range passes.
         """
         dump = self.gapped(lime_dump)
 

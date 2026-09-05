@@ -27,9 +27,17 @@ the KASLR shift cancels out. ``banner_phys`` comes from the banner scan and the
 two virtual addresses from kallsyms -- neither derived from the profile under
 test.
 
+When that delta cannot be formed -- no banner copy was located, or kallsyms
+named neither symbol -- a second anchor is accepted from the caller: the
+``init_task`` the no-BTF donor legs have already located by scanning for
+``swapper/0``. It is equally independent of the profile under test, which is
+the only property the anchor argument above requires of it. What it does not
+carry is ``init_task``'s live virtual address, so the list-cycle check abstains
+on it while the other four run.
+
 A verdict of ``INCONCLUSIVE`` is not a failure: the gate refuses only on
-positive evidence, so a dump whose kallsyms lack the anchor symbols keeps the
-profile with a warning rather than losing it.
+positive evidence, so a dump with neither anchor keeps the profile with a
+warning rather than losing it.
 """
 
 from __future__ import annotations
@@ -110,12 +118,47 @@ class ProbeVerdict:
     def failures(self) -> tuple[ProbeCheck, ...]:
         return tuple(c for c in self.checks if c.failed)
 
+    @property
+    def evidence(self) -> tuple[ProbeCheck, ...]:
+        """Checks that actually read the dump and reached a verdict.
+
+        An acceptance backed by none of these is an acceptance on absence of
+        evidence, which the policy above permits but which no caller should be
+        allowed to mistake for a validated profile.
+        """
+        return tuple(c for c in self.checks if c.outcome is not CheckOutcome.INCONCLUSIVE)
+
+    @property
+    def inconclusive(self) -> tuple[ProbeCheck, ...]:
+        """Checks that could not be run. The exact complement of `evidence`."""
+        return tuple(c for c in self.checks if c.outcome is CheckOutcome.INCONCLUSIVE)
+
     def summary(self) -> str:
-        """One-line reason, suitable for a warning or an error message."""
+        """One-line reason, suitable for a warning or an error message.
+
+        This used to answer "all structural checks passed" whether six checks
+        had passed or none had run, so the one distinction an operator most
+        needed -- validated versus accepted for want of an anchor -- was the
+        one it could not make.
+        """
         failures = self.failures
         if failures:
             return "; ".join(f"{c.name}: {c.detail}" for c in failures)
-        return "all structural checks passed" if self.accepted else "no anchor available"
+        if not self.accepted:
+            # No `probe_profile` path returns this pair; only a hand-built
+            # verdict can. State what is true rather than guess at a cause.
+            return "refused with no failing check"
+
+        inconclusive = self.inconclusive
+        if not inconclusive:
+            return "all structural checks passed"
+        evidence = self.evidence
+        if not evidence:
+            return f"accepted on no evidence: {inconclusive[0].detail}"
+        return (
+            f"{len(evidence)} structural checks passed, "
+            f"{len(inconclusive)} inconclusive ({inconclusive[0].name})"
+        )
 
     def to_metadata(self) -> dict[str, Any]:
         """JSON-serialisable form for PipelineResult.metadata."""
@@ -138,19 +181,31 @@ class _Probe:
     arch: ArchDefinition
     base: int
     offsets: dict[str, int]
-    init_task_live_va: int
+    #: None when kallsyms never named ``init_task``, which is possible now that
+    #: `base` can arrive from an independent scan rather than from the
+    #: banner-to-symbol delta. Only the cycle check needs it, as the sentinel
+    #: the list must return to; the other four read `base` alone.
+    init_task_live_va: int | None = None
     checks: list[ProbeCheck] = field(default_factory=list)
 
     def record(self, name: str, outcome: CheckOutcome, detail: str = "") -> None:
         self.checks.append(ProbeCheck(name=name, outcome=outcome, detail=detail))
 
-    def read_pointer(self, phys: int) -> int:
-        """Read one pointer, sized and byte-ordered by the architecture."""
+    def read_pointer_bits(self, phys: int) -> int:
+        """Read one pointer's stored bits, sized and byte-ordered by the arch.
+
+        Unmasked, which matters for a null test: `mask_pointer` reapplies the
+        kernel sign extension, so on AArch64 it maps a stored 0 to
+        ``0xff00000000000000``. A caller comparing against NULL wants what the
+        memory holds, not what it would mean as a dereference target.
+        """
         if self.arch.pointer_size == 4:
-            raw = self.dump.read_u32(phys, self.arch.endianness)
-        else:
-            raw = self.dump.read_u64(phys, self.arch.endianness)
-        return self.arch.mask_pointer(raw)
+            return self.dump.read_u32(phys, self.arch.endianness)
+        return self.dump.read_u64(phys, self.arch.endianness)
+
+    def read_pointer(self, phys: int) -> int:
+        """Read one pointer as a dereference target, canonicalized by the arch."""
+        return self.arch.mask_pointer(self.read_pointer_bits(phys))
 
 
 def resolve_init_task_phys(
@@ -191,6 +246,67 @@ def resolve_init_task_phys(
     return phys
 
 
+@dataclass(frozen=True)
+class _Anchor:
+    """Where to probe, and which derivation produced it."""
+
+    phys: int
+    label: str
+
+
+def _accept_without_evidence(reason: str) -> ProbeVerdict:
+    """Fail open: no anchor is not evidence against the profile.
+
+    One helper rather than the shape spelled out per bail-out, because
+    "accept, but record an inconclusive ``anchor`` check" is this module's
+    central invariant and a later third bail-out must not be free to get it
+    subtly wrong. See the module docstring for why it accepts at all.
+    """
+    return ProbeVerdict(
+        accepted=True,
+        checks=(ProbeCheck("anchor", CheckOutcome.INCONCLUSIVE, reason),),
+    )
+
+
+def _resolve_anchor(
+    dump: MemoryDump,
+    banner_phys: int | None,
+    symbols: dict[str, int],
+    init_task_phys: int | None,
+) -> _Anchor | None:
+    """The physical ``init_task`` to probe at, or None if neither source has one.
+
+    Two anchors, in strict precedence order. The banner-to-symbol delta is
+    preferred whenever it resolves, because it is the anchor Volatility itself
+    would use and because preferring it keeps every dump that already had one
+    answering exactly as before -- the supplied anchor can only add checks
+    where there were none, never change an answer that existed.
+
+    The fallback is an ``init_task`` located independently of any candidate
+    profile, by scanning for ``swapper/0``. It is just as untainted by the
+    profile under test as the delta is, which is the property the anchor needs;
+    what it lacks is the live *virtual* address, so it can support every check
+    but the list cycle.
+
+    ⚠ The delta rule here repeats `profile_selector.no_btf_fallback`'s own
+    derivation, which computes the same expression for `find_init_task_blind`'s
+    disambiguation anchor. The duplication is deliberate -- this is a public
+    entry point that must anchor itself for callers that never computed one --
+    but a change to `resolve_init_task_phys`'s bounds rule has two homes.
+    """
+    if banner_phys is not None:
+        derived = resolve_init_task_phys(
+            banner_phys, symbols, max_phys=max_physical_address(dump)
+        )
+        if derived is not None:
+            return _Anchor(derived, "kallsyms_banner_delta")
+
+    if init_task_phys is not None:
+        return _Anchor(init_task_phys, "init_task_scan")
+
+    return None
+
+
 def probe_profile(
     dump: MemoryDump,
     arch: ArchDefinition | None,
@@ -198,24 +314,25 @@ def probe_profile(
     banner_phys: int | None,
     symbols: dict[str, int],
     kaslr_shift: int = 0,
+    *,
+    init_task_phys: int | None = None,
 ) -> ProbeVerdict:
     """Check a candidate profile's task_struct layout against the dump.
 
     Accepts when every discriminating check passes. Checks that cannot be run
     for want of an anchor come back inconclusive and do not block acceptance --
     refusing without evidence would throw away usable profiles.
+
+    ``init_task_phys`` is a *fallback* anchor for dumps where the
+    banner-to-symbol delta cannot be computed: the no-BTF donor legs locate
+    ``init_task`` by scanning for ``swapper/0`` before they ever reach this
+    gate, and used to throw that address away here, so a dump with no banner
+    copy was accepted on no evidence while the evidence sat one frame up the
+    stack. Passing it converts those accepts into real checks. It cannot
+    override the delta, so no dump that already had an anchor changes answer.
     """
-    if arch is None or banner_phys is None:
-        return ProbeVerdict(
-            accepted=True,
-            checks=(
-                ProbeCheck(
-                    "anchor",
-                    CheckOutcome.INCONCLUSIVE,
-                    "no architecture or banner address available",
-                ),
-            ),
-        )
+    if arch is None:
+        return _accept_without_evidence("no architecture available")
 
     offsets, missing = _task_struct_offsets(isf_dict)
     if missing:
@@ -230,28 +347,28 @@ def probe_profile(
             ),
         )
 
-    base = resolve_init_task_phys(
-        banner_phys, symbols, max_phys=max_physical_address(dump)
-    )
-    if base is None:
-        return ProbeVerdict(
-            accepted=True,
-            checks=(
-                ProbeCheck(
-                    "anchor",
-                    CheckOutcome.INCONCLUSIVE,
-                    "kallsyms lacks init_task and/or linux_banner, or the "
-                    "derived anchor falls outside the dump",
-                ),
-            ),
+    anchor = _resolve_anchor(dump, banner_phys, symbols, init_task_phys)
+    if anchor is None:
+        # Both sources failed; name the one the caller could plausibly fix.
+        no_banner = "no banner address available and no independent init_task anchor"
+        delta_failed = (
+            "kallsyms lacks init_task and/or linux_banner, or the derived "
+            "anchor falls outside the dump, and no independent anchor was given"
+        )
+        return _accept_without_evidence(
+            no_banner if banner_phys is None else delta_failed
         )
 
+    # See `_Probe.init_task_live_va` for why this may be None.
+    init_task_live_va = (
+        symbols["init_task"] + kaslr_shift if "init_task" in symbols else None
+    )
     probe = _Probe(
         dump=dump,
         arch=arch,
-        base=base,
+        base=anchor.phys,
         offsets=offsets,
-        init_task_live_va=symbols["init_task"] + kaslr_shift,
+        init_task_live_va=init_task_live_va,
     )
 
     _check_comm(probe)
@@ -263,8 +380,10 @@ def probe_profile(
     checks = tuple(probe.checks)
     accepted = not any(c.failed for c in checks)
     return ProbeVerdict(
-        accepted=accepted, checks=checks, init_task_phys=base,
-        anchor="kallsyms_banner_delta",
+        accepted=accepted,
+        checks=checks,
+        init_task_phys=anchor.phys,
+        anchor=anchor.label,
     )
 
 
@@ -331,10 +450,21 @@ def _check_pids(probe: _Probe) -> None:
 
 
 def _check_mm_is_null(probe: _Probe) -> None:
-    """init_task.mm is NULL: the idle task borrows an address space."""
+    """init_task.mm is NULL: the idle task borrows an address space.
+
+    Read at the architecture's pointer width, not a fixed eight bytes. On a
+    32-bit kernel ``mm`` is four bytes and ``active_mm`` follows it directly,
+    so a little-endian 64-bit read here returns ``mm | (active_mm << 32)`` --
+    and ``init_task.active_mm`` is ``&init_mm``, which is never null. The check
+    therefore read non-zero and recorded FAILED, refusing a *correct* profile
+    on every 32-bit little-endian dump.
+
+    Unmasked, for the reason `read_pointer_bits` gives: canonicalizing would
+    turn the stored NULL this check looks for into a non-zero value on AArch64.
+    """
     offset = probe.offsets["mm"]
     try:
-        value = probe.dump.read_u64(probe.base + offset, probe.arch.endianness)
+        value = probe.read_pointer_bits(probe.base + offset)
     except Exception as exc:
         probe.record("mm", CheckOutcome.INCONCLUSIVE, f"unreadable: {exc}")
         return
@@ -380,8 +510,17 @@ def _check_tasks_cycle(probe: _Probe) -> None:
     Runtime task_structs are slab-allocated and therefore live in the direct
     map, whereas init_task is in the kernel image, so this needs the direct-map
     base. When that cannot be established the check is inconclusive rather than
-    failing -- an untranslatable walk is not evidence of a bad profile.
+    failing -- an untranslatable walk is not evidence of a bad profile. The
+    same applies when the sentinel is unknown; see `_Probe.init_task_live_va`.
     """
+    if probe.init_task_live_va is None:
+        probe.record(
+            "tasks_cycle",
+            CheckOutcome.INCONCLUSIVE,
+            "kallsyms lacks init_task, so the list sentinel is unknown",
+        )
+        return
+
     tasks_offset = probe.offsets["tasks"]
     sentinel_va = probe.init_task_live_va + tasks_offset
     try:

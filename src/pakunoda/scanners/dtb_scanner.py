@@ -17,6 +17,7 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import DTB_MAGIC, DTB_VERSION
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.base import Scanner
 
 # SoC vendor to typical DRAM base mapping
@@ -152,7 +153,9 @@ class DTBScanner(Scanner):
             if memory_ranges:
                 metadata["dram_ranges"] = memory_ranges
                 evidence.append("memory_ranges_found")
-        except (OSError, struct.error):
+        # totalsize is carved from an unvalidated FDT header, so the span can
+        # overrun the range the magic was found in; drop the candidate quietly.
+        except (OutOfBoundsError, OSError, struct.error):
             pass
 
         confidence = 0.3 + 0.15 * len(evidence)

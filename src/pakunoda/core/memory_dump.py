@@ -404,6 +404,22 @@ def detect_format(data: mmap.mmap | bytes, size: int) -> DumpFormat:
     return RawFormat(size)
 
 
+def _ranges_are_disjoint(ranges: Sequence[tuple[int, int]]) -> bool:
+    """Whether no two of *ranges* overlap, so a first match is the only match.
+
+    Only then may a lookup be cached. With overlapping ranges an address can
+    sit inside a later range and inside an earlier one, and handing back the
+    cached later range would widen the bound past the segment the address was
+    actually translated against. Quadratic, over the two to five ranges a dump
+    has, and paid once per mapping.
+    """
+    for index, (start, end) in enumerate(ranges):
+        for other_start, other_end in ranges[index + 1 :]:
+            if start < other_end and other_start < end:
+                return False
+    return True
+
+
 class MemoryDump:
     """Memory-mapped access to a physical memory dump.
 
@@ -426,6 +442,7 @@ class MemoryDump:
         self._file: BufferedReader | None = None
         self._size = 0
         self._format: DumpFormat | None = fmt
+        self._reset_range_cache()
 
     def __enter__(self) -> Self:
         try:
@@ -446,6 +463,8 @@ class MemoryDump:
         if self._format is None:
             self._format = detect_format(self._mm, self._size)
 
+        self._reset_range_cache()
+
         return self
 
     def __exit__(self, *args: object) -> None:
@@ -455,6 +474,7 @@ class MemoryDump:
         if self._file is not None:
             self._file.close()
             self._file = None
+        self._reset_range_cache()
 
     def __len__(self) -> int:
         return self._size
@@ -483,14 +503,129 @@ class MemoryDump:
             )
         return file_off
 
+    def _reset_range_cache(self) -> None:
+        """Forget the resolved range list and the last-hit lookup.
+
+        Called at both ends of the mapping's lifetime, because both are points
+        at which `self._format` may change.
+
+        ``_ranges_disjoint`` resets to False rather than True. Nothing reads
+        it before `_readable_ranges` computes it, so the value is arbitrary
+        today -- but False is the answer that disables the last-hit cache, and
+        "not yet known to be disjoint" must not be spelled the same way as
+        "known to be disjoint".
+        """
+        self._ranges: list[tuple[int, int]] | None = None
+        self._ranges_disjoint: bool = False
+        self._last_range: tuple[int, int] | None = None
+
+    def _readable_ranges(self) -> list[tuple[int, int]]:
+        """The ranges this dump can serve reads from, resolved once per open.
+
+        `readable_ranges` and not `physical_ranges`: on a `/proc/kcore` the
+        vmalloc segment is readable without being RAM, and bounding reads by
+        the physical list alone would refuse every read into it. The physical
+        list is a prefix of this one, so nothing that clips itself to
+        `physical_ranges` is narrowed by using this.
+
+        Resolved once because every read consults it and
+        `LiMEFormat.physical_ranges` rebuilds its list on each call: the no-BTF
+        anchor sweep issues one read per aligned frame -- roughly 2.1 million on
+        an 8 GB x86_64 dump, 4.2 million on aarch64 -- and would otherwise pay a
+        list allocation for each. Every format here fixes its segment list at
+        construction, so holding the result for the lifetime of the mapping is
+        safe, and `__enter__` and `__exit__` drop it regardless.
+        """
+        if self._ranges is None:
+            self._ranges = self.format.readable_ranges()
+            self._ranges_disjoint = _ranges_are_disjoint(self._ranges)
+        return self._ranges
+
+    def _containing_readable_range(self, phys_offset: int) -> tuple[int, int] | None:
+        """The readable range *phys_offset* falls in, or None if none does.
+
+        First match rather than best match, which is what
+        `physical_to_file_offset` does: both walk the format's segments in file
+        order, so the first range containing the address is the one the
+        translation resolved against, and any other answer would bound the read
+        with a segment it was not translated through.
+
+        A linear scan and not a bisection. The list is not sorted --
+        `test_file_order_is_preserved_not_sorted` pins ELF program-header order,
+        and LiME never sorts -- and its entries may overlap, which is also why
+        the last hit is cached only when they do not.
+        """
+        hit = self._last_range
+        if hit is not None and hit[0] <= phys_offset < hit[1]:
+            return hit
+        for candidate in self._readable_ranges():
+            if candidate[0] <= phys_offset < candidate[1]:
+                if self._ranges_disjoint:
+                    self._last_range = candidate
+                return candidate
+        return None
+
+    def _servable_bytes(self, phys_offset: int, file_off: int) -> int:
+        """How many bytes may be served from *phys_offset* without splicing.
+
+        Two bounds answering two different questions, and the smaller wins.
+
+        The range bound stops a read at the end of the physical range it starts
+        in. Physical ranges are not contiguous, and what follows one of them in
+        the file belongs to a different physical address or to the container's
+        own metadata: on the CentOS 7 LiME capture a read four bytes short of
+        the first segment's end returns LiME's own ``EMiL`` header, served as
+        though it were RAM.
+
+        The file bound stops it at the end of the file, which the range bound
+        does not imply. `ELFCoreFormat._read_load_headers` checks only that a
+        program header fits, never that ``p_offset + p_filesz`` does, so a
+        truncated core describes ranges the file cannot serve, and mmap slicing
+        would shorten the answer without saying so.
+
+        An address the format translates but no readable range covers keeps the
+        file bound alone. A format whose `readable_ranges` is narrower than its
+        translation domain must degrade to the old behaviour, not have every
+        read refused.
+        """
+        file_bound = self._size - file_off
+        containing = self._containing_readable_range(phys_offset)
+        if containing is None:
+            return file_bound
+        return min(containing[1] - phys_offset, file_bound)
+
+    def _span_refusal(self, phys_offset: int, size: int) -> OutOfBoundsError:
+        """The error for a span that leaves its range or the file, saying which.
+
+        Reached only on the failure path, so it is free to re-derive the range
+        rather than thread it through every read.
+        """
+        containing = self._containing_readable_range(phys_offset)
+        if containing is not None and phys_offset + size > containing[1]:
+            return OutOfBoundsError(
+                f"Read [{phys_offset:#x}, +{size}) leaves the physical range "
+                f"[{containing[0]:#x}, {containing[1]:#x}); the bytes past its "
+                f"end are not the continuation of that address"
+            )
+        return OutOfBoundsError(
+            f"Read [{phys_offset:#x}, +{size}) exceeds dump size {self._size:#x}"
+        )
+
     def read(self, phys_offset: int, size: int) -> bytes:
-        """Read bytes at a physical address."""
+        """Read bytes at a physical address, or refuse.
+
+        Raises `OutOfBoundsError` when the span runs past the end of the
+        physical range it starts in, as well as when it runs past the end of
+        the file. Refusing is the point: the bytes on the far side of a range
+        boundary are real bytes, and they decode, and they are not the memory
+        that was asked for -- a caller cannot tell a spliced answer from a
+        whole one. A caller that wants whatever is there up to the boundary
+        asks for that explicitly with `read_chunk`.
+        """
         mm = self._ensure_open()
         file_off = self._phys_to_file(phys_offset)
-        if file_off + size > self._size:
-            raise OutOfBoundsError(
-                f"Read [{phys_offset:#x}, +{size}) exceeds dump size {self._size:#x}"
-            )
+        if size > self._servable_bytes(phys_offset, file_off):
+            raise self._span_refusal(phys_offset, size)
         try:
             return bytes(mm[file_off : file_off + size])
         except OSError as e:
@@ -519,14 +654,37 @@ class MemoryDump:
         return int(struct.unpack(f"{endian.value}Q", data)[0])
 
     def read_cstring(self, offset: int, max_len: int = 256) -> bytes:
-        """Read a null-terminated string at a physical address."""
+        """Read a null-terminated string at a physical address.
+
+        With no terminator in the window, the whole window comes back, and
+        callers lean on that: `recovery/utsname.py` refuses a record precisely
+        because a field never terminated inside its own bytes. That answer is
+        only honest when the window was as wide as it was asked to be. Cut short
+        by a range end or by the end of the file, a terminator-less prefix
+        cannot be told from a complete short string, and several callers test it
+        with a predicate that a prefix passes -- `str.isidentifier()` on a
+        tracepoint name, a character-set test on a ksymtab token -- which would
+        put a truncated name at a real address into the ISF. So a short window
+        with no terminator raises instead of answering.
+        """
         mm = self._ensure_open()
         file_off = self._phys_to_file(offset)
-        end = min(file_off + max_len, self._size)
-        data = bytes(mm[file_off:end])
+        window = min(max_len, self._servable_bytes(offset, file_off))
+        # Negative when a range outruns the file, which only a truncated ELF
+        # core produces -- `_servable_bytes` documents that case. Clamped once
+        # here so the slice and the message read the same number.
+        available = max(window, 0)
+        data = bytes(mm[file_off : file_off + available])
         null_pos = data.find(b"\x00")
         if null_pos >= 0:
             return data[:null_pos]
+        if window < max_len:
+            raise OutOfBoundsError(
+                f"C string at {offset:#x} has no terminator within the "
+                f"{available} byte(s) available before the end of its "
+                f"physical range or of the dump, out of {max_len} asked for; "
+                f"a prefix would be indistinguishable from a whole string"
+            )
         return data
 
     def scan_pattern(
@@ -543,13 +701,17 @@ class MemoryDump:
         mm = self._ensure_open()
         results: list[int] = []
 
+        # Clip each region to what the file can actually serve. A pattern
+        # search wants every readable byte, not the subset believed to be
+        # RAM: on a /proc/kcore the segments physical_ranges() excludes are
+        # still full of bytes worth matching. Resolved once for the whole
+        # scan rather than per region -- `_readable_ranges` is the same
+        # memo `read` uses, and `LiMEFormat.readable_ranges` rebuilds its
+        # list on each call.
+        fmt = self.format
+        phys_ranges = self._readable_ranges()
+
         for region in regions:
-            # Clip region to what the file can actually serve. A pattern
-            # search wants every readable byte, not the subset believed to
-            # be RAM: on a /proc/kcore the segments physical_ranges()
-            # excludes are still full of bytes worth matching.
-            fmt = self.format
-            phys_ranges = fmt.readable_ranges()
             for range_start, range_end in phys_ranges:
                 scan_start = max(region.start, range_start)
                 scan_end = min(region.end, range_end)
@@ -607,9 +769,11 @@ class MemoryDump:
         combined = re.compile(b"|".join(re.escape(p) for p in patterns))
         results: list[int] = []
 
+        # Resolved once for the whole scan, for `scan_pattern`'s reason.
+        fmt = self.format
+        phys_ranges = self._readable_ranges()
+
         for region in regions:
-            fmt = self.format
-            phys_ranges = fmt.readable_ranges()
             for range_start, range_end in phys_ranges:
                 scan_start = max(region.start, range_start)
                 scan_end = min(region.end, range_end)
@@ -632,10 +796,24 @@ class MemoryDump:
         return results
 
     def read_chunk(self, phys_offset: int, size: int) -> bytes:
-        """Read a large chunk, clamping to dump boundaries."""
+        """Read a large chunk, clamping to whichever boundary comes first.
+
+        A short answer is the contract here, unlike `read`. The clamp is to the
+        end of the physical range the chunk starts in as well as to the end of
+        the file, so a chunk beginning near a segment tail comes back short
+        rather than with the next segment's bytes spliced onto it. A caller that
+        ranks on what follows its match -- the banner scanner's ``\\n\\x00``
+        termination test -- loses that evidence at a segment tail, which is the
+        honest outcome: those bytes are not there to be read.
+        """
         mm = self._ensure_open()
         file_off = self._phys_to_file(phys_offset)
-        actual_size = min(size, self._size - file_off)
+        actual_size = min(size, self._servable_bytes(phys_offset, file_off))
         if actual_size <= 0:
             return b""
+        if actual_size < size:
+            logger.debug(
+                "read_chunk at physical %#x clamped from %d to %d bytes by a "
+                "range or file boundary", phys_offset, size, actual_size,
+            )
         return bytes(mm[file_off : file_off + actual_size])

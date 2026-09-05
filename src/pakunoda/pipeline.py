@@ -3111,10 +3111,19 @@ class Pipeline:
         loadability = assess_vol3_loadability(isf, validation)
         if not loadability.loadable:
             return False
-        # The probe is recorded but not the gate: it cannot anchor without a
-        # linux_banner VA, so a pass here is "not contradicted", and step 3 is
-        # what authorized acceptance.
-        verdict = probe_profile(dump, arch, isf, banner_phys, note_symbols, 0)
+        # The probe is recorded but not the gate: step 3's memory-content check
+        # is what authorized acceptance. It is anchored all the same -- a
+        # vmcoreinfo note carries no linux_banner VA, so the probe used to
+        # abstain here and record an accept backed by nothing, while step 3's
+        # own `base` sat in scope. Passing it costs no I/O worth naming and
+        # turns that empty record into five real checks against the note's own
+        # offsets, three of which (`tgid`, `mm`, `tasks_pointers`) step 4 does
+        # not make. An anchored refutation is recorded but still not gated on;
+        # gating it would change this leg's answers and wants its own measured
+        # decision.
+        verdict = probe_profile(
+            dump, arch, isf, banner_phys, note_symbols, 0, init_task_phys=base,
+        )
         result.metadata["vmcoreinfo_types_probe"] = verdict.to_metadata()
 
         # 7. Accept.

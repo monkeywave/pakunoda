@@ -149,10 +149,15 @@ def _iter_chunks(
 ) -> Iterator[bytes]:
     """Yield each mapped range in ``_CHUNK_SIZE`` pieces, never crossing one.
 
-    Clipping to the range end is what ``MemoryDump.read_chunk`` does not do:
-    it clamps to file size, which on a multi-segment dump would read straight
-    across a segment gap and compare the next segment's bytes as if they were
-    pages of this one.
+    Clipping to the range end is not made redundant by the read layer's own
+    bounds check -- it is what keeps this sweep from tripping it. These chunks
+    come from ``MemoryDump.read``, which now *raises* on a span leaving the
+    physical range it starts in, so a caller that chunked straight through a
+    segment gap would abort the viability sweep with `OutOfBoundsError` at the
+    first boundary rather than finish it. The older reason still holds
+    underneath and is why the clipping is right and not merely convenient:
+    bytes past a join are the next segment's, and comparing them as if they
+    were pages of this one measures the join instead of the dump.
     """
     for start, end in ranges:
         for offset in range(start, end, _CHUNK_SIZE):

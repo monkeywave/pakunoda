@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from pakunoda.arch.x86_32 import X86_32Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import OutOfBoundsError
@@ -456,6 +457,104 @@ class TestProbeWithoutEvidence:
         assert not any(c.name == "tasks_cycle" and c.failed for c in verdict.checks)
 
 
+class TestSuppliedAnchor:
+    """A caller-supplied init_task turns a no-evidence accept into a real check.
+
+    The no-BTF donor legs locate ``init_task`` by scanning for ``swapper/0``
+    before they reach the gate. That address used to stop at the gate, so a
+    dump with no banner copy was accepted on absence of evidence while the
+    evidence sat one frame up the stack.
+    """
+
+    def test_a_wrong_profile_is_refused_without_a_banner(self) -> None:
+        """The case the gate previously accepted: no banner, shifted donor."""
+        verdict = _run(
+            _profile(shift=8), banner_phys=None, init_task_phys=INIT_TASK_PHYS,
+        )
+
+        assert not verdict.accepted
+        assert _outcome(verdict, "comm") is CheckOutcome.FAILED
+
+    def test_a_correct_profile_is_accepted_on_evidence(self) -> None:
+        verdict = _run(_profile(), banner_phys=None, init_task_phys=INIT_TASK_PHYS)
+
+        assert verdict.accepted
+        assert verdict.evidence
+        assert _outcome(verdict, "comm") is CheckOutcome.PASSED
+
+    def test_it_is_recorded_as_the_scan_anchor(self) -> None:
+        verdict = _run(_profile(), banner_phys=None, init_task_phys=INIT_TASK_PHYS)
+
+        assert verdict.anchor == "init_task_scan"
+        assert verdict.init_task_phys == INIT_TASK_PHYS
+
+    def test_the_banner_delta_wins_when_both_are_available(self) -> None:
+        """Precedence is what makes this change unable to alter any answer.
+
+        A dump that could already anchor must probe at exactly the address it
+        probed at before, so a wrong supplied anchor cannot move it.
+        """
+        verdict = _run(_profile(), init_task_phys=INIT_TASK_PHYS + 0x1000)
+
+        assert verdict.anchor == "kallsyms_banner_delta"
+        assert verdict.init_task_phys == INIT_TASK_PHYS
+
+    def test_the_cycle_abstains_when_kallsyms_never_named_init_task(self) -> None:
+        """The one check that needs the live VA, which a scan cannot supply."""
+        verdict = _run(
+            _profile(),
+            banner_phys=None,
+            symbols={},
+            init_task_phys=INIT_TASK_PHYS,
+        )
+
+        assert _outcome(verdict, "tasks_cycle") is CheckOutcome.INCONCLUSIVE
+        # The other four still ran, which is the point of supplying an anchor.
+        assert _outcome(verdict, "comm") is CheckOutcome.PASSED
+        assert _outcome(verdict, "mm") is CheckOutcome.PASSED
+
+    def test_no_anchor_at_all_still_accepts(self) -> None:
+        """The documented fail-open policy is unchanged by this addition."""
+        verdict = _run(_profile(shift=8), banner_phys=None, init_task_phys=None)
+
+        assert verdict.accepted
+        assert _outcome(verdict, "anchor") is CheckOutcome.INCONCLUSIVE
+
+
+class TestMmIsReadAtPointerWidth:
+    """`init_task.mm` is a pointer, so it must be read as one.
+
+    A fixed 64-bit read at ``mm``'s offset on a 32-bit kernel returns
+    ``mm | (active_mm << 32)`` -- ``active_mm`` sits directly after ``mm`` and
+    on ``init_task`` it is ``&init_mm``, never null. The check therefore read
+    non-zero and recorded FAILED, refusing a *correct* profile on every 32-bit
+    little-endian dump. This is the fail-closed direction, so it cost profiles
+    rather than accepting bad ones.
+    """
+
+    @staticmethod
+    def _dump_32bit() -> _StubDump:
+        """init_task with a NULL 4-byte `mm` followed by a non-null `active_mm`."""
+        dump = _make_dump()
+        _put_u32(dump.data, INIT_TASK_PHYS + MM_OFF, 0)
+        _put_u32(dump.data, INIT_TASK_PHYS + MM_OFF + 4, 0xC1234567)
+        return dump
+
+    def test_a_32bit_null_mm_is_not_read_as_the_next_field(self) -> None:
+        verdict = probe_profile(
+            self._dump_32bit(), X86_32Arch(), _profile(), BANNER_PHYS, SYMBOLS,
+        )
+
+        assert _outcome(verdict, "mm") is CheckOutcome.PASSED
+
+    def test_the_64bit_read_is_unchanged(self) -> None:
+        """The fix must not weaken the 64-bit case it was already right about."""
+        assert _outcome(_run(_profile()), "mm") is CheckOutcome.PASSED
+        assert _outcome(
+            _run(_profile(), _make_dump(mm=0xFFFF_8880_0000_1000)), "mm"
+        ) is CheckOutcome.FAILED
+
+
 class TestVerdictReporting:
     def test_metadata_round_trips_every_check(self) -> None:
         verdict = _run(_profile(shift=8))
@@ -474,3 +573,51 @@ class TestVerdictReporting:
 
     def test_summary_of_a_clean_run(self) -> None:
         assert _run(_profile()).summary() == "all structural checks passed"
+
+    def test_an_accept_on_no_evidence_does_not_claim_checks_passed(self) -> None:
+        """The sentence an operator most needed, which it could not say.
+
+        `summary` used to answer "all structural checks passed" whether six
+        checks had passed or none had run, because its only other branch was
+        unreachable: it required `accepted` False *and* no failing check, a
+        pair no return path in `probe_profile` produces.
+        """
+        verdict = _run(_profile(), banner_phys=None)
+
+        assert verdict.accepted
+        assert not verdict.evidence
+        assert "accepted on no evidence" in verdict.summary()
+        assert "all structural checks passed" not in verdict.summary()
+
+    def test_summary_counts_the_inconclusive_checks(self) -> None:
+        """A partly-checked accept is neither clean nor evidence-free."""
+        from pakunoda.arch.aarch64 import AArch64Arch
+
+        verdict = probe_profile(
+            _make_dump(), AArch64Arch(), _profile(), BANNER_PHYS, SYMBOLS,
+        )
+
+        assert verdict.accepted
+        assert verdict.evidence
+        assert "inconclusive" in verdict.summary()
+        assert "tasks_cycle" in verdict.summary()
+
+    def test_a_refusal_with_no_failing_check_states_what_it_knows(self) -> None:
+        """Reachable only from a hand-built verdict, so it must not invent a cause.
+
+        `probe_profile` never returns this pair -- every refusal it produces
+        carries a FAILED check. The branch stays because without it such a
+        verdict would fall through to "all structural checks passed", which is
+        the worst answer available.
+        """
+        from pakunoda.profile_probe import ProbeVerdict
+
+        assert ProbeVerdict(accepted=False).summary() == (
+            "refused with no failing check"
+        )
+
+    def test_evidence_excludes_inconclusive_checks(self) -> None:
+        verdict = _run(_profile(), banner_phys=None)
+
+        assert verdict.checks
+        assert verdict.evidence == ()

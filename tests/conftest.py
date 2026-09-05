@@ -13,8 +13,10 @@ from __future__ import annotations
 import json
 import os
 import struct
+from contextlib import ExitStack
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from itertools import count
+from typing import TYPE_CHECKING, Any, Protocol
 from unittest.mock import MagicMock
 
 import pytest
@@ -22,10 +24,12 @@ import pytest
 from pakunoda import __version__
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import LIME_HEADER_SIZE, LIME_MAGIC
+from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.type_store import TypeStore
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 
@@ -219,3 +223,107 @@ def lime_header(phys_start: int, phys_end: int, version: int = 1) -> bytes:
     """
     header = struct.pack("<IIQQ", LIME_MAGIC, version, phys_start, phys_end)
     return header + b"\x00" * (LIME_HEADER_SIZE - len(header))
+
+
+class LimeFactory(Protocol):
+    """Builds a LiME dump from ``(physical_start, payload)`` segments."""
+
+    def __call__(self, *segments: tuple[int, bytes]) -> MemoryDump: ...
+
+
+@pytest.fixture
+def lime_dump(tmp_path: Path) -> Iterator[LimeFactory]:
+    """A factory for real LiME `MemoryDump`s with a gap between the segments.
+
+    What makes the gap real is the declared extents, not the packing: each
+    segment states its own physical start, so two segments whose extents do not
+    touch produce a ``physical_ranges`` list with a hole in it -- the exact
+    shape the CentOS 7 capture has, and the one `MemoryDump.read` now refuses
+    to cross. The extents are arguments to `conftest.lime_header`, so this
+    builds on that rather than re-deriving the layout, which that helper exists
+    to keep in one place.
+    """
+    with ExitStack() as stack:
+        counter = count()
+
+        def build(*segments: tuple[int, bytes]) -> MemoryDump:
+            path = tmp_path / f"lime-{next(counter)}.lime"
+            with path.open("wb") as image:
+                for phys_start, payload in segments:
+                    image.write(
+                        lime_header(phys_start, phys_start + len(payload) - 1)
+                    )
+                    image.write(payload)
+            return stack.enter_context(MemoryDump(path))
+
+        yield build
+
+
+# ── donor-gate stubs ─────────────────────────────────────────────────
+#
+# The structural gate (`profile_selector._gate_selected_profile`) probes every
+# donor against the dump, so selection and provenance suites that never meant
+# to exercise the probe still have to hand it something it can read. These
+# three encode that contract in one place: when the probe grows a check or
+# reads another `task_struct` member, this is the only edit.
+
+
+def probeable_task_struct() -> dict[str, Any]:
+    """A `task_struct` complete enough for the structural gate to probe.
+
+    An empty ``user_types`` is not a neutral stub: a profile with no
+    ``task_struct`` contradicts the dump on its face, and the gate refuses it
+    whether or not an anchor was found. Offsets are arbitrary -- a suite with
+    no banner and no scan anchor reaches an inconclusive verdict before any of
+    them is read.
+    """
+    return {
+        "task_struct": {
+            "kind": "struct",
+            "size": 0x100,
+            "fields": {
+                "comm": {"offset": 0x40, "type": {"kind": "base", "name": "char"}},
+                "pid": {"offset": 0x10, "type": {"kind": "base", "name": "int"}},
+                "tgid": {"offset": 0x14, "type": {"kind": "base", "name": "int"}},
+                "mm": {"offset": 0x20, "type": {"kind": "base", "name": "long"}},
+                "tasks": {"offset": 0x30, "type": {"kind": "base", "name": "long"}},
+            },
+        }
+    }
+
+
+def probeable_dump() -> MagicMock:
+    """A dump stand-in whose init_task reads back as a genuine one.
+
+    Used where the leg under test supplies a real anchor, so the probe reads
+    for real. The dump is made to *agree* with the donor rather than
+    contradict it: the suite is testing selection, not the gate.
+    """
+    dump = MagicMock()
+    dump.read_cstring.return_value = b"swapper/0"
+    dump.read_u32.return_value = 0
+    dump.read_u64.return_value = 0
+    dump.read.return_value = b"\x00" * 8
+    return dump
+
+
+def probeable_arch(pointer_size: int = 8) -> MagicMock:
+    """An arch stand-in whose pointer arithmetic is real.
+
+    The probe renders the pointers it reads into its check details, and a bare
+    MagicMock's `mask_pointer` result has no hex format.
+
+    ``name`` is a string that is deliberately *not* ``"x86_64"``, so
+    `profile_probe._calibrate_direct_map` declines on its first statement and
+    the cycle check stays off the direct-map walk. That makes this stand-in
+    "some architecture other than x86_64, at *pointer_size* bytes" -- a pairing
+    no real `ArchDefinition` has, which is why the width is a parameter: a
+    suite covering a 32-bit case must state 4 rather than inherit 8 and pass
+    for the wrong reason.
+    """
+    arch = MagicMock()
+    arch.name = "stub-arch"
+    arch.pointer_size = pointer_size
+    arch.mask_pointer.side_effect = lambda value: value
+    arch.is_kernel_va.return_value = True
+    return arch

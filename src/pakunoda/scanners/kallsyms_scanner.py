@@ -1375,8 +1375,19 @@ class KallsymsScanner(Scanner):
             names = dump.read(names_phys, first_block)
         # `_marker_values_failure` has already put `names_phys + first_block`
         # below `markers_phys`, which the markers read proved is in the dump,
-        # so on a flat dump this cannot fail. R44: kept as a backstop for a
-        # `DumpFormat` whose physical map has a hole, not deleted as dead code.
+        # so on a single-range image this cannot fail. It can on any image whose
+        # physical map has a hole, which is every LiME and ELF capture in the
+        # corpus: `MemoryDump.read` refuses a span that leaves the physical
+        # range it starts in rather than splicing across the join, so a derived
+        # offset that lands near a segment tail raises here instead of being
+        # answered with the next segment's bytes. R44: this handler is
+        # load-bearing on real captures, not a defensive shape kept for safety.
+        # The pragma stays only because no kallsyms fixture drives a
+        # marker-derived offset across a segment tail -- not because none could:
+        # `tests/conftest.py`'s `lime_dump` builds real gapped images, and this
+        # suite simply does not yet use one. The line is uncovered by absence of
+        # a case, not by being unreachable, so the pragma is an IOU rather than
+        # a claim.
         except (OutOfBoundsError, OSError, ValueError):  # pragma: no cover — see comment
             return "kallsyms_names is unreadable at the derived offset"
         span = self._names_span(names, 0, _MARKER_BLOCK)
@@ -1664,7 +1675,10 @@ class KallsymsScanner(Scanner):
                             addr_data, len(addr_data), num_syms, arch,
                             data_phys=addr_start,
                         )
-                    except (OSError, struct.error):
+                    # Walking backward from num_syms_phys can leave the range
+                    # that holds the table; that just means no backward table
+                    # here, so fall through with reading still None.
+                    except (OutOfBoundsError, OSError, struct.error):
                         pass
 
                 if reading is not None:

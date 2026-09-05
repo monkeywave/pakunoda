@@ -5,6 +5,7 @@ from __future__ import annotations
 import struct
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -13,6 +14,13 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.scanners.dtb_scanner import DTBScanner
 from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
+
+if TYPE_CHECKING:
+    from pakunoda.core.scan_result import ScanResult
+
+    # The `lime_dump` fixture itself resolves out of `conftest` without an
+    # import; only the factory's type is named here.
+    from tests.conftest import LimeFactory
 
 
 def _write_temp(data: bytes) -> Path:
@@ -183,3 +191,162 @@ class TestDTBScanner:
         scanner = DTBScanner()
         assert scanner.name == "dtb"
         assert scanner.wave == 0  # DISCOVERY
+
+
+# ── banner termination evidence at a segment tail (T0.2) ─────────────
+
+
+#: One banner, reused verbatim by both halves of the pair below, so the only
+#: thing that differs between the two scans is where the segment ends.
+_TERMINATION_BANNER = (
+    b"Linux version 6.1.0-21-amd64 (debian-kernel@lists.debian.org) "
+    b"(gcc-12 (Debian 12.2.0-14) 12.2.0, GNU ld (GNU Binutils for Debian) "
+    b"2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.94-1 (2024-06-21)"
+)
+
+#: A second copy differing only in its build suffix, standing in for the two
+#: digit-qualified 163-byte decoys `dump.mem` carries beside the real banner.
+#: Same length, same evidence items, so nothing but the termination separates
+#: them -- which is the whole of the ranking problem.
+_DECOY_BANNER = _TERMINATION_BANNER.replace(b"6.1.94-1", b"6.1.94-2")
+
+_BANNER_PHYS = 0x40
+
+
+class TestBannerTerminationEvidenceAtASegmentTail:
+    r"""A banner within 512 bytes of a segment tail loses `clean_termination`.
+
+    `linux_banner_scanner.py:84` reads a fixed 512-byte chunk, and `:143-145`
+    appends the `clean_termination` evidence item only when the two bytes after
+    the match are ``\n\x00``. `CLAUDE.md` records why that item decides
+    rankings: `dump.mem` holds three digit-qualified 163-byte banner
+    candidates, and the real `linux_banner` -- confirmed by translating its
+    delta against System.map -- is the middle one, distinguished from the other
+    two by ending ``\n\x00`` where they end ``\x00\x00``. A version-qualified
+    search does not kill those decoys, so on a capture where the real banner
+    sat near a segment tail, a decoy could outrank it.
+
+    That is a known and accepted consequence of `read_chunk` refusing to
+    splice, and it is the cost, not the win: the item is missing under the old
+    unclamped read as well, because the bytes past a LiME segment's payload are
+    the container's own ``EMiL`` header and not the ``\n\x00`` the check wants.
+    What the clamp buys is one level down -- the match itself no longer runs
+    into that header -- so the old and new behaviours are separated by
+    `result.data`, not by the evidence set. The corpus cannot show the hazard,
+    because in `dump.mem` the real banner sits at 0x3bc00100, some 70 MB from
+    its segment tail, so this pair is the only place it is written down.
+    """
+
+    def _scan_one(self, dump: MemoryDump) -> ScanResult:
+        """The single banner the scanner's public path finds in *dump*."""
+        results = LinuxBannerScanner().scan(dump, None, PakunodaConfig())
+        assert len(results) == 1
+        return results[0]
+
+    def _with_room(self, lime_dump: LimeFactory) -> MemoryDump:
+        r"""The banner mid-segment, with its ``\n\x00`` and 64 bytes to spare."""
+        payload = (
+            b"\x00" * _BANNER_PHYS + _TERMINATION_BANNER + b"\n\x00" + b"\x00" * 64
+        )
+        return lime_dump((0x0, payload), (0x9000, b"\x00" * 0x100))
+
+    def _at_tail(self, lime_dump: LimeFactory) -> MemoryDump:
+        r"""The same bytes, with the segment ending on the banner's last byte.
+
+        The ``\n\x00`` opening the next segment is not what a spliced read
+        would reach, and the pair does not turn on `clean_termination` at all.
+        What follows a LiME segment's payload *in the file* is the container's
+        next 32-byte ``EMiL`` header -- never the next segment's payload -- so
+        an unclamped `read_chunk` puts ``b"EM"`` at ``chunk[end:end+2]``, the
+        evidence item stays absent under the old code too, and the damage
+        lands one level lower: the banner regex runs on past the banner and
+        into the header. Measured by monkeypatching a pre-T0.2 `read_chunk`
+        back in, the sibling test below fails on the *data*, not on the
+        evidence::
+
+            AssertionError: assert b'Linux versi...6-21)EMiL\x01'
+                                == b'Linux versi... (2024-06-21)'
+
+        Corrupting the banner is a worse failure than losing a ranking signal,
+        and the clamp is what keeps `result.data` exactly the bytes that are
+        really at that physical address.
+        """
+        payload = b"\x00" * _BANNER_PHYS + _TERMINATION_BANNER
+        return lime_dump((0x0, payload), (0x9000, b"\n\x00" + b"\x00" * 0xFE))
+
+    def test_a_banner_with_room_to_spare_keeps_its_clean_termination(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        """The control: the evidence item is reachable at all on a LiME dump."""
+        result = self._scan_one(self._with_room(lime_dump))
+        assert result.offset == _BANNER_PHYS
+        assert result.data == _TERMINATION_BANNER
+        assert "clean_termination" in result.evidence
+
+    def test_a_banner_at_the_segment_tail_loses_it_rather_than_splicing(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        r"""The clamp keeps the banner intact; splicing corrupts it.
+
+        `clean_termination` is not the discriminator here -- it is absent
+        either way, because the bytes after the tail are the container's own
+        ``EMiL`` header rather than the ``\n\x00`` the scanner wants. What the
+        clamp actually saves is the match itself: against a monkeypatched
+        pre-T0.2 `read_chunk` the regex ran on into that header and this test
+        failed as::
+
+            AssertionError: assert b'Linux versi...6-21)EMiL\x01'
+                                == b'Linux versi... (2024-06-21)'
+
+        `read_chunk` now stops at the tail, so the match ends on the banner's
+        own last byte and the scan returns exactly the bytes that are there --
+        not one more. The two data assertions below are what separate the old
+        behaviour from the new one; the evidence assertion records the
+        accepted cost.
+        """
+        result = self._scan_one(self._at_tail(lime_dump))
+        assert result.data == _TERMINATION_BANNER
+        assert b"EMiL" not in bytes(result.data or b"")
+        assert "clean_termination" not in result.evidence
+
+    def test_the_pair_differs_in_exactly_that_one_evidence_item(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        """Documents the residual hazard rather than merely exercising it.
+
+        Same banner bytes, same everything the scanner scores on, one segment
+        boundary moved. Confidence does not separate them -- `_extract_at` caps
+        it at 0.99 and both copies carry enough evidence to reach the cap -- so
+        the one differing item is the whole of the difference, and
+        `_scan`'s sort key is where it takes effect.
+        """
+        with_room = self._scan_one(self._with_room(lime_dump))
+        at_tail = self._scan_one(self._at_tail(lime_dump))
+        assert set(with_room.evidence) - set(at_tail.evidence) == {
+            "clean_termination"
+        }
+        assert set(at_tail.evidence) - set(with_room.evidence) == set()
+        assert with_room.confidence == at_tail.confidence == 0.99
+
+    def test_a_decoy_with_room_outranks_a_real_banner_at_a_tail(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        r"""The accepted consequence, stated as the wrong answer it produces.
+
+        Two 163-byte digit-qualified copies in one image, as `dump.mem` has:
+        the decoy sits mid-segment and keeps its ``\n\x00``, while the copy
+        that would be the real `linux_banner` ends on its segment's last byte
+        and cannot. `_scan` breaks the confidence tie on
+        `clean_termination`, so the decoy is returned first. Nothing here is a
+        defect to fix -- serving the two bytes past the tail would mean ranking
+        on memory at a different physical address -- but the cost has to be on
+        the record.
+        """
+        dump = lime_dump(
+            (0x0, b"\x00" * _BANNER_PHYS + _DECOY_BANNER + b"\n\x00" + b"\x00" * 64),
+            (0x9000, b"\x00" * _BANNER_PHYS + _TERMINATION_BANNER),
+        )
+        results = LinuxBannerScanner().scan(dump, None, PakunodaConfig())
+        assert [r.data for r in results] == [_DECOY_BANNER, _TERMINATION_BANNER]
+        assert results[0].offset == _BANNER_PHYS
+        assert results[1].offset == 0x9000 + _BANNER_PHYS

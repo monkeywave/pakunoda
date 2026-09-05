@@ -540,6 +540,15 @@ class TestVmcoreinfoTypesBlindLeg:
         marker = result.metadata[VMCOREINFO_TYPES_PROVENANCE_KEY]
         assert marker["provenance"] == VMCOREINFO_PROVENANCE
         assert marker["validation"] == "blind_probe"
+        # The probe is anchored on step 3's own `base`. A vmcoreinfo note
+        # carries no linux_banner VA, so without that argument the probe
+        # abstains and records an accept backed by nothing -- which is still
+        # `accepted is True`, so only the anchor and the checks can catch it.
+        probe = result.metadata["vmcoreinfo_types_probe"]
+        assert probe["anchor"] == "init_task_scan"
+        assert probe["init_task_phys"] == self._BASE
+        ran = {c["name"] for c in probe["checks"] if c["outcome"] == "passed"}
+        assert {"comm", "pid", "tgid", "mm"} <= ran
         # init_task VA is the note's de-shifted link VA, which Vol3 re-shifts.
         assert result.isf_json["symbols"]["init_task"]["address"] == (
             0xFFFF800008400000 - SHIFT

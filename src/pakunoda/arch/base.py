@@ -235,14 +235,22 @@ def banner_local_regions(
     ``token_index`` in -- not the file frame, which a LiME segment header
     offsets by an arbitrary amount.
 
-    **No region spans a gap between two physical ranges.** `MemoryDump.read`
-    splices across such a gap in silence: measured on the CentOS 7 LiME capture,
-    ``read(0x3fedf000, 0x2000)`` returns 8192 bytes and raises nothing, although
-    the second half physically lives at ``0x3ff00fe0`` and a 4 KiB hole was
-    elided on the way. Bytes read across a join are not physically contiguous,
-    so a structure "found" straddling one is an artefact of the splice. A
-    +/-*radius* span crossing a boundary is therefore split into one region per
-    range rather than clipped to their union.
+    **No region spans a gap between two physical ranges.** Bytes read across a
+    join are not physically contiguous, so a structure "found" straddling one is
+    an artefact of the join and not something the kernel wrote. Measured on the
+    CentOS 7 LiME capture, ``read(0x3fedf000, 0x2000)`` once returned 8192 bytes
+    and raised nothing, although the second half physically lives at
+    ``0x3ff00fe0`` and a ``0x20000``-byte hole -- 128 KiB, plus LiME's own
+    32-byte segment header -- was elided on the way. `MemoryDump.read` now
+    refuses that span outright: ``OutOfBoundsError: Read [0x3fedf000, +8192)
+    leaves the physical range [0x100000, 0x3fee0000); the bytes past its end are
+    not the continuation of that address``. That changes what the split is for.
+    It is no longer the difference between an honest window and a spliced one --
+    the read layer settles that now -- it is the difference between a probe that
+    runs and one that raises. A +/-*radius* span crossing a boundary is
+    therefore split into one region per range rather than clipped to their
+    union, which is what keeps the legitimate bytes on both sides of the join
+    readable at all.
 
     **Clipped to ``physical_ranges``, not ``readable_ranges``**, for
     `physical_regions`' reason and one of this tier's own. On

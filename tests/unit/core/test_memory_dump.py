@@ -6,10 +6,12 @@ import logging
 import struct
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from pakunoda.arch.base import Endianness, ScanRegion
+from pakunoda.core.constants import LIME_MAGIC
 from pakunoda.core.memory_dump import (
     ELFCoreFormat,
     LiMEFormat,
@@ -18,6 +20,13 @@ from pakunoda.core.memory_dump import (
     detect_format,
 )
 from pakunoda.errors import MemoryMapError, OutOfBoundsError
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    # The `lime_dump` fixture itself resolves out of `conftest` without an
+    # import; only the factory's type is named here.
+    from tests.conftest import LimeFactory
 
 
 # ── helpers ──────────────────────────────────────────────────────────
@@ -526,7 +535,15 @@ class TestMemoryDump:
             path.unlink()
 
     def test_read_cstring_no_null(self) -> None:
-        """read_cstring returns up to max_len when no null found."""
+        """The whole window comes back when the full window was available.
+
+        This raw file serves all five bytes that were asked for, so a
+        terminator-less answer here means "this string did not end within five
+        bytes" and nothing else. `recovery/utsname.py:571-579` refuses a
+        run-together utsname record on exactly that reading. A window the dump
+        had to cut short carries no such meaning and raises instead -- see
+        `TestReadCstringRefusesABoundaryTruncatedPrefix`.
+        """
         data = b"ABCDEFGHIJ" + b"\x00" * 100
         path = _write_temp(data)
         try:
@@ -1160,3 +1177,581 @@ class TestScansCoverEveryReadableByte:
                 assert sorted(found) == [0, 0x4000]
         finally:
             path.unlink()
+
+
+# ── reads are bounded by the range they start in (T0.2) ──────────────
+
+
+_SEG0_FILL = b"A"
+_SEG1_FILL = b"B"
+
+
+def _gapped_lime(lime_dump: LimeFactory) -> MemoryDump:
+    """Two 4 KiB LiME segments at phys 0x0 and 0x9000, with a hole between.
+
+    The fills differ so an assertion can name *which* segment's bytes came
+    back. What lies between them in the *file* is LiME's own 32-byte ``EMiL``
+    header, which is the byte sequence a splicing read hands over.
+    """
+    return lime_dump((0x0, _SEG0_FILL * 0x1000), (0x9000, _SEG1_FILL * 0x1000))
+
+
+class TestReadStopsAtTheEndOfItsPhysicalRange:
+    """A span that runs off a segment tail is refused, not spliced.
+
+    Descends from the CentOS 7 LiME capture (`dump.mem`, four `Linux version`
+    hits, LiME segment headers offsetting every file address by 402,368): the
+    bytes immediately after a segment's last byte are the container's own
+    ``EMiL`` header, and before `_servable_bytes` existed `read` served them as
+    the continuation of that physical address, silently, at every log level.
+    """
+
+    def test_a_read_crossing_the_tail_names_the_range_it_would_have_left(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        """The message must identify the range, not merely refuse.
+
+        A caller that gets "out of bounds" with no bounds cannot tell a
+        boundary refusal from an unmapped address, and those two mean opposite
+        things about whether the dump is complete.
+        """
+        dump = _gapped_lime(lime_dump)
+        with pytest.raises(
+            OutOfBoundsError, match="leaves the physical range"
+        ) as raised:
+            dump.read(0x0FF0, 0x20)
+        assert "[0x0, 0x1000)" in str(raised.value)
+
+    def test_a_read_ending_exactly_at_the_tail_still_succeeds(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        """The off-by-one guard: 0xff0 + 0x10 is 0x1000, the exclusive end.
+
+        Range tuples are half-open, so this span is entirely inside segment
+        zero. A `<=` written where the comparison needs `<`, or an end read as
+        inclusive, refuses it -- and no other test in this class would notice.
+        """
+        dump = _gapped_lime(lime_dump)
+        assert dump.read(0x0FF0, 0x10) == _SEG0_FILL * 0x10
+
+    def test_a_read_wholly_inside_a_range_is_unchanged(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        """The common case pays nothing for the new bound."""
+        dump = _gapped_lime(lime_dump)
+        assert dump.read(0x800, 0x10) == _SEG0_FILL * 0x10
+
+    def test_the_second_segment_is_readable_from_its_own_start(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        """The refusal is about the boundary, not about the far segment.
+
+        The distinguishable fill also proves the translation landed in segment
+        one rather than serving segment zero's bytes from a stale offset.
+        """
+        dump = _gapped_lime(lime_dump)
+        assert dump.read(0x9000, 0x10) == _SEG1_FILL * 0x10
+
+    def test_a_read_starting_in_the_gap_still_fails_the_older_way(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        """Two failure modes that must not collapse into one.
+
+        "Not mapped" says the dump never covered this address; "leaves the
+        physical range" says it covered the start and not the end. A caller
+        deciding whether its coverage is partial reads them differently, so
+        `_phys_to_file` has to keep refusing first.
+        """
+        dump = _gapped_lime(lime_dump)
+        with pytest.raises(
+            OutOfBoundsError, match="not mapped in this dump"
+        ) as raised:
+            dump.read(0x5000, 8)
+        assert "leaves the physical range" not in str(raised.value)
+
+
+class TestARangeTheFileCannotServeIsStillBounded:
+    """A truncated ELF core declares more than it holds, and `read` refuses.
+
+    `ELFCoreFormat._read_load_headers` validates only that each *program
+    header* fits inside the file; it never checks that ``p_offset + p_filesz``
+    does. The core here declares a full 64 KiB while only 256 bytes of the
+    segment were written, so the range bound alone would wave the read through
+    to mmap, which slices short in silence. `recovery/_scan.py:77-83` states
+    outright that its frame walk depends on `read` raising rather than
+    truncating: a short buffer there drives ``last_frame_off`` negative and
+    walks the sweep backwards.
+    """
+
+    DECLARED = 0x10000
+    PRESENT = 256
+    KEPT_BYTES = 4352  # 4096-byte header prefix + the 256 bytes that exist
+    FILL = b"P"
+
+    @pytest.fixture
+    def core(self) -> Iterator[MemoryDump]:
+        image = bytearray(
+            _make_elf32_core([(1, 4096, 0x1000, self.DECLARED)])
+        )
+        assert len(image) == 4096 + self.DECLARED  # 69,632, per the spec
+        image[4096 : 4096 + self.PRESENT] = self.FILL * self.PRESENT
+        path = _write_temp(bytes(image[: self.KEPT_BYTES]))
+        try:
+            with MemoryDump(path) as dump:
+                yield dump
+        finally:
+            path.unlink()
+
+    def test_the_declared_range_covers_bytes_that_were_never_written(
+        self, core: MemoryDump
+    ) -> None:
+        """Establishes that the range list cannot supply this bound itself."""
+        assert core.format.readable_ranges() == [(0x1000, 0x1000 + self.DECLARED)]
+        assert len(core) == self.KEPT_BYTES
+
+    def test_a_read_past_the_end_of_the_file_says_which_bound_it_hit(
+        self, core: MemoryDump
+    ) -> None:
+        """File bound, not range bound -- and the message has to say so.
+
+        The span stays well inside the declared range, so a message naming the
+        range would be a false statement about where the bytes went missing.
+        """
+        with pytest.raises(OutOfBoundsError, match="exceeds dump size") as raised:
+            core.read(0x1000, 0x8000)
+        assert "leaves the physical range" not in str(raised.value)
+
+    def test_read_chunk_clamps_to_the_bytes_actually_present(
+        self, core: MemoryDump, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """256 bytes for a 32,768-byte request -- the handoff's measurement.
+
+        The log line is asserted alongside the content because mmap hides the
+        defect this test exists for: drop the file bound from `_servable_bytes`
+        and the slice is still cut to 256 bytes, by mmap rather than by the
+        clamp, so bytes alone cannot tell a computed short answer from a silent
+        truncation. Announcing the clamp is what the docstring on
+        `_servable_bytes` promises and what separates a caller that knows its
+        coverage stopped from one that believes it read 32 KiB.
+        """
+        with caplog.at_level(logging.DEBUG, logger="pakunoda.core.memory_dump"):
+            chunk = core.read_chunk(0x1000, 0x8000)
+        assert chunk == self.FILL * self.PRESENT
+        assert "clamped from 32768 to 256 bytes" in caplog.text
+
+    def test_the_bound_sits_at_exactly_the_last_written_byte(
+        self, core: MemoryDump
+    ) -> None:
+        """One byte less than the refusal above must still be served."""
+        assert core.read(0x1000, self.PRESENT) == self.FILL * self.PRESENT
+
+
+class TestReadChunkClampsToTheRangeNotOnlyTheFile:
+    """`read_chunk` promises a short answer, but it has to be a correct one.
+
+    The file bound alone leaves 0x40 bytes servable at 0xff0 on this image --
+    segment zero's last 0x10, then LiME's 32-byte ``EMiL`` header, then segment
+    one -- so a length-only assertion passes against a clamp to the wrong
+    bound. Every assertion here names bytes.
+    """
+
+    def test_a_chunk_running_off_the_tail_comes_back_at_the_tail(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        dump = _gapped_lime(lime_dump)
+        assert dump.read_chunk(0x0FF0, 0x40) == _SEG0_FILL * 0x10
+
+    def test_the_clamped_chunk_holds_no_byte_from_beyond_the_boundary(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        """Names what must be absent, not only how much is present.
+
+        The two things a wrong clamp would splice on are segment one's fill and
+        the container's own magic, so both are excluded by name.
+        """
+        dump = _gapped_lime(lime_dump)
+        chunk = dump.read_chunk(0x0FF0, 0x40)
+        assert len(chunk) == 0x10
+        assert set(chunk) == {_SEG0_FILL[0]}
+        assert _SEG1_FILL not in chunk
+        assert struct.pack("<I", LIME_MAGIC) not in chunk
+
+    def test_a_chunk_ending_exactly_at_the_tail_is_not_clamped(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        """The same half-open off-by-one guard, on the clamping path."""
+        dump = _gapped_lime(lime_dump)
+        assert dump.read_chunk(0x0FF0, 0x10) == _SEG0_FILL * 0x10
+
+    def test_a_chunk_inside_a_range_is_byte_identical_to_read(
+        self, lime_dump: LimeFactory
+    ) -> None:
+        """Away from a boundary the two entry points must not disagree."""
+        dump = _gapped_lime(lime_dump)
+        chunk = dump.read_chunk(0x800, 0x20)
+        assert chunk == dump.read(0x800, 0x20) == _SEG0_FILL * 0x20
+
+
+class TestReadCstringRefusesABoundaryTruncatedPrefix:
+    """A cut-short prefix cannot be told from a complete short string.
+
+    `recovery/utsname.py:571-579` spells the consequence out: callers test a
+    returned name with a predicate a prefix passes -- ``str.isidentifier()`` on
+    a tracepoint name, a character-set test on a ksymtab token -- so a name
+    truncated at a segment tail would be written into the ISF at a real
+    address. ``swapper/0`` is the string used here because that is what
+    `init_task.comm` reads post-boot, which is the anchor the no-kallsyms leg
+    hunts for.
+    """
+
+    LEADING = b"init_task\x00"
+    TAIL_STRING = b"swapper/0"
+    TERMINATED_AT_TAIL = b"end\x00"
+    SEGMENT_LEN = 0x100
+
+    @pytest.fixture
+    def gapped(self, lime_dump: LimeFactory) -> MemoryDump:
+        """Segment zero ends *in* a string; segment one ends *with* a NUL."""
+        first = self.LEADING.ljust(
+            self.SEGMENT_LEN - len(self.TAIL_STRING), b"\x00"
+        ) + self.TAIL_STRING
+        second = self.TERMINATED_AT_TAIL.rjust(self.SEGMENT_LEN, b"\x00")
+        assert len(first) == len(second) == self.SEGMENT_LEN
+        return lime_dump((0x0, first), (0x9000, second))
+
+    def test_a_string_running_into_the_segment_tail_is_refused(
+        self, gapped: MemoryDump
+    ) -> None:
+        """Nine bytes of ``swapper/0`` with no NUL, and 16 asked for.
+
+        Before the fix this returned ``b"swapper/0"`` continued into the next
+        ``EMiL`` header. The message has to report how many bytes were really
+        available, because that number is the caller's evidence that its
+        coverage stopped rather than that the string was short.
+        """
+        tail_addr = self.SEGMENT_LEN - len(self.TAIL_STRING)
+        with pytest.raises(OutOfBoundsError, match="no terminator") as raised:
+            gapped.read_cstring(tail_addr, max_len=16)
+        assert f"{len(self.TAIL_STRING)} byte(s)" in str(raised.value)
+
+    def test_a_string_terminating_inside_the_window_is_returned_normally(
+        self, gapped: MemoryDump
+    ) -> None:
+        """The raise is about the missing NUL, not about being near a tail."""
+        assert gapped.read_cstring(0x0, max_len=16) == b"init_task"
+
+    def test_a_string_terminating_on_the_last_byte_of_a_segment_is_clean(
+        self, gapped: MemoryDump
+    ) -> None:
+        """The NUL is the segment's final byte, so nothing was cut short.
+
+        This is the boundary case a naive "near a tail, refuse" rule would get
+        wrong: the terminator is present, so the answer is whole.
+        """
+        addr = 0x9000 + self.SEGMENT_LEN - len(self.TERMINATED_AT_TAIL)
+        assert gapped.read_cstring(addr, max_len=16) == b"end"
+
+
+class TestTheBoundIsTheRangeTheTranslationResolvedThrough:
+    """With overlapping ranges, first match has to decide both answers.
+
+    `readable_ranges()` is neither sorted nor disjoint:
+    `test_shadowed_segments_are_all_still_reported` pins ``[(0, 512), (0, 256)]``
+    for a core with no `p_paddr` and an incomplete `p_vaddr` set, and
+    `test_file_order_is_preserved_not_sorted` pins program-header order. Any
+    range other than the first match would bound a read with a segment the
+    address was never translated through.
+    """
+
+    FIRST_FILL = b"F"
+    SECOND_FILL = b"S"
+
+    @pytest.fixture
+    def shadowed(self) -> Iterator[MemoryDump]:
+        """Two segments both claiming physical 0; the first shadows the second."""
+        image = bytearray(
+            _make_elf32_core(
+                [(1, 4096, 0, 512), (1, 8192, 0, 256)], vaddrs=[0xC0000000, 0]
+            )
+        )
+        image[4096 : 4096 + 512] = self.FIRST_FILL * 512
+        image[8192 : 8192 + 256] = self.SECOND_FILL * 256
+        path = _write_temp(bytes(image))
+        try:
+            with MemoryDump(path) as dump:
+                yield dump
+        finally:
+            path.unlink()
+
+    def test_the_first_matching_segment_wins_the_translation(
+        self, shadowed: MemoryDump
+    ) -> None:
+        """Establishes which segment the bound then has to agree with."""
+        assert shadowed.format.readable_ranges() == [(0, 512), (0, 256)]
+        assert shadowed.format.physical_to_file_offset(0) == 4096
+        assert shadowed.read(0, 8) == self.FIRST_FILL * 8
+
+    def test_the_bound_is_the_first_matching_ranges_end_not_the_widest(
+        self, shadowed: MemoryDump
+    ) -> None:
+        """512, the first range's end, even though 256 is another candidate.
+
+        The far side of 512 is not the second segment either: it is whatever
+        the file holds at offset 4608, so serving it would be a splice with no
+        segment behind it at all.
+        """
+        assert shadowed.read(0, 512) == self.FIRST_FILL * 512
+        with pytest.raises(
+            OutOfBoundsError, match="leaves the physical range"
+        ) as raised:
+            shadowed.read(0, 513)
+        assert "[0x0, 0x200)" in str(raised.value)
+
+
+class TestTheLastHitCacheIsOnlyUsedWhenItIsSound:
+    """The test that kills a naive last-hit cache.
+
+    `_containing_readable_range` caches its last hit so the no-BTF anchor sweep
+    -- roughly 2.1 million reads on an 8 GB x86_64 dump -- does not re-walk the
+    range list per read. That cache is only sound when the ranges are disjoint,
+    which `_ranges_are_disjoint` decides once per mapping. The core below is
+    built to be the case where it is not: ``[(0x100, 0x200), (0x0, 0x300)]``,
+    overlapping and out of address order, so an address can sit inside a later
+    range and inside an earlier one at the same time.
+    """
+
+    NARROW_FILL = b"X"
+    WIDE_FILL = b"Y"
+
+    @pytest.fixture
+    def overlapping(self) -> Iterator[MemoryDump]:
+        image = bytearray(
+            _make_elf32_core([(1, 4096, 0x100, 0x100), (1, 8192, 0x0, 0x300)])
+        )
+        image[4096 : 4096 + 0x100] = self.NARROW_FILL * 0x100
+        image[8192 : 8192 + 0x300] = self.WIDE_FILL * 0x300
+        path = _write_temp(bytes(image))
+        try:
+            with MemoryDump(path) as dump:
+                yield dump
+        finally:
+            path.unlink()
+
+    def test_a_priming_read_in_the_wider_range_does_not_widen_a_later_bound(
+        self, overlapping: MemoryDump
+    ) -> None:
+        """Read 0x50 first, then 0x150: the second must not inherit the first.
+
+        0x50 resolves through the wide range ``(0x0, 0x300)`` -- there is no
+        other candidate -- and 0x150 resolves through the narrow one, which is
+        the first match and also what `physical_to_file_offset` used. A cache
+        that kept the wide range from the priming read would serve 0x1b0 bytes
+        at 0x150 where only 0xb0 belong to the segment the address came from.
+        """
+        assert overlapping.format.readable_ranges() == [(0x100, 0x200), (0x0, 0x300)]
+        assert overlapping.read(0x50, 8) == self.WIDE_FILL * 8
+        assert overlapping.format.physical_to_file_offset(0x150) == 4096 + 0x50
+        assert overlapping.read(0x150, 0xB0) == self.NARROW_FILL * 0xB0
+        with pytest.raises(
+            OutOfBoundsError, match="leaves the physical range"
+        ) as raised:
+            overlapping.read(0x150, 0xB1)
+        assert "[0x100, 0x200)" in str(raised.value)
+
+
+class TestTheVmallocWindowOfAKcoreStaysReadable:
+    """Bounding reads by `physical_ranges` would make vmalloc unreachable.
+
+    On `victoria-v8.kcore.img` -- ELF32, both `p_paddr` zero, anchored on the
+    lowest `p_vaddr` -- `physical_ranges` reports the direct map alone while
+    `readable_ranges` also reports the vmalloc segment. `_readable_ranges`
+    picks the wider list for exactly this reason, and because the narrow list
+    is a prefix of it, choosing the wider one narrows nothing that the RAM view
+    would have allowed.
+    """
+
+    @pytest.fixture
+    def kcore(self) -> Iterator[MemoryDump]:
+        path = _write_temp(_make_elf32_kcore())
+        try:
+            with MemoryDump(path) as dump:
+                yield dump
+        finally:
+            path.unlink()
+
+    def test_the_ram_view_is_a_strict_prefix_of_the_readable_view(
+        self, kcore: MemoryDump
+    ) -> None:
+        """Pins the counts too: a prefix check over an empty list is vacuous."""
+        physical = kcore.format.physical_ranges()
+        readable = kcore.format.readable_ranges()
+        assert (len(physical), len(readable)) == (1, 2)
+        assert readable[: len(physical)] == physical
+        assert readable[len(physical) :] == [(0x4000, 0x4100)]
+
+    def test_a_read_at_the_start_of_the_vmalloc_range_is_served(
+        self, kcore: MemoryDump
+    ) -> None:
+        """The tagged payload proves it landed in the vmalloc segment."""
+        assert kcore.read(0x4000, 7) == b"VMALLOC"
+
+    def test_a_read_filling_the_vmalloc_range_exactly_is_served(
+        self, kcore: MemoryDump
+    ) -> None:
+        assert kcore.read(0x4000, 0x100)[:7] == b"VMALLOC"
+
+    def test_a_read_leaving_the_vmalloc_range_is_still_refused(
+        self, kcore: MemoryDump
+    ) -> None:
+        """Reachable is not unbounded: the segment still ends where it ends."""
+        with pytest.raises(
+            OutOfBoundsError, match="leaves the physical range"
+        ) as raised:
+            kcore.read(0x4000, 0x101)
+        assert "[0x4000, 0x4100)" in str(raised.value)
+
+
+# ── a format that translates wider than it advertises (T0.2) ─────────
+
+
+class _NarrowlyAdvertisedFormat:
+    """Identity translation over the whole file, one page advertised readable.
+
+    Deliberately unlike anything in-tree, because nothing in-tree is shaped
+    this way: `RawFormat` and `LiMEFormat` make the two views coincide, and
+    `ELFCoreFormat` narrows only `physical_ranges` while keeping
+    `readable_ranges` whole. The `_servable_bytes` contract nevertheless has to
+    hold for a format that does not, so one is built here.
+    """
+
+    COVERED_END = 0x100
+
+    def __init__(self, size: int) -> None:
+        self._size = size
+
+    def physical_to_file_offset(self, phys_addr: int) -> int | None:
+        if 0 <= phys_addr < self._size:
+            return phys_addr
+        return None
+
+    def file_offset_to_physical(self, file_offset: int) -> int:
+        return file_offset
+
+    def physical_ranges(self) -> list[tuple[int, int]]:
+        return [(0, self.COVERED_END)]
+
+    def readable_ranges(self) -> list[tuple[int, int]]:
+        return self.physical_ranges()
+
+
+class TestAnAddressNoReadableRangeCoversKeepsTheFileBoundAlone:
+    """A narrow `readable_ranges` must not refuse every read above it.
+
+    `_servable_bytes` states the promise: "An address the format translates but
+    no readable range covers keeps the file bound alone. A format whose
+    `readable_ranges` is narrower than its translation domain must degrade to
+    the old behaviour, not have every read refused." The range bound exists to
+    stop a read walking off a segment into bytes that belong elsewhere; where a
+    format admits to no segment at all there is no such boundary to enforce,
+    and turning that silence into a refusal would make the new bound stricter
+    than the evidence supports -- a format would lose reads merely for
+    advertising a narrower readable view than it can translate.
+
+    The two paths are exercised side by side so the degrade is visible as a
+    degrade: 0x200 is translated but uncovered and is bounded by the file
+    alone, while 0x0 sits inside ``(0, 0x100)`` and is bounded by that range
+    even though the file could serve 0x400 bytes from it.
+    """
+
+    SIZE = 0x400
+    COVERED_FILL = b"C"
+    UNCOVERED_FILL = b"U"
+    UNCOVERED = 0x200
+
+    @pytest.fixture
+    def dump(self) -> Iterator[MemoryDump]:
+        fmt = _NarrowlyAdvertisedFormat(self.SIZE)
+        image = self.COVERED_FILL * fmt.COVERED_END + self.UNCOVERED_FILL * (
+            self.SIZE - fmt.COVERED_END
+        )
+        assert len(image) == self.SIZE
+        path = _write_temp(image)
+        try:
+            with MemoryDump(path, fmt=fmt) as opened:
+                yield opened
+        finally:
+            path.unlink()
+
+    def test_the_address_translates_while_no_readable_range_covers_it(
+        self, dump: MemoryDump
+    ) -> None:
+        """Establishes the premise; without it every assertion below is vacuous."""
+        assert dump.format.readable_ranges() == [(0, _NarrowlyAdvertisedFormat.COVERED_END)]
+        assert dump.format.physical_to_file_offset(self.UNCOVERED) == self.UNCOVERED
+        assert not any(
+            lo <= self.UNCOVERED < hi for lo, hi in dump.format.readable_ranges()
+        )
+
+    def test_a_read_at_such_an_address_is_served_not_refused(
+        self, dump: MemoryDump
+    ) -> None:
+        """The degrade itself: no covering range means no range bound.
+
+        The fill is asserted rather than only the length, so a read that
+        succeeded by landing somewhere else would not pass.
+        """
+        assert dump.read(self.UNCOVERED, 0x10) == self.UNCOVERED_FILL * 0x10
+
+    def test_the_file_end_is_still_a_bound_there(self, dump: MemoryDump) -> None:
+        """Degrading to the old behaviour means the old bound, not none at all.
+
+        0x200 bytes remain in the file at 0x200, so that span is served and one
+        byte more is refused -- and the message must name the file, because no
+        range was involved in stopping it.
+        """
+        assert dump.read(self.UNCOVERED, self.SIZE - self.UNCOVERED) == (
+            self.UNCOVERED_FILL * (self.SIZE - self.UNCOVERED)
+        )
+        with pytest.raises(OutOfBoundsError, match="exceeds dump size") as raised:
+            dump.read(self.UNCOVERED, self.SIZE - self.UNCOVERED + 1)
+        assert "leaves the physical range" not in str(raised.value)
+
+    def test_read_chunk_at_such_an_address_clamps_to_the_file_end(
+        self, dump: MemoryDump, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """0x200 bytes for a 0x1000-byte request, and the clamp is announced.
+
+        mmap would slice a too-long request short on its own, so the log line
+        is what distinguishes a computed clamp from a silent truncation -- the
+        same reason `TestARangeTheFileCannotServeIsStillBounded` asserts it.
+        """
+        with caplog.at_level(logging.DEBUG, logger="pakunoda.core.memory_dump"):
+            chunk = dump.read_chunk(self.UNCOVERED, 0x1000)
+        assert chunk == self.UNCOVERED_FILL * (self.SIZE - self.UNCOVERED)
+        assert "clamped from 4096 to 512 bytes" in caplog.text
+
+    def test_an_address_a_range_does_cover_is_bounded_by_that_range(
+        self, dump: MemoryDump
+    ) -> None:
+        """The other half of the contrast, on the same image.
+
+        0x100 bytes are servable at 0x0 even though 0x400 sit in the file, so
+        the covered path is visibly stricter than the degraded one and neither
+        answer could have come from the other.
+        """
+        assert dump.read(0x0, _NarrowlyAdvertisedFormat.COVERED_END) == (
+            self.COVERED_FILL * _NarrowlyAdvertisedFormat.COVERED_END
+        )
+        with pytest.raises(
+            OutOfBoundsError, match="leaves the physical range"
+        ) as raised:
+            dump.read(0x0, _NarrowlyAdvertisedFormat.COVERED_END + 1)
+        assert "[0x0, 0x100)" in str(raised.value)
+
+    def test_read_chunk_on_the_covered_path_clamps_to_the_range_not_the_file(
+        self, dump: MemoryDump
+    ) -> None:
+        """A file-only clamp would hand back 0x400 bytes here, spliced."""
+        chunk = dump.read_chunk(0x0, 0x1000)
+        assert chunk == self.COVERED_FILL * _NarrowlyAdvertisedFormat.COVERED_END
+        assert self.UNCOVERED_FILL not in chunk

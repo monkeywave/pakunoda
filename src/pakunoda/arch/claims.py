@@ -701,8 +701,12 @@ def claim_from_btf_orientation_windows(
     The same rung at the same strength, reading more than one neighbourhood.
     Several windows exist because `base.banner_local_regions` splits a
     +/-radius span at every physical-range boundary rather than clipping to the
-    union -- `MemoryDump.read` splices across such a gap in silence, so one
-    buffer spanning a join holds bytes that were never contiguous.
+    union. Bytes read across such a join were never physically contiguous, so a
+    single buffer spanning one would carry a structure the kernel never wrote.
+    `MemoryDump.read` now refuses that span outright instead of serving it, so
+    the split is no longer the difference between an honest window and a
+    spliced one -- it is what keeps the legitimate bytes on both sides of the
+    join readable at all.
 
     The windows are **summed, never concatenated**; `combine_orientation`
     carries the measurement behind that and is the one place it is stated. The
