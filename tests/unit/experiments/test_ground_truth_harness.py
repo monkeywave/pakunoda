@@ -21,9 +21,11 @@ import pytest
 from ground_truth_harness import (
     ABSENT_ISF_REASON,
     ACQUIRED_GT_ABSENT_REASON,
+    ARM64_PRE_6_6_KIMAGE_VADDR_39,
     EXTRACT_TIMEOUT_SECONDS,
     FOSSIL_ISF_REASON,
     RUNGS,
+    RUNTIME_FRAME_FLOOR_REASON,
     SCHEMA_VERSION,
     TIMEOUT_EXIT_CODE,
     TYPE_GT_NONE_REASON,
@@ -31,6 +33,7 @@ from ground_truth_harness import (
     UNATTRIBUTED_RUNG,
     CascadeRun,
     CorpusImage,
+    GroundTruthFrame,
     build_artifact,
     build_rung_reports,
     bucket_against_isf,
@@ -1391,6 +1394,294 @@ def test_measurable_isf_declines_a_fossil(tmp_path: Path) -> None:
 
 def test_measurable_isf_is_none_when_no_profile_was_written() -> None:
     assert measurable_isf(CascadeRun(2, 1.0, False, None, None, "")) is None
+
+
+# ---------------------------------------------------------------------------
+# Ground-truth frames
+# ---------------------------------------------------------------------------
+
+#: The link base a runtime-frame fixture is de-shifted onto, and the shift its
+#: ground truth carries.  Chosen far apart so no shifted address can collide
+#: with an unshifted one by accident.
+FRAME_LINK_BASE = 0xC000_0000
+FRAME_SHIFT = 0x2000_0000
+
+#: The same three symbols in two frames.  ``RUNTIME_MAP_TEXT`` is what a
+#: ``/proc/kallsyms`` read off a booted kernel looks like: every address is the
+#: link-time one plus that boot's KASLR shift.
+LINK_FRAME_SYMBOLS = {"_text": 0xC000_0000, "sched_init": 0xC000_0010, "init_task": 0xC020_0000}
+RUNTIME_MAP_TEXT = "".join(
+    f"{address + FRAME_SHIFT:016x} {'T' if name != 'init_task' else 'D'} {name}\n"
+    for name, address in LINK_FRAME_SYMBOLS.items()
+)
+
+
+def _frame_image(
+    tmp_path: Path,
+    *,
+    frame: GroundTruthFrame = "runtime",
+    link_base: int | None = FRAME_LINK_BASE,
+    anchor: str = "_text",
+) -> CorpusImage:
+    """A ``system_map`` row whose ground-truth frame is whatever the test declares."""
+    path = tmp_path / f"kallsyms-{frame}-{anchor}-{link_base}"
+    path.write_text(RUNTIME_MAP_TEXT, encoding="utf-8")
+    return CorpusImage(
+        image_id="framed",
+        description="a dump whose ground truth was read off a running kernel",
+        dump_path=tmp_path / "framed.lime",
+        ground_truth_kind="system_map",
+        ground_truth_path=path,
+        ground_truth_frame=frame,
+        ground_truth_link_base=link_base,
+        ground_truth_frame_anchor=anchor,
+    )
+
+
+def _link_frame_run(tmp_path: Path, *, extra_shift: int = 0) -> CascadeRun:
+    """A run that emitted the three symbols in the link frame Pakunoda uses."""
+    isf = tmp_path / "framed.isf.json"
+    isf.write_text(
+        json.dumps(
+            {
+                "symbols": _symbols(
+                    **{n: a + extra_shift for n, a in LINK_FRAME_SYMBOLS.items()}
+                ),
+                "user_types": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return CascadeRun(0, 1.0, False, isf, {"success": True}, "")
+
+
+def test_a_runtime_frame_row_is_scored_in_the_link_frame(tmp_path: Path) -> None:
+    """The Pixel 7 defect in miniature: two address spaces, zero agreement.
+
+    Undeclared, the same files score nothing at all -- not because the
+    reconstruction is wrong but because it is being compared against a different
+    address space.  Declaring the frame is what makes the number mean what its
+    column name says.
+    """
+    run = _link_frame_run(tmp_path)
+
+    aligned = measure_image(_frame_image(tmp_path), run, hash_dumps=False)
+    undeclared = measure_image(_frame_image(tmp_path, frame="link"), run, hash_dumps=False)
+
+    assert aligned["symbols"]["exact"] == 3
+    assert aligned["symbols"]["agreement"] == 1.0
+    assert undeclared["symbols"]["exact"] == 0
+    assert undeclared["symbols"]["agreement"] == 0.0
+
+
+def test_the_shift_is_derived_from_ground_truth_not_from_the_profile(
+    tmp_path: Path,
+) -> None:
+    """The non-circularity guard, and the reason the modal delta is not applied.
+
+    A profile emitted on the wrong base must still score wrong on a
+    runtime-frame row.  The correction comes from the ground truth's own anchor
+    and a declared architectural constant, so it does not move when the profile
+    does -- which is what keeps the harness able to detect a wrong base at all.
+    """
+    entry = measure_image(
+        _frame_image(tmp_path), _link_frame_run(tmp_path, extra_shift=0x1000), hash_dumps=False
+    )
+
+    assert entry["symbols"]["exact"] == 0
+    assert entry["symbols"]["modal_delta"] == 0x1000
+    assert entry["symbols"]["ground_truth"]["frame"]["shift_applied"] == FRAME_SHIFT
+
+
+def test_the_frame_alignment_is_recorded_in_the_provenance(tmp_path: Path) -> None:
+    """A row that jumps from 0.0000 to 1.0000 must say why in the artifact.
+
+    Without this block a reader diffing two runs cannot tell an alignment from a
+    cascade that suddenly got better, which would make the improved number worse
+    than the honest zero it replaced.
+    """
+    entry = measure_image(_frame_image(tmp_path), _link_frame_run(tmp_path), hash_dumps=False)
+    frame = entry["symbols"]["ground_truth"]["frame"]
+
+    assert frame["declared"] == "runtime"
+    assert frame["anchor"] == "_text"
+    assert frame["link_base"] == FRAME_LINK_BASE
+    assert frame["shift_applied"] == FRAME_SHIFT
+    assert frame["aligned"] is True
+    assert frame["unaligned_reason"] is None
+    assert "_text" in frame["derivation"]
+    assert "neither is read from the profile under test" in frame["derivation"]
+
+
+def test_a_link_frame_row_records_that_nothing_was_shifted(tmp_path: Path) -> None:
+    """Every other corpus row keeps its numbers and gains one honest sentence."""
+    entry = measure_image(_mapped(tmp_path), _link_frame_run(tmp_path), hash_dumps=False)
+    frame = entry["symbols"]["ground_truth"]["frame"]
+
+    assert frame["declared"] == "link"
+    assert frame["shift_applied"] == 0
+    assert frame["aligned"] is True
+    assert "no shift applied" in frame["derivation"]
+
+
+def test_a_runtime_frame_row_withholds_the_coincidence_columns(tmp_path: Path) -> None:
+    """Measured on the Pixel 7 capture: its text floor is a module symbol.
+
+    ``exact_above_text_floor`` claims to separate a real recovery from a lucky
+    collision with a tiny constant.  On a live ``/proc/kallsyms`` the floor is
+    not the bottom of kernel text, so the column separates nothing and a number
+    there would be a false claim rather than an unhelpful one.
+    """
+    entry = measure_image(_frame_image(tmp_path), _link_frame_run(tmp_path), hash_dumps=False)
+
+    assert entry["symbols"]["exact_above_text_floor"] is None
+    assert entry["symbols"]["text_floor"] is None
+    assert entry["symbols"]["coincidence_columns_withheld"] == RUNTIME_FRAME_FLOOR_REASON
+
+
+def test_a_link_frame_row_keeps_the_coincidence_columns(tmp_path: Path) -> None:
+    """Withholding everywhere would satisfy the test above and measure nothing."""
+    entry = measure_image(_mapped(tmp_path), _link_frame_run(tmp_path), hash_dumps=False)
+
+    assert entry["symbols"]["text_floor"] == 0xC0100000
+    assert "coincidence_columns_withheld" not in entry["symbols"]
+
+
+def test_render_table_prints_a_withheld_floor_as_a_dash(tmp_path: Path) -> None:
+    """The terminal summary must survive a null column, not format-error on it."""
+    entry = measure_image(_frame_image(tmp_path), _link_frame_run(tmp_path), hash_dumps=False)
+
+    line = render_table({"images": [entry]}).splitlines()[1]
+    # The five scored cells, read off the end of the row rather than by column
+    # arithmetic: exact, wrong, absent, >floor, agree.
+    cells = line.split()[-5:]
+
+    assert "framed" in line
+    assert cells == ["3", "0", "0", "-", "1.0000"]
+
+
+def test_a_missing_anchor_degrades_honestly(tmp_path: Path) -> None:
+    """No anchor, no shift -- and the row says so instead of reporting zero.
+
+    Falling back to a silent ``shift=0`` would present an unaligned comparison
+    as an aligned one, which is exactly the misreading the frame block exists to
+    prevent.
+    """
+    image = _frame_image(tmp_path, anchor="_not_in_this_map")
+    entry = measure_image(image, _link_frame_run(tmp_path), hash_dumps=False)
+    frame = entry["symbols"]["ground_truth"]["frame"]
+
+    assert frame["aligned"] is False
+    assert frame["shift_applied"] == 0
+    assert "_not_in_this_map" in frame["unaligned_reason"]
+    assert entry["symbols"]["exact"] == 0
+
+
+def test_a_runtime_row_without_a_link_base_degrades_honestly(tmp_path: Path) -> None:
+    """The other way a declaration can be incomplete, and it must not raise."""
+    entry = measure_image(
+        _frame_image(tmp_path, link_base=None), _link_frame_run(tmp_path), hash_dumps=False
+    )
+    frame = entry["symbols"]["ground_truth"]["frame"]
+
+    assert frame["aligned"] is False
+    assert frame["shift_applied"] == 0
+    assert "ground_truth_link_base" in frame["unaligned_reason"]
+
+
+def test_a_link_base_the_ground_truth_sits_below_is_refused(tmp_path: Path) -> None:
+    """KASLR only moves an image up, so a negative shift means a wrong base.
+
+    Applying it would relocate the whole ground truth into an address space
+    belonging to nothing and score a confident zero against it -- a wrong
+    declaration turned into an apparently valid measurement, which is worse than
+    the unaligned reading this refuses down to.
+    """
+    entry = measure_image(
+        _frame_image(tmp_path, link_base=FRAME_LINK_BASE + FRAME_SHIFT * 2),
+        _link_frame_run(tmp_path),
+        hash_dumps=False,
+    )
+    frame = entry["symbols"]["ground_truth"]["frame"]
+
+    assert frame["aligned"] is False
+    assert frame["shift_applied"] == 0
+    assert "no KASLR shift can produce" in frame["unaligned_reason"]
+
+
+def test_the_frame_is_inert_on_every_kind_that_cannot_consume_it(
+    tmp_path: Path,
+) -> None:
+    """Only the ``system_map`` branch de-shifts, so no other kind may declare a frame.
+
+    A ``paired_isf`` row that set ``ground_truth_frame="runtime"`` would be
+    scored with no correction at all and no complaint, which is precisely the
+    silent mispairing this whole change exists to remove -- reintroduced one
+    kind over. Pinned as an invariant on the corpus rather than as a dataclass
+    guard, which is how this file states its other cross-field rules.
+    """
+    corpus = [
+        *full_corpus(Path("/nowhere"), Path("/nowhere")),
+        *acquired_corpus(_acquired_tree(tmp_path)),
+    ]
+    misdeclared = [
+        i.image_id
+        for i in corpus
+        if i.ground_truth_kind != "system_map" and i.ground_truth_frame != "link"
+    ]
+
+    assert misdeclared == []
+
+
+def test_the_pixel7_row_declares_the_runtime_frame(tmp_path: Path) -> None:
+    """Its ground truth is /proc/kallsyms off the live device, not a linker's map.
+
+    The link base is the architectural pre-6.6 ARM64 ``KIMAGE_VADDR`` for
+    ``VA_BITS=39`` -- the same constant ``tests/unit/arch/test_kimage_candidates``
+    calls ``PRE_GROWTH_39`` -- and it is written here rather than measured, which
+    is what stops the correction from being read out of the profile it scores.
+    """
+    pixel7 = {i.image_id: i for i in default_corpus(Path("/nowhere"))}[
+        "pixel7_android16_6.1.134"
+    ]
+
+    assert pixel7.ground_truth_frame == "runtime"
+    assert pixel7.ground_truth_link_base == ARM64_PRE_6_6_KIMAGE_VADDR_39
+    assert ARM64_PRE_6_6_KIMAGE_VADDR_39 == 0xFFFF_FFC0_0800_0000
+    assert pixel7.ground_truth_frame_anchor == "_text"
+
+
+def test_the_pixel7_row_is_the_only_runtime_frame_row(tmp_path: Path) -> None:
+    """The default preserves every other row, which is what makes this change safe.
+
+    The acquired rows are checked through a real discovery tree rather than
+    through ``full_corpus`` alone: pointed at a directory that does not exist,
+    ``acquired_corpus`` yields nothing, so a ``full_corpus`` assertion by itself
+    would pass while saying nothing at all about the twenty rows built by
+    `_acquired_image`.
+    """
+    corpus = [
+        *full_corpus(Path("/nowhere"), Path("/nowhere")),
+        *acquired_corpus(_acquired_tree(tmp_path)),
+    ]
+    runtime = [i.image_id for i in corpus if i.ground_truth_frame == "runtime"]
+
+    assert len(corpus) > 6
+    assert runtime == ["pixel7_android16_6.1.134"]
+    assert all(i.ground_truth_link_base is None for i in corpus if i.image_id not in runtime)
+
+
+def test_the_frame_is_not_a_fourth_ground_truth_kind() -> None:
+    """A ``system_map``-shaped file can be in either frame, so they are orthogonal.
+
+    Modelling the frame as a kind would need a second parser for a format that
+    parses identically, and would leave the ``paired_isf`` rows unable to
+    declare a frame at all.
+    """
+    corpus = full_corpus(Path("/nowhere"), Path("/nowhere"))
+    assert {i.ground_truth_kind for i in corpus} <= {"paired_isf", "system_map", "none"}
+    pixel7 = {i.image_id: i for i in corpus}["pixel7_android16_6.1.134"]
+    assert pixel7.ground_truth_kind == "system_map"
 
 
 def test_a_raw_acquisition_is_discovered_too(tmp_path: Path) -> None:

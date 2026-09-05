@@ -9,11 +9,18 @@ an ISF, but the one thing a symbol comparison needs from an ISF is a
 ``isf_agreement.compare_symbols`` unchanged, so this module adds a *format*, not
 a second comparator.
 
-No shift correction is applied, and none is needed.  Pakunoda emits de-shifted
-link-time addresses and a ``System.map`` holds link-time addresses, so the two
-are already on a common base.  ``compare_symbols`` still computes a modal delta;
-on this format a non-zero modal delta is a finding to report, never a correction
-to apply silently.
+Whether a shift correction is needed is a fact about the ground truth's
+*frame*, not about its file format.  A ``System.map`` is the linker's output and
+holds link-time addresses, which is the frame Pakunoda emits, so nothing has to
+move; a ``/proc/kallsyms`` capture wears the same three columns but was read out
+of a running kernel, so every address in it carries that boot's KASLR shift.
+The `shift` keyword exists for the second case and defaults to zero, so a caller
+that does not declare a frame gets the link-time reading unchanged.  A shift is
+something the caller declares from the ground truth and an architectural
+constant, never something this module infers from the addresses it is comparing
+against: ``compare_symbols`` still computes a modal delta, and on an undeclared
+frame a non-zero mode is a finding to report, never a correction to apply
+silently.
 
 Three facts about the format drive the design:
 
@@ -57,6 +64,10 @@ class SystemMap:
     can be handed to ``isf_agreement.compare_symbols`` with no adapter.  The
     other fields are what that shape cannot carry: the repeated addresses one
     name may have, and the floor that tells a real match from a lucky one.
+
+    ``shift`` records what was subtracted to produce all of the above, so the
+    result says which frame it is in rather than leaving a reader to guess from
+    the addresses.  Zero -- the default -- means the file was read as it stands.
     """
 
     path: str
@@ -68,6 +79,7 @@ class SystemMap:
     filtered_by_type: int
     duplicate_names: int
     type_letter_counts: dict[str, int] = field(default_factory=dict)
+    shift: int = 0
 
     def matches(self, name: str, address: int) -> bool:
         """True when *address* is one of the addresses the map gives *name*.
@@ -114,11 +126,27 @@ def parse_system_map_line(line: str) -> tuple[int, str, str] | None:
     return address, type_letter, name
 
 
-def load_system_map(path: Path) -> SystemMap:
-    """Parse the ``System.map`` at *path*.
+def load_system_map(path: Path, *, shift: int = 0) -> SystemMap:
+    """Parse the ``System.map`` at *path*, subtracting *shift* from every address.
 
     Every line is read; nothing is silently discarded without being counted, so
     the artifact can state how much of the file the comparison actually saw.
+
+    *shift* is applied once, here, before ``symbols``, ``addresses_by_name`` and
+    ``text_floor`` are derived, so all three are in the same frame by
+    construction rather than by three callers remembering to agree.  The default
+    of zero is the link-time reading a ``System.map`` already carries.
+
+    The subtraction is unconditional, including on the absolute (``A``) symbols
+    this loader admits, whose "addresses" are small constants rather than
+    addresses -- shifting one produces a number that is neither.  Those entries
+    can only ever lose a match, never manufacture one, so the effect is a
+    slightly pessimistic score rather than a wrong one; the alternative, a
+    kernel-VA test before subtracting, would import the architecture layer this
+    comparison is supposed to grade.  Measured on the corpus, no runtime-frame
+    ground truth has any ``A`` entries at all -- the Pixel 7 capture has none,
+    and the 14 in the CentOS 7 ``System.map`` are never shifted -- so today the
+    case is documented rather than live.
     """
     text = path.read_text(encoding="utf-8", errors="replace")
 
@@ -144,6 +172,7 @@ def load_system_map(path: Path) -> SystemMap:
                 skipped += 1
             continue
         address, letter, name = parsed
+        address -= shift
         letter_counts[letter] = letter_counts.get(letter, 0) + 1
         addresses.setdefault(name, []).append(address)
         if letter in TEXT_TYPE_LETTERS and (text_floor is None or address < text_floor):
@@ -160,4 +189,5 @@ def load_system_map(path: Path) -> SystemMap:
         filtered_by_type=filtered,
         duplicate_names=sum(1 for addrs in by_name.values() if len(addrs) > 1),
         type_letter_counts=dict(sorted(letter_counts.items())),
+        shift=shift,
     )

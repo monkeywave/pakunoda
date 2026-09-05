@@ -135,6 +135,11 @@ TIMEOUT_EXIT_CODE = 124
 
 GroundTruthKind = Literal["paired_isf", "system_map", "none"]
 
+#: Which address space a ground-truth file's numbers live in.  Deliberately not
+#: a fourth `GroundTruthKind`: the kind is the file format and the frame is the
+#: address space, and one ``system_map``-shaped file can be in either.
+GroundTruthFrame = Literal["link", "runtime"]
+
 
 @dataclass(frozen=True)
 class CorpusImage:
@@ -150,6 +155,14 @@ class CorpusImage:
     ``decline_is_a_defect`` unset is a negative control; a row with both set is
     a defect pinned at its current behaviour, and its expectation is due to
     flip to ``False`` when the defect is fixed.
+
+    ``ground_truth_frame`` is orthogonal to ``ground_truth_kind``: the kind says
+    what file the ground truth is, the frame says which address space its
+    numbers are in.  Both a linker's ``System.map`` and a ``/proc/kallsyms``
+    capture parse as the ``system_map`` kind, but only the first is in the
+    link-time frame Pakunoda emits -- the second carries the running kernel's
+    KASLR shift, and scoring one against the other with no correction compares
+    two different address spaces and reports zero agreement by construction.
     """
 
     image_id: str
@@ -168,6 +181,18 @@ class CorpusImage:
     #: -- or a later regression diff -- from taking a green ``declined: true``
     #: for a passing control when it is in fact a bug reproduced on schedule.
     decline_is_a_defect: str | None = None
+    #: Which address space the ground-truth file's numbers are in.  ``"link"``
+    #: is the default because it is what every corpus row but one carries, and
+    #: it is the frame Pakunoda emits, so nothing is done to it.
+    ground_truth_frame: GroundTruthFrame = "link"
+    #: The architectural link base to de-shift a ``"runtime"`` ground truth
+    #: against.  A constant of the kernel's ABI -- the value the anchor symbol
+    #: would hold in a vmlinux -- and never a number read out of Pakunoda's
+    #: output, which is what keeps the correction from being circular.
+    ground_truth_link_base: int | None = None
+    #: The symbol whose ground-truth address is compared with
+    #: ``ground_truth_link_base`` to derive the shift.
+    ground_truth_frame_anchor: str = "_text"
 
 
 #: The reason ``dump.mem`` has no type metrics.  Its only type ground truth is
@@ -295,6 +320,56 @@ PIXEL7_GROUND_TRUTH_NOTE = (
     "reading rather than against the raw source"
 )
 
+#: ``KIMAGE_VADDR`` for a pre-6.6 ARM64 kernel built with ``VA_BITS=39``, which
+#: is what the Pixel 7's 6.1 kernel is.  The kernel defines it as ``MODULES_END``
+#: -- ``_PAGE_END(VA_BITS_MIN=39)`` plus a 128 MiB ``MODULES_VSIZE``
+#: (``arch/arm64/include/asm/memory.h``) -- so it is a constant of that ABI, not
+#: a per-dump measurement.
+#:
+#: Transcribed rather than imported on purpose.  ``AArch64Arch`` derives the same
+#: number and `tests/unit/arch/test_kimage_candidates.py` spells it
+#: ``PRE_GROWTH_39``, but this harness grades that code's output: taking the
+#: constant from the module under test would let one wrong candidate table make
+#: both the profile and the oracle wrong in the same direction, which is the
+#: failure the whole frame declaration exists to keep detectable.  A drift
+#: between the two is a finding either way, and the value is fixed ABI.
+ARM64_PRE_6_6_KIMAGE_VADDR_39 = 0xFFFF_FFC0_0800_0000
+
+#: Why the Pixel 7 ground truth needs a frame correction at all.  Stated on the
+#: row rather than only here, because a reader diffing this artifact against an
+#: older one has to be able to see that the jump from 0.0000 agreement was an
+#: alignment and not a sudden improvement in the cascade.
+PIXEL7_RUNTIME_FRAME_NOTE = (
+    "ground truth is /proc/kallsyms read out of the running device, so every "
+    "address in it carries that boot's KASLR shift, while Pakunoda emits "
+    "link-time addresses. The two are de-shifted onto the link frame before "
+    "scoring, using the shift implied by the ground truth's own _text and the "
+    "architectural pre-6.6 VA_BITS=39 KIMAGE_VADDR"
+)
+
+#: Why a runtime-frame row reports no ``exact_above_text_floor``.  A live
+#: ``/proc/kallsyms`` interleaves module-owned text with the kernel's own and
+#: `parse_system_map_line` reads only the first three fields, dropping the
+#: ``[module]`` column that would tell them apart -- so the lowest ``t`` address
+#: is not known to be kernel text, and a floor built from it is not known to be
+#: the floor the column's name claims.  Measured on the Pixel 7 capture, which
+#: holds 146,883 lowercase-``t`` entries, it is in fact a module symbol.  The
+#: wording stays general because a second runtime row need not share that.
+#:
+#: This is a conservative proxy, and the deeper fix is known: parse the fourth
+#: column, compute the floor from vmlinux-owned symbols alone, and the column
+#: becomes reportable on every row with no frame-keyed policy at all.  Left as a
+#: finding rather than done here, because it changes what the column measures on
+#: rows this task did not set out to move.
+RUNTIME_FRAME_FLOOR_REASON = (
+    "the ground truth is a live /proc/kallsyms, which interleaves module-owned "
+    "text symbols with the kernel's own and is parsed without its [module] "
+    "column, so its lowest text address is not known to be kernel text. "
+    "text_floor is therefore not known to be the bottom of the kernel image, "
+    "and exact_above_text_floor would separate signal from coincidence on a "
+    "boundary that may not be one"
+)
+
 
 def default_corpus(
     downloads: Path | None = None, pixel7_root: Path | None = None
@@ -398,6 +473,13 @@ def default_corpus(
             # "a defect held still", and there is no longer a defect here.
             expects_decline=False,
             type_unmeasured_reason=PIXEL7_GROUND_TRUTH_NOTE,
+            # The one runtime-frame row in the corpus.  See
+            # `PIXEL7_RUNTIME_FRAME_NOTE` and
+            # `ARM64_PRE_6_6_KIMAGE_VADDR_39` for why this is an architectural
+            # constant and not a measurement of the profile under test.
+            ground_truth_frame="runtime",
+            ground_truth_link_base=ARM64_PRE_6_6_KIMAGE_VADDR_39,
+            ground_truth_frame_anchor="_text",
         ),
     )
 
@@ -1311,12 +1393,14 @@ def _score_against_ground_truth(
         types = {"measured": False, "reason": reason}
         if wrote_no_profile:
             return withheld, types, None
-        gt = load_system_map(image.ground_truth_path)
+        gt, frame = _aligned_system_map(image.ground_truth_path, image)
         symbols = {
             "measured": True,
             **asdict(bucket_against_system_map(pak_symbols, gt)),
-            "ground_truth": _map_provenance(gt),
+            "ground_truth": _map_provenance(gt, frame),
         }
+        if image.ground_truth_frame == "runtime":
+            symbols.update(_withheld_coincidence_columns())
         verdict = symbol_verdict(pak_symbols, gt.addresses_by_name)
         return symbols, types, verdict
 
@@ -1329,11 +1413,116 @@ def _score_against_ground_truth(
     return symbols, types, symbol_verdict(pak_symbols, accepted_addresses(gt_symbols))
 
 
-def _map_provenance(gt: SystemMap) -> dict[str, Any]:
-    """How much of the ``System.map`` the comparison actually saw.
+def _aligned_system_map(
+    path: Path, image: CorpusImage
+) -> tuple[SystemMap, dict[str, Any]]:
+    """Load *image*'s ground truth in the link frame Pakunoda emits.
+
+    A link-frame row is loaded once, unshifted, which is what every row did
+    before frames were declared.  A runtime-frame row is loaded once to read its
+    anchor, then -- only if that yields a non-zero shift -- reloaded with the
+    shift applied; a second parse of one file is cheaper than a second code path
+    that has to keep ``symbols``, ``addresses_by_name`` and ``text_floor``
+    agreeing with each other.  Measured on a 295,000-line ``/proc/kallsyms``,
+    the second parse costs about 0.19 s once, against a per-image cascade
+    extraction measured in minutes.
+
+    Returns the map together with its finished frame-provenance block, so the
+    reason an alignment failed is turned into its reported form here rather than
+    threaded through two more signatures to be interpreted later.
+    """
+    gt = load_system_map(path)
+    shift, unaligned_reason = _runtime_shift(gt, image)
+    if shift:
+        gt = load_system_map(path, shift=shift)
+    return gt, _frame_provenance(gt, image, unaligned_reason)
+
+
+def _runtime_shift(gt: SystemMap, image: CorpusImage) -> tuple[int, str | None]:
+    """The runtime-to-link shift *image* declares, or why it could not be had.
+
+    Every rejection returns a reason rather than a bare zero.  Zero is a real
+    answer -- an unrandomised boot sits exactly on its link base -- so a failure
+    that returned it silently would be indistinguishable from a success.
+    """
+    if image.ground_truth_frame != "runtime":
+        return 0, None
+    if image.ground_truth_link_base is None:
+        return 0, (
+            "the row declares the runtime frame but no ground_truth_link_base "
+            "to de-shift against, so no alignment could be derived"
+        )
+    anchor = image.ground_truth_frame_anchor
+    addresses = gt.addresses_by_name.get(anchor)
+    if not addresses:
+        return 0, (
+            f"the anchor symbol {anchor!r} is absent from the ground truth, so "
+            "the runtime-to-link shift could not be derived"
+        )
+    shift = min(addresses) - image.ground_truth_link_base
+    if shift < 0:
+        # KASLR only ever moves the image up from its link base, so a negative
+        # shift means the declared base is not this kernel's.  Applying it would
+        # relocate the whole ground truth to an address space belonging to
+        # nothing, and score a confident zero against it.
+        return 0, (
+            f"the ground truth's {anchor} sits below the declared "
+            f"ground_truth_link_base by {-shift:#x}, which no KASLR shift can "
+            "produce, so the declared base is not this kernel's"
+        )
+    return shift, None
+
+
+def _frame_provenance(
+    gt: SystemMap, image: CorpusImage, unaligned_reason: str | None
+) -> dict[str, Any]:
+    """Which address space this comparison happened in, and how it got there.
+
+    Mandatory rather than incidental.  Aligning a runtime-frame row moves its
+    agreement from zero to near one, and a reader diffing two artifacts has to
+    be able to tell that jump from a cascade that suddenly got better.
+    """
+    anchor = image.ground_truth_frame_anchor
+    return {
+        "declared": image.ground_truth_frame,
+        "anchor": anchor,
+        "link_base": image.ground_truth_link_base,
+        "shift_applied": gt.shift,
+        "aligned": unaligned_reason is None,
+        "unaligned_reason": unaligned_reason,
+        # The non-circularity argument, carried in the artifact so it does not
+        # live only in a commit message.
+        "derivation": (
+            f"shift = the ground truth's own {anchor} address minus the "
+            "declared architectural link base. Both terms come from the ground "
+            "truth and the kernel ABI; neither is read from the profile under "
+            "test, so a profile emitted on a wrong base still scores as wrong"
+            if gt.shift
+            else "no shift applied; the ground truth is read as it stands"
+        ),
+    }
+
+
+def _withheld_coincidence_columns() -> dict[str, Any]:
+    """The floor-based columns, withheld with the reason in their place.
+
+    ``exact_above_text_floor`` and ``text_floor`` are reported as null rather
+    than as a number, because on a live ``/proc/kallsyms`` the floor is a module
+    symbol and the distinction it draws is not the one its name claims.
+    """
+    return {
+        "exact_above_text_floor": None,
+        "text_floor": None,
+        "coincidence_columns_withheld": RUNTIME_FRAME_FLOOR_REASON,
+    }
+
+
+def _map_provenance(gt: SystemMap, frame: dict[str, Any]) -> dict[str, Any]:
+    """How much of the ``System.map`` the comparison actually saw, and in which frame.
 
     Recorded so a reader can tell a low match count caused by a reconstruction
-    from one caused by a map the loader mostly discarded.
+    from one caused by a map the loader mostly discarded -- or by a comparison
+    run in the wrong address space.
     """
     return {
         "total_lines": gt.total_lines,
@@ -1341,6 +1530,7 @@ def _map_provenance(gt: SystemMap) -> dict[str, Any]:
         "filtered_by_type": gt.filtered_by_type,
         "duplicate_names": gt.duplicate_names,
         "type_letter_counts": gt.type_letter_counts,
+        "frame": frame,
     }
 
 
@@ -1479,9 +1669,13 @@ def render_table(artifact: dict[str, Any]) -> str:
         run = entry["run"]
         sym = entry["symbols"]
         if sym.get("measured"):
+            # None, not zero, when the column is withheld: a runtime-frame row
+            # has no meaningful text floor, and printing 0 would read as "no
+            # match cleared it" rather than "the column does not apply".
+            floor = sym["exact_above_text_floor"]
             cells = (
                 f"{sym['exact']:>8} {sym['present_but_wrong']:>7} "
-                f"{sym['absent']:>8} {sym['exact_above_text_floor']:>8} "
+                f"{sym['absent']:>8} {'-' if floor is None else floor:>8} "
                 f"{sym['agreement']:>7.4f}"
             )
         else:
