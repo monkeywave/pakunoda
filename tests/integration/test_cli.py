@@ -1069,16 +1069,19 @@ class TestPluginReadinessReporting:
 # ──────────────────────────────────────────────────────────
 
 
-def _run_module(*args: str) -> subprocess.CompletedProcess[str]:
-    """Run ``python -m pakunoda`` in a child process.
+def _run_module(*args: str, module: str = "pakunoda") -> subprocess.CompletedProcess[str]:
+    """Run ``python -m <module>`` in a child process.
 
     CliRunner cannot reach this bug: it invokes the click group object
     directly, whereas the defect is in *module execution* -- whether runpy
     finds a ``__main__`` and whether that module actually calls ``main()``.
     ``sys.executable`` keeps the child on whichever interpreter runs the suite.
+
+    ``module`` exists so the unsupported ``pakunoda.cli`` spelling can be
+    exercised through the same mechanism as the supported one.
     """
     return subprocess.run(
-        [sys.executable, "-m", "pakunoda", *args],
+        [sys.executable, "-m", module, *args],
         capture_output=True,
         text=True,
         check=False,
@@ -1117,3 +1120,16 @@ class TestModuleExecution:
         assert result.returncode == 0
         assert "DUMP" in result.stdout
         assert "--arch" in result.stdout
+
+    def test_cli_module_is_rejected_with_guidance(self) -> None:
+        # `python -m pakunoda.cli` used to exit 0 printing nothing, because
+        # importing that module only builds the click group.
+        #
+        # The backticks are part of the assertion on purpose: the bare phrase
+        # "python -m pakunoda" is also a substring of "python -m pakunoda.cli",
+        # which the message names as the *unsupported* spelling. Without them
+        # the test would pass on a message that never offers the working form.
+        result = _run_module(module="pakunoda.cli")
+        assert result.returncode != 0
+        output = result.stdout + result.stderr
+        assert "`python -m pakunoda`" in output

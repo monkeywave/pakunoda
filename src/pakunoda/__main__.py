@@ -3,11 +3,12 @@
 Mirrors the console script declared in ``pyproject.toml``
 (``[project.scripts] pakunoda = "pakunoda.cli:main"``) so that running the
 package as a module behaves the same as the installed command. Without this
-file ``python -m pakunoda`` dies with "cannot be directly executed", and
-``python -m pakunoda.cli`` -- the obvious next thing to try -- silently exits 0
-having done nothing, because importing that module only *builds* the click
-group. A no-op that exits 0 reads as success, which makes it the worse of the
-two failures.
+file ``python -m pakunoda`` dies with "cannot be directly executed".
+
+``python -m pakunoda.cli`` -- the obvious next thing to try -- is not a
+supported spelling either, but it fails loudly rather than quietly: its
+``__main__`` guard exits 1 naming this one. See that guard in ``cli.py`` for
+why it has to.
 
 One cosmetic difference survives: click derives the program name from
 ``__package__`` plus the ``__main__`` module, so usage and help render as

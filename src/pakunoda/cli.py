@@ -804,3 +804,24 @@ def validate(isf_path: Path, json_output: bool, strict: bool, verbose: bool) -> 
         sys.exit(2)
     elif strict and result.warnings:
         sys.exit(1)
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised by subprocess tests
+    # Reached only via `python -m pakunoda.cli`. Importing this module builds
+    # the click group but invokes nothing, so without this guard the command
+    # exits 0 having printed nothing -- a no-op that reads as success, which is
+    # worse than a hard failure. Fail loudly instead, naming the spelling that
+    # works.
+    #
+    # Deliberately NOT `main()`: running this module as __main__ imports
+    # pakunoda.cli a second time under a different name, constructing every
+    # command object twice (the runpy double-import hazard). A second supported
+    # spelling is not worth that, so do not "fix" this by making it work --
+    # `python -m pakunoda` (see __main__.py) is the supported form.
+    #
+    # sys.exit, not `raise SystemExit`, to match the four exit paths above.
+    # A string argument exits 1 and prints to stderr.
+    sys.exit(
+        "pakunoda: run `python -m pakunoda` (or the `pakunoda` command); "
+        "`python -m pakunoda.cli` is not a supported entry point"
+    )

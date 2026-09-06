@@ -76,8 +76,33 @@ build. Note that `matched_banner` is the *dump's* banner, not the donor's — on
 | `~/.cache/pakunoda/isf_profiles/` | The **payload**. The donor `.json.xz` files themselves. Flat directory, no subdirectories. |
 | `experiments/ground_truth/isf_cache/` | Unrelated. The project's own regression oracle for its evaluation corpus. Not something an end user needs or should build. |
 
-Both cache paths are hardcoded. There is no environment variable or CLI flag to
-relocate them; if you need the data elsewhere, symlink `~/.cache/pakunoda`.
+## Putting the cache somewhere else
+
+Set `PAKUNODA_CACHE_DIR` to the root you want. Both paths move together —
+the variable names the *root*, not either file:
+
+```bash
+export PAKUNODA_CACHE_DIR=/mnt/big/pakunoda
+# manifest -> /mnt/big/pakunoda/profile_manifest.json
+# payload  -> /mnt/big/pakunoda/isf_profiles/
+```
+
+Unset, the root is exactly `~/.cache/pakunoda`, which is what every command in
+this document assumes. A value of `~/elsewhere` is expanded even if your shell
+did not expand it. An empty or whitespace-only value counts as unset and falls
+back to the default, so `export PAKUNODA_CACHE_DIR=` is harmless rather than a
+way to point the cache at your current directory. A *relative* value, on the
+other hand, is honoured as written and stays relative to whatever directory the
+process starts in — give an absolute path unless you mean that.
+
+The root is read **once, when `pakunoda` is imported**. It is a property of the
+process's environment, not a runtime setting: assigning to
+`os.environ["PAKUNODA_CACHE_DIR"]` after importing `pakunoda` changes nothing.
+Set it in the shell, or in the environment you hand the process.
+
+There is deliberately no `--cache-dir` flag. Symlinking `~/.cache/pakunoda` also
+still works, and the path is not resolved through the symlink, so logs and
+diagnostics keep reporting the root you configured.
 
 ## Building your own cache
 
@@ -86,6 +111,10 @@ The donors come from
 a public collection of `dwarf2json`-built ISFs for thousands of distribution
 kernels. Budget roughly **15 GB** of disk for the full x86-64 set. This is
 entirely optional — nothing else in pakunoda depends on it.
+
+The commands below write to the default `~/.cache/pakunoda`. If you set
+`PAKUNODA_CACHE_DIR`, substitute your root everywhere `~/.cache/pakunoda`
+appears — that is exactly the 15 GB the variable exists to relocate.
 
 ### 1. Fetch the payload, and flatten it
 

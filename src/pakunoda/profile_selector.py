@@ -12,6 +12,7 @@ import difflib
 import json
 import logging
 import lzma
+import os
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -61,8 +62,45 @@ from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 
 logger = logging.getLogger(__name__)
 
-PROFILE_MANIFEST_PATH = Path.home() / ".cache/pakunoda/profile_manifest.json"
-ISF_CACHE_DIR = Path.home() / ".cache/pakunoda/isf_profiles"
+#: Environment variable naming the root of the donor profile cache.
+#:
+#: An environment variable rather than a CLI flag: nothing on the path that
+#: resolves these constants is handed a `PakunodaConfig`, and the cache is a
+#: property of the machine the tool runs on rather than of any one invocation.
+CACHE_DIR_ENV_VAR = "PAKUNODA_CACHE_DIR"
+
+#: Where the cache lives when `CACHE_DIR_ENV_VAR` says nothing.
+DEFAULT_CACHE_ROOT = Path.home() / ".cache/pakunoda"
+
+
+def _cache_root() -> Path:
+    """Resolve the donor cache root, honouring `CACHE_DIR_ENV_VAR`.
+
+    The donor cache runs to roughly 15 GB and is not shipped with the tool, so
+    where it lives has to be the operator's choice and not the author's home
+    directory. An unset, empty or whitespace-only value all mean the same
+    thing -- "unset" -- because exporting the variable empty must fall back to
+    the documented default rather than silently relocating 15 GB of lookups to
+    the current working directory.
+
+    `expanduser` so a literal ``~/somewhere`` works when it reaches us
+    unexpanded. Deliberately no `resolve`: the documented way to move the cache
+    has always been to symlink the default root, and resolving would report the
+    link target in every log line and diagnostic instead of the path the
+    operator configured.
+    """
+    configured = os.environ.get(CACHE_DIR_ENV_VAR, "").strip()
+    if not configured:
+        return DEFAULT_CACHE_ROOT
+    return Path(configured).expanduser()
+
+
+#: Read once, at import. Setting the variable after `pakunoda` is imported has
+#: no effect; tests rebind the two constants below directly instead.
+_CACHE_ROOT = _cache_root()
+
+PROFILE_MANIFEST_PATH = _CACHE_ROOT / "profile_manifest.json"
+ISF_CACHE_DIR = _CACHE_ROOT / "isf_profiles"
 
 
 # ------------------------------------------------------------------
@@ -593,11 +631,33 @@ def resolve_profile_isf_path(
 ) -> Path | None:
     """Resolve which on-disk file a manifest entry's names point at.
 
-    A non-empty *isf_path* is an absolute path and wins: harvest manifests --
-    the ARM64 DDEB harvest first -- record profiles that live outside the
-    cache, which ``ISF_CACHE_DIR / filename`` can never reach. *filename*
-    stays the cache-relative default, so the 8,588 existing x86 entries
-    resolve exactly as before; with neither, None.
+    A non-empty *isf_path* wins over *filename*: harvest manifests -- the ARM64
+    DDEB harvest first -- record profiles under a layout of their own, which
+    ``ISF_CACHE_DIR / filename`` can never name.
+
+    *isf_path* has two spellings. A **relative** value is the portable one: it
+    is resolved against ``ISF_CACHE_DIR``, so the manifest keeps working after
+    the cache moves or is copied to another machine, and it honours
+    ``PAKUNODA_CACHE_DIR`` the way *filename* already does. An **absolute**
+    value is taken verbatim (after ``~`` expansion) and is the only way to name
+    a donor that genuinely lives outside the cache.
+
+    Absolute is also, today, the only spelling any profile manifest *this
+    function reads* actually contains: the ARM64 harvest resolves its output
+    directory before recording paths, so every row it writes is absolute, as
+    are all 168 in the author's live manifest. The relative branch is therefore forward
+    compatibility -- read support landing before any writer emits it -- and
+    absolute keeps winning unchanged, which is what makes that safe.
+
+    Beware the obvious-looking simplification: ``ISF_CACHE_DIR / "/abs/x"``
+    evaluates to ``/abs/x``, because ``Path.__truediv__`` discards the left
+    operand when the right is absolute. Always joining is therefore equivalent,
+    not wrong -- and no test can tell the two apart. The explicit
+    ``is_absolute()`` branch is here to state the intent that the collapsed
+    form hides; keep it, and do not read its green tests as defending it.
+
+    *filename* stays the cache-relative default, so the 8,588 existing x86
+    entries resolve exactly as before; with neither, None.
 
     Both ``load_profile_isf`` and provenance stamping in `pipeline` go through
     this one function deliberately: the invariant is "hash the file that was
@@ -605,7 +665,8 @@ def resolve_profile_isf_path(
     the ``sha256: null``-for-a-loaded-donor bug that N6 fixed.
     """
     if isf_path:
-        return Path(isf_path).expanduser()
+        candidate = Path(isf_path).expanduser()
+        return candidate if candidate.is_absolute() else ISF_CACHE_DIR / candidate
     if filename:
         return ISF_CACHE_DIR / filename
     return None

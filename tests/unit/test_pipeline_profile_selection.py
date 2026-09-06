@@ -36,6 +36,7 @@ from pakunoda.profile_selector import (
     select_profile_from_manifest,
     stamp_banner_constant_data,
 )
+from tests.conftest import isf_file
 from tests.conftest import probeable_arch as _probeable_arch
 from tests.conftest import probeable_dump as _probeable_dump
 from tests.conftest import probeable_task_struct as _donor_types
@@ -128,15 +129,48 @@ class TestResolveProfileIsfPath:
     """
 
     def test_isf_path_wins_over_filename(self, tmp_path: Path) -> None:
-        """A non-empty ``isf_path`` is absolute and must beat the cache."""
+        """An absolute ``isf_path`` must beat the cache-relative filename."""
         outside = tmp_path / "harvest" / "arm64.json.xz"
         with patch.object(_ps, "ISF_CACHE_DIR", tmp_path / "cache"):
             resolved = resolve_profile_isf_path("cached.json", str(outside))
         assert resolved == outside
 
+    def test_the_two_spellings_of_one_tail_disagree(self, tmp_path: Path) -> None:
+        """One tail, spelled both ways, must name two different files.
+
+        This is the whole behavioural content of the relative branch, so the
+        other spellings are covered by the two tests below rather than by more
+        of these. What it deliberately does *not* claim is to witness the
+        source's explicit ``is_absolute()`` guard: mutation testing confirms
+        that dropping the guard for a bare ``ISF_CACHE_DIR / candidate`` keeps
+        every test here green, because ``Path.__truediv__`` discards the left
+        operand when the right is absolute. That mutant is *equivalent*, not
+        undetected -- the guard is documentation, enforced by review, and no
+        test can defend it. What these tests do defend is the guard being
+        dropped in the other direction, or inverted.
+        """
+        cache = tmp_path / "cache"
+        tail = "arm64/donor.json.xz"
+        with patch.object(_ps, "ISF_CACHE_DIR", cache):
+            as_absolute = resolve_profile_isf_path("", f"/elsewhere/{tail}")
+            as_relative = resolve_profile_isf_path("", tail)
+        assert as_absolute == Path("/elsewhere") / tail
+        assert as_relative == cache / tail
+
+    def test_relative_isf_path_still_beats_filename(self, tmp_path: Path) -> None:
+        """Relative does not demote ``isf_path`` back below ``filename``.
+
+        Both names now resolve under the same root, so this is the only test
+        that pins which of the two the branch order picks.
+        """
+        with patch.object(_ps, "ISF_CACHE_DIR", tmp_path):
+            resolved = resolve_profile_isf_path("cached.json", "arm64/donor.json.xz")
+        assert resolved == tmp_path / "arm64" / "donor.json.xz"
+
     def test_isf_path_is_tilde_expanded(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """``~`` expands before the absolute test, so it never hits the cache."""
         monkeypatch.setenv("HOME", str(tmp_path))
         assert resolve_profile_isf_path("", "~/donor.json") == tmp_path / "donor.json"
 
@@ -1200,6 +1234,150 @@ class TestMixedArchManifestSelection:
             assert select_profile_from_manifest(
                 "6.8.0-31-generic", dump_arch="x86_64",
             ) is None
+
+
+class TestMixedSchemaManifestLoads:
+    """Selection *and* loading, on a manifest holding both real schemas.
+
+    `TestMixedArchManifestSelection` above stops at selection, and its entries
+    are x86-schema rows with an ``arch`` field bolted on -- no ``isf_path``, so
+    the ARM64 schema the harvest actually writes has never been driven end to
+    end. It differs where it matters: the ARM64 rows carry ``isf_path`` *and* a
+    ``filename``, and the ``filename`` names a file that is not in the cache,
+    so a resolver that preferred it would find nothing. These tests therefore
+    run `select_profile_from_manifest` into `load_profile_isf` and assert the
+    bytes come back, once per spelling of ``isf_path``.
+    """
+
+    KV = "6.8.0-31-generic"
+
+    @staticmethod
+    def _donor(directory: Path, name: str, marker: str) -> Path:
+        """Write a schema-shaped donor whose one symbol names the file.
+
+        The marker is a *symbol*, not a bare key, so `load_profile_isf` is
+        handed a document of the shape it meets on disk; asserting on it
+        answers "which file was opened", which is the only question here.
+        """
+        directory.mkdir(parents=True, exist_ok=True)
+        return isf_file(directory, name, symbols={marker: {}})
+
+    @staticmethod
+    def _marker_of(loaded: dict[str, Any] | None) -> set[str]:
+        assert loaded is not None
+        return set(loaded["symbols"])
+
+    def _x86_entry(self) -> dict:
+        """The 8,588-entry schema: no ``isf_path``, so cache-relative ``filename``.
+
+        ``arch`` is bolted on, which those rows do not carry, because
+        `_arch_compatible` admits a profile that states no architecture -- an
+        arch-less x86 row would stay selectable for an aarch64 dump and make
+        every ARM64 assertion below ambiguous about which row it selected.
+        """
+        entry = _rich_profile(self.KV, "Ubuntu", _banner(self.KV), arch="amd64")
+        entry["arch"] = "amd64"
+        # Plain .json: compression is `TestLoadProfileIsf`'s subject, and these
+        # tests are about which *name* gets resolved.
+        entry["filename"] = f"Ubuntu_{self.KV}_amd64.json"
+        return entry
+
+    def _arm64_entry(self, isf_path: str) -> dict:
+        """The 168-entry schema: ``arch``, ``isf_path``, and a decoy filename.
+
+        Built by hand rather than from `_rich_profile` on purpose -- the real
+        harvest rows carry no ``path`` key, and borrowing one would test a row
+        shape the harvest never writes.
+        """
+        return {
+            "kernel_version": self.KV,
+            "distro": "Ubuntu",
+            "arch": "arm64",
+            "isf_path": isf_path,
+            # Present in the real harvest rows and deliberately unresolvable:
+            # nothing writes this name into the cache, so preferring it loses.
+            "filename": f"Ubuntu_{self.KV}_arm64.json",
+            "banner": _banner(self.KV),
+        }
+
+    def _select_and_load(
+        self, tmp_path: Path, arm64_isf_path: str, dump_arch: str = "aarch64"
+    ) -> tuple[dict | None, dict[str, Any] | None]:
+        """Put both schemas in one manifest, then select and load from it.
+
+        Returns both halves rather than asserting, so a failure reports at the
+        test that cares. Writes no donor files: each test writes only the one
+        it expects to be opened, which is what makes the assertion meaningful.
+        """
+        cache = tmp_path / "cache" / "isf_profiles"
+        cache.mkdir(parents=True, exist_ok=True)
+        profiles = [self._x86_entry(), self._arm64_entry(arm64_isf_path)]
+        with _with_manifest(tmp_path, profiles), patch.object(
+            _ps, "ISF_CACHE_DIR", cache
+        ):
+            selected = select_profile_from_manifest(self.KV, dump_arch=dump_arch)
+            loaded = load_profile_isf(selected) if selected is not None else None
+        return selected, loaded
+
+    def test_absolute_isf_path_loads(self, tmp_path: Path) -> None:
+        """The legacy spelling the author's live 4.4 MB manifest records."""
+        self._donor(tmp_path / "harvest", "arm64.json", "arm64_absolute")
+
+        selected, loaded = self._select_and_load(
+            tmp_path, str(tmp_path / "harvest" / "arm64.json"),
+        )
+        assert selected is not None and selected["arch"] == "arm64"
+        assert "arm64_absolute" in self._marker_of(loaded)
+
+    def test_relative_isf_path_loads_from_the_cache(self, tmp_path: Path) -> None:
+        """The portable spelling: resolved under whatever cache root is live."""
+        cache = tmp_path / "cache" / "isf_profiles"
+        self._donor(cache / "arm64", "donor.json", "arm64_relative")
+
+        selected, loaded = self._select_and_load(tmp_path, "arm64/donor.json")
+        assert selected is not None and selected["arch"] == "arm64"
+        assert "arm64_relative" in self._marker_of(loaded)
+
+    def test_tilde_isf_path_loads(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``~`` is expanded before the absolute test, so it stays absolute."""
+        home = tmp_path / "home"
+        self._donor(home / "donors", "arm64.json", "arm64_tilde")
+        monkeypatch.setenv("HOME", str(home))
+
+        selected, loaded = self._select_and_load(tmp_path, "~/donors/arm64.json")
+        assert selected is not None and selected["arch"] == "arm64"
+        assert "arm64_tilde" in self._marker_of(loaded)
+
+    def test_the_x86_twin_in_the_same_manifest_still_loads(
+        self, tmp_path: Path
+    ) -> None:
+        """The other schema must keep resolving through ``filename``."""
+        cache = tmp_path / "cache" / "isf_profiles"
+        self._donor(cache, str(self._x86_entry()["filename"]), "x86_donor")
+
+        selected, loaded = self._select_and_load(
+            tmp_path, "arm64/donor.json", dump_arch="x86_64",
+        )
+        assert selected is not None and selected["arch"] == "amd64"
+        assert "x86_donor" in self._marker_of(loaded)
+
+    def test_relative_isf_path_beats_the_decoy_filename(self, tmp_path: Path) -> None:
+        """Both names resolve into the cache now, so prove which one is read.
+
+        The failure mode the relative spelling newly created, and the one thing
+        here the resolver unit tests cannot reach: before it, an ARM64 row's
+        ``filename`` never named a real file, so preferring it merely failed.
+        """
+        cache = tmp_path / "cache" / "isf_profiles"
+        entry = self._arm64_entry("arm64/donor.json")
+        self._donor(cache, str(entry["filename"]), "wrong_decoy")
+        self._donor(cache / "arm64", "donor.json", "arm64_relative")
+
+        with patch.object(_ps, "ISF_CACHE_DIR", cache):
+            loaded = load_profile_isf(entry)
+        assert "arm64_relative" in self._marker_of(loaded)
 
 
 class TestDistroFromBanner:
