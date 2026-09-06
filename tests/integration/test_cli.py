@@ -10,6 +10,8 @@ All assertions use result.output which contains both streams.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -1060,3 +1062,58 @@ class TestPluginReadinessReporting:
         payload = json.loads(result.output)["plugin_readiness"]
         assert payload["summary"]["broken"] > 0
         assert any(row["plugin"] == "linux.pslist.PsList" for row in payload["plugins"])
+
+
+# ──────────────────────────────────────────────────────────
+# python -m pakunoda
+# ──────────────────────────────────────────────────────────
+
+
+def _run_module(*args: str) -> subprocess.CompletedProcess[str]:
+    """Run ``python -m pakunoda`` in a child process.
+
+    CliRunner cannot reach this bug: it invokes the click group object
+    directly, whereas the defect is in *module execution* -- whether runpy
+    finds a ``__main__`` and whether that module actually calls ``main()``.
+    ``sys.executable`` keeps the child on whichever interpreter runs the suite.
+    """
+    return subprocess.run(
+        [sys.executable, "-m", "pakunoda", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class TestModuleExecution:
+    """Tests for running the package as a module (``python -m pakunoda``)."""
+
+    def test_version_flag(self) -> None:
+        # startswith, not `in`: click would otherwise render the -m program
+        # name and emit "python -m pakunoda, version ...", which a substring
+        # check cannot tell apart from the explicit prog_name cli.main passes.
+        result = _run_module("--version")
+        assert result.returncode == 0
+        assert result.stdout.startswith("pakunoda,")
+        assert __version__ in result.stdout
+
+    def test_no_args_prints_usage(self) -> None:
+        # Click renders the program name as "python -m pakunoda" here, so the
+        # assertions look at the command list rather than the Usage: line.
+        result = _run_module()
+        assert result.returncode == 2
+        output = result.stdout + result.stderr
+        assert "extract" in output
+        assert "probe" in output
+        assert "info" in output
+        assert "validate" in output
+
+    def test_subcommand_dispatches(self) -> None:
+        # The group's own help also lists "extract", so that word alone would
+        # pass even if the subcommand were never reached. Assert on text only
+        # `extract --help` emits: its positional argument and one of its
+        # options, neither of which appears in the group help above.
+        result = _run_module("extract", "--help")
+        assert result.returncode == 0
+        assert "DUMP" in result.stdout
+        assert "--arch" in result.stdout
