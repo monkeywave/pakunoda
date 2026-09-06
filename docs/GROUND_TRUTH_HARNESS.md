@@ -401,10 +401,15 @@ the safer habit.
 
 ## `schema_version`, and diffing two artifacts
 
-Currently **1.1.0**. The rule, from the `#:` comment above `SCHEMA_VERSION`
-(lines 82-88): the version is bumped *whenever a key is removed or its meaning
-changes*, so that a reader diffing two artifacts can tell a changed number from a
-changed schema.
+Currently **1.3.0**. The rule, from the `#:` comment above `SCHEMA_VERSION`: the
+version is bumped *whenever a key is removed or its meaning changes*, so that a
+reader diffing two artifacts can tell a changed number from a changed schema.
+
+The field is **documentary only**. Nothing reads it back out of an artifact:
+`_previous_entries` ignores it, `gate_compare.py` never touches it, and the one
+test that mentions it compares against the imported constant. A bump therefore
+records a change for a human reader; it cannot make any tool refuse a mismatched
+diff.
 
 **1.1.0 withholds two classes of reading that 1.0.0 reported:**
 
@@ -428,6 +433,47 @@ Two things to know before diffing:
   `0d5f81b`, without a further bump. Two artifacts can therefore both declare
   `1.1.0` and disagree about whether a declined run's buckets are reported.
   **Diff on `commit` and `generated`, not on `schema_version` alone.**
+
+**1.2.0 changes what `expected.cascade_should_decline` means.** It used to be an
+assertion held only by the negative control; it is now also a pin on a known
+defect. The `decline_is_a_defect` key beside it — and inside `negative_control` —
+says which of the two a given row is. A reader diffing a 1.1.0 artifact against a
+1.2.0 one must not take a `true` there for a claim that declining is correct
+without reading that key first.
+
+**1.3.0 carries two independent changes.**
+
+1. `run` gains `profile_probe` and `profile_selection_tier`, both nullable and
+   both always present. `profile_probe` is the donor-gate verdict dict
+   (`accepted`, `anchor`, `init_task_phys`, `checks`), stamped on *every* gate
+   outcome including refusal. `profile_selection_tier` is a string
+   (`exact_banner`, `exact_release`, `nearest_build`, `closest_version`,
+   `unknown`) stamped only when a donor is accepted. So **a null
+   `profile_selection_tier` beside a non-null `profile_probe` means the gate
+   refused** — that pairing is information, not a gap in the record. Both keys
+   are emitted unconditionally rather than only when the cascade writes them,
+   because `gate_compare._differing_paths` walks the union of baseline and
+   current keys: a key that comes and goes would report `MISSING` churn on every
+   run where donor selection moved.
+2. `symbols.agreement` changes meaning on the `pixel7_android16_6.1.134` row.
+   Ground truth is now de-shifted onto the link frame before scoring, which moved
+   that row from `0.0000` to `1.0000` **without the cascade changing at all**.
+   The same frame work adds a `ground_truth.frame` block to `system_map` rows and
+   makes `exact_above_text_floor` and `text_floor` nullable — they are withheld
+   on a row scored in the runtime frame. A reader diffing a 1.2.0 artifact
+   against a 1.3.0 one must not read that agreement jump as a cascade
+   improvement.
+
+Adding the two `run` keys makes every row differ from a 1.2.0 baseline, so the
+first `gate_compare` run after this change fails on all rows by construction. The
+fix is to regenerate the baseline, not to relax the comparison.
+
+**Regenerate with a full run, not `--only`.** `merge_entries` folds the previous
+artifact's rows in verbatim, so a `--only` run over a 1.2.0 artifact carries the
+untouched rows forward *without* the two new keys while still stamping
+`schema_version: 1.3.0` on the envelope. That is the one place the rectangular-row
+invariant does not hold, and since nothing reads `schema_version` back, the bump
+cannot warn you about it.
 
 A minimal row-level diff:
 

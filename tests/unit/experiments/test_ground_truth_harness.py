@@ -1799,3 +1799,97 @@ def test_the_banner_reads_the_same_in_both_places(tmp_path: Path) -> None:
     )
     entry = measure_image(_mislabelled(tmp_path), run, hash_dumps=False)
     assert entry["banner_release"] == entry["run"]["kernel_version"]
+
+
+# ---------------------------------------------------------------------------
+# Donor-gate passthrough
+# ---------------------------------------------------------------------------
+
+
+def _ungrounded(tmp_path: Path) -> CorpusImage:
+    """An image with no ground truth, so a row is only the run record."""
+    return CorpusImage(
+        image_id="donor",
+        description="a dump the cascade served from the donor corpus",
+        dump_path=tmp_path / "donor.lime",
+        ground_truth_kind="none",
+        ground_truth_path=None,
+    )
+
+
+def _with_metadata(metadata: dict[str, Any]) -> CascadeRun:
+    return CascadeRun(
+        exit_code=0,
+        wall_seconds=1.0,
+        from_cache=False,
+        isf_path=None,
+        stdout={"success": True, "metadata": metadata},
+        stderr_tail="",
+    )
+
+
+ACCEPTED_PROBE = {
+    "accepted": True,
+    "anchor": "init_task",
+    "init_task_phys": 0x1B00_0000,
+    "checks": [{"name": "comm", "outcome": "pass", "detail": "swapper/0"}],
+}
+
+
+def test_the_donor_gate_verdict_reaches_the_artifact(tmp_path: Path) -> None:
+    """Without these two keys T0.1's gate cannot be checked from the row."""
+    run = _with_metadata(
+        {"profile_probe": ACCEPTED_PROBE, "profile_selection_tier": "exact_banner"}
+    )
+    entry = measure_image(_ungrounded(tmp_path), run, hash_dumps=False)
+    assert entry["run"]["profile_probe"] == ACCEPTED_PROBE
+    assert entry["run"]["profile_selection_tier"] == "exact_banner"
+
+
+def test_the_donor_gate_keys_are_null_rather_than_absent(tmp_path: Path) -> None:
+    """Rectangular rows: a missing reading is a null value, not a missing key.
+
+    `gate_compare._differing_paths` walks the union of keys, so a key that comes
+    and goes reports MISSING churn on every run where donor selection moved.
+    """
+    entry = measure_image(
+        _ungrounded(tmp_path), _declined_without_isf(), hash_dumps=False
+    )
+    assert "profile_probe" in entry["run"]
+    assert "profile_selection_tier" in entry["run"]
+    assert entry["run"]["profile_probe"] is None
+    assert entry["run"]["profile_selection_tier"] is None
+
+
+def test_the_donor_gate_keys_survive_a_run_with_no_json_at_all(tmp_path: Path) -> None:
+    """``stdout`` is None on a run that produced no parseable payload."""
+    run = CascadeRun(
+        exit_code=1,
+        wall_seconds=1.0,
+        from_cache=False,
+        isf_path=None,
+        stdout=None,
+        stderr_tail="",
+    )
+    entry = measure_image(_ungrounded(tmp_path), run, hash_dumps=False)
+    assert entry["run"]["profile_probe"] is None
+    assert entry["run"]["profile_selection_tier"] is None
+
+
+def test_a_refused_donor_shows_as_a_probe_without_a_tier(tmp_path: Path) -> None:
+    """The asymmetry is the signal.
+
+    The cascade stamps the probe verdict on every gate outcome but stamps the
+    tier only when a donor is accepted, so a non-null probe beside a null tier
+    is how a refusal reads in the artifact.
+    """
+    refused = {
+        "accepted": False,
+        "anchor": None,
+        "init_task_phys": None,
+        "checks": [{"name": "comm", "outcome": "fail", "detail": "read garbage"}],
+    }
+    run = _with_metadata({"profile_probe": refused, "profile_refused": True})
+    entry = measure_image(_ungrounded(tmp_path), run, hash_dumps=False)
+    assert entry["run"]["profile_probe"] == refused
+    assert entry["run"]["profile_selection_tier"] is None

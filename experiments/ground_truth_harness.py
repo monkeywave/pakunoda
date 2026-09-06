@@ -92,7 +92,21 @@ from pakunoda.core.constants import (  # noqa: E402
 #: ``negative_control``) says which of the two a row is.  A reader diffing a
 #: 1.1.0 artifact against this one must not take a ``true`` there for a claim
 #: that declining is correct without reading that key first.
-SCHEMA_VERSION = "1.2.0"
+#:
+#: 1.3.0 carries two independent changes.  First, ``run`` gains
+#: ``profile_probe`` and ``profile_selection_tier``, both nullable.  The
+#: cascade stamps the probe verdict on every donor-gate outcome but stamps the
+#: tier only when a donor is accepted, so a null ``profile_selection_tier``
+#: beside a non-null ``profile_probe`` means the gate *refused* -- that pairing
+#: is information, not a gap in the record.  Second, ``symbols.agreement``
+#: changes meaning on the ``pixel7_android16_6.1.134`` row: the ground truth is
+#: now de-shifted onto the link frame before scoring, which moved that row from
+#: 0.0000 to 1.0000 without the cascade changing at all.  The same frame work
+#: adds a ``ground_truth.frame`` block to ``system_map`` rows and makes
+#: ``exact_above_text_floor`` and ``text_floor`` nullable, withheld on a row
+#: scored in the runtime frame.  A reader diffing a 1.2.0 artifact against a
+#: 1.3.0 one must not read that agreement jump as a cascade improvement.
+SCHEMA_VERSION = "1.3.0"
 
 #: Where the committed artifact lands.  Versioned in the repo on purpose: T0.3
 #: and every regression run after it diff against this file, and a scratchpad
@@ -1258,6 +1272,10 @@ def measure_image(
     # one inside ``run`` are the same value rather than two readings that agree
     # by convention.
     reported_release = banner_release(stdout)
+    # Hoisted above the entry literal so ``run`` can spell the donor-gate keys
+    # out of it.  A declined run legitimately carries no metadata block at all,
+    # so the ``or {}`` is load-bearing rather than defensive.
+    metadata = stdout.get("metadata") or {}
 
     entry: dict[str, Any] = {
         "image_id": image.image_id,
@@ -1315,6 +1333,17 @@ def measure_image(
             # tens of thousands of both.
             "isf_type_count": len(get_isf_section(isf, "user_types")) if counted else None,
             "isf_symbol_count": len(pak_symbols) if counted else None,
+            # Both spelled unconditionally, ``None`` when the cascade did not
+            # write them.  `gate_compare._differing_paths` walks the union of
+            # the baseline row's keys and this row's, so a key in one artifact
+            # and not the other reports MISSING churn every time donor
+            # selection moves; always-present keys make the refused-donor case
+            # a difference in values rather than one in shape.  See the
+            # ``SCHEMA_VERSION`` note for what that pairing means.  The tier is
+            # passed through raw: ``None`` (never stamped) and ``"unknown"`` (a
+            # stamped tier) are different readings and must not be collapsed.
+            "profile_probe": metadata.get("profile_probe"),
+            "profile_selection_tier": metadata.get("profile_selection_tier"),
             "errors": stdout.get("errors", []),
             "warnings": stdout.get("warnings", []),
             "timings": stdout.get("timings", {}),
@@ -1323,7 +1352,6 @@ def measure_image(
         "negative_control": _negative_control(image, run, isf),
     }
 
-    metadata = stdout.get("metadata") or {}
     symbols, types, verdict = _score_against_ground_truth(image, pak_symbols, run)
     entry["symbols"] = symbols
     entry["types"] = types
