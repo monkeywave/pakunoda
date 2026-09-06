@@ -267,13 +267,6 @@ class TestSearchTokenIndexFastInvalidIndex:
     """
 
     @staticmethod
-    def _decoded_stub() -> DecodedTable:
-        # Delegates to the module-level helper of the same name, which the
-        # kallsyms bound tests in test_scan_bounds.py also use. Kept as a method
-        # so both tests below read unchanged.
-        return _decoded_stub()
-
-    @staticmethod
     def _build_fixture(values: list[int]) -> Path:
         # Layout identical to
         # TestSearchTokenIndexFastSuccess.test_valid_index_and_table_yield_scan_result:
@@ -319,7 +312,7 @@ class TestSearchTokenIndexFastInvalidIndex:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
                 scanner._try_decode_symbols = (  # type: ignore[method-assign]
-                    lambda *a, **kw: self._decoded_stub()
+                    lambda *a, **kw: _decoded_stub()
                 )
                 result = scanner._search_token_index_fast(
                     dump, 0, len(dump), X86_64Arch(), PakunodaConfig()
@@ -351,7 +344,7 @@ class TestSearchTokenIndexFastInvalidIndex:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
                 scanner._try_decode_symbols = (  # type: ignore[method-assign]
-                    lambda *a, **kw: self._decoded_stub()
+                    lambda *a, **kw: _decoded_stub()
                 )
                 result = scanner._search_token_index_fast(
                     dump, 0, len(dump), X86_64Arch(), PakunodaConfig()
@@ -540,11 +533,7 @@ class TestSearchTokenIndexFastSuccess:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
                 calls: list[tuple[Any, ...]] = []
-                stub = DecodedTable(
-                    symbols={"startup_64": 0xFFFFFFFF81000000},
-                    symbol_types={"startup_64": "T"},
-                    base=None,
-                )
+                stub = _decoded_stub()
 
                 def _fake_try_decode_symbols(
                     dump_arg: MemoryDump,

@@ -375,22 +375,32 @@ class TestBTFScannerBound:
         assert self._found(dump, _RegionlessArch()) == [_HIGH_PHYS_BASE + 0x4000]
 
 
+#: Where `_kallsyms_payload` plants the token_index. **Load-bearing**: the fast
+#: path scans at alignment 4, and the minimal `filler + packed + index` body
+#: places the index at 578, which is not 4-aligned, so nothing is found.
+_KALLSYMS_INDEX_OFFSET = 4096
+
+
 def _kallsyms_payload() -> bytes:
     """A token_table + token_index the fast path reconstructs.
 
     Non-printable filler, so the backward search has to find the real table
     start; then the packed table immediately before the index; then the index at
-    offset 4096. **That 4096 is load-bearing**: the fast path scans at alignment
-    4, and the minimal `filler + packed + index` body places the index at 578,
-    which is not 4-aligned, so nothing is found. Only the offsets matter here --
-    what is under test is which bytes the sweep looks at, not what is decoded
-    from them, and `_try_decode_symbols` is stubbed by every caller.
+    `_KALLSYMS_INDEX_OFFSET`. Only the offsets matter here -- what is under test
+    is which bytes the sweep looks at, not what is decoded from them, and
+    `_try_decode_symbols` is stubbed by every caller.
     """
     packed, values = _suffix_sharing_table()
-    idx_offset = 4096
-    body = bytearray(b"\xff" * idx_offset)
-    body[idx_offset - len(packed) :] = packed
+    body = bytearray(b"\xff" * _KALLSYMS_INDEX_OFFSET)
+    body[_KALLSYMS_INDEX_OFFSET - len(packed) :] = packed
     return bytes(body) + _pack_token_index(values)
+
+
+#: The offset every successful sweep over `_kallsyms_payload` reports. The
+#: packed table ends exactly where the index begins, so the result offset is
+#: the index offset minus the table's own length -- 3580, derived from both
+#: halves rather than written down so it cannot drift from either.
+_KALLSYMS_TABLE_OFFSET = _KALLSYMS_INDEX_OFFSET - len(_suffix_sharing_table()[0])
 
 
 def _stub_decode(scanner: KallsymsScanner) -> None:
@@ -453,8 +463,10 @@ class TestKallsymsScannerBound:
     def test_a_table_above_every_arch_window_is_found(
         self, dump: MemoryDump
     ) -> None:
-        """0x1_0000_4096 is above the 0x8000_0000 top of the x86-64 windows."""
-        assert self._found(dump, X86_64Arch())
+        """0x1_0000_0dfc is above the 0x8000_0000 top of the x86-64 windows."""
+        assert self._found(dump, X86_64Arch()) == [
+            _HIGH_PHYS_BASE + _KALLSYMS_TABLE_OFFSET
+        ]
 
     def test_a_narrow_architecture_does_not_narrow_the_sweep(
         self, dump: MemoryDump
@@ -464,13 +476,17 @@ class TestKallsymsScannerBound:
         `arm32` and `mips` alias it the same way, so this is the shape of all
         three ports' exposure, not one port's quirk.
         """
-        assert self._found(dump, X86_32Arch())
+        assert self._found(dump, X86_32Arch()) == [
+            _HIGH_PHYS_BASE + _KALLSYMS_TABLE_OFFSET
+        ]
 
     def test_an_architecture_naming_no_regions_still_gets_a_full_sweep(
         self, dump: MemoryDump
     ) -> None:
         """Adding an architecture must never mean editing this scanner."""
-        assert self._found(dump, _RegionlessArch())
+        assert self._found(dump, _RegionlessArch()) == [
+            _HIGH_PHYS_BASE + _KALLSYMS_TABLE_OFFSET
+        ]
 
     def test_the_arch_windows_are_still_visited_before_the_rest(self) -> None:
         """Ordering is the whole of what the KASLR windows still buy.
@@ -496,13 +512,63 @@ class TestKallsymsScannerBound:
         only the direct-map segment as physical while the vmalloc segment stays
         readable and `MemoryDump.read` serves it. Bounding Phase 2 on
         `physical_ranges` covers 23.80 % of that image where this covers 100 %.
+
+        Asserted as the whole list, not membership: `in spans` also passes for a
+        sweep that visits the vmalloc span twice, and for one that visits
+        everything in reverse. This is the only test pinning the widening the
+        change exists for, so it states the order too. It also pins the clip
+        itself -- the first window ends at the readable range's 0x0FFF_0000,
+        not at `X86_32Arch`'s declared 0x1000_0000.
         """
         dump = _FakeDump(
             readable=[(0x0, 0x0FFF_0000), (0x1080_0000, 0x3F7F_E000)],
             physical=[(0x0, 0x0FFF_0000)],
         )
         spans = _searched_spans(KallsymsScanner(), dump, X86_32Arch())
-        assert (0x1080_0000, 0x3F7F_E000) in spans
+        assert spans == [
+            (0x0100_0000, 0x0FFF_0000),
+            (0x1080_0000, 0x3F7F_E000),
+            (0x0, 0x0100_0000),
+        ]
+
+    def test_a_hint_outside_physical_ranges_contributes_no_phase_1_span(
+        self,
+    ) -> None:
+        """The Phase 1 / Phase 2 bound mismatch, pinned rather than fixed.
+
+        A `p_paddr`-less `/proc/kcore` reports its vmalloc segment as readable
+        but not physical. Phase 1 still clips on `physical_ranges`, so a BTF
+        hint landing there clips to empty and is dropped, and the sweep
+        degrades to the unhinted one. What is lost is the anchor, not the
+        coverage -- Phase 2 still reaches those bytes, which is why the two
+        span lists are equal rather than the second being shorter.
+
+        This pins the behaviour the NOTE in `_scan_for_table` describes, so
+        that reconciling the two phases has to come here and say so.
+        """
+        dump = _FakeDump(
+            readable=[(0x0, 0x0FFF_0000), (0x1080_0000, 0x3F7F_E000)],
+            physical=[(0x0, 0x0FFF_0000)],
+        )
+        arch = X86_32Arch()
+        unhinted = _searched_spans(KallsymsScanner(), dump, arch)
+        assert (
+            _searched_spans(
+                KallsymsScanner(btf_phys_hints=[0x2000_0000]), dump, arch
+            )
+            == unhinted
+        )
+        # Control: a hint the clip does *not* kill adds three Phase 1 windows
+        # ahead of the same tail, so the equality above is about this hint
+        # being clipped away, not about hints being ignored wholesale.
+        assert _searched_spans(
+            KallsymsScanner(btf_phys_hints=[0x0800_0000]), dump, arch
+        ) == [
+            (0x07C0_0000, 0x0840_0000),
+            (0x0700_0000, 0x0900_0000),
+            (0x0400_0000, 0x0C00_0000),
+            *unhinted,
+        ]
 
     def test_no_byte_is_searched_twice(self) -> None:
         """Trimming rather than appending is what keeps the widening free.

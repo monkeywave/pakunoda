@@ -560,15 +560,43 @@ class KallsymsScanner(Scanner):
 
         # Resolved once for the whole phase rather than per (radius, hint) pair:
         # `LiMEFormat.physical_ranges` rebuilds its list on every call, and this
-        # sat three loops deep. Behaviour is unchanged -- the list cannot move
-        # while the sweep runs -- so this is the hoist `scan_pattern` already
-        # made for the same reason, not the widening Phase 2 gets below.
+        # sat three loops deep. Every format fixes its segment list in
+        # `__init__` and nothing reachable from `_search_region` can reassign
+        # `dump.format`, so the list cannot move while the sweep runs and the
+        # answer is the one the old per-hint calls got. The only observable
+        # difference is arity: a hint-less scan now makes this call once where
+        # it made none.
         #
-        # NOTE (not fixed here, deliberately): this stays on `physical_ranges`
-        # while Phase 2 below moved to `readable_ranges`, so a hint landing in
-        # the vmalloc segment of a `p_paddr`-less `/proc/kcore` is clipped to
-        # empty and dropped, even though `read` would serve those bytes. That is
-        # pre-existing and is a behaviour change beyond this task's defect.
+        # NOTE (not reconciled here, deliberately): Phase 1 clips on
+        # `physical_ranges` while Phase 2 below bounds on `readable_ranges`.
+        # They differ only for a `p_paddr`-less `/proc/kcore`, where a hint in
+        # the vmalloc segment clips to empty and is dropped -- silently, since
+        # the `continue` below logs nothing. Only a BTF hint can land there;
+        # banner hints come from `physical_regions`, so they are inside
+        # `physical_ranges` by construction.
+        #
+        # What that costs is usually the *anchor* rather than coverage: Phase 2
+        # reaches every readable byte, so the table is normally found anyway --
+        # but only if Phase 2 runs. It is gated below on no kernel-sized result
+        # existing yet, and the radius loop breaks as soon as any hint yields
+        # one. So a surviving banner hint that returns a kernel-sized but
+        # sub-0.6-confidence hit -- the un-relocated boot copy `_scan`'s
+        # docstring warns about -- suppresses Phase 2, and the dropped BTF
+        # hint's bytes are then never read at all. On the paths where Phase 2
+        # does run, a targeted 8 MB `fast_only` scan degrades into a full-image
+        # fast+slow sweep, run twice by `_scan`'s two `_allow_inferred_base`
+        # passes, and the search falls back to lowest-address-first order --
+        # the bias `_scan`'s docstring says adopting an un-relocated boot copy
+        # already caused.
+        #
+        # Phase 1 stays narrow because `arch.base.physical_regions` holds that
+        # an anchored core's vmalloc addresses are artefacts of the anchoring
+        # rather than facts about the machine, and a Phase 1 hit feeds the KASLR
+        # shift. Phase 2's widening now sits on the other side of that same
+        # policy, so the follow-up is to reconcile both phases against it, not
+        # to catch one up to the other. Latent on this corpus: the only
+        # `p_paddr`-less core carries no BTF, so `_btf_hints` is empty there and
+        # the clip never fires.
         phys_ranges = dump.format.physical_ranges()
 
         for radius in _HINT_RADII:
@@ -607,24 +635,27 @@ class KallsymsScanner(Scanner):
                 break  # kernel-sized table found at this radius — done
 
         # --- Phase 2: fall back to arch regions with slow path ---
-        # The architecture's regions order this sweep; they never bound it.
-        # Reading them raw and clipping to `physical_ranges` was the bound, and
-        # measured it is a large hole on the one tier that runs only after every
-        # hint-guided search has already failed: `X86_64Arch`'s windows top out
-        # at 0x8000_0000, which reached 33.08 % of the readable bytes of the 6 GB
-        # x86 capture, 49.61 % of `memory.vmem` and 66.16 % of the
-        # ubuntu-22.04-x86 LiME. `arm32`, `mips` and `x86_32` alias this property
-        # to `btf_scan_regions`, narrower still: 93.75 % on
+        # Reading the arch regions raw and clipping to `physical_ranges` was a
+        # bound, and measured it is a large hole on the one tier that runs only
+        # after every hint-guided search has already failed: `X86_64Arch`'s
+        # windows top out at 0x8000_0000, which reached 33.08 % of the readable
+        # bytes of the 6 GB x86 capture, 49.61 % of `memory.vmem` and 66.16 % of
+        # the ubuntu-22.04-x86 LiME. `arm32`, `mips` and `x86_32` alias this
+        # property to `btf_scan_regions`, narrower still: 93.75 % on
         # `victoria-v8.memdump.img`, 23.80 % on its ELF32 `/proc/kcore` twin.
         #
-        # `ordered_scan_regions` keeps every window as a priority hint and adds
-        # what none of them reached, so each architecture's DRAM and KASLR
-        # knowledge still decides the order bytes are visited in. Measured, the
-        # regions the old loop produced come back byte-identical and in the same
-        # order on all seven corpus images, and the new ones are strictly the
-        # bytes nothing looked at -- so no hit this tier used to find can be
-        # lost. See that helper for why the hints are trimmed rather than
-        # appended to, and why the bound is `readable_ranges`.
+        # `ordered_scan_regions` recovers the rest; see its docstring for the
+        # order-not-set contract, why the hints are trimmed rather than appended
+        # to, and why the bound is `readable_ranges`.
+        #
+        # Measured on all seven corpus images x three arch region shapes: every
+        # span the old loop produced is still scanned, and still in the same
+        # relative visit order, so no hit this tier used to find can be lost.
+        # The old spans come back byte-identical on six of the seven; on
+        # `victoria-v8.kcore.img` -- the one image where `readable_ranges`
+        # exceeds `physical_ranges` -- a hint additionally claims the vmalloc
+        # segment the old bound could not reach, which is the widening this
+        # change exists for rather than a deviation from it.
         if not _has_kernel_sized_kallsyms(results):
             for region in ordered_scan_regions(
                 dump,
