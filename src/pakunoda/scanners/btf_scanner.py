@@ -24,7 +24,11 @@ from pakunoda.core.constants import (
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.errors import OutOfBoundsError
-from pakunoda.scanners.base import Scanner, has_min_metadata_value
+from pakunoda.scanners.base import (
+    Scanner,
+    has_min_metadata_value,
+    ordered_scan_regions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -104,21 +108,30 @@ class BTFScanner(Scanner):
         arch: ArchDefinition | None,
         config: PakunodaConfig,
     ) -> list[ScanResult]:
-        # Determine magic bytes and scan regions
+        # An architecture's regions order the blind sweep; they never bound it,
+        # and without an architecture there is simply nothing to order by. Both
+        # cases are the same sweep, so `ordered_scan_regions` bounds both on the
+        # dump's own readable ranges.
+        #
+        # The test this replaces -- append a fallback only when the highest arch
+        # region ends below `len(dump)` -- was wrong in both directions, because
+        # it compared a *physical* end against a *file* length and because a
+        # maximum end says nothing about the bytes below the lowest start.
+        # Measured, it suppressed the fallback entirely on the ARM64 capture
+        # (25.07 % of readable bytes scanned, and zero vmlinux BTF found where
+        # the whole image holds three copies) and left x86 captures smaller than
+        # the 1 GB top of `X86_64Arch.btf_scan_regions` missing their first
+        # 16 MB: 93.75 % on `victoria-v8.memdump.img`, 98.47 % on the CentOS 7
+        # LiME.
         if arch is not None:
             magic = arch.btf_magic_bytes()
-            regions = list(arch.btf_scan_regions)
-            # Add full dump fallback only if arch regions don't cover the dump
-            arch_end = max((r.end for r in regions), default=0)
-            if arch_end < len(dump):
-                regions.append(ScanRegion(
-                    start=0, end=len(dump), alignment=4,
-                    description="full dump fallback",
-                ))
+            hints: Sequence[ScanRegion] = arch.btf_scan_regions
+            fallback = "full dump fallback"
         else:
             magic = struct.pack("<H", BTF_MAGIC)
-            regions = [ScanRegion(start=0, end=len(dump), alignment=4,
-                                  description="full dump (no arch)")]
+            hints = ()
+            fallback = "full dump (no arch)"
+        regions = ordered_scan_regions(dump, hints, fallback, alignment=4)
 
         # Stage 1a: Graduated radius search near banner locations.
         # Radius list hoisted to module level (_BANNER_RADII) so tests can

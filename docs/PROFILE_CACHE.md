@@ -221,13 +221,18 @@ pointing at files that will never exist on your machine. The merge tool does che
 for existence and skips dangling entries, so a merge on a clean checkout should
 add nothing — but there is no reason to run it.
 
-**A selected-but-unloadable donor hard-declines.** If selection picks a profile and
-the file behind it is missing or corrupt, pakunoda returns nothing rather than
-falling through to the next-best candidate — even though a different, present
-donor might have worked. You get a warning naming the file. This is tracked as
-roadmap item F7. It is the main reason step 3 above is worth running: a cache with
-a complete manifest but an incomplete payload fails in a way that looks like "no
-donor found".
+**An unloadable donor falls through to the next-best one, five deep.** If selection
+picks a profile and the file behind it is missing or corrupt, pakunoda re-selects
+over the remaining candidates and tries the next-best, up to five donors in one
+run (`MAX_DONOR_LOAD_ATTEMPTS`). Only a *load* failure retries: a donor the
+structural probe refuses still ends the leg, because that refusal is a verdict
+about the dump rather than about the file. When every donor tried was unreadable
+you get a warning that counts and names them — deliberately worded so it cannot be
+read as "no donor exists for this kernel", which is a different diagnosis with a
+different fix. Hitting the five-donor bound is itself reported. Step 3 above is
+still worth running: a cache with a complete manifest and an incomplete payload
+now degrades donor quality rather than declining outright, and only the warnings
+say so.
 
 **Corrupt-but-present BTF never reaches the cache.** The donor path is entered when
 *no BTF blob is located at all* (or when you pass `--no-btf`). If blobs are found

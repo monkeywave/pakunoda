@@ -470,6 +470,62 @@ class TestTryWs8Recovery:
         assert result.isf_json == fake_isf
 
 
+class TestResearchLegEligibilityFlag:
+    """T2.5: `research_leg_untried` records that the leg was off *and* usable.
+
+    The CLI hangs its `--research` hint on this flag, so it must be set on
+    exactly one of the four ways through the guard: research off with an
+    architecture in hand. Advertising the leg when it could not have run either
+    -- no architecture -- would point the user at a second dead end.
+    """
+
+    #: Enough of an ISF for `_try_ws8_recovery` to treat the leg as successful.
+    RECOVERED = {"base_types": {}, "user_types": {}}
+
+    def _run(
+        self,
+        arch: object,
+        algorithms: frozenset[str],
+        recovery: dict[str, object] | None = None,
+    ) -> PipelineResult:
+        """`_try_ws8_recovery` once, with the structural call stubbed out.
+
+        Patching unconditionally keeps the four paths one shape: on the two
+        research-off runs the guard returns before the stub is consulted, so
+        the patch is inert there rather than a second setup.
+        """
+        pipeline = Pipeline()
+        config = PakunodaConfig(research_algorithms=algorithms)
+        result = PipelineResult()
+        with patch.object(
+            pipeline, "_ws8_structural_recovery", return_value=recovery
+        ):
+            pipeline._try_ws8_recovery(_mock_dump_context(), arch, config, result)
+        return result
+
+    def test_set_when_research_off_and_arch_resolved(self) -> None:
+        assert self._run(X86_64, frozenset()).research_leg_untried
+
+    def test_not_set_when_arch_is_none(self) -> None:
+        """The leg's other precondition failed, so `--research` is no answer."""
+        assert not self._run(None, frozenset()).research_leg_untried
+
+    def test_not_set_when_research_is_already_enabled(self) -> None:
+        result = self._run(X86_64, frozenset({"field_prober"}))
+
+        assert not result.research_leg_untried
+
+    def test_not_set_when_the_leg_succeeded(self) -> None:
+        result = self._run(X86_64, frozenset({"field_prober"}), self.RECOVERED)
+
+        assert result.success
+        assert not result.research_leg_untried
+
+    def test_default_is_off(self) -> None:
+        """A `PipelineResult` nobody ran carries no offer."""
+        assert not PipelineResult().research_leg_untried
+
+
 # ===================================================================
 # 5. _execute wiring — full orchestration tests
 # ===================================================================

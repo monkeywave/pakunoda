@@ -20,10 +20,23 @@ from click.testing import CliRunner
 
 from pakunoda import __version__
 from pakunoda.arch.registry import get_arch
-from pakunoda.cli import _resolve_output_path, main
+from pakunoda.cli import (
+    _echo_verbose_row,
+    _resolve_output_path,
+    _verdict_label,
+    main,
+)
 from pakunoda.core.type_store import TypeStore
+from pakunoda.generators.isf_validator import PluginReadiness, Verdict
 from pakunoda.pipeline import BrokenGate, PipelineResult, Vol3Loadability
 from tests.conftest import isf
+
+
+def _line_containing(output: str, needle: str) -> str:
+    """The single output line holding *needle*, so position can be asserted."""
+    matches = [line for line in output.splitlines() if needle in line]
+    assert len(matches) == 1, f"expected one line with {needle!r}, got {matches}"
+    return matches[0]
 
 
 @pytest.fixture
@@ -820,6 +833,114 @@ class TestDetectedArchReporting:
 
 
 # ──────────────────────────────────────────────────────────
+# the --research hint on a metadata-starved failure
+# ──────────────────────────────────────────────────────────
+
+
+#: A fragment of what `cli._echo_research_leg_hint` prints, unique to it.
+#: Asserted rather than the whole string so re-wrapping the prose does not break
+#: the tests, and chosen from the *middle* of the sentence: ``--research`` alone
+#: appears in ``--help`` and would match a run that never printed the hint.
+_HINT_MARK = "structural-recovery leg"
+
+#: The half of the hint that keeps it honest. Pinned separately so a rewrite
+#: that keeps the offer and drops the caveat fails, which is the regression that
+#: matters -- an unhedged pointer at an unvalidated leg is worse than silence.
+_HINT_CAVEAT = "never been validated end-to-end on a real dump"
+
+
+class TestResearchLegHint:
+    """T2.5: a run that dies for want of metadata should mention `--research`.
+
+    The pipeline decides *eligibility* (`PipelineResult.research_leg_untried`,
+    set only when the leg was off and its architecture precondition held); these
+    assert only that the CLI honours that flag and never invents the offer.
+    """
+
+    def _failed(self, *, untried: bool) -> PipelineResult:
+        result = _make_failed_result("x86_64")
+        result.research_leg_untried = untried
+        return result
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_hint_appears_when_the_leg_was_eligible_and_off(
+        self, mock_pipeline_cls: MagicMock, runner: CliRunner, dummy_dump: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = self._failed(untried=True)
+
+        result = runner.invoke(main, ["extract", str(dummy_dump)])
+
+        assert result.exit_code != 0
+        assert _HINT_MARK in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_hint_is_hedged_not_sold(
+        self, mock_pipeline_cls: MagicMock, runner: CliRunner, dummy_dump: Path,
+    ) -> None:
+        """It must not read as a fix. The leg has never been shown to work."""
+        mock_pipeline_cls.return_value.run.return_value = self._failed(untried=True)
+
+        result = runner.invoke(main, ["extract", str(dummy_dump)])
+
+        assert _HINT_CAVEAT in result.output
+        assert "experimental" in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_no_hint_when_the_pipeline_did_not_flag_it(
+        self, mock_pipeline_cls: MagicMock, runner: CliRunner, dummy_dump: Path,
+    ) -> None:
+        """Research already on, or the arch precondition failed: stay quiet."""
+        mock_pipeline_cls.return_value.run.return_value = self._failed(untried=False)
+
+        result = runner.invoke(main, ["extract", str(dummy_dump)])
+
+        assert result.exit_code != 0
+        assert _HINT_MARK not in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_no_hint_on_a_run_that_produced_a_profile(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """The flag cannot be set on a successful run, and is ignored if it is."""
+        success = _make_successful_result("x86_64")
+        success.research_leg_untried = True
+        mock_pipeline_cls.return_value.run.return_value = success
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")]
+        )
+
+        assert _HINT_MARK not in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_json_payload_stays_free_of_the_hint(
+        self, mock_pipeline_cls: MagicMock, runner: CliRunner, dummy_dump: Path,
+    ) -> None:
+        """Terminal advice, not a finding: `warnings` must not move either."""
+        mock_pipeline_cls.return_value.run.return_value = self._failed(untried=True)
+
+        result = runner.invoke(main, ["extract", str(dummy_dump), "--json"])
+
+        payload = json.loads(result.stdout)
+        assert payload["warnings"] == ["Banner not found"]
+        assert _HINT_MARK not in json.dumps(payload)
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_quiet_suppresses_the_hint(
+        self, mock_pipeline_cls: MagicMock, runner: CliRunner, dummy_dump: Path,
+    ) -> None:
+        mock_pipeline_cls.return_value.run.return_value = self._failed(untried=True)
+
+        result = runner.invoke(main, ["extract", str(dummy_dump), "-q"])
+
+        assert _HINT_MARK not in result.output
+
+
+# ──────────────────────────────────────────────────────────
 # probe command
 # ──────────────────────────────────────────────────────────
 
@@ -961,9 +1082,58 @@ class TestPluginReadinessReporting:
     ) -> None:
         result = self._validate(runner, tmp_path)
 
-        assert "Plugin readiness:" in result.output
-        assert "broken, " in result.output
-        assert "n/a (of" in result.output
+        headline = _line_containing(result.output, "ISF document check:")
+
+        assert "plugin contracts complete, " in headline
+        assert "broken, " in headline
+        assert headline.endswith("n/a")
+
+    def test_summary_line_says_the_profile_was_checked_not_the_dump(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """T2.4: the headline must not read as "N plugins will work".
+
+        The old wording was ``Plugin readiness: N ready, ...``, which a reader
+        took as a verdict on the *run*. Every string asserted here is absent
+        from that wording, so this cannot pass against the version it replaces.
+        """
+        result = self._validate(runner, tmp_path)
+
+        assert "ISF document check:" in result.output
+        assert "the dump was not read" in result.output
+        assert "no verdict here is evidence a plugin will produce correct rows" in (
+            result.output
+        )
+        assert "Plugin readiness:" not in result.output
+
+    def test_the_passing_verdict_is_not_labelled_ready_on_screen(self) -> None:
+        """The row label carries the same qualification as the headline.
+
+        ``-v`` is the only mode that prints the passing verdict, and it printed
+        it as ``READY`` directly beneath a caveat saying the run had confirmed
+        no such thing. Asserted against the label function rather than a
+        rendered run because the skeleton profile these tests use has no
+        passing plugin at all -- a substring check on its output would hold
+        whether or not the label ever changed.
+        """
+        assert _verdict_label(Verdict.READY) == "COMPLETE"
+        assert _verdict_label(Verdict.BROKEN) == "BROKEN"
+        assert _verdict_label(Verdict.NOT_APPLICABLE) == "NOT_APPLICABLE"
+
+    def test_the_machine_verdict_value_is_untouched(self) -> None:
+        """Renaming the label must not move the `--json` contract with it."""
+        assert Verdict.READY.value == "ready"
+
+    def test_a_passing_row_renders_with_the_new_label(self) -> None:
+        """The label reaches the printed row, not just the lookup table."""
+        report = PluginReadiness(plugin="linux.pslist.PsList", verdict=Verdict.READY)
+
+        with patch("pakunoda.cli.click.echo") as echo:
+            _echo_verbose_row(report, err=True)
+
+        line = echo.call_args_list[0].args[0]
+        assert "COMPLETE" in line
+        assert "READY" not in line
 
     def test_validate_names_a_broken_plugin_and_the_item_it_wants(
         self, runner: CliRunner, tmp_path: Path,
@@ -1025,7 +1195,7 @@ class TestPluginReadinessReporting:
         )
 
         assert result.exit_code == 0
-        assert "Plugin readiness:" in result.output
+        assert "ISF document check:" in result.output
 
     @patch("pakunoda.cli.Pipeline")
     def test_quiet_suppresses_the_readiness_table(
@@ -1042,7 +1212,7 @@ class TestPluginReadinessReporting:
         )
 
         assert result.exit_code == 0
-        assert "Plugin readiness:" not in result.output
+        assert "ISF document check:" not in result.output
 
     @patch("pakunoda.cli.Pipeline")
     def test_extract_json_carries_the_verdicts(

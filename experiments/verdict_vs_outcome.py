@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Does the profile contract's per-plugin verdict predict what Volatility did?
 
-`generators.isf_validator.plugin_readiness` grades a finished ISF against every
+`generators.isf_validator.document_plugin_readiness` grades a finished ISF against every
 entry in `core.vol3_contract.PLUGIN_CONTRACTS` and returns READY / DEGRADED /
 BROKEN / NOT_APPLICABLE per plugin, reading nothing but the profile. The
 coverage runs under ``experiments/plugin_coverage_results/`` record what those
@@ -60,7 +60,7 @@ from pakunoda.core.vol3_contract import PLUGIN_CONTRACTS  # noqa: E402
 from pakunoda.generators.isf_validator import (  # noqa: E402
     PluginReadiness,
     Verdict,
-    plugin_readiness,
+    document_plugin_readiness,
 )
 
 #: Filename every coverage run directory carries. A directory without one is not
@@ -344,7 +344,7 @@ def analyse_arm(run: RunCandidate, arm: str, *, allow_stale: bool = False) -> Ar
         if arm == ARM_PAKUNODA and producer != PAKUNODA_ISF_PRODUCER:
             skipped.append(SkippedDump(dump_id, "foreign_producer_metadata", producer or "unknown"))
             continue
-        reports = {r.plugin: r for r in plugin_readiness(isf)}
+        reports = {r.plugin: r for r in document_plugin_readiness(isf)}
         gates[dump_id] = {name: reports[name].verdict.value for name in GATE_CONTRACTS}
         observations.extend(_observe_dump(result, reports))
     return ArmAnalysis(arm, run, tuple(observations), tuple(skipped), gates)

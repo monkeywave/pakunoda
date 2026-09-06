@@ -177,7 +177,7 @@ VOL_STOCK_DEVELOP: VolBuild = (2, 28, 2)
 #:
 #: The honest cost is one direction of error: a user on pip 2.27.0 is told
 #: ``module_sect_attr`` is optional when their build makes it fatal.
-#: ``plugin_readiness(isf, build=VOL_PIP)`` is the answer for that user, and
+#: ``document_plugin_readiness(isf, build=VOL_PIP)`` is the answer for that user, and
 #: the reason this is a parameter rather than a constant.
 DEFAULT_VOL_BUILD: VolBuild = VOL_STOCK_DEVELOP
 

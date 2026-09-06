@@ -91,7 +91,7 @@ from pakunoda.generators.isf_generator import ISFGenerator
 from pakunoda.generators.isf_validator import (
     ValidationResult,
     Verdict,
-    plugin_readiness,
+    document_plugin_readiness,
     validate_isf,
 )
 from pakunoda.generators.vmcoreinfo_types import build_vmcoreinfo_type_store
@@ -198,8 +198,11 @@ class BrokenGate:
 
     `first_missing` is carried rather than the whole `missing` tuple because
     the prose that quotes it has room for one item and the full list is already
-    in the `--json` payload under `plugin_readiness`. `missing_count` is what
-    tells the reader whether the one they are shown is the only problem.
+    in the `--json` payload under ``plugin_readiness`` -- the key keeps that
+    spelling even though the function producing it is now
+    `document_plugin_readiness`, because the key is a machine contract.
+    `missing_count` is what tells the reader whether the one they are shown is
+    the only problem.
     """
 
     contract: str
@@ -213,8 +216,8 @@ class Vol3Loadability:
 
     Not a quality score. A profile passes here when Volatility will construct a
     symbol table from it and build a layer over the dump; what fraction of the
-    plugin set then runs is a separate question that `plugin_readiness` already
-    answers per plugin.
+    plugin set then runs is a separate question that
+    `document_plugin_readiness` already answers per plugin.
 
     MEASURED over the three profiles the thesis rests on, 2026-08-25:
 
@@ -284,7 +287,7 @@ def assess_vol3_loadability(
     half of that call costs 1.64 s on debian-10, 2.37 s on ubuntu-18.04 and
     2.71 s on centos-7 (measured; see `Pipeline._record_validation`), and every
     emitting leg has paid it once already by the time this runs. The
-    `plugin_readiness` half is structural only and costs milliseconds.
+    `document_plugin_readiness` half is structural only and costs milliseconds.
     """
     broken = tuple(
         BrokenGate(
@@ -299,7 +302,7 @@ def assess_vol3_loadability(
                 else "no item recorded"
             ),
         )
-        for report in plugin_readiness(isf)
+        for report in document_plugin_readiness(isf)
         if report.plugin in VOL3_LOAD_GATE_CONTRACTS
         and report.verdict is Verdict.BROKEN
     )
@@ -394,6 +397,20 @@ class PipelineResult:
     #: failure out of absent evidence is the mistake `PluginReadiness`
     #: separates `indeterminate` from `missing` to avoid.
     loadability: Vol3Loadability | None = None
+    #: The run reached the structural-recovery leg, found it switched off, and
+    #: would otherwise have been allowed to run it -- ``--research`` was absent
+    #: *and* an architecture had been resolved, which is the leg's other
+    #: precondition. Set by `Pipeline._try_ws8_recovery`, the single guard both
+    #: entry points pass through, so the CLI can mention the leg without
+    #: string-matching error prose to work out whether it was even eligible.
+    #:
+    #: Emphatically not "this would have worked". The leg is unvalidated
+    #: end-to-end on a real dump; all this records is that it was never asked.
+    #: Deliberately absent from every ``--json`` payload: an untried,
+    #: unvalidated suggestion is advice for the operator at the terminal, not a
+    #: finding about the image, and putting it in the machine-readable artifact
+    #: would let a consumer score it as one.
+    research_leg_untried: bool = False
 
 
 #: ``PipelineResult.metadata`` key holding the architecture cascade's verdict:
@@ -3218,7 +3235,12 @@ class Pipeline:
         report plus a "did anyone scan?" boolean, which has two meaningless
         states, and it reuses the sink this leg already threads.
         """
-        if not config.research_enabled or arch is None:
+        if arch is None:
+            # No architecture, so `--research` would have declined here too.
+            # Recording eligibility would advertise a leg that cannot run.
+            return False
+        if not config.research_enabled:
+            result.research_leg_untried = True
             return False
         isf_json = self._ws8_structural_recovery(
             dump, arch, config, result, kallsyms_sink=kallsyms_sink

@@ -857,13 +857,15 @@ def _report_symbol_invariants(
 
 
 # --------------------------------------------------------------------------
-# Plugin readiness
+# Plugin readiness, as read off the ISF document
 #
 # `validate_isf` answers "is this a well-formed profile". This section answers
-# the question a user actually has -- "which Volatility plugins will work" --
-# by evaluating `core.vol3_contract.PLUGIN_CONTRACTS` against a finished ISF.
-# Until it existed the only way to find out was to run Volatility and read
-# `AttributeError: Unable to find addr_min for type Void` out of a traceback.
+# a narrower question -- "does this document carry the symbols and types each
+# Volatility plugin needs" -- by evaluating `core.vol3_contract.PLUGIN_CONTRACTS`
+# against a finished ISF. Until it existed the only way to find out was to run
+# Volatility and read `AttributeError: Unable to find addr_min for type Void`
+# out of a traceback. Nothing here opens the memory image; see
+# `document_plugin_readiness` for what that costs the answer.
 # --------------------------------------------------------------------------
 
 
@@ -1255,9 +1257,9 @@ class _UsableSymbols:
 class _Profile:
     """The finished ISF, indexed the way the readiness checks interrogate it.
 
-    Built once per `plugin_readiness` call because thirty contracts ask the
-    same questions of the same document: flattening ``task_struct`` once
-    rather than seven times is the difference between one walk and seven.
+    Built once per `document_plugin_readiness` call because thirty contracts
+    ask the same questions of the same document: flattening ``task_struct``
+    once rather than seven times is the difference between one walk and seven.
     """
 
     def __init__(self, isf: Mapping[str, Any]) -> None:
@@ -1862,10 +1864,18 @@ class _ContractCheck:
             )
 
 
-def plugin_readiness(
+def document_plugin_readiness(
     isf: dict[str, Any], build: VolBuild = DEFAULT_VOL_BUILD
 ) -> tuple[PluginReadiness, ...]:
-    """Judge a finished ISF against every Volatility plugin contract.
+    """Judge a finished ISF *document* against every Volatility plugin contract.
+
+    Named for its evidence, not its conclusion. The only argument is the
+    profile: no memory image is opened here or anywhere below, so a READY
+    verdict says the document carries every symbol and type that plugin looks
+    up, and says nothing about whether those entries describe the dump the
+    profile was reconstructed from. A wrong-but-complete donor profile scores
+    READY, which is exactly why the word "readiness" needed the qualifier --
+    this is not evidence that `linux.pslist` will produce correct rows.
 
     One `PluginReadiness` per entry in `core.vol3_contract.PLUGIN_CONTRACTS`,
     in contract order, so the two pseudo-contracts that gate *every* plugin --

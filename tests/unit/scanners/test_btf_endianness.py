@@ -40,9 +40,12 @@ from pakunoda.scanners.btf_scanner import BTFScanner
 if TYPE_CHECKING:
     from pathlib import Path
 
-#: Inside `MIPS32BE.btf_scan_regions[0]` (0x0-0x2000000). `BTFScanner` adds a
-#: full-dump fallback when the arch regions do not cover the image, so the
-#: little-endian arches reach it here too.
+#: Inside `MIPS32BE.btf_scan_regions[0]` (0x0-0x2000000). `BTFScanner` bounds
+#: its blind sweep on the dump's own readable ranges regardless of what the
+#: architecture declares, so the little-endian arches reach it here too. That
+#: used to be a conditional full-dump fallback, appended only when the highest
+#: arch region ended below `len(dump)`; `scanners.base.ordered_scan_regions`
+#: makes it unconditional.
 _BLOB_OFFSET = 0x10_0100
 
 

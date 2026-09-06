@@ -588,6 +588,42 @@ class TestAArch64Arch:
         arch = AArch64Arch()
         assert len(arch.btf_scan_regions) >= 3
 
+    def test_btf_regions_span_all_mapped_memory(self) -> None:
+        """The SoC DRAM windows order the BTF sweep; they no longer bound it.
+
+        Measured on `ubuntu-24.04-arm64_6.8.0-106-generic_lime`, whose DRAM is
+        [0x40000000, 0xc0000000), the three windows covered 25.07 % of the
+        readable bytes -- half of the 49.86 % the naive `ScanRegion(0,
+        len(dump))` fallback they displaced managed. 0xb10ede38 is that image's
+        live kernel image, above every window.
+        """
+        regions = AArch64Arch().btf_scan_regions
+        assert any(r.start <= 0xB10E_DE38 < r.end for r in regions)
+
+    def test_btf_regions_keep_the_narrow_windows_ahead_of_the_catch_all(
+        self,
+    ) -> None:
+        """Knowledge retained as ordering: `scan_pattern` visits regions in order.
+
+        A vmlinux BTF at a conventional DRAM base must still be reached in the
+        first 512 MB scanned, not after a terabyte-wide region has been walked.
+        Stated as a property rather than as the window table, so adding an SoC
+        base -- Apple's 0x800000000, say -- is not an ordering regression.
+        Containment rather than mere width: a last region that were only *large*
+        would satisfy a size comparison while still leaving one of the windows
+        outside it, which is the shape of the defect this replaced.
+        """
+        *windows, catch_all = AArch64Arch().btf_scan_regions
+        assert windows, "the SoC DRAM knowledge must not be dropped"
+        assert all(
+            catch_all.start <= window.start and window.end <= catch_all.end
+            for window in windows
+        )
+        assert all(
+            window.end - window.start < catch_all.end - catch_all.start
+            for window in windows
+        )
+
     def test_kallsyms_regions_span_all_mapped_memory(self) -> None:
         """The scan loop intersects with the dump's own physical ranges.
 

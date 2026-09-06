@@ -33,7 +33,7 @@ from pakunoda.generators.isf_generator import ISFGenerator
 from pakunoda.generators.isf_validator import (
     PluginReadiness,
     ValidationResult,
-    plugin_readiness,
+    document_plugin_readiness,
 )
 from pakunoda.pipeline import Pipeline, PipelineResult
 from pakunoda.research.research_type_table import ResearchTypeTable
@@ -400,7 +400,7 @@ class TestWs8LegNamesWhatItCannotType:
         }))
 
         assert result.isf_json is not None
-        named = _missing_names(plugin_readiness(result.isf_json))
+        named = _missing_names(document_plugin_readiness(result.isf_json))
         assert "mod_tree" in named
         assert "tk_core" in named
 
@@ -412,7 +412,7 @@ class TestWs8LegNamesWhatItCannotType:
 
         assert result.isf_json is not None
         assert "cred.cap_effective" in _missing_names(
-            plugin_readiness(result.isf_json)
+            document_plugin_readiness(result.isf_json)
         )
 
     def test_a_ws8_profile_still_emits_and_validates(self) -> None:

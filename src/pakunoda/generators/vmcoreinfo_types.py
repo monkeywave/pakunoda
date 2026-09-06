@@ -131,7 +131,7 @@ def _gate_type_names() -> frozenset[str]:
     it would make this path uniquely more generous than the BTF path, which
     supplies that name only when the kernel's own types imply it. One rule for
     both paths; a reader who needs the 2.27.0 gate changes the argument here
-    and in `generators.isf_validator.plugin_readiness` together.
+    and in `generators.isf_validator.document_plugin_readiness` together.
     """
     contract = PLUGIN_CONTRACTS[_GATE_CONTRACT]
     return frozenset(t.name for t in contract.types_for() if not t.optional)

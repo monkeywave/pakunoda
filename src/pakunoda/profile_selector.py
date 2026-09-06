@@ -14,7 +14,7 @@ import logging
 import lzma
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -230,6 +230,57 @@ def _load_manifest_profiles() -> list[dict[str, Any]]:
 
     profiles: list[dict[str, Any]] = manifest.get("profiles", [])
     return profiles
+
+
+#: Identity of one manifest entry: the two fields that decide which file it
+#: names: its resolved path, as a string. A value rather than the dict's `id`,
+#: because the manifest is re-read from disk on every selection and no dict
+#: object survives it.
+DonorKey = str
+
+
+def _profile_isf_path(profile: Mapping[str, Any]) -> Path | None:
+    """Where a manifest entry's ISF lives, read off the entry itself.
+
+    `resolve_profile_isf_path` takes the two names apart from the dict that
+    holds them, because provenance stamping in `pipeline` has them loose. Every
+    caller inside this module has the whole entry, so pulling the two fields
+    out of it belongs in one place rather than at each call.
+    """
+    return resolve_profile_isf_path(
+        str(profile.get("filename") or ""),
+        str(profile.get("isf_path") or "") or None,
+    )
+
+
+def _donor_key(profile: Mapping[str, Any]) -> DonorKey:
+    """Which on-disk donor a manifest entry names, as a comparable value.
+
+    `resolve_profile_isf_path` decides that question for loading and for
+    provenance, so it decides it here too. Deriving the key from the same two
+    fields by hand looks equivalent and is not: a relative ``isf_path`` and the
+    absolute spelling of the same file are different pairs but one path, so a
+    hand-rolled key would let the walk open one broken donor twice under two
+    names. That is the third-resolution drift `resolve_profile_isf_path`'s own
+    docstring warns about, one function later.
+
+    An entry naming no file at all can never load, so they all collapse to one
+    key: excluding the rest on the first one's failure skips work that could
+    only fail.
+    """
+    path = _profile_isf_path(profile)
+    return str(path) if path is not None else "<no file named>"
+
+
+def _donor_display_name(profile: Mapping[str, Any]) -> str:
+    """What to call a donor in a message, when it may have no ``filename``.
+
+    A harvest entry carries its location in ``isf_path`` and may leave
+    ``filename`` empty, and a warning that names such a donor ``'?'`` cannot be
+    acted on. The resolved path is deliberately *not* used: it is an absolute
+    machine path, and the corpus talks about donors by file name.
+    """
+    return str(profile.get("filename") or profile.get("isf_path") or "?")
 
 
 def normalise_banner(banner: str | bytes) -> str:
@@ -512,6 +563,7 @@ def select_profile_from_manifest(
     dump_arch: str | None = None,
     *,
     tier_sink: list[str] | None = None,
+    exclude: Collection[DonorKey] = (),
 ) -> dict[str, Any] | None:
     """Select the closest pre-built profile for a dump's kernel release.
 
@@ -543,8 +595,17 @@ def select_profile_from_manifest(
     honestly claim: T1 and T2 never compare banners, so recording a selection
     as an exact banner match on their strength asserts a match nobody
     established.
+
+    *exclude* names donors a caller has already opened and found unreadable,
+    as `_donor_key` values. Skipping them is what lets one corrupt ``.json.xz``
+    cost a run its best donor rather than the whole donor leg. Only a *load*
+    failure belongs in it: a donor the structural gate refused is a verdict
+    about the dump, and re-selecting past it would quietly substitute a worse
+    donor for one that was correctly declined.
     """
     candidates = _compatible_candidates(dump_arch)
+    if exclude:
+        candidates = [c for c in candidates if _donor_key(c.profile) not in exclude]
     if not candidates:
         return None
 
@@ -584,6 +645,8 @@ def _compatible_candidates(dump_arch: str | None) -> list[_Candidate]:
 def select_closest_profile(
     dump_version: str,
     dump_arch: str | None = None,
+    *,
+    exclude: Collection[DonorKey] = (),
 ) -> dict[str, Any] | None:
     """Find the closest profile even without major.minor match.
 
@@ -591,10 +654,15 @@ def select_closest_profile(
     based on version distance rather than requiring same X.Y. The architecture
     filter still applies: relaxing the version requirement is the point, but a
     profile for another machine is never closer, only wronger.
+
+    *exclude* carries the same meaning it has in `select_profile_from_manifest`:
+    donors already opened and found unreadable, never donors the gate refused.
     """
-    profiles = [
-        p for p in _load_manifest_profiles() if _arch_compatible(dump_arch, p)
-    ]
+    profiles = [p for p in _load_manifest_profiles() if _arch_compatible(dump_arch, p)]
+    if exclude:
+        # Guarded like the tiered selector's: deriving a key per entry means
+        # a path join per entry, and the first attempt never excludes anything.
+        profiles = [p for p in profiles if _donor_key(p) not in exclude]
     if not profiles:
         return None
 
@@ -680,10 +748,7 @@ def load_profile_isf(profile: dict[str, Any]) -> dict[str, Any] | None:
     ``.json.xz`` (lzma-compressed); an unreadable file logs a warning and
     yields None rather than raising, same as a missing one.
     """
-    path = resolve_profile_isf_path(
-        str(profile.get("filename") or ""),
-        str(profile.get("isf_path") or "") or None,
-    )
+    path = _profile_isf_path(profile)
     if path is None:
         return None
 
@@ -1226,17 +1291,170 @@ def _record_refused_donor(result: Any, profile: dict[str, Any], tier: str) -> No
 # ------------------------------------------------------------------
 
 
-def _warn_isf_load_failed(result: Any, profile: dict[str, Any]) -> None:
-    """Record that a chosen profile's ISF file could not be read.
+#: How many donor files one run will open before it stops looking.
+#:
+#: Five, not "all of them". Each further attempt re-selects from scratch, and
+#: on the author's 8,756-entry manifest one selection measures 60 ms -- only
+#: 10 ms of it the JSON re-parse, the other 50 ms rebuilding every candidate's
+#: comparison keys. Five attempts therefore cost about 0.3 s against a 23.7 s
+#: end-to-end budget, and 1.8 s in the worse case where the files exist but are
+#: truncated and each pays a partial decompression. Unbounded is a different
+#: shape of number: a payload directory that is simply empty would walk all
+#: 8,588 compatible candidates at 60 ms each, roughly nine minutes of looking
+#: for a file the first attempt already proved absent.
+#:
+#: Five is also past the point of diminishing returns on donor quality. Rank
+#: degrades monotonically, so attempt *k* is the *k*-th best donor, and the
+#: structural gate is the thing likely to refuse the sixth. Real damage is
+#: sparse -- one interrupted download, one deleted file -- so six consecutive
+#: unreadable donors describe a broken cache, which is something to report
+#: rather than to retry through.
+MAX_DONOR_LOAD_ATTEMPTS = 5
 
-    Both no-BTF legs reach this the same way: a profile was selected but
-    `load_profile_isf` returned None, which is a different failure than "no
-    profile found" and must not be reported as one. One helper so the two
-    legs cannot word it differently.
+
+@dataclass(frozen=True)
+class DonorLoadAttempt:
+    """The outcome of walking ranked donors until one's ISF file loads.
+
+    Three outcomes, and the callers have to tell them apart: a donor loaded;
+    no donor matched the kernel at all; or donors matched and not one of their
+    files could be read. The last two were a single bare ``None`` and read to
+    the operator as the same sentence, which sent them looking for a donor
+    that was in fact already sitting in their cache, corrupt.
     """
+
+    #: The donor that loaded and its ISF dict, or None when none loaded. One
+    #: field rather than two so the pairing cannot come apart.
+    loaded: tuple[dict[str, Any], dict[str, Any]] | None = None
+
+    #: Donors that were selected and whose ISF file could not be read, named
+    #: in the order they were tried. Filled on every outcome, including the
+    #: successful one: it describes the walk, not just its failure.
+    unreadable: tuple[str, ...] = ()
+
+    @property
+    def bound_reached(self) -> bool:
+        """Whether `MAX_DONOR_LOAD_ATTEMPTS` ended the walk early.
+
+        Derived rather than stored. The walk re-tests its bound before every
+        selection, so reaching that many unreadable donors is the only way to
+        leave it by the bound -- and a stored flag is a second statement of
+        the same fact, maintained by hand on one of four return paths.
+        """
+        return len(self.unreadable) >= MAX_DONOR_LOAD_ATTEMPTS
+
+
+def _load_first_loadable_donor(
+    select: Callable[[Collection[DonorKey]], dict[str, Any] | None],
+) -> DonorLoadAttempt:
+    """Ask *select* for donors until one's ISF file actually loads.
+
+    *select* receives the donors already found unreadable and is expected to
+    return the best remaining one, or None when it has none left. Passing the
+    exclusion set rather than an index keeps the ranking wholly inside the
+    selector: this function never reorders donors, it only declines to accept
+    a verdict of "none" that was really "this one file is corrupt".
+
+    **Only a load failure retries.** The structural gate runs later and once,
+    on whichever donor this returns; a gate refusal still ends the leg, because
+    it is a statement that the donor contradicts the dump, and walking on from
+    it would substitute a worse donor for one that was correctly declined.
+
+    A selector that ignores the exclusion set -- a test double, mostly --
+    would otherwise spin on one donor until the bound; returning the same key
+    twice ends the walk instead, so the bound is a ceiling and not a cost.
+
+    One list of the donors tried, rather than a set of keys beside a list of
+    names: both are derived from it on demand, so they cannot drift apart, and
+    at five elements membership by scan is free.
+    """
+    tried: list[dict[str, Any]] = []
+
+    def names() -> tuple[str, ...]:
+        return tuple(_donor_display_name(p) for p in tried)
+
+    while len(tried) < MAX_DONOR_LOAD_ATTEMPTS:
+        excluded = [_donor_key(p) for p in tried]
+        profile = select(excluded)
+        if profile is None:
+            return DonorLoadAttempt(unreadable=names())
+
+        isf_dict = load_profile_isf(profile)
+        if isf_dict is not None:
+            if tried:
+                logger.warning(
+                    "Donor '%s' loaded after %d unreadable candidate(s): %s",
+                    _donor_display_name(profile), len(tried), ", ".join(names()),
+                )
+            return DonorLoadAttempt(loaded=(profile, isf_dict), unreadable=names())
+
+        if _donor_key(profile) in excluded:
+            logger.warning(
+                "Donor selection returned '%s' again after it failed to load; "
+                "ending the walk rather than re-opening the same file.",
+                _donor_display_name(profile),
+            )
+            return DonorLoadAttempt(unreadable=names())
+        tried.append(profile)
+
+    logger.warning(
+        "Stopped after %d unreadable donor profiles (%s); lower-ranked "
+        "candidates were not tried.",
+        MAX_DONOR_LOAD_ATTEMPTS, ", ".join(names()),
+    )
+    return DonorLoadAttempt(unreadable=names())
+
+
+def _warn_isf_load_failed(result: Any, attempt: DonorLoadAttempt) -> None:
+    """Record that every donor that matched had an unreadable ISF file.
+
+    Both no-BTF legs reach this the same way, so one helper keeps them from
+    wording it differently. The wording's whole job is to not read like "no
+    donor exists for this kernel": donors *did* match, and the fix is to the
+    cache payload rather than to the corpus. The count is part of the message
+    because "1 of 8,756 is corrupt" and "the payload directory is empty" want
+    very different next moves from the operator.
+
+    One warning, not two: hitting the attempt bound is a clause about the same
+    event, and appending it separately made the run restate a count it had
+    just given. The count is of donors *tried*, not of donors that matched --
+    once the bound fires those are different numbers, and only the first is
+    one this function knows.
+    """
+    count = len(attempt.unreadable)
+    bound = (
+        f" Stopped at the {MAX_DONOR_LOAD_ATTEMPTS}-donor attempt limit, so "
+        f"lower-ranked candidates were not tried."
+        if attempt.bound_reached
+        else ""
+    )
     result.warnings.append(
-        f"No-BTF fallback: failed to load ISF for profile "
-        f"'{profile.get('filename', '?')}'"
+        f"No-BTF fallback: donors matched this kernel but none could be "
+        f"loaded — {count} tried, all unreadable: "
+        f"{', '.join(attempt.unreadable)}. This is a donor cache problem, not "
+        f"a missing donor: failed to load ISF for every candidate opened."
+        f"{bound}"
+    )
+
+
+def _warn_donor_degraded(result: Any, attempt: DonorLoadAttempt) -> None:
+    """Record that the donor in use is not the best one that matched.
+
+    The retry is a silent quality downgrade otherwise. `cli` reports
+    ``result.warnings`` in its JSON output and a `logger` line reaches only the
+    log stream, so a run that fell from its first-ranked donor to its third
+    would leave nothing a report consumer could see -- while both ways of
+    failing outright do leave a record. A degraded success is exactly the case
+    an operator needs told about, because the offsets came from a donor the
+    ranking had already passed over.
+    """
+    if not attempt.unreadable:
+        return
+    result.warnings.append(
+        f"No-BTF fallback: {len(attempt.unreadable)} better-ranked donor"
+        f"{'' if len(attempt.unreadable) == 1 else 's'} could not be loaded "
+        f"({', '.join(attempt.unreadable)}); fell back to a lower-ranked "
+        f"donor. Repair the donor cache to get the closer match."
     )
 
 
@@ -1344,13 +1562,34 @@ def no_btf_fallback(
 
     t0 = time.monotonic()
     matched_tiers: list[str] = []
-    profile = select_profile_from_manifest(
-        dump_version,
-        dump_banner=result.banner_bytes,
-        dump_arch=arch.name if arch is not None else None,
-        tier_sink=matched_tiers,
-    )
-    if profile is None:
+
+    def _select_donor(exclude: Collection[DonorKey]) -> dict[str, Any] | None:
+        """Best donor not yet found unreadable, and the tier that found it.
+
+        The sink is emptied first so it keeps describing *one* selection, the
+        way its contract says. Retrying without this would leave the tier of a
+        donor the run is not using sitting in front of the tier of the one it
+        is.
+        """
+        matched_tiers.clear()
+        return select_profile_from_manifest(
+            dump_version,
+            dump_banner=result.banner_bytes,
+            dump_arch=arch.name if arch is not None else None,
+            tier_sink=matched_tiers,
+            exclude=exclude,
+        )
+
+    attempt = _load_first_loadable_donor(_select_donor)
+    if attempt.loaded is None:
+        if attempt.unreadable:
+            # Donors matched and not one of their files could be read. The
+            # best-effort leg would relax the version requirement, which
+            # answers a question nobody asked: the corpus has the right
+            # kernel, the payload is damaged, and a looser match would hide
+            # that behind a worse donor.
+            _warn_isf_load_failed(result, attempt)
+            return None
         # Secondary fallback: try closest profile + live kallsyms. The scan
         # already ran above, so hand its result down instead of scanning
         # a second time.
@@ -1359,17 +1598,14 @@ def no_btf_fallback(
             syms=syms, kaslr_shift=kaslr_shift, init_task_phys=init_task_phys,
         )
 
+    profile, isf_dict = attempt.loaded
+    _warn_donor_degraded(result, attempt)
     logger.info(
         "No-BTF fallback: selected profile '%s' (version %s, distro %s)",
         profile.get("filename", "?"),
         profile.get("kernel_version", "?"),
         profile.get("distro", "?"),
     )
-
-    isf_dict = load_profile_isf(profile)
-    if isf_dict is None:
-        _warn_isf_load_failed(result, profile)
-        return None
 
     result.timings["no_btf_profile_select"] = time.monotonic() - t0
 
@@ -1438,24 +1674,31 @@ def no_btf_best_effort_fallback(
         dump_version,
     )
 
-    # Find closest profile (relax major.minor requirement)
-    closest = select_closest_profile(
-        dump_version, dump_arch=arch.name if arch is not None else None,
-    )
-    if closest is None:
-        result.warnings.append(
-            f"No-BTF fallback: no profile found matching version "
-            f"'{dump_version}' in manifest (not even approximate)."
+    # Find closest profile (relax major.minor requirement), walking on past any
+    # whose file cannot be read.
+    attempt = _load_first_loadable_donor(
+        lambda exclude: select_closest_profile(
+            dump_version,
+            dump_arch=arch.name if arch is not None else None,
+            exclude=exclude,
         )
+    )
+    if attempt.loaded is None:
+        if attempt.unreadable:
+            # A silent None here left the run's output claiming "no profile
+            # found" when profiles were found and their files could not be
+            # read -- a different failure with a different fix. Shared wording
+            # with the primary leg.
+            _warn_isf_load_failed(result, attempt)
+        else:
+            result.warnings.append(
+                f"No-BTF fallback: no profile found matching version "
+                f"'{dump_version}' in manifest (not even approximate)."
+            )
         return None
 
-    isf_dict = load_profile_isf(closest)
-    if isf_dict is None:
-        # A silent None here left the run's output claiming "no profile found"
-        # when a profile was found and its file could not be read -- a
-        # different failure with a different fix. Shared with the primary leg.
-        _warn_isf_load_failed(result, closest)
-        return None
+    closest, isf_dict = attempt.loaded
+    _warn_donor_degraded(result, attempt)
 
     if syms is None:
         syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result)

@@ -2,7 +2,7 @@
 
 The predicate under test is the one the user asked for verbatim: a profile is
 usable by Volatility iff `validate_isf(..., check_schema=True).is_valid` and
-neither of the two pre-plugin gates in `plugin_readiness` is BROKEN. DEGRADED
+neither of the two pre-plugin gates in `document_plugin_readiness` is BROKEN. DEGRADED
 counts as usable, and that is the load-bearing half -- see
 `Vol3Loadability`'s docstring for the measured three-leg table behind it.
 """
@@ -67,7 +67,7 @@ def _patch_readiness(
     the predicate must NOT fail.
     """
     monkeypatch.setattr(
-        "pakunoda.pipeline.plugin_readiness", lambda _isf: reports,
+        "pakunoda.pipeline.document_plugin_readiness", lambda _isf: reports,
     )
 
 
@@ -212,7 +212,7 @@ class TestAssessVol3Loadability:
         assert assessment.document_errors == ("a", "b")
 
     def test_a_bare_skeleton_isf_is_not_loadable(self) -> None:
-        """End-to-end against the real `plugin_readiness`, no monkeypatching.
+        """End-to-end against the real `document_plugin_readiness`, no monkeypatching.
 
         Guards the wiring the monkeypatched tests above deliberately bypass: a
         profile with no `task_struct` at all must come back unloadable through
@@ -274,7 +274,7 @@ def _corpus_profile() -> dict[str, Any]:
 class TestABannerWithoutConstantDataIsNotLoadable:
     """T4, end to end at the verdict level rather than through a mock.
 
-    `TestAssessVol3Loadability` above patches `plugin_readiness` to reach
+    `TestAssessVol3Loadability` above patches `document_plugin_readiness` to reach
     verdict combinations no real document produces. This class does the
     opposite: it drives the *real* readiness pass over a real document, because
     the claim under test is that the stacker's new contract field reaches

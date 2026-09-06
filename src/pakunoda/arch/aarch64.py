@@ -84,6 +84,58 @@ _MODULES_VSIZE_2G = 2 * 1024 * 1024 * 1024
 _AARCH64_IMAGE_REACH = 128 * 1024 * 1024
 
 
+#: The DRAM bases various arm64 SoCs put the start of RAM at, as 256 MB windows.
+#:
+#: These were the *bound* on the BTF sweep and are now only its *order*. As a
+#: bound they were wrong twice over. They are a fixed table where the dump
+#: reports its own ranges, and on `ubuntu-24.04-arm64_6.8.0-106-generic_lime`,
+#: whose DRAM runs [0x40000000, 0xc0000000), they reached 25.07 % of the
+#: readable bytes -- half of what the naive `ScanRegion(0, len(dump))` fallback
+#: managed, and that fallback was suppressed precisely because the highest
+#: window here ends at 0x90000000, above the 2 GB file length it was compared
+#: against.
+#:
+#: They are kept because the knowledge is real: a hit in one of these windows is
+#: far likelier than a hit outside, and `MemoryDump.scan_pattern` visits regions
+#: in order, so listing them ahead of the catch-all still reaches the likely
+#: bytes first. What they may never again do is decide which bytes go unread.
+_SOC_DRAM_WINDOWS: tuple[ScanRegion, ...] = (
+    ScanRegion(
+        start=0x8000_0000,
+        end=0x9000_0000,
+        alignment=4,
+        description="Qualcomm/Exynos DRAM region",
+    ),
+    ScanRegion(
+        start=0x4000_0000,
+        end=0x5000_0000,
+        alignment=4,
+        description="MediaTek/QEMU DRAM region",
+    ),
+    ScanRegion(
+        start=0x0000_0000,
+        end=0x0200_0000,
+        alignment=4,
+        description="RPi/low-load DRAM region",
+    ),
+)
+
+#: One region wide enough to hold any arm64 physical address this codebase can
+#: meet, 1 TiB -- Apple Silicon's 0x800000000 DRAM base is the highest known and
+#: sits at 32 GiB. Declaring one very wide region *is* how an `ArchDefinition`
+#: says "search everything that is actually mapped": `MemoryDump.scan_pattern`
+#: intersects every region with the dump's own readable ranges, so this costs
+#: nothing on a small dump and cannot over-read a large one. An `ArchDefinition`
+#: is a property with no dump to consult, which is why the bound is expressed
+#: this way here rather than derived from the image.
+_ALL_MAPPED_PHYSICAL_MEMORY = ScanRegion(
+    start=0x0,
+    end=1 << 40,
+    alignment=4,
+    description="all mapped physical memory",
+)
+
+
 def _page_end(va_bits_min: int) -> int:
     """`_PAGE_END(v) = -(1 << (v - 1))`, as an unsigned 64-bit address."""
     return -(1 << (va_bits_min - 1)) & _UINT64_MASK
@@ -336,29 +388,26 @@ class AArch64Arch(ArchDefinition):
 
     @property
     def btf_scan_regions(self) -> tuple[ScanRegion, ...]:
-        return (
-            # Qualcomm / Samsung: DRAM base 0x80000000
-            ScanRegion(
-                start=0x8000_0000,
-                end=0x9000_0000,
-                alignment=4,
-                description="Qualcomm/Exynos DRAM region",
-            ),
-            # MediaTek / QEMU: DRAM base 0x40000000
-            ScanRegion(
-                start=0x4000_0000,
-                end=0x5000_0000,
-                alignment=4,
-                description="MediaTek/QEMU DRAM region",
-            ),
-            # RPi / generic low memory
-            ScanRegion(
-                start=0x0000_0000,
-                end=0x0200_0000,
-                alignment=4,
-                description="RPi/low-load DRAM region",
-            ),
-        )
+        """The SoC DRAM windows first, then all mapped physical memory.
+
+        The same shape `kallsyms_scan_regions` below already had, arrived at for
+        the same measured reason and now sharing its constant. `_SOC_DRAM_WINDOWS`
+        carries why those three windows may order this sweep but no longer bound
+        it. The catch-all last means *this* architecture states a complete answer
+        on its own, so even a consumer that read the property raw could not be
+        short-changed here; `scanners.base.ordered_scan_regions` trims the
+        overlap away, so the completeness costs no rescanned bytes.
+
+        The guarantee is this class's, not the ABC's. `arm32`, `mips` and
+        `x86_32` all define `kallsyms_scan_regions` as `return
+        self.btf_scan_regions` -- narrow windows with no catch-all. That used to
+        leave the same coverage defect open on their kallsyms leg; it no longer
+        does, because `kallsyms_scanner` now routes those windows through
+        `ordered_scan_regions` too, which supplies the catch-all no
+        `ArchDefinition` can state without consulting a dump. A port therefore
+        owes this property an *ordering*, and never completeness.
+        """
+        return (*_SOC_DRAM_WINDOWS, _ALL_MAPPED_PHYSICAL_MEMORY)
 
     @property
     def kallsyms_scan_regions(self) -> tuple[ScanRegion, ...]:
@@ -373,20 +422,18 @@ class AArch64Arch(ArchDefinition):
         missed the top 1.5 GB where the table actually was. The search then fell
         through to inventing a base.
 
-        The scan loop intersects each region with
-        `dump.format.physical_ranges()`, so declaring one very wide region means
-        "search everything that is actually mapped" and costs nothing on a small
-        dump. This is only reached when the hint-guided Phase 1 has already
-        failed.
+        `ordered_scan_regions` intersects each region with the dump's own
+        readable ranges, so declaring one very wide region means "search
+        everything that is actually mapped" and costs nothing on a small dump.
+        This is only reached when the hint-guided Phase 1 has already failed.
+
+        Deliberately *without* the DRAM ordering hint `btf_scan_regions` keeps.
+        This tier runs only after a hint-guided phase has already failed, so the
+        conventional bases have had their turn; re-privileging them here would
+        cost a second pass over 512 MB to look where looking has just not
+        worked.
         """
-        return (
-            ScanRegion(
-                start=0x0,
-                end=1 << 40,
-                alignment=4,
-                description="all mapped physical memory",
-            ),
-        )
+        return (_ALL_MAPPED_PHYSICAL_MEMORY,)
 
     @property
     def kernel_text_vaddr_range(self) -> tuple[int, int]:

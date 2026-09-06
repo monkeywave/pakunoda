@@ -44,7 +44,11 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.symbol_invariants import is_plausible_relative_base
 from pakunoda.errors import OutOfBoundsError
-from pakunoda.scanners.base import Scanner, has_min_metadata_value
+from pakunoda.scanners.base import (
+    Scanner,
+    has_min_metadata_value,
+    ordered_scan_regions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -554,6 +558,19 @@ class KallsymsScanner(Scanner):
 
         results: list[ScanResult] = []
 
+        # Resolved once for the whole phase rather than per (radius, hint) pair:
+        # `LiMEFormat.physical_ranges` rebuilds its list on every call, and this
+        # sat three loops deep. Behaviour is unchanged -- the list cannot move
+        # while the sweep runs -- so this is the hoist `scan_pattern` already
+        # made for the same reason, not the widening Phase 2 gets below.
+        #
+        # NOTE (not fixed here, deliberately): this stays on `physical_ranges`
+        # while Phase 2 below moved to `readable_ranges`, so a hint landing in
+        # the vmalloc segment of a `p_paddr`-less `/proc/kcore` is clipped to
+        # empty and dropped, even though `read` would serve those bytes. That is
+        # pre-existing and is a behaviour change beyond this task's defect.
+        phys_ranges = dump.format.physical_ranges()
+
         for radius in _HINT_RADII:
             for hint in all_hints:
                 hint_region = ScanRegion(
@@ -562,7 +579,6 @@ class KallsymsScanner(Scanner):
                     alignment=4,
                     description=f"hint {radius // (1024*1024)}MB around {hint:#x}",
                 )
-                phys_ranges = dump.format.physical_ranges()
                 for range_start, range_end in phys_ranges:
                     scan_start = max(hint_region.start, range_start)
                     scan_end = min(hint_region.end, range_end)
@@ -591,24 +607,40 @@ class KallsymsScanner(Scanner):
                 break  # kernel-sized table found at this radius — done
 
         # --- Phase 2: fall back to arch regions with slow path ---
+        # The architecture's regions order this sweep; they never bound it.
+        # Reading them raw and clipping to `physical_ranges` was the bound, and
+        # measured it is a large hole on the one tier that runs only after every
+        # hint-guided search has already failed: `X86_64Arch`'s windows top out
+        # at 0x8000_0000, which reached 33.08 % of the readable bytes of the 6 GB
+        # x86 capture, 49.61 % of `memory.vmem` and 66.16 % of the
+        # ubuntu-22.04-x86 LiME. `arm32`, `mips` and `x86_32` alias this property
+        # to `btf_scan_regions`, narrower still: 93.75 % on
+        # `victoria-v8.memdump.img`, 23.80 % on its ELF32 `/proc/kcore` twin.
+        #
+        # `ordered_scan_regions` keeps every window as a priority hint and adds
+        # what none of them reached, so each architecture's DRAM and KASLR
+        # knowledge still decides the order bytes are visited in. Measured, the
+        # regions the old loop produced come back byte-identical and in the same
+        # order on all seven corpus images, and the new ones are strictly the
+        # bytes nothing looked at -- so no hit this tier used to find can be
+        # lost. See that helper for why the hints are trimmed rather than
+        # appended to, and why the bound is `readable_ranges`.
         if not _has_kernel_sized_kallsyms(results):
-            for region in list(arch.kallsyms_scan_regions):
-                phys_ranges = dump.format.physical_ranges()
-                for range_start, range_end in phys_ranges:
-                    scan_start = max(region.start, range_start)
-                    scan_end = min(region.end, range_end)
-                    if scan_start >= scan_end:
-                        continue
-
-                    result = self._search_region(
-                        dump, scan_start, scan_end, arch, config,
-                    )
-                    if result is not None:
-                        results.append(result)
-                        if (result.confidence >= 0.6
-                                and _has_kernel_sized_kallsyms([result])):
-                            results.sort(key=lambda r: r.confidence, reverse=True)
-                            return results[:3]
+            for region in ordered_scan_regions(
+                dump,
+                arch.kallsyms_scan_regions,
+                "kallsyms fallback: remaining mapped memory",
+                alignment=4,
+            ):
+                result = self._search_region(
+                    dump, region.start, region.end, arch, config,
+                )
+                if result is not None:
+                    results.append(result)
+                    if (result.confidence >= 0.6
+                            and _has_kernel_sized_kallsyms([result])):
+                        results.sort(key=lambda r: r.confidence, reverse=True)
+                        return results[:3]
 
         results.sort(key=lambda r: r.confidence, reverse=True)
         return results[:3]

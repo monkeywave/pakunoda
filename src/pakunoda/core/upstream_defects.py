@@ -1,6 +1,6 @@
 """Volatility 3 bugs that make a plugin fail on a profile that is perfectly good.
 
-`generators.isf_validator.plugin_readiness` answers exactly one question --
+`generators.isf_validator.document_plugin_readiness` answers exactly one question --
 does this profile supply what a plugin looks up? -- and a plugin can fail
 without the answer being "no". ``linux.kallsyms.Kallsyms`` raises
 ``TypeError`` on every x86_64 kernel since 4.19 because Volatility hands a
@@ -13,7 +13,7 @@ session hunting a profile gap that was not there.
 not an extension of it.** A contract states what we owe Volatility; a defect
 states what Volatility owes itself. Merging them would let an upstream bug
 excuse a missing symbol, which is the precise confusion the split prevents:
-`plugin_readiness` reads this table for annotation only and its verdicts are
+`document_plugin_readiness` reads this table for annotation only and its verdicts are
 computed as if the table were empty.
 
 **The admission rule.** An entry is admitted only when the failure reproduces

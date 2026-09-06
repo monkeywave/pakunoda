@@ -45,6 +45,23 @@ def _pack_token_index(values: list[int], endian: str = "<") -> bytes:
     return struct.pack(f"{endian}256H", *values)
 
 
+def _decoded_stub() -> DecodedTable:
+    """A decode result with a non-empty `symbols`, shared by every fast-path test.
+
+    `_search_token_index_fast` only builds a `ScanResult` when `decoded.symbols`
+    is truthy (see the `if decoded and decoded.symbols:` gate right after the
+    decode call), so an empty `symbols` dict would make a test's result collapse
+    to `None` for a reason unrelated to what it means to assert -- which is
+    exactly the bug a prior version of the non-monotonic test had. Module-level
+    so the suites that need it cannot drift apart on this point.
+    """
+    return DecodedTable(
+        symbols={"startup_64": 0xFFFFFFFF81000000},
+        symbol_types={"startup_64": "T"},
+        base=None,
+    )
+
+
 def _linear_values(step: int) -> list[int]:
     """A trivially valid, monotonically increasing 256-entry token_index.
 
@@ -251,18 +268,10 @@ class TestSearchTokenIndexFastInvalidIndex:
 
     @staticmethod
     def _decoded_stub() -> DecodedTable:
-        # Shared by both tests below so they can never drift apart on this
-        # point again: `_search_token_index_fast` only builds a
-        # `ScanResult` when `decoded.symbols` is truthy (see the
-        # `if decoded and decoded.symbols:` gate right after the decode
-        # call), so an empty `symbols` dict would make EITHER test's
-        # result collapse to `None` regardless of monotonicity -- which is
-        # exactly the bug a prior version of the negative test had.
-        return DecodedTable(
-            symbols={"startup_64": 0xFFFFFFFF81000000},
-            symbol_types={"startup_64": "T"},
-            base=None,
-        )
+        # Delegates to the module-level helper of the same name, which the
+        # kallsyms bound tests in test_scan_bounds.py also use. Kept as a method
+        # so both tests below read unchanged.
+        return _decoded_stub()
 
     @staticmethod
     def _build_fixture(values: list[int]) -> Path:

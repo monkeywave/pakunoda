@@ -18,7 +18,33 @@ from pakunoda.core.constants import DTB_MAGIC, DTB_VERSION
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.errors import OutOfBoundsError
-from pakunoda.scanners.base import Scanner
+from pakunoda.scanners.base import Scanner, ordered_scan_regions
+
+#: Where a bootloader conventionally leaves the device tree, and so where this
+#: scanner looks first. Ordering only: it used to be the bound, as
+#: `ScanRegion(start=0, end=min(len(dump), 0x8000_0000))`, which dropped the
+#: half of `ubuntu-24.04-arm64_6.8.0-106-generic_lime` above 0x80000000 --
+#: the top of DRAM, and as likely a place for the DTB as the bottom.
+#:
+#: **This stays here rather than moving to an `ArchDefinition`, and not merely
+#: because it is now cheap.** Sourcing it from an architecture would be
+#: circular: `DTBScanner` is `ScannerWave.DISCOVERY` and `can_run` accepts
+#: ``arch is None``, because identifying the SoC is the job this scanner exists
+#: to do. It cannot ask the architecture it is trying to establish.
+#:
+#: The value is a *bootloader* convention -- low in DRAM -- and its numeric
+#: agreement with `_SOC_DRAM_BASES["qcom"]` below is a coincidence of
+#: magnitude, not of meaning. Note the window is `[0, 0x80000000)` and
+#: Qualcomm/Samsung DRAM *starts* at 0x80000000, so on exactly those SoCs the
+#: two are disjoint and this hint contributes no ordering at all. Harmless:
+#: `ordered_scan_regions` then returns the whole readable space as the
+#: remainder, which is the coverage the old bound denied such a dump entirely.
+_DTB_PREFERRED_WINDOW = ScanRegion(
+    start=0,
+    end=0x8000_0000,
+    alignment=4,
+    description="DTB search region (conventional low window)",
+)
 
 # SoC vendor to typical DRAM base mapping
 _SOC_DRAM_BASES: dict[str, int] = {
@@ -68,12 +94,17 @@ class DTBScanner(Scanner):
         arch: ArchDefinition | None,
         config: PakunodaConfig,
     ) -> list[ScanResult]:
-        # Scan for DTB magic in likely locations
-        # DTB is typically in the first 2GB or near kernel load address
-        regions = [
-            ScanRegion(start=0, end=min(len(dump), 0x8000_0000), alignment=4,
-                       description="DTB search region"),
-        ]
+        # The conventional low window first, then everything else the dump can
+        # serve. Ordering, not narrowing: `max_results` still cuts the search
+        # off, and because the preferred window is scanned first every hit the
+        # old bound produced is still produced, in the same order, before any
+        # hit from the remainder.
+        regions = ordered_scan_regions(
+            dump,
+            [_DTB_PREFERRED_WINDOW],
+            "DTB search region (remainder)",
+            alignment=4,
+        )
         magic_offsets = dump.scan_pattern(
             DTB_MAGIC, regions, max_results=32
         )

@@ -26,7 +26,7 @@ from pakunoda.core.dump_viability import DumpViability
 from pakunoda.generators.isf_validator import (
     PluginReadiness,
     Verdict,
-    plugin_readiness,
+    document_plugin_readiness,
     readiness_summary,
     validate_isf,
 )
@@ -88,12 +88,34 @@ _ACTIONABLE_VERDICTS = frozenset({Verdict.DEGRADED, Verdict.BROKEN})
 
 
 def _readiness_payload(isf: dict[str, object]) -> dict[str, object]:
-    """The ``--json`` shape: the counts, then a row per plugin."""
-    reports = plugin_readiness(isf)
+    """The ``--json`` shape: the counts, then a row per plugin.
+
+    The key this lands under stays spelled ``plugin_readiness``: it is a
+    machine contract consumers already index by name, and the qualification
+    belongs on the human-readable line, where the misreading happened. What the
+    verdicts mean is unchanged either way -- see
+    `generators.isf_validator.document_plugin_readiness`.
+    """
+    reports = document_plugin_readiness(isf)
     return {
         "summary": readiness_summary(reports),
         "plugins": [report.as_dict() for report in reports],
     }
+
+
+#: What a verdict is called on screen, where it differs from the enum value.
+#: Only READY is retitled. "READY" is the word that promised the plugin would
+#: run, which is the one claim this report cannot make: it read the document,
+#: not the dump. Under ``-v`` that word printed thirty times directly beneath a
+#: caveat saying the opposite. The enum value stays ``"ready"`` -- the `--json`
+#: payload and `readiness_summary` are machine contracts keyed on it -- so this
+#: renames the label a human reads and nothing a consumer parses.
+_VERDICT_LABELS = {Verdict.READY: "COMPLETE"}
+
+
+def _verdict_label(verdict: Verdict) -> str:
+    """The on-screen name for *verdict*."""
+    return _VERDICT_LABELS.get(verdict, verdict.value.upper())
 
 
 def _echo_verbose_row(report: PluginReadiness, *, err: bool) -> None:
@@ -111,7 +133,7 @@ def _echo_verbose_row(report: PluginReadiness, *, err: bool) -> None:
     n/a verdict. The reason is what cannot be read off the gaps; the gaps are
     still worth reading.
     """
-    click.echo(f"  {report.verdict.value.upper():<14} {report.plugin}", err=err)
+    click.echo(f"  {_verdict_label(report.verdict):<14} {report.plugin}", err=err)
     if report.reason:
         click.echo(f"      (not applicable) {report.reason}", err=err)
     for item in report.missing:
@@ -127,7 +149,7 @@ def _echo_compact_row(report: PluginReadiness, *, width: int, err: bool) -> None
     elided = len(report.missing) - len(named)
     if elided > 0:
         head += f" (+{elided} more)"
-    verdict = report.verdict.value.upper()
+    verdict = _verdict_label(report.verdict)
     click.echo(f"  {verdict:<9} {report.plugin:<{width}}  {head}", err=err)
 
 
@@ -157,23 +179,33 @@ def _echo_readiness_rows(
 
 
 def _echo_plugin_readiness(isf: dict[str, object], *, verbose: bool, err: bool) -> None:
-    """Say which Volatility plugins this profile will run, and why not.
+    """Say what each Volatility plugin needs and whether the profile carries it.
 
     Printed at the end of a run because it is the question the user came with:
     until this existed, an unusable profile announced itself as
     ``AttributeError: Unable to find addr_min for type Void`` inside Volatility,
     with nothing pointing back at the symbol that was never typed.
 
-    Compact by default -- the READY plugins are the ones needing no action --
-    and every missing item under ``-v``.
+    The heading names the evidence and the caveat states its limit; see
+    `generators.isf_validator.document_plugin_readiness` for why that limit
+    exists. Saying "N ready" invited the opposite reading, that the run had
+    confirmed those plugins would produce correct rows against this image.
+
+    Compact by default -- the plugins with nothing missing are the ones needing
+    no action -- and every missing item under ``-v``.
     """
-    reports = plugin_readiness(isf)
+    reports = document_plugin_readiness(isf)
     summary = readiness_summary(reports)
     click.echo(
-        f"\nPlugin readiness: {summary['ready']} ready, "
-        f"{summary['degraded']} degraded, {summary['broken']} broken, "
-        f"{summary['not_applicable']} n/a "
-        f"(of {len(reports)} Volatility 3 plugins)",
+        f"\nISF document check: {summary['ready']} of {len(reports)} "
+        f"Volatility 3 plugin contracts complete, {summary['degraded']} "
+        f"degraded, {summary['broken']} broken, "
+        f"{summary['not_applicable']} n/a",
+        err=err,
+    )
+    click.echo(
+        "  Checked against the profile only -- the dump was not read, so no "
+        "verdict here is evidence a plugin will produce correct rows.",
         err=err,
     )
     _echo_readiness_rows(reports, verbose=verbose, err=err)
@@ -547,10 +579,47 @@ def _echo_extract_summary(
     _echo_plugin_readiness(result.isf_json or {}, verbose=verbose, err=True)
 
 
+def _echo_research_leg_hint(*, err: bool) -> None:
+    """Name the `--research` leg this run was eligible for and never asked.
+
+    Worded down on purpose. The structural leg has never been shown to work
+    end-to-end on a real dump, so a hint that reads like a fix would send the
+    user down a path nothing here can vouch for -- worse than staying silent,
+    because the silence at least costs them nothing. It names the leg, states
+    the doubt, and stops.
+
+    "Eligible" is deliberately the whole claim. Spelling out *which*
+    preconditions held would put a second, untyped copy of
+    `Pipeline._try_ws8_recovery`'s guard in a different module, free to drift
+    the moment that guard grows a third condition -- and "eligible" is exactly
+    what `PipelineResult.research_leg_untried` records. Enabling the leg means
+    it gets to run, not that it gets anywhere.
+    """
+    click.echo(
+        "  Not tried: the --research structural-recovery leg, which this run "
+        "was eligible for.",
+        err=err,
+    )
+    click.echo(
+        "  It is experimental and has never been validated end-to-end on a "
+        "real dump: it may fail the same way, or write a profile Volatility 3 "
+        "cannot load.",
+        err=err,
+    )
+    click.echo("  Re-run with --research to try it anyway.", err=err)
+
+
 def _echo_extraction_failure(
     result: PipelineResult, *, arch: str, json_output: bool, quiet: bool
 ) -> None:
-    """Report a run that produced no ISF at all."""
+    """Report a run that produced no ISF at all.
+
+    The research hint is terminal-only. It is advice about what the operator
+    could try next, not a fact about the image, and the ``--json`` payload is
+    read by harnesses that would have to decide what to do with an unvalidated
+    suggestion. Keeping it out of that payload also keeps `result.warnings`
+    -- which the ground-truth artifact does compare -- unmoved.
+    """
     if json_output:
         click.echo(json.dumps({
             "success": False,
@@ -564,6 +633,8 @@ def _echo_extraction_failure(
             click.echo(f"  Error: {e}", err=True)
         for w in result.warnings:
             click.echo(f"  Warning: {w}", err=True)
+        if result.research_leg_untried:
+            _echo_research_leg_hint(err=True)
 
 
 @main.command()

@@ -71,7 +71,7 @@ def _observation(vvo, verdict: str, produced: bool, *, clean_empty: bool = False
 
 
 def _isf(producer: str = "pakunoda") -> dict[str, Any]:
-    """A minimal ISF that plugin_readiness will accept as input."""
+    """A minimal ISF that document_plugin_readiness will accept as input."""
     return {
         "metadata": {"producer": {"name": producer, "version": "0.1"}},
         "base_types": {},

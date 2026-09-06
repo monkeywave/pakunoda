@@ -1,4 +1,4 @@
-"""Distil a real Pakunoda ISF down to what `plugin_readiness` actually reads.
+"""Distil a real Pakunoda ISF down to what `document_plugin_readiness` actually reads.
 
 The acceptance evidence for the readiness report is a profile Pakunoda
 generated from a real Debian 6.12 x86_64 dump, against which all 31 Linux

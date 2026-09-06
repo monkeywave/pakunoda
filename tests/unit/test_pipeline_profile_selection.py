@@ -9,12 +9,16 @@ import base64
 import json
 import logging
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 import pakunoda.profile_selector as _ps
 from pakunoda.arch.x86_64 import X86_64Arch
@@ -2695,3 +2699,407 @@ class TestDonorArchResolutionUsesTheFullVocabulary:
     def test_a_matching_declared_arch_is_still_accepted(self) -> None:
         assert _ps._arch_compatible("arm32be", {"arch": "armv7b"})
         assert _ps._arch_compatible("x86_32", {"arch": "i486"})
+
+
+# ------------------------------------------------------------------
+# T2.3: one unreadable donor must not end a run with 8,756 candidates
+# ------------------------------------------------------------------
+
+
+def _gate_passing_isf() -> dict[str, Any]:
+    """A donor whose `task_struct` the structural gate can actually probe.
+
+    `_donor_isf`'s defaults are deliberately empty, and an empty ``user_types``
+    is not neutral here: the gate refuses a donor with no ``task_struct`` on
+    its face, so every file written into a `_DonorCache` payload has to carry
+    one or the retry under test would be masked by a refusal.
+    """
+    return _donor_isf(
+        user_types=_donor_types(), symbols={"linux_banner": {"address": 1}},
+    )
+
+
+class _DonorCache:
+    """A manifest plus a payload directory in which files may be missing.
+
+    The retry has to be exercised through real selection: the candidate that
+    replaces an unreadable donor is chosen by the tier machinery, and a
+    `patch`ed selector returning one fixed profile cannot show that happening.
+    """
+
+    def __init__(self, tmp_path: Path, profiles: list[dict]) -> None:
+        self.payload = tmp_path / "isf_profiles"
+        self.payload.mkdir()
+        self._manifest = _with_manifest(tmp_path, profiles)
+
+    def materialise(self, *filenames: str) -> None:
+        """Write a real donor file for each name; the rest stay missing."""
+        for name in filenames:
+            (self.payload / name).write_text(
+                json.dumps(_gate_passing_isf()), encoding="utf-8"
+            )
+
+    @contextmanager
+    def applied(self) -> Iterator[None]:
+        """Point the module's two cache constants at this fixture."""
+        with self._manifest, patch.object(_ps, "ISF_CACHE_DIR", self.payload):
+            yield
+
+
+def _run_primary_leg(cache: _DonorCache) -> tuple[Any, _StubResult]:
+    """Drive `no_btf_fallback` over *cache*, with the gate reading for real."""
+    result = _StubResult(
+        kernel_version="5.4.0-42-generic",
+        banner_bytes=b"Linux version 5.4.0-42-generic\n\x00",
+        scan_results=[],
+    )
+    with (
+        cache.applied(),
+        patch.object(_ps, "find_init_task_blind", return_value=0x100_0000),
+        patch.object(_ps, "extract_and_deshift_kallsyms", return_value=no_kallsyms()),
+    ):
+        isf = no_btf_fallback(
+            _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
+        )
+    return isf, result
+
+
+class TestAnUnreadableDonorFallsThroughToTheNext:
+    """T2.3: a load failure retries; the count and the wording change with it."""
+
+    def test_the_next_ranked_donor_is_used_when_the_first_will_not_load(
+        self, tmp_path: Path
+    ) -> None:
+        cache = _DonorCache(tmp_path, [
+            _profile("5.4.0-42-generic", fn="donor_a.json"),
+            _profile("5.4.0-41-generic", fn="donor_b.json"),
+        ])
+        cache.materialise("donor_b.json")
+
+        isf, result = _run_primary_leg(cache)
+
+        assert isf is not None
+        assert result.metadata["profile_selected"] == "donor_b.json"
+
+    def test_the_tier_recorded_is_the_surviving_donors(self, tmp_path: Path) -> None:
+        """The first selection's tier describes a donor this run is not using."""
+        cache = _DonorCache(tmp_path, [
+            _profile("5.4.0-42-generic", fn="donor_a.json"),
+            _profile("5.4.0-41-generic", fn="donor_b.json"),
+        ])
+        cache.materialise("donor_b.json")
+
+        _isf, result = _run_primary_leg(cache)
+
+        assert (
+            result.metadata[PROFILE_SELECTION_TIER_KEY]
+            == _ps.SELECTION_TIER_NEAREST_BUILD
+        )
+
+    def test_all_donors_unreadable_names_how_many_were_tried(
+        self, tmp_path: Path
+    ) -> None:
+        cache = _DonorCache(tmp_path, [
+            _profile("5.4.0-42-generic", fn="donor_a.json"),
+            _profile("5.4.0-41-generic", fn="donor_b.json"),
+        ])  # neither file materialised
+
+        with patch.object(_ps, "no_btf_best_effort_fallback") as best_effort:
+            isf, result = _run_primary_leg(cache)
+
+        assert isf is None
+        best_effort.assert_not_called()
+        message = "\n".join(result.warnings)
+        assert "donors matched this kernel but none could be loaded" in message
+        assert "2 tried, all unreadable" in message
+        assert "donor_a.json" in message and "donor_b.json" in message
+        # The diagnosis the operator must not be given: a donor *did* match.
+        assert "no profile found" not in message
+
+    def test_a_single_unreadable_donor_reads_in_the_singular(
+        self, tmp_path: Path
+    ) -> None:
+        cache = _DonorCache(tmp_path, [_profile("5.4.0-42-generic", fn="a.json")])
+
+        _isf, result = _run_primary_leg(cache)
+
+        assert any("1 tried, all unreadable" in w for w in result.warnings)
+
+    def test_the_walk_stops_at_the_bound_and_says_it_stopped(
+        self, tmp_path: Path
+    ) -> None:
+        cache = _DonorCache(tmp_path, [
+            _profile(f"5.4.0-{40 - n}-generic", fn=f"donor_{n}.json")
+            for n in range(_ps.MAX_DONOR_LOAD_ATTEMPTS + 2)
+        ])
+
+        with patch.object(_ps, "load_profile_isf", return_value=None) as load:
+            isf, result = _run_primary_leg(cache)
+
+        assert isf is None
+        # Hard numbers on both sides. Interpolating the constant into both the
+        # expected count and the expected message would pass at any bound,
+        # including a bound of one -- which is the behaviour this feature
+        # exists to remove.
+        assert _ps.MAX_DONOR_LOAD_ATTEMPTS == 5
+        assert load.call_count == 5
+        assert load.call_count < 7   # fewer than the manifest holds
+        message = "\n".join(result.warnings)
+        assert "Stopped at the 5-donor attempt limit" in message
+        assert "lower-ranked candidates were not tried" in message
+
+    def test_provenance_stamps_the_donor_that_was_actually_opened(
+        self, tmp_path: Path
+    ) -> None:
+        """The hash-what-was-opened invariant, across a retry.
+
+        An `isf_path` donor resolves outside the payload directory, so a
+        provenance stamp copied from the *selected* rather than the *loaded*
+        entry names a file this run never read.
+        """
+        elsewhere = tmp_path / "harvest"
+        elsewhere.mkdir()
+        (elsewhere / "arm.json").write_text(
+            json.dumps(_gate_passing_isf()), encoding="utf-8"
+        )
+        second = _profile("5.4.0-41-generic", fn="donor_b.json")
+        second["isf_path"] = str(elsewhere / "arm.json")
+        cache = _DonorCache(tmp_path, [
+            _profile("5.4.0-42-generic", fn="donor_a.json"), second,
+        ])  # donor_a's file is missing; donor_b lives outside the payload dir
+
+        isf, result = _run_primary_leg(cache)
+
+        assert isf is not None
+        assert result.metadata["profile_selected"] == "donor_b.json"
+        assert result.metadata["profile_isf_path"] == str(elsewhere / "arm.json")
+
+    def test_one_broken_file_is_not_reopened_under_its_other_spelling(
+        self, tmp_path: Path
+    ) -> None:
+        """Two entries can name one file, and the walk must spend one attempt.
+
+        A relative ``isf_path`` and the absolute spelling of the same path are
+        different strings and the same donor. Keying the exclusion on the two
+        raw fields would let the bound be spent re-opening one corrupt file
+        under each of its names.
+        """
+        broken = "nested/broken.json"
+        relative = _profile("5.4.0-42-generic")
+        relative["isf_path"] = broken
+        absolute = _profile("5.4.0-42-generic")
+        absolute["isf_path"] = str(tmp_path / "isf_profiles" / broken)
+        cache = _DonorCache(tmp_path, [
+            relative, absolute, _profile("5.4.0-41-generic", fn="donor_c.json"),
+        ])
+        cache.materialise("donor_c.json")
+
+        with patch.object(_ps, "load_profile_isf", side_effect=_ps.load_profile_isf) as load:
+            isf, result = _run_primary_leg(cache)
+
+        assert isf is not None
+        assert result.metadata["profile_selected"] == "donor_c.json"
+        # The broken file, then the donor that works -- not the broken file twice.
+        assert load.call_count == 2
+
+    def test_a_relative_isf_path_retries_exactly_as_an_absolute_one_does(
+        self, tmp_path: Path
+    ) -> None:
+        """Both spellings resolve through one function, so both must retry."""
+        first = _profile("5.4.0-42-generic", fn="")
+        first["isf_path"] = "nested/missing.json"
+        second = _profile("5.4.0-41-generic", fn="")
+        second["isf_path"] = "nested/present.json"
+        cache = _DonorCache(tmp_path, [first, second])
+        (cache.payload / "nested").mkdir()
+        (cache.payload / "nested/present.json").write_text(
+            json.dumps(_gate_passing_isf()), encoding="utf-8"
+        )
+
+        isf, result = _run_primary_leg(cache)
+
+        assert isf is not None
+        assert result.metadata["profile_isf_path"] == "nested/present.json"
+
+    def test_a_gate_refusal_still_ends_the_leg_without_trying_another_donor(
+        self, tmp_path: Path
+    ) -> None:
+        """The scope boundary: only a *load* failure walks on.
+
+        A refused donor was refused because the probe read the dump and the
+        donor contradicted it. Retrying past that verdict would substitute a
+        worse donor for one that was correctly declined -- the silent
+        mispairing the gate exists to stop.
+        """
+        from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
+
+        cache = _DonorCache(tmp_path, [
+            _profile("5.4.0-42-generic", fn="donor_a.json"),
+            _profile("5.4.0-41-generic", fn="donor_b.json"),
+        ])
+        cache.materialise("donor_a.json", "donor_b.json")
+        verdict = ProbeVerdict(
+            accepted=False,
+            checks=(ProbeCheck("comm", CheckOutcome.FAILED, "mismatch"),),
+            init_task_phys=0x201000,
+        )
+
+        with (
+            patch.object(_ps, "load_profile_isf", side_effect=_ps.load_profile_isf) as load,
+            patch.object(_ps, "probe_profile", return_value=verdict),
+        ):
+            isf, result = _run_primary_leg(cache)
+
+        assert isf is None
+        assert load.call_count == 1
+        assert result.metadata["profile_refused"]["filename"] == "donor_a.json"
+        assert "profile_selected" not in result.metadata
+        assert any("refusing" in w or "refused" in w for w in result.warnings)
+
+    def test_a_degraded_success_is_reported_where_a_consumer_can_see_it(
+        self, tmp_path: Path
+    ) -> None:
+        """Falling to a worse donor must not be a log-only event.
+
+        `cli` puts `result.warnings` in its JSON report; a `logger` line goes
+        to the log stream alone. A run whose offsets came from a donor the
+        ranking had already passed over needs to say so in the report.
+        """
+        cache = _DonorCache(tmp_path, [
+            _profile("5.4.0-42-generic", fn="donor_a.json"),
+            _profile("5.4.0-41-generic", fn="donor_b.json"),
+        ])
+        cache.materialise("donor_b.json")
+
+        isf, result = _run_primary_leg(cache)
+
+        assert isf is not None
+        assert any(
+            "1 better-ranked donor could not be loaded" in w
+            and "donor_a.json" in w
+            for w in result.warnings
+        )
+
+    def test_a_clean_first_load_says_nothing_about_degradation(
+        self, tmp_path: Path
+    ) -> None:
+        cache = _DonorCache(tmp_path, [_profile("5.4.0-42-generic", fn="a.json")])
+        cache.materialise("a.json")
+
+        isf, result = _run_primary_leg(cache)
+
+        assert isf is not None
+        assert not any("better-ranked donor" in w for w in result.warnings)
+
+    def test_a_selector_that_ignores_the_exclusion_ends_the_walk(self) -> None:
+        """The guard that keeps a fixed-return selector off the bound.
+
+        Every pre-existing test that patches the selector with a constant
+        return value depends on this, so it gets a test of its own rather than
+        resting on theirs.
+        """
+        profile = _profile("5.4.0-42-generic", fn="stuck.json")
+        calls: list[Any] = []
+
+        def ignores_exclude(exclude: Any) -> dict:
+            calls.append(exclude)
+            return profile
+
+        with patch.object(_ps, "load_profile_isf", return_value=None) as load:
+            attempt = _ps._load_first_loadable_donor(ignores_exclude)
+
+        assert attempt.loaded is None
+        assert load.call_count == 2       # tried once, offered again, stopped
+        # Named once, not twice: the message counts donors, not attempts.
+        assert attempt.unreadable == ("stuck.json",)
+        assert not attempt.bound_reached
+
+
+class TestDonorIdentityAndNaming:
+    """`_donor_key` and `_donor_display_name` on entries that name no file."""
+
+    def test_entries_naming_no_file_share_one_key(self) -> None:
+        """They can never load, so one failure may exclude them all."""
+        assert _ps._donor_key({}) == _ps._donor_key({"kernel_version": "5.4.0"})
+        assert _ps._donor_key({}) != _ps._donor_key({"filename": "a.json"})
+
+    def test_a_named_entry_is_keyed_by_its_resolved_path(
+        self, tmp_path: Path
+    ) -> None:
+        with patch.object(_ps, "ISF_CACHE_DIR", tmp_path):
+            assert _ps._donor_key({"filename": "a.json"}) == str(tmp_path / "a.json")
+
+    def test_a_filename_less_donor_is_named_by_its_isf_path(self) -> None:
+        """A harvest entry carries its location instead of a file name."""
+        assert (
+            _ps._donor_display_name({"isf_path": "/harvest/arm64/donor.json.xz"})
+            == "/harvest/arm64/donor.json.xz"
+        )
+
+    def test_an_entry_naming_nothing_is_still_printable(self) -> None:
+        assert _ps._donor_display_name({}) == "?"
+
+    def test_a_filename_wins_over_an_isf_path_for_display(self) -> None:
+        assert _ps._donor_display_name(
+            {"filename": "a.json", "isf_path": "/elsewhere/a.json"}
+        ) == "a.json"
+
+
+class TestTheBestEffortLegRetriesToo:
+    """The closest-version leg reaches `load_profile_isf` the same way."""
+
+    @staticmethod
+    def _run(cache: _DonorCache) -> tuple[Any, _StubResult]:
+        result = _StubResult(scan_results=[])
+        with (
+            cache.applied(),
+            patch.object(
+                _ps, "extract_and_deshift_kallsyms", return_value=no_kallsyms()
+            ),
+        ):
+            isf = no_btf_best_effort_fallback(
+                MagicMock(), MagicMock(), PakunodaConfig(), result,
+                "5.4.0-42-generic",
+            )
+        return isf, result
+
+    def test_the_next_closest_donor_is_used(self, tmp_path: Path) -> None:
+        cache = _DonorCache(tmp_path, [
+            _profile("5.4.0-42-generic", fn="donor_a.json"),
+            _profile("5.4.0-41-generic", fn="donor_b.json"),
+        ])
+        cache.materialise("donor_b.json")
+
+        isf, result = self._run(cache)
+
+        assert isf is not None
+        assert result.metadata["profile_selected"] == "donor_b.json"
+
+    def test_all_unreadable_reads_differently_from_no_donor_at_all(
+        self, tmp_path: Path
+    ) -> None:
+        cache = _DonorCache(tmp_path, [
+            _profile("5.4.0-42-generic", fn="donor_a.json"),
+            _profile("5.4.0-41-generic", fn="donor_b.json"),
+        ])  # neither materialised
+
+        isf, result = self._run(cache)
+
+        assert isf is None
+        message = "\n".join(result.warnings)
+        assert "donors matched this kernel but none could be loaded" in message
+        assert "2 tried, all unreadable" in message
+        assert "no profile found" not in message
+
+    def test_an_empty_manifest_still_says_no_profile_found(
+        self, tmp_path: Path
+    ) -> None:
+        """The other diagnosis, unchanged: nothing matched, nothing was opened."""
+        cache = _DonorCache(tmp_path, [])
+
+        isf, result = self._run(cache)
+
+        assert isf is None
+        message = "\n".join(result.warnings)
+        assert "no profile found" in message
+        assert "could not be loaded" not in message

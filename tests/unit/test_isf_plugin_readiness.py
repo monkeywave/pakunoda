@@ -61,7 +61,7 @@ from pakunoda.generators.isf_validator import (
     KIND_TYPE,
     PluginReadiness,
     Verdict,
-    plugin_readiness,
+    document_plugin_readiness,
     readiness_summary,
 )
 from pakunoda.generators.isf_validator import (
@@ -321,14 +321,14 @@ class TestTheDebian612Baseline:
     """The measured run, reproduced defect for defect."""
 
     def test_exactly_the_ten_measured_plugins_are_broken(self) -> None:
-        reports = plugin_readiness(_debian_6_12_profile())
+        reports = document_plugin_readiness(_debian_6_12_profile())
 
         assert _broken(reports) >= BROKEN_ON_DEBIAN_6_12
         assert _broken(reports) == EXPECTED_BROKEN
 
     def test_every_other_plugin_is_not_broken(self) -> None:
         """The other half of the claim, stated as the user experiences it."""
-        reports = plugin_readiness(_debian_6_12_profile())
+        reports = document_plugin_readiness(_debian_6_12_profile())
 
         survivors = [r for r in reports if r.plugin not in EXPECTED_BROKEN]
         assert [r.plugin for r in survivors if r.verdict is Verdict.BROKEN] == []
@@ -340,13 +340,13 @@ class TestTheDebian612Baseline:
         Without this, a generator that simply failed to emit half the contract
         would produce the same ten names for entirely the wrong reason.
         """
-        reports = plugin_readiness(_healthy_isf())
+        reports = document_plugin_readiness(_healthy_isf())
 
         assert _broken(reports) == frozenset()
         assert readiness_summary(reports)["broken"] == 0
 
     def test_the_summary_counts_agree_with_the_reports(self) -> None:
-        reports = plugin_readiness(_debian_6_12_profile())
+        reports = document_plugin_readiness(_debian_6_12_profile())
 
         summary = readiness_summary(reports)
         assert summary["broken"] == len(EXPECTED_BROKEN)
@@ -379,14 +379,14 @@ class TestTheDebian612Baseline:
         ``Unable to find addr_min for type Void`` on ``mod_tree``, ``Unable to
         find offs_real for type Void`` on ``tk_core``, and so on.
         """
-        report = _named(plugin_readiness(_debian_6_12_profile()), plugin)
+        report = _named(document_plugin_readiness(_debian_6_12_profile()), plugin)
 
         assert expected <= _missing_names(report, kind)
 
     def test_a_void_symbol_is_reported_as_void_not_as_absent(self) -> None:
         """The distinction the whole feature turns on."""
         report = _named(
-            plugin_readiness(_debian_6_12_profile()), "linux.boottime.Boottime"
+            document_plugin_readiness(_debian_6_12_profile()), "linux.boottime.Boottime"
         )
 
         detail = next(item.detail for item in report.missing if item.name == "tk_core")
@@ -402,12 +402,12 @@ class TestEachDefectAlone:
         They call ``run_modules_scanners`` to attribute their findings, and the
         scan gatherer raises when neither module-bounds spelling is usable.
         """
-        reports = plugin_readiness(_void_out(_healthy_isf(), VOID_MOD_TREE))
+        reports = document_plugin_readiness(_void_out(_healthy_isf(), VOID_MOD_TREE))
 
         assert _broken(reports) == MODULE_BOUNDS_PLUGINS
 
     def test_void_seq_ops_takes_down_only_check_afinfo(self) -> None:
-        reports = plugin_readiness(_void_out(_healthy_isf(), VOID_SEQ_OPS))
+        reports = document_plugin_readiness(_void_out(_healthy_isf(), VOID_SEQ_OPS))
 
         assert _broken(reports) == {"linux.check_afinfo.Check_afinfo"}
 
@@ -418,18 +418,18 @@ class TestEachDefectAlone:
         passes -- so the guard the contract records as making it optional does
         not in fact protect the plugin.
         """
-        reports = plugin_readiness(_void_out(_healthy_isf(), VOID_TK_CORE))
+        reports = document_plugin_readiness(_void_out(_healthy_isf(), VOID_TK_CORE))
 
         assert _broken(reports) == {"linux.boottime.Boottime"}
 
     def test_absent_cred_members_take_down_only_capabilities(self) -> None:
-        reports = plugin_readiness(_drop_cred_capability_members(_healthy_isf()))
+        reports = document_plugin_readiness(_drop_cred_capability_members(_healthy_isf()))
 
         assert _broken(reports) == {"linux.capabilities.Capabilities"}
 
     def test_the_truthful_producer_takes_down_only_hidden_modules(self) -> None:
         """The regression WI-4 fixed, restated as a readiness verdict."""
-        reports = plugin_readiness(_truthful_producer(_healthy_isf()))
+        reports = document_plugin_readiness(_truthful_producer(_healthy_isf()))
 
         assert _broken(reports) == {"linux.hidden_modules.Hidden_modules"}
 
@@ -439,7 +439,7 @@ class TestScoping:
 
     def test_a_removed_symbol_is_not_reported_missing(self) -> None:
         """`module_addr_min` went in 4.15; a 6.12 profile correctly lacks it."""
-        reports = plugin_readiness(_healthy_isf())
+        reports = document_plugin_readiness(_healthy_isf())
 
         every_name = {
             item.name for report in reports for item in report.missing
@@ -455,7 +455,7 @@ class TestScoping:
         ).decode()
         del isf["symbols"]["idt_table"]
 
-        report = _named(plugin_readiness(isf), "linux.check_idt.Check_idt")
+        report = _named(document_plugin_readiness(isf), "linux.check_idt.Check_idt")
 
         assert "idt_table" not in _missing_names(report, KIND_SYMBOL)
 
@@ -468,7 +468,7 @@ class TestScoping:
         del isf["symbols"]["mod_tree"]
 
         report = _named(
-            plugin_readiness(isf), "linux.hidden_modules.Hidden_modules"
+            document_plugin_readiness(isf), "linux.hidden_modules.Hidden_modules"
         )
 
         assert report.verdict is not Verdict.BROKEN
@@ -476,7 +476,7 @@ class TestScoping:
 
     def test_a_member_this_kernel_never_had_is_not_reported_missing(self) -> None:
         """``upid.pid_chain`` went with the pid hash table in 4.15."""
-        reports = plugin_readiness(_healthy_isf())
+        reports = document_plugin_readiness(_healthy_isf())
 
         every_name = {item.name for report in reports for item in report.missing}
         assert "upid.pid_chain" not in every_name
@@ -484,7 +484,7 @@ class TestScoping:
 
     def test_a_type_this_kernel_never_had_is_not_reported_missing(self) -> None:
         """``tk_data`` is the 6.13 name for a struct anonymous before it."""
-        reports = plugin_readiness(_healthy_isf())
+        reports = document_plugin_readiness(_healthy_isf())
 
         every_name = {item.name for report in reports for item in report.missing}
         assert "tk_data" not in every_name
@@ -501,7 +501,7 @@ class TestScoping:
         ).decode()
         del isf["enums"]["mod_mem_type"]
 
-        report = _named(plugin_readiness(isf), "linux.lsmod.Lsmod")
+        report = _named(document_plugin_readiness(isf), "linux.lsmod.Lsmod")
 
         assert "mod_mem_type" not in _missing_names(report, KIND_ENUM)
 
@@ -510,7 +510,7 @@ class TestScoping:
         isf = _healthy_isf()
         del isf["enums"]["mod_mem_type"]
 
-        report = _named(plugin_readiness(isf), "linux.lsmod.Lsmod")
+        report = _named(document_plugin_readiness(isf), "linux.lsmod.Lsmod")
 
         assert "mod_mem_type" in _missing_names(report, KIND_ENUM)
         assert report.verdict is Verdict.BROKEN
@@ -519,7 +519,7 @@ class TestScoping:
         isf = _healthy_isf()
         del isf["symbols"]["linux_banner"]["constant_data"]
 
-        report = _named(plugin_readiness(isf), "linux.boottime.Boottime")
+        report = _named(document_plugin_readiness(isf), "linux.boottime.Boottime")
 
         assert "tk_data" not in _missing_names(report, KIND_TYPE)
         assert any("tk_data" in note for note in report.indeterminate)
@@ -529,7 +529,7 @@ class TestScoping:
         isf = _healthy_isf()
         del isf["symbols"]["linux_banner"]["constant_data"]
 
-        report = _named(plugin_readiness(isf), "linux.pidhashtable.PIDHashTable")
+        report = _named(document_plugin_readiness(isf), "linux.pidhashtable.PIDHashTable")
 
         assert "upid.pid_chain" not in _missing_names(report, KIND_MEMBER)
         assert any("pid_chain" in note for note in report.indeterminate)
@@ -539,7 +539,7 @@ class TestScoping:
         del isf["symbols"]["linux_banner"]["constant_data"]
         del isf["symbols"]["ftrace_mod_maps"]
 
-        report = _named(plugin_readiness(isf), "linux.tracing.ftrace.CheckFtrace")
+        report = _named(document_plugin_readiness(isf), "linux.tracing.ftrace.CheckFtrace")
 
         assert "ftrace_mod_maps" not in _missing_names(report, KIND_SYMBOL)
         assert any("ftrace_mod_maps" in note for note in report.indeterminate)
@@ -593,7 +593,7 @@ class TestPluginApplicability:
     """
 
     def test_an_x86_only_plugin_is_not_applicable_on_aarch64(self) -> None:
-        reports = plugin_readiness(_rebanner(_healthy_isf(), ARM64_6_8_BANNER))
+        reports = document_plugin_readiness(_rebanner(_healthy_isf(), ARM64_6_8_BANNER))
 
         report = _named(reports, "linux.check_idt.Check_idt")
         assert report.verdict is Verdict.NOT_APPLICABLE
@@ -604,7 +604,7 @@ class TestPluginApplicability:
         isf = _rebanner(_healthy_isf(), ARM64_6_8_BANNER)
         del isf["user_types"]["gate_struct64"]
 
-        report = _named(plugin_readiness(isf), "linux.check_idt.Check_idt")
+        report = _named(document_plugin_readiness(isf), "linux.check_idt.Check_idt")
 
         assert report.missing == ()
         assert report.indeterminate == ()
@@ -614,13 +614,13 @@ class TestPluginApplicability:
         isf = _healthy_isf()
         del isf["user_types"]["gate_struct64"]
 
-        report = _named(plugin_readiness(isf), "linux.check_idt.Check_idt")
+        report = _named(document_plugin_readiness(isf), "linux.check_idt.Check_idt")
 
         assert report.verdict is Verdict.BROKEN
         assert "gate_struct64" in {item.name for item in report.required_missing}
 
     def test_a_plugin_older_than_its_kernel_feature_is_not_applicable(self) -> None:
-        reports = plugin_readiness(_rebanner(_healthy_isf(), CENTOS_7_BANNER))
+        reports = document_plugin_readiness(_rebanner(_healthy_isf(), CENTOS_7_BANNER))
 
         report = _named(reports, "linux.ebpf.EBPF")
         assert report.verdict is Verdict.NOT_APPLICABLE
@@ -628,7 +628,7 @@ class TestPluginApplicability:
 
     def test_a_modern_profile_puts_nothing_out_of_scope(self) -> None:
         """The measured 6.12 x86_64 baseline hosts every contracted plugin."""
-        assert _not_applicable(plugin_readiness(_healthy_isf())) == frozenset()
+        assert _not_applicable(document_plugin_readiness(_healthy_isf())) == frozenset()
 
     def test_an_unreadable_banner_judges_the_plugin_rather_than_excusing_it(
         self,
@@ -642,7 +642,7 @@ class TestPluginApplicability:
         isf = _healthy_isf()
         del isf["symbols"]["linux_banner"]["constant_data"]
 
-        report = _named(plugin_readiness(isf), "linux.check_idt.Check_idt")
+        report = _named(document_plugin_readiness(isf), "linux.check_idt.Check_idt")
 
         assert report.verdict is not Verdict.NOT_APPLICABLE
         assert any("check_idt" in note for note in report.indeterminate)
@@ -658,7 +658,7 @@ class TestPluginApplicability:
         is claimed by `TestTheArm64Profile` against the measured profile
         instead, which is where that claim belongs.
         """
-        reports = plugin_readiness(_rebanner(_healthy_isf(), ARM64_6_8_BANNER))
+        reports = document_plugin_readiness(_rebanner(_healthy_isf(), ARM64_6_8_BANNER))
         summary = readiness_summary(reports)
 
         assert "linux.check_idt.Check_idt" not in _broken(reports)
@@ -667,7 +667,7 @@ class TestPluginApplicability:
 
     def test_the_reason_is_carried_into_the_json_shape(self) -> None:
         report = _named(
-            plugin_readiness(_rebanner(_healthy_isf(), ARM64_6_8_BANNER)),
+            document_plugin_readiness(_rebanner(_healthy_isf(), ARM64_6_8_BANNER)),
             "linux.check_idt.Check_idt",
         )
 
@@ -681,7 +681,7 @@ class TestVerdictGrading:
     """READY, DEGRADED and BROKEN must mean three different things."""
 
     def test_a_complete_profile_is_ready(self) -> None:
-        report = _named(plugin_readiness(_healthy_isf()), "linux.pslist.PsList")
+        report = _named(document_plugin_readiness(_healthy_isf()), "linux.pslist.PsList")
 
         assert report.verdict is Verdict.READY
         assert report.missing == ()
@@ -690,7 +690,7 @@ class TestVerdictGrading:
         isf = _healthy_isf()
         del isf["symbols"]["taint_flags"]
 
-        report = _named(plugin_readiness(isf), "linux.lsmod.Lsmod")
+        report = _named(document_plugin_readiness(isf), "linux.lsmod.Lsmod")
 
         assert report.verdict is Verdict.DEGRADED
         assert [item.name for item in report.required_missing] == []
@@ -701,7 +701,7 @@ class TestVerdictGrading:
         del isf["symbols"]["taint_flags"]
         del isf["symbols"]["modules"]
 
-        report = _named(plugin_readiness(isf), "linux.lsmod.Lsmod")
+        report = _named(document_plugin_readiness(isf), "linux.lsmod.Lsmod")
 
         assert report.verdict is Verdict.BROKEN
         assert "modules" in {item.name for item in report.required_missing}
@@ -711,7 +711,7 @@ class TestVerdictGrading:
         isf = _healthy_isf()
         del isf["user_types"]["task_struct"]
 
-        report = _named(plugin_readiness(isf), "linux.pslist.PsList")
+        report = _named(document_plugin_readiness(isf), "linux.pslist.PsList")
 
         assert report.verdict is Verdict.BROKEN
         assert "task_struct" in {item.name for item in report.required_missing}
@@ -720,7 +720,7 @@ class TestVerdictGrading:
         isf = _healthy_isf()
         del isf["enums"]["rt_scope_t"]["constants"]["RT_SCOPE_HOST"]
 
-        report = _named(plugin_readiness(isf), "linux.ip.Addr")
+        report = _named(document_plugin_readiness(isf), "linux.ip.Addr")
 
         assert report.verdict is Verdict.BROKEN
         assert "rt_scope_t.RT_SCOPE_HOST" in {
@@ -732,7 +732,7 @@ class TestVerdictGrading:
         isf = _healthy_isf()
         isf["user_types"]["kernel_cap_struct"] = isf["user_types"].pop("kernel_cap_t")
 
-        report = _named(plugin_readiness(isf), "linux.capabilities.Capabilities")
+        report = _named(document_plugin_readiness(isf), "linux.capabilities.Capabilities")
 
         assert report.verdict is Verdict.READY
 
@@ -746,7 +746,7 @@ class TestVerdictGrading:
         fields = isf["user_types"]["module"]["fields"]
         fields["core_layout"] = fields.pop("mem")
 
-        report = _named(plugin_readiness(isf), "linux.lsmod.Lsmod")
+        report = _named(document_plugin_readiness(isf), "linux.lsmod.Lsmod")
 
         assert report.verdict is Verdict.READY
 
@@ -755,13 +755,13 @@ class TestVerdictGrading:
         isf = _healthy_isf()
         isf["user_types"]["module"]["fields"].pop("mem")
 
-        report = _named(plugin_readiness(isf), "linux.lsmod.Lsmod")
+        report = _named(document_plugin_readiness(isf), "linux.lsmod.Lsmod")
 
         assert report.verdict is Verdict.BROKEN
         assert "module.mem" in {item.name for item in report.required_missing}
 
     def test_an_empty_profile_breaks_everything(self) -> None:
-        reports = plugin_readiness({})
+        reports = document_plugin_readiness({})
 
         assert len(reports) == len(PLUGIN_CONTRACTS)
         assert all(r.verdict is Verdict.BROKEN for r in reports)
@@ -804,9 +804,9 @@ class TestAConfigGatedMemberIsNotAProfileDefect:
         A marker that excused `fbdev` wherever it appeared would pass every
         other test in this class and fail this one.
         """
-        with_field = _named(plugin_readiness(_healthy_isf()), FBDEV)
+        with_field = _named(document_plugin_readiness(_healthy_isf()), FBDEV)
         without_field = _named(
-            plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV
+            document_plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV
         )
 
         assert with_field.verdict is Verdict.READY
@@ -815,7 +815,7 @@ class TestAConfigGatedMemberIsNotAProfileDefect:
     def test_the_reason_names_the_config_option(self) -> None:
         """An excuse a reader cannot check is the failure mode this risks."""
         report = _named(
-            plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV
+            document_plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV
         )
 
         assert "CONFIG_FB_DEVICE" in report.reason
@@ -830,7 +830,7 @@ class TestAConfigGatedMemberIsNotAProfileDefect:
         disagree with the marker.
         """
         report = _named(
-            plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV
+            document_plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV
         )
 
         assert "fb_info.dev" in _missing_names(report, KIND_MEMBER)
@@ -849,7 +849,7 @@ class TestAConfigGatedMemberIsNotAProfileDefect:
         isf = _without_fb_info_dev(_healthy_isf())
         del isf["user_types"]["fb_info"]["fields"]["screen_base"]
 
-        report = _named(plugin_readiness(isf), FBDEV)
+        report = _named(document_plugin_readiness(isf), FBDEV)
 
         assert report.verdict is Verdict.NOT_APPLICABLE
         assert _missing_names(report, KIND_MEMBER) == {
@@ -867,7 +867,7 @@ class TestAConfigGatedMemberIsNotAProfileDefect:
         isf = _healthy_isf()
         del isf["user_types"]["fb_info"]
 
-        report = _named(plugin_readiness(isf), FBDEV)
+        report = _named(document_plugin_readiness(isf), FBDEV)
 
         assert report.verdict is Verdict.BROKEN
         assert "fb_info" in {item.name for item in report.required_missing}
@@ -876,8 +876,8 @@ class TestAConfigGatedMemberIsNotAProfileDefect:
         """What the user sees change, stated as the summary line prints it."""
         isf = _without_fb_info_dev(_healthy_isf())
 
-        summary = readiness_summary(plugin_readiness(isf))
-        baseline = readiness_summary(plugin_readiness(_healthy_isf()))
+        summary = readiness_summary(document_plugin_readiness(isf))
+        baseline = readiness_summary(document_plugin_readiness(_healthy_isf()))
 
         assert baseline["broken"] == 0
         assert summary["broken"] == 0
@@ -908,7 +908,7 @@ class TestTheConstructorGateReadsNamesOnly:
         isf = _healthy_isf()
         isf["user_types"]["hlist_head"]["fields"].pop("first")
 
-        report = _named(plugin_readiness(isf), CONSTRUCTOR)
+        report = _named(document_plugin_readiness(isf), CONSTRUCTOR)
 
         assert report.verdict is Verdict.DEGRADED
 
@@ -917,7 +917,7 @@ class TestTheConstructorGateReadsNamesOnly:
         isf = _healthy_isf()
         isf["user_types"]["hlist_head"]["fields"].pop("first")
 
-        report = _named(plugin_readiness(isf), CONSTRUCTOR)
+        report = _named(document_plugin_readiness(isf), CONSTRUCTOR)
 
         gap = next(item for item in report.missing if item.kind == KIND_MEMBER)
         assert gap.name == "hlist_head.first"
@@ -934,7 +934,7 @@ class TestTheConstructorGateReadsNamesOnly:
         isf = _healthy_isf()
         isf["user_types"]["hlist_head"]["fields"].pop("first")
 
-        reports = plugin_readiness(isf)
+        reports = document_plugin_readiness(isf)
 
         assert _named(reports, "linux.pidhashtable.PIDHashTable").verdict is Verdict.BROKEN
 
@@ -942,7 +942,7 @@ class TestTheConstructorGateReadsNamesOnly:
         isf = _healthy_isf()
         isf["user_types"].pop("hlist_head")
 
-        report = _named(plugin_readiness(isf), CONSTRUCTOR)
+        report = _named(document_plugin_readiness(isf), CONSTRUCTOR)
 
         assert report.verdict is Verdict.BROKEN
         gap = next(item for item in report.missing if item.name == "hlist_head")
@@ -956,7 +956,7 @@ class TestTheConstructorGateReadsNamesOnly:
         isf = _healthy_isf()
         isf["user_types"].pop("bpf_prog")
 
-        report = _named(plugin_readiness(isf), CONSTRUCTOR)
+        report = _named(document_plugin_readiness(isf), CONSTRUCTOR)
 
         gap = next(item for item in report.missing if item.name == "bpf_prog")
         assert gap.optional
@@ -980,7 +980,7 @@ class TestAddressOnlySymbols:
         self,
     ) -> None:
         """The asymmetry itself, pinned. Editing either half must fail here."""
-        reports = plugin_readiness(_void_out(_healthy_isf(), ("init_task",)))
+        reports = document_plugin_readiness(_void_out(_healthy_isf(), ("init_task",)))
 
         stacker = _named(reports, STACKER)
         pslist = _named(reports, PSLIST)
@@ -993,7 +993,7 @@ class TestAddressOnlySymbols:
         """The measured false-positive set on a reconstructed profile."""
         isf = _void_out(_healthy_isf(), ("init_task", "init_mm", "init_files"))
 
-        report = _named(plugin_readiness(isf), STACKER)
+        report = _named(document_plugin_readiness(isf), STACKER)
 
         assert report.verdict is Verdict.READY
         assert _missing_names(report, KIND_SYMBOL) == frozenset()
@@ -1007,7 +1007,7 @@ class TestAddressOnlySymbols:
         isf = _healthy_isf()
         isf["symbols"].pop("init_mm")
 
-        report = _named(plugin_readiness(isf), STACKER)
+        report = _named(document_plugin_readiness(isf), STACKER)
 
         assert report.verdict is Verdict.BROKEN
         assert "init_mm" in _missing_names(report, KIND_SYMBOL)
@@ -1016,7 +1016,7 @@ class TestAddressOnlySymbols:
         """`linux_banner` is on the same contract and is not address-only."""
         isf = _void_out(_healthy_isf(), ("linux_banner",))
 
-        report = _named(plugin_readiness(isf), STACKER)
+        report = _named(document_plugin_readiness(isf), STACKER)
 
         assert report.verdict is Verdict.BROKEN
         assert "linux_banner" in _missing_names(report, KIND_SYMBOL)
@@ -1058,7 +1058,7 @@ class TestTheBannerConstantDataGate:
 
     def test_a_valid_constant_data_leaves_the_stacker_ready(self) -> None:
         """The control. Without it every case below could pass vacuously."""
-        report = _named(plugin_readiness(_healthy_isf()), STACKER)
+        report = _named(document_plugin_readiness(_healthy_isf()), STACKER)
 
         assert report.verdict is Verdict.READY
         assert _missing_names(report, KIND_CONSTANT_DATA) == frozenset()
@@ -1080,7 +1080,7 @@ class TestTheBannerConstantDataGate:
     ) -> None:
         isf = self._with_banner_symbol(**fields)
 
-        report = _named(plugin_readiness(isf), STACKER)
+        report = _named(document_plugin_readiness(isf), STACKER)
 
         assert report.verdict is Verdict.BROKEN
         assert "linux_banner" in _missing_names(report, KIND_CONSTANT_DATA)
@@ -1093,7 +1093,7 @@ class TestTheBannerConstantDataGate:
         """`required_missing` is what the load gate counts, so it must be there."""
         isf = self._with_banner_symbol()
 
-        report = _named(plugin_readiness(isf), STACKER)
+        report = _named(document_plugin_readiness(isf), STACKER)
 
         assert KIND_CONSTANT_DATA in {item.kind for item in report.required_missing}
 
@@ -1107,7 +1107,7 @@ class TestTheBannerConstantDataGate:
         "undecidable" rather than as broken.
         """
         isf = self._with_banner_symbol()
-        reports = plugin_readiness(isf)
+        reports = document_plugin_readiness(isf)
 
         # The collapse is this profile's own, and total: `_profile_scope` reads
         # both halves out of the banner's bytes, so with no usable
@@ -1122,7 +1122,7 @@ class TestTheBannerConstantDataGate:
         # profile has no indeterminate report at all, which is what makes the
         # eight here attributable to the gap rather than to the fixture.
         assert not any(
-            report.indeterminate for report in plugin_readiness(_healthy_isf())
+            report.indeterminate for report in document_plugin_readiness(_healthy_isf())
         )
         assert _named(reports, "linux.check_idt.Check_idt").indeterminate
         assert _named(reports, STACKER).verdict is Verdict.BROKEN
@@ -1136,7 +1136,7 @@ class TestTheBannerConstantDataGate:
         isf = _healthy_isf()
         isf["symbols"].pop("linux_banner")
 
-        report = _named(plugin_readiness(isf), STACKER)
+        report = _named(document_plugin_readiness(isf), STACKER)
 
         assert report.verdict is Verdict.BROKEN
         assert "linux_banner" in _missing_names(report, KIND_SYMBOL)
@@ -1152,7 +1152,7 @@ class TestTheBannerConstantDataGate:
         """
         isf = self._with_banner_symbol()
 
-        broken = _broken(plugin_readiness(isf))
+        broken = _broken(document_plugin_readiness(isf))
 
         assert broken == {STACKER}
 
@@ -1189,7 +1189,7 @@ class TestTheAddressOnlyDtbGroup:
         assert "init_level4_pgt" not in isf["symbols"]
         assert "swapper_pg_dir" not in isf["symbols"]
 
-        report = _named(plugin_readiness(isf), STACKER)
+        report = _named(document_plugin_readiness(isf), STACKER)
 
         assert report.verdict is Verdict.READY
         assert _missing_names(report, KIND_SYMBOL_GROUP) == frozenset()
@@ -1204,7 +1204,7 @@ class TestTheAddressOnlyDtbGroup:
         isf["symbols"].pop("init_top_pgt")
         isf["symbols"]["swapper_pg_dir"] = {"address": 0x1000, "type": dict(VOID_TYPE)}
 
-        report = _named(plugin_readiness(isf), STACKER)
+        report = _named(document_plugin_readiness(isf), STACKER)
 
         assert report.verdict is Verdict.READY
         assert _missing_names(report, KIND_SYMBOL_GROUP) == frozenset()
@@ -1219,7 +1219,7 @@ class TestTheAddressOnlyDtbGroup:
         isf = _healthy_isf()
         isf["symbols"].pop("init_top_pgt")
 
-        report = _named(plugin_readiness(isf), STACKER)
+        report = _named(document_plugin_readiness(isf), STACKER)
 
         assert report.verdict is Verdict.BROKEN
         gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
@@ -1235,7 +1235,7 @@ class TestTheAddressOnlyDtbGroup:
         """
         isf = _void_out(_healthy_isf(), ("mod_tree",))
 
-        report = _named(plugin_readiness(isf), "linux.netfilter.Netfilter")
+        report = _named(document_plugin_readiness(isf), "linux.netfilter.Netfilter")
 
         assert report.verdict is Verdict.BROKEN
         gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
@@ -1271,7 +1271,7 @@ class TestTheRenamedSyscallDispatch:
         return isf
 
     def test_the_function_spelling_answers_for_the_table(self) -> None:
-        report = _named(plugin_readiness(self._with_the_function_spelling()), CHECK_SYSCALL)
+        report = _named(document_plugin_readiness(self._with_the_function_spelling()), CHECK_SYSCALL)
 
         assert report.verdict is Verdict.READY
         assert _missing_names(report, KIND_SYMBOL_GROUP) == frozenset()
@@ -1287,7 +1287,7 @@ class TestTheRenamedSyscallDispatch:
         isf["symbols"].pop("ia32_sys_call_table")
         assert "ia32_sys_call" not in isf["symbols"]
 
-        report = _named(plugin_readiness(isf), CHECK_SYSCALL)
+        report = _named(document_plugin_readiness(isf), CHECK_SYSCALL)
 
         assert report.verdict is Verdict.DEGRADED
         gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
@@ -1305,7 +1305,7 @@ class TestTheRenamedSyscallDispatch:
         """
         isf = _void_out(_healthy_isf(), ("ia32_sys_call_table",))
 
-        report = _named(plugin_readiness(isf), CHECK_SYSCALL)
+        report = _named(document_plugin_readiness(isf), CHECK_SYSCALL)
 
         assert report.verdict is Verdict.BROKEN
         gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
@@ -1317,7 +1317,7 @@ class TestTheRenamedSyscallDispatch:
         isf = _rebanner(_healthy_isf(), ARM64_6_8_BANNER)
         isf["symbols"].pop("ia32_sys_call_table")
 
-        report = _named(plugin_readiness(isf), CHECK_SYSCALL)
+        report = _named(document_plugin_readiness(isf), CHECK_SYSCALL)
 
         assert _missing_names(report, KIND_SYMBOL_GROUP) == frozenset()
 
@@ -1345,7 +1345,7 @@ class TestABackportedAlternative:
         assert "prb" in isf["symbols"]
         assert "log_first_idx" not in isf["symbols"]
 
-        report = _named(plugin_readiness(isf), KMSG)
+        report = _named(document_plugin_readiness(isf), KMSG)
 
         assert report.verdict is not Verdict.BROKEN
         assert _missing_names(report, KIND_SYMBOL_GROUP) == frozenset()
@@ -1360,7 +1360,7 @@ class TestABackportedAlternative:
         isf = _rebanner(_healthy_isf(), ALMA_8_BANNER)
         isf["symbols"].pop("prb")
 
-        report = _named(plugin_readiness(isf), KMSG)
+        report = _named(document_plugin_readiness(isf), KMSG)
 
         assert report.verdict is Verdict.BROKEN
         gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
@@ -1371,7 +1371,7 @@ class TestABackportedAlternative:
         """Presence is not enough on its own: the plugin dereferences ``prb``."""
         isf = _void_out(_rebanner(_healthy_isf(), ALMA_8_BANNER), ("prb",))
 
-        report = _named(plugin_readiness(isf), KMSG)
+        report = _named(document_plugin_readiness(isf), KMSG)
 
         assert report.verdict is Verdict.BROKEN
         assert _missing_names(report, KIND_SYMBOL_GROUP) != frozenset()
@@ -1389,7 +1389,7 @@ class TestABackportedAlternative:
         for name in ("tcp4_seq_afinfo", "tcp6_seq_afinfo", "udp4_seq_afinfo", "udp6_seq_afinfo"):
             isf["symbols"][name] = {"address": 0x1000, "type": dict(_TYPED)}
 
-        report = _named(plugin_readiness(isf), CHECK_AFINFO)
+        report = _named(document_plugin_readiness(isf), CHECK_AFINFO)
 
         assert report.verdict is Verdict.BROKEN
         gap = next(item for item in report.missing if item.kind == KIND_SYMBOL_GROUP)
@@ -1400,13 +1400,13 @@ class TestTheJsonShape:
     """`PluginReadiness.as_dict` is what the CLI serialises under ``--json``."""
 
     def test_it_round_trips_through_json(self) -> None:
-        payload = [r.as_dict() for r in plugin_readiness(_debian_6_12_profile())]
+        payload = [r.as_dict() for r in document_plugin_readiness(_debian_6_12_profile())]
 
         assert json.loads(json.dumps(payload)) == payload
 
     def test_it_carries_the_verdict_and_the_items(self) -> None:
         report = _named(
-            plugin_readiness(_debian_6_12_profile()), "linux.boottime.Boottime"
+            document_plugin_readiness(_debian_6_12_profile()), "linux.boottime.Boottime"
         )
 
         payload = report.as_dict()
@@ -1458,12 +1458,12 @@ def measured_profile() -> dict[str, Any]:
 
 
 class TestTheTargetedVolatilityBuild:
-    """`plugin_readiness` answers for one build, and says which."""
+    """`document_plugin_readiness` answers for one build, and says which."""
 
     def _gate(self, profile: dict[str, Any], **kwargs: Any) -> PluginReadiness:
         return next(
             r
-            for r in plugin_readiness(profile, **kwargs)
+            for r in document_plugin_readiness(profile, **kwargs)
             if r.plugin == "volatility3.LinuxKernelIntermedSymbols"
         )
 
@@ -1521,7 +1521,7 @@ class TestTheTargetedVolatilityBuild:
     ) -> None:
         """Threading it to one contract by hand is how the next one is missed."""
         for build in (VOL_ARM64_FORK, VOL_PIP, VOL_STOCK_DEVELOP):
-            reports = plugin_readiness(measured_profile, build=build)
+            reports = document_plugin_readiness(measured_profile, build=build)
             assert len(reports) == len(PLUGIN_CONTRACTS)
 
 
@@ -1530,7 +1530,7 @@ class TestTheMeasuredProfile:
 
     def test_nothing_is_broken(self, measured_profile: dict[str, Any]) -> None:
         """Zero BROKEN, because zero plugins failed on the real dump."""
-        reports = plugin_readiness(measured_profile)
+        reports = document_plugin_readiness(measured_profile)
 
         assert [r.plugin for r in reports if r.verdict is Verdict.BROKEN] == []
         assert len(reports) == len(PLUGIN_CONTRACTS)
@@ -1560,7 +1560,7 @@ class TestTheMeasuredProfile:
         """
         gate = next(
             r
-            for r in plugin_readiness(measured_profile)
+            for r in document_plugin_readiness(measured_profile)
             if r.plugin == "volatility3.LinuxKernelIntermedSymbols"
         )
 
@@ -1590,7 +1590,7 @@ class TestTheMeasuredProfile:
         assert "ia32_sys_call_table" not in measured_profile["symbols"]
 
         report = _named(
-            plugin_readiness(measured_profile), "linux.check_syscall.Check_syscall"
+            document_plugin_readiness(measured_profile), "linux.check_syscall.Check_syscall"
         )
 
         assert report.verdict is Verdict.READY
@@ -1626,7 +1626,7 @@ class TestTheMeasuredProfile:
         """
         assert "tk_data" not in measured_profile["user_types"]
 
-        report = _named(plugin_readiness(measured_profile), "linux.boottime.Boottime")
+        report = _named(document_plugin_readiness(measured_profile), "linux.boottime.Boottime")
 
         assert report.verdict is Verdict.READY
         assert "tk_data" not in {item.name for item in report.missing}
@@ -1681,7 +1681,7 @@ class TestTheArm64Profile:
     """
 
     def test_nothing_is_broken(self, arm64_profile: dict[str, Any]) -> None:
-        reports = plugin_readiness(arm64_profile)
+        reports = document_plugin_readiness(arm64_profile)
 
         assert [r.plugin for r in reports if r.verdict is Verdict.BROKEN] == []
         assert len(reports) == len(PLUGIN_CONTRACTS)
@@ -1689,7 +1689,7 @@ class TestTheArm64Profile:
     def test_check_idt_is_the_one_plugin_out_of_scope(
         self, arm64_profile: dict[str, Any]
     ) -> None:
-        reports = plugin_readiness(arm64_profile)
+        reports = document_plugin_readiness(arm64_profile)
 
         assert _not_applicable(reports) == {"linux.check_idt.Check_idt"}
         assert "aarch64" in _named(reports, "linux.check_idt.Check_idt").reason
@@ -1726,7 +1726,7 @@ class TestTheCentOs7Profile:
     """
 
     def test_nothing_is_broken(self, centos_7_profile: dict[str, Any]) -> None:
-        reports = plugin_readiness(centos_7_profile)
+        reports = document_plugin_readiness(centos_7_profile)
 
         assert [r.plugin for r in reports if r.verdict is Verdict.BROKEN] == []
         assert len(reports) == len(PLUGIN_CONTRACTS)
@@ -1734,7 +1734,7 @@ class TestTheCentOs7Profile:
     def test_ebpf_is_out_of_scope_rather_than_broken(
         self, centos_7_profile: dict[str, Any]
     ) -> None:
-        report = _named(plugin_readiness(centos_7_profile), "linux.ebpf.EBPF")
+        report = _named(document_plugin_readiness(centos_7_profile), "linux.ebpf.EBPF")
 
         assert report.verdict is Verdict.NOT_APPLICABLE
         assert "4.13" in report.reason
@@ -1742,7 +1742,7 @@ class TestTheCentOs7Profile:
     def test_only_the_two_pre_feature_plugins_are_out_of_scope(
         self, centos_7_profile: dict[str, Any]
     ) -> None:
-        reports = plugin_readiness(centos_7_profile)
+        reports = document_plugin_readiness(centos_7_profile)
 
         assert _not_applicable(reports) == {
             "linux.ebpf.EBPF",
@@ -1763,7 +1763,7 @@ class TestTheCentOs7Profile:
         self, centos_7_profile: dict[str, Any], plugin: str
     ) -> None:
         """A plugin that ran is neither broken nor excused from the check."""
-        report = _named(plugin_readiness(centos_7_profile), plugin)
+        report = _named(document_plugin_readiness(centos_7_profile), plugin)
 
         assert report.verdict is not Verdict.BROKEN
         assert report.verdict is not Verdict.NOT_APPLICABLE
@@ -1822,13 +1822,13 @@ class TestUpstreamDefectAnnotation:
     """
 
     def test_a_plugin_with_a_known_defect_is_still_ready(self) -> None:
-        report = _named(plugin_readiness(_healthy_isf()), KALLSYMS)
+        report = _named(document_plugin_readiness(_healthy_isf()), KALLSYMS)
 
         assert report.verdict is Verdict.READY
         assert report.missing == ()
 
     def test_the_defect_is_reported_alongside_the_verdict(self) -> None:
-        report = _named(plugin_readiness(_healthy_isf()), KALLSYMS)
+        report = _named(document_plugin_readiness(_healthy_isf()), KALLSYMS)
 
         assert {defect.issue_url for defect in report.upstream_defects} == {
             "https://github.com/volatilityfoundation/volatility3/issues/1808",
@@ -1836,13 +1836,13 @@ class TestUpstreamDefectAnnotation:
         }
 
     def test_a_plugin_with_no_known_defect_is_annotated_with_nothing(self) -> None:
-        report = _named(plugin_readiness(_healthy_isf()), "linux.lsof.Lsof")
+        report = _named(document_plugin_readiness(_healthy_isf()), "linux.lsof.Lsof")
 
         assert report.upstream_defects == ()
 
     def test_the_defects_do_not_change_any_verdict(self) -> None:
         """The verdicts are exactly what they were before the registry existed."""
-        reports = plugin_readiness(_healthy_isf())
+        reports = document_plugin_readiness(_healthy_isf())
 
         annotated = {r.plugin for r in reports if r.upstream_defects}
         assert annotated
@@ -1851,7 +1851,7 @@ class TestUpstreamDefectAnnotation:
     def test_a_plugin_that_is_not_ready_is_annotated_all_the_same(self) -> None:
         """The annotation does not depend on the verdict it must not influence."""
         centos_7 = _rebanner(_healthy_isf(), CENTOS_7_BANNER)
-        report = _named(plugin_readiness(centos_7), KALLSYMS)
+        report = _named(document_plugin_readiness(centos_7), KALLSYMS)
 
         assert report.verdict is Verdict.DEGRADED
         assert report.upstream_defects
@@ -1859,14 +1859,14 @@ class TestUpstreamDefectAnnotation:
     def test_the_annotation_follows_the_profiles_own_kernel(self) -> None:
         """3.10 predates PREL32, so it gets the module-window defect and not those."""
         centos_7 = _rebanner(_healthy_isf(), CENTOS_7_BANNER)
-        report = _named(plugin_readiness(centos_7), KALLSYMS)
+        report = _named(document_plugin_readiness(centos_7), KALLSYMS)
 
         summaries = [d.summary for d in report.upstream_defects]
         assert len(summaries) == 1
         assert summaries[0].startswith("kallsyms.py:943-947")
 
     def test_the_json_shape_carries_the_evidence_class(self) -> None:
-        report = _named(plugin_readiness(_healthy_isf()), KALLSYMS)
+        report = _named(document_plugin_readiness(_healthy_isf()), KALLSYMS)
 
         rendered = report.as_dict()["upstream_defects"]
         assert [entry["evidence"] for entry in rendered] == [
@@ -1874,3 +1874,39 @@ class TestUpstreamDefectAnnotation:
             "ground-truth-run",
             "source-read",
         ]
+
+
+class TestDocumentOnlyNaming:
+    """T2.4: the entry point is named for its evidence, not its conclusion.
+
+    `plugin_readiness` read as a verdict on the run -- "N plugins are ready" --
+    when every check it makes is a lookup in the ISF the caller handed it. The
+    rename is a move, not a behaviour change, so these pin both halves: the old
+    spelling is gone, and the signature that made the misreading possible (an
+    ISF and nothing else) is still the whole signature.
+    """
+
+    def test_the_unqualified_spelling_is_gone(self) -> None:
+        import pakunoda.generators.isf_validator as module
+
+        assert not hasattr(module, "plugin_readiness")
+
+    def test_the_dump_is_not_a_parameter(self) -> None:
+        """Nothing here can consult the image; the signature says so."""
+        import inspect
+
+        params = list(inspect.signature(document_plugin_readiness).parameters)
+        assert params == ["isf", "build"]
+
+    def test_the_docstring_denies_the_stronger_claim(self) -> None:
+        doc = document_plugin_readiness.__doc__ or ""
+
+        assert "no memory image is opened" in doc
+        assert "correct rows" in doc
+
+    def test_verdicts_are_unchanged_by_the_rename(self) -> None:
+        """A skeleton profile still grades exactly as the rest of this file pins."""
+        reports = document_plugin_readiness(_healthy_isf())
+
+        assert len(reports) == len(PLUGIN_CONTRACTS)
+        assert _named(reports, "linux.pslist.PsList").verdict is Verdict.READY
