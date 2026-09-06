@@ -3,16 +3,22 @@
 Tests all four commands (extract, probe, info, validate) plus global flags.
 Pipeline is mocked at the import site to keep tests fast (<50ms each).
 
-Note: Click 8.3 mixes stderr into stdout by default in CliRunner.
-All assertions use result.output which contains both streams.
+Note: Click 8.3's CliRunner mixes stderr into stdout in ``result.output`` and
+keeps the two apart in ``result.stdout`` / ``result.stderr``. Prose assertions
+use ``result.output``, because they do not care which stream carried the line.
+Every ``json.loads`` uses ``result.stdout``: the ``--json`` payload owns stdout
+alone, and progress heartbeats now share stderr with it, so parsing the mixed
+stream would be parsing something no real consumer reads.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -28,8 +34,18 @@ from pakunoda.cli import (
 )
 from pakunoda.core.type_store import TypeStore
 from pakunoda.generators.isf_validator import PluginReadiness, Verdict
-from pakunoda.pipeline import BrokenGate, PipelineResult, Vol3Loadability
+from pakunoda.pipeline import (
+    BrokenGate,
+    PipelineResult,
+    StageProgress,
+    Vol3Loadability,
+)
 from tests.conftest import isf
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from pakunoda.config import PakunodaConfig
 
 
 def _line_containing(output: str, needle: str) -> str:
@@ -234,7 +250,7 @@ class TestExtractCommand:
         assert result.exit_code == 0
         # --json writes machine-readable JSON to stdout (mixed into output)
         # Extract only the JSON object from the output
-        info = json.loads(result.output)
+        info = json.loads(result.stdout)
         assert info["success"] is True
         assert "output_path" in info
         assert info["kernel_version"] == "6.14.0-test"
@@ -269,7 +285,7 @@ class TestExtractCommand:
         )
 
         assert result.exit_code == 0
-        info = json.loads(result.output)
+        info = json.loads(result.stdout)
         # An unassessed result is not a failed one: see cli._blocking_verdict.
         assert info["success"] is True
         assert info["unusable_reason"] == ''
@@ -382,7 +398,7 @@ class TestExtractCommand:
         result = runner.invoke(main, ["extract", str(dummy_dump), "--json"])
 
         assert result.exit_code != 0
-        info = json.loads(result.output)
+        info = json.loads(result.stdout)
         assert info["success"] is False
         assert len(info["errors"]) > 0
 
@@ -419,7 +435,7 @@ class TestExtractLoadability:
         )
 
         assert result.exit_code == 0, f"output: {result.output}"
-        info = json.loads(result.output)
+        info = json.loads(result.stdout)
         assert info["success"] is True
         assert info["unusable_reason"] == ""
         assert output.exists()
@@ -442,7 +458,7 @@ class TestExtractLoadability:
         )
 
         assert result.exit_code != 0
-        info = json.loads(result.output)
+        info = json.loads(result.stdout)
         assert info["success"] is False
         assert output.exists()
         assert "user_types" in json.loads(output.read_text())
@@ -463,7 +479,7 @@ class TestExtractLoadability:
         )
 
         assert result.exit_code != 0
-        assert json.loads(result.output)["success"] is False
+        assert json.loads(result.stdout)["success"] is False
         assert output.exists()
 
     def test_json_names_which_of_the_two_failures_it_was(
@@ -479,14 +495,14 @@ class TestExtractLoadability:
         mock_pipeline_cls.return_value.run.return_value = _make_judged_result(_MALFORMED)
         malformed = json.loads(runner.invoke(
             main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
-        ).output)["unusable_reason"]
+        ).stdout)["unusable_reason"]
 
         mock_pipeline_cls.return_value.run.return_value = _make_judged_result(
             _BROKEN_GATES,
         )
         broken = json.loads(runner.invoke(
             main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
-        ).output)["unusable_reason"]
+        ).stdout)["unusable_reason"]
 
         assert "fails validation" in malformed
         assert "volatility3.LinuxKernelIntermedSymbols" not in malformed
@@ -563,20 +579,23 @@ class TestExtractLoadability:
         )
 
         assert result.exit_code == 0
-        assert json.loads(result.output)["success"] is True
+        assert json.loads(result.stdout)["success"] is True
 
-    def test_the_two_failures_have_distinct_exit_codes(
+    def test_the_three_failures_have_distinct_exit_codes(
         self,
         mock_pipeline_cls: MagicMock,
         runner: CliRunner,
         dummy_dump: Path,
         tmp_path: Path,
     ) -> None:
-        """A sweep must be able to tell "no profile" from "unusable profile".
+        """A sweep must tell "no profile", "unusable profile" and "out of time" apart.
 
-        The two demand different next steps -- one leaves a file worth keeping
-        and one does not -- and a harness should not have to parse stderr to
-        find out which happened.
+        The three demand different next steps -- keep the file and inspect it,
+        stop trying, or raise the limit and re-run -- and a harness should not
+        have to parse stderr to find out which happened. Asserted as a table
+        rather than one code per test: the property is that they *differ*, and
+        three isolated equality assertions would all pass if two of them
+        collapsed onto the same number.
         """
         output = tmp_path / "out.isf.json"
 
@@ -590,8 +609,12 @@ class TestExtractLoadability:
         )
         unusable = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(output)])
 
-        assert no_profile.exit_code == 2
-        assert unusable.exit_code == 3
+        mock_pipeline_cls.return_value.run.return_value = _make_timed_out_result()
+        timed_out = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(output)])
+
+        codes = (no_profile.exit_code, unusable.exit_code, timed_out.exit_code)
+        assert codes == (2, 3, 4)
+        assert len(set(codes)) == 3
 
     def test_no_profile_writes_nothing(
         self,
@@ -762,7 +785,7 @@ class TestExtractOutputPath:
 
         result = runner.invoke(main, ["extract", str(dummy_dump), "--json"])
 
-        info = json.loads(result.output)
+        info = json.loads(result.stdout)
         assert Path(info["output_path"]).is_absolute()
         assert info["output_path"] == str(
             (tmp_path / "test_profile.isf.json").resolve()
@@ -966,7 +989,7 @@ class TestProbeCommand:
         )
 
         assert result.exit_code == 0
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         assert isinstance(data, list)
 
 
@@ -995,7 +1018,7 @@ class TestInfoCommand:
         result = runner.invoke(main, ["info", str(isf_file), "--json"])
 
         assert result.exit_code == 0
-        data = json.loads(result.output)
+        data = json.loads(result.stdout)
         assert data["structs"] == 1
         assert data["symbols"] == 4
 
@@ -1170,7 +1193,7 @@ class TestPluginReadinessReporting:
     ) -> None:
         result = self._validate(runner, tmp_path, "--json")
 
-        payload = json.loads(result.output)["plugin_readiness"]
+        payload = json.loads(result.stdout)["plugin_readiness"]
         assert set(payload["summary"]) == {
             "ready", "degraded", "broken", "not_applicable",
         }
@@ -1229,7 +1252,7 @@ class TestPluginReadinessReporting:
             ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json"), "--json"],
         )
 
-        payload = json.loads(result.output)["plugin_readiness"]
+        payload = json.loads(result.stdout)["plugin_readiness"]
         assert payload["summary"]["broken"] > 0
         assert any(row["plugin"] == "linux.pslist.PsList" for row in payload["plugins"])
 
@@ -1303,3 +1326,316 @@ class TestModuleExecution:
         assert result.returncode != 0
         output = result.stdout + result.stderr
         assert "`python -m pakunoda`" in output
+
+
+# ──────────────────────────────────────────────────────────
+# --timeout and the progress heartbeat
+# ──────────────────────────────────────────────────────────
+
+
+def _run_reporting_progress(
+    result: PipelineResult, *stages: str
+) -> Callable[..., PipelineResult]:
+    """A `Pipeline.run` stand-in that drives the progress callback it is given.
+
+    The CLI is tested against a mocked `Pipeline`, so a plain return value
+    would exercise the wiring for the callback but never the callback itself.
+    """
+    def run(
+        dump: Path,
+        config: PakunodaConfig,
+        progress: StageProgress | None = None,
+    ) -> PipelineResult:
+        if progress is not None:
+            for index, stage in enumerate(stages):
+                progress(stage, float(index))
+        return result
+    return run
+
+
+def _make_timed_out_result() -> PipelineResult:
+    """What `Pipeline.run` returns when a deadline fired.
+
+    Appended to the failure base rather than replacing its errors: a run
+    abandoned at a boundary may well have recorded other findings first, and
+    the reason is the last thing added, not the only thing there.
+    """
+    result = _make_failed_result()
+    result.timed_out = True
+    result.errors.append(
+        "Timed out after 61.0s (limit 60.0s), before stage 'kallsyms'."
+    )
+    return result
+
+
+@patch("pakunoda.cli.Pipeline")
+class TestExtractTimeout:
+    """Tests for `extract --timeout` and the exit code it produces."""
+
+    def test_no_timeout_by_default(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """The config the CLI builds carries no deadline unless asked."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        runner.invoke(main, ["extract", str(dummy_dump), "-o", str(output)])
+
+        config = mock_pipeline_cls.return_value.run.call_args.args[1]
+        assert config.scan_timeout_seconds is None
+
+    def test_timeout_flag_reaches_the_config(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        runner.invoke(
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--timeout", "45"],
+        )
+
+        config = mock_pipeline_cls.return_value.run.call_args.args[1]
+        assert config.scan_timeout_seconds == 45.0
+
+    def test_a_negative_timeout_is_rejected(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+    ) -> None:
+        """A negative deadline is a request that cannot be honoured.
+
+        Click's own usage-error status is 2, which `_EXIT_NO_PROFILE` also
+        uses, so the exit code alone cannot say which happened here. The
+        pipeline never being constructed is what distinguishes a rejected
+        argument from a run that found nothing.
+        """
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "--timeout", "-1"],
+        )
+        assert result.exit_code == 2
+        mock_pipeline_cls.return_value.run.assert_not_called()
+
+    def test_a_timed_out_run_writes_no_profile(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """Decision 3, enforced against a deliberately contradictory result.
+
+        The pipeline never produces this shape -- no stage boundary follows the
+        assignment of ``isf_json`` -- but the CLI must not be the thing relying
+        on that. A half-built profile Volatility silently half-loads is exactly
+        the silent incorrectness a timeout must not introduce, so the guard is
+        tested against a result that claims both.
+        """
+        output = tmp_path / "out.isf.json"
+        contradictory = _make_timed_out_result()
+        contradictory.isf_json = _make_successful_result().isf_json
+        assert contradictory.isf_json is not None  # the trap is armed
+        mock_pipeline_cls.return_value.run.return_value = contradictory
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output)],
+        )
+
+        assert result.exit_code == 4
+        assert not output.exists()
+
+    def test_the_timeout_reason_reaches_the_operator(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_timed_out_result()
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output)],
+        )
+
+        assert "Timed out after 61.0s" in result.output
+
+    def test_the_timeout_reason_reaches_a_json_consumer(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """No new payload key: the reason arrives in `errors`, as failures do."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_timed_out_result()
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+        )
+
+        payload = json.loads(result.stdout)
+        assert payload["success"] is False
+        assert set(payload) == {"success", "errors", "warnings"}
+        assert any("Timed out" in e for e in payload["errors"])
+
+    def test_the_help_states_the_between_stages_limit(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+    ) -> None:
+        """The caveat is the honest half of the feature; it must be visible."""
+        result = runner.invoke(main, ["extract", "--help"])
+        assert "--timeout SECONDS" in result.output
+        assert "BETWEEN pipeline stages" in result.output
+
+
+@patch("pakunoda.cli.Pipeline")
+class TestExtractProgress:
+    """Tests for the per-stage heartbeat on stderr."""
+
+    def test_progress_appears_alongside_json(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """stderr carries the heartbeat; stdout stays a parseable payload."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.side_effect = _run_reporting_progress(
+            _make_successful_result(), "discovery_wave", "btf_scan",
+        )
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+        )
+
+        assert "discovery_wave" in result.stderr
+        assert "btf_scan" in result.stderr
+        assert json.loads(result.stdout)["success"] is True
+
+    def test_the_header_appears_alongside_json(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """--json used to mean silence; it only ever meant "stdout is mine"."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+        )
+
+        assert "Volatility 3 ISF extractor" in result.stderr
+        assert json.loads(result.stdout)["success"] is True
+
+    def test_each_line_carries_its_elapsed_time(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """A user watching a 400-second run needs to see which stage is slow."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.side_effect = _run_reporting_progress(
+            _make_successful_result(), "kallsyms",
+        )
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output)],
+        )
+
+        assert "[    0.0s] kallsyms" in result.output.splitlines()
+
+    def test_quiet_suppresses_the_heartbeat(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """--quiet is absolute: the callback is not even handed over."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.side_effect = _run_reporting_progress(
+            _make_successful_result(), "discovery_wave", "btf_scan",
+        )
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(output), "--quiet"],
+        )
+
+        assert result.exit_code == 0
+        assert result.output.strip() == ""
+        assert mock_pipeline_cls.return_value.run.call_args.kwargs["progress"] is None
+
+
+@patch("pakunoda.cli.Pipeline")
+class TestQuietSilencesLogging:
+    """`--quiet` reaches the logger, not only the echoed prose."""
+
+    def test_quiet_raises_the_log_level_above_warning(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """17 logger.warning calls used to survive a flag that promised silence."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        with patch("pakunoda.cli.logging.basicConfig") as basic_config:
+            runner.invoke(
+                main, ["extract", str(dummy_dump), "-o", str(output), "--quiet"],
+            )
+
+        assert basic_config.call_args.kwargs["level"] == logging.ERROR
+
+    def test_a_plain_run_still_shows_warnings(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        with patch("pakunoda.cli.logging.basicConfig") as basic_config:
+            runner.invoke(main, ["extract", str(dummy_dump), "-o", str(output)])
+
+        assert basic_config.call_args.kwargs["level"] == logging.WARNING
+
+    def test_verbose_wins_over_quiet(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """Asking for both asked for a debug log; quiet keeps the prose off."""
+        output = tmp_path / "out.isf.json"
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        with patch("pakunoda.cli.logging.basicConfig") as basic_config:
+            runner.invoke(
+                main,
+                ["extract", str(dummy_dump), "-o", str(output), "--quiet", "-v"],
+            )
+
+        assert basic_config.call_args.kwargs["level"] == logging.DEBUG

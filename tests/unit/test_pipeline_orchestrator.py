@@ -27,9 +27,10 @@ from pakunoda.errors import (
     MemoryAccessError,
     PakunodaError,
     ParseError,
+    ScanTimeoutError,
 )
 from pakunoda.generators.isf_validator import ValidationResult
-from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline import Pipeline, PipelineResult, _RunClock
 from pakunoda.profile_selector import no_kallsyms
 
 # Imported for its side effect of being built. `ResearchTypeTable` subclasses
@@ -124,7 +125,10 @@ class TestPipelineRun:
         captured_config = []
 
         def capture_execute(
-            dump_path: Path, config: PakunodaConfig, result: PipelineResult
+            dump_path: Path,
+            config: PakunodaConfig,
+            result: PipelineResult,
+            clock: _RunClock,
         ) -> None:
             captured_config.append(config)
 
@@ -140,7 +144,10 @@ class TestPipelineRun:
         captured_config = []
 
         def capture_execute(
-            dump_path: Path, config: PakunodaConfig, result: PipelineResult
+            dump_path: Path,
+            config: PakunodaConfig,
+            result: PipelineResult,
+            clock: _RunClock,
         ) -> None:
             captured_config.append(config)
 
@@ -155,7 +162,10 @@ class TestPipelineRun:
         pipeline = Pipeline()
 
         def mock_execute(
-            dump_path: Path, config: PakunodaConfig, result: PipelineResult
+            dump_path: Path,
+            config: PakunodaConfig,
+            result: PipelineResult,
+            clock: _RunClock,
         ) -> None:
             result.success = True
             result.isf_json = {"base_types": {}}
@@ -165,6 +175,193 @@ class TestPipelineRun:
 
         assert result.success
         assert result.isf_json is not None
+
+
+# ===================================================================
+# 1b. _RunClock — the deadline and the heartbeat
+# ===================================================================
+
+
+
+class _RecordingClock(_RunClock):
+    """A `_RunClock` that remembers the order of its own events.
+
+    `_RunClock` alone can prove that a sealed clock stops refusing; only the
+    pipeline can prove that it is sealed at the right moment, and "the right
+    moment" is an ordering fact -- before the boundary that guards validation,
+    which runs after the document exists but before it is stored.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.calls: list[str] = []
+
+    def begin(self, stage: str) -> None:
+        self.calls.append(f"begin:{stage}")
+        super().begin(stage)
+
+    def seal(self) -> None:
+        self.calls.append("seal")
+        super().seal()
+
+
+def _record_clock(sink: list[_RecordingClock]) -> Any:
+    """A `_RunClock` factory that hands the constructed clock back to *sink*."""
+    def build(*args: Any, **kwargs: Any) -> _RecordingClock:
+        clock = _RecordingClock(*args, **kwargs)
+        sink.append(clock)
+        return clock
+    return build
+
+
+class TestRunClock:
+    """Test `_RunClock`, which owns both halves of a stage boundary."""
+
+    def test_no_timeout_never_fires(self) -> None:
+        """The default is off, so no elapsed time can end a run."""
+        _RunClock(None, None, PipelineResult()).begin("btf_scan")  # must not raise
+
+    def test_the_message_names_the_stage_and_the_limit(self) -> None:
+        """The operator has to be able to act on it: which stage, what limit."""
+        clock = _RunClock(5.0, None, PipelineResult())
+        clock._started -= 60.0
+        with pytest.raises(ScanTimeoutError) as excinfo:
+            clock.begin("kallsyms")
+        message = str(excinfo.value)
+        assert "kallsyms" in message
+        assert "limit 5.0s" in message
+        assert "No profile was written." in message
+
+    def test_a_live_deadline_lets_the_stage_start(self) -> None:
+        clock = _RunClock(3600.0, None, PipelineResult())
+        clock.begin("btf_scan")  # must not raise
+
+    def test_each_boundary_is_reported_with_cumulative_elapsed(self) -> None:
+        seen: list[tuple[str, float]] = []
+        clock = _RunClock(
+            None, lambda stage, elapsed: seen.append((stage, elapsed)), PipelineResult()
+        )
+        clock.begin("discovery_wave")
+        clock.begin("btf_scan")
+        assert [stage for stage, _ in seen] == ["discovery_wave", "btf_scan"]
+        assert seen[0][1] <= seen[1][1]
+
+    def test_sealing_stops_the_deadline_refusing_stages(self) -> None:
+        """Decision 3, enforced by the mechanism rather than by call placement.
+
+        `seal` is called the moment a document exists, which is *before*
+        ``result.isf_json`` is assigned -- validation runs in that window and
+        costs seconds. A deadline landing there would discard a profile the
+        run had already paid for in full, and one landing between generating a
+        document and storing it is how a half-emitted run would happen.
+        """
+        clock = _RunClock(0.0, None, PipelineResult())
+
+        with pytest.raises(ScanTimeoutError):
+            clock.begin("isf_validate")  # nothing built yet: the deadline bites
+
+        clock.seal()
+        clock.begin("isf_validate")  # a document exists: it must not
+
+    def test_a_sealed_clock_still_reports(self) -> None:
+        """Only the refusal stops. The stages after sealing are worth seeing."""
+        seen: list[str] = []
+        clock = _RunClock(0.0, lambda stage, elapsed: seen.append(stage), PipelineResult())
+        clock.seal()
+        clock.begin("isf_validate")
+        assert seen == ["isf_validate"]
+
+    def test_a_stored_profile_seals_the_clock_by_itself(self) -> None:
+        """Backstop for the legs that assign ``isf_json`` without calling seal.
+
+        `_try_vmcoreinfo_types` and `_try_ws8_recovery` emit from inside
+        themselves, where `_execute` cannot reach. Nothing follows them today;
+        this is what keeps that true if something ever does.
+        """
+        result = PipelineResult()
+        clock = _RunClock(0.0, None, result)
+
+        with pytest.raises(ScanTimeoutError):
+            clock.begin("ws8_structural_recovery")
+
+        result.isf_json = {"base_types": {}}
+        clock.begin("ws8_structural_recovery")  # must not raise
+
+    def test_a_refused_stage_is_not_reported(self) -> None:
+        """The heartbeat says a stage started; a refused stage never did."""
+        seen: list[str] = []
+        clock = _RunClock(0.0, lambda stage, elapsed: seen.append(stage), PipelineResult())
+        with pytest.raises(ScanTimeoutError):
+            clock.begin("btf_scan")
+        assert seen == []
+
+
+class TestPipelineTimeout:
+    """Test how `Pipeline.run` degrades a deadline that fires."""
+
+    @staticmethod
+    def _run(timeout: float | None) -> PipelineResult:
+        """Run the pipeline over a mocked dump with *timeout* in force."""
+        pipeline = Pipeline()
+        with patch("pakunoda.pipeline.MemoryDump", return_value=_mock_dump_context()):
+            return pipeline.run(
+                Path("/fake/dump.raw"),
+                PakunodaConfig(scan_timeout_seconds=timeout),
+            )
+
+    def test_a_fired_deadline_is_recorded_not_raised(self) -> None:
+        """Degradation only, matching the sibling arms in `TestPipelineRun`.
+
+        Patched at `_execute` rather than run for real, so this stays about
+        what `run` does with the exception and not about which boundary
+        `_execute` happens to reach first.
+        """
+        pipeline = Pipeline()
+        with patch.object(
+            pipeline, "_execute", side_effect=ScanTimeoutError("Timed out after 1.0s")
+        ):
+            result = pipeline.run(Path("/fake/dump.raw"))
+        assert result.timed_out is True
+        assert any("Timed out after" in e for e in result.errors)
+        assert "total" in result.timings
+
+    def test_a_timed_out_run_carries_no_profile(self) -> None:
+        """The property the CLI's no-write guard is the second half of."""
+        result = self._run(0.0)
+        # Both halves asserted together: "no profile" is trivially true of a
+        # run that failed for some other reason, so the claim only means
+        # anything paired with the fact that this run stopped on the deadline.
+        assert result.timed_out is True
+        assert result.isf_json is None
+        assert result.success is False
+
+    def test_run_hands_the_progress_callback_to_the_clock(self) -> None:
+        """The seam neither half of the heartbeat's other tests can reach.
+
+        `TestRunClock` proves a clock calls the callback it was built with, and
+        the CLI tests prove `_echo_progress` formats what it is handed -- but
+        those run against a mocked `Pipeline` whose stand-in invokes the
+        callback itself. Nothing between them touches the one line in `run`
+        that passes `progress` on, so replacing it with ``None`` -- which kills
+        the heartbeat for every real run of the tool -- used to leave the whole
+        suite green.
+        """
+        seen: list[str] = []
+        pipeline = Pipeline()
+        with patch("pakunoda.pipeline.MemoryDump", return_value=_mock_dump_context()):
+            pipeline.run(
+                Path("/fake/dump.raw"),
+                PakunodaConfig(),
+                progress=lambda stage, elapsed: seen.append(stage),
+            )
+        assert "viability" in seen
+
+    def test_the_default_config_never_times_out(self) -> None:
+        """Nothing times out unless --timeout asked for it."""
+        result = self._run(None)
+        assert result.timed_out is False
+        assert not any("Timed out" in e for e in result.errors)
+
 
 
 # ===================================================================
@@ -602,6 +799,56 @@ class TestExecuteWiring:
         assert "kallsyms" in result.timings
         assert "isf_generate" in result.timings
 
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_the_btf_leg_seals_the_clock_before_it_validates(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """The document exists after generation; the deadline must stop there.
+
+        Validation runs between generating the document and storing it. A
+        deadline landing in that window would discard a profile the run had
+        already paid for in full, so `_execute` seals the clock the moment
+        `ISFGenerator.generate` returns.
+        """
+        MockDump.return_value = _mock_dump_context()
+        MockBannerScanner.return_value.scan.return_value = [
+            _banner_result(arch_hint="x86_64")
+        ]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = [_btf_result()]
+        MockBTFParser.return_value.parse.return_value = _mock_type_table()
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [_kallsyms_result()]
+        MockISFGenerator.return_value.generate.return_value = _mock_type_store()
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        clocks: list[_RecordingClock] = []
+        with patch("pakunoda.pipeline._RunClock", _record_clock(clocks)):
+            result = Pipeline().run(
+                Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")
+            )
+
+        assert result.isf_json is not None
+        calls = clocks[0].calls
+        assert "seal" in calls
+        assert "begin:isf_validate" in calls
+        assert calls.index("seal") < calls.index("begin:isf_validate")
+
     @patch("pakunoda.pipeline.no_btf_fallback")
     @patch("pakunoda.pipeline.BTFScanner")
     @patch("pakunoda.pipeline.DTBScanner")
@@ -892,7 +1139,11 @@ class TestExecuteWiring:
         MockBannerScanner.return_value.scan.return_value = [_banner_result()]
         MockDTBScanner.return_value.can_run.return_value = False
 
-        with patch("pakunoda.pipeline.no_btf_fallback") as MockFallback:
+        clocks: list[_RecordingClock] = []
+        with (
+            patch("pakunoda.pipeline.no_btf_fallback") as MockFallback,
+            patch("pakunoda.pipeline._RunClock", _record_clock(clocks)),
+        ):
             MockFallback.return_value = {"base_types": {}, "user_types": {}}
             pipeline = Pipeline()
             result = pipeline.run(
@@ -903,6 +1154,11 @@ class TestExecuteWiring:
         # BTF scanner should not be called
         MockBTFScanner.return_value.scan.assert_not_called()
         assert result.success
+        # The donor leg's own seal, for the same reason the BTF leg has one:
+        # `no_btf_fallback` returns a complete profile and validation runs
+        # after it, before the profile is stored.
+        calls = clocks[0].calls
+        assert calls.index("seal") < calls.index("begin:isf_validate")
 
     @patch("pakunoda.pipeline.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")

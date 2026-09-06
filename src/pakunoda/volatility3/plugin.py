@@ -128,8 +128,15 @@ class _BooleanFlag:
 #: that the tool's own CLI does not offer.
 #:
 #: The sizing and limit fields (``min_btf_size_bytes``, ``kallsyms_num_syms_max``,
-#: ``token_table_max_size``, ``scan_timeout_seconds``, ...) are absent for the
-#: same reason: they are tuning constants the CLI keeps out of the user's hands.
+#: ``token_table_max_size``, ...) are absent for the same reason: they are
+#: tuning constants the CLI keeps out of the user's hands.
+#:
+#: ``scan_timeout_seconds`` used to be listed here too, and no longer belongs:
+#: `cli.py` exposes it as ``--timeout``. It stays absent from this table anyway
+#: because this table is boolean switches and a timeout takes a number -- but
+#: also on purpose. It defaults to off, and a deadline is a decision about how
+#: long *this* invocation may run, which the host application making the call
+#: is better placed to make than a plugin option is.
 _BOOLEAN_FLAGS: tuple[_BooleanFlag, ...] = (
     _BooleanFlag(
         name="no_btf",

@@ -12,8 +12,25 @@ class PakunodaConfig:
     # Architecture: "auto", "x86_64", or "aarch64"
     arch: str = "auto"
 
-    # Maximum wall-clock seconds for the full scan pipeline
-    scan_timeout_seconds: float = 300.0
+    # Wall-clock ceiling for one pipeline run, or None for no ceiling.
+    #
+    # Off by default, and that is a decision rather than an oversight. The
+    # field carried 300.0 for as long as nothing read it; the first run that
+    # honoured it would have failed centos-7 (400.5 s) and come within 90 s of
+    # ubuntu-18.04 (212.7 s), both of which are known-good. A default that
+    # kills a legitimate run is worse than the hang it replaces.
+    #
+    # Pakunoda also runs inside Volatility 3's own process (see
+    # volatility3/plugin.py and volatility3/automagic.py), where a hard default
+    # would abandon a legitimate long analysis from inside a host application
+    # that exposes no way to raise it. Automation that wants a bound already
+    # has one imposed from outside: experiments/ground_truth_harness.py wraps
+    # each extraction in a 5400 s subprocess timeout.
+    #
+    # Set it with `pakunoda extract --timeout SECONDS`. The deadline is
+    # observed between pipeline stages, so it bounds when a run stops, not how
+    # long any single stage may take -- see `pipeline._RunClock`.
+    scan_timeout_seconds: float | None = None
 
     # Cap on number of candidate offsets returned per scanner
     max_scan_results_per_scanner: int = 1024

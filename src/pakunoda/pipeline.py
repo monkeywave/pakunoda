@@ -17,13 +17,14 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
     from pakunoda.arch.evidence import ArchClaim, ArchVerdict
 
@@ -85,6 +86,7 @@ from pakunoda.errors import (
     OutOfBoundsError,
     PakunodaError,
     ParseError,
+    ScanTimeoutError,
     UnusableDumpError,
 )
 from pakunoda.generators.isf_generator import ISFGenerator
@@ -411,6 +413,15 @@ class PipelineResult:
     #: finding about the image, and putting it in the machine-readable artifact
     #: would let a consumer score it as one.
     research_leg_untried: bool = False
+    #: The run passed the ``--timeout`` deadline at a stage boundary and was
+    #: abandoned there. The reason is also in `errors`; this flag exists so the
+    #: CLI can pick an exit code and refuse to write a profile without
+    #: string-matching that prose.
+    #:
+    #: Deliberately absent from every ``--json`` payload, for the same reason
+    #: `research_leg_untried` is: the exit code already records the failure,
+    #: and the ground-truth artifact compares the payload key set.
+    timed_out: bool = False
 
 
 #: ``PipelineResult.metadata`` key holding the architecture cascade's verdict:
@@ -1158,6 +1169,112 @@ def _arch_verdict_block(
     }
 
 
+#: Called once per stage boundary with the stage about to start and the seconds
+#: the run has spent so far. Formatting belongs to the caller: the pipeline
+#: reports the fact, `cli._echo_progress` decides how it looks.
+#:
+#: Named `StageProgress`, NOT `ProgressCallback`. Volatility 3 defines its own
+#: `ProgressCallback` in `framework.constants` -- and it is
+#: ``Callable[[float, str], None]``, the arguments the other way round. The
+#: Vol3 automagic adapter in this package already imports that one, so two
+#: reversed callables under one name in one package is a swap that would read
+#: plausibly at both ends. Different name, no trap.
+StageProgress = Callable[[str, float], None]
+
+
+class _RunClock:
+    """The two things every stage boundary owes: a deadline check and a heartbeat.
+
+    Both happen at the same instant -- immediately before a stage starts -- so
+    they live in one object and one call, rather than in two families of
+    scattered inline code. `Pipeline._execute` announces each boundary with
+    `begin`; nothing else calls it.
+
+    **The deadline is observed between stages, not inside them.** A single long
+    stage overruns it by however long that stage takes: a kallsyms scan can run
+    for minutes in one call, so a run given ``--timeout 60`` can stop at 400 s.
+    This is a bound on when a run gives up, not a hard kill. The in-stage checks
+    that would tighten it belong in `scanners.base.Scanner.scan` -- one line
+    covering all six scanners -- and in the kallsyms scanner's slow-path window
+    loop, which are the places with sub-second granularity for free.
+
+    The mechanism is a monotonic deadline and deliberately not `signal.alarm`.
+    `SIGALRM` installs a process-global handler, which is unacceptable here
+    because Pakunoda runs inside Volatility 3's process. `signal.signal` also
+    raises `ValueError` off the main thread and nothing guarantees a host
+    application calls a plugin on it. And CPython defers signal handlers to
+    bytecode boundaries anyway, so an alarm cannot interrupt an in-flight
+    ``mmap.find`` any better than this can. Do not "improve" this into a signal.
+
+    The clock holds the run's `PipelineResult` so that the one rule a deadline
+    must never break is enforced by the mechanism rather than by convention:
+    once a profile exists, `begin` stops refusing stages. See `seal`.
+
+    Known duplication, deliberately left: 18 of the stage names passed to
+    `begin` also appear as `result.timings` keys written by a hand-rolled
+    ``t0 = time.monotonic()`` pair, so those names are spelled twice with
+    nothing linking them. Folding both into a ``stage()`` context manager is
+    the right next step and is a task of its own -- 14 of those writes live in
+    helper methods reachable from more than one leg, four of them writing on
+    two or three separate exit paths, and two of the spans in `_execute` are
+    115 and 150 lines. Doing it here would have re-indented the hottest path in
+    the tool for a readability gain, in a change whose whole point was to be
+    behaviourally inert.
+    """
+
+    def __init__(
+        self,
+        timeout_seconds: float | None,
+        report: StageProgress | None,
+        result: PipelineResult,
+    ) -> None:
+        self._started = time.monotonic()
+        self._timeout = timeout_seconds
+        self._report = report
+        self._result = result
+        self._sealed = False
+
+    def seal(self) -> None:
+        """Stop refusing stages: this run has built a document.
+
+        Called the moment a profile exists, which is *earlier* than the moment
+        `PipelineResult.isf_json` is assigned -- validation runs in between and
+        costs 1.6-2.7 s on the donor legs. A deadline landing in that window
+        would throw away a profile the run had already paid for in full, and
+        one landing between generating a document and storing it is how a
+        half-emitted run would happen at all.
+
+        A sealed clock still reports. The heartbeat is about visibility, and
+        the stages after this point are the ones a watcher most wants to see
+        reached; only the refusal stops.
+        """
+        self._sealed = True
+
+    def begin(self, stage: str) -> None:
+        """Announce *stage*, and refuse to start it past the deadline.
+
+        Raises `ScanTimeoutError` rather than returning a verdict, so a caller
+        cannot forget to act on it. A sealed clock never refuses -- see `seal`.
+        """
+        if self._result.isf_json is not None:
+            # Backstop for the emitting legs `_execute` cannot see into
+            # (`_try_vmcoreinfo_types`, `_try_ws8_recovery`), which assign
+            # `isf_json` internally without calling `seal`. Nothing follows
+            # them today, so this is insurance against a future edit rather
+            # than a live path.
+            self._sealed = True
+        elapsed = time.monotonic() - self._started
+        if not self._sealed and self._timeout is not None and elapsed >= self._timeout:
+            raise ScanTimeoutError(
+                f"Timed out after {elapsed:.1f}s (limit {self._timeout:.1f}s), "
+                f"before stage '{stage}'. The deadline is checked between "
+                f"stages, so the overrun is the length of the stage that ran "
+                f"last. No profile was written."
+            )
+        if self._report is not None:
+            self._report(stage, elapsed)
+
+
 class Pipeline:
     """Sequential extraction pipeline: scan -> parse -> generate."""
 
@@ -1165,8 +1282,14 @@ class Pipeline:
         self,
         dump_path: Path,
         config: PakunodaConfig | None = None,
+        progress: StageProgress | None = None,
     ) -> PipelineResult:
-        """Run the full extraction pipeline."""
+        """Run the full extraction pipeline.
+
+        *progress* is called once per stage boundary; see `StageProgress`.
+        The deadline comes from ``config.scan_timeout_seconds``, which is
+        ``None`` -- no limit -- unless the caller asked for one.
+        """
         if config is None:
             config = PakunodaConfig()
 
@@ -1174,7 +1297,19 @@ class Pipeline:
         total_start = time.monotonic()
 
         try:
-            self._execute(dump_path, config, result)
+            self._execute(
+                dump_path,
+                config,
+                result,
+                _RunClock(config.scan_timeout_seconds, progress, result),
+            )
+        except ScanTimeoutError as e:
+            # Ahead of the `PakunodaError` arm below only to set the flag; the
+            # degradation is identical, and deliberately so. A timed-out run is
+            # a partial result with its reason recorded, not a crash.
+            result.timed_out = True
+            result.errors.append(str(e))
+            logger.error("Pipeline timed out: %s", e)
         except MemoryAccessError as e:
             result.errors.append(f"Fatal: {e}")
             logger.error("Pipeline aborted: %s", e)
@@ -1193,8 +1328,15 @@ class Pipeline:
         dump_path: Path,
         config: PakunodaConfig,
         result: PipelineResult,
+        clock: _RunClock,
     ) -> None:
-        """Internal pipeline execution."""
+        """Internal pipeline execution.
+
+        Every stage is preceded by ``clock.begin(name)``, which is both the
+        heartbeat and the deadline check. See `_RunClock` for what that does
+        and does not guarantee, including why a boundary reached after a
+        profile exists is a no-op rather than a hazard.
+        """
 
         # Step 0: Reject an unknown --arch before any I/O. It is a statement
         # about the request, not about the file, so it should not queue behind
@@ -1218,12 +1360,17 @@ class Pipeline:
             # milliseconds; only a dump that is one repeated page reads to the
             # end, and there the full pass is the whole point.
             if not config.skip_viability_check:
+                # A boundary here and not only at Step 2: the pre-flight is
+                # untimed and, on the one-repeated-page dump it exists to catch,
+                # it is a full pass over the file.
+                clock.begin("viability")
                 result.viability = assess_dump_viability(dump)
                 if not result.viability.is_viable:
                     assert result.viability.reason is not None
                     raise UnusableDumpError(result.viability.reason)
 
             # Step 2: Discovery wave — banner + DTB + arch detection
+            clock.begin("discovery_wave")
             t0 = time.monotonic()
             arch = self._discovery_wave(dump, config, result)
             result.timings["discovery_wave"] = time.monotonic() - t0
@@ -1234,6 +1381,7 @@ class Pipeline:
             if config.is_research_active("pointer_oracle") and arch is not None:
                 from pakunoda.research.structural.pointer_oracle import PointerOracle
 
+                clock.begin("research_accelerate")
                 t0 = time.monotonic()
                 accel_context = ResearchContext(
                     dump=dump,
@@ -1264,6 +1412,7 @@ class Pipeline:
             ]
             btf_results: list[ScanResult] = []
             if not config.skip_btf:
+                clock.begin("btf_scan")
                 t0 = time.monotonic()
                 btf_scanner = BTFScanner(
                     banner_phys_hints=banner_hints,
@@ -1295,6 +1444,11 @@ class Pipeline:
                 # cost -- it removes the second scan the two legs used to run
                 # back to back, which also re-printed every de-shift warning.
                 ks_reports: list[DeshiftReport] = []
+                # Named for what an operator sees, not for which leg reached
+                # it: the BTF leg's Step 5 boundary is called "kallsyms" too,
+                # and the two legs are mutually exclusive, so one name cannot
+                # appear twice in a run.
+                clock.begin("kallsyms")
                 syms, kaslr_shift = _scan_live_kallsyms(
                     dump, arch, config, result, report_sink=ks_reports
                 )
@@ -1322,6 +1476,7 @@ class Pipeline:
                         )
                         is None
                     ):
+                        clock.begin("hardware_anchor")
                         self._carve_hardware_anchor(dump, arch, result)
 
                     # Ladder B rung 3: carve __ksymtab exports (survives
@@ -1331,6 +1486,7 @@ class Pipeline:
                     # enriched table. Cost-gated: a satisfied kallsyms table skips
                     # it. `kaslr_shift` de-shifts carved runtime VAs into the
                     # link frame the shared table is kept in.
+                    clock.begin("ksymtab")
                     self._merge_ksymtab(
                         result, dump, arch, config, syms, kaslr_shift
                     )
@@ -1341,6 +1497,7 @@ class Pipeline:
                     # just enriched; consumes the ksymtab abs64 self-derived
                     # delta when one exists, locates-only otherwise (the
                     # page-table tier supplies a delta later).
+                    clock.begin("tracepoints")
                     self._merge_tracepoints(
                         result, dump, arch, config, syms, kaslr_shift
                     )
@@ -1350,6 +1507,7 @@ class Pipeline:
                 # offsets, synthesize the profile from the kernel's own layout
                 # before reaching for a donor. Declines cleanly to the donor
                 # path below on any miss.
+                clock.begin("vmcoreinfo_types")
                 if self._try_vmcoreinfo_types(
                     dump, arch, config, result, syms, kaslr_shift
                 ):
@@ -1363,14 +1521,19 @@ class Pipeline:
                 # none), so the carve is held off by
                 # `_BUG_TABLE_FINGERPRINT_HAS_CONSUMER` until one can.
                 if arch is not None:
+                    clock.begin("bug_table")
                     self._carve_bug_table(result, dump, arch, config)
 
+                clock.begin("donor_fallback")
                 isf_json = no_btf_fallback(
                     dump, arch, config, result,
                     kallsyms_sink=ks_reports,
                     prescanned_kallsyms=(syms, kaslr_shift),
                 )
                 if isf_json is not None:
+                    # The profile is built. Nothing from here on may be
+                    # refused for time: see `_RunClock.seal`.
+                    clock.seal()
                     # Stamp before validating, so the dict that gets checked is
                     # byte-for-byte the dict that gets emitted.
                     stamp_selected_donor_provenance(result, isf_json)
@@ -1393,6 +1556,7 @@ class Pipeline:
                     # Note `experiments/tier1_results/pub/timing.json` and the
                     # paper's fallback timings predate this stage and need
                     # regenerating before they are quoted again.
+                    clock.begin("isf_validate")
                     self._record_validation(result, isf_json)
                     result.isf_json = isf_json
                     result.success = True
@@ -1401,6 +1565,11 @@ class Pipeline:
                 # means the scan above ran and found nothing, which is a
                 # different fact from "nobody has scanned" and must not be
                 # answered by re-running the most expensive step in the run.
+                # Named the same on both legs for the same reason `kallsyms`
+                # is: `isf_validate` and this one each appear at two call
+                # sites, on branches that cannot both run, so one name still
+                # means one stage in any given run.
+                clock.begin("ws8_structural_recovery")
                 if self._try_ws8_recovery(
                     dump, arch, config, result, kallsyms_sink=ks_reports,
                 ):
@@ -1417,6 +1586,7 @@ class Pipeline:
                 return
 
             # Step 4: Parse BTF — try candidates in confidence order
+            clock.begin("btf_parse")
             t0 = time.monotonic()
             btf_table = None
             endianness = arch.endianness if arch else Endianness.LITTLE
@@ -1464,6 +1634,7 @@ class Pipeline:
                     from pakunoda.research.runner import run_research
 
                     logger.info("BTF parse failed; attempting Mode C structural analysis")
+                    clock.begin("research_mode_c")
                     t0_mc = time.monotonic()
                     mode_c_context = ResearchContext(
                         dump=dump,
@@ -1502,6 +1673,7 @@ class Pipeline:
                     # emit a symbol-less profile, which is what the no-BTF
                     # branch used to do. Treated the same way for the same
                     # reason; it just has to pay for the scan itself.
+                    clock.begin("ws8_structural_recovery")
                     if self._try_ws8_recovery(dump, arch, config, result):
                         return
                     result.errors.append(
@@ -1510,6 +1682,7 @@ class Pipeline:
                     return
 
             # Step 5: Scan for kallsyms
+            clock.begin("kallsyms")
             # Pass banner locations per unique kernel version so the scanner
             # searches near the actual kernel load address, which may be
             # outside the default [16MB, 1GB] region.
@@ -1678,6 +1851,7 @@ class Pipeline:
             # not symbols. See `_merge_vmcoreinfo`'s docstring for the
             # measured collapse that gating it caused. Roadmap R34.
             if arch is not None:
+                clock.begin("vmcoreinfo")
                 self._merge_vmcoreinfo(
                     result, dump, arch, config, symbols, aliases=aliased
                 )
@@ -1686,6 +1860,7 @@ class Pipeline:
             # On ARM64 or when stale banners are in page cache, the
             # highest-confidence banner may be >128 MB from .rodata
             # anchors. If a closer candidate exists, switch to it.
+            clock.begin("banner_revalidate")
             self._revalidate_banner_proximity(
                 result, btf_results, kallsyms_results
             )
@@ -1709,6 +1884,7 @@ class Pipeline:
                         research_context.prior_research[r.algorithm_name] = []
                     research_context.prior_research[r.algorithm_name].append(r)
 
+                clock.begin("research")
                 t0 = time.monotonic()
                 from pakunoda.research.runner import run_research
                 research_results = run_research(research_context)
@@ -1746,6 +1922,7 @@ class Pipeline:
             if arch is not None and (
                 not init_task_known or config.verify_data_symbol_recovery
             ):
+                clock.begin("init_task_synthesis")
                 t0 = time.monotonic()
                 init_task_result = synthesize_init_task_va(
                     dump, arch, kaslr_shift, symbols,
@@ -1810,6 +1987,7 @@ class Pipeline:
                 needed = _symbols_needing_recovery(symbols, aliased)
                 if needed or config.verify_data_symbol_recovery:
                     assert arch is not None  # guaranteed by init_task gate
+                    clock.begin("data_symbol_synthesis")
                     t0 = time.monotonic()
                     # Snapshotted here, beside `needed` and above everything
                     # that can write to `symbols`, so "before the merge" is a
@@ -2006,6 +2184,7 @@ class Pipeline:
             # The cost gate still reads *symbols* as everything above left it,
             # so a dump with no remaining gap skips the full-dump scan.
             if arch is not None:
+                clock.begin("system_map")
                 self._merge_page_cache_system_map(
                     result, dump, arch, config, symbols
                 )
@@ -2033,11 +2212,13 @@ class Pipeline:
             # Step 5.9: Check the assembled table against the layout each
             # symbol's own class implies, and drop what it convicts.
             assert arch is not None
+            clock.begin("layout_anomalies")
             symbols = self._check_and_omit_layout_anomalies(
                 result, dump, arch, symbols, classes=symbol_classes,
             )
 
             # Step 6: Generate ISF (arch guaranteed non-None by _discovery_wave)
+            clock.begin("isf_generate")
             t0 = time.monotonic()
             assert btf_table is not None
             generator = ISFGenerator(
@@ -2048,10 +2229,12 @@ class Pipeline:
                 kernel_release=result.kernel_version,
             )
             type_store = generator.generate()
+            clock.seal()
             result.type_store = type_store
             result.timings["isf_generate"] = time.monotonic() - t0
 
             # Step 7: Validate
+            clock.begin("isf_validate")
             isf_dict = type_store.to_isf_dict()
             stamp_reconstructed_provenance(isf_dict)
             self._record_validation(result, isf_dict)

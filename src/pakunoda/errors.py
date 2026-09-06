@@ -25,6 +25,28 @@ class NoMatchFoundError(ScanError):
     """No matching artifact found by scanner."""
 
 
+class ScanTimeoutError(ScanError):
+    """The run reached a stage boundary after its deadline had passed.
+
+    Raised only by `pipeline._RunClock`, and only *before* a stage starts --
+    never after `PipelineResult.isf_json` has been assigned. That ordering is
+    the guarantee that an abandoned run leaves no half-built profile behind:
+    the CLI writes a file only for a run that finished generating one.
+
+    A `ScanError` rather than a `MemoryAccessError` because the disposition is
+    the recoverable one. `Pipeline.run` degrades it into `result.errors`, still
+    records ``timings["total"]``, and returns the partial result, so a library
+    caller can read which stages completed before the deadline.
+
+    The CLI does not print that timing block on this path -- its ``--json``
+    payload for a run that produced nothing is ``{success, errors, warnings}``,
+    and adding a key there would change a machine contract the ground-truth
+    artifact compares. What the operator gets instead is the message below,
+    which names the stage that was refused, and the per-stage heartbeat on
+    stderr that ran up to it.
+    """
+
+
 # --- Parse errors (recoverable: skip corrupted data, degrade) ---
 
 class ParseError(PakunodaError):

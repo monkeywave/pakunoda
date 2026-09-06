@@ -225,6 +225,37 @@ _EXIT_NO_PROFILE = 2
 #: apart without parsing stderr.
 _EXIT_UNUSABLE_PROFILE = 3
 
+#: `extract` was abandoned at a stage boundary because ``--timeout`` had
+#: passed. Distinct from `_EXIT_NO_PROFILE` because "we ran out of time" and
+#: "this image carries no recoverable metadata" call for opposite next steps:
+#: raise the limit and re-run, versus stop trying. Nothing is written on this
+#: path -- see the guard in `extract`.
+#:
+#: NOT `experiments/ground_truth_harness.py`'s ``TIMEOUT_EXIT_CODE = 124``,
+#: which is the shell convention for a child a *parent* killed. The two record
+#: different events -- a run that stopped itself against a limit it was given,
+#: versus a run that was cut off from outside -- and a harness that saw only
+#: 124 could not tell them apart. Nothing in `experiments/` reads 4 yet: it
+#: cannot occur there, because the gate never passes ``--timeout`` and the
+#: default is off.
+_EXIT_TIMEOUT = 4
+
+
+def _echo_progress(stage: str, elapsed: float) -> None:
+    """One heartbeat line per pipeline stage, on stderr.
+
+    `click.echo` and not `logging`: this is not diagnostics, so it must not
+    depend on ``-v``/``-d``, and it must not reach the `caplog` fixtures that
+    assert an empty log elsewhere in the suite. stderr and not stdout because
+    the ``--json`` payload owns stdout; the two streams are what let a run be
+    watched and parsed at the same time.
+
+    The elapsed figure is cumulative, so a stage's own cost is the gap to the
+    next line -- and a run that hangs leaves the name of the stage it hung in
+    as its last line, which is the whole point.
+    """
+    click.echo(f"[{elapsed:7.1f}s] {stage}", err=True)
+
 
 def _write_isf(isf: dict[str, object], output: Path, indent: int) -> Path:
     """Write the profile and return the absolute path to it.
@@ -307,16 +338,30 @@ def _echo_unusable_profile(loadability: Vol3Loadability, final_path: Path) -> No
     click.echo(f"  Written anyway for inspection: {final_path}", err=True)
 
 
-def _setup_logging(verbose: bool, debug: bool = False) -> None:
-    if debug:
+def _setup_logging(verbose: bool, debug: bool = False, quiet: bool = False) -> None:
+    """Point the root logger at stderr at the level the flags asked for.
+
+    ``--quiet`` is honoured here and not only in the ``click.echo`` calls.
+    Until it was threaded through, a flag documented as "suppress all output
+    except errors" still let every `logger.warning` in the pipeline onto
+    stderr, because this function was never told about it. Explicit precedence:
+    an operator who asks for both ``-q`` and ``-v`` asked for a debug log, so
+    verbosity wins and quiet applies only to the echoed prose.
+    """
+    # Only ``--debug`` changes the format; the level is what the other flags
+    # move. Spelling the shared format once keeps the three plain branches from
+    # drifting apart for no reason.
+    if debug or verbose:
         level = logging.DEBUG
-        fmt = "%(asctime)s %(name)s [%(levelname)s] %(message)s"
-    elif verbose:
-        level = logging.DEBUG
-        fmt = "%(name)s: %(message)s"
+    elif quiet:
+        level = logging.ERROR
     else:
         level = logging.WARNING
-        fmt = "%(name)s: %(message)s"
+    fmt = (
+        "%(asctime)s %(name)s [%(levelname)s] %(message)s"
+        if debug
+        else "%(name)s: %(message)s"
+    )
     logging.basicConfig(
         level=level,
         format=fmt,
@@ -382,6 +427,20 @@ def main() -> None:
               help="Debug mode: timestamped step-by-step diagnostics")
 @click.option("-q", "--quiet", is_flag=True, help="Suppress all output except errors")
 @click.option(
+    "--timeout",
+    "timeout_seconds",
+    type=click.FloatRange(min=0),
+    default=None,
+    metavar="SECONDS",
+    help=(
+        "Give up after SECONDS and exit 4, writing no profile. Off by "
+        "default. The deadline is checked BETWEEN pipeline stages, so a "
+        "single long stage overruns it by its own length -- a kallsyms scan "
+        "can run for minutes in one call. It bounds when a run stops, not "
+        "how long any one stage may take."
+    ),
+)
+@click.option(
     "--research",
     "research_algorithms",
     is_flag=False,
@@ -435,14 +494,20 @@ def extract(
     verbose: bool,
     debug: bool,
     quiet: bool,
+    timeout_seconds: float | None,
     research_algorithms: frozenset[str],
     research_list: bool,
     skip_btf: bool,
     allow_unvalidated_profile: bool,
     skip_viability_check: bool,
 ) -> None:
-    """Generate Volatility 3 ISF JSON from a raw memory dump."""
-    _setup_logging(verbose, debug=debug)
+    """Generate Volatility 3 ISF JSON from a raw memory dump.
+
+    Exit status: 0 on a loadable profile, 2 when no profile was produced,
+    3 when one was written that Volatility 3 cannot load, 4 when --timeout
+    passed (nothing is written on that path).
+    """
+    _setup_logging(verbose, debug=debug, quiet=quiet)
 
     if research_list:
         from pakunoda.research.registry import (
@@ -463,10 +528,17 @@ def extract(
         arch=arch, research_algorithms=research_algorithms, skip_btf=skip_btf,
         allow_unvalidated_profile=allow_unvalidated_profile,
         skip_viability_check=skip_viability_check,
+        scan_timeout_seconds=timeout_seconds,
     )
     pipeline = Pipeline()
 
-    if not quiet and not json_output:
+    # ``json_output`` is deliberately NOT part of this guard any more. It
+    # conflated "do not corrupt the payload" with "be silent", and the two are
+    # different: the payload owns stdout, every line here goes to stderr, and
+    # the real consumer proves they cannot collide -- the ground-truth harness
+    # captures the two streams into separate pipes and parses stdout only.
+    # ``--quiet`` remains the one flag that means silence.
+    if not quiet:
         click.echo(
             f"pakunoda v{__version__} — Volatility 3 ISF extractor",
             err=True,
@@ -476,17 +548,27 @@ def extract(
         if research_algorithms:
             click.echo(f"Research: {', '.join(sorted(research_algorithms))}", err=True)
 
-    result = pipeline.run(dump, config)
+    result = pipeline.run(dump, config, progress=None if quiet else _echo_progress)
 
-    # Two questions, answered separately, because they have different answers on
-    # the structural leg: "did the pipeline produce an ISF?" (`isf_json`) and
-    # "can Volatility load it?" (`result.loadability`). Gating the *write* on the
-    # first and the *exit status* on the second is the whole change: the
-    # unusable profile still lands on disk for the ablation to measure, and the
-    # run still reports the failure the user asked for.
-    if result.isf_json is None:
+    # The two ways a run reaches no usable output, reported identically and
+    # exited differently. `timed_out` is tested first, and independently of
+    # `isf_json`, because it must hold for a `PipelineResult` this CLI did not
+    # build: a test double or a third-party driver -- the same threat model
+    # `_blocking_verdict` and `PipelineResult.loadability` name -- can hand back
+    # a result that claims both. `Pipeline` never produces that shape (see
+    # `_RunClock.begin`), but a front end that writes a profile because it
+    # trusted an invariant it does not own is how a truncated ISF that
+    # Volatility silently half-loads reaches disk.
+    #
+    # Everything below this point is the loadability question, which is
+    # separate: "did the pipeline produce an ISF?" (`isf_json`) and "can
+    # Volatility load it?" (`result.loadability`) have different answers on the
+    # structural leg. The write is gated on the first and the exit status on
+    # the second, so the unusable profile still lands on disk for the ablation
+    # to measure while the run still reports the failure.
+    if result.timed_out or result.isf_json is None:
         _echo_extraction_failure(result, arch=arch, json_output=json_output, quiet=quiet)
-        sys.exit(_EXIT_NO_PROFILE)
+        sys.exit(_EXIT_TIMEOUT if result.timed_out else _EXIT_NO_PROFILE)
 
     final_path = _write_isf(result.isf_json, output, config.output_indent)
     blocker = _blocking_verdict(result.loadability)
