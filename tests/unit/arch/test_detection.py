@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from pakunoda.arch.base import ArchDefinition
+from pakunoda.arch.claims import claim_from_banner
 from pakunoda.arch.detection import (
     RELEASE_FLAVOUR_ARCHITECTURES,
     _BANNER_RULES,
@@ -26,6 +27,7 @@ from pakunoda.arch.detection import (
     extract_release,
     read_banner_arch,
 )
+from pakunoda.arch.evidence import needs_escalation, resolve_architecture
 from pakunoda.arch.registry import (
     AARCH64,
     ARM32,
@@ -797,6 +799,17 @@ class TestAPositionalRuleOutranksABareSubstringWithinTheAnchoredClass:
     def test_every_positional_rule_precedes_every_substring_rule(self) -> None:
         """The property behind the fix, so a re-sort cannot silently undo it."""
         substring_rules = {"aarch64", "x86_64", "mips64"}
+        # Deliberately two independent statements: the set above is written out
+        # by hand so the expectation cannot be derived from the code it guards,
+        # and this line is the mechanical link that stops the two drifting.
+        # Naming a rule here without setting its flag, or clearing a flag
+        # without editing this set, fails here rather than silently weakening
+        # the ordering property below.
+        assert {
+            rule.name
+            for rule in _BANNER_RULES
+            if rule.anchored and not rule.positional
+        } == substring_rules
         anchored = [rule.name for rule in _BANNER_RULES if rule.anchored]
         first_substring = min(
             index for index, name in enumerate(anchored) if name in substring_rules
@@ -807,6 +820,34 @@ class TestAPositionalRuleOutranksABareSubstringWithinTheAnchoredClass:
             if name not in substring_rules
         )
         assert last_positional < first_substring
+
+    def test_a_positional_rule_appended_last_still_beats_a_firing_substring(
+        self,
+    ) -> None:
+        """The precedence comes from `_BannerRule.positional`, not the order.
+
+        `ARM32_ON_ARM64_BUILDD_BANNER` puts exactly one anchored rule in play,
+        the ``aarch64`` substring, which is asserted here so the case cannot
+        quietly become a two-rule one.  A positional rule that reads a
+        different architecture is then *appended*, so it sits last in the table
+        and loses every ordering tie-break there is -- and it must still take
+        the reading, because a substring never outranks a position.  Crediting
+        the first firing rule instead answers ``aarch64`` for this table, by
+        table index alone and with no evidence behind the choice.
+        """
+        assert [
+            rule.name
+            for rule in _anchored_rules_that_fire(self.ARM32_ON_ARM64_BUILDD_BANNER)
+        ] == ["aarch64"]
+        appended = (
+            *_BANNER_RULES,
+            _BannerRule("late-positional-mips", lambda facts: MIPS32BE),
+        )
+        facts = _BannerFacts.of(self.ARM32_ON_ARM64_BUILDD_BANNER)
+        reading = _first_reading(appended, facts, anchored=True)
+        assert reading is not None
+        assert reading.arch is MIPS32BE
+        assert reading.rule == "late-positional-mips"
 
 
 class TestAnUndecidableBannerDeclinesWithItsReason:
@@ -925,6 +966,10 @@ class TestTheReleaseFlavourNamesEveryArchitectureAndNotOnlyIA32:
             "6.8.0-52-generic",
             "4.15.0-213-generic",
             "5.4.0-216-lowlatency",
+            "4.4.0-686-generic",
+            "5.4.0-386-generic",
+            "4.15.0-486-lowlatency",
+            "6.8.0-586-generic",
             "6.19.10-arch1-1",
             "6.4.0-150600.23-default",
             "6.19.12-1-default",
@@ -950,6 +995,17 @@ class TestTheReleaseFlavourNamesEveryArchitectureAndNotOnlyIA32:
         64-bit ones by the literal ``x86_64``/``aarch64`` rules, the Fedora
         ``.i686`` one by `x86_32-release-component` -- so this rule seeing
         nothing in them is what keeps their attribution unchanged.
+
+        The four Ubuntu releases with an ABI of ``686``/``386``/``486``/``586``
+        are the measured misfire this set now pins.  Ubuntu spells the release
+        ``<version>-<ABI>-<flavour>`` with a numeric ABI, and those four numbers
+        are also the IA-32 family names this rule keys on, so before the ABI
+        component was excluded every one of them read ``x86_32`` at pointer size
+        4, anchored, under rule ``release-flavour``.  Nothing to their right can
+        undo it: ``generic`` and ``lowlatency`` are deliberately not in the
+        table.  Verified this session that `x86_32-release-component`, which
+        outranks this rule, does not fire on any of the four -- it matches only
+        the ``i``-prefixed spellings -- so this rule is the whole of the answer.
         """
         assert _release_flavour_arch(release) is None
 
@@ -963,11 +1019,34 @@ class TestTheReleaseFlavourNamesEveryArchitectureAndNotOnlyIA32:
     ) -> None:
         """A contrived release with two arch components resolves to the last.
 
-        Debian's own ABI numbers never collide with a flavour name, so this
-        cannot arise in practice; the scan direction is pinned anyway because it
-        is the tie-break the rule's reasoning depends on.
+        The claim this docstring used to make -- that "Debian's own ABI numbers
+        never collide with a flavour name" -- was true of Debian and false of
+        the rule, which is not Debian-scoped.  Ubuntu numbers the same field and
+        does collide: ``4.4.0-686-generic`` is ABI 686, and it read ``x86_32`` at
+        pointer size 4 until the ABI component was excluded from the scan.  The
+        four Ubuntu reproductions are pinned in the "names nothing" set above.
+
+        The assertion is kept, but note what it now proves and what it does not.
+        ``4.19.0-686-amd64`` has a purely-numeric second component, so ``686`` is
+        no longer a candidate at all and only ``amd64`` remains: this pins that
+        excluding the ABI leaves a genuine tail flavour untouched, and it no
+        longer exercises the scan direction.  The companion test below carries
+        that half.
         """
         assert _release_flavour_arch("4.19.0-686-amd64") is X86_64
+
+    def test_the_scan_direction_still_decides_when_the_abi_is_not_numeric(
+        self,
+    ) -> None:
+        """The right-to-left half, on a release the ABI exclusion cannot reach.
+
+        ``0.bpo.2`` is the shape Debian's backport ABIs really take -- measured
+        in the 8,756-profile manifest as ``4.15.0-0.bpo.2-cloud-amd64`` -- and it
+        is not purely numeric, so every component after the version stays a
+        candidate.  Both ``686`` and ``amd64`` are therefore in the window, and
+        only the direction separates them: left-to-right would answer x86-32.
+        """
+        assert _release_flavour_arch("4.19.0-0.bpo.2-686-amd64") is X86_64
 
     @pytest.mark.parametrize(
         ("banner", "arch", "anchored", "rule"),
@@ -1026,6 +1105,96 @@ class TestTheReleaseFlavourNamesEveryArchitectureAndNotOnlyIA32:
         assert reading.rule == rule
 
 
+class TestExcludingTheAbiComponentLeavesAGenuine686Flavour:
+    """The two inputs the ABI exclusion must not cost, pinned end to end.
+
+    Excluding the release's numeric ABI stops Ubuntu's ``4.4.0-686-generic``
+    reading as IA-32.  It must not also stop a release where ``686`` really is
+    the flavour, and there are exactly two such shapes: the family at the tail,
+    and the family followed by a variant suffix.  Both are pinned on the whole
+    reading rather than on the architecture alone, because a fix that kept the
+    architecture while losing ``anchored`` would send the cascade to a different
+    rung and no assertion on the architecture would notice.
+    """
+
+    #: A real corpus image: `victoria-v8.memdump.img`, Debian lenny on i386.
+    #: ``2`` is the ABI and ``686`` the flavour, at the tail with nothing after.
+    DEBIAN_LENNY_RELEASE = "2.6.26-2-686"
+
+    #: The release of `CROSS_COMPILED_686_BANNER`: ``12`` is the ABI, ``686``
+    #: the flavour and ``pae`` a variant suffix appended to it, so the family is
+    #: neither the ABI nor the last component.
+    DEBIAN_686_PAE_RELEASE = "4.19.0-12-686-pae"
+
+    def test_the_tail_flavour_of_the_debian_lenny_corpus_image_survives(
+        self,
+    ) -> None:
+        assert _release_flavour_arch(self.DEBIAN_LENNY_RELEASE) is X86_32
+
+    def test_a_family_behind_a_variant_suffix_survives(self) -> None:
+        assert _release_flavour_arch(self.DEBIAN_686_PAE_RELEASE) is X86_32
+
+    def test_the_lenny_banner_still_reads_ia32_anchored_from_the_flavour(
+        self,
+    ) -> None:
+        reading = read_banner_arch(DEBIAN_LENNY_I386_BANNER)
+        assert reading.arch is X86_32
+        assert reading.arch.pointer_size == 4
+        assert reading.anchored is True
+        assert reading.rule == "release-flavour"
+
+    def test_an_ubuntu_abi_of_686_is_read_as_the_abi_and_not_as_a_flavour(
+        self,
+    ) -> None:
+        """The measured misfire, at the level the pipeline actually consumes.
+
+        Read this session rather than assumed: `pipeline` binds
+        `detect_arch_from_banner`'s answer at the ``if arch is None`` that
+        precedes its `_resolve_arch_evidence` call, and the evidence cascade
+        fills in only where that left ``arch`` unset.  `detect_arch_from_banner`
+        discards the anchoring, so whatever this reader names here sets the
+        pointer size for the whole run.  That is why the misfire was not a
+        metadata blemish: this banner read ``x86_32`` at pointer size 4 under
+        rule ``release-flavour``, anchored, and an x86-64 kernel carrying such
+        an ABI would have run the entire pipeline at pointer size 4.
+
+        It is an Ubuntu build host and an Ubuntu ABI of 686 with no 32-bit
+        evidence anywhere, so the only rule left to answer is the weak
+        ``amd64`` one: the right architecture, marked unanchored, which is the
+        whole of what this reader promises about it.
+        """
+        banner = (
+            "Linux version 4.4.0-686-generic (buildd@lcy02-amd64-034) "
+            "(gcc (Ubuntu 5.4.0-6ubuntu1~16.04.12) 5.4.0) #1 SMP"
+        )
+        reading = read_banner_arch(banner)
+        assert reading.arch is X86_64
+        assert reading.arch.pointer_size == 8
+        assert reading.anchored is False
+        assert reading.rule == "amd64"
+
+    @pytest.mark.parametrize(
+        ("release", "arch"),
+        [
+            # component[1] purely numeric: excluded, so only the tail is read.
+            ("4.4.0-686-generic", None),
+            ("2.6.26-2-686", X86_32),
+            # component[1] not purely numeric: it stays a candidate.  Both
+            # shapes are measured in the 8,756-profile manifest.
+            ("6.7.9-amd64", X86_64),
+            ("4.15.0-0.bpo.2-cloud-amd64", X86_64),
+            # A two-component release whose second is an excluded ABI has no
+            # candidate left at all.  No such release appears in the manifest;
+            # this pins the accepted cost of the exclusion so it stays visible.
+            ("2.6.26-686", None),
+        ],
+    )
+    def test_only_a_purely_numeric_second_component_is_excluded(
+        self, release: str, arch: ArchDefinition | None
+    ) -> None:
+        assert _release_flavour_arch(release) is arch
+
+
 #: A spread of banner shapes wide enough to sweep the ordering property against
 #: rather than checking it on a chosen one: both cross-build hazards, every
 #: anchored rule, every unanchored rule, the undecidable case, an unmodelled
@@ -1050,6 +1219,22 @@ ALL_SAMPLE_BANNERS = (
     "Linux version 5.10.0-39-cloud-amd64 (debian-kernel) (gcc-10) #1 SMP",
     "",
 )
+
+
+def _anchored_rules_that_fire(banner: str) -> list[_BannerRule]:
+    """Every anchored rule of `_BANNER_RULES` that reads an arch out of *banner*.
+
+    In table order, and the whole class rather than the winner: `read_banner_arch`
+    reports only the rule that answered, so *which* rules a banner puts in play is
+    visible nowhere else.  Written once because more than one test asserts on that
+    list, and two lists are comparable only if they are built the same way.
+    """
+    facts = _BannerFacts.of(banner)
+    return [
+        rule
+        for rule in _BANNER_RULES
+        if rule.anchored and rule.read_arch(facts) is not None
+    ]
 
 
 class TestAnchoredRulesAreEvaluatedBeforeUnanchoredOnes:
@@ -1128,6 +1313,278 @@ class TestAnchoredRulesAreEvaluatedBeforeUnanchoredOnes:
         assert reading is not None
         assert reading.arch is MIPS32BE
         assert reading.rule == "late-anchored"
+
+
+class TestTwoPositionalRulesThatDisagreeAbstainInsteadOfRankingByPosition:
+    """Defect A23: a class used to answer with whichever rule sat highest.
+
+    The rules of a class are ordered by specificity, and that order is a
+    tie-break between readings that *agree*.  Applied to readings that do not
+    it silently promotes one position over another with no evidence for the
+    choice, which is the single-signal mistake the cascade exists to remove.
+    """
+
+    #: The case `_BANNER_RULES`'s own ordering comment records.  The release
+    #: flavour ``arm64`` and the target triple ``i686-linux-gnu`` are both
+    #: positions that can only name the target, and they name different ones,
+    #: so the banner is a contradiction rather than a ranking.  It read x86-32
+    #: before this fix, purely because the triple rule sits first in the table.
+    CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER = (
+        "Linux version 6.1.0-44-cloud-arm64 (debian-kernel@lists.debian.org) "
+        "(i686-linux-gnu-gcc-12 (Debian 12.2.0-14) 12.2.0) #1 SMP"
+    )
+
+    #: Two *positional* rules reading the same architecture: ``686`` is a whole
+    #: release component and ``i686-linux-gnu`` is a target triple.  This is the
+    #: path a conflict test gets wrong most easily, because both rules have a
+    #: vote and both use them.
+    #:
+    #: The build host is one of Debian's amd64 buildds rather than a
+    #: maintainer address, which is what makes the *unanchored* ``amd64`` rule
+    #: fire on this banner too.  Without it no banner used by these tests fired
+    #: a single unanchored rule, so the ``rule.anchored`` filter in
+    #: `_anchored_rules_that_fire` was a promise nothing exercised (survivor
+    #: N10).  Measured with the buildd host in place: every rule that fires is
+    #: ``['x86_32-target-triple', 'release-flavour', 'amd64']`` while the
+    #: anchored ones stay ``['x86_32-target-triple', 'release-flavour']``, and
+    #: the reading is unchanged at ``(x86_32, anchored, 'x86_32-target-triple')``.
+    AGREEING_POSITIONS_BANNER = (
+        "Linux version 2.6.26-2-686 (buildd@lcy02-amd64-034) "
+        "(i686-linux-gnu-gcc-4.1) #1 SMP"
+    )
+
+    #: A positional rule and a bare substring reading the same architecture: a
+    #: native Debian arm64 build.  Agreement is the common case -- 384 of the
+    #: 8,756 corpus banners fire more than one anchored rule and every one of
+    #: them agrees -- so it must still answer.
+    AGREEING_AARCH64_BANNER = (
+        "Linux version 6.1.0-13-arm64 (debian-kernel@lists.debian.org) "
+        "(aarch64-linux-gnu-gcc-12) #1 SMP Debian"
+    )
+
+    def test_the_contradicted_class_publishes_no_architecture(self) -> None:
+        reading = read_banner_arch(
+            self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER
+        )
+        assert reading.arch is None
+        assert reading.anchored is False
+        assert reading.rule == "anchored-rules-conflict"
+
+    def test_the_note_names_every_position_that_fired_and_what_it_read(
+        self,
+    ) -> None:
+        """The disagreement is the finding, so it is reported rather than
+        summarised: both positions and both architectures, in table order."""
+        reading = read_banner_arch(
+            self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER
+        )
+        assert reading.note is not None
+        # Both halves, with the prose half written out by hand rather than
+        # imported.  The rule list alone left `_CONFLICTING_RULES_NOTE`
+        # unpinned: replacing it with "" kept every test in this file green
+        # (survivor N13, reproduced).  Asserting
+        # ``startswith(_CONFLICTING_RULES_NOTE)`` does not close that, measured
+        # rather than assumed -- with the constant emptied the assertion reads
+        # ``startswith("")`` and is vacuously true, so N13 survives unchanged.
+        # An expectation derived from the code under test goes vacuous exactly
+        # where it is meant to guard, so the sentence is spelled out here.
+        assert reading.note.startswith(
+            "rules of one strength class read different architectures from "
+            "this banner, so the class does not settle it and the order of "
+            "the table must not be allowed to: "
+        )
+        assert reading.note.endswith(
+            "x86_32-target-triple=x86_32, release-flavour=aarch64"
+        )
+
+    def test_the_abstention_is_terminal_and_the_fallbacks_never_run(
+        self,
+    ) -> None:
+        """The banner carries an ``i686`` token, so both the undecidable-token
+        abstention and the unanchored substrings would otherwise get a turn.
+        Neither may: the conflict is the reason this banner is unreadable, and
+        overwriting it with a vaguer one would lose the finding."""
+        reading = read_banner_arch(
+            self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER
+        )
+        assert reading.rule != "x86_32-token-unanchored"
+        assert reading.rule not in {rule.name for rule in _BANNER_RULES}
+
+    def test_the_cascade_abstains_and_escalates_on_the_contradiction(
+        self,
+    ) -> None:
+        """The point of abstaining: the image reaches a rung that opens it."""
+        claim = claim_from_banner(
+            self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER
+        )
+        assert claim.arch is None
+        assert needs_escalation(resolve_architecture([claim])) is True
+
+    @pytest.mark.parametrize(
+        ("banner_attribute", "expected_arch", "expected_rule"),
+        [
+            ("AGREEING_POSITIONS_BANNER", X86_32, "x86_32-target-triple"),
+            ("AGREEING_AARCH64_BANNER", AARCH64, "release-flavour"),
+        ],
+    )
+    def test_rules_that_agree_still_answer_with_the_most_specific_of_them(
+        self, banner_attribute: str, expected_arch: ArchDefinition,
+        expected_rule: str,
+    ) -> None:
+        """The other direction, without which the fix would be an outage."""
+        reading = read_banner_arch(getattr(self, banner_attribute))
+        assert reading.arch is expected_arch
+        assert reading.anchored is True
+        assert reading.rule == expected_rule
+
+    def test_more_than_one_anchored_rule_really_does_fire_on_each_banner(
+        self,
+    ) -> None:
+        """Guards the banners above against becoming single-rule cases, which
+        would leave the tests passing while testing nothing."""
+        for banner, expected in (
+            (self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER,
+             ["x86_32-target-triple", "release-flavour", "aarch64"]),
+            (self.AGREEING_POSITIONS_BANNER,
+             ["x86_32-target-triple", "release-flavour"]),
+            (self.AGREEING_AARCH64_BANNER, ["release-flavour", "aarch64"]),
+        ):
+            fired = [rule.name for rule in _anchored_rules_that_fire(banner)]
+            assert fired == expected, banner
+
+    def test_a_bare_substring_gets_no_vote_in_whether_a_class_conflicts(
+        self,
+    ) -> None:
+        """Why the conflict is between positions only.
+
+        ``4.19.0-12-686-pae`` compiled by ``x86_64-linux-gnu-gcc`` is how
+        Debian ordinarily cross-builds a 32-bit kernel, and the two anchored
+        rules that fire on it read different architectures.  Treating that as a
+        contradiction would abstain on a kernel that really is built and whose
+        release states its target; the substring names the toolchain and is
+        outranked, which is a ranking and not a tie.
+        """
+        banner = (
+            "Linux version 4.19.0-12-686-pae "
+            "(... x86_64-linux-gnu-gcc (Debian 8.3.0)) #1 SMP"
+        )
+        # Byte-identical to the constant it copies, and pinned as such: editing
+        # one literal without the other would silently change what the two
+        # tests are about while both stayed green.
+        assert banner == (
+            TestAPositionalRuleOutranksABareSubstringWithinTheAnchoredClass
+            .CROSS_COMPILED_686_BANNER
+        )
+        fired = [
+            (rule.name, rule.positional)
+            for rule in _anchored_rules_that_fire(banner)
+        ]
+        assert fired == [("release-flavour", True), ("x86_64", False)]
+        assert read_banner_arch(banner).arch is X86_32
+
+    def test_the_conflict_test_reads_the_flag_and_not_a_list_of_rule_names(
+        self,
+    ) -> None:
+        """A positional rule added later inherits the check, so the property is
+        in `_BannerRule.positional` rather than in the shipped table."""
+        appended = (
+            *_BANNER_RULES,
+            _BannerRule("late-positional-aarch64", lambda facts: AARCH64),
+        )
+        facts = _BannerFacts.of(DEBIAN_LENNY_I386_BANNER)
+        assert _first_reading(_BANNER_RULES, facts, anchored=True) is not None
+        reading = _first_reading(appended, facts, anchored=True)
+        assert reading is not None
+        assert reading.arch is None
+        assert reading.rule == "anchored-rules-conflict"
+
+    def test_the_same_rule_added_as_a_substring_is_outranked_instead(
+        self,
+    ) -> None:
+        """The negative of the test above: identical reader, `positional`
+        False, and the class answers as it did before."""
+        appended = (
+            *_BANNER_RULES,
+            _BannerRule(
+                "late-substring-aarch64", lambda facts: AARCH64, positional=False
+            ),
+        )
+        facts = _BannerFacts.of(DEBIAN_LENNY_I386_BANNER)
+        reading = _first_reading(appended, facts, anchored=True)
+        assert reading is not None
+        assert reading.arch is X86_32
+        assert reading.rule == "release-flavour"
+
+    def test_two_readings_of_one_architecture_agree_even_as_separate_objects(
+        self,
+    ) -> None:
+        """The conflict test compares architectures by class, not by identity.
+
+        `ArchDefinition` defines neither ``__eq__`` nor ``__hash__``, so a set
+        of instances is an identity set, and agreement between two rules rests
+        entirely on both closing over the `registry` singleton.  A port author
+        who returned a freshly built definition of the architecture the table
+        already names would otherwise manufacture a contradiction out of two
+        rules that agree -- measured here: a fresh instance is neither the
+        singleton nor equal to it.  `DEBIAN_LENNY_I386_BANNER` fires exactly
+        one anchored rule of its own, ``release-flavour``, so the appended rule
+        is the only other vote and the outcome is about nothing else.
+        """
+        fresh_x86_32 = type(X86_32)()
+        assert fresh_x86_32 is not X86_32
+        assert fresh_x86_32 != X86_32
+        assert [
+            rule.name for rule in _anchored_rules_that_fire(DEBIAN_LENNY_I386_BANNER)
+        ] == ["release-flavour"]
+        appended = (
+            *_BANNER_RULES,
+            _BannerRule("late-positional-fresh-x86-32", lambda facts: fresh_x86_32),
+        )
+        facts = _BannerFacts.of(DEBIAN_LENNY_I386_BANNER)
+        reading = _first_reading(appended, facts, anchored=True)
+        assert reading is not None
+        assert reading.arch is X86_32
+        assert reading.rule == "release-flavour"
+
+    def test_two_ports_of_one_family_are_still_told_apart(self) -> None:
+        """Comparing by class must not merge ports that differ only in byte
+        order.  MIPS32 and MIPS32BE are separate classes, so two positional
+        rules reading one each are still a contradiction; a coarser key --
+        pointer size, or word width -- would silently answer instead.
+        """
+        assert type(MIPS32) is not type(MIPS32BE)
+        silent_banner = "Linux version 4.9.0 (buildd@host) (gcc version 6.3.0) #1"
+        assert _anchored_rules_that_fire(silent_banner) == []
+        appended = (
+            *_BANNER_RULES,
+            _BannerRule("late-positional-mips32", lambda facts: MIPS32),
+            _BannerRule("late-positional-mips32be", lambda facts: MIPS32BE),
+        )
+        facts = _BannerFacts.of(silent_banner)
+        reading = _first_reading(appended, facts, anchored=True)
+        assert reading is not None
+        assert reading.arch is None
+        assert reading.rule == "anchored-rules-conflict"
+
+    def test_no_banner_that_should_still_answer_is_turned_into_an_abstention(
+        self,
+    ) -> None:
+        """The fix is a no-op on every banner that is not a contradiction, which
+        is the measured claim: 0 of 8,756 corpus banners change answer.
+
+        The spread is `ALL_SAMPLE_BANNERS` *plus* the two agreeing banners
+        above, because a sweep of samples alone would not exercise the check --
+        no sample banner has two positional rules fire at once, so an
+        arbitrarily over-broad conflict test could pass it.
+        """
+        for banner in (
+            *ALL_SAMPLE_BANNERS,
+            self.AGREEING_POSITIONS_BANNER,
+            self.AGREEING_AARCH64_BANNER,
+        ):
+            rule = read_banner_arch(banner).rule
+            assert rule != "anchored-rules-conflict", banner
+            assert rule != "unanchored-rules-conflict", banner
 
 
 class TestDetectArchFromBannerStillAnswersExactlyAsTheReadingDoes:

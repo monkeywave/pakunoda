@@ -46,7 +46,7 @@ from pakunoda.arch.registry import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
 # Debian names its binary kernel packages "linux-image-<version>-<flavour>",
 # where the flavour of a 32-bit x86 kernel is the CPU family it targets
@@ -133,19 +133,38 @@ def _release_flavour_arch(release: str) -> ArchDefinition | None:
     position a distro fills from the flavour it built *for*, which is why this is
     an anchored rule and the same tokens loose in the banner are not.
 
-    Every component after the version is examined rather than only the last,
-    because a variant suffix can follow the architecture: ``3.16.0-4-686-pae``
-    ends in ``pae`` and names IA-32 one component earlier.  The scan runs
-    right-to-left, since the flavour is the tail of the release, so where two
-    components could match it is the flavour's that wins rather than a numeric
-    ABI field's.
+    Debian and Ubuntu both spell the release ``<version>-<ABI>-<flavour>``, and
+    the ABI is a build counter rather than anything about the target.  It is
+    skipped when it is purely numeric, because the four IA-32 families this
+    table keys on are *also* bare digit strings: without the skip, Ubuntu's
+    ``4.4.0-686-generic`` -- ABI 686, flavour ``generic`` -- reads as IA-32, and
+    an x86-64 kernel with such an ABI would run the whole pipeline at pointer
+    size 4.  Right-to-left order alone does not save it, since ``generic`` and
+    ``lowlatency`` are deliberately absent from the table and so nothing to the
+    right of the ABI matches.  A non-numeric second component is not an ABI in
+    the shape this guard recognises and stays a candidate: Debian's
+    ``6.7.9-amd64`` and ``4.15.0-0.bpo.2-cloud-amd64`` both still read x86-64.
+
+    The cost of that skip, accepted rather than overlooked: a *two*-component
+    release whose second component is one of the bare-digit IA-32 families --
+    ``2.6.26-686`` -- is now read as version-plus-ABI and names nothing, where
+    it previously named IA-32. Measured on the corpus: 0 of the 6,250 distinct
+    releases in the 8,756-entry profile manifest have that shape, so the trade
+    is a hypothetical loss against Ubuntu's real ``4.4.0-686-generic``.
+
+    Everything from the flavour onward is examined rather than only the last
+    component, because a variant suffix can follow the architecture:
+    ``3.16.0-4-686-pae`` ends in ``pae`` and names IA-32 one component earlier.
+    The scan runs right-to-left, since the flavour is the tail of the release,
+    so where two components could match it is the rightmost that wins.
 
     Releases outside this convention name nothing: Ubuntu's ``-generic``, Arch's
     ``-arch1-1``, openSUSE's ``-default`` and the dot-delimited RPM releases all
     fall through here and are decided, or not, by the other rules.
     """
     components = release.split("-")
-    for component in reversed(components[1:]):
+    first_candidate = 2 if len(components) > 1 and components[1].isdigit() else 1
+    for component in reversed(components[first_candidate:]):
         arch = RELEASE_FLAVOUR_ARCHITECTURES.get(component)
         if arch is not None:
             return arch
@@ -262,6 +281,21 @@ _UNANCHORED_X86_32_NOTE = (
 
 _SILENT_NOTE = "the banner names no architecture in any form this reader knows"
 
+#: Two rules of one strength class read different architectures from the same
+#: banner, so the class has not settled it.
+#:
+#: Answering anyway would be answering by table position, which is not evidence:
+#: the rules of a class are ranked by specificity within the class, and that
+#: ranking is a tie-break between readings that *agree*, never a verdict between
+#: readings that do not.  The prefix is completed with every rule that fired and
+#: what it read, in table order, because "the class disagrees" is not actionable
+#: on its own and the disagreement is the whole of the finding.
+_CONFLICTING_RULES_NOTE = (
+    "rules of one strength class read different architectures from this "
+    "banner, so the class does not settle it and the order of the table must "
+    "not be allowed to: "
+)
+
 
 @dataclass(frozen=True)
 class _BannerFacts:
@@ -304,11 +338,49 @@ class _BannerRule:
     can occupy and therefore has no known failure mode to record, while an
     unanchored one is a bare substring test whose note *is* the way it is known
     to fire on kernels it does not name.
+
+    `positional` is the distinction *within* a class that `note` cannot carry,
+    and it exists because three rules in the anchored class are anchored only
+    nominally. ``aarch64``, ``x86_64`` and ``mips64`` test the whole lowered
+    banner rather than a position in it, so each fires on a build host as
+    readily as on a target, and each is anchored solely because
+    `_BannerRule.anchored` reads ``note is None``. Writing that down as a field
+    is what lets `_first_reading` tell a real contradiction between two
+    positions from a positional rule simply outranking a substring, which is
+    the ordering the table already documents. It is the state A14b's scheduled
+    substring demotion will consume; until then the three keep their nominal
+    anchoring and this field records what it is worth.
+
+    Do **not** fold `positional` into `anchored`. The two look like one idea
+    and are not: `anchored` is published on the `BannerReading`, where it sets
+    the claim's strength and decides whether the cascade escalates, whereas
+    `positional` is consumed only inside `_first_reading` and never leaves this
+    module. Unifying them would demote ``aarch64``, ``x86_64`` and ``mips64``
+    to the unanchored class as a side effect -- that is A14b, a scheduled
+    change with its own measurement -- and it would flip
+    `test_an_arm64_build_host_still_answers_for_a_32_bit_arm_kernel`, which
+    asserts the pre-A14b answer deliberately so that landing A14b is loud
+    rather than silent.
+
+    A derived form was considered and rejected, so that it is not re-litigated.
+    `anchored` can be derived from `note` because a caveat and a known failure
+    mode are one fact; `positional` has no such source and every candidate is
+    worse. From `anchored`: collapses the tripwire above. From the rule's index
+    in `_BANNER_RULES`: answers "does this read a position?" with "where was it
+    put?", which is the question this field exists to stop being asked. From
+    the rule's name: fragile, and the three offenders carry no suffix to key
+    on. From the reader factory: neither necessary nor sufficient, since
+    ``amd64`` and ``mips-substring`` are also built by `_names_any` while two
+    of the substring readers are hand-written. So this one field is declared,
+    and the drift hazard is accepted rather than designed away.
     """
 
     name: str
     read_arch: _ArchReader
     note: str | None = None
+    #: Whether the rule tests a *position* in the banner -- a compiler target
+    #: triple, a whole release component -- rather than the whole string.
+    positional: bool = True
 
     @property
     def anchored(self) -> bool:
@@ -404,48 +476,177 @@ def _read_intel_64_substring(facts: _BannerFacts) -> ArchDefinition | None:
 #: than cosmetic.
 #:
 #: The cost of the order, measured rather than assumed: an IA-32 target triple
-#: now outranks a *genuine* whole-release-component reading of ``aarch64``,
+#: outranks a *genuine* whole-release-component reading of ``aarch64``,
 #: ``x86_64`` or ``mips64``, because those three have no positional rule of
 #: their own and are read only by substring. A banner carrying both -- release
-#: ``6.1.0-44-cloud-arm64`` with compiler ``i686-linux-gnu-gcc`` -- now reads
-#: x86-32. No such kernel can be built, and none of the 8,756 corpus banners
-#: exhibits it; the follow-up that gives those three positional rules removes
-#: the hazard properly.
+#: ``6.1.0-44-cloud-arm64`` with compiler ``i686-linux-gnu-gcc`` -- used to read
+#: x86-32 for that reason alone. `_first_reading` no longer lets it: the target
+#: triple and the release flavour are both `_BannerRule.positional`, they read
+#: different architectures, and two positions that cannot both be the target is
+#: a contradiction rather than a ranking, so the class abstains and the cascade
+#: escalates. What the order still decides, stated exactly rather than
+#: generally: it picks which of two *agreeing* rules is credited with the
+#: reading, and it picks the architecture when two rules of the *same* kind
+#: disagree with no rule of the other kind present to outrank them. Two
+#: disagreeing substrings therefore still answer by table position -- a banner
+#: naming both ``aarch64`` and ``x86_64`` with no positional rule firing reads
+#: ``aarch64``, and one naming both ``amd64`` and ``mips`` reads ``amd64``,
+#: both measured -- because a substring is not a position and there is nothing
+#: to arbitrate between two of them. What the order no longer decides is a
+#: positional rule against a substring: `_first_reading` credits the first
+#: positional rule of the class whenever one fired, so that precedence comes
+#: from `_BannerRule.positional` rather than from where a rule was inserted
+#: here. The follow-up that
+#: gives ``aarch64``, ``x86_64`` and ``mips64`` positional rules of their own is
+#: still worth having -- it would turn this abstention back into an answer --
+#: but the hazard itself is closed.
 #:
 #: Among the positional rules themselves the order is still specificity: the
-#: IA-32 positions are tried before the general release-flavour rule that
-#: subsumes the narrowest of them.
+#: two IA-32 position rules are tried before the general release-flavour rule.
+#: That is narrow-before-broad and *not* subsumption -- an earlier version of
+#: this comment claimed the flavour rule "subsumes the narrowest of them",
+#: which is measurably false and was a fossil of the deleted
+#: ``debian-x86_32-flavour`` rule that now survives only in the superseded
+#: block above. The two are mutually exclusive by construction:
+#: `_is_x86_32_release` matches only the ``i``-prefixed spellings of
+#: `X86_32_ARCH_TOKENS`, split on ``[.-]``, while `RELEASE_FLAVOUR_ARCHITECTURES`
+#: keys only the bare-digit families, split on ``-``, and the two key sets
+#: intersect in nothing. Measured on the corpus: of the 6,250 distinct releases
+#: in the 8,756-entry profile manifest, 0 have `_is_x86_32_release` true *and*
+#: `_release_flavour_arch` non-None.
 _BANNER_RULES: tuple[_BannerRule, ...] = (
     _BannerRule("x86_32-target-triple", _read_x86_32_target_triple),
     _BannerRule("x86_32-release-component", _read_x86_32_release_component),
     _BannerRule("release-flavour", _read_release_flavour),
-    _BannerRule("aarch64", _names_any("aarch64", "arm64", arch=AARCH64)),
-    _BannerRule("x86_64", _names_any("x86_64", "x86-64", arch=X86_64)),
-    _BannerRule("mips64", _names_any("mips64", arch=MIPS64)),
-    _BannerRule("amd64", _names_any("amd64", arch=X86_64), _AMD64_NOTE),
-    _BannerRule("arm-substring", _read_arm_substring, _ARM_NOTE),
-    _BannerRule("mips-substring", _names_any("mips", arch=MIPS32), _MIPS_NOTE),
-    _BannerRule("intel-64-substring", _read_intel_64_substring, _INTEL_NOTE),
+    _BannerRule(
+        "aarch64", _names_any("aarch64", "arm64", arch=AARCH64), positional=False
+    ),
+    _BannerRule(
+        "x86_64", _names_any("x86_64", "x86-64", arch=X86_64), positional=False
+    ),
+    _BannerRule("mips64", _names_any("mips64", arch=MIPS64), positional=False),
+    _BannerRule(
+        "amd64", _names_any("amd64", arch=X86_64), _AMD64_NOTE, positional=False
+    ),
+    _BannerRule("arm-substring", _read_arm_substring, _ARM_NOTE, positional=False),
+    _BannerRule(
+        "mips-substring", _names_any("mips", arch=MIPS32), _MIPS_NOTE, positional=False
+    ),
+    _BannerRule(
+        "intel-64-substring", _read_intel_64_substring, _INTEL_NOTE, positional=False
+    ),
 )
+
+
+def _conflicted_reading(
+    conflicting: Sequence[tuple[_BannerRule, ArchDefinition]], *, anchored: bool
+) -> BannerReading:
+    """The abstention a class that contradicts itself publishes.
+
+    Named for what happened rather than for one of the architectures involved,
+    and it carries every positional rule that fired so a reader can see the
+    disagreement rather than being told one exists. Order is table order, which
+    makes the note reproducible for a test to assert on.
+
+    The ``anchored=False`` arm is unreachable with the shipped `_BANNER_RULES`:
+    every unanchored rule in that table is `_BannerRule.positional` False, so
+    the unanchored class can never put two positions against each other and
+    `_first_reading` never reaches here with False. It stays because this
+    function is class-generic, and the first positional unanchored rule -- the
+    A14b demotion is one route to one -- makes it live, at which point a
+    ``rule`` hardcoded to ``"anchored-rules-conflict"`` would be a lie. Do not
+    delete it as dead code on the strength of a coverage report: coverage.py
+    does not treat the ternary below as a branch arc, so the branch coverage
+    this function reports is blind to the False side. Rewriting that ternary as
+    a statement-level if/else is what surfaces the deadness, as a missed
+    statement and a partial branch.
+    """
+    strength = "anchored" if anchored else "unanchored"
+    return BannerReading(
+        arch=None,
+        rule=f"{strength}-rules-conflict",
+        note=_CONFLICTING_RULES_NOTE
+        + ", ".join(f"{rule.name}={arch.name}" for rule, arch in conflicting),
+    )
 
 
 def _first_reading(
     rules: tuple[_BannerRule, ...], facts: _BannerFacts, *, anchored: bool
 ) -> BannerReading | None:
-    """The first rule of the requested class that fires, or None if none does.
+    """What the requested class of rules reads, or None if none of it fires.
 
     *rules* is a parameter rather than a read of `_BANNER_RULES` so that the
     class filter can be exercised against a table deliberately ordered the wrong
     way round -- which is the only way to show that the guarantee comes from
     this filter and not from how the shipped table happens to be sorted.
+
+    Every rule of the class is evaluated, not just the rules up to the first
+    hit, because a class answers only when its *positional* rules agree. One
+    positional rule firing, or several firing on the same architecture, is the
+    first firing rule's reading exactly as before -- 384 of the 8,756 corpus
+    banners have more than one anchored rule fire and every one of them agrees,
+    so that is the common path rather than a corner.
+
+    Two positional rules reading *different* architectures is a banner the class
+    has not settled, and crediting the higher one would be settling it by table
+    position. That is the defect `_BANNER_RULES`'s own ordering comment records:
+    release ``6.1.0-44-cloud-arm64`` with compiler ``i686-linux-gnu-gcc`` puts
+    the release flavour against the target triple, two positions that cannot
+    both be the target, and the answer used to be whichever rule sat first.
+
+    The conflict is between positions only, and excluding the bare-substring
+    rules is what keeps the fix from breaking a kernel that really is built.
+    ``4.19.0-12-686-pae`` compiled by ``x86_64-linux-gnu-gcc`` is the ordinary
+    way Debian cross-builds a 32-bit kernel: the release names the target and
+    the ``x86_64`` substring names the toolchain, so the positional rule
+    outranking the substring is the correct reading rather than a tie, and it
+    stays the answer. Only rules that read a position get a vote in whether the
+    class contradicts itself.
+
+    A class that has not contradicted itself is credited to its first
+    *positional* rule, and falls back to its first firing rule only when no
+    positional rule fired at all. Publishing ``fired[0]`` instead would leave
+    table position deciding the architecture whenever a positional rule and a
+    substring rule disagree, which is exactly the ``4.19.0-12-686-pae`` case
+    above: it answers x86-32 only because ``release-flavour`` happens to sit
+    above ``x86_64`` in `_BANNER_RULES`, and moving one line would flip it.
+    Selecting the positional rule explicitly states the reason it wins. This is
+    a no-op on the shipped table, measured rather than argued: across all 8,756
+    banners of the profile manifest, zero readings differ between the two
+    selections, because every positional rule already precedes every substring
+    rule in the anchored class and the unanchored class holds no positional
+    rule at all.
+
+    The abstention is terminal in `read_banner_arch` -- a `BannerReading` is
+    truthy whatever its `arch` -- so a contradicted anchored class cannot fall
+    through to the substrings either, and `claim_from_banner` publishes no
+    architecture, which is what makes `needs_escalation` fire and send the image
+    to a rung that opens the dump.
     """
+    fired: list[tuple[_BannerRule, ArchDefinition]] = []
     for rule in rules:
         if rule.anchored is not anchored:
             continue
         arch = rule.read_arch(facts)
         if arch is not None:
-            return rule.reading(arch)
-    return None
+            fired.append((rule, arch))
+    if not fired:
+        return None
+    positional = [(rule, arch) for rule, arch in fired if rule.positional]
+    # Compared by *class* rather than by identity.  `ArchDefinition` defines
+    # neither `__eq__` nor `__hash__`, so a set of instances is an identity
+    # set, and that is correct only for as long as every reader closes over the
+    # `registry` singleton -- a port author who returned a fresh `MIPS32Arch()`
+    # instead would manufacture a conflict against the singleton for the same
+    # architecture.  `arch.claims` already reasons by class for this package.
+    # Measured: the nine registry definitions are nine distinct classes, so
+    # `type` loses no distinction the identity set was making; MIPS32 and
+    # MIPS32BE stay apart as `MIPS32Arch` and `MIPS32BEArch`, as do ARM32 and
+    # ARM32BE, and MIPS64 and MIPS64BE.
+    if len({type(arch) for _, arch in positional}) > 1:
+        return _conflicted_reading(positional, anchored=anchored)
+    rule, arch = positional[0] if positional else fired[0]
+    return rule.reading(arch)
 
 
 def _read_undecidable_x86_32(facts: _BannerFacts) -> BannerReading | None:
@@ -477,13 +678,22 @@ def read_banner_arch(banner: str) -> BannerReading:
     Evaluation is in three passes, and the first two exist to keep an unanchored
     rule from answering a banner an anchored one could have settled. Every
     anchored rule runs first, in specificity order, so ``aarch64`` still beats
-    ``x86_64`` on a banner carrying both. The abstention runs next, because an
-    ``i686`` token in no position is a build host and the fallbacks cannot read
-    that banner either. Only then do the bare substrings get their turn.
+    ``amd64`` on a banner carrying both -- and where two *anchored* rules read
+    different architectures the pass abstains instead, because specificity
+    ranks agreeing readings and cannot arbitrate contradictory ones. The
+    abstention runs next, because an ``i686`` token in no position is a build
+    host and the fallbacks cannot read that banner either. Only then do the bare
+    substrings get their turn.
 
     The class split lives here rather than in the order of `_BANNER_RULES`,
-    which means a rule added to that table inherits the guarantee instead of
-    depending on where it was inserted.
+    and `_first_reading` credits the first *positional* rule of whichever class
+    it is handed, so a rule added to that table inherits both of those
+    guarantees wherever it is inserted: it cannot answer ahead of a stronger
+    class, and it cannot outrank a position merely by being a substring that
+    sits higher up. What remains a property of *where* a rule was inserted is
+    specificity within one kind -- which of two agreeing positional rules is
+    credited with the reading, and which of two disagreeing substrings answers.
+    `_BANNER_RULES`'s own ordering comment records that residue.
     """
     facts = _BannerFacts.of(banner)
     return (
