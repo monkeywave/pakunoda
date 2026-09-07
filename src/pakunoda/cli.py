@@ -3,7 +3,7 @@
 Commands:
   extract  — Generate ISF JSON from a memory dump
   probe    — Discover artifacts without generating ISF
-  info     — Show info about an ISF file
+  info     — Summarise an ISF profile or a memory dump
   validate — Validate an ISF file for Volatility 3 compatibility
 """
 
@@ -15,6 +15,7 @@ import os
 import shlex
 import sys
 from pathlib import Path
+from typing import Any, NoReturn
 
 import click
 
@@ -22,7 +23,16 @@ from pakunoda import __version__
 from pakunoda.arch.registry import list_archs
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import PAKUNODA_PROVENANCE_KEY
-from pakunoda.core.dump_viability import DumpViability
+from pakunoda.core.dump_viability import DumpViability, assess_dump_viability
+from pakunoda.core.isf_io import (
+    InputSniff,
+    read_isf,
+    refuse_on_sniff,
+    sniff,
+)
+from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.scan_result import ScanResult
+from pakunoda.errors import MemoryAccessError, NotAnISFError
 from pakunoda.generators.isf_validator import (
     PluginReadiness,
     Verdict,
@@ -31,6 +41,7 @@ from pakunoda.generators.isf_validator import (
     validate_isf,
 )
 from pakunoda.pipeline import Pipeline, PipelineResult, Vol3Loadability
+from pakunoda.scanners.linux_banner_scanner import best_banner
 
 
 #: Shared by ``extract`` and ``probe``: both run the pre-flight, so both need
@@ -239,6 +250,22 @@ _EXIT_UNUSABLE_PROFILE = 3
 #: cannot occur there, because the gate never passes ``--timeout`` and the
 #: default is off.
 _EXIT_TIMEOUT = 4
+
+#: The argument was not an ISF profile at all -- a memory dump, a text file, or
+#: JSON that is not a profile. Distinct from `validate`'s own exit 2 ("this is
+#: an ISF and it is invalid") because the two demand opposite next steps: build
+#: a profile *from* this file, versus fix the profile you already have. A sweep
+#: over a directory needs to tell "wrong file" from "bad profile" without
+#: parsing stderr, which is the same argument `_EXIT_UNUSABLE_PROFILE` makes.
+_EXIT_NOT_AN_ISF = 5
+
+#: `info` was handed something that really is a memory dump and could not read
+#: it -- an mmap failure, or a capture whose declared extents the file does not
+#: cover. Distinct from `_EXIT_NOT_AN_ISF` because that code promises "this was
+#: the wrong kind of file", and a sweep that could not tell a corrupt capture
+#: from a `System.map` would act on the wrong one: one needs re-acquiring, the
+#: other was never a dump at all.
+_EXIT_UNREADABLE_DUMP = 6
 
 
 def _echo_progress(stage: str, elapsed: float) -> None:
@@ -855,13 +882,97 @@ def probe(
 
 
 @main.command()
-@click.argument("isf_path", type=click.Path(exists=True, path_type=Path))
+@click.argument(
+    "target", type=click.Path(exists=True, dir_okay=False, path_type=Path)
+)
 @click.option("--json", "json_output", is_flag=True)
-def info(isf_path: Path, json_output: bool) -> None:
-    """Show information about an ISF JSON file."""
-    with open(isf_path) as f:
-        isf = json.load(f)
+@click.option("--no-banner", "no_banner", is_flag=True,
+              help="Skip the kernel-banner sweep when summarising a memory "
+                   "dump. The sweep is one pass over the whole image -- about "
+                   "0.4 s per GB warm, 1.6 s cold. It is the only slow step "
+                   "on a dump that holds content; on a failed acquisition of "
+                   "all-identical pages the viability pre-flight also reads "
+                   "the whole image, and --skip-viability-check is what "
+                   "avoids that one.")
+@_skip_viability_option
+def info(
+    target: Path,
+    json_output: bool,
+    no_banner: bool,
+    skip_viability_check: bool,
+) -> None:
+    """Summarise an ISF profile or a memory dump.
 
+    Given a profile, reports its type and symbol counts, the kernel banner it
+    carries, and whether the key structs are present. Given a memory dump,
+    reports the container format, size, physical segments and the kernel
+    banner found inside it. Accepts ``.json`` and ``.json.xz`` profiles.
+
+    Which one it is comes from `core.isf_io.sniff`, not from the file
+    extension: this corpus contains raw images named ``.lime`` and profiles
+    that are compressed despite a ``.json`` name.
+
+    The dump banner is `scanners.best_banner`'s -- one scan, no anchors. On an
+    ARM64 image or one holding a stale banner copy, `extract` can settle on a
+    different candidate after locating BTF and kallsyms; see `best_banner` for
+    why that is the price of an answer in seconds rather than in a full run.
+    """
+    verdict = sniff(target)
+    if verdict.kind == "dump":
+        _echo_dump_info(
+            target,
+            json_output=json_output,
+            no_banner=no_banner,
+            skip_viability_check=skip_viability_check,
+        )
+        return
+    _echo_isf_info(_read_isf_or_exit(target, verdict, json_output), target, json_output)
+
+
+def _read_isf_or_exit(
+    path: Path, verdict: InputSniff, json_output: bool
+) -> dict[str, Any]:
+    """Parse *path* as a profile, or refuse it the way the house does.
+
+    The single place both `info` and `validate` turn a refusal into an
+    operator-facing message and `_EXIT_NOT_AN_ISF`.
+
+    Anything the sniff has already identified is refused on that verdict and
+    never handed to `read_isf`. Parsing a memory dump as JSON only produces the
+    decoder error this whole change exists to stop showing, and there is
+    nothing to parse in a `System.map` either -- naming what the file is beats
+    a syntax error pointing at its first line. Only a file that opens like a
+    JSON document reaches the parser.
+    """
+    if verdict.kind != "isf":
+        _fail_not_an_isf(refuse_on_sniff(path, verdict), json_output=json_output)
+    try:
+        return read_isf(path)
+    except NotAnISFError as e:
+        _fail_not_an_isf(str(e), json_output=json_output)
+
+
+def _fail_not_an_isf(message: str, json_output: bool) -> NoReturn:
+    """Refuse an argument that is not an ISF profile."""
+    _fail(message, code=_EXIT_NOT_AN_ISF, json_output=json_output)
+
+
+def _fail(message: str, code: int, json_output: bool) -> NoReturn:
+    """Print *message* and exit *code*.
+
+    Under ``--json`` the message goes out as a payload on stdout as well, so a
+    harness parsing this command's output is never handed an empty stream for
+    an input it could have rejected itself. The human copy stays on stderr in
+    both modes, which is the split `_echo_progress` documents.
+    """
+    if json_output:
+        click.echo(json.dumps({"kind": "error", "error": message}, indent=2))
+    click.echo(message, err=True)
+    sys.exit(code)
+
+
+def _echo_isf_info(isf: dict[str, Any], isf_path: Path, json_output: bool) -> None:
+    """Summarise a parsed ISF profile. The body `info` had before it routed."""
     metadata = isf.get("metadata", {})
     base_types = isf.get("base_types", {})
     user_types = isf.get("user_types", {})
@@ -884,6 +995,11 @@ def info(isf_path: Path, json_output: bool) -> None:
 
     if json_output:
         result = {
+            # Additive: `info` now has two payload shapes, and a consumer must
+            # be able to tell them apart by a key that is present in both
+            # rather than by the absence of one. Every pre-existing key keeps
+            # its name and meaning.
+            "kind": "isf",
             "format": metadata.get("format", "unknown"),
             "producer": metadata.get("producer", {}),
             "base_types": len(base_types),
@@ -921,16 +1037,192 @@ def info(isf_path: Path, json_output: bool) -> None:
             click.echo(f"  Key types missing: {', '.join(missing)}")
 
 
+#: Past this many physical segments the list is elided. A LiME capture has two
+#: to five; a long list would bury the size and banner lines that follow it.
+_MAX_LISTED_SEGMENTS = 8
+
+
+def _format_size(num_bytes: int) -> str:
+    """Bytes in the largest unit that keeps the number readable.
+
+    Binary multiples with decimal-looking labels, matching `memory_dump`'s
+    existing ``/ 1024**3`` spelled as "GB". The unit has to adapt because the
+    same helper prints a whole 3 GB image and the 640 KB real-mode segment
+    beneath it, and a fixed GB scale renders the second as ``0.00 GB``.
+    """
+    for limit, unit in ((1024**3, "GB"), (1024**2, "MB"), (1024, "KB")):
+        if num_bytes >= limit:
+            return f"{num_bytes / limit:.2f} {unit}"
+    return f"{num_bytes} bytes"
+
+
+def _physical_extent(dump: MemoryDump) -> tuple[list[tuple[int, int]], int]:
+    """A dump's physical ranges and their total size.
+
+    Shared by `_echo_dump_facts`, which prints these, and `_dump_payload`,
+    which serialises them, so the two renderings of one fact cannot drift.
+    """
+    ranges = dump.format.physical_ranges()
+    return ranges, sum(end - start for start, end in ranges)
+
+
+def _dump_payload(
+    path: Path,
+    dump: MemoryDump,
+    viability: DumpViability | None,
+    banner: ScanResult | None,
+) -> dict[str, Any]:
+    """The ``--json`` shape for a memory dump.
+
+    ``physical_end`` is **exclusive**, following `DumpFormat.physical_ranges`.
+    LiME's on-disk ``end`` is inclusive and `LiMEFormat.physical_ranges`
+    converts; repeating the raw on-disk convention here would be a one-byte lie
+    a consumer would trip on.
+    """
+    ranges, physical_bytes = _physical_extent(dump)
+    meta = banner.metadata if banner is not None else {}
+    return {
+        "kind": "dump",
+        "path": str(path),
+        "format": dump.format.name,
+        "size_bytes": len(dump),
+        "physical_bytes": physical_bytes,
+        "segments": [
+            {"physical_start": start, "physical_end": end, "size_bytes": end - start}
+            for start, end in ranges
+        ],
+        "readable_segment_count": len(dump.format.readable_ranges()),
+        "viable": None if viability is None else viability.is_viable,
+        "viability_reason": None if viability is None else viability.reason,
+        "banner": meta.get("banner_text"),
+        "kernel_version": meta.get("kernel_version"),
+        "detected_arch": meta.get("detected_arch"),
+    }
+
+
+def _echo_dump_facts(path: Path, dump: MemoryDump) -> None:
+    """The instant half of a dump summary: what the container declares."""
+    ranges, physical_bytes = _physical_extent(dump)
+    click.echo(f"Dump: {path}")
+    click.echo(f"  Format: {dump.format.name}")
+    click.echo(f"  Size: {_format_size(len(dump))} ({len(dump):,} bytes)")
+    click.echo(
+        f"  Segments: {len(ranges)}, "
+        f"{_format_size(physical_bytes)} of physical memory"
+    )
+    for index, (start, end) in enumerate(ranges[:_MAX_LISTED_SEGMENTS]):
+        click.echo(
+            f"    [{index}] {start:#014x}-{end:#014x}  {_format_size(end - start)}"
+        )
+    if len(ranges) > _MAX_LISTED_SEGMENTS:
+        click.echo(f"    ... and {len(ranges) - _MAX_LISTED_SEGMENTS} more")
+    extra = len(dump.format.readable_ranges()) - len(ranges)
+    if extra > 0:
+        # The `/proc/kcore` case: `ELFCoreFormat` reports a vmalloc window as
+        # readable but not as RAM. Saying so stops the two counts from looking
+        # like a contradiction.
+        click.echo(
+            f"  Also readable: {extra} further segment(s) that are not RAM "
+            f"(vmalloc/module space)"
+        )
+
+
+def _echo_dump_banner(banner: ScanResult | None) -> None:
+    """The kernel identity a banner carries, or an honest note that there is none."""
+    if banner is None:
+        click.echo("  Banner: not found")
+        click.echo(
+            "  No Linux kernel banner is present, so this may not be a Linux "
+            "memory image."
+        )
+        return
+    text = str(banner.metadata.get("banner_text", "")).strip()
+    for label, key in (("Kernel", "kernel_version"), ("Arch", "detected_arch")):
+        value = banner.metadata.get(key)
+        if value:
+            click.echo(f"  {label}: {value}")
+    click.echo(f"  Banner: {text[:80]}{'...' if len(text) > 80 else ''}")
+
+
+def _echo_dump_info(
+    path: Path, json_output: bool, no_banner: bool, skip_viability_check: bool
+) -> None:
+    """Summarise a memory dump: what it is, how big, and which kernel is in it.
+
+    Ordered so the operator is never waiting on something cheap. The container
+    facts print immediately; viability runs next because it is one comparison
+    on any dump with content, and knowing a capture is empty turns a silent
+    ``Banner: not found`` into an explanation; the banner sweep, the only part
+    that costs a pass over the image, runs last.
+
+    Exits 0 on an unviable dump. `info` describes; `extract` is what judges.
+    """
+    try:
+        with MemoryDump(path) as dump:
+            if not json_output:
+                _echo_dump_facts(path, dump)
+            viability = (
+                None if skip_viability_check else assess_dump_viability(dump)
+            )
+            # Carried as the reason rather than a bool so the narrowing that
+            # makes it printable is the same test that decides to print it.
+            unusable = (
+                viability.reason
+                if viability is not None and not viability.is_viable
+                else None
+            )
+            skip_banner = no_banner or unusable is not None
+            banner = (
+                None if skip_banner
+                else _scan_for_banner(dump, json_output)
+            )
+            if json_output:
+                click.echo(json.dumps(
+                    _dump_payload(path, dump, viability, banner), indent=2
+                ))
+            elif unusable is not None:
+                click.echo(f"  {unusable}")
+            elif not no_banner:
+                _echo_dump_banner(banner)
+    except MemoryAccessError as e:
+        _fail(f"{path} cannot be read as a memory dump: {e}",
+              code=_EXIT_UNREADABLE_DUMP, json_output=json_output)
+
+
+def _scan_for_banner(dump: MemoryDump, json_output: bool) -> ScanResult | None:
+    """`scanners.best_banner`, announcing itself first because it is the slow part.
+
+    Everything above this line in a dump summary is instant; this is the one
+    pass over the image. stderr, so the notice never contaminates the ``--json``
+    payload on stdout, and suppressed entirely under ``--json`` so a harness's
+    log stays clean.
+    """
+    if not json_output:
+        click.echo(
+            f"Scanning {_format_size(len(dump))} for the kernel banner...",
+            err=True,
+        )
+    return best_banner(dump)
+
+
 @main.command()
-@click.argument("isf_path", type=click.Path(exists=True, path_type=Path))
+@click.argument(
+    "isf_path", type=click.Path(exists=True, dir_okay=False, path_type=Path)
+)
 @click.option("--json", "json_output", is_flag=True)
 @click.option("--strict", is_flag=True, help="Treat warnings as errors")
 @click.option("-v", "--verbose", is_flag=True,
               help="Name every missing item behind each plugin verdict")
 def validate(isf_path: Path, json_output: bool, strict: bool, verbose: bool) -> None:
-    """Validate an ISF JSON file for Volatility 3 compatibility."""
-    with open(isf_path) as f:
-        isf = json.load(f)
+    """Validate an ISF JSON file for Volatility 3 compatibility.
+
+    ISF-only, unlike `info`: there is nothing to schema-check inside a memory
+    image. A dump is refused with `_EXIT_NOT_AN_ISF` and a pointer at the
+    command that does take one, rather than being described here as well --
+    two commands that both accept anything would leave neither meaning much.
+    Accepts ``.json`` and ``.json.xz``.
+    """
+    isf = _read_isf_or_exit(isf_path, sniff(isf_path), json_output)
 
     result = validate_isf(isf)
 

@@ -167,3 +167,38 @@ class LinuxBannerScanner(Scanner):
             evidence.append("has_timestamp")
 
         return evidence, metadata
+
+
+def best_banner(dump: MemoryDump) -> ScanResult | None:
+    """The best `linux_banner` in *dump*, or None if it holds none.
+
+    One `LinuxBannerScanner` pass over an already-open dump. Lives here, beside
+    the scanner, because its callers wanted the same three lines and the
+    contract they share is not obvious from any of them: `arch` is None because
+    the banner is architecture-independent and is in fact what *produces* the
+    architecture, and element 0 is the answer because `_scan` returns candidates
+    best-first under its own ordering key.
+
+    **This is the discovery-wave answer, not the pipeline's final one.** A full
+    `Pipeline.run` goes on to call `_revalidate_banner_proximity` once BTF and
+    kallsyms have been located, and switches to a closer candidate when the
+    highest-confidence banner sits more than 128 MB from those anchors -- the
+    ARM64 case, and any image carrying a stale banner copy in page cache. So on
+    such a dump this function and `extract` can name different kernels, and the
+    difference is not a defect in either: reproducing the revalidation needs the
+    BTF and kallsyms anchors, which is the work `extract` does and a caller who
+    wants a cheap answer is explicitly declining. A caller that must agree with
+    `extract` has to run `extract`.
+
+    **No deadline is threaded, deliberately.** `_scan`'s cost is a single
+    `MemoryDump.scan_pattern` call, which descends into C and returns an eager
+    list; a `core.deadline.Deadline` could only be checked before that call
+    began, never during it. A caller that must bound this has to bound the
+    whole invocation, not pass a clock.
+
+    MEASURED on the 3.36 GB `my-webserver-new.lime`: 1.1 s warm, wall clock for
+    the whole `pakunoda info` invocation. `volatility3.automagic` records 6.9 s
+    on a 4 GB image with a cold page cache.
+    """
+    results = LinuxBannerScanner().scan(dump, None, PakunodaConfig())
+    return results[0] if results else None

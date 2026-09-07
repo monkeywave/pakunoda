@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 from pakunoda.arch.detection import detect_arch_from_banner
 from pakunoda.core.constants import (
     DTB_SYMBOLS,
+    ISF_TOP_LEVEL_SECTIONS,
     PAKUNODA_PROVENANCE_KEY,
     PROFILE_MODE_KEY,
     PROFILE_MODE_RECONSTRUCTED,
@@ -700,7 +701,7 @@ def _validate_isf_structure(
     # Check required sections
     missing_sections = [
         section
-        for section in ("metadata", "base_types", "user_types", "enums", "symbols")
+        for section in ISF_TOP_LEVEL_SECTIONS
         if section not in isf
     ]
     for section in missing_sections:

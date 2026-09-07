@@ -11,7 +11,6 @@ import base64
 import difflib
 import json
 import logging
-import lzma
 import os
 import time
 from collections.abc import Callable, Collection, Mapping
@@ -32,6 +31,7 @@ from pakunoda.core.deshift import (
     format_drop_warnings,
 )
 from pakunoda.core.isf_descriptors import SECTION_NAMES
+from pakunoda.core.isf_io import read_isf
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.symbol_invariants import (
     find_layout_anomalies,
@@ -51,6 +51,7 @@ from pakunoda.core.vol3_contract import (
     applicable_forms,
     resolve_symbol_type,
 )
+from pakunoda.errors import NotAnISFError
 from pakunoda.init_task import find_init_task_blind
 from pakunoda.kallsyms_anchors import merge_kallsyms_anchors
 from pakunoda.profile_probe import (
@@ -747,6 +748,14 @@ def load_profile_isf(profile: dict[str, Any]) -> dict[str, Any] | None:
     cache-relative ``filename``). Either location may hold ``.json`` or
     ``.json.xz`` (lzma-compressed); an unreadable file logs a warning and
     yields None rather than raising, same as a missing one.
+
+    The reading is `core.isf_io.read_isf`, which the CLI also uses, so a file
+    the cache cannot parse and a file the operator names on the command line
+    fail for the same reasons. Delegating closed two holes this function had:
+    it caught `json.JSONDecodeError` but not `UnicodeDecodeError`, so a binary
+    file in the cache raised instead of warning; and its ``result: dict`` was
+    an unchecked annotation, so a manifest pointing at a JSON *list* returned
+    one typed as a dict and failed later at an unrelated attribute access.
     """
     path = _profile_isf_path(profile)
     if path is None:
@@ -757,15 +766,8 @@ def load_profile_isf(profile: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     try:
-        result: dict[str, Any]
-        if path.suffix == ".xz":
-            with lzma.open(path, "rt", encoding="utf-8") as f:
-                result = json.load(f)
-        else:
-            with path.open(encoding="utf-8") as f:
-                result = json.load(f)
-        return result
-    except (json.JSONDecodeError, lzma.LZMAError, OSError) as e:
+        return read_isf(path)
+    except NotAnISFError as e:
         logger.warning("Failed to load profile ISF %s: %s", path, e)
         return None
 

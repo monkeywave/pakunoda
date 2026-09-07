@@ -168,13 +168,12 @@ def _scan_banner(dump_path: Path) -> bytes | None:
     MEASURED 2026-08-26 on `fedora-41_6.11.4-301.fc41.x86_64.lime` (4 GB, cold
     page cache): 6.9 s, 6 candidate banners, element 0 the real one.
     """
-    from pakunoda.config import PakunodaConfig
     from pakunoda.core.memory_dump import MemoryDump
-    from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
+    from pakunoda.scanners.linux_banner_scanner import best_banner
 
     with MemoryDump(dump_path) as dump:
-        results = LinuxBannerScanner().scan(dump, None, PakunodaConfig())
-    return results[0].data if results else None
+        result = best_banner(dump)
+    return result.data if result is not None else None
 
 
 if HAS_VOLATILITY:

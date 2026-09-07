@@ -81,6 +81,24 @@ class UnsupportedFormatError(ParseError):
     """Data format is recognized but not supported (e.g., BTF version != 1)."""
 
 
+class NotAnISFError(ParseError):
+    """The file is readable but is not a Volatility 3 ISF profile.
+
+    Raised by `core.isf_io.read_isf` for everything an ISF consumer can be
+    handed by mistake: a memory dump, a truncated or malformed JSON file, a
+    JSON array, or a JSON object with none of an ISF's top-level sections.
+
+    A `ParseError` because the disposition is the recoverable one. The CLI
+    turns it into an operator-facing message and a distinct exit code, and
+    `profile_selector.load_profile_isf` turns it into a warning and a ``None``,
+    which is what a manifest entry pointing at a bad file has always done.
+
+    The message is written to be printed verbatim to an operator -- it names
+    what the file appears to be and which command takes that kind of file --
+    so callers should not wrap or reword it.
+    """
+
+
 # --- Memory access errors (fatal: abort pipeline) ---
 # Grouped by disposition, not by cause: every member aborts the run. That
 # includes a dump every read of which succeeded and none of which held

@@ -457,6 +457,26 @@ class TestDetectFormat:
         fmt = detect_format(data, len(data))
         assert isinstance(fmt, RawFormat)
 
+    def test_every_format_names_itself(self) -> None:
+        """`cli` prints `dump.format.name`, so the label lives on the class.
+
+        A mapping in the caller would be a second place to forget when a
+        fourth format is added; this is the extensibility rule the project
+        applies to `ArchDefinition` as well.
+        """
+        assert RawFormat.name == "raw"
+        assert LiMEFormat.name == "LiME"
+        assert ELFCoreFormat.name == "ELF core"
+
+    def test_detected_formats_carry_their_name(self) -> None:
+        cases = [
+            (b"\x00" * 1024, "raw"),
+            (_make_lime_header(0, 0xFF) + b"\x00" * 256, "LiME"),
+            (_make_elf64_core([(1, 4096, 0x1000, 256)]), "ELF core"),
+        ]
+        for data, expected in cases:
+            assert detect_format(data, len(data)).name == expected
+
 
 # ── MemoryDump ───────────────────────────────────────────────────────
 

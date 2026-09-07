@@ -62,10 +62,17 @@ Other commands:
 
 - `pakunoda probe <dump>` — report which artifacts (banner, DTB, BTF, kallsyms) were
   found and where, without generating a profile.
-- `pakunoda info <isf.json>` — summarise an ISF file: type and symbol counts, the
-  kernel banner, and whether key structs are present.
+- `pakunoda info <isf.json | dump>` — summarise either kind of file. Given a profile
+  it reports type and symbol counts, the kernel banner, and whether key structs are
+  present; given a memory dump it reports the container format, size, physical
+  segments and the kernel found inside. Which one it is comes from the file's
+  contents, not its extension. The dump summary costs one pass over the image for
+  the banner (about 0.4 s per GB warm); `--no-banner` skips it.
 - `pakunoda validate <isf.json>` — check an ISF file against the Volatility 3 schema.
-  `--strict` also fails on warnings.
+  `--strict` also fails on warnings. Handed a memory dump it exits 5 and points at
+  `pakunoda extract`.
+
+Both accept lzma-compressed `.json.xz` profiles as well as plain `.json`.
 
 Common flags: `--arch` selects the target architecture (default `auto`), `-v` enables
 verbose logging, `-q` suppresses everything but errors, and `--json` switches to

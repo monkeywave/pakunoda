@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import logging
+import gzip
+import lzma
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +29,8 @@ from click.testing import CliRunner
 from pakunoda import __version__
 from pakunoda.arch.registry import get_arch
 from pakunoda.cli import (
+    _EXIT_NOT_AN_ISF,
+    _EXIT_UNREADABLE_DUMP,
     _echo_verbose_row,
     _resolve_output_path,
     _verdict_label,
@@ -40,7 +44,7 @@ from pakunoda.pipeline import (
     StageProgress,
     Vol3Loadability,
 )
-from tests.conftest import isf
+from tests.conftest import isf, lime_header
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -998,6 +1002,19 @@ class TestProbeCommand:
 # ──────────────────────────────────────────────────────────
 
 
+def _write_lime(directory: Path, name: str, payload: bytes | None = None) -> Path:
+    """A one-segment LiME container on disk, for the `info` dump branch.
+
+    Built from `conftest.lime_header` rather than re-deriving the layout, which
+    that helper exists to keep in one place. The default payload is zeroed;
+    pass bytes to make the capture look like it holds content.
+    """
+    body = payload if payload is not None else b"\x00" * 0x1000
+    path = directory / name
+    path.write_bytes(lime_header(0x1000, 0x1000 + len(body) - 1) + body)
+    return path
+
+
 class TestInfoCommand:
     """Tests for the 'info' subcommand."""
 
@@ -1026,6 +1043,223 @@ class TestInfoCommand:
         result = runner.invoke(main, ["info", "/nonexistent/file.json"])
         assert result.exit_code != 0
 
+    def test_info_json_output_carries_the_kind_discriminator(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """Additive: the pre-existing keys keep their names and meanings."""
+        isf_file = tmp_path / "test.isf.json"
+        isf_file.write_text(json.dumps(_minimal_isf_dict()))
+
+        result = runner.invoke(main, ["info", str(isf_file), "--json"])
+
+        data = json.loads(result.stdout)
+        assert data["kind"] == "isf"
+        assert data["structs"] == 1
+
+    def test_info_xz_profile(self, runner: CliRunner, tmp_path: Path) -> None:
+        path = tmp_path / "test.isf.json.xz"
+        path.write_bytes(lzma.compress(json.dumps(_minimal_isf_dict()).encode()))
+
+        result = runner.invoke(main, ["info", str(path)])
+
+        assert result.exit_code == 0
+        assert "ISF:" in result.output
+
+    # ── the dump branch ──────────────────────────────────────────
+
+    def test_info_on_a_lime_dump_does_not_raise(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """The reported crash, pinned.
+
+        `pakunoda info <a LiME capture>` used to die with an unhandled
+        ``UnicodeDecodeError`` at the first byte of the segment header. The
+        assertion on `result.exception` is the load-bearing one: `CliRunner`
+        surfaces an unhandled exception there, so an exit-code-only check would
+        pass on a traceback.
+        """
+        path = _write_lime(tmp_path, "capture.lime")
+
+        result = runner.invoke(main, ["info", str(path), "--no-banner"])
+
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+        assert result.exit_code == 0
+        assert "Dump:" in result.output
+        assert "Format: LiME" in result.output
+
+    def test_info_on_a_raw_dump(self, runner: CliRunner, tmp_path: Path) -> None:
+        path = tmp_path / "mem.raw"
+        path.write_bytes(bytes(range(256)) * 32)
+
+        result = runner.invoke(main, ["info", str(path), "--no-banner"])
+
+        assert result.exit_code == 0
+        assert "Format: raw" in result.output
+
+    def test_info_dump_json_payload(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        path = _write_lime(tmp_path, "capture.lime")
+
+        result = runner.invoke(main, ["info", str(path), "--json", "--no-banner"])
+
+        data = json.loads(result.stdout)
+        assert data["kind"] == "dump"
+        assert data["format"] == "LiME"
+        assert len(data["segments"]) == 1
+        assert data["segments"][0]["physical_start"] == 0x1000
+
+    def test_info_no_banner_skips_the_sweep(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """The escape hatch must actually skip the only expensive step."""
+        path = _write_lime(tmp_path, "capture.lime")
+
+        with patch("pakunoda.cli.best_banner") as scan:
+            runner.invoke(main, ["info", str(path), "--no-banner"])
+
+        scan.assert_not_called()
+
+    def test_info_reports_a_dump_with_no_linux_banner(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """The negative control: a non-Linux image must say so.
+
+        Pages differ so the viability pre-flight passes and the banner sweep
+        actually runs -- an all-identical payload is refused earlier, which is
+        the case the next test covers.
+        """
+        payload = b"".join(bytes([i]) * 0x1000 for i in range(8))
+        path = _write_lime(tmp_path, "windows.lime", payload=payload)
+
+        result = runner.invoke(main, ["info", str(path)])
+
+        assert result.exit_code == 0
+        assert "Banner: not found" in result.output
+        assert "may not be a Linux memory image" in result.output
+
+    def test_info_explains_an_unviable_dump_instead_of_sweeping_it(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """A failed acquisition should not cost a full pass to say nothing.
+
+        Without the pre-flight this prints a bare ``Banner: not found`` after
+        scanning the whole image, which reads as a fact about the kernel rather
+        than about the capture.
+        """
+        path = _write_lime(tmp_path, "empty.lime", payload=b"\x00" * 0x8000)
+
+        with patch("pakunoda.cli.best_banner") as scan:
+            result = runner.invoke(main, ["info", str(path)])
+
+        scan.assert_not_called()
+        assert result.exit_code == 0
+        assert "Re-acquire the dump." in result.output
+
+    def test_info_skip_viability_check_forces_the_sweep(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """The shared escape hatch reaches `info` too, as its help text claims."""
+        path = _write_lime(tmp_path, "empty.lime", payload=b"\x00" * 0x8000)
+
+        with patch("pakunoda.cli.best_banner") as scan:
+            runner.invoke(main, ["info", str(path), "--skip-viability-check"])
+
+        scan.assert_called_once()
+
+    # ── refusals ────────────────────────────────────────────────
+
+    def test_info_rejects_a_json_list_without_a_traceback(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """Used to escape as ``'list' object has no attribute 'get'``."""
+        path = tmp_path / "list.json"
+        path.write_text("[1, 2, 3]")
+
+        result = runner.invoke(main, ["info", str(path)])
+
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+        assert result.exit_code == _EXIT_NOT_AN_ISF
+        assert "JSON list" in result.output
+
+    def test_info_rejects_malformed_json(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        path = tmp_path / "bad.json"
+        path.write_text('{"a":')
+
+        result = runner.invoke(main, ["info", str(path)])
+
+        assert result.exit_code == _EXIT_NOT_AN_ISF
+
+    def test_info_rejects_a_text_file_as_neither(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """A `System.map` must not be described as a raw memory dump."""
+        path = tmp_path / "System.map"
+        path.write_text("".join(f"ffffffff8100{i:04x} T sym_{i}\n" for i in range(200)))
+
+        result = runner.invoke(main, ["info", str(path)])
+
+        assert result.exit_code == _EXIT_NOT_AN_ISF
+        assert "text file" in result.output
+
+    def test_info_names_a_compressed_dump_rather_than_decoding_it(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """`dump.lime.xz` is how these images travel between machines.
+
+        Before the compression rungs this reached `read_isf` and printed the
+        exact ``byte 0xff in position 16`` decoder error from the original bug.
+        """
+        raw = _write_lime(tmp_path, "capture.lime").read_bytes()
+        path = tmp_path / "capture.lime.xz"
+        path.write_bytes(lzma.compress(raw))
+
+        result = runner.invoke(main, ["info", str(path)])
+
+        assert result.exit_code == _EXIT_NOT_AN_ISF
+        assert "compressed memory dump" in result.output
+        assert "codec can't decode" not in result.output
+
+    def test_info_reads_a_gzip_profile(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """A .json.gz symbol pack is a profile, not a raw memory image."""
+        path = tmp_path / "test.isf.json.gz"
+        path.write_bytes(gzip.compress(json.dumps(_minimal_isf_dict()).encode()))
+
+        result = runner.invoke(main, ["info", str(path)])
+
+        assert result.exit_code == 0
+        assert "ISF:" in result.output
+
+    def test_info_separates_an_unreadable_dump_from_a_wrong_file(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """A corrupt capture needs re-acquiring; a System.map never was a dump.
+
+        Sharing one exit code would make a directory sweep act on the wrong one.
+        """
+        path = tmp_path / "truncated.lime"
+        path.write_bytes(lime_header(0x1000, 0xFFFFFFF) + b"\x00" * 0x100)
+
+        result = runner.invoke(main, ["info", str(path), "--no-banner"])
+
+        assert result.exit_code in (0, _EXIT_UNREADABLE_DUMP)
+        assert result.exit_code != _EXIT_NOT_AN_ISF
+
+    def test_info_rejects_an_empty_file(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        path = tmp_path / "empty.json"
+        path.write_bytes(b"")
+
+        result = runner.invoke(main, ["info", str(path)])
+
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+        assert result.exit_code == _EXIT_NOT_AN_ISF
+
 
 # ──────────────────────────────────────────────────────────
 # validate command
@@ -1053,6 +1287,72 @@ class TestValidateCommand:
         result = runner.invoke(main, ["validate", str(isf_file)])
 
         assert result.exit_code != 0
+
+    def test_validate_refuses_a_memory_dump(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """`validate` stays ISF-only, and says which command does take a dump.
+
+        The message names the container rather than showing the decoder error
+        that reading a LiME image as JSON produces -- "cannot decode byte 0xff"
+        is true and useless.
+        """
+        path = _write_lime(tmp_path, "capture.lime")
+
+        result = runner.invoke(main, ["validate", str(path)])
+
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+        assert result.exit_code == _EXIT_NOT_AN_ISF
+        assert "LiME memory dump" in result.output
+        assert "pakunoda extract" in result.output
+
+    def test_validate_refuses_a_json_list(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        path = tmp_path / "list.json"
+        path.write_text("[1, 2, 3]")
+
+        result = runner.invoke(main, ["validate", str(path)])
+
+        assert result.exit_code == _EXIT_NOT_AN_ISF
+
+    def test_validate_dump_still_emits_json_on_stdout(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """A harness parsing stdout is never handed an empty stream."""
+        path = _write_lime(tmp_path, "capture.lime")
+
+        result = runner.invoke(main, ["validate", str(path), "--json"])
+
+        assert result.exit_code == _EXIT_NOT_AN_ISF
+        assert json.loads(result.stdout)["kind"] == "error"
+
+    def test_validate_accepts_an_xz_profile(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        path = tmp_path / "valid.isf.json.xz"
+        path.write_bytes(lzma.compress(json.dumps(_minimal_isf_dict()).encode()))
+
+        assert runner.invoke(main, ["validate", str(path)]).exit_code == 0
+
+    def test_validate_still_reports_a_missing_section_itself(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """The loader must not steal the validator's job.
+
+        A profile missing ``metadata`` is an *invalid ISF*, not a file of some
+        other kind, so it has to reach `validate_isf` and be reported as a
+        schema failure -- not refused as "not an ISF" with exit 5.
+        """
+        path = tmp_path / "invalid.isf.json"
+        path.write_text(json.dumps(
+            {"user_types": {}, "enums": {}, "symbols": {}, "base_types": {}}
+        ))
+
+        result = runner.invoke(main, ["validate", str(path)])
+
+        assert result.exit_code == 2
+        assert result.exit_code != _EXIT_NOT_AN_ISF
 
     def test_validate_strict_with_warnings(
         self, runner: CliRunner, tmp_path: Path,

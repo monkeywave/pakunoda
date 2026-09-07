@@ -50,6 +50,17 @@ LIME_HEADER_SIZE: int = 32
 # ELF magic
 ELF_MAGIC: bytes = b"\x7fELF"
 
+#: The five top-level sections schema 6.2.0 requires of an ISF document
+#: (`vendor/isf_schema_6_2_0.json`, ``required``). Named once because two
+#: places ask different questions of the same fact and must not drift:
+#: `generators.isf_validator` requires *all* of them and reports each one
+#: missing, while `core.isf_io` accepts a file carrying *any* of them as a
+#: profile -- one missing section makes a document an invalid ISF, not a file
+#: of some other kind.
+ISF_TOP_LEVEL_SECTIONS: tuple[str, ...] = (
+    "metadata", "base_types", "user_types", "enums", "symbols",
+)
+
 # Device Tree Blob
 DTB_MAGIC: bytes = b"\xd0\x0d\xfe\xed"
 DTB_VERSION: int = 17

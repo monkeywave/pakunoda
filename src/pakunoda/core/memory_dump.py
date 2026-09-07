@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from io import BufferedReader
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, ClassVar, Protocol
 
 if TYPE_CHECKING:
     from typing_extensions import Self
@@ -32,6 +32,12 @@ class DumpFormat(Protocol):
 
     Translates between file offsets and physical addresses.
     """
+
+    #: How to name this container to an operator. Part of the protocol rather
+    #: than a mapping in the CLI so that adding a fourth format stays one new
+    #: class, which is the same rule `arch.ArchDefinition` follows: the format
+    #: knows what it is, and no caller has to keep a table in step with it.
+    name: ClassVar[str]
 
     def physical_to_file_offset(self, phys_addr: int) -> int | None:
         """Convert physical address to file offset. Returns None if unmapped."""
@@ -67,6 +73,10 @@ class DumpFormat(Protocol):
 class RawFormat:
     """Raw memory dump: file offset == physical address."""
 
+    #: Also the label for a file `detect_format` did not recognise, since this
+    #: class is its fall-through. "raw" is the honest word for both.
+    name: ClassVar[str] = "raw"
+
     def __init__(self, size: int) -> None:
         self._size = size
 
@@ -96,6 +106,8 @@ class LiMEFormat:
       u64 end        = physical end address (inclusive)
       u8[8] reserved
     """
+
+    name: ClassVar[str] = "LiME"
 
     def __init__(self, data: mmap.mmap | bytes, size: int) -> None:
         self._segments: list[tuple[int, int, int]] = []  # (phys_start, phys_end, file_offset)
@@ -185,6 +197,8 @@ class ELFCoreFormat:
 
     Parses ELF program headers to map physical addresses.
     """
+
+    name: ClassVar[str] = "ELF core"
 
     def __init__(self, data: mmap.mmap | bytes, size: int) -> None:
         self._segments: list[tuple[int, int, int, int]] = []  # (phys_start, phys_end, file_offset, file_size)
