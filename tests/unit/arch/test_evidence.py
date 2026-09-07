@@ -49,6 +49,29 @@ def _btf_order(
     )
 
 
+def _pins_abi(
+    rung: str, strength: ClaimStrength, endianness: Endianness, pointer_size: int
+) -> ArchClaim:
+    """A second pinning rung, at a strength and a list position the caller picks.
+
+    `_btf_order` is fixed at STRONG because that is the probe's real strength, so
+    ranking pinners against each other needs a partner whose strength varies. The
+    four call sites use two levels and no more: WEAK, below the probe, and
+    STRONG, equal to it. Nothing above STRONG goes through this helper -- the
+    DECISIVE-and-above case is reachable in the real cascade, since the utsname
+    rung can pin an ABI at DECISIVE without naming an architecture, but no test
+    here exercises it.
+
+    Position varies independently: the WEAK partner is listed *before* the probe
+    in one test and *after* it in another. That is what separates "strength
+    decided this" from "list order decided this", which is the whole point of the
+    class this helper serves.
+    """
+    return ArchClaim(
+        rung=rung, strength=strength, endianness=endianness, pointer_size=pointer_size
+    )
+
+
 class TestClaimBasics:
     def test_a_claim_with_an_abstention_does_not_speak(self) -> None:
         assert not abstained("banner").speaks
@@ -121,10 +144,17 @@ class TestResolution:
 
 class TestPartialClaimsFilterRatherThanCompete:
     def test_a_partial_contradicting_the_winner_is_a_conflict(self) -> None:
-        """A banner reading x86_64 over big-endian BTF is worth saying aloud."""
+        """A banner reading x86_64 over big-endian BTF is worth saying aloud.
+
+        Said aloud, but not *published*: the dissent becomes a conflict while
+        the ABI the verdict reports stays the resolved architecture's own. A
+        verdict answering `x86_64` and `BIG` together would be handing a caller
+        a `struct.unpack` prefix for an architecture it did not name.
+        """
         verdict = resolve_architecture([_banner(X86_64), _btf_order(Endianness.BIG)])
         assert verdict.arch is X86_64
         assert len(verdict.conflicts) == 1
+        assert verdict.endianness is Endianness.LITTLE
 
     def test_an_agreeing_partial_raises_no_conflict(self) -> None:
         verdict = resolve_architecture(
@@ -145,8 +175,92 @@ class TestPartialClaimsFilterRatherThanCompete:
         assert "8-byte pointers" in verdict.decline_reason
 
     def test_the_established_abi_is_derived_from_the_claims(self) -> None:
-        """Not stored, so a verdict cannot contradict the evidence it holds."""
-        verdict = resolve_architecture([_btf_order(Endianness.BIG, 4)])
+        """Derived from whichever state the verdict is in, never a stored summary.
+
+        Two derivations, because the verdict has two states. Unresolved, the ABI
+        comes from the rungs that pinned it. Resolved, it comes from the `arch`
+        that won -- note the 8 below, which no claim here supplies and only the
+        architecture can. That second reading is the one a caller can act on, and
+        it is why a resolved verdict is *allowed* to overrule a claim it holds
+        (`_self_contradiction` records when it does) rather than being unable to
+        contradict one.
+        """
+        unresolved = resolve_architecture([_btf_order(Endianness.BIG, 4)])
+        assert (unresolved.endianness, unresolved.pointer_size) == (Endianness.BIG, 4)
+
+        resolved = resolve_architecture([_banner(MIPS64BE), _btf_order(Endianness.BIG)])
+        assert resolved.arch is MIPS64BE
+        assert (resolved.endianness, resolved.pointer_size) == (Endianness.BIG, 8)
+
+
+class TestTheAbiRanksByStrengthNotByListOrder:
+    """The `ClaimStrength` bypass: both ABI properties used to return the first
+    speaker in list order while the architecture was chosen by `max(strength)`.
+
+    The two keys are anti-correlated in practice. `pipeline._resolve_arch_evidence`
+    builds the cheap rungs first and appends the escalation rungs after them, so
+    on any headerless capture -- every raw and LiME image in the corpus -- the
+    weakest speaker sits first and the strongest last. `_self_contradiction`
+    does not catch this shape: it checks the winner against itself, and here the
+    winner is consistent while a *different*, weaker rung supplies the answer.
+    """
+
+    def test_a_resolved_verdict_publishes_its_own_architectures_abi(self) -> None:
+        """The measured reproduction: `arm32be` resolved while `little`/`8` was
+        published from the weaker rung listed before it."""
+        verdict = resolve_architecture([
+            _btf_order(Endianness.LITTLE, 8),
+            ArchClaim(
+                rung="utsname",
+                strength=ClaimStrength.DECISIVE,
+                arch=ARM32BE,
+                machine="armv7b",
+            ),
+        ])
+        assert verdict.arch is ARM32BE
+        assert (verdict.endianness, verdict.pointer_size) == (Endianness.BIG, 4)
+        assert len(verdict.conflicts) == 1
+
+    def test_an_unresolved_abi_takes_the_strongest_speaker_not_the_first(self) -> None:
+        """Nothing named an architecture, so the winner cannot supply the ABI --
+        and the tie-break must still be strength rather than position."""
+        verdict = resolve_architecture([
+            _pins_abi("weak_guess", ClaimStrength.WEAK, Endianness.LITTLE, 4),
+            _btf_order(Endianness.BIG, 8),
+        ])
+        assert not verdict.resolved
+        assert (verdict.endianness, verdict.pointer_size) == (Endianness.BIG, 8)
+
+    def test_an_unresolved_abi_abstains_on_a_disagreeing_tie(self) -> None:
+        """Equal strength, opposite answers: report neither, exactly as
+        `_tie_conflict` refuses to name an architecture on the same shape."""
+        verdict = resolve_architecture([
+            _btf_order(Endianness.LITTLE, 8),
+            _pins_abi("token_index", ClaimStrength.STRONG, Endianness.BIG, 4),
+        ])
+        assert not verdict.resolved
+        assert (verdict.endianness, verdict.pointer_size) == (None, None)
+        assert verdict.decline_reason is not None
+        assert "established" not in verdict.decline_reason
+
+    def test_equal_strength_speakers_that_agree_still_publish(self) -> None:
+        """Abstention is for disagreement only; two rungs saying the same thing
+        are one fact, not an undecidable one."""
+        verdict = resolve_architecture([
+            _btf_order(Endianness.BIG, 4),
+            _pins_abi("token_index", ClaimStrength.STRONG, Endianness.BIG, 4),
+        ])
+        assert not verdict.resolved
+        assert (verdict.endianness, verdict.pointer_size) == (Endianness.BIG, 4)
+
+    def test_a_weaker_disagreement_never_unseats_the_strongest(self) -> None:
+        """Only the top rung votes; a WEAK dissent below it neither wins nor
+        turns the reading into an abstention."""
+        verdict = resolve_architecture([
+            _btf_order(Endianness.BIG, 4),
+            _pins_abi("weak_guess", ClaimStrength.WEAK, Endianness.LITTLE, 8),
+        ])
+        assert not verdict.resolved
         assert (verdict.endianness, verdict.pointer_size) == (Endianness.BIG, 4)
 
 
@@ -312,9 +426,10 @@ class TestAnAbstainingRungNeverSilencesEscalation:
 class TestTheWinnerIsCheckedAgainstItself:
     def test_a_rung_that_contradicts_its_own_arch_is_recorded(self) -> None:
         """Naming x86_64 while pinning big-endian states two incompatible
-        things; without this the verdict resolves x86_64 while
-        `verdict.endianness` answers BIG, which a caller would hand to
-        `struct.unpack`."""
+        things. The verdict resolves x86_64 and reports LITTLE with it, so the
+        measured BIG is discarded -- and this conflict is then the only record
+        that it was ever read, which is why dropping it silently is not an
+        option and why it escalates."""
         verdict = resolve_architecture([
             ArchClaim(
                 rung="utsname",
@@ -323,6 +438,7 @@ class TestTheWinnerIsCheckedAgainstItself:
                 endianness=Endianness.BIG,
             )
         ])
+        assert verdict.endianness is Endianness.LITTLE
         assert verdict.conflicts
         assert "contradicts itself" in verdict.conflicts[0].detail
         assert needs_escalation(verdict)

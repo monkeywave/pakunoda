@@ -37,14 +37,35 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum, IntEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from pakunoda.arch.base import describe_capability_gaps
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from pakunoda.arch.base import ArchDefinition, Endianness
+
+#: One ABI field read off a claim -- a byte order or a pointer width. A TypeVar
+#: so `_strongest_pinned` hands each property back that property's own type.
+#:
+#: The reason is inference, not rejection, and the comment that stood here said
+#: otherwise. Measured with `mypy src/pakunoda/arch/evidence.py` under this
+#: repo's strict settings, one shape at a time: `object | None` does fail, twice,
+#: with `Incompatible return value type ... [return-value]` at the two property
+#: returns, and a bare `-> Any` fails twice with `no-any-return`. But `Any |
+#: None` -- the actual drop-in for this signature's shape -- type-checks
+#: **clean**. `warn_return_any` never fires on it, because the declared type is
+#: `Optional[Any]` rather than the bare `Any` that rule looks for.
+#:
+#: So the honest argument for the TypeVar is that `Any` erases the caller's
+#: type, not that mypy refuses it. `reveal_type` at the `endianness` call site
+#: reports `Endianness | None` under this TypeVar and `Any | None` under the
+#: widening, and that difference catches real slips: reading the wrong field
+#: there (`lambda c: c.pointer_size` inside `endianness`) is an error under the
+#: TypeVar -- `got "int | None", expected "Endianness | None"` -- and passes
+#: silently under `Any | None`.
+_Pinned = TypeVar("_Pinned")
 
 
 class ClaimStrength(IntEnum):
@@ -207,9 +228,18 @@ class ArchVerdict:
     banner agreeing, with token_index dissenting" is the provenance the
     pipeline currently cannot state at all.
 
-    `agreeing`, `endianness` and `pointer_size` are computed from `claims`
-    rather than stored, so a verdict cannot carry a summary that contradicts
-    the evidence it was built from.
+    `agreeing` is computed from `claims` rather than stored, so the list of
+    rungs backing the answer can never drift from the evidence it was built on.
+
+    `endianness` and `pointer_size` are *not* that shape, and the sentence that
+    used to stand here claimed they were. On a resolved verdict both read the
+    stored `arch`, which means a verdict deliberately can -- and against a
+    self-contradicting winner does -- publish an ABI that one of the claims it
+    carries denies. That is the intended reading rather than a leak: `arch` is
+    the answer and the ABI is that answer's consequence, so the denied
+    measurement survives as an `ArchConflict` instead of as the published byte
+    order. `_self_contradiction` exists precisely to make that overrule visible.
+    Only when nothing resolved do the two properties fall back to the claims.
     """
 
     arch: ArchDefinition | None
@@ -239,26 +269,95 @@ class ArchVerdict:
 
     @property
     def endianness(self) -> Endianness | None:
-        """Byte order any speaking rung pinned, or None if none did.
+        """Byte order this verdict stands behind, or None if it has none.
+
+        Derived from `arch` whenever one resolved. A caller threads this value
+        into `struct.unpack`, so it must be the byte order of the architecture
+        the verdict actually names; a rung that pinned something else is still
+        visible as an `ArchConflict`, but it does not get to publish the ABI.
+
+        This is the one decision in the module where `ClaimStrength` is not the
+        key, so the module docstring's "rungs rank by `ClaimStrength`" does not
+        describe it. Measured: a WEAK banner naming x86_64 beside a STRONG
+        orientation probe pinning BIG resolves to x86_64 and publishes `little`
+        -- the weaker rung's byte order, because it is the byte order of the
+        architecture that won. That is the right trade, because this value is
+        what a caller threads into `struct.unpack`, and an ABI the named
+        architecture contradicts is worse than one from a weaker source. The
+        dissent is not swallowed: `_disagreements` records "banner says x86_64
+        (WEAK), but btf_orientation says ? (STRONG)" and `needs_escalation`
+        fires on it.
 
         Populated even when nothing named an architecture: a refusal that can
         say "little-endian, 8-byte pointers, but that does not separate
-        x86_64 from aarch64" is worth more than one that says nothing.
+        x86_64 from aarch64" is worth more than one that says nothing. There it
+        ranks by strength like every other decision in this module -- see
+        `_strongest_pinned` for why list order was the wrong key.
         """
-        return next(
-            (c.endianness for c in self.speaking if c.endianness is not None), None
-        )
+        if self.arch is not None:
+            return self.arch.endianness
+        return _strongest_pinned(self.speaking, lambda c: c.endianness)
 
     @property
     def pointer_size(self) -> int | None:
-        """Pointer width any speaking rung pinned, or None if none did."""
-        return next(
-            (c.pointer_size for c in self.speaking if c.pointer_size is not None), None
-        )
+        """Pointer width this verdict stands behind, or None if it has none.
+
+        Same rule as `endianness`: the resolved architecture's width when one
+        resolved, otherwise what the strongest rungs to pin a width agreed on.
+        """
+        if self.arch is not None:
+            return self.arch.pointer_size
+        return _strongest_pinned(self.speaking, lambda c: c.pointer_size)
 
     def warnings(self) -> list[str]:
         """Operator-facing lines: every conflict, then every declared gap."""
         return [c.detail for c in self.conflicts] + list(self.caveats)
+
+
+def _strongest_pinned(
+    claims: Sequence[ArchClaim], read: Callable[[ArchClaim], _Pinned | None]
+) -> _Pinned | None:
+    """What the strongest rungs to pin one ABI field agreed on, or None.
+
+    Ranking is by `ClaimStrength`, never by position. Position is the order the
+    cascade happens to build its claim list in, and that order is not sorted by
+    anything. Read off `pipeline._resolve_arch_evidence`: the cheap tier is
+    `claim_from_dump_header` (DECISIVE, but abstaining on anything that is not an
+    ELF core), `claim_from_banner` (WEAK, or MODERATE when anchored),
+    `claim_from_btf_orientation_windows` (STRONG) and
+    `claim_from_token_index_orientation_windows` (WEAK) -- so a WEAK rung already
+    sits *after* a STRONG one -- and `_escalation_claims` then appends the config
+    rung (STRONG) and utsname (DECISIVE) at the end. The claim that matters
+    survives that correction: on a headerless capture -- every raw and LiME image
+    in the corpus -- the first rung to pin an ABI at all is the WEAK/MODERATE
+    banner and the strongest rungs arrive last, so reading the first speaker
+    published an answer anti-correlated with strength.
+
+    A disagreement among the strongest speakers yields None rather than a pick.
+    That is the same refusal `_tie_conflict` makes for an undecidable
+    architecture, but only the refusal is shared, and the earlier wording here
+    overstated the parity. `_tie_conflict` builds an `ArchConflict` and hands it
+    to the caller as the `decline_reason`; this path leaves no operator-facing
+    trace at all. Measured: two STRONG rungs pinning opposite byte orders and
+    naming no architecture yield `conflicts == ()`, `warnings() == []` and a bare
+    "could not determine the target architecture". Whether that silence should
+    record a conflict too is open, and deliberately not settled here -- this
+    function is handed one field and returns one value, with nowhere to put a
+    conflict even if it wanted one.
+
+    "Never by position" is this function's rule and not the module's.
+    `_no_winner_verdict` picks its by-name refusal with
+    `max(unimplemented, key=lambda c: c.strength, default=None)`, and `max`
+    returns the *first* maximal element, so two equal-strength rungs naming
+    riscv64 and sparc64 decline as whichever the caller listed first (measured,
+    both orders). That behaviour is pre-existing and untouched.
+    """
+    pinned = [(c.strength, value) for c in claims if (value := read(c)) is not None]
+    if not pinned:
+        return None
+    top = max(strength for strength, _ in pinned)
+    agreed = [value for strength, value in pinned if strength == top]
+    return agreed[0] if all(value == agreed[0] for value in agreed) else None
 
 
 def _winners(claims: Sequence[ArchClaim]) -> list[ArchClaim]:
@@ -320,9 +419,14 @@ def _self_contradiction(winner: ArchClaim) -> tuple[ArchConflict, ...]:
 
     `_disagreements` cannot see this: it compares the winner against *other*
     claims. A rung that names x86_64 while pinning big-endian is stating two
-    incompatible things at once, and without this the verdict would resolve
-    x86_64 while `verdict.endianness` answered BIG -- which is what a caller
-    would thread into `struct.unpack`.
+    incompatible things at once, and one of the two has to lose.
+
+    Which one is settled: `ArchVerdict.endianness` and `.pointer_size` derive
+    from the resolved `arch`, so the pinned BIG never reaches a caller's
+    `struct.unpack`. That makes this conflict the *only* record that it was
+    ever measured, which is why it is raised rather than dropped -- and why
+    `needs_escalation` fires on it. The verdict still resolves; what this buys
+    is that it cannot resolve *silently*.
     """
     arch = winner.arch
     if arch is None:
