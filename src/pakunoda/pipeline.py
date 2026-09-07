@@ -28,6 +28,11 @@ if TYPE_CHECKING:
 
     from pakunoda.arch.evidence import ArchClaim, ArchVerdict
 
+    # `_RunClock` satisfies this structurally. Named here so the helpers that
+    # merely forward a clock to a scanner can be typed against the one method
+    # a scanner may use, rather than against the clock's whole surface.
+    from pakunoda.core.deadline import Deadline
+
 from pakunoda.arch.base import ArchDefinition, Endianness, banner_local_regions
 from pakunoda.arch.claims import (
     HintAccounting,
@@ -1190,13 +1195,33 @@ class _RunClock:
     scattered inline code. `Pipeline._execute` announces each boundary with
     `begin`; nothing else calls it.
 
-    **The deadline is observed between stages, not inside them.** A single long
-    stage overruns it by however long that stage takes: a kallsyms scan can run
-    for minutes in one call, so a run given ``--timeout 60`` can stop at 400 s.
-    This is a bound on when a run gives up, not a hard kill. The in-stage checks
-    that would tighten it belong in `scanners.base.Scanner.scan` -- one line
-    covering all six scanners -- and in the kallsyms scanner's slow-path window
-    loop, which are the places with sub-second granularity for free.
+    **The deadline is also observed inside the two long stages.** The clock is
+    handed to the BTF and kallsyms scanners as a `core.deadline.Deadline`, and
+    they call `check` from their own sweep loops -- per 4 MB window on the
+    kallsyms slow path, per candidate and per hint window on both. So the
+    overrun is no longer the length of a whole stage.
+
+    What remains is one `MemoryDump.scan_pattern` call, which cannot be
+    interrupted: on a miss its inner ``mmap.find`` scans the whole window in a
+    single descent into C, and it materialises an eager list, so the sweep is
+    over before the caller's loop body runs once. A whole-image miss is the
+    widest window any scanner passes, and measured it costs 1.34 s over the
+    3.22 GB of the ubuntu-22.04 x86 LiME and 2.71 s over the 6.44 GB of
+    ``x86_64_ipsec_dump.lime`` -- 0.42 s per GB, warm. **Quote that as a warm
+    figure.** The same sweep on a cold page cache measured 10.51 s on the
+    6.44 GB image, 1.63 s per GB, and this module is not the only place that
+    has found the gap: `volatility3.automagic` records 6.9 s over 4 GB cold and
+    `vmcoreinfo_scanner` 14.2 s over 8.5 GB. So the residual is single-digit
+    seconds warm and tens of seconds cold -- either way not the minutes a whole
+    stage was, and still a bound on when a run gives up rather than a hard kill.
+
+    **What the bound does not cover**, and the help text is written to match:
+    the no-BTF donor leg reaches `KallsymsScanner` through
+    `profile_selector.extract_and_deshift_kallsyms`, which takes no deadline,
+    so the scan `profile_selector` itself records as having once run 256 s is
+    unbounded. Threading the clock there is the follow-up; four of that
+    function's six call sites have no clock in scope, so it is its own task
+    rather than a line in this one.
 
     The mechanism is a monotonic deadline and deliberately not `signal.alarm`.
     `SIGALRM` installs a process-global handler, which is unacceptable here
@@ -1256,6 +1281,45 @@ class _RunClock:
         Raises `ScanTimeoutError` rather than returning a verdict, so a caller
         cannot forget to act on it. A sealed clock never refuses -- see `seal`.
         """
+        self._refuse_if_expired("before stage", stage)
+        # A second clock read, where the old inline form shared one with the
+        # comparison above. Measured at ~1.1 us per run across all 28 stage
+        # boundaries, and only when a timeout is set at all; the reported value
+        # reaches `cli._echo_progress`, which prints it to 0.1 s.
+        if self._report is not None:
+            self._report(stage, time.monotonic() - self._started)
+
+    def check(self, activity: str) -> None:
+        """Refuse to let *activity* continue past the deadline, mid-stage.
+
+        The `core.deadline.Deadline` half of the clock, and the reason a single
+        long stage no longer overruns the limit by its own full length: the
+        scanners call this from their own loops. No heartbeat, because a
+        scanner's inner windows are not stages a watcher tracks, and one line
+        per 4 MB would bury the ones that are.
+
+        Not a pure query: like `begin`, it promotes a stored `isf_json` to a
+        seal on the way past. That backstop now fires from inside a scan too,
+        which is the safer direction -- a checkpoint can stop refusing once a
+        profile exists, never start.
+        """
+        self._refuse_if_expired("during", activity)
+
+    def _refuse_if_expired(self, where: str, what: str) -> None:
+        """Raise `ScanTimeoutError` naming ``{where} '{what}'``, or return.
+
+        Mutates `_sealed` when the run has stored a profile; see the backstop
+        comment below. Both callers inherit that, so neither is a pure query.
+
+        The single place the sealed-or-expired rule is written down, which is
+        what makes "a sealed clock never refuses" a property of the clock
+        rather than a convention `begin` and `check` must each remember.
+
+        *where* and *what* stay separate until the refusal is certain. Joining
+        them at the call site would format a message on every checkpoint and
+        discard it -- 42 ns of the 99 ns a live-clock check costs, on a path
+        `btf_scanner` can reach 100,000 times in one sweep.
+        """
         if self._result.isf_json is not None:
             # Backstop for the emitting legs `_execute` cannot see into
             # (`_try_vmcoreinfo_types`, `_try_ws8_recovery`), which assign
@@ -1263,16 +1327,17 @@ class _RunClock:
             # them today, so this is insurance against a future edit rather
             # than a live path.
             self._sealed = True
+        if self._sealed or self._timeout is None:
+            return
         elapsed = time.monotonic() - self._started
-        if not self._sealed and self._timeout is not None and elapsed >= self._timeout:
-            raise ScanTimeoutError(
-                f"Timed out after {elapsed:.1f}s (limit {self._timeout:.1f}s), "
-                f"before stage '{stage}'. The deadline is checked between "
-                f"stages, so the overrun is the length of the stage that ran "
-                f"last. No profile was written."
-            )
-        if self._report is not None:
-            self._report(stage, elapsed)
+        if elapsed < self._timeout:
+            return
+        raise ScanTimeoutError(
+            f"Timed out after {elapsed:.1f}s (limit {self._timeout:.1f}s), "
+            f"{where} '{what}'. The deadline is checked at every stage boundary "
+            f"and at the checkpoints the scanners take inside a stage, so the "
+            f"overrun is whatever ran since the last one. No profile was written."
+        )
 
 
 class Pipeline:
@@ -1372,7 +1437,7 @@ class Pipeline:
             # Step 2: Discovery wave — banner + DTB + arch detection
             clock.begin("discovery_wave")
             t0 = time.monotonic()
-            arch = self._discovery_wave(dump, config, result)
+            arch = self._discovery_wave(dump, config, result, clock)
             result.timings["discovery_wave"] = time.monotonic() - t0
             result.architecture = arch
 
@@ -1420,7 +1485,7 @@ class Pipeline:
                         narrowed_scan_regions if narrowed_scan_regions else None
                     ),
                 )
-                btf_results = btf_scanner.scan(dump, arch, config)
+                btf_results = btf_scanner.scan(dump, arch, config, clock)
                 result.scan_results.extend(btf_results)
                 result.timings["btf_scan"] = time.monotonic() - t0
             else:
@@ -1745,7 +1810,7 @@ class Pipeline:
                     kernel_version=result.kernel_version,
                 )
                 if kallsyms_scanner.can_run(dump, arch):
-                    kallsyms_results = kallsyms_scanner.scan(dump, arch, config)
+                    kallsyms_results = kallsyms_scanner.scan(dump, arch, config, clock)
                     result.scan_results.extend(kallsyms_results)
                     if kallsyms_results:
                         best = kallsyms_results[0]
@@ -1831,6 +1896,17 @@ class Pipeline:
                         result.warnings.append(
                             "Kallsyms not found. ISF will lack symbol addresses."
                         )
+            except ScanTimeoutError:
+                # Ahead of the arm below because `ScanTimeoutError` is a
+                # `ScanError` and would otherwise be caught there. It is not a
+                # scan failure: the scan was working when the run ran out of
+                # time it had been given. Downgrading it to a warning let the
+                # run continue to emit a profile with no symbols, reporting the
+                # deadline as "Kallsyms scan failed" and `timed_out` as False
+                # -- the exact outcome `_RunClock` exists to prevent. This is
+                # the only broad handler in `_execute` that wraps a scan the
+                # clock is passed to; the BTF leg above has none.
+                raise
             except PakunodaError as e:
                 result.warnings.append(f"Kallsyms scan failed: {e}")
                 logger.warning("Kallsyms failed: %s", e)
@@ -1853,7 +1929,8 @@ class Pipeline:
             if arch is not None:
                 clock.begin("vmcoreinfo")
                 self._merge_vmcoreinfo(
-                    result, dump, arch, config, symbols, aliases=aliased
+                    result, dump, arch, config, symbols, aliases=aliased,
+                    deadline=clock,
                 )
 
             # Step 5.5 (A10): Revalidate banner against BTF/kallsyms anchors.
@@ -2285,14 +2362,23 @@ class Pipeline:
         dump: MemoryDump,
         config: PakunodaConfig,
         result: PipelineResult,
+        deadline: Deadline | None = None,
     ) -> ArchDefinition | None:
-        """Run discovery scanners: banner + DTB -> arch detection."""
+        """Run discovery scanners: banner + DTB -> arch detection.
+
+        *deadline* reaches the two scanners only as `Scanner.scan`'s entry
+        check: neither has a Python loop worth interrupting, and the sweep that
+        does cost them seconds is inside `MemoryDump.scan_pattern`, which
+        cannot be interrupted at all. So this bounds when they *start*, not how
+        long they run -- which is the whole of what a scanner without inner
+        loops can offer.
+        """
         # User-specified architecture
         arch: ArchDefinition | None = _resolve_explicit_arch(config)
 
         # Always run banner scan (needed for kernel_version and banner_bytes)
         banner_scanner = LinuxBannerScanner()
-        banner_results = banner_scanner.scan(dump, arch, config)
+        banner_results = banner_scanner.scan(dump, arch, config, deadline)
         result.scan_results.extend(banner_results)
 
         if banner_results:
@@ -2331,7 +2417,7 @@ class Pipeline:
         # DTB scan (useful for ARM64, skipped on x86)
         dtb_scanner = DTBScanner()
         if dtb_scanner.can_run(dump, arch):
-            dtb_results = dtb_scanner.scan(dump, arch, config)
+            dtb_results = dtb_scanner.scan(dump, arch, config, deadline)
             result.scan_results.extend(dtb_results)
 
         # Runs the cheap tier, escalates when that cannot settle the question,
@@ -2480,6 +2566,7 @@ class Pipeline:
         symbols: dict[str, int],
         *,
         aliases: Mapping[str, str] = MappingProxyType({}),
+        deadline: Deadline | None = None,
     ) -> None:
         """Find, validate and merge the kernel's own vmcoreinfo note.
 
@@ -2523,7 +2610,12 @@ class Pipeline:
             scanner = VMCoreinfoScanner()
             if not scanner.can_run(dump, arch):
                 return
-            candidates = scanner.scan(dump, arch, config)
+            candidates = scanner.scan(dump, arch, config, deadline)
+        except ScanTimeoutError:
+            # As in the kallsyms leg: a deadline is not a scan failure, and
+            # `ScanTimeoutError` is a `ScanError`, so without this arm the arm
+            # below would record it as one and let the run continue.
+            raise
         except PakunodaError as exc:
             result.warnings.append(f"Vmcoreinfo scan failed: {exc}")
             logger.warning("Vmcoreinfo scan failed: %s", exc)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import struct
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
 from pakunoda.config import PakunodaConfig
@@ -29,6 +30,9 @@ from pakunoda.scanners.base import (
     has_min_metadata_value,
     ordered_scan_regions,
 )
+
+if TYPE_CHECKING:
+    from pakunoda.core.deadline import Deadline
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +111,7 @@ class BTFScanner(Scanner):
         dump: MemoryDump,
         arch: ArchDefinition | None,
         config: PakunodaConfig,
+        deadline: Deadline | None = None,
     ) -> list[ScanResult]:
         # An architecture's regions order the blind sweep; they never bound it,
         # and without an architecture there is simply nothing to order by. Both
@@ -159,6 +164,7 @@ class BTFScanner(Scanner):
                 self._collect_candidates(
                     dump, magic, hint_region, arch, config,
                     seen=seen, results=results, scan_cap=_WINDOWED_SCAN_CAP,
+                    deadline=deadline,
                 )
             # Only stop here when a kernel-sized BTF was found. A tiny
             # program BTF (eBPF prog) passing validation is not a hit -- the
@@ -194,6 +200,7 @@ class BTFScanner(Scanner):
                     self._collect_candidates(
                         dump, magic, hint_region, arch, config,
                         seen=seen, results=results, scan_cap=_WINDOWED_SCAN_CAP,
+                        deadline=deadline,
                     )
 
                 # Only stop widening when a kernel-sized BTF was found. Tiny
@@ -232,6 +239,7 @@ class BTFScanner(Scanner):
                 seen=seen, results=results,
                 scan_cap=_BLIND_SCAN_MATCH_CEILING,
                 result_cap=config.max_scan_results_per_scanner,
+                deadline=deadline,
             )
 
         logger.debug("BTF magic matches: %d", len(seen))
@@ -252,6 +260,7 @@ class BTFScanner(Scanner):
         results: list[ScanResult],
         scan_cap: int,
         result_cap: int | None = None,
+        deadline: Deadline | None = None,
     ) -> None:
         """Validate every unseen magic match in *regions*, appending the hits.
 
@@ -269,11 +278,28 @@ class BTFScanner(Scanner):
         *seen* is shared across stages on purpose -- the blind scan re-yields
         everything the windowed stages already examined, and skipping those
         avoids re-reading each one.
+
+        *deadline* is checked once before the sweep and once per *unseen*
+        match. The first is what bounds the windowed stages, which call this in
+        a loop over radii and hints; the second bounds validation, which is a
+        read each and the expensive half. Neither can interrupt `scan_pattern`
+        itself: it materialises an eager list, so by the time the loop body
+        runs first the whole window has already been swept.
+
+        Below the `seen` skip rather than above it, because a skipped offset
+        does no I/O: the blind sweep deliberately re-yields everything the
+        windowed stages examined, and measured over 100,000 pre-seen matches a
+        checkpoint above the skip costs 53-85 % on top of the 20 ns set lookup
+        it would be guarding, for nothing worth interrupting.
         """
+        if deadline is not None:
+            deadline.check("BTF magic sweep")
         window = [regions] if isinstance(regions, ScanRegion) else list(regions)
         for offset in dump.scan_pattern(magic, window, max_results=scan_cap):
             if offset in seen:
                 continue
+            if deadline is not None:
+                deadline.check("BTF candidate validation")
             seen.add(offset)
             result = self._validate_candidate(dump, offset, arch, config)
             if result is None:

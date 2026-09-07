@@ -26,12 +26,26 @@ class NoMatchFoundError(ScanError):
 
 
 class ScanTimeoutError(ScanError):
-    """The run reached a stage boundary after its deadline had passed.
+    """The run reached a checkpoint after its deadline had passed.
 
-    Raised only by `pipeline._RunClock`, and only *before* a stage starts --
-    never after `PipelineResult.isf_json` has been assigned. That ordering is
-    the guarantee that an abandoned run leaves no half-built profile behind:
-    the CLI writes a file only for a run that finished generating one.
+    Raised only by `pipeline._RunClock`, from either of its two entry points:
+    ``begin``, before a stage starts, and ``check``, from inside the BTF and
+    kallsyms scan loops. The second is what stops a single long scan from
+    overrunning the limit by its own full length; see `pipeline._RunClock` for
+    the one sweep that still cannot be interrupted, what it costs, and which
+    leg it does not reach.
+
+    Never raised after `PipelineResult.isf_json` has been assigned, and never
+    once the clock has been sealed. It is the guarantee that an abandoned run
+    leaves no half-built profile behind: the CLI writes a file only for a run
+    that finished generating one.
+
+    **A `ScanError` by hierarchy, but not a scan failure by disposition**, and
+    that gap is a trap. Every ``except PakunodaError`` that wraps a scan can
+    catch this and downgrade a deadline into a warning; `Pipeline._execute`'s
+    kallsyms handler did exactly that until it was given a re-raising arm of
+    its own. Any new broad handler placed around a scan the clock is passed to
+    needs the same arm.
 
     A `ScanError` rather than a `MemoryAccessError` because the disposition is
     the recoverable one. `Pipeline.run` degrades it into `result.errors`, still
@@ -42,8 +56,10 @@ class ScanTimeoutError(ScanError):
     payload for a run that produced nothing is ``{success, errors, warnings}``,
     and adding a key there would change a machine contract the ground-truth
     artifact compares. What the operator gets instead is the message below,
-    which names the stage that was refused, and the per-stage heartbeat on
-    stderr that ran up to it.
+    which names the stage or the in-scan activity that was refused, and the
+    per-stage heartbeat on stderr that ran up to it. The heartbeat stays
+    per-stage: an in-scan checkpoint fires per 4 MB, and reporting those would
+    bury the boundaries a watcher is actually tracking.
     """
 
 

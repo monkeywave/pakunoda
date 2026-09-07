@@ -21,6 +21,7 @@ from __future__ import annotations
 import gzip
 import logging
 import zlib
+from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, physical_regions
 from pakunoda.arch.kernel_config import (
@@ -32,6 +33,9 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.scanners.base import Scanner
+
+if TYPE_CHECKING:
+    from pakunoda.core.deadline import Deadline
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +92,7 @@ class KernelConfigScanner(Scanner):
         dump: MemoryDump,
         arch: ArchDefinition | None,
         config: PakunodaConfig,
+        deadline: Deadline | None = None,
     ) -> list[ScanResult]:
         # `physical_regions`, not `ScanRegion(0, len(dump))`. The latter bounds
         # a *physical* range by a *file* length, which are different numbers on

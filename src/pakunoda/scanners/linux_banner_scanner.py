@@ -7,6 +7,7 @@ Also detects Android GKI kernels from the banner pattern.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, physical_regions
 from pakunoda.arch.detection import detect_android_gki, detect_arch_from_banner
@@ -14,6 +15,9 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.scanners.base import Scanner
+
+if TYPE_CHECKING:
+    from pakunoda.core.deadline import Deadline
 
 # Pattern matches: Linux version 6.1.0-21-amd64 (...) #1 SMP ...
 _BANNER_PATTERN = rb"Linux version (\d+\.\d+\.\d+[^\x00\n]{0,496})"
@@ -56,6 +60,7 @@ class LinuxBannerScanner(Scanner):
         dump: MemoryDump,
         arch: ArchDefinition | None,
         config: PakunodaConfig,
+        deadline: Deadline | None = None,
     ) -> list[ScanResult]:
         # Use C-speed mmap.find() to locate "Linux version " prefixes,
         # then apply regex only at the ~10 match locations.

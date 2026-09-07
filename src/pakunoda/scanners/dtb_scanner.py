@@ -11,6 +11,7 @@ Critical for ARM64 dumps where DRAM base address varies by SoC.
 from __future__ import annotations
 
 import struct
+from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
 from pakunoda.config import PakunodaConfig
@@ -19,6 +20,9 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.base import Scanner, ordered_scan_regions
+
+if TYPE_CHECKING:
+    from pakunoda.core.deadline import Deadline
 
 #: Where a bootloader conventionally leaves the device tree, and so where this
 #: scanner looks first. Ordering only: it used to be the bound, as
@@ -93,6 +97,7 @@ class DTBScanner(Scanner):
         dump: MemoryDump,
         arch: ArchDefinition | None,
         config: PakunodaConfig,
+        deadline: Deadline | None = None,
     ) -> list[ScanResult]:
         # The conventional low window first, then everything else the dump can
         # serve. Ordering, not narrowing: `max_results` still cuts the search

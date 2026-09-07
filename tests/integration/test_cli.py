@@ -1489,15 +1489,25 @@ class TestExtractTimeout:
         assert set(payload) == {"success", "errors", "warnings"}
         assert any("Timed out" in e for e in payload["errors"])
 
-    def test_the_help_states_the_between_stages_limit(
+    def test_the_help_states_what_the_deadline_cannot_interrupt(
         self,
         mock_pipeline_cls: MagicMock,
         runner: CliRunner,
     ) -> None:
-        """The caveat is the honest half of the feature; it must be visible."""
+        """The caveat is the honest half of the feature; it must be visible.
+
+        The caveat is no longer "a whole stage": the scanners check the
+        deadline from their own loops. What survives is one pattern sweep,
+        which runs to completion in C, and the help has to name that rather
+        than the bound it used to overstate.
+        """
         result = runner.invoke(main, ["extract", "--help"])
         assert "--timeout SECONDS" in result.output
-        assert "BETWEEN pipeline stages" in result.output
+        # Click hard-wraps and re-indents help text, so any phrase long enough
+        # to be worth asserting is split across lines in the raw output.
+        rendered = " ".join(result.output.split())
+        assert "cannot interrupt is one pattern sweep" in rendered
+        assert "no-BTF donor leg is not bounded" in rendered
 
 
 @patch("pakunoda.cli.Pipeline")

@@ -121,8 +121,13 @@ def _run_pipeline(
         path.unlink()
 
 
-def _stub_kallsyms_scan(self, dump, arch, config):
-    """Stub that returns no kallsyms results (fast)."""
+def _stub_kallsyms_scan(self, dump, arch, config, deadline=None):
+    """Stub that returns no kallsyms results (fast).
+
+    *deadline* mirrors `Scanner.scan`: the pipeline hands the kallsyms scanner
+    its clock so the deadline is observed inside the scan, and a stub that
+    refused the argument would fail on arity rather than on behaviour.
+    """
     return []
 
 

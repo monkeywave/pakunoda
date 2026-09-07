@@ -6,11 +6,16 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.errors import ScanTimeoutError
+
+if TYPE_CHECKING:
+    from pakunoda.core.deadline import Deadline
 
 logger = logging.getLogger(__name__)
 
@@ -180,26 +185,55 @@ class Scanner(ABC):
         dump: MemoryDump,
         arch: ArchDefinition | None,
         config: PakunodaConfig,
+        deadline: Deadline | None = None,
     ) -> list[ScanResult]:
-        """Implementation of the scan logic. Override this."""
+        """Implementation of the scan logic. Override this.
+
+        *deadline*, when given, must be checked from any loop that can run for
+        seconds; see `scan`. An implementation whose only cost is a single
+        `MemoryDump.scan_pattern` call has no such loop and ignores it, which
+        is why the parameter carries a default here rather than being required
+        of every scanner.
+        """
 
     def scan(
         self,
         dump: MemoryDump,
         arch: ArchDefinition | None,
         config: PakunodaConfig,
+        deadline: Deadline | None = None,
     ) -> list[ScanResult]:
-        """Execute the scan with timing and error logging."""
+        """Execute the scan with timing and error logging.
+
+        *deadline* is the run's clock, narrowed to `core.deadline.Deadline`,
+        and ``None`` -- no limit -- for every caller that does not set one. It
+        is checked once here, before the scan starts, and again by whatever
+        loops `_scan` runs; a scanner reached after the limit has passed never
+        begins at all.
+        """
+        if deadline is not None:
+            # "startup", so the message reads "during 'scanner kallsyms
+            # startup'" rather than blaming a scan that never began.
+            deadline.check(f"scanner {self.name} startup")
         logger.info("Running scanner: %s", self.name)
         start = time.monotonic()
         try:
-            results = self._scan(dump, arch, config)
+            results = self._scan(dump, arch, config, deadline)
             elapsed = time.monotonic() - start
             logger.info(
                 "Scanner %s: %d results in %.2fs",
                 self.name, len(results), elapsed,
             )
             return results
+        except ScanTimeoutError:
+            # Expected control flow, not a fault: the run was given a limit and
+            # reached it. Logged without a traceback so an operator reading
+            # `-v` output is not shown a crash for something they asked for.
+            logger.info(
+                "Scanner %s stopped at the deadline after %.2fs",
+                self.name, time.monotonic() - start,
+            )
+            raise
         except Exception:
             elapsed = time.monotonic() - start
             logger.exception(

@@ -434,10 +434,13 @@ def main() -> None:
     metavar="SECONDS",
     help=(
         "Give up after SECONDS and exit 4, writing no profile. Off by "
-        "default. The deadline is checked BETWEEN pipeline stages, so a "
-        "single long stage overruns it by its own length -- a kallsyms scan "
-        "can run for minutes in one call. It bounds when a run stops, not "
-        "how long any one stage may take."
+        "default. The deadline is checked between pipeline stages and again "
+        "inside the BTF and kallsyms scans -- per candidate, and per 4 MB "
+        "window on the kallsyms slow path. What it cannot interrupt is one "
+        "pattern sweep, which runs to completion in C: measured, 0.4 seconds "
+        "per GB of image warm and 1.6 cold. The no-BTF donor leg is not "
+        "bounded at all yet. So it is a soft bound, overrun by seconds, not "
+        "a hard kill."
     ),
 )
 @click.option(

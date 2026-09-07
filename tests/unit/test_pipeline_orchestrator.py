@@ -190,6 +190,10 @@ class _RecordingClock(_RunClock):
     pipeline can prove that it is sealed at the right moment, and "the right
     moment" is an ordering fact -- before the boundary that guards validation,
     which runs after the document exists but before it is stored.
+
+    All three of the clock's events are recorded, `check` included: a scanner
+    reaches it mid-stage, so the ordering this class exists to capture is no
+    longer just the `begin`/`seal` one.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -199,6 +203,10 @@ class _RecordingClock(_RunClock):
     def begin(self, stage: str) -> None:
         self.calls.append(f"begin:{stage}")
         super().begin(stage)
+
+    def check(self, activity: str) -> None:
+        self.calls.append(f"check:{activity}")
+        super().check(activity)
 
     def seal(self) -> None:
         self.calls.append("seal")
@@ -295,6 +303,41 @@ class TestRunClock:
             clock.begin("btf_scan")
         assert seen == []
 
+    def test_check_refuses_an_activity_past_the_deadline(self) -> None:
+        """The scanner-facing half: a scan already running is stopped too."""
+        clock = _RunClock(5.0, None, PipelineResult())
+        clock._started -= 60.0
+        with pytest.raises(ScanTimeoutError) as excinfo:
+            clock.check("kallsyms slow-path chunk scan")
+        message = str(excinfo.value)
+        assert "during 'kallsyms slow-path chunk scan'" in message
+        assert "limit 5.0s" in message
+
+    def test_check_with_no_timeout_never_fires(self) -> None:
+        """Off by default, in a scan loop as much as at a boundary."""
+        _RunClock(None, None, PipelineResult()).check("BTF magic sweep")
+
+    def test_check_lets_a_live_deadline_through(self) -> None:
+        _RunClock(3600.0, None, PipelineResult()).check("BTF magic sweep")
+
+    def test_a_sealed_clock_never_refuses_an_activity(self) -> None:
+        """`seal` governs `check` and `begin` alike; both ask one predicate."""
+        clock = _RunClock(0.0, None, PipelineResult())
+        with pytest.raises(ScanTimeoutError):
+            clock.check("kallsyms slow-path chunk scan")
+
+        clock.seal()
+        clock.check("kallsyms slow-path chunk scan")  # must not raise
+
+    def test_check_is_silent(self) -> None:
+        """No heartbeat: one line per 4 MB would bury the stage boundaries."""
+        seen: list[str] = []
+        clock = _RunClock(
+            None, lambda stage, elapsed: seen.append(stage), PipelineResult()
+        )
+        clock.check("kallsyms slow-path chunk scan")
+        assert seen == []
+
 
 class TestPipelineTimeout:
     """Test how `Pipeline.run` degrades a deadline that fires."""
@@ -324,6 +367,161 @@ class TestPipelineTimeout:
         assert result.timed_out is True
         assert any("Timed out after" in e for e in result.errors)
         assert "total" in result.timings
+
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_a_mid_scan_deadline_is_not_downgraded_to_a_warning(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+    ) -> None:
+        """`_execute`'s kallsyms arm catches `PakunodaError`, and this is one.
+
+        The regression this pins was measured, not imagined: on the
+        ubuntu-22.04 LiME a `ScanTimeoutError` raised inside the kallsyms scan
+        was caught by ``except PakunodaError``, recorded in `result.warnings`
+        as "Kallsyms scan failed", and the run then continued to completion and
+        emitted a profile with no symbols -- with ``timed_out`` False and
+        ``errors`` empty. Every test in
+        `tests/unit/scanners/test_scan_deadline.py` passed throughout, because
+        none of them goes through `_execute`.
+
+        Staged on the happy path above so the raise leaves `scan()` at exactly
+        the line the real in-scan checkpoint raises from.
+        """
+        MockDump.return_value = _mock_dump_context()
+        MockBannerScanner.return_value.scan.return_value = [
+            _banner_result(arch_hint="x86_64")
+        ]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = [_btf_result()]
+        MockBTFParser.return_value.parse.return_value = _mock_type_table()
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.side_effect = ScanTimeoutError(
+            "Timed out after 9.9s (limit 5.0s), during "
+            "'kallsyms slow-path chunk scan'."
+        )
+
+        result = Pipeline().run(
+            Path("/fake/dump.raw"),
+            PakunodaConfig(arch="x86_64", scan_timeout_seconds=3600.0),
+        )
+
+        # The clock has to actually arrive, or every in-scan checkpoint is
+        # dead code: `Scanner.scan`'s 4th parameter defaults to None, so
+        # dropping the argument here would disable the feature in production
+        # and fail nothing in the scanner-level suite.
+        assert MockKallsymsScanner.return_value.scan.call_args.args[3] is not None
+        assert MockBTFScanner.return_value.scan.call_args.args[3] is not None
+        # The discovery wave's two scanners get it as well. Neither has an
+        # inner loop, so all the clock can do for them is refuse to start one
+        # that is already out of time -- but `_discovery_wave` has to forward
+        # it for even that to happen.
+        assert MockBannerScanner.return_value.scan.call_args.args[3] is not None
+
+        assert result.timed_out is True
+        assert result.isf_json is None
+        assert not any("Kallsyms scan failed" in w for w in result.warnings)
+        # The activity must survive to the caller. Re-raising at the *next*
+        # stage boundary instead would name 'vmcoreinfo' here and lose which
+        # scan actually ran out of time.
+        assert any(
+            "during 'kallsyms slow-path chunk scan'" in e for e in result.errors
+        )
+
+    @patch.object(Pipeline, "_merge_vmcoreinfo")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_execute_hands_the_clock_to_the_vmcoreinfo_merge(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockMergeVmcoreinfo: MagicMock,
+    ) -> None:
+        """The call site, which the direct-call test below cannot reach.
+
+        `_merge_vmcoreinfo` forwarding its *own* ``deadline`` is one seam;
+        `_execute` passing one in is another, and dropping it there leaves the
+        forwarding test green while the scan runs unbounded.
+        """
+        MockDump.return_value = _mock_dump_context()
+        MockBannerScanner.return_value.scan.return_value = [
+            _banner_result(arch_hint="x86_64")
+        ]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = [_btf_result()]
+        MockBTFParser.return_value.parse.return_value = _mock_type_table()
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [_kallsyms_result()]
+
+        Pipeline().run(
+            Path("/fake/dump.raw"),
+            PakunodaConfig(arch="x86_64", scan_timeout_seconds=3600.0),
+        )
+
+        assert MockMergeVmcoreinfo.call_args.kwargs["deadline"] is not None
+
+    @patch("pakunoda.pipeline.VMCoreinfoScanner")
+    def test_the_vmcoreinfo_scan_is_handed_the_clock(
+        self, MockVmcoreinfo: MagicMock
+    ) -> None:
+        """The scan `_RunClock`'s docstring cites at 14.2 s over 8.5 GB.
+
+        It has no inner loop, so the clock can only refuse to start it -- but
+        `_merge_vmcoreinfo` has to forward one for even that to happen, and it
+        is reached from `_execute` rather than from a `Scanner` call site the
+        other tests cover.
+        """
+        MockVmcoreinfo.return_value.can_run.return_value = True
+        MockVmcoreinfo.return_value.scan.return_value = []
+        clock = _RunClock(None, None, PipelineResult())
+
+        Pipeline._merge_vmcoreinfo(
+            PipelineResult(), _mock_dump_context(), X86_64,
+            PakunodaConfig(arch="x86_64"), {}, deadline=clock,
+        )
+
+        assert MockVmcoreinfo.return_value.scan.call_args.args[3] is clock
+
+    @patch("pakunoda.pipeline.VMCoreinfoScanner")
+    def test_a_vmcoreinfo_deadline_is_not_downgraded_to_a_warning(
+        self, MockVmcoreinfo: MagicMock
+    ) -> None:
+        """Second instance of the `except PakunodaError` trap, same shape.
+
+        `_merge_vmcoreinfo` records a failed scan as a warning and returns, so
+        without a re-raising arm a deadline reached here would be reported as
+        "Vmcoreinfo scan failed" and the run would continue.
+        """
+        MockVmcoreinfo.return_value.can_run.return_value = True
+        MockVmcoreinfo.return_value.scan.side_effect = ScanTimeoutError(
+            "Timed out after 9.9s (limit 5.0s), during 'scanner vmcoreinfo startup'."
+        )
+        result = PipelineResult()
+
+        with pytest.raises(ScanTimeoutError):
+            Pipeline._merge_vmcoreinfo(
+                result, _mock_dump_context(), X86_64,
+                PakunodaConfig(arch="x86_64"), {},
+            )
+
+        assert not any("Vmcoreinfo scan failed" in w for w in result.warnings)
 
     def test_a_timed_out_run_carries_no_profile(self) -> None:
         """The property the CLI's no-write guard is the second half of."""

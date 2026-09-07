@@ -42,12 +42,16 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, physical_regions
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.scanners.base import Scanner
+
+if TYPE_CHECKING:
+    from pakunoda.core.deadline import Deadline
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +116,7 @@ class VMCoreinfoScanner(Scanner):
         dump: MemoryDump,
         arch: ArchDefinition | None,
         config: PakunodaConfig,
+        deadline: Deadline | None = None,
     ) -> list[ScanResult]:
         # Every mapped byte, not a low-address window. The note is a page the
         # kernel allocated at boot, so it lands wherever the page allocator put

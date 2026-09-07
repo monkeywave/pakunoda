@@ -30,7 +30,7 @@ import struct
 from itertools import pairwise
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
 from pakunoda.arch.orientation import is_valid_token_index
@@ -49,6 +49,9 @@ from pakunoda.scanners.base import (
     has_min_metadata_value,
     ordered_scan_regions,
 )
+
+if TYPE_CHECKING:
+    from pakunoda.core.deadline import Deadline
 
 logger = logging.getLogger(__name__)
 
@@ -500,6 +503,7 @@ class KallsymsScanner(Scanner):
         dump: MemoryDump,
         arch: ArchDefinition | None,
         config: PakunodaConfig,
+        deadline: Deadline | None = None,
     ) -> list[ScanResult]:
         """Locate the kallsyms table, preferring a copy that carries its own base.
 
@@ -522,7 +526,7 @@ class KallsymsScanner(Scanner):
             return []
 
         self._allow_inferred_base = False
-        results = self._scan_for_table(dump, arch, config)
+        results = self._scan_for_table(dump, arch, config, deadline)
         if _has_kernel_sized_kallsyms(results):
             return results
 
@@ -530,13 +534,14 @@ class KallsymsScanner(Scanner):
             "No table with a stored relative_base; retrying with inferred bases"
         )
         self._allow_inferred_base = True
-        return self._scan_for_table(dump, arch, config)
+        return self._scan_for_table(dump, arch, config, deadline)
 
     def _scan_for_table(
         self,
         dump: MemoryDump,
         arch: ArchDefinition,
         config: PakunodaConfig,
+        deadline: Deadline | None = None,
     ) -> list[ScanResult]:
         # Per-scan cache: _try_decode_symbols is expensive (~3 s per call)
         # and gets invoked repeatedly for the same token_table_phys when
@@ -613,9 +618,14 @@ class KallsymsScanner(Scanner):
                     if scan_start >= scan_end:
                         continue
 
+                    # No checkpoint here: `_search_region` reaches one inside
+                    # `_search_token_index_fast` after only an attribute read
+                    # and a `ScanRegion` construction, so a check at this line
+                    # would tighten no bound and add a second activity name for
+                    # the same instant.
                     result = self._search_region(
                         dump, scan_start, scan_end, arch, config,
-                        fast_only=True,
+                        fast_only=True, deadline=deadline,
                     )
                     if result is not None:
                         results.append(result)
@@ -663,8 +673,11 @@ class KallsymsScanner(Scanner):
                 "kallsyms fallback: remaining mapped memory",
                 alignment=4,
             ):
+                # As in phase 1: `_search_region`'s own checkpoints are only an
+                # attribute read away, so this loop head needs none.
                 result = self._search_region(
                     dump, region.start, region.end, arch, config,
+                    deadline=deadline,
                 )
                 if result is not None:
                     results.append(result)
@@ -684,6 +697,7 @@ class KallsymsScanner(Scanner):
         arch: ArchDefinition,
         config: PakunodaConfig,
         fast_only: bool = False,
+        deadline: Deadline | None = None,
     ) -> ScanResult | None:
         """Search a physical memory region for a token table.
 
@@ -696,7 +710,7 @@ class KallsymsScanner(Scanner):
         would waste seconds scanning unrelated memory.
         """
         result = self._search_token_index_fast(
-            dump, start, end, arch, config
+            dump, start, end, arch, config, deadline=deadline
         )
         if result is not None:
             return result
@@ -704,7 +718,9 @@ class KallsymsScanner(Scanner):
         if fast_only:
             return None
 
-        return self._search_region_slow(dump, start, end, arch, config)
+        return self._search_region_slow(
+            dump, start, end, arch, config, deadline=deadline
+        )
 
     def _search_region_slow(
         self,
@@ -713,14 +729,22 @@ class KallsymsScanner(Scanner):
         end: int,
         arch: ArchDefinition,
         config: PakunodaConfig,
+        deadline: Deadline | None = None,
     ) -> ScanResult | None:
         """Fallback: overlapping fixed-step chunk scan over [start, end).
 
         Advances by the constant _SLOW_PATH_STEP_BYTES and over-reads up to
         _SLOW_PATH_CHUNK_BYTES (clamped to the region end), so progress is
         guaranteed for any region span, including spans below the overlap.
+
+        The finest-grained deadline check in the tool, and the one that earns
+        the most: the loop runs about 1500 times on a 6 GB image, so a limit is
+        honoured to within one 4 MB window. One `time.monotonic` per 4 MB of
+        decoding is not measurable.
         """
         for offset in range(start, end, _SLOW_PATH_STEP_BYTES):
+            if deadline is not None:
+                deadline.check("kallsyms slow-path chunk scan")
             read_size = min(_SLOW_PATH_CHUNK_BYTES, end - offset)
             try:
                 data = dump.read_chunk(offset, read_size)
@@ -746,6 +770,7 @@ class KallsymsScanner(Scanner):
         end: int,
         arch: ArchDefinition,
         config: PakunodaConfig,
+        deadline: Deadline | None = None,
     ) -> ScanResult | None:
         """Fast path: find token_index via mmap pattern scan, then
         reconstruct token_table backward.
@@ -775,6 +800,12 @@ class KallsymsScanner(Scanner):
         )
         raw_hits: list[int] = []
         for val1 in range(1, 16):
+            # Fifteen separate sweeps of the region, one per prefix. Checking
+            # per prefix rather than only before the loop is what keeps the
+            # residual at one `scan_pattern` call instead of fifteen: on the
+            # blind Phase 2 tier each sweep covers the whole image.
+            if deadline is not None:
+                deadline.check("kallsyms token-index prefix sweep")
             if endian == "<":
                 prefix = b"\x00\x00" + struct.pack("<H", val1)
             else:
@@ -784,6 +815,11 @@ class KallsymsScanner(Scanner):
         raw_hits.sort()
 
         for phys_offset in raw_hits:
+            # Per candidate rather than per prefix: `_try_decode_symbols` below
+            # costs about 3 s for every candidate that survives validation, so
+            # this is where a fast-path region spends whatever time it spends.
+            if deadline is not None:
+                deadline.check("kallsyms token-index candidate validation")
             try:
                 idx_data = dump.read(phys_offset, KALLSYMS_TOKEN_INDEX_SIZE)
             except Exception:

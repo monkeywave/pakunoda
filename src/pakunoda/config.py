@@ -28,8 +28,11 @@ class PakunodaConfig:
     # each extraction in a 5400 s subprocess timeout.
     #
     # Set it with `pakunoda extract --timeout SECONDS`. The deadline is
-    # observed between pipeline stages, so it bounds when a run stops, not how
-    # long any single stage may take -- see `pipeline._RunClock`.
+    # observed at every pipeline stage boundary and at the checkpoints the BTF
+    # and kallsyms scanners take inside a stage, so it bounds when a run stops
+    # to within seconds rather than exactly. `pipeline._RunClock` is the one
+    # place that carries the measured residual and the legs it does not reach;
+    # do not restate those numbers here, where nothing would keep them honest.
     scan_timeout_seconds: float | None = None
 
     # Cap on number of candidate offsets returned per scanner
