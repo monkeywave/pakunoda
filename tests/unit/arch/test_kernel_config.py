@@ -35,6 +35,7 @@ from pakunoda.arch.kernel_config import (
     ARCH_CONFIG_KEYS,
     NOT_SET,
     parse_config_options,
+    read_config_header_version,
     read_kernel_config,
 )
 from pakunoda.arch.machine import KNOWN_UNMODELLED_MACHINES, read_machine
@@ -275,29 +276,36 @@ class TestAbsenceIsNotOff:
 
 class TestEveryModelledFamilyResolves:
     @pytest.mark.parametrize(
-        ("text", "expected", "size", "order"),
+        ("text", "expected", "size", "order", "family"),
         [
-            (X86_64_CONFIG, X86_64, 8, Endianness.LITTLE),
-            (X86_64_VIA_FAMILY_CONFIG, X86_64, 8, Endianness.LITTLE),
-            (I386_CONFIG, X86_32, 4, Endianness.LITTLE),
-            (I386_VIA_FAMILY_CONFIG, X86_32, 4, Endianness.LITTLE),
-            (AARCH64_CONFIG, AARCH64, 8, Endianness.LITTLE),
-            (ARM32_CONFIG, ARM32, 4, Endianness.LITTLE),
-            (ARM32BE_CONFIG, ARM32BE, 4, Endianness.BIG),
-            (MIPS32_CONFIG, MIPS32, 4, Endianness.LITTLE),
-            (MIPS32BE_CONFIG, MIPS32BE, 4, Endianness.BIG),
-            (MIPS64_CONFIG, MIPS64, 8, Endianness.LITTLE),
-            (MIPS64BE_CONFIG, MIPS64BE, 8, Endianness.BIG),
+            (X86_64_CONFIG, X86_64, 8, Endianness.LITTLE, "x86"),
+            (X86_64_VIA_FAMILY_CONFIG, X86_64, 8, Endianness.LITTLE, "x86"),
+            (I386_CONFIG, X86_32, 4, Endianness.LITTLE, "x86"),
+            (I386_VIA_FAMILY_CONFIG, X86_32, 4, Endianness.LITTLE, "x86"),
+            (AARCH64_CONFIG, AARCH64, 8, Endianness.LITTLE, "arm64"),
+            (ARM32_CONFIG, ARM32, 4, Endianness.LITTLE, "arm"),
+            (ARM32BE_CONFIG, ARM32BE, 4, Endianness.BIG, "arm"),
+            (MIPS32_CONFIG, MIPS32, 4, Endianness.LITTLE, "mips"),
+            (MIPS32BE_CONFIG, MIPS32BE, 4, Endianness.BIG, "mips"),
+            (MIPS64_CONFIG, MIPS64, 8, Endianness.LITTLE, "mips"),
+            (MIPS64BE_CONFIG, MIPS64BE, 8, Endianness.BIG, "mips"),
         ],
     )
     def test_the_reading_names_the_architecture_and_its_abi(
-        self, text: str, expected: object, size: int, order: Endianness
+        self, text: str, expected: object, size: int, order: Endianness, family: str
     ) -> None:
         reading = read_kernel_config(options(text))
         assert reading.arch is expected
         assert reading.resolved
         assert reading.pointer_size == size
         assert reading.endianness is order
+        # `family` is asserted here and not only on the refusals below. It is
+        # the architecture *directory* rather than the definition's name -- x86
+        # for both widths, arm64 and arm for the two separate trees -- so
+        # `expected.name` cannot stand in for it and the column is written out.
+        # Left unchecked, the resolved return could stop carrying it and every
+        # other test in this file would still pass.
+        assert reading.family == family
 
     def test_the_direct_x86_key_and_the_family_pair_agree(self) -> None:
         """``CONFIG_X86_64=y`` and ``CONFIG_X86=y`` + ``CONFIG_64BIT=y``.
@@ -412,8 +420,15 @@ class TestPartialAndSilentConfigs:
         assert "CONFIG_X86" in reading.note
 
     def test_an_empty_mapping_is_unknown_rather_than_an_error(self) -> None:
-        """The reader never raises: a caller escalating through rungs must be
-        able to hand it whatever it got."""
+        """The reader never raises *on its input*: a caller escalating through
+        rungs must be able to hand it whatever it got.
+
+        Not the same as never raising at all. `read_kernel_config` raises
+        `KeyError` on one condition, and it is a statement about its own two
+        lookup tables rather than about any mapping -- see
+        `TestTheTwoTablesPartitionTheReachableTriples`, which both pins that
+        contract and keeps the condition unreachable.
+        """
         reading = read_kernel_config({})
         assert reading.arch is None
         assert reading.support is ArchSupport.UNKNOWN
@@ -676,6 +691,144 @@ class TestTheTwoRungsSpellPortsTheSameWay:
         assert len(set(kernel_config._UNMODELLED.values())) >= 3
 
 
+class TestTheTwoTablesPartitionTheReachableTriples:
+    """No ``(family, size, order)`` is both served and declined.
+
+    `read_kernel_config` consults `_FAMILY_ARCHS` first and falls back to
+    `_UNMODELLED`, so a row left behind in `_UNMODELLED` after its port gains a
+    definition is dead rather than decisive. Dead *silently*, though, and the
+    day it stops being dead it would be the entry deciding the answer. These
+    tests are what say it out loud: the key sets are disjoint, and together they
+    cover exactly the triples `_FAMILIES` can produce -- the claim the comment
+    above the `_UNMODELLED` lookup makes in prose.
+    """
+
+    @staticmethod
+    def _reachable_triples() -> set[tuple[str, int, Endianness]]:
+        """Every triple `_family_and_size` plus `_endianness` can hand over.
+
+        Derived from `_FAMILIES` rather than written out, so a port added there
+        widens this set and the partition test below fails until both lookup
+        tables are updated -- which is the failure the module wants.
+        """
+        triples: set[tuple[str, int, Endianness]] = set()
+        for family in kernel_config._FAMILIES:
+            # `is not None`, not truthiness, and for the same reason `_Family`
+            # documents: None is "this family settles nothing here", which a
+            # falsy-but-present value would be read as too.
+            sizes = (family.pointer_size,) if family.pointer_size is not None else (4, 8)
+            orders = (family.endianness,) if family.endianness is not None else tuple(Endianness)
+            triples.update((family.name, size, order) for size in sizes for order in orders)
+        return triples
+
+    def test_no_triple_appears_in_both_tables(self) -> None:
+        served = set(kernel_config._FAMILY_ARCHS)
+        declined = set(kernel_config._UNMODELLED)
+        assert served & declined == set(), (
+            f"{sorted(map(str, served & declined))} are both served by "
+            "_FAMILY_ARCHS and declined by _UNMODELLED; the declining row is "
+            "dead code that would have decided the answer under the previous "
+            "lookup order, so delete it"
+        )
+
+    def test_the_two_tables_cover_the_reachable_triples_exactly(self) -> None:
+        """The comment's arithmetic, checked: 9 + 3 = 12 and nothing spare.
+
+        An uncovered triple reaches ``_UNMODELLED[...]`` and raises `KeyError`;
+        a covered-but-unreachable one is a row no configuration can select.
+        """
+        served = set(kernel_config._FAMILY_ARCHS)
+        declined = set(kernel_config._UNMODELLED)
+        assert served | declined == self._reachable_triples()
+        # The two counts are the census in `kernel_config.py`'s comment above
+        # the `_UNMODELLED` lookup, machine-checked so the prose cannot go
+        # stale. They are *expected* to go red on a correctly executed port,
+        # which is why each says what to do rather than only what it saw.
+        assert len(served) == 9, (
+            f"_FAMILY_ARCHS has {len(served)} rows, not 9. Landing a port "
+            "changes this number, and correctly so: it adds a row here and "
+            "deletes the matching _UNMODELLED row. Update this count, the "
+            "declined count below, and the '9 rows plus _UNMODELLED's 3' "
+            "census in the comment above the _UNMODELLED lookup in "
+            "kernel_config.py, in the same edit."
+        )
+        assert len(declined) == 3, (
+            f"_UNMODELLED has {len(declined)} rows, not 3. Landing a port "
+            "changes this number, and correctly so: the row for the triple "
+            "that gained a definition must go. Update this count, the served "
+            "count above, and the '9 rows plus _UNMODELLED's 3' census in the "
+            "comment above the _UNMODELLED lookup in kernel_config.py, in the "
+            "same edit."
+        )
+        # This one does *not* move on a port: the reachable total is fixed by
+        # `_FAMILIES`, and a port shifts a triple between the tables rather
+        # than adding one.
+        assert len(served | declined) == 12
+
+    def test_a_definition_outranks_a_stale_unmodelled_row(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The lookup order itself, pinned the only way it can be.
+
+        With the real tables disjoint no configuration can distinguish the two
+        orders, so the port is simulated: riscv64 gains a definition and its
+        `_UNMODELLED` row is deliberately *not* removed. Consulting
+        `_UNMODELLED` first -- what this module did before -- answers
+        UNIMPLEMENTED here, which is the finished port being declined by its own
+        leftovers. `AARCH64` stands in for a hypothetical ``RiscV64Arch``: which
+        table the dispatch reaches is the measurement, not which definition
+        comes back.
+        """
+        key = ("riscv", 8, Endianness.LITTLE)
+        assert key in kernel_config._UNMODELLED
+        assert key not in kernel_config._FAMILY_ARCHS
+        monkeypatched = dict(kernel_config._FAMILY_ARCHS) | {key: AARCH64}
+
+        monkeypatch.setattr(kernel_config, "_FAMILY_ARCHS", monkeypatched)
+        reading = read_kernel_config(options(RISCV64_CONFIG))
+
+        assert reading.arch is AARCH64
+        assert reading.support is ArchSupport.for_arch(AARCH64)
+        assert reading.machine is None
+        assert reading.note is None
+
+    def test_a_triple_in_neither_table_stops_rather_than_answering(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The `KeyError` contract, which no real configuration can reach.
+
+        `_UNMODELLED` is subscripted rather than `.get`, so the triple the
+        partition above guarantees cannot exist stops the rung if it ever does.
+        Nothing else can pin this. Both tests above read the tables and never
+        execute the lookup, and `.get` *type-checks* -- `machine` is
+        ``str | None`` -- so mypy accepts the weakened form and the rung
+        silently starts returning a decline reading whose own note reads
+        ``None is a Linux architecture this build does not model``.
+
+        A row is removed rather than a family added, because a new family would
+        need a `_FAMILIES` entry, which would widen `_reachable_triples` and
+        take the partition test down with it. riscv64 is the row: it is
+        `_UNMODELLED`'s and `RISCV64_CONFIG` selects exactly its triple.
+        """
+        key = ("riscv", 8, Endianness.LITTLE)
+        assert key in kernel_config._UNMODELLED
+        assert key not in kernel_config._FAMILY_ARCHS
+        thinned = {
+            triple: machine
+            for triple, machine in kernel_config._UNMODELLED.items()
+            if triple != key
+        }
+        assert len(thinned) == len(kernel_config._UNMODELLED) - 1
+
+        monkeypatch.setattr(kernel_config, "_UNMODELLED", thinned)
+        with pytest.raises(KeyError) as raised:
+            read_kernel_config(options(RISCV64_CONFIG))
+
+        # The key itself, not merely "a KeyError": a `KeyError` from anywhere
+        # else in the call would satisfy a bare `pytest.raises`.
+        assert raised.value.args == (key,)
+
+
 def _config_keys_in_source() -> set[str]:
     """Every ``CONFIG_*`` literal the module's *code* names.
 
@@ -720,3 +873,108 @@ class TestTheExportedKeySetCannotDrift:
     def test_the_set_is_not_trivially_empty(self) -> None:
         """A guard on the guard: both tests above pass against an empty set."""
         assert len(ARCH_CONFIG_KEYS) >= 8
+
+
+# --- the preamble comment, which is the only line naming a kernel -----------
+
+#: The modern preamble, as `conf_write_heading` writes it. Corrected against
+#: real files: the token is ``$(ARCH)``, which a native build leaves as
+#: ``x86_64`` rather than normalising to the ``x86`` of ``$(SRCARCH)``.
+_MODERN_PREAMBLE = """\
+#
+# Automatically generated file; DO NOT EDIT.
+# Linux/x86_64 7.3.0-rc1 Kernel Configuration
+#
+CONFIG_X86_64=y
+"""
+
+#: The 2.6-era preamble, as the Debian lenny image in the validation set would
+#: carry it. The token is ``2.6.26`` and not the image's full
+#: ``2.6.26-2-686`` release: ``v2.6.26``'s ``confdata.c`` looks up
+#: ``KERNELVERSION``, which the top-level ``Makefile`` defines without a
+#: ``$(LOCALVERSION)`` term, so this build cannot write its suffix here.
+_LEGACY_PREAMBLE = """\
+#
+# Automatically generated make config: don't edit
+# Linux kernel version: 2.6.26
+# Sat Jun 11 14:39:51 2011
+#
+CONFIG_X86=y
+"""
+
+#: The same wording one vintage older, where the token really can be a full
+#: release. ``v2.6.12``--``v2.6.15``'s ``confdata.c`` looks up
+#: ``KERNELRELEASE``, seeded by ``symbol.c``'s ``sym_init`` from the
+#: environment, and ``v2.6.12``'s ``Makefile`` defines it ending in
+#: ``$(LOCALVERSION)``. ``v2.6.16`` switched to ``KERNELVERSION`` and closed
+#: the window, so this is the only vintage the tolerated shape is real on.
+_PRE_2_6_16_PREAMBLE = """\
+#
+# Automatically generated make config: don't edit
+# Linux kernel version: 2.6.14-2-686
+# Mon Nov 21 09:12:03 2005
+#
+CONFIG_X86=y
+"""
+
+
+class TestThePreambleIsTheOnlyLineNamingAKernel:
+    """Every ``CONFIG_`` line describes *a* build; only the header names which.
+
+    A memory image holds every config its page cache holds, so without this
+    line a ``/boot/config-*`` for the previously installed kernel is
+    indistinguishable from the running kernel's own blob.
+    """
+
+    def test_the_modern_form_yields_its_kernelversion(self) -> None:
+        assert read_config_header_version(_MODERN_PREAMBLE) == "7.3.0-rc1"
+
+    def test_the_legacy_form_yields_its_version(self) -> None:
+        assert read_config_header_version(_LEGACY_PREAMBLE) == "2.6.26"
+
+    def test_the_oldest_legacy_form_may_carry_a_full_release(self) -> None:
+        """``v2.6.12``--``v2.6.15`` fed this line ``KERNELRELEASE`` rather than
+        ``KERNELVERSION``, and only ``KERNELRELEASE`` ends in
+        ``$(LOCALVERSION)``, so a header of that vintage -- and only that
+        vintage -- may carry the suffix. Returned verbatim; reconciling the two
+        shapes is the comparison's job, which is why
+        `claims._config_names_another_kernel` compares on the dotted-decimal
+        head rather than on the string."""
+        assert read_config_header_version(_PRE_2_6_16_PREAMBLE) == "2.6.14-2-686"
+
+    @pytest.mark.parametrize("arch_token", ["x86", "x86_64", "mips", "powerpc"])
+    def test_any_arch_token_is_accepted_and_none_is_returned(
+        self, arch_token: str
+    ) -> None:
+        """``$(ARCH)`` is not a stable architecture spelling -- the same x86-64
+        kernel writes ``x86`` or ``x86_64`` depending on the build environment
+        -- so it is matched and discarded rather than reported."""
+        text = _MODERN_PREAMBLE.replace("x86_64 7.3.0", f"{arch_token} 7.3.0")
+        assert read_config_header_version(text) == "7.3.0-rc1"
+
+    def test_a_config_with_no_preamble_states_nothing(self) -> None:
+        """The third state again: absent is not a disagreement. A caller must be
+        able to tell "this config names another kernel" from "this config names
+        none", and only the second may leave the blob readable."""
+        assert read_config_header_version("CONFIG_X86_64=y\nCONFIG_64BIT=y\n") is None
+
+    def test_the_generated_file_comment_alone_is_not_a_version(self) -> None:
+        """The two-line preamble the existing fixtures in this file carry. It
+        keeps "Automatically generated file" and drops the version line, and it
+        must not be mistaken for a header."""
+        text = "#\n# Automatically generated file; DO NOT EDIT.\n#\nCONFIG_X86=y\n"
+        assert read_config_header_version(text) is None
+
+    def test_a_matching_comment_below_the_preamble_window_is_not_read(self) -> None:
+        """Bounded to the first lines, because a real config holds ten thousand
+        below them and any one could be a page-cached fragment of something
+        else. Same line, once inside the window and once outside it."""
+        line = "# Linux/x86_64 9.9.9 Kernel Configuration\n"
+        assert read_config_header_version("CONFIG_X86=y\n" + line) == "9.9.9"
+        assert read_config_header_version("CONFIG_X86=y\n" * 40 + line) is None
+
+    def test_the_first_of_two_headers_wins(self) -> None:
+        """A blob served short can splice a second preamble in below the first.
+        The kernel writes its own at the top, so the top one is the config's."""
+        text = _MODERN_PREAMBLE + "# Linux/x86_64 1.2.3 Kernel Configuration\n"
+        assert read_config_header_version(text) == "7.3.0-rc1"

@@ -85,6 +85,7 @@ locates and decompresses, this interprets the architecture-relevant part.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -112,6 +113,7 @@ __all__ = [
     "ARCH_CONFIG_KEYS",
     "KernelConfigReading",
     "parse_config_options",
+    "read_config_header_version",
     "read_kernel_config",
 ]
 
@@ -119,6 +121,26 @@ __all__ = [
 #: normalises ``# CONFIG_FOO is not set`` to this, so a caller can tell it apart
 #: from a key the build never defined -- see the module docstring.
 NOT_SET = "n"
+
+#: How far into a config `read_config_header_version` looks for the preamble.
+#: The preamble is the first four lines of a file written by ``v3.1``'s
+#: `conf_write_heading` and the first five of anything older -- a ``ctime``
+#: stamp sat between the version line and the closing ``#`` until then -- so a
+#: handful of lines is generous for either; the bound is what keeps a comment
+#: ten thousand lines down from ever being read as a version.
+_HEADER_LINES = 16
+
+#: The modern ``.config`` preamble line, e.g.
+#: ``# Linux/x86_64 7.3.0-rc1 Kernel Configuration``. It is the top-level `Kconfig`'s
+#: ``mainmenu`` prompt after Make expansion, so the sole captured group is
+#: ``$(KERNELVERSION)``. ``$(ARCH)`` is matched by a *non-capturing* group and
+#: deliberately never returned; `read_config_header_version` says why.
+_MODERN_HEADER_RE = re.compile(r"#\s*Linux/(?:\S+)\s+(\S+)\s+Kernel Configuration\b")
+
+#: The 2.6-era preamble line, e.g. ``# Linux kernel version: 2.6.26``. Written
+#: by `scripts/kconfig/confdata.c` itself rather than taken from a prompt,
+#: which is why that vintage names no architecture here at all.
+_LEGACY_HEADER_RE = re.compile(r"#\s*Linux kernel version:\s*(\S+)")
 
 #: The width-selecting option on every architecture that has both widths.
 _64BIT = "CONFIG_64BIT"
@@ -224,6 +246,13 @@ _FAMILY_ARCHS: Mapping[tuple[str, int, Endianness], ArchDefinition] = MappingPro
 #: -- a config stating `CONFIG_S390=y` or `CONFIG_PPC=y` still yields a plain
 #: UNKNOWN, which is a narrower refusal than the uname rung gives for the same
 #: kernel.
+#:
+#: **A row here is deleted when its triple gains a definition.** `_FAMILY_ARCHS`
+#: is consulted first, so the leftover would answer nothing and merely sit here
+#: claiming a finished port is unmodelled. Landing a port is therefore two
+#: edits, not one -- add the row above, remove the row here -- and
+#: `TestTheTwoTablesPartitionTheReachableTriples` fails if only the first is
+#: made.
 _UNMODELLED: Mapping[tuple[str, int, Endianness], str] = MappingProxyType({
     ("arm64", 8, Endianness.BIG): "aarch64_be",
     ("riscv", 8, Endianness.LITTLE): "riscv64",
@@ -292,6 +321,89 @@ def parse_config_options(text: str) -> dict[str, str]:
         elif line.startswith("# CONFIG_") and line.endswith(" is not set"):
             options[line[2:-11]] = NOT_SET
     return options
+
+
+def read_config_header_version(text: str) -> str | None:
+    """The kernel version the config's own banner comment names, or None.
+
+    ``scripts/kconfig/confdata.c`` writes a short comment preamble above every
+    generated ``.config``, and its third line is the only thing in the file
+    that says **which kernel this configuration belongs to**. The preamble is
+    four lines from ``v3.1`` onward and five before it, where a ``ctime`` stamp
+    sits between the version line and the closing ``#``; the version is line 3
+    either way. Every ``CONFIG_`` line below it describes a build; none of them
+    names a release. That single line is therefore the whole basis on which a
+    blob carved out of a memory image can be attributed to the running kernel
+    rather than to a ``/boot/config-*`` for some other one sitting in page
+    cache.
+
+    Two grammars, because the preamble changed shape and both are still met in
+    the wild. The wording changed at **v2.6.37**, read out of the trees rather
+    than inferred: ``v2.6.36``'s ``confdata.c`` writes
+    ``"# Linux kernel version: %s"`` and that tree has no top-level
+    ``mainmenu`` at all, while ``v2.6.37``'s writes ``"# %s"`` fed by
+    ``rootmenu.prompt->text`` and its top-level ``Kconfig`` already carries
+    ``mainmenu "Linux/$ARCH $KERNELVERSION Kernel Configuration"``. Only the
+    version line moved then; the frame around it moved separately at ``v3.1``,
+    where `conf_write_heading` replaced "Automatically generated make config:
+    don't edit" plus the timestamp with a single "Automatically generated file;
+    DO NOT EDIT." line. A ``v2.6.37``--``v3.0`` config therefore carries the
+    modern version line inside the older five-line frame, which is why this
+    function matches on the line and never on the preamble's shape.
+
+    * ``# Linux/x86_64 7.3.0-rc1 Kernel Configuration`` -- the modern form. The
+      line is the top-level ``Kconfig``'s ``mainmenu`` prompt with its two Make
+      variables expanded, so the first token is ``$(ARCH)`` and the second is
+      ``$(KERNELVERSION)``.
+    * ``# Linux kernel version: 2.6.26`` -- the 2.6-era form, hardcoded in
+      ``confdata.c`` rather than taken from a prompt. It is the form the oldest
+      image in the validation set (Debian lenny 2.6.26-2-686) would carry, and
+      the token it would carry is ``2.6.26``: see below for why that build
+      cannot write its full release here.
+
+    **The two forms do not agree on what the token is, but the window in which
+    they disagree is narrow and old.** The modern one interpolates
+    ``$(KERNELVERSION)``, which excludes ``LOCALVERSION``. The legacy one takes
+    a kconfig symbol, and *which* symbol changed at ``v2.6.16``: ``v2.6.12``
+    through ``v2.6.15`` look up ``KERNELRELEASE``, which ``symbol.c``'s
+    ``sym_init`` seeds from the environment and whose ``v2.6.12`` ``Makefile``
+    definition ends in ``$(LOCALVERSION)``, so a header of that vintage may
+    carry a full release. From ``v2.6.16`` through ``v2.6.36`` it is
+    ``KERNELVERSION``, defined as
+    ``$(VERSION).$(PATCHLEVEL).$(SUBLEVEL)$(EXTRAVERSION)`` with no
+    ``LOCALVERSION`` term. **A real Debian lenny 2.6.26 config therefore reads
+    ``2.6.26`` and can never read ``2.6.26-2-686``**; only a 2005-vintage build
+    could. The tolerance is still worth keeping, and a caller comparing this
+    against a banner release must compare on the leading dotted-decimal run
+    rather than on the whole string; `claims._config_names_another_kernel`
+    does, and this ambiguity is one of the reasons it has to.
+
+    **Only the version is returned, and the architecture token is deliberately
+    not.** ``$(ARCH)`` is not a stable spelling of an architecture. The
+    top-level ``Makefile`` normalises it to ``$(SRCARCH)`` for locating
+    ``arch/x86/`` but leaves ``$(ARCH)`` itself alone, so the same x86-64
+    kernel writes ``Linux/x86_64`` or ``Linux/x86`` according to what the build
+    environment set, and on mips, powerpc and s390 the token never encodes
+    bitness at all. Reading it as an architecture claim would manufacture
+    disagreements that say nothing about the image.
+
+    Only the first `_HEADER_LINES` lines are examined. The preamble is the
+    first four or five lines of a generated config, and a real one holds some
+    ten thousand lines below it: bounding the search is both cheaper and
+    narrower, since it denies any later comment the chance to match at all.
+
+    None when the text carries neither form -- a config truncated above its
+    preamble, one a tool regenerated without it, or a ``savedefconfig`` output.
+    That is the *unstated* third state, not a disagreement, and
+    `claims.claim_from_kernel_config` treats it as such: a config with no header
+    is still read.
+    """
+    for raw in text.splitlines()[:_HEADER_LINES]:
+        line = raw.strip()
+        for pattern in (_MODERN_HEADER_RE, _LEGACY_HEADER_RE):
+            if (match := pattern.match(line)) is not None:
+                return match.group(1)
+    return None
 
 
 def _is_set(options: Mapping[str, str], key: str) -> bool:
@@ -387,11 +499,27 @@ def _endianness(options: Mapping[str, str], family: _Family) -> Endianness | Non
 def read_kernel_config(options: Mapping[str, str]) -> KernelConfigReading:
     """Interpret one parsed ``.config``.
 
-    Never raises and never guesses: a config naming no family, or naming one
-    whose width or byte order it does not settle, yields an unresolved reading
-    that says which half it established rather than defaulting the other. Two
-    configurations are refused before any of that -- see the module docstring --
-    because for them an answer would be worse than a refusal.
+    Never guesses: a config naming no family, or naming one whose width or byte
+    order it does not settle, yields an unresolved reading that says which half
+    it established rather than defaulting the other. Two configurations are
+    refused before any of that -- see the module docstring -- because for them
+    an answer would be worse than a refusal.
+
+    **Never raises on its input, and does raise on internal incoherence.** No
+    mapping a caller can hand this -- empty, corrupt, contradictory, absent the
+    keys entirely -- produces anything but a reading, which is what lets a
+    caller escalating through rungs pass on whatever it got. The single
+    exception is a family listed in `_FAMILIES` whose triples appear in neither
+    lookup table: that reaches the `_UNMODELLED` subscript below and raises
+    `KeyError`. It is a statement about this module's own tables rather than
+    about the dump, `TestTheTwoTablesPartitionTheReachableTriples` keeps it
+    unreachable, and it is deliberately left unguarded at both call sites --
+    `arch.claims` contains no ``try`` anywhere in the module, and
+    `scanners.kernel_config_scanner` wraps this call in a handler for
+    ``(OSError, gzip.BadGzipFile, EOFError, zlib.error)`` only, so a `KeyError`
+    propagates out through `Scanner.scan`, which logs and re-raises. Stopping
+    loudly is the wanted behaviour there: the tables are wrong, and no reading
+    derived from them would be worth returning.
     """
     evidence = tuple(
         f"{key}={options[key]}" for key in sorted(ARCH_CONFIG_KEYS) if key in options
@@ -438,33 +566,43 @@ def read_kernel_config(options: Mapping[str, str]) -> KernelConfigReading:
     if size is None or order is None:
         return _incomplete(family.name, size, order, evidence)
 
-    if (machine := _UNMODELLED.get((family.name, size, order))) is not None:
+    # The definition table is consulted first and `_UNMODELLED` only as the
+    # fallback -- the order `machine.read_machine` resolves the identical
+    # contract in. The two key sets are disjoint today (a test pins that), so
+    # the order decides nothing now; it decides what happens the day a port
+    # lands. A row left in `_UNMODELLED` after its triple gains a definition is
+    # then merely dead, and the disjointness test says so out loud. Consulted
+    # first, that same stale row would keep declaring the finished port
+    # UNIMPLEMENTED, and the table's own promise -- "adding a port is adding a
+    # row" -- would be false.
+    if (arch := _FAMILY_ARCHS.get((family.name, size, order))) is not None:
         return KernelConfigReading(
-            arch=None,
-            support=ArchSupport.UNIMPLEMENTED,
+            arch=arch,
+            support=ArchSupport.for_arch(arch),
             endianness=order,
             pointer_size=size,
             family=family.name,
-            machine=machine,
             evidence=evidence,
-            note=f"{machine!r} is a Linux architecture this build does not model",
         )
 
-    # No `is None` fallback, because there is nothing left for it to catch.
-    # `_FAMILIES` pins x86 and RISC-V to LITTLE and arm64/arm to 8 and 4, so the
-    # reachable triples are exactly 2 (arm64) + 2 (arm) + 2 (x86) + 4 (mips) +
-    # 2 (riscv) = 12, and `_FAMILY_ARCHS`'s 9 rows plus `_UNMODELLED`'s 3 cover
-    # all twelve. A family added to `_FAMILIES` without its rows here raises
-    # `KeyError` rather than returning a plausible wrong architecture, which is
-    # the direction this module wants to fail in.
-    arch = _FAMILY_ARCHS[(family.name, size, order)]
+    # Subscripted rather than `.get`, because there is nothing left for a
+    # fallback to catch. `_FAMILIES` pins x86 and RISC-V to LITTLE and
+    # arm64/arm to 8 and 4, so the reachable triples are exactly 2 (arm64) +
+    # 2 (arm) + 2 (x86) + 4 (mips) + 2 (riscv) = 12, and `_FAMILY_ARCHS`'s 9
+    # rows plus `_UNMODELLED`'s 3 -- disjoint, so 12 distinct keys -- cover all
+    # twelve. A family added to `_FAMILIES` without its rows in either table
+    # raises `KeyError` rather than returning a plausible wrong architecture,
+    # which is the direction this module wants to fail in.
+    machine = _UNMODELLED[(family.name, size, order)]
     return KernelConfigReading(
-        arch=arch,
-        support=ArchSupport.for_arch(arch),
+        arch=None,
+        support=ArchSupport.UNIMPLEMENTED,
         endianness=order,
         pointer_size=size,
         family=family.name,
+        machine=machine,
         evidence=evidence,
+        note=f"{machine!r} is a Linux architecture this build does not model",
     )
 
 
