@@ -91,7 +91,7 @@ from pakunoda.recovery.ksymtab import (
     _value_gate,
     carve_ksymtab,
 )
-from tests.conftest import image_va_floor
+from tests.conftest import ARM64_39BIT_IMAGE_FLOOR, image_va_floor
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -239,6 +239,7 @@ def _build(
     repeated_from: int | None = None,
     table_phys: int = _TABLE_PHYS,
     strings_phys: int = _STRINGS_PHYS,
+    floor: int | None = None,
 ) -> _Built:
     """Lay out a strings blob and a ``__ksymtab`` array for *n* exports.
 
@@ -259,8 +260,15 @@ def _build(
     done on addresses alone can see. *table_phys* moves the array so two rival
     tables can share one dump, and *strings_phys* moves the blob with it so the
     two are rival *images* rather than two arrays behind one blob.
+
+    *floor* overrides the image floor every export value is laid out above. It
+    exists for the address-width cases, which need a build whose exports sit in
+    a window the architecture answers only when asked at that width; passing
+    None takes the architecture's default width, which is what every other case
+    here wants.
     """
-    floor = image_va_floor(arch)
+    if floor is None:
+        floor = image_va_floor(arch)
     delta = floor - _TABLE_PHYS  # value_va == floor  <=>  value_phys == _TABLE_PHYS
     entry_size = arch.pointer_size * 2 if layout == LAYOUT_ABS64 else _PREL32_ENTRY[layout]
 
@@ -387,11 +395,14 @@ class _MaxResultsRecordingDump:
 
 def _carve(
     tmp_path: Path, patches: dict[int, bytes], arch: ArchDefinition,
-    *, va_pa_delta: int | None,
+    *, va_pa_delta: int | None, va_bits: int | None = None,
 ) -> tuple[KsymtabFacts | None, str | None]:
     path = _write_dump(tmp_path, patches)
     with MemoryDump(path) as dump:
-        return carve_ksymtab(dump, arch, PakunodaConfig(), va_pa_delta=va_pa_delta)
+        return carve_ksymtab(
+            dump, arch, PakunodaConfig(),
+            va_pa_delta=va_pa_delta, va_bits=va_bits,
+        )
 
 
 class TestRoundTripRecovery:
@@ -490,6 +501,127 @@ class TestValidationGates:
         )
         assert facts is None
         assert refusal == KSYMTAB_NO_STRINGS_WARNING.format(64, 2)
+
+
+#: The floor of the 39-bit aarch64 kernel-image window. Defined once in
+#: `tests.conftest`'s measured-landmarks block, whose own header says a
+#: measurement lives there so correcting it is one edit rather than a hunt
+#: across files under different names -- which is exactly what two copies of
+#: this value under this name had become.
+_ARM64_39BIT_IMAGE_FLOOR = ARM64_39BIT_IMAGE_FLOOR
+
+
+class TestAddressWidthWindow:
+    """The address width reaches the value gates, at both ends of the chain.
+
+    Every export value the carve admits is tested against the kernel-image
+    window, and on aarch64 the 39-bit window sits ``0x7fc000000000`` *above*
+    the 48-bit default the architecture answers when asked nothing --
+    ``0xffffffc0...`` against ``0xffff8000...``. So a build
+    whose exports live in the 39-bit window is invisible to a width-less carve
+    however right the release is -- and the width has to survive the whole
+    forwarding chain, from `carve_ksymtab` down to `_value_gate` and, on the
+    self-deriving path, to `_abs64_candidate_offsets` as well.
+    """
+
+    @pytest.mark.parametrize("layout", [LAYOUT_PREL32_V3, LAYOUT_ABS64])
+    def test_a_39_bit_table_is_recovered_when_the_width_is_supplied(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        arch = AArch64Arch()
+        built = _build(layout, arch, floor=_ARM64_39BIT_IMAGE_FLOOR)
+
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch,
+            va_pa_delta=built.delta, va_bits=39,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.symbols == built.expected
+
+    @pytest.mark.parametrize("layout", [LAYOUT_PREL32_V3, LAYOUT_ABS64])
+    def test_the_same_table_is_invisible_without_the_width(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        """Today's behaviour, and the capability the width restores."""
+        arch = AArch64Arch()
+        built = _build(layout, arch, floor=_ARM64_39BIT_IMAGE_FLOOR)
+
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+        )
+
+        assert facts is None
+        assert refusal == KSYMTAB_NO_TABLE_WARNING.format(8)
+
+    def test_the_width_reaches_the_self_deriving_abs64_path(
+        self, tmp_path: Path
+    ) -> None:
+        """No supplied delta, so the width must reach the candidate filter too.
+
+        `_abs64_candidate_offsets` resolves its own copy of the window before
+        any delta exists, and `_abs64_self_derive` resolves a second through
+        `_value_gate`. Both have to be asked at the same width, or the sample
+        is drawn from candidates the sweep then refuses.
+        """
+        arch = AArch64Arch()
+        built = _build(LAYOUT_ABS64, arch, floor=_ARM64_39BIT_IMAGE_FLOOR)
+
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=None, va_bits=39,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.symbols == built.expected
+        assert facts.va_pa_delta == built.delta
+
+    def test_a_48_bit_table_is_refused_when_39_is_supplied(
+        self, tmp_path: Path
+    ) -> None:
+        """The width cuts both ways, so it is not a widening of the window."""
+        arch = AArch64Arch()
+        built = _build(LAYOUT_PREL32_V3, arch)
+
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch,
+            va_pa_delta=built.delta, va_bits=39,
+        )
+
+        assert facts is None
+        assert refusal == KSYMTAB_NO_TABLE_WARNING.format(8)
+
+    def test_a_width_the_architecture_cannot_place_declines_rather_than_raises(
+        self, tmp_path: Path
+    ) -> None:
+        """52 models no arm64 image window, so the carve must refuse cleanly.
+
+        This is the failure mode `core.deshift.inferred_va_bits` warns about
+        made observable. `_KIMAGE_CANDIDATES` carries only `VA_BITS_MIN` 39 and
+        48, so `kernel_image_va_range(va_bits=52)` answers **None** -- measured
+        -- and every value gate built on it rejects every address. A
+        `CONFIG_ARM64_VA_BITS_52` kernel publishes ``VA_BITS`` 52 through
+        vmcoreinfo while its ``VA_BITS_MIN`` is 48, so a future change that fed
+        the reconciled width here instead of the inferred one would land exactly
+        on this input.
+
+        The requirement is that it degrades to an ordinary refusal rather than a
+        `TypeError` on the None window: the carve is reached from a pipeline
+        that treats a refusal as a recorded state and an exception as a run
+        failure.
+        """
+        arch = AArch64Arch()
+        assert arch.kernel_image_va_range(va_bits=52) is None
+        built = _build(LAYOUT_PREL32_V3, arch)
+
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch,
+            va_pa_delta=built.delta, va_bits=52,
+        )
+
+        assert facts is None
+        assert refusal == KSYMTAB_NO_TABLE_WARNING.format(8)
 
 
 class TestDeltaHandling:

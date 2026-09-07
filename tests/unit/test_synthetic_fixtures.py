@@ -22,17 +22,19 @@ from pakunoda.arch.base import Endianness
 from pakunoda.arch.registry import get_arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import BANNER_CONSTANT_DATA_SUFFIX, KALLSYMS_TOKEN_COUNT
-from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.memory_dump import ELFCoreFormat, MemoryDump
 from pakunoda.recovery.utsname import FRAME_LEN, carve_utsname
 from pakunoda.scanners.btf_scanner import BTFScanner
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
 from tests.fixtures.generate_fixtures import (
+    _ELF_MACHINES,
     ABI_MIPS32BE,
     ABI_MIPS64BE,
     ABI_X86_64,
     DEFAULT_ABI,
     DEFAULT_BANNER_OFFSET,
+    ELF_CORE_PAYLOAD,
     SYNTHETIC_ABIS,
     SyntheticAbi,
     btf_header_is_self_consistent,
@@ -48,6 +50,7 @@ from tests.fixtures.generate_fixtures import (
     synthetic_abi,
     synthetic_banner,
     synthetic_btf,
+    synthetic_elf_core,
     synthetic_token_index,
     synthetic_utsname,
 )
@@ -296,6 +299,101 @@ class TestTheSyntheticDumpBuilder:
             build_synthetic_dump(
                 tmp_path / "short.raw", ABI_X86_64, size=0x10_0000
             )
+
+
+#: The psABI ``e_machine`` number for each synthetic ABI, written out by hand.
+#: Deliberately *not* imported from `pakunoda.arch.detection`: that table is
+#: what the ELF rung reads, so sourcing the expectation from it would make
+#: every assertion below an identity that a wrong number satisfies too.
+EXPECTED_E_MACHINE = {
+    "x86_64": 62,
+    "x86_32": 3,
+    "aarch64": 183,
+    "mips32be": 8,
+    "mips64be": 8,
+}
+
+
+class TestTheSyntheticElfCoreStatesItsAbiInItsHeader:
+    """The one fixture whose whole content is a claim about an ABI.
+
+    `synthetic_elf_core` writes no banner, no BTF and no utsname -- its bytes
+    are an ELF header and a zeroed PT_LOAD -- so if the header did not state
+    the ABI it was built for, the fixture would carry no evidence at all and
+    every test built on it would pass vacuously.
+    """
+
+    def _ident(self, abi: SyntheticAbi) -> bytes:
+        return synthetic_elf_core(abi)[:16]
+
+    def test_the_magic_and_version_are_a_well_formed_e_ident(
+        self, abi: SyntheticAbi
+    ) -> None:
+        ident = self._ident(abi)
+        assert ident[:4] == b"\x7fELF"
+        assert ident[6] == 1  # EI_VERSION
+        assert ident[7:] == bytes(9)  # EI_OSABI onward, all padding today
+
+    def test_ei_class_states_the_abis_pointer_width(self, abi: SyntheticAbi) -> None:
+        assert self._ident(abi)[4] == (2 if abi.pointer_size == 8 else 1)
+
+    def test_ei_data_states_the_abis_byte_order(self, abi: SyntheticAbi) -> None:
+        assert self._ident(abi)[5] == (2 if abi.endianness is Endianness.BIG else 1)
+
+    def test_e_machine_is_the_psabi_number_for_that_abi(
+        self, abi: SyntheticAbi
+    ) -> None:
+        core = synthetic_elf_core(abi)
+        # e_type then e_machine, both 16-bit, read in the ABI's own order --
+        # which is itself part of what is under test: a header packed in the
+        # wrong order would not read back as ET_CORE here.
+        e_type, e_machine = struct.unpack(
+            f"{abi.endianness.value}HH", core[16:20]
+        )
+        assert e_type == 4  # ET_CORE
+        assert e_machine == EXPECTED_E_MACHINE[abi.name]
+
+    def test_the_two_mips_variants_are_indistinguishable_by_e_machine_alone(
+        self,
+    ) -> None:
+        # The reason `ei_class` and `ei_data` have to be right: EM_MIPS is one
+        # number for a 32-bit and a 64-bit big-endian kernel alike.
+        assert EXPECTED_E_MACHINE["mips32be"] == EXPECTED_E_MACHINE["mips64be"]
+        assert self._ident(ABI_MIPS32BE)[4] != self._ident(ABI_MIPS64BE)[4]
+
+    def test_the_core_opens_as_an_elf_core_through_the_real_memory_dump(
+        self, abi: SyntheticAbi, tmp_path: Path
+    ) -> None:
+        """And maps its payload, which `isinstance` alone does not establish.
+
+        The format is chosen from ``e_ident`` alone, so the class assertion
+        passes on a core whose program header is nonsense. Measured: writing the
+        ELF32 program header in the 64-bit field order -- the ``p_flags`` move
+        this builder's own comment calls out -- leaves `physical_ranges()`
+        **empty**, and every test in these two files still passed. So does
+        zeroing ``p_filesz``/``p_memsz`` at either width. The range assertion is
+        what makes those two mutations fail, and it pins the docstring's claim
+        that both-zero addresses keep `ELFCoreFormat` on its ``p_paddr`` path:
+        an anchored core would report the segment somewhere other than zero.
+        """
+        path = tmp_path / f"{abi.name}.core"
+        path.write_bytes(synthetic_elf_core(abi))
+        with MemoryDump(path) as dump:
+            assert isinstance(dump.format, ELFCoreFormat)
+            assert dump.format.physical_ranges() == [(0, ELF_CORE_PAYLOAD)]
+
+    def test_the_payload_size_the_caller_asks_for_is_the_size_it_gets(
+        self, abi: SyntheticAbi
+    ) -> None:
+        smaller = synthetic_elf_core(abi, payload=0x1000)
+        assert len(synthetic_elf_core(abi)) - len(smaller) == ELF_CORE_PAYLOAD - 0x1000
+
+    def test_every_synthetic_abi_has_an_e_machine_and_no_others_do(self) -> None:
+        # A sixth ABI appended to SYNTHETIC_ABIS currently raises KeyError from
+        # inside the fixture builder, at whichever test happens to reach it
+        # first. This guard turns that into a named failure here instead.
+        assert set(_ELF_MACHINES) == {a.name for a in SYNTHETIC_ABIS}
+        assert set(EXPECTED_E_MACHINE) == {a.name for a in SYNTHETIC_ABIS}
 
 
 class TestTheBigEndianNegativeControl:

@@ -33,6 +33,7 @@ from pakunoda.init_task import (
     compute_banner_va,
     disambiguate_init_task_candidates,
     find_init_task_blind,
+    sweep_window,
     synthesize_init_task_va,
     validate_init_task_at,
 )
@@ -1551,3 +1552,62 @@ class TestThirtyTwoBitListHead:
         assert _validate_init_task_at_v0(
             dump, VALIDATOR_BACKWARD_SPAN, arch
         ) is None
+
+
+class TestSweepWindow:
+    """`sweep_window`, the pointer-sweep read extents, on its own.
+
+    Extracted from `synthesize_init_task_va` so the two spans, the alignment
+    and the ceiling stay one unit; tested here so that unit has assertions of
+    its own rather than only the indirect ones its callers make.
+    """
+
+    _COMM = 0x10_0400
+
+    def test_it_returns_the_window_the_sweep_reads(self) -> None:
+        task_phys = 0x10_0000
+        assert sweep_window(task_phys, self._COMM, X86_64Arch()) == (
+            task_phys - 4096,
+            self._COMM + 2048,
+        )
+
+    def test_the_start_rounds_down_to_a_pointer_boundary(self) -> None:
+        """R25: a candidate at ``phys % 8 == 4`` must not skew the stride.
+
+        `validate_init_task_at` returns the first zero u32 with a downstream
+        `list_head`, which is only 4-byte aligned, and Stage A walks the buffer
+        at pointer stride from offset 0 -- so an un-rounded start made every
+        pointer read straddle two real ones and discarded the correct
+        `init_task`. Rounding *down* rather than up, because reading four bytes
+        early is free and reading four late loses the field.
+        """
+        read_start, _ = sweep_window(0x10_0004, self._COMM, X86_64Arch())
+        assert read_start == 0x0FF000
+        assert read_start % 8 == 0
+
+    def test_the_boundary_comes_from_the_architecture_not_from_eight(self) -> None:
+        """A 4-byte-pointer architecture rounds to 4, not to 8.
+
+        `_Stub32BitArch` stands in for the x86-32/ARM32 ports: an 8 hardcoded
+        here would move this start down to ``0x0FF000`` and read four bytes
+        that are not part of any pointer the sweep goes on to unpack.
+        """
+        read_start, _ = sweep_window(0x10_0006, self._COMM, _Stub32BitArch())
+        assert read_start == 0x0FF004
+
+    def test_a_window_past_the_ceiling_is_declined(self) -> None:
+        """Not reachable from `synthesize_init_task_va`, and still a guard.
+
+        Its one caller passes a `task_phys` that `validate_init_task_at`
+        returned, so `comm_phys - task_phys` is bounded by
+        `VALIDATOR_BACKWARD_SPAN` and the window is always ~4.4-8.6 KB. The
+        ceiling therefore never decides against a real candidate today; it
+        decides against a *second* caller, which is the point of returning
+        `None` rather than asserting. Without this the constant could be set to
+        any value at all and the suite would stay green.
+        """
+        assert sweep_window(0, 40_000, X86_64Arch()) is None
+
+    def test_a_window_that_runs_backwards_is_declined(self) -> None:
+        """`comm` below the validated base: the other half of the same guard."""
+        assert sweep_window(0x2_0000, 1000, X86_64Arch()) is None

@@ -60,7 +60,7 @@ from pakunoda.recovery.kernel_tables import (
     carve_bug_table,
     carve_tracepoint_anchors,
 )
-from tests.conftest import image_va_floor
+from tests.conftest import ARM64_39BIT_IMAGE_FLOOR, image_va_floor
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -194,10 +194,14 @@ def _carve(
     arch: ArchDefinition,
     *,
     va_pa_delta: int | None = None,
+    va_bits: int | None = None,
 ) -> tuple[BugTableFacts | None, str | None]:
     path = _write_dump(tmp_path, patches)
     with MemoryDump(path) as dump:
-        return carve_bug_table(dump, arch, PakunodaConfig(), va_pa_delta=va_pa_delta)
+        return carve_bug_table(
+            dump, arch, PakunodaConfig(),
+            va_pa_delta=va_pa_delta, va_bits=va_bits,
+        )
 
 
 def _planted_fingerprint(
@@ -415,6 +419,72 @@ class TestAbsoluteLayoutNeedsADelta:
         assert refusal == BUG_TABLE_NO_DELTA_WARNING.format(len(_ENTRIES))
 
 
+#: The floor of the 39-bit aarch64 kernel-image window, from `tests.conftest`'s
+#: measured-landmarks block. See `tests.unit.recovery.test_ksymtab` for why it
+#: is a literal there rather than a call to `kernel_image_va_range`.
+_ARM64_39BIT_IMAGE_FLOOR = ARM64_39BIT_IMAGE_FLOOR
+
+#: The VA/PA delta a 39-bit build's image implies for this fixture's placement.
+_ARM64_39BIT_DELTA = _ARM64_39BIT_IMAGE_FLOOR - _TEXT_PHYS
+
+
+class TestBugTableAddressWidthWindow:
+    """The address width picks the window the absolute layout gates on.
+
+    An absolute ``bug_entry``'s ``bug_addr`` is text, so it is tested against
+    the kernel-image window and nothing else. On aarch64 that window moves
+    ``0x7fc000000000`` between a 39-bit and a 48-bit build, so a width-less
+    carve refuses every genuine entry of an Android GKI image -- the release
+    cannot rescue it, because the release only chooses a generation *within* a
+    width.
+    """
+
+    def test_a_39_bit_table_is_recovered_when_the_width_is_supplied(
+        self, tmp_path: Path
+    ) -> None:
+        arch = AArch64Arch()
+        patches = _build_abs_verbose(_ENTRIES, _ARM64_39BIT_DELTA)
+
+        facts, refusal = _carve(
+            tmp_path, patches, arch,
+            va_pa_delta=_ARM64_39BIT_DELTA, va_bits=39,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.layout == LAYOUT_ABS_VERBOSE
+        assert set(facts.fingerprint) == _planted_fingerprint(_ENTRIES)
+
+    def test_the_same_table_is_invisible_without_the_width(
+        self, tmp_path: Path
+    ) -> None:
+        """Today's behaviour, and the capability the width restores."""
+        arch = AArch64Arch()
+        patches = _build_abs_verbose(_ENTRIES, _ARM64_39BIT_DELTA)
+
+        facts, refusal = _carve(
+            tmp_path, patches, arch, va_pa_delta=_ARM64_39BIT_DELTA,
+        )
+
+        assert facts is None
+        assert refusal == BUG_TABLE_NOT_FOUND_WARNING.format(8)
+
+    def test_a_48_bit_table_is_refused_when_39_is_supplied(
+        self, tmp_path: Path
+    ) -> None:
+        """The width cuts both ways, so it is not a widening of the window."""
+        arch = AArch64Arch()
+        delta = _delta_for(arch)
+        patches = _build_abs_verbose(_ENTRIES, delta)
+
+        facts, refusal = _carve(
+            tmp_path, patches, arch, va_pa_delta=delta, va_bits=39,
+        )
+
+        assert facts is None
+        assert refusal == BUG_TABLE_NOT_FOUND_WARNING.format(8)
+
+
 class TestEndiannessIsThreaded:
     """Byte order flows from the arch, not from a hardcoded prefix."""
 
@@ -526,12 +596,14 @@ def _carve_tp(
     arch: ArchDefinition,
     *,
     va_pa_delta: int | None = None,
+    va_bits: int | None = None,
     dump_size: int = _DUMP_SIZE,
 ) -> tuple[TracepointFacts | None, str | None]:
     path = _write_dump(tmp_path, patches, size=dump_size)
     with MemoryDump(path) as dump:
         return carve_tracepoint_anchors(
-            dump, arch, PakunodaConfig(), va_pa_delta=va_pa_delta
+            dump, arch, PakunodaConfig(),
+            va_pa_delta=va_pa_delta, va_bits=va_bits,
         )
 
 
@@ -565,6 +637,65 @@ class TestTracepointPrel32RoundTrip:
 
     def test_the_tracepoints_provenance_tag_is_stable(self) -> None:
         assert TRACEPOINTS_PROVENANCE == "__tracepoints_ptrs carve"
+
+
+class TestTracepointAddressWidthWindow:
+    """The address width picks the window both tracepoint layouts gate on.
+
+    A ``struct tracepoint``'s ``name`` pointer is the one content check either
+    decode makes, so the image window is the whole locate gate. On aarch64 that
+    window moves ``0x7fc000000000`` between a 39-bit and a 48-bit build, which
+    is why the width has to travel with the release rather than behind it.
+    """
+
+    def test_a_39_bit_table_is_named_when_the_width_is_supplied(
+        self, tmp_path: Path
+    ) -> None:
+        arch = AArch64Arch()
+        patches = _build_tp_dump(arch, _ARM64_39BIT_DELTA)
+
+        facts, refusal = _carve_tp(
+            tmp_path, patches, arch,
+            va_pa_delta=_ARM64_39BIT_DELTA, va_bits=39,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.layout == TP_LAYOUT_PREL32
+        assert facts.entry_count == _TP_COUNT
+        assert len(facts.anchors) == _TP_COUNT
+        assert facts.anchors["__tracepoint_tp_event_000"] == (
+            _TP_STRUCTS_PHYS + _ARM64_39BIT_DELTA
+        )
+
+    def test_the_same_table_is_invisible_without_the_width(
+        self, tmp_path: Path
+    ) -> None:
+        """Today's behaviour, and the capability the width restores."""
+        arch = AArch64Arch()
+        patches = _build_tp_dump(arch, _ARM64_39BIT_DELTA)
+
+        facts, refusal = _carve_tp(
+            tmp_path, patches, arch, va_pa_delta=_ARM64_39BIT_DELTA,
+        )
+
+        assert facts is None
+        assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
+
+    def test_a_48_bit_table_is_refused_when_39_is_supplied(
+        self, tmp_path: Path
+    ) -> None:
+        """The width cuts both ways, so it is not a widening of the window."""
+        arch = AArch64Arch()
+        delta = _delta_for(arch)
+        patches = _build_tp_dump(arch, delta)
+
+        facts, refusal = _carve_tp(
+            tmp_path, patches, arch, va_pa_delta=delta, va_bits=39,
+        )
+
+        assert facts is None
+        assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
 
 
 class TestTracepointNamingDeclinesRatherThanGuesses:

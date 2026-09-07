@@ -45,7 +45,11 @@ from pakunoda.recovery.module_list import (
     recover_modules_symbol,
     resolve_module_layout,
 )
-from tests.conftest import ARM64_FEDORA_40_MODULES_HEAD, image_va_floor
+from tests.conftest import (
+    ARM64_39BIT_IMAGE_FLOOR,
+    ARM64_FEDORA_40_MODULES_HEAD,
+    image_va_floor,
+)
 
 
 def _install_layout(monkeypatch: pytest.MonkeyPatch, layout: _ModuleLayout) -> None:
@@ -190,6 +194,7 @@ def _recover(
     translator: _Translator,
     *,
     va_pa_delta: int | None = None,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> tuple[int | None, str]:
     return recover_modules_symbol(
@@ -199,6 +204,7 @@ def _recover(
         read_ptr=translator.read_ptr,
         va_to_phys=translator.va_to_phys,
         va_pa_delta=va_pa_delta,
+        va_bits=va_bits,
         version_hint=version_hint,
     )
 
@@ -412,6 +418,172 @@ class TestPost66Arm64Window:
 
         assert found is None
         assert reason == MODULE_LIST_RING_UNCONFIRMED_WARNING.format(3)
+
+
+#: A ``modules`` head 16 MiB into the 39-bit arm64 image window, the layout an
+#: Android GKI kernel runs. Offset from `tests.conftest`'s shared floor rather
+#: than written out again: the floor is the measurement, this is arithmetic on
+#: it. The floor itself stays a literal there rather than a call to
+#: `kernel_image_va_range`, which is the function under test.
+_ARM64_39BIT_MODULES_HEAD = ARM64_39BIT_IMAGE_FLOOR + 0x0100_0000
+
+#: Module space for that same build, 1 MiB below the image floor -- a kernel VA
+#: on aarch64, and outside the image window at *either* width, which is what
+#: keeps the head/module discriminator intact.
+_ARM64_39BIT_MODULE_BASE = ARM64_39BIT_IMAGE_FLOOR - 0x0010_0000
+
+
+class TestAddressWidthWindow:
+    """The address width selects the image window, exactly as the release does.
+
+    `ArchDefinition.kernel_image_va_range` takes the width and the release as
+    the two halves of one key, and until this class existed only the release
+    half travelled from the pipeline.  On aarch64 that is a real capability
+    loss and not a formality: a 39-bit build's image window sits
+    ``0x7fc000000000`` *above* the 48-bit default -- ``0xffffffc0...`` against
+    ``0xffff8000...`` -- so a width-less recovery
+    measures an Android GKI head against a window it cannot possibly be in.
+    """
+
+    def test_a_39_bit_head_is_found_when_the_width_is_supplied(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        arch = AArch64Arch()
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, head_va = _ring_world(
+            arch, _LAYOUT, module_count=3,
+            head_va=_ARM64_39BIT_MODULES_HEAD,
+            module_va_base=_ARM64_39BIT_MODULE_BASE,
+        )
+
+        found, provenance = _recover(dump, arch, translator, va_bits=39)
+
+        assert found == head_va == _ARM64_39BIT_MODULES_HEAD
+        assert provenance == PROVENANCE
+
+    def test_the_same_head_is_refused_without_the_width(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The default width is 48, and the 39-bit head is nowhere near it.
+
+        The refusal names the carved candidates, not a translation failure:
+        all three modules were found and read, and the head was rejected only
+        because the architecture was asked about the wrong address width.
+        """
+        arch = AArch64Arch()
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, _head_va = _ring_world(
+            arch, _LAYOUT, module_count=3,
+            head_va=_ARM64_39BIT_MODULES_HEAD,
+            module_va_base=_ARM64_39BIT_MODULE_BASE,
+        )
+
+        found, reason = _recover(dump, arch, translator)
+
+        assert found is None
+        assert reason == MODULE_LIST_RING_UNCONFIRMED_WARNING.format(3)
+
+    def test_a_48_bit_head_is_refused_when_39_is_supplied(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The width cuts both ways, so it is not a widening of the window."""
+        arch = AArch64Arch()
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, _head_va = _ring_world(arch, _LAYOUT, module_count=3)
+
+        found, reason = _recover(dump, arch, translator, va_bits=39)
+
+        assert found is None
+        assert reason == MODULE_LIST_RING_UNCONFIRMED_WARNING.format(3)
+
+
+class TestImageWindowGate:
+    """`_in_image_window` answers for the width it is given, not the default."""
+
+    def test_a_39_bit_image_address_needs_the_39_bit_width(self) -> None:
+        arch = AArch64Arch()
+
+        assert _module_list._in_image_window(arch, _ARM64_39BIT_MODULES_HEAD, va_bits=39)
+        assert not _module_list._in_image_window(arch, _ARM64_39BIT_MODULES_HEAD)
+
+    def test_a_48_bit_image_address_is_refused_at_39_bits(self) -> None:
+        arch = AArch64Arch()
+        forty_eight_bit_image_va = 0xFFFF_8000_0900_0000
+
+        assert _module_list._in_image_window(arch, forty_eight_bit_image_va)
+        assert not _module_list._in_image_window(arch, forty_eight_bit_image_va, va_bits=39)
+
+
+class TestAddressWidthReachesTheRingWalk:
+    """The width the head was nominated under also governs the walk and the delta.
+
+    `_nominated_heads` is not the only consumer of the image window inside this
+    recovery: `_confirm_ring` refuses a ring node that lands inside it, and
+    `_delta_backed_translator` applies the image delta only inside it. All
+    three must be asked at one width, because a head admitted under one and
+    then walked or translated under another is refused for a reason that reads
+    as missing evidence rather than as the disagreement it is.
+    """
+
+    def test_a_ring_node_inside_the_39_bit_window_is_refused_at_that_width(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A ring whose nodes are image addresses is not a list of modules.
+
+        Every node here sits inside ``[0xffffffc008000000, 0xffffffc00fffffff]``
+        -- the shape a second static ``list_head`` in ``.data`` would produce,
+        not a ring of vmalloc-allocated modules. Asked at 39 bits the walk sees
+        that and refuses.
+
+        The mutation this pins is `_confirm_ring` dropping the width while
+        `_nominated_heads` keeps it: the head is then still nominated, the nodes
+        read as ordinary vmalloc addresses against the 48-bit window, and the
+        ring is *confirmed* -- measured, and this assertion is what goes red.
+        Running the whole recovery without the width is **not** that mutation
+        and proves nothing here: at 48 bits the head is never nominated, so the
+        call declines earlier with the byte-identical message. The width's
+        effect at the *call site* is pinned by
+        `TestAddressWidthWindow` above, which is where that contrast lives.
+        """
+        arch = AArch64Arch()
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, _head_va = _ring_world(
+            arch, _LAYOUT, module_count=3,
+            head_va=_ARM64_39BIT_MODULES_HEAD,
+            module_va_base=0xFFFF_FFC0_0A00_0000,
+        )
+
+        found, reason = _recover(dump, arch, translator, va_bits=39)
+
+        assert found is None
+        assert reason == MODULE_LIST_RING_UNCONFIRMED_WARNING.format(3)
+
+    def test_the_image_delta_translates_a_39_bit_head_at_that_width(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No walker reaches the head, so only the width-keyed delta can.
+
+        `_delta_backed_translator` applies the image delta to image-window VAs
+        and to nothing else. At the default width a 39-bit head is not an
+        image-window VA, so the delta is withheld and the head is reported
+        untranslatable -- a missing walker, which is not what happened.
+        """
+        arch = AArch64Arch()
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, head_va = _ring_world(
+            arch, _LAYOUT, module_count=3,
+            head_va=_ARM64_39BIT_MODULES_HEAD,
+            module_va_base=_ARM64_39BIT_MODULE_BASE,
+        )
+        head_phys = translator.phys_of_va.pop(head_va)  # walker cannot see the head
+        delta = arch.mask_pointer(head_va) - head_phys
+
+        found, provenance = _recover(
+            dump, arch, translator, va_pa_delta=delta, va_bits=39
+        )
+
+        assert found == head_va == _ARM64_39BIT_MODULES_HEAD
+        assert provenance == PROVENANCE
 
 
 class TestImageDelta:

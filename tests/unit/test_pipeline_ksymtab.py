@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 
 from pakunoda.arch.registry import X86_64
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.deshift import KALLSYMS_VA_BITS_KEY
 from pakunoda.pipeline import (
     KSYMTAB_ADOPTED_KEY,
     KSYMTAB_PROVENANCE,
@@ -71,6 +72,7 @@ def _merge(
     recover: Any = None,
     kaslr_shift: int = 0,
     kernel_version: str = "4.9.0",
+    va_bits: int | None = None,
 ) -> PipelineResult:
     """Drive `_merge_ksymtab` with the two recoveries and the cost gate patched.
 
@@ -96,6 +98,8 @@ def _merge(
         "pakunoda.pipeline.recover_modules_symbol", recover or _forbidden
     )
     result = PipelineResult(kernel_version=kernel_version)
+    if va_bits is not None:
+        result.metadata[KALLSYMS_VA_BITS_KEY] = va_bits
     Pipeline._merge_ksymtab(
         result, MagicMock(name="dump"), _ARCH, _CONFIG, symbols, kaslr_shift
     )
@@ -190,6 +194,30 @@ class TestHybridPrel32NoDelta:
 class TestModulesRideAlong:
     """The module-list recovery runs only with a delta, recording either outcome."""
 
+    @staticmethod
+    def _ride_along(
+        monkeypatch: pytest.MonkeyPatch, *, va_bits: int | None = None
+    ) -> dict[str, Any]:
+        """Drive the ride-along with a recording stub, and return what it saw.
+
+        Mirrors `TestVersionHintPlumbing._capturing_carve` below rather than
+        hand-rolling the same closure twice: the two width cases differ only in
+        whether a width was published, and spelling the rest out at each of them
+        put the carve stub's own signature in two places.
+        """
+        seen: dict[str, Any] = {}
+
+        def _recover(*a: Any, **k: Any) -> Any:
+            seen.update(k)
+            return 0xCAFE, MODULE_LIST_PROVENANCE
+
+        _merge(
+            monkeypatch, {"init_task": 1}, missing=["modules"],
+            carve=lambda *a, **k: (_facts(symbols={"printk": 0x1}, entry_count=1), None),
+            recover=_recover, va_bits=va_bits,
+        )
+        return seen
+
     def test_modules_adopted(self, monkeypatch: pytest.MonkeyPatch) -> None:
         facts = _facts(symbols={"printk": 0x1}, entry_count=1)
         symbols = {"init_task": 1}
@@ -224,6 +252,30 @@ class TestModulesRideAlong:
         assert result.metadata[MODULES_SYMBOL_KEY] == {"refused": reason}
         assert result.ksymtab is facts
         assert result.metadata[KSYMTAB_ADOPTED_KEY]["symbols"] == ["printk"]
+
+    def test_the_inferred_address_width_reaches_the_recovery(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`_attempt_modules_symbol` passes the published width, not only the release.
+
+        The ride-along nominates the ``modules`` head by asking whether a
+        candidate VA lies in the kernel-image window, so it is as width-keyed
+        as the carve that reaches it. It runs downstream of `_merge_ksymtab`,
+        which is itself downstream of the de-shift that published the width,
+        so `result.metadata` already holds it.
+        """
+        seen = self._ride_along(monkeypatch, va_bits=39)
+
+        assert seen["va_bits"] == 39
+        assert seen["version_hint"] == "4.9.0"
+
+    def test_an_unpublished_width_reaches_the_recovery_as_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No published width leaves the recovery on the architecture default."""
+        seen = self._ride_along(monkeypatch)
+
+        assert seen["va_bits"] is None
 
 
 class TestDeshiftIntoLinkFrame:
@@ -340,6 +392,40 @@ class TestVersionHintPlumbing:
         _merge(monkeypatch, {}, missing=["printk"], carve=carve, kernel_version="")
 
         assert seen["version_hint"] is None
+
+    def test_the_inferred_address_width_is_passed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The de-shift's width reaches the carve, not just the release.
+
+        The release and the width are the two halves of one key, and the width
+        was the half that never travelled: every value gate in the carve asks
+        where the kernel image is, and on a 39-bit arm64 build the answer moves
+        by 0x7fc000000000. `_scan_live_kallsyms` publishes the width into
+        `result.metadata` before this rung runs, so the wiring reads it back
+        with `inferred_va_bits`.
+        """
+        seen, carve = self._capturing_carve()
+
+        _merge(monkeypatch, {}, missing=["printk"], carve=carve, va_bits=39)
+
+        assert seen["va_bits"] == 39
+
+    def test_an_unpublished_width_arrives_as_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No published width is None -- the architecture's own default.
+
+        The de-shift publishes no width when it inferred none, and on the two
+        paths through `_scan_live_kallsyms` that never reach `apply_report` the
+        key is absent entirely. Both must arrive as None, which is exactly the
+        behaviour this rung had before the width was threaded at all.
+        """
+        seen, carve = self._capturing_carve()
+
+        _merge(monkeypatch, {}, missing=["printk"], carve=carve)
+
+        assert seen["va_bits"] is None
 
 
 class TestKsymtabVaPaDelta:

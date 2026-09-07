@@ -919,6 +919,7 @@ def _attempt_modules_symbol(
         read_ptr=_physical_pointer_reader(dump, arch),
         va_to_phys=lambda _va: None,
         va_pa_delta=va_pa_delta,
+        va_bits=inferred_va_bits(result.metadata),
         version_hint=result.kernel_version,
     )
     if modules_va is None:
@@ -2840,6 +2841,7 @@ class Pipeline:
         try:
             facts, reason = carve_ksymtab(
                 dump, arch, config, va_pa_delta=None,
+                va_bits=inferred_va_bits(result.metadata),
                 version_hint=result.kernel_version or None,
             )
         except PakunodaError as exc:
@@ -2925,6 +2927,7 @@ class Pipeline:
         try:
             facts, reason = carve_tracepoint_anchors(
                 dump, arch, config, va_pa_delta=delta,
+                va_bits=inferred_va_bits(result.metadata),
                 version_hint=result.kernel_version or None,
             )
         except PakunodaError as exc:
@@ -3038,6 +3041,7 @@ class Pipeline:
         try:
             facts, reason = carve_bug_table(
                 dump, arch, config, va_pa_delta=delta,
+                va_bits=inferred_va_bits(result.metadata),
                 version_hint=result.kernel_version or None,
             )
         except PakunodaError as exc:

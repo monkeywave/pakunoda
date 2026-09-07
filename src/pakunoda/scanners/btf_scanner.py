@@ -144,7 +144,62 @@ class BTFScanner(Scanner):
 
         # Use max physical address (not file size) for clamping.
         # LiME dumps have physical addresses that can exceed file size.
-        phys_end = max(e for _, e in dump.format.physical_ranges())
+        #
+        # `default=0` rather than a bare `max()`, because a format is allowed
+        # to declare no ranges at all: `detect_format` returns `ELFCoreFormat`
+        # for anything beginning `\x7fELF` without checking that a PT_LOAD is
+        # present, so an ordinary ET_REL object file or a truncated core parses
+        # to zero segments. The bare call raised `ValueError: max() iterable
+        # argument is empty` there -- a builtin, not a `PakunodaError`, which
+        # `Pipeline.run`'s outermost `except Exception` reports as "Unexpected
+        # error" after aborting the whole run, telling an operator nothing they
+        # can act on.
+        #
+        # 0 is a decline, not a fallback. It clips both hint stages below to an
+        # empty region, so each skips itself, and the blind sweep is untouched:
+        # `ordered_scan_regions` bounds that on the dump's own
+        # `readable_ranges`, which is the set `scan_pattern` would have
+        # intersected against anyway. Deliberately not
+        # `profile_probe.max_physical_address`, whose `default=len(dump)`
+        # invents an end-of-RAM the format never claimed and bounds a physical
+        # range by a file length; `init_task.synthesize_init_task_va` refuses
+        # the same substitution at its own sibling site, for the same reason.
+        phys_end = max((e for _, e in dump.format.physical_ranges()), default=0)
+        # `phys_end == 0` rather than an emptiness test on the list, because 0
+        # is the condition that actually empties both stages below and an
+        # emptiness test is not: `RawFormat(0)` reports `[(0, 0)]`, which is
+        # non-empty and still yields a zero ceiling. That particular format is
+        # not reachable through `MemoryDump` -- it refuses an empty file with
+        # `MemoryMapError` first -- so it is the clearest illustration rather
+        # than the live case; the live one is the zero-segment `ELFCoreFormat`
+        # below, where both spellings agree. The predicate is written for the
+        # condition itself so a future format that reports a degenerate range
+        # does not have to be noticed. (`synthesize_init_task_va`
+        # does spell its own sibling guard as an emptiness test; on a
+        # zero-length raw dump the two therefore disagree, benignly -- its
+        # region is built and matches nothing. Noted rather than unified: they
+        # answer the same predicate with deliberately different policies.)
+        # Gated on a stage having been asked for, so a `BTFScanner()` with
+        # neither hints nor narrowed regions does not warn about skipping two
+        # searches it never had.
+        #
+        # The message deliberately does NOT say the full sweep will cover for
+        # this. It will not: no format here can serve a byte the physical list
+        # does not reach -- `RawFormat` and `LiMEFormat` return the identical
+        # list from `readable_ranges`, and `ELFCoreFormat` derives both from
+        # one `_segments` list -- so a dump whose ceiling is zero offers the
+        # blind sweep nothing either. `test_the_format_declares_nothing` pins
+        # that for the zero-segment case.
+        if phys_end == 0 and (self._narrowed_regions or self._banner_hints):
+            logger.warning(
+                "%s dump declares no physical memory, so there is no "
+                "end-of-RAM to clip a search window against; the "
+                "banner-adjacent and research-narrowed BTF searches are "
+                "skipped. A format in this state serves no bytes to the full "
+                "sweep either, so a 'no BTF found' result here says nothing "
+                "about the image -- it says the file declares no memory.",
+                dump.format.name,
+            )
         results: list[ScanResult] = []
         seen: set[int] = set()
 

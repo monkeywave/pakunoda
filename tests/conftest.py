@@ -146,6 +146,19 @@ ARM64_LOWEST_MODULE_ALLOCATION = 0xFFFF_8000_2018_00C8
 #: what makes it the address the version-keyed window exists to admit.
 ARM64_FEDORA_40_MODULES_HEAD = 0xFFFF_8000_82E1_9640
 
+#: `KIMAGE_VADDR` at `VA_BITS_MIN = 39`, the layout an Android GKI kernel runs,
+#: whose image window is ``[0xffffffc008000000, 0xffffffc00fffffff]``. It sits
+#: 0x7fc000000000 **above** the 48-bit `KIMAGE_VADDR` of 0xffff800008000000, not
+#: below it: the 39-bit base is the larger number. Four docstrings -- two of
+#: them in `src/` -- said "below" before this was measured.
+#:
+#: A literal rather than a call to `kernel_image_va_range`, deliberately: that
+#: function is what the suites using this constant test, so deriving it would
+#: make every one of their assertions agree with whatever the window happens to
+#: say. That is the one case where this block's usual "derive it" instinct is
+#: wrong.
+ARM64_39BIT_IMAGE_FLOOR = 0xFFFF_FFC0_0800_0000
+
 
 def image_va_floor(arch: ArchDefinition, version_hint: str | None = None) -> int:
     """The inclusive low bound of *arch*'s kernel-image window.

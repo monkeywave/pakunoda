@@ -6,12 +6,17 @@ for unit and integration testing. Run directly to regenerate:
 
 Every byte-order-sensitive generator here takes a :class:`SyntheticAbi`, and
 that parameter exists because the project's validation corpus cannot supply the
-evidence the architecture cascade needs. All twenty-five images in it are
-little-endian and every banner is a native x86_64 or aarch64 build, so no
-corpus run can distinguish a rung that answers a big-endian or 32-bit image
-*correctly* from one that answers it *wrongly*. A synthesised image is the only
-possible witness for that property, which makes these builders part of the
-argument rather than a convenience.
+evidence the architecture cascade needs. Counted from
+``experiments/ground_truth/harness_results.json``, it holds **twenty-six**
+images -- nineteen x86_64, five aarch64, two i386, one of those the Windows
+negative control -- and not one is big-endian, so no corpus run can distinguish
+a rung that answers a big-endian image *correctly* from one that answers it
+*wrongly*. A synthesised image is the only possible witness for that property,
+which makes these builders part of the argument rather than a convenience.
+Pointer width is the narrower gap: the two i386 images do exercise a 32-bit
+read, so the width half of this table broadens an existing sample rather than
+creating one -- but both are little-endian, so *crossing* width with order
+remains something only these fixtures can do.
 
 The default ABI is little-endian x86_64 -- exactly what every generator here
 produced before it was parametrised -- so a caller that passes no ABI gets
@@ -23,6 +28,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import Endianness
@@ -38,7 +44,7 @@ from pakunoda.core.constants import (
 from pakunoda.recovery.utsname import FIELD_LEN, FIELD_NAMES
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
 __all__ = [
     "ABI_AARCH64",
@@ -52,6 +58,7 @@ __all__ = [
     "DEFAULT_DUMP_SIZE",
     "DEFAULT_TOKEN_INDEX_OFFSET",
     "DEFAULT_UTSNAME_OFFSET",
+    "ELF_CORE_PAYLOAD",
     "PROBE_FILLER",
     "SYNTHETIC_ABIS",
     "SYNTHETIC_BTF_MIN_SIZE",
@@ -73,6 +80,7 @@ __all__ = [
     "synthetic_abi",
     "synthetic_banner",
     "synthetic_btf",
+    "synthetic_elf_core",
     "synthetic_release",
     "synthetic_token_index",
     "synthetic_utsname",
@@ -721,6 +729,87 @@ def _refuse_bad_placement(ordered: Sequence[tuple[int, bytes]], size: int) -> No
     if filled_to > size:
         raise ValueError(f"dump of {size:#x} bytes cannot hold a structure ending at "
                          f"{filled_to:#x}")
+
+
+# ---------------------------------------------------------------------------
+# ELF cores
+# ---------------------------------------------------------------------------
+
+#: ``e_machine`` per synthetic ABI, from the ELF psABI assignments. A table
+#: keyed on the ABI's name rather than a sixth `SyntheticAbi` field, so the
+#: dataclass's constructor stays exactly what every existing caller passes and
+#: `TestTheExistingGeneratorsAreUnchangedWithoutAnAbi` keeps its meaning.
+#:
+#: MIPS shares one value across all four of its variants: ``ei_class`` and
+#: ``ei_data`` are what separate ``mips32be`` from ``mips64`` here. That is why
+#: `claims.claim_from_dump_header` can reach a big-endian definition from a
+#: container header alone, where no ``uname -m`` token can -- ``UTS_MACHINE``
+#: carries no byte-order component. It is not the only such rung:
+#: `claims.claim_from_kernel_config` resolves ``mips32be``/``mips64be`` outright
+#: from ``CONFIG_CPU_BIG_ENDIAN`` (see `arch.kernel_config._FAMILY_ARCHS`).
+_ELF_MACHINES: Mapping[str, int] = MappingProxyType({
+    "x86_64": 62,    # EM_X86_64
+    "x86_32": 3,     # EM_386
+    "aarch64": 183,  # EM_AARCH64
+    "mips32be": 8,   # EM_MIPS
+    "mips64be": 8,   # EM_MIPS
+})
+
+#: Zeroed bytes behind the single PT_LOAD. Large enough that `MemoryDump` opens
+#: the file and small enough to build five of them per test without noticing.
+ELF_CORE_PAYLOAD = 0x2000
+
+
+def synthetic_elf_core(
+    abi: SyntheticAbi, *, payload: int = ELF_CORE_PAYLOAD
+) -> bytes:
+    """A minimal ``ET_CORE`` ELF whose header states *abi* and nothing else.
+
+    The one container in this module, and the reason it is here rather than in
+    a suite: ``e_machine`` alone does not name an ABI. ``EM_MIPS`` is the same
+    number for all four MIPS variants, so the pointer width comes from
+    ``ei_class`` and the byte order from ``ei_data``, and a builder that took
+    those from anywhere but the ABI it was handed would let a big-endian test
+    pass on a little-endian header. That pair is also what lets this rung reach
+    a big-endian definition **on a container that carries an ELF header**, which
+    no ``uname -m`` token can do. It is not the only rung that can get there:
+    `claims.claim_from_kernel_config` resolves the big-endian MIPS definitions
+    from ``CONFIG_CPU_BIG_ENDIAN`` without any container at all.
+
+    One PT_LOAD, ``p_paddr`` and ``p_vaddr`` both zero, which keeps
+    `ELFCoreFormat` on its `p_paddr` path rather than the ``/proc/kcore``
+    anchoring path -- this fixture is evidence about a *header*, and a segment
+    map that varied with the ABI would be a second variable. The zero that
+    decides it is ``p_vaddr``, not ``p_paddr``: `_direct_map_base`
+    (``core/memory_dump.py:249``) declines to anchor as soon as *any* segment
+    reports ``virtual_addr == 0``, and it is the ``p_paddr``-zero-but-
+    ``p_vaddr``-set shape that would select the anchoring path instead.
+    """
+    is_64 = abi.pointer_size == 8
+    ei_data = 2 if abi.endianness is Endianness.BIG else 1
+    ident = bytes([0x7F, *b"ELF", 2 if is_64 else 1, ei_data, 1]).ljust(16, b"\x00")
+    ehsize, phentsize = (64, 56) if is_64 else (52, 32)
+    machine = _ELF_MACHINES[abi.name]
+    # `e_ehdr` holds the same thirteen values at both widths; only the widths of
+    # `e_entry`/`e_phoff`/`e_shoff` differ, so one call with a chosen format
+    # string says that. The program header does *not* collapse the same way:
+    # `p_flags` sits at field 2 in the 64-bit layout and field 7 in the 32-bit
+    # one, and merging those would hide the move.
+    header = ident + abi.pack(
+        "HHIQQQIHHHHHH" if is_64 else "HHIIIIIHHHHHH",
+        4, machine, 1, 0, ehsize, 0, 0, ehsize, phentsize, 1, 0, 0, 0,
+    )
+    if is_64:
+        program = abi.pack(
+            "IIQQQQQQ",
+            1, 5, ehsize + phentsize, 0, 0, payload, payload, 0x1000,
+        )
+    else:
+        program = abi.pack(
+            "IIIIIIII",
+            1, ehsize + phentsize, 0, 0, payload, payload, 5, 0x1000,
+        )
+    return header + program + bytes(payload)
 
 
 def main() -> None:

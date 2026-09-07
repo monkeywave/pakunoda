@@ -234,6 +234,7 @@ def carve_bug_table(
     config: PakunodaConfig,
     *,
     va_pa_delta: int | None = None,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> tuple[BugTableFacts | None, str | None]:
     """Carve ``__bug_table`` into a build fingerprint, or decline.
@@ -265,14 +266,25 @@ def carve_bug_table(
     carrying a module region reaches either outcome, an Android GKI build being
     the case that actually exists.
 
-    The release is turned into that window here and the window, not the
-    release, is what travels: this is the frame that holds both, the layouts
-    below all want the same one, and re-deriving it inside a sweep that visits
-    every pointer-aligned offset of the dump costs 1.63 us per offset on arm64
-    against 0.14 us for a comparison against resolved bounds.
+    *va_bits* is the other half of that same key. The release picks the
+    link-base generation; the width picks the layout the generation sits in,
+    and on arm64 they are not interchangeable -- a 39-bit build (Android GKI)
+    links its image at ``0xffffffc008000000`` where the 48-bit default sits at
+    ``0xffff800008000000``, so a value measured against the wrong width is
+    rejected however right the release was. None means "the architecture's
+    default width", which is exactly what every caller got before this
+    parameter existed.
+
+    The release and the width are turned into that window here and the window,
+    not either half of the key, is what travels: this is the frame that holds
+    both, the layouts below all want the same one, and re-deriving it inside a
+    sweep that visits every pointer-aligned offset of the dump costs 1.63 us per
+    offset on arm64 against 0.14 us for a comparison against resolved bounds.
     """
     del config  # unused; see docstring
-    image_window = arch.kernel_image_va_range(kernel_version=version_hint)
+    image_window = arch.kernel_image_va_range(
+        va_bits=va_bits, kernel_version=version_hint
+    )
 
     relative = _carve_relative_verbose(dump, arch, va_pa_delta, image_window)
     if relative is not None:
@@ -862,6 +874,7 @@ def carve_tracepoint_anchors(
     config: PakunodaConfig,
     *,
     va_pa_delta: int | None = None,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> tuple[TracepointFacts | None, str | None]:
     """Carve ``__tracepoints_ptrs`` into ``__tracepoint_*`` anchors, or decline.
@@ -898,13 +911,20 @@ def carve_tracepoint_anchors(
     window errs in both directions against the right generation rather than
     being uniformly stricter, as `carve_bug_table` above sets out.
 
-    The release is resolved into that window once here, and it is the window
-    that travels down. Both layouts sweep every aligned offset of the dump and
-    ask the same question of each, so a per-element derivation would pay a
-    kernel-release parse millions of times for an answer that cannot change.
+    *va_bits* is the other half of that same key, and it selects the layout the
+    generation is read within, as `carve_bug_table` above sets out. None means
+    the architecture's default width.
+
+    The release and the width are resolved into that window once here, and it
+    is the window that travels down. Both layouts sweep every aligned offset of
+    the dump and ask the same question of each, so a per-element derivation
+    would pay a kernel-release parse millions of times for an answer that
+    cannot change.
     """
     del config  # unused; see docstring
-    image_window = arch.kernel_image_va_range(kernel_version=version_hint)
+    image_window = arch.kernel_image_va_range(
+        va_bits=va_bits, kernel_version=version_hint
+    )
 
     prel = _locate_prel32_tracepoints(dump, arch, image_window)
     if prel is not None:

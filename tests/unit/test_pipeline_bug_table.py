@@ -20,6 +20,7 @@ from unittest.mock import MagicMock
 
 from pakunoda.arch.registry import X86_64
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.deshift import KALLSYMS_VA_BITS_KEY
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.pipeline import (
     _BUG_TABLE_FINGERPRINT_HAS_CONSUMER,
@@ -93,6 +94,7 @@ def _carve(
     ksymtab: KsymtabFacts | None = _KSYMTAB_WITH_DELTA,
     has_consumer: bool = True,
     kernel_version: str = "4.9.0",
+    va_bits: int | None = None,
 ) -> PipelineResult:
     """Drive `_carve_bug_table` with `carve_bug_table` patched to *carve*.
 
@@ -114,6 +116,8 @@ def _carve(
     monkeypatch.setattr("pakunoda.pipeline.carve_bug_table", carve)
     result = PipelineResult(kernel_version=kernel_version)
     result.ksymtab = ksymtab
+    if va_bits is not None:
+        result.metadata[KALLSYMS_VA_BITS_KEY] = va_bits
     Pipeline._carve_bug_table(result, MagicMock(name="dump"), _ARCH, _CONFIG)
     return result
 
@@ -325,6 +329,37 @@ class TestVersionHintPlumbing:
         _carve(monkeypatch, carve, kernel_version="")
 
         assert seen["version_hint"] is None
+
+    def test_the_inferred_address_width_is_passed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The de-shift's width reaches the carve, not just the release.
+
+        The release and the width are the two halves of one key, and the width
+        was the half that never travelled: every image-window gate in the carve
+        moves by 0x7fc000000000 between a 39-bit and a 48-bit arm64 build.
+        `_scan_live_kallsyms` publishes the width into `result.metadata` before
+        this rung runs, so the wiring reads it back with `inferred_va_bits`.
+        """
+        seen, carve = self._capturing_carve()
+
+        _carve(monkeypatch, carve, va_bits=39)
+
+        assert seen["va_bits"] == 39
+
+    def test_an_unpublished_width_arrives_as_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No published width is None -- the architecture's own default.
+
+        See `tests.unit.test_pipeline_ksymtab` for the two paths through
+        `_scan_live_kallsyms` that publish nothing.
+        """
+        seen, carve = self._capturing_carve()
+
+        _carve(monkeypatch, carve)
+
+        assert seen["va_bits"] is None
 
 
 class TestCarveErrorIsCaught:

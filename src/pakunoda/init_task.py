@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, ScanRegion
 from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.errors import OutOfBoundsError
 from pakunoda.parsers.btf.parser import BTFTypeTable
 from pakunoda.profile_probe import max_physical_address
 
@@ -91,6 +92,86 @@ MAX_TASK_STRUCT_SIZE = 14336
 #: architectural signal in the number. What matters for discrimination is that
 #: the decoys on those two dumps are 2.5 GB and 5.7 GB away.
 VALIDATOR_BACKWARD_SPAN = 2400
+
+#: How far *below* the validated candidate ``sweep_window`` reaches.
+#:
+#: The quantity this has to cover is ``offsetof(task_struct, pid)``, because
+#: `validate_init_task_at` returns a proxy for ``pid`` and Stage A has to reach
+#: the struct base from there. Measured: 2456 on 6.5.0-41, 2496 on 5.15.0-173,
+#: 2768 on 6.14.0-37 -- so 4096 carries roughly 1.5x headroom, not the 4x its
+#: sibling above enjoys. It is inherited from the original implementation
+#: rather than calibrated; do not quote it as a measured value, and do not
+#: shrink it without re-measuring ``offsetof(pid)`` across the whole corpus.
+#:
+#: Note it is *not* bounded by `VALIDATOR_BACKWARD_SPAN`. That constant bounds
+#: ``comm_phys - task_phys``, a different distance: `validate_init_task_at`
+#: says outright that its window does not reach the struct base on 11 of the
+#: 16 ground-truth profiles and does not need to.
+_SWEEP_BACKWARD_SPAN = 4096
+
+#: How far past ``comm`` the same window runs, to cover the late-struct
+#: ``list_head`` fields Stage A votes on.
+#:
+#: Not the `_SELF_REF_FIELDS` -- ``ptraced``, ``ptrace_entry`` and
+#: ``thread_group`` all sit *before* ``comm`` (2840/2856/absent on 6.14.0-37,
+#: 2528/2544/2632 on 6.5.0-41, against ``comm`` at 3312 and 2960), so they are
+#: already inside the backward half and justify nothing here. They are also
+#: `_resolve_init_task_base`'s input, not Stage A's: Stage A matches any
+#: self-referential pointer pair and never consults a field name. What this
+#: span buys is the fields after ``comm``: on 6.14.0-37 ``cg_list`` 3936,
+#: ``pi_state_list`` 3976 and ``perf_event_list`` 4080, all inside
+#: ``comm + 2048``. The magnitude is inherited, with the same caution.
+_SWEEP_FORWARD_SPAN = 2048
+
+#: Sanity ceiling on the whole window, and the only number constraining the two
+#: spans jointly.
+#:
+#: It cannot fire from `synthesize_init_task_va`: that caller's ``task_phys``
+#: came from `validate_init_task_at`, so ``comm_phys - task_phys`` is under
+#: `VALIDATOR_BACKWARD_SPAN` and the window is at most
+#: ``2400 + 4096 + 2048 + 7 = 8551`` bytes. It guards a *second* caller, which
+#: is why `sweep_window` returns None rather than asserting. The value is a
+#: little over twice `MAX_TASK_STRUCT_SIZE` and is likewise inherited -- the
+#: gap between 14336 and 32768 is slack, not a derivation.
+_MAX_SWEEP_WINDOW = 32768
+
+
+def sweep_window(
+    task_phys: int, comm_phys: int, arch: ArchDefinition
+) -> tuple[int, int] | None:
+    """The physical window `synthesize_init_task_va` sweeps for pointer pairs.
+
+    ``(read_start, read_end)``, or None when the two ends do not describe a
+    window worth reading. Extracted from the sweep loop so the spans, the
+    pointer-boundary rounding and the size ceiling stay one unit: a caller --
+    or a test -- that wants to know what the sweep will read asks this rather
+    than reassembling it from the constants, which is how a mirror of it comes
+    to omit the ceiling or hardcode an 8-byte pointer.
+
+    *read_start* is rounded **down** to a pointer boundary, because Stage A
+    walks the buffer at ``arch.pointer_size`` stride from offset 0 and so
+    inherits this alignment. `validate_init_task_at` returns the first zero u32
+    with a downstream list_head, which is only 4-byte aligned and in practice
+    is not the `pid` field at all -- so on every dump where it landed at
+    ``phys % 8 == 4``, every "pointer" read here straddled two real ones, no
+    self-referential pair survived, the majority vote collapsed below its own
+    threshold, and the *correct* init_task was discarded. Execution then fell
+    through to the ``b"swapper\\x00\\x00"`` pattern, which matches a never-booted
+    copy of the kernel image. Roadmap R25; measured on 3 of 5 affected dumps,
+    and a no-op on an already-aligned candidate.
+
+    Neither end is clamped to the physical range the candidate sits in, so a
+    candidate near either boundary yields a window `MemoryDump.read` refuses.
+    That refusal is handled at the call site, deliberately: see the `except`
+    arm there for why declining beats reading short.
+    """
+    read_start = (
+        max(0, task_phys - _SWEEP_BACKWARD_SPAN) & ~(arch.pointer_size - 1)
+    )
+    read_end = comm_phys + _SWEEP_FORWARD_SPAN
+    if not 0 < read_end - read_start <= _MAX_SWEEP_WINDOW:
+        return None
+    return read_start, read_end
 
 
 @dataclass(frozen=True)
@@ -363,9 +444,23 @@ def validate_init_task_at(
     if window_size < 56:  # smallest plausible task_struct prefix
         return None
     window_start = comm_phys - window_size
+    # `OutOfBoundsError`, not a bare `Exception`. The window is clamped to
+    # `comm_phys` -- physical zero -- and not to the start of the physical
+    # range `comm_phys` sits in, so a `comm` less than `VALIDATOR_BACKWARD_SPAN`
+    # bytes into a range begins the read inside the preceding hole and `read`
+    # refuses it. That refusal is an expected outcome and declining is the
+    # right answer to it: widening the read would splice the container's own
+    # bytes, and narrowing it would validate against a window too short to hold
+    # `pid`. Every *other* exception is a fault in this function, and used to
+    # be swallowed into the same silent `None`. Now it propagates.
     try:
         window = dump.read(window_start, window_size)
-    except Exception:
+    except OutOfBoundsError:
+        logger.debug(
+            "init_task candidate at %#x declined: its %d-byte backward window "
+            "from %#x crosses a physical range boundary",
+            comm_phys, window_size, window_start,
+        )
         return None
     if len(window) != window_size:
         return None
@@ -503,29 +598,26 @@ def synthesize_init_task_va(
             if task_phys is None:
                 continue
 
-            # Read window: 4KB before PID field (covers struct base)
-            # through 2KB past comm (covers late-struct list_heads).
-            #
-            # Rounded down to a pointer boundary, because Stage A walks this
-            # buffer at `ptr_size` stride from offset 0 and therefore inherits
-            # `read_start`'s alignment. `validate_init_task_at` returns the
-            # first zero u32 with a downstream list_head, which is only 4-byte
-            # aligned and in practice is not the `pid` field at all -- so on
-            # every dump where it landed at `phys % 8 == 4`, every "pointer"
-            # read here straddled two real ones, no self-referential pair
-            # survived, the majority vote collapsed below its own threshold,
-            # and the *correct* init_task was discarded. Execution then fell
-            # through to the `b"swapper\x00\x00"` pattern, which matches a
-            # never-booted copy of the kernel image. Roadmap R25; measured on 3
-            # of 5 affected dumps, and a no-op on an already-aligned candidate.
-            read_start = max(0, task_phys - 4096) & ~(ptr_size - 1)
-            read_end = comm_phys + 2048
-            read_size = read_end - read_start
-            if read_size <= 0 or read_size > 32768:
+            window = sweep_window(task_phys, comm_phys, arch)
+            if window is None:
                 continue
+            read_start, read_end = window
+            read_size = read_end - read_start
+            # `OutOfBoundsError`, not a bare `Exception`, for
+            # `validate_init_task_at`'s reason. `sweep_window` clamps neither
+            # end to the containing physical range, so a candidate near either
+            # boundary has its read refused. Declining is right -- `read_chunk`
+            # would answer short and Stage A's majority vote would then be
+            # taken over a truncated struct -- but it is no longer silent, and
+            # a fault in this loop no longer looks like one.
             try:
                 data = dump.read(read_start, read_size)
-            except Exception:
+            except OutOfBoundsError:
+                logger.debug(
+                    "init_task candidate at %#x declined: its pointer-sweep "
+                    "window [%#x, %#x) crosses a physical range boundary",
+                    task_phys, read_start, read_end,
+                )
                 continue
             if len(data) < read_size:
                 continue

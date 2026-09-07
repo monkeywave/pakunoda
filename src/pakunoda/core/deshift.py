@@ -212,6 +212,19 @@ def inferred_va_bits(metadata: Mapping[str, Any]) -> int | None:
     never have been built on this path. An absent, null or non-integer value
     answers None -- the same answer an architecture that infers no width gives,
     which is what every consumer already handles.
+
+    **This is a `VA_BITS_MIN`, not a `VA_BITS`, and the difference is a trap.**
+    On arm64 the value originates as `KimageCandidate.va_bits_min`, and
+    `AArch64Arch.kernel_image_va_range` filters its candidate table on exactly
+    that field -- so this is the width that function means. `translate.
+    _reconcile_va_bits` deliberately prefers vmcoreinfo's published `VA_BITS`
+    over this one, which is right for paging and wrong here: a
+    `CONFIG_ARM64_VA_BITS_52` kernel publishes 52 while its `VA_BITS_MIN` is
+    48, and 52 matches no candidate, so `kernel_image_va_range(va_bits=52)`
+    answers **None** and every window test built on it declines wholesale.
+    Measured on this tree. A future change that "upgrades" an image-window
+    caller from this accessor to the reconciled width is therefore a
+    regression, not an improvement.
     """
     value = metadata.get(KALLSYMS_VA_BITS_KEY)
     return value if isinstance(value, int) else None

@@ -349,6 +349,7 @@ def carve_ksymtab(
     config: PakunodaConfig,
     *,
     va_pa_delta: int | None = None,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> tuple[KsymtabFacts | None, str | None]:
     """Carve ``__ksymtab`` and return its exported symbols, or decline.
@@ -378,7 +379,18 @@ def carve_ksymtab(
     what makes the choice safe is that either one is narrower than the union
     spanning them, never that one is narrower than the other.
 
-    The residual error that leaves is two-sided rather than conservative. On a
+    *va_bits* is the kernel's virtual-address width, the other half of that
+    same key: the release picks the link-base generation, and the width picks
+    the layout the generation sits in. It is load bearing on arm64, where a
+    39-bit build (Android GKI) links its image at ``0xffffffc008000000`` while
+    the 48-bit default window sits at ``0xffff800008000000`` -- an export
+    measured against the wrong width fails every value gate however right the
+    release was. None means the architecture's default width, which is exactly
+    the behaviour every caller had before this parameter existed.
+
+    The residual error an *absent release* leaves is two-sided rather than
+    conservative -- the width paragraph above is a separate half of the key, and
+    this is about the release. On a
     post-6.6 image the release-free window sits a generation below the real
     link base, so it refuses a genuine export address -- failing closed, which
     loses the table -- while accepting a module address inside that same band
@@ -395,7 +407,8 @@ def carve_ksymtab(
 
     segment = containing_segment(dump, blob.start)
     match = _locate_table(
-        dump, arch, blob, segment, va_pa_delta, version_hint=version_hint
+        dump, arch, blob, segment, va_pa_delta,
+        va_bits=va_bits, version_hint=version_hint,
     )
     if match is None:
         return None, KSYMTAB_NO_TABLE_WARNING.format(_MIN_RUN)
@@ -685,12 +698,15 @@ def _locate_table(
     segment: tuple[int, int] | None,
     va_pa_delta: int | None,
     *,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> _TableMatch | None:
     """Find the ``__ksymtab`` array before *blob*, best layout by longest run.
 
-    *version_hint* is carried untouched down to the value gates, which are the
-    only things here that ask where the kernel image is.
+    *va_bits* and *version_hint* are carried untouched down to the value gates,
+    which are the only things here that ask where the kernel image is. They
+    travel together because they are one key: the width selects the layout, the
+    release selects the link-base generation within it.
     """
     if segment is None:
         return None
@@ -707,7 +723,7 @@ def _locate_table(
     best: _TableMatch | None = None
     for match in _candidate_tables(
         arch, buf, search_start, blob, segment, va_pa_delta,
-        version_hint=version_hint,
+        va_bits=va_bits, version_hint=version_hint,
     ):
         if best is None or match.entry_count > best.entry_count:
             best = match
@@ -722,6 +738,7 @@ def _candidate_tables(
     segment: tuple[int, int],
     va_pa_delta: int | None,
     *,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> list[_TableMatch]:
     """Best ``_TableMatch`` for each of the three layouts, where one validated."""
@@ -730,15 +747,15 @@ def _candidate_tables(
     candidates = (
         _best_prel32(
             LAYOUT_PREL32_V3, 12, arch, i32, buf, base, blob, segment, va_pa_delta,
-            version_hint=version_hint,
+            va_bits=va_bits, version_hint=version_hint,
         ),
         _best_prel32(
             LAYOUT_PREL32_V2, 8, arch, i32, buf, base, blob, segment, va_pa_delta,
-            version_hint=version_hint,
+            va_bits=va_bits, version_hint=version_hint,
         ),
         _best_abs64(
             arch, ptr, buf, base, blob, segment, va_pa_delta,
-            version_hint=version_hint,
+            va_bits=va_bits, version_hint=version_hint,
         ),
     )
     return [match for match in candidates if match is not None]
@@ -755,11 +772,14 @@ def _best_prel32(
     segment: tuple[int, int],
     delta: int | None,
     *,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> _TableMatch | None:
     """Longest validated run for a PREL32 layout, swept over aligned starts."""
     decode = _prel32_decoder(i32, buf, base, delta)
-    value_ok = _value_gate(segment, arch, blob, version_hint=version_hint)
+    value_ok = _value_gate(
+        segment, arch, blob, va_bits=va_bits, version_hint=version_hint
+    )
     return _sweep(buf, base, entry_size, _SCAN_STEP, layout, decode, value_ok, blob, delta)
 
 
@@ -772,19 +792,23 @@ def _best_abs64(
     segment: tuple[int, int],
     delta: int | None,
     *,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> _TableMatch | None:
     """Longest validated ``abs64`` run, using a passed or self-derived delta."""
     entry_size = arch.pointer_size * 2
     if delta is not None:
         decode = _abs64_decoder(ptr, buf, base, delta)
-        value_ok = _value_gate(segment, arch, blob, version_hint=version_hint)
+        value_ok = _value_gate(
+            segment, arch, blob, va_bits=va_bits, version_hint=version_hint
+        )
         return _sweep(
             buf, base, entry_size, arch.pointer_size, LAYOUT_ABS64,
             decode, value_ok, blob, delta,
         )
     return _abs64_self_derive(
-        arch, ptr, buf, base, blob, segment, entry_size, version_hint=version_hint
+        arch, ptr, buf, base, blob, segment, entry_size,
+        va_bits=va_bits, version_hint=version_hint,
     )
 
 
@@ -962,6 +986,7 @@ def _value_gate(
     arch: ArchDefinition,
     blob: _StringsBlob,
     *,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> _ValueGate:
     """Return the value-plausibility test, applying every constraint available.
@@ -1003,6 +1028,12 @@ def _value_gate(
     candidates being equally wide -- whose error against the right generation
     runs both ways, as the entry-point docstring above sets out.
 
+    *va_bits* is the width half of that key and is resolved into the same
+    window on the same line, for the same reason: on arm64 the 39-bit and
+    48-bit image windows are 0x7fc000000000 apart, so a width-less gate on a
+    39-bit build refuses every genuine export before the release is even
+    consulted.
+
     Resolving the window here means the bounds test is written out rather than
     delegated, so `mask_pointer` has to be applied by hand -- exactly the
     forgotten-masking hazard `is_kernel_image_va` warns about, which is why it
@@ -1011,7 +1042,9 @@ def _value_gate(
     seg_start, seg_end = segment
     strings_start, strings_end = blob.start, blob.end
     mask_pointer = arch.mask_pointer
-    window = arch.kernel_image_va_range(kernel_version=version_hint)
+    window = arch.kernel_image_va_range(
+        va_bits=va_bits, kernel_version=version_hint
+    )
     # An architecture that cannot place its image refuses every virtual value,
     # which is what `is_kernel_image_va` answers on the same None. An empty
     # interval says that in the shape the gate already tests -- no integer
@@ -1040,6 +1073,7 @@ def _abs64_self_derive(
     segment: tuple[int, int],
     entry_size: int,
     *,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> _TableMatch | None:
     """Find an ``abs64`` table and its delta together, with no delta supplied.
@@ -1065,14 +1099,17 @@ def _abs64_self_derive(
     (``_namable_run_gate``), so a degenerate run cannot win the count argmax
     under a delta that names the real table correctly.
 
-    *version_hint* reaches both halves of that split -- the candidate filter
-    and the value gate -- so the two agree on where the image is. Disagreeing
-    would be worse than either being wrong alone: the sample would be drawn
-    from candidates the sweep then refuses.
+    *version_hint* and *va_bits* both reach both halves of that split -- the
+    candidate filter and the value gate -- so the two agree on where the image
+    is. Disagreeing would be worse than either being wrong alone: the sample
+    would be drawn from candidates the sweep then refuses, and that is true of
+    a width mismatch exactly as it is of a release mismatch.
     """
-    value_ok = _value_gate(segment, arch, blob, version_hint=version_hint)
+    value_ok = _value_gate(
+        segment, arch, blob, va_bits=va_bits, version_hint=version_hint
+    )
     offsets = _abs64_candidate_offsets(
-        arch, ptr, buf, entry_size, version_hint=version_hint
+        arch, ptr, buf, entry_size, va_bits=va_bits, version_hint=version_hint
     )
     best: _TableMatch | None = None
     for delta in _sample_deltas(ptr, buf, base, blob, value_ok, entry_size, offsets):
@@ -1093,6 +1130,7 @@ def _abs64_candidate_offsets(
     buf: bytes,
     entry_size: int,
     *,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> list[int]:
     """Buffer offsets whose first ``abs64`` entry is shaped like a real one.
@@ -1111,6 +1149,12 @@ def _abs64_candidate_offsets(
     the sample drawn from a shorter list is drawn from candidates that survive
     the same test the sweep will apply.
 
+    *va_bits* is the width the release is read at, and unlike the release it
+    can *move* the window rather than only narrow it: on a 39-bit arm64 build
+    the whole window sits 0x7fc000000000 *above* the default -- 0xffffffc0...
+    against 0xffff8000... -- so omitting it empties this list rather than
+    lengthening it.
+
     The window is resolved once above the loop, because the release is fixed
     for the whole carve while the loop is not: asking the architecture per
     offset costs 1.63 us on arm64 against 0.14 us for the hoisted comparison,
@@ -1118,7 +1162,9 @@ def _abs64_candidate_offsets(
     re-deriving a constant. The masking `is_kernel_image_va` would have applied
     is applied here instead, for the same reason and with the same care.
     """
-    window = arch.kernel_image_va_range(kernel_version=version_hint)
+    window = arch.kernel_image_va_range(
+        va_bits=va_bits, kernel_version=version_hint
+    )
     if window is None:
         # The architecture cannot place its image at this width, so every value
         # would fail the test below. Declining here spares the sweep, and

@@ -218,6 +218,7 @@ def recover_modules_symbol(
     read_ptr: Callable[[int], int | None],
     va_to_phys: Callable[[int], int | None],
     va_pa_delta: int | None = None,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> tuple[int | None, str]:
     """Return the ``modules`` head's runtime VA, or None and why it was refused.
@@ -243,6 +244,17 @@ def recover_modules_symbol(
     lowest of the architecture's candidate windows -- lowest rather than
     narrowest, the candidates being equally wide, and wrong in both directions
     rather than merely stricter, as `_in_image_window` sets out.
+
+    *va_bits* is the kernel's virtual-address width, the other half of that
+    same key: the release picks the link-base generation, the width picks the
+    layout that generation sits in.  Only the window question consumes it --
+    the ``struct module`` layout is a source-level fact and does not move with
+    the address width.  It is load bearing on arm64, where a 39-bit build
+    (Android GKI) puts its image at ``0xffffffc008000000`` while the 48-bit
+    default window sits at ``0xffff800008000000``, so a head measured against
+    the wrong width is never nominated however right the release was.  None
+    means the architecture's default width, which is exactly the behaviour
+    every caller had before this parameter existed.
     """
     del config  # accepted for uniformity with sibling recoveries; nothing here is tunable
     layout = resolve_module_layout(version_hint)
@@ -251,14 +263,17 @@ def recover_modules_symbol(
         return None, MODULE_LIST_NO_CANDIDATES_WARNING
 
     to_phys = _delta_backed_translator(
-        dump, arch, va_to_phys, va_pa_delta, version_hint=version_hint
+        dump, arch, va_to_phys, va_pa_delta,
+        va_bits=va_bits, version_hint=version_hint,
     )
     confirmed: list[int] = []
     translation_blocked = False
-    for head_va in _nominated_heads(arch, candidates, version_hint=version_hint):
+    for head_va in _nominated_heads(
+        arch, candidates, va_bits=va_bits, version_hint=version_hint
+    ):
         verdict = _confirm_ring(
             dump, arch, head_va, layout, read_ptr, to_phys,
-            version_hint=version_hint,
+            va_bits=va_bits, version_hint=version_hint,
         )
         if verdict is _RingVerdict.CONFIRMED:
             confirmed.append(head_va)
@@ -364,7 +379,11 @@ def _collect_candidates(
 
 
 def _in_image_window(
-    arch: ArchDefinition, va: int, *, version_hint: str | None = None
+    arch: ArchDefinition,
+    va: int,
+    *,
+    va_bits: int | None = None,
+    version_hint: str | None = None,
 ) -> bool:
     """Whether *va* lies in the kernel image, where the ``modules`` head must.
 
@@ -397,14 +416,25 @@ def _in_image_window(
     vmcoreinfo and no readable release -- an Android GKI build -- because a
     note stating a module region anchors the window on the measured
     ``MODULES_END`` and never consults the generation at all.
+
+    *va_bits* is the address width, and it selects the layout the generation is
+    read within -- the second half of the key the release opens.  A 39-bit
+    arm64 build's image window is 0x7fc000000000 *above* the 48-bit one
+    -- 0xffffffc0... against 0xffff8000... -- so a width-less test on such a
+    dump places the genuine head outside the window
+    for the same reason the wrong generation does.  None asks for the
+    architecture's default width, which is what this test used to do always.
     """
-    return arch.is_kernel_image_va(va, kernel_version=version_hint)
+    return arch.is_kernel_image_va(
+        va, va_bits=va_bits, kernel_version=version_hint
+    )
 
 
 def _nominated_heads(
     arch: ArchDefinition,
     candidates: list[_Candidate],
     *,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> list[int]:
     """Distinct image-window VAs the candidates' ring pointers nominate.
@@ -414,13 +444,15 @@ def _nominated_heads(
     twice, once by each neighbour) then by address for determinism, and
     capped so noise cannot buy unbounded ring walks.
 
-    *version_hint* reaches `_in_image_window` and decides which VAs are
-    eligible to be nominated at all.
+    *version_hint* and *va_bits* both reach `_in_image_window` and together
+    decide which VAs are eligible to be nominated at all.
     """
     counts: dict[int, int] = {}
     for candidate in candidates:
         for va in (candidate.next_va, candidate.prev_va):
-            if _in_image_window(arch, va, version_hint=version_hint):
+            if _in_image_window(
+                arch, va, va_bits=va_bits, version_hint=version_hint
+            ):
                 counts[va] = counts.get(va, 0) + 1
     ordered = sorted(counts, key=lambda va: (-counts[va], va))
     return ordered[:_MAX_HEAD_CANDIDATES]
@@ -432,6 +464,7 @@ def _delta_backed_translator(
     va_to_phys: Callable[[int], int | None],
     va_pa_delta: int | None,
     *,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> Callable[[int], int | None]:
     """Extend *va_to_phys* with the image delta, for image-window VAs only.
@@ -442,18 +475,18 @@ def _delta_backed_translator(
     -- and a delta result is only trusted when it lands inside a mapped
     physical segment.
 
-    *version_hint* must be the same release `_nominated_heads` was given.  The
-    two windows have to agree: a head nominated under one generation and then
-    handed to a translator using another is refused translation and reported
-    as untranslatable, which reads as a missing walker rather than as the
-    disagreement it is.
+    *version_hint* and *va_bits* must be the same release and width
+    `_nominated_heads` was given.  The two windows have to agree: a head
+    nominated under one generation or width and then handed to a translator
+    using another is refused translation and reported as untranslatable, which
+    reads as a missing walker rather than as the disagreement it is.
     """
     def to_phys(va: int) -> int | None:
         phys = va_to_phys(va)
         if phys is not None:
             return phys
         if va_pa_delta is None or not _in_image_window(
-            arch, va, version_hint=version_hint
+            arch, va, va_bits=va_bits, version_hint=version_hint
         ):
             return None
         candidate = arch.mask_pointer(va) - va_pa_delta
@@ -472,6 +505,7 @@ def _confirm_ring(
     read_ptr: Callable[[int], int | None],
     to_phys: Callable[[int], int | None],
     *,
+    va_bits: int | None = None,
     version_hint: str | None = None,
 ) -> _RingVerdict:
     """Walk the ring anchored at *head_va*; conclusive confirmation or refusal.
@@ -488,10 +522,11 @@ def _confirm_ring(
     ring with no modules on it proves nothing about what the head is, and
     every static ``list_head`` in ``.data`` heads one.
 
-    *version_hint* selects the same image window the head was nominated
-    under, because the walk rejects a ring node that falls inside it: a wider
-    or lower window here would refuse a genuine module's ``list`` field, and a
-    narrower one would let a second static ``list_head`` pass as a module.
+    *version_hint* and *va_bits* together select the same image window the head
+    was nominated under, because the walk rejects a ring node that falls inside
+    it: a wider or lower window here would refuse a genuine module's ``list``
+    field, and a narrower one would let a second static ``list_head`` pass as a
+    module.
     """
     ptr_size = arch.pointer_size
     first = read_ptr_at_va(head_va, read_ptr, to_phys)
@@ -513,7 +548,9 @@ def _confirm_ring(
                 _RingVerdict.CONFIRMED if closed_and_nonempty
                 else _RingVerdict.UNCONFIRMED
             )
-        if _in_image_window(arch, node, version_hint=version_hint):
+        if _in_image_window(
+            arch, node, va_bits=va_bits, version_hint=version_hint
+        ):
             # a module's list field cannot be in the image
             return _RingVerdict.UNCONFIRMED
         node_phys = to_phys(node)
