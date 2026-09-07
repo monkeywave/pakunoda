@@ -27,6 +27,7 @@ from pakunoda.arch.base import ArchDefinition, ScannerWave, physical_regions
 from pakunoda.arch.kernel_config import (
     ARCH_CONFIG_KEYS,
     parse_config_options,
+    read_config_header_version,
     read_kernel_config,
 )
 from pakunoda.config import PakunodaConfig
@@ -156,6 +157,22 @@ class KernelConfigScanner(Scanner):
                 for key, value in config_opts.items()
                 if key in ARCH_CONFIG_KEYS
             }
+
+            # The projection above throws away the one line that says *which
+            # kernel* this blob configures. Every `CONFIG_` key describes a
+            # build; only the preamble comment names a release, and an image
+            # holds every config its page cache happens to hold -- a
+            # `/boot/config-*` for the kernel that was installed before this
+            # one, a configured source tree. Carried alongside `arch_config`
+            # rather than inside it, because that mapping is `CONFIG_` keys and
+            # `test_arch_config_carries_the_architecture_keys_only` pins both
+            # its exact contents and `config_count`. The key is absent, not
+            # None, when the blob carries no preamble -- the same three-state
+            # discipline `parse_config_options` keeps, and
+            # `arch.claims.claim_from_kernel_config` still reads such a config.
+            header_version = read_config_header_version(config_text)
+            if header_version is not None:
+                metadata["config_kernel_version"] = header_version
 
             # Check for BTF and kallsyms availability
             btf_enabled = config_opts.get("CONFIG_DEBUG_INFO_BTF") == "y"

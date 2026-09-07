@@ -1089,7 +1089,23 @@ def _kernel_config_options(found: ScanResult) -> Mapping[str, str] | None:
     return options if isinstance(options, dict) else None
 
 
-def _escalation_claims(dump: MemoryDump, config: PakunodaConfig) -> list[ArchClaim]:
+def _kernel_config_version(found: ScanResult) -> str | None:
+    """The kernel version a config scan's own preamble named, or None.
+
+    The sibling of `_kernel_config_options`, and the same narrowing for the same
+    reason: `KernelConfigScanner` lifted the ``# Linux/... Kernel
+    Configuration`` line and `ScanResult.metadata` is ``dict[str, object]``, so
+    the type is lost at the boundary and recovered here. Absent whenever the
+    blob carried no preamble, which is not a disagreement --
+    `claim_from_kernel_config` reads such a config unchanged.
+    """
+    version = found.metadata.get("config_kernel_version")
+    return version if isinstance(version, str) else None
+
+
+def _escalation_claims(
+    dump: MemoryDump, config: PakunodaConfig, banner: str | None
+) -> list[ArchClaim]:
     """The expensive rungs, run only when the cheap tier could not settle it.
 
     Both read the whole image -- the ``IKCFG_ST`` sweep is a full linear pass
@@ -1109,6 +1125,16 @@ def _escalation_claims(dump: MemoryDump, config: PakunodaConfig) -> list[ArchCla
     an oracle, and the cascade already owns that judgement -- a contested image
     falls back to exactly what it did before this tier existed.
 
+    **There is now an attribution filter, which is a different thing.** Ranking
+    two configs against each other needs an oracle; checking one against the
+    banner needs only the release the kernel already published. *banner* is the
+    top-ranked banner text `_resolve_arch_evidence` already holds, threaded
+    through so `claim_from_kernel_config` can decline a blob whose own preamble
+    names another kernel -- the ``/boot/config-*`` case, which no counting
+    argument over the blobs can reach because such a config is perfectly
+    self-consistent. None when no banner was found, and then the rung reads
+    every blob exactly as it did before.
+
     A scan finding nothing still speaks, as an abstention naming the reason:
     an absent rung reads as "the tier never ran", which is the distinction
     `ARCH_VERDICT_KEY` exists to keep.
@@ -1124,15 +1150,24 @@ def _escalation_claims(dump: MemoryDump, config: PakunodaConfig) -> list[ArchCla
     # readings cannot disagree, so collapsing them cannot change a verdict, and
     # N identical STRONG claims say nothing the first did not. It also bounds
     # the recorded block, which `MAX_CONFIG_HITS` otherwise caps at 64 entries.
-    readings: list[Mapping[str, str] | None] = []
+    readings: list[tuple[Mapping[str, str] | None, str | None]] = []
     for hit in config_hits:
-        options = _kernel_config_options(hit)
-        if options not in readings:
-            readings.append(options)
-    # `or [None]` on the readings, not on the claims: no blob is still a
+        # The preamble version is part of the reading's identity, not a label on
+        # it. Two blobs projecting to identical `CONFIG_` keys can still be
+        # configs for different kernels -- a `/boot/config-*` for last week's
+        # build differs from the running one's by a version and by nothing this
+        # projection keeps -- and deduping on the options alone would collapse
+        # the two, silently discarding whichever the loop saw second.
+        reading = (_kernel_config_options(hit), _kernel_config_version(hit))
+        if reading not in readings:
+            readings.append(reading)
+    # `or [(None, None)]` on the readings, not on the claims: no blob is still a
     # reading, and saying so once here beats naming the factory a second time.
     return [
-        *(claim_from_kernel_config(options) for options in readings or [None]),
+        *(
+            claim_from_kernel_config(options, config_version=version, banner=banner)
+            for options, version in readings or [(None, None)]
+        ),
         claim_from_utsname(carve_utsname(dump, locate_static=False)),
     ]
 
@@ -2547,7 +2582,9 @@ class Pipeline:
         verdict = resolve_architecture(cheap_claims)
         escalate = needs_escalation(verdict)
         if escalate:
-            verdict = resolve_architecture(cheap_claims + _escalation_claims(dump, config))
+            verdict = resolve_architecture(
+                cheap_claims + _escalation_claims(dump, config, banner_text)
+            )
         result.metadata[ARCH_VERDICT_KEY] = _arch_verdict_block(
             verdict,
             escalate=escalate,

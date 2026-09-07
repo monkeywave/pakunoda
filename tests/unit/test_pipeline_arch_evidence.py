@@ -45,6 +45,8 @@ from unittest.mock import patch
 import pytest
 
 from pakunoda.arch.base import Endianness, banner_local_regions
+from pakunoda.arch.evidence import ArchClaim, resolve_architecture
+from pakunoda.arch.registry import AARCH64
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
@@ -52,7 +54,9 @@ from pakunoda.pipeline import (
     ARCH_VERDICT_KEY,
     Pipeline,
     PipelineResult,
+    _escalation_claims,
     _kernel_config_options,
+    _kernel_config_version,
 )
 from tests.conftest import banner_result as _banner_result
 from tests.conftest import mock_dump_context as _mock_dump_context
@@ -217,6 +221,17 @@ def ikcfg_blob(config_text: bytes) -> bytes:
 def config_dump(raw_dump: RawFactory, config_text: bytes) -> MemoryDump:
     """A real dump holding one embedded kernel config."""
     return raw_dump((0x1000, ikcfg_blob(config_text)))
+
+
+def banner_text(version: str) -> str:
+    """The banner *string* the discovery wave hands the escalation tier.
+
+    `tests.conftest.banner_result` builds the whole `ScanResult`; only the text
+    out of its metadata reaches `_escalation_claims`. Lifted here so the tests
+    that weigh a config's header version against the running release name the
+    two versions and nothing else.
+    """
+    return _banner_result(version=version).metadata["banner_text"]
 
 
 def probed_image(raw_dump: RawFactory) -> MemoryDump:
@@ -780,6 +795,171 @@ class TestTheConfigMappingIsNarrowedRatherThanTrusted:
             metadata=metadata,
         )
         assert _kernel_config_options(found) is None
+
+
+class TestTheConfigsPreambleVersionReachesTheRung:
+    """A11. `_kernel_config_options` narrows the projection; this narrows the
+    one fact the projection cannot carry -- which kernel the blob configures.
+    """
+
+    def _found(self, metadata: dict[str, Any]) -> ScanResult:
+        return ScanResult(
+            offset=0,
+            scanner_name="kernel_config",
+            confidence=0.9,
+            evidence=(),
+            artifact_type="kernel_config",
+            metadata=metadata,
+        )
+
+    def test_a_scan_result_yields_its_preamble_version(self) -> None:
+        found = self._found({"config_kernel_version": "6.19.11"})
+        assert _kernel_config_version(found) == "6.19.11"
+
+    @pytest.mark.parametrize(
+        "metadata", [{}, {"config_kernel_version": None}, {"config_kernel_version": 6}]
+    )
+    def test_anything_that_is_not_a_string_narrows_to_none(
+        self, metadata: dict[str, Any]
+    ) -> None:
+        """A missing key, a null and a non-string all mean "unstated", and
+        `claim_from_kernel_config` reads the config unchanged on any of them."""
+        assert _kernel_config_version(self._found(metadata)) is None
+
+
+class TestAForeignConfigIsDeclinedThroughTheWholeTier:
+    """A11, end to end: a real dump, the real scanner, the real rung.
+
+    The three unit-level tests above pin the pieces; this pins that the
+    preamble a `KernelConfigScanner` lifted off a gzipped blob reaches
+    `claim_from_kernel_config` together with the banner the wave scanned, which
+    is the wiring the defect was in.
+    """
+
+    #: An ARM64 config, so its influence on the cascade is unmistakable beside
+    #: an x86_64 banner. The preamble is the modern form.
+    def blob(self, version: str) -> bytes:
+        return (
+            b"#\n# Automatically generated file; DO NOT EDIT.\n"
+            + f"# Linux/arm64 {version} Kernel Configuration\n".encode()
+            + b"#\nCONFIG_ARM64=y\nCONFIG_64BIT=y\n"
+            b"# CONFIG_CPU_BIG_ENDIAN is not set\n"
+        )
+
+    def config_rung(
+        self, raw_dump: RawFactory, version: str, banner: str | None
+    ) -> ArchClaim:
+        dump = config_dump(raw_dump, self.blob(version))
+        claims = _escalation_claims(dump, PakunodaConfig(), banner)
+        return next(c for c in claims if c.rung == "kernel_config")
+
+    def test_a_config_naming_the_running_kernel_still_resolves_it(
+        self, raw_dump: RawFactory
+    ) -> None:
+        """The control. Header ``6.1.0``, banner ``6.1.0`` -- the rung reads the
+        blob exactly as it did before this check existed."""
+        claim = self.config_rung(
+            raw_dump, "6.1.0", banner_text("6.1.0")
+        )
+        assert claim.speaks
+        assert claim.arch is not None
+        assert claim.arch.name == "aarch64"
+
+    def test_a_config_for_another_kernel_is_declined_with_both_versions(
+        self, raw_dump: RawFactory
+    ) -> None:
+        """The defect. Header ``9.9.9``, banner ``6.1.0``: before this, the rung
+        published a STRONG aarch64 claim off a blob that could only have been a
+        ``/boot/config-*`` for a kernel this image is not running."""
+        claim = self.config_rung(
+            raw_dump, "9.9.9", banner_text("6.1.0")
+        )
+        assert not claim.speaks
+        assert claim.arch is None
+        assert claim.abstention is not None
+        assert "9.9.9" in claim.abstention
+        assert "6.1.0" in claim.abstention
+
+    def test_a_localversion_suffix_is_not_a_disagreement(
+        self, raw_dump: RawFactory
+    ) -> None:
+        """Header ``6.1.0`` against release ``6.1.0-21-amd64``. This is the
+        shape of every real image, so a rule that refused here would silence the
+        rung on the whole corpus rather than on the page-cached case."""
+        claim = self.config_rung(
+            raw_dump,
+            "6.1.0",
+            banner_text("6.1.0-21-amd64"),
+        )
+        assert claim.speaks
+
+    def test_two_blobs_alike_but_for_their_preamble_are_two_claims(
+        self, raw_dump: RawFactory
+    ) -> None:
+        """The dedup in `_escalation_claims` keys on the whole *reading*, and
+        the preamble version is part of it.
+
+        Both blobs here project to the identical `ARCH_CONFIG_KEYS` mapping and
+        differ only in the kernel they say they configure -- the running one and
+        a page-cached ``/boot/config-*``. Deduping on the options alone would
+        collapse them into whichever the sweep reached first, and on this image
+        that is the foreign one: the tier would publish a single decline and
+        throw away the config that actually answers.
+        """
+        dump = raw_dump(
+            (0x1000, ikcfg_blob(self.blob("9.9.9"))),
+            (0x20000, ikcfg_blob(self.blob("6.1.0"))),
+        )
+        banner = banner_text("6.1.0")
+        config_claims = [
+            c
+            for c in _escalation_claims(dump, PakunodaConfig(), banner)
+            if c.rung == "kernel_config"
+        ]
+
+        assert len(config_claims) == 2
+        assert [c.speaks for c in config_claims] == [False, True]
+        assert resolve_architecture(config_claims).arch is AARCH64
+
+    def test_the_wave_hands_the_tier_the_banner_it_scanned(
+        self, raw_dump: RawFactory
+    ) -> None:
+        """The one step the tests above cannot reach by calling
+        `_escalation_claims` directly: that `_resolve_arch_evidence` threads the
+        banner it ranked into the tier at all.
+
+        `unanchored_banner` is WEAK, so this image escalates, and its release is
+        ``4.15.0-212-generic``. The planted config's preamble names ``9.9.9``,
+        so the recorded rung must carry the refusal and both versions. Passing
+        None instead -- the whole of the defect, at the call site -- leaves the
+        rung publishing a STRONG aarch64 claim here.
+
+        **This test is the only thing pinning that wiring.** `claims` is
+        thoroughly covered on both sides of the gate, but nothing else asserts
+        that `_resolve_arch_evidence` actually hands the banner over; delete or
+        weaken this and the whole attribution check reverts to inert with every
+        other test in the suite still green. It is deliberately not duplicated,
+        so do not "tidy" it away as redundant with the `claims` tests -- they
+        call the rung directly and cannot reach this call site.
+        """
+        dump = raw_dump((0x1000, ikcfg_blob(self.blob("9.9.9"))))
+        block = block_from(dump, [unanchored_banner()])
+        recorded = claim_of(block, "kernel_config")
+
+        assert recorded["arch"] is None
+        assert recorded["abstention"] is not None
+        assert "9.9.9" in recorded["abstention"]
+        assert "4.15.0-212-generic" in recorded["abstention"]
+
+    def test_an_image_with_no_banner_reads_the_config_unchanged(
+        self, raw_dump: RawFactory
+    ) -> None:
+        """`_escalation_claims` is handed None when the wave found no banner,
+        and an unstated attribution may not become a refusal."""
+        claim = self.config_rung(raw_dump, "9.9.9", None)
+        assert claim.speaks
+        assert claim.arch is not None
+        assert claim.arch.name == "aarch64"
 
 
 class TestTheUtsnameRungReachesTheCascade:

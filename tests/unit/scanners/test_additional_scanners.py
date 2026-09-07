@@ -216,6 +216,47 @@ class TestKernelConfigScanner:
         assert "CONFIG_PRINTK" not in arch_config
         assert results[0].metadata.get("config_count") == 4
 
+    def test_the_preamble_version_is_carried_beside_the_projection(self) -> None:
+        """A11. The `ARCH_CONFIG_KEYS` projection drops every comment, and the
+        preamble comment is the only line in the whole blob that names a
+        *kernel* rather than a build option. Carried as its own key, because
+        `arch_config` is a mapping of ``CONFIG_`` keys and the test above pins
+        both its exact contents and `config_count`."""
+        results = _scan_config(
+            _raw_image_with_config(
+                b"#\n# Automatically generated file; DO NOT EDIT.\n"
+                b"# Linux/x86_64 6.19.11 Kernel Configuration\n#\n"
+                b"CONFIG_X86_64=y\nCONFIG_X86=y\nCONFIG_64BIT=y\n"
+            )
+        )
+        assert results[0].metadata.get("config_kernel_version") == "6.19.11"
+        assert results[0].metadata.get("arch_config") == {
+            "CONFIG_X86_64": "y",
+            "CONFIG_X86": "y",
+            "CONFIG_64BIT": "y",
+        }
+
+    def test_a_config_with_no_preamble_omits_the_key(self) -> None:
+        """Absent rather than None, the same three-state discipline
+        `parse_config_options` keeps: a blob carved without its header has
+        stated nothing about which kernel it configures, which is not the same
+        as naming a different one."""
+        results = _scan_config(_raw_image_with_config(b"CONFIG_X86_64=y\n"))
+        assert "config_kernel_version" not in results[0].metadata
+
+    def test_the_preamble_does_not_disturb_the_option_count(self) -> None:
+        """`config_count` counts options, and the four preamble lines are not
+        options. Pinned because the alternative design -- smuggling the version
+        into the option mapping under a synthetic key -- would move it."""
+        results = _scan_config(
+            _raw_image_with_config(
+                b"#\n# Automatically generated file; DO NOT EDIT.\n"
+                b"# Linux/x86_64 6.19.11 Kernel Configuration\n#\n"
+                b"CONFIG_X86_64=y\nCONFIG_PRINTK=y\n"
+            )
+        )
+        assert results[0].metadata.get("config_count") == 2
+
     def test_a_resolving_config_reports_the_abi_it_settled(self) -> None:
         """Byte order and width, not merely the architecture's name: on a MIPS
         image these are the two halves nothing else can answer."""

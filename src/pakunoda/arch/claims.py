@@ -18,11 +18,16 @@ facts object and quotes that module's own abstention prose.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.btf_names import read_btf_name_arch
-from pakunoda.arch.detection import detect_arch_from_dump_header, read_banner_arch
+from pakunoda.arch.detection import (
+    detect_arch_from_dump_header,
+    extract_release,
+    read_banner_arch,
+)
 from pakunoda.arch.evidence import ArchClaim, ArchSupport, ClaimStrength
 from pakunoda.arch.kernel_config import read_kernel_config
 from pakunoda.arch.machine import read_machine
@@ -219,7 +224,12 @@ def claim_from_dump_header(dump: MemoryDump) -> ArchClaim:
     )
 
 
-def claim_from_kernel_config(options: Mapping[str, str] | None) -> ArchClaim:
+def claim_from_kernel_config(
+    options: Mapping[str, str] | None,
+    *,
+    config_version: str | None = None,
+    banner: str | None = None,
+) -> ArchClaim:
     """Read the kernel's own ``.config`` as an architecture claim.
 
     STRONG rather than DECISIVE, and the line is worth stating. ``e_machine``
@@ -246,9 +256,52 @@ def claim_from_kernel_config(options: Mapping[str, str] | None) -> ArchClaim:
     free -- an IKCFG_ST sweep is a full pass over the image -- so which tier
     calls this is the caller's decision to justify, not this rung's to assume.
     *options* is None when no blob was found or none decompressed.
+
+    **A blob is not evidence until it is attributed to the running kernel**, and
+    that is what *config_version* and *banner* are for. A memory image holds
+    every ``.config`` its filesystem cache happens to be holding -- a
+    ``/boot/config-*`` for the previously installed kernel, a source tree
+    someone left configured -- and none of those is a statement about the image.
+    Nothing in the option table can tell them apart: every ``CONFIG_`` line
+    describes *a* build, and only the header comment above them names *which*.
+    So `kernel_config.read_config_header_version` lifts that line, the scanner
+    carries it, and this rung declines outright when it contradicts the release
+    in the banner. Declining rather than demoting is the right shape: a config
+    for another kernel is not weaker evidence about this one, it is none.
+
+    Both are optional and both default to None, because the attribution is a
+    *check* and not a precondition. A caller with no banner, and a config whose
+    header was truncated away, both leave the rung reading exactly what it read
+    before -- see `_config_names_another_kernel` for why silence there may not
+    become a refusal.
+
+    **A WEAK banner can veto a STRONG config, and that asymmetry is a choice
+    rather than an oversight.** The caller hands over the banner *text*; the
+    strength of the banner rung's own claim is never consulted here, so an
+    unanchored banner worth no more than WEAK still silences this rung outright
+    when the releases disagree. Two things make that the right trade. The
+    failure direction is abstention and never a wrong architecture, which is
+    the only direction this cascade may fail in. And the only thing read out of
+    the banner on this path is `detection.extract_release`, a regex over
+    ``Linux version <release>`` that is far more robust than the arch inference
+    setting the banner rung's strength -- a low strength there says nothing
+    about the release being wrong. The residual cost is real and worth stating:
+    a page-cached banner for some other kernel now silences the config that
+    would have contradicted it.
+
+    Still no dump is opened. *banner* is a string the caller already scanned;
+    this module's discipline is about not reading bytes, not about not being
+    told things.
     """
     if not options:
         return _config_abstains(_NO_CONFIG_FOUND)
+
+    if (
+        config_version is not None
+        and banner is not None
+        and _config_names_another_kernel(config_version, banner)
+    ):
+        return _config_abstains(_foreign_config(config_version, banner))
 
     reading = read_kernel_config(options)
     established_nothing = not any(
@@ -909,6 +962,87 @@ def _abstains(why: str) -> ArchClaim:
     different shape depending on which rung produced it.
     """
     return _silent(DUMP_HEADER_RUNG, ClaimStrength.DECISIVE, why)
+
+
+#: The leading dotted-decimal run of a version or release string. Both
+#: ``6.19.11`` (a config header's ``$(KERNELVERSION)``) and ``6.19.11-arch1-1``
+#: (a banner's ``UTS_RELEASE``) reduce to ``6.19.11`` under it, which is the
+#: whole basis on which the two are comparable at all -- see
+#: `_config_names_another_kernel`.
+_NUMERIC_HEAD_RE = re.compile(r"\d+(?:\.\d+)*")
+
+
+def _config_names_another_kernel(config_version: str, banner: str) -> bool:
+    """Whether a config's header version contradicts the banner's release.
+
+    ``KERNELRELEASE = KERNELVERSION + LOCALVERSION`` in the top-level
+    ``Makefile``, so the release a running kernel puts in its banner is the
+    version a ``.config`` header carries with a distro suffix appended:
+    ``6.19.11`` against ``6.19.11-arch1-1``, ``5.15.0`` against
+    ``5.15.0-173-generic``, ``3.10.0`` against ``3.10.0-1062.el7.x86_64``.
+    **A plain ``!=`` between the two is therefore always false-positive**, and
+    that is the trap this rung has to avoid rather than the bug it has to fix:
+    measured over the 8,756 release strings in the donor manifest, exact
+    inequality would refuse 8,756 of them -- every single one.
+
+    What survives the suffix is the leading dotted-decimal run. On the same
+    8,756 releases it parses on every row and is always exactly three
+    components, and the ``-rc`` builds are no exception: an ``EXTRAVERSION`` of
+    ``-rc4`` is alphabetic from its hyphen onward, so ``6.19.0-rc4`` and
+    ``6.19.0-rc4-foo`` reduce alike. Comparison is **component-wise prefix**
+    rather than equality, which costs nothing measurable -- both rules refuse 0
+    of 8,756 matching pairs -- and buys the one asymmetry worth having: a
+    header truncated to fewer components is read as saying less, not as
+    disagreeing.
+
+    **What this gate catches is bounded, and the 187,520 figure measures the
+    easy half.** Refusing 100 % of 187,520 *randomly drawn* cross-kernel pairs
+    from the same manifest shows chiefly that two kernels picked at random
+    differ somewhere in their numeric head; it is not a measurement against the
+    blob this rung actually meets. Two cases pass the gate by construction:
+
+    * **A same-series distro build.** ``3.10.0-1160`` and ``3.10.0-1062`` both
+      reduce to ``3.10.0``, as does every other el7 kernel; every jammy kernel
+      reduces to ``5.15.0``. apt and yum each retain two or three same-series
+      kernels on a system, so a ``/boot/config-*`` for a *sibling* of the
+      running kernel is the likeliest page-cache blob there is, and this gate
+      admits every one of them. For the architecture question specifically the
+      residual harm is small -- a same-series sibling agrees about the
+      architecture by construction -- but the gate is not what makes it safe.
+    * **A same-version config for another architecture.** An ``arch/arm64``
+      tree configured at ``6.5.0``, carved out of an x86-64 ``6.5.0`` image,
+      has an agreeing head, passes here, and speaks STRONG aarch64 about an x86
+      machine. The preamble's ``$(ARCH)`` token is the one thing that would
+      catch it, and `kernel_config.read_config_header_version` documents why
+      that token cannot be read as an architecture claim. **The tension is
+      inherent rather than a defect**: the only field that would close this
+      hole is the only field that cannot be trusted, so this remains a version
+      filter and claims nothing more.
+
+    Returns False whenever the comparison cannot be made: an unparseable header,
+    a banner with no release. Silence in the header is the *unstated* third
+    state this package keeps insisting on, and a rung must not convert it into
+    a refusal.
+    """
+    header = _NUMERIC_HEAD_RE.match(config_version.strip())
+    release = extract_release(banner)
+    running = _NUMERIC_HEAD_RE.match(release.strip()) if release else None
+    if header is None or running is None:
+        return False
+    stated = header.group(0).split(".")
+    observed = running.group(0).split(".")
+    shared = min(len(stated), len(observed))
+    return stated[:shared] != observed[:shared]
+
+
+def _foreign_config(config_version: str, banner: str) -> str:
+    """Why a config blob was refused, naming both versions so it can be checked."""
+    return (
+        f"the embedded configuration's own header names Linux {config_version}, "
+        f"which is not the running kernel ({extract_release(banner)}); it is a "
+        "config for some other build -- a /boot/config-* in page cache, or a "
+        "kernel source tree on disk -- and says nothing about this image"
+    )
 
 
 def _config_abstains(why: str) -> ArchClaim:

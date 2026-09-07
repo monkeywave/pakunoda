@@ -260,6 +260,15 @@ CONFIG_64BIT=y
 CONFIG_CPU_BIG_ENDIAN=y
 """
 
+#: A banner whose release agrees with the ``5.15.0`` config header the
+#: attribution tests pair it with, so the *passing* arm of that gate is
+#: reachable. Ubuntu's two-part LOCALVERSION suffix is the point: agreement
+#: here is agreement on the dotted-decimal head and not on the string.
+_AGREEING_BANNER = (
+    "Linux version 5.15.0-173-generic (buildd@lcy02-amd64-021) "
+    "(gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0) #183-Ubuntu SMP"
+)
+
 #: The MIPS family and its width, byte order unstated -- the case the rung must
 #: speak on rather than abstain.
 _MIPS_NO_ORDER_CONFIG = """\
@@ -329,6 +338,143 @@ class TestAResolvingConfigSpeaksStrongly:
         assert "CONFIG_X86_64=y" in claim.evidence
 
 
+class TestAConfigForAnotherKernelIsNotEvidenceAboutThisImage:
+    """A11. Nothing in the option table attributes a blob to the running kernel.
+
+    Every ``CONFIG_`` line describes *a* build; only the preamble comment names
+    *which*, and a memory image holds every config its page cache holds -- a
+    ``/boot/config-*`` for the kernel installed before this one, a configured
+    source tree on disk. Such a blob is perfectly self-consistent, so no
+    counting argument over the blobs can reach it and only the banner can.
+
+    Declining rather than demoting is the shape: a config for another kernel is
+    not weaker evidence about this one, it is none.
+    """
+
+    #: A little-endian ARM64 config, so a decline is visible as an *absence of
+    #: aarch64* rather than as agreement with an x86_64 banner by luck.
+    _ARM64_OPTIONS = (
+        "CONFIG_ARM64=y\nCONFIG_64BIT=y\n# CONFIG_CPU_BIG_ENDIAN is not set\n"
+    )
+
+    #: Ubuntu, whose release carries a two-part LOCALVERSION suffix -- the
+    #: shape a naive ``!=`` against a header version refuses on every image.
+    _UBUNTU_BANNER = _AGREEING_BANNER
+
+    #: A release whose *minor* component is two digits, which is the only shape
+    #: that separates a character prefix from a component prefix. ``6.1`` is a
+    #: character prefix of ``6.19.11`` and is not a component prefix of it.
+    _TWO_DIGIT_MINOR_BANNER = (
+        "Linux version 6.19.11-arch1-1 (linux@archlinux) "
+        "(gcc (GCC) 15.1.1 20250425) #1 SMP PREEMPT_DYNAMIC"
+    )
+
+    def _claim(self, version: str | None, banner: str | None) -> ArchClaim:
+        return claim_from_kernel_config(
+            parse_config_options(self._ARM64_OPTIONS),
+            config_version=version,
+            banner=banner,
+        )
+
+    def test_a_header_naming_another_kernel_declines(self) -> None:
+        claim = self._claim("6.19.11", self._UBUNTU_BANNER)
+        assert not claim.speaks
+        assert claim.arch is None
+        assert claim.endianness is None
+        assert claim.pointer_size is None
+        assert claim.rung == KERNEL_CONFIG_RUNG
+
+    def test_the_decline_names_both_versions(self) -> None:
+        """The operator has to be able to check the refusal, and the two
+        versions are the whole of the argument for it."""
+        claim = self._claim("6.19.11", self._UBUNTU_BANNER)
+        assert claim.abstention is not None
+        assert "6.19.11" in claim.abstention
+        assert "5.15.0-173-generic" in claim.abstention
+
+    def test_a_header_agreeing_up_to_the_localversion_still_speaks(self) -> None:
+        """``KERNELRELEASE = KERNELVERSION + LOCALVERSION``, so the header's
+        ``5.15.0`` and the banner's ``5.15.0-173-generic`` are the same kernel.
+        Exact string inequality would refuse all 8,756 releases in the donor
+        manifest; this is the case that measures."""
+        claim = self._claim("5.15.0", self._UBUNTU_BANNER)
+        assert claim.speaks
+        assert claim.arch is AARCH64
+
+    @pytest.mark.parametrize(
+        ("version", "banner"),
+        [
+            (None, _UBUNTU_BANNER),
+            ("5.15.0", None),
+            (None, None),
+        ],
+    )
+    def test_an_unstated_half_leaves_the_config_readable(
+        self, version: str | None, banner: str | None
+    ) -> None:
+        """The three-state discipline, one rung up. A config carved without its
+        preamble, and an image whose banner was never found, are both *unstated*
+        -- and converting an unstated attribution into a refusal would silence
+        the rung on every pre-3.x config and every banner-less capture."""
+        claim = self._claim(version, banner)
+        assert claim.speaks
+        assert claim.arch is AARCH64
+
+    def test_a_truncated_header_says_less_rather_than_disagreeing(self) -> None:
+        """Component-wise prefix, not equality: a header carrying fewer
+        components than the release has stated less, which is the unstated
+        state again and not a contradiction."""
+        assert self._claim("5.15", self._UBUNTU_BANNER).speaks
+        assert not self._claim("5.16", self._UBUNTU_BANNER).speaks
+
+    def test_the_prefix_is_over_components_and_not_over_characters(self) -> None:
+        """The pair above cannot tell the two comparisons apart: ``5.15`` and
+        ``5.16`` differ as characters exactly where they differ as components.
+        A two-digit minor separates them. ``6.1`` is a *character* prefix of
+        ``6.19.11`` and a different kernel; ``6.19`` is a *component* prefix and
+        the same one. Measured: dropping the two ``.split(".")`` calls from
+        `claims._config_names_another_kernel` leaves every other test in the
+        suite green and re-admits the ``6.1`` config, so this assertion pair is
+        the whole of what pins them."""
+        assert not self._claim("6.1", self._TWO_DIGIT_MINOR_BANNER).speaks
+        assert self._claim("6.19", self._TWO_DIGIT_MINOR_BANNER).speaks
+
+    def test_a_header_that_is_not_a_version_leaves_the_config_readable(
+        self,
+    ) -> None:
+        """One half of `claims._config_names_another_kernel`'s unparseable
+        branch. A preamble whose token carries no dotted-decimal run at all --
+        a corrupt carve, a vendor tree naming itself in words -- states nothing
+        about which kernel this is, and an unstated attribution may not become a
+        refusal. Flipping that branch to refuse instead would silence the config
+        rung on every such blob with an abstention reading "is not the running
+        kernel (None)"."""
+        claim = self._claim("unknown", self._UBUNTU_BANNER)
+        assert claim.speaks
+        assert claim.arch is AARCH64
+
+    def test_a_banner_with_no_release_leaves_the_config_readable(self) -> None:
+        """The other half of the same branch. `detection.extract_release`
+        returns None whenever the text it was handed is not a Linux banner, and
+        a comparison that cannot be made is not a disagreement."""
+        claim = self._claim("5.15.0", "this string is not a Linux banner")
+        assert claim.speaks
+        assert claim.arch is AARCH64
+
+    def test_the_pipeline_shape_declines_rather_than_ranking(self) -> None:
+        """End of the chain: two blobs, one attributable and one not, and the
+        cascade is left with the attributable one alone rather than an
+        equal-strength tie. `_escalation_claims` builds exactly this list."""
+        foreign = self._claim("6.19.11", self._UBUNTU_BANNER)
+        native = claim_from_kernel_config(
+            parse_config_options(_X86_64_CONFIG),
+            config_version="5.15.0",
+            banner=self._UBUNTU_BANNER,
+        )
+        verdict = resolve_architecture([foreign, native])
+        assert verdict.arch is X86_64
+
+
 class TestAPartialConfigSpeaksRatherThanVanishing:
     """A config naming MIPS and its width without stating byte order has
     established something real, and `ArchClaim` is built for exactly that.
@@ -383,6 +529,26 @@ class TestAnUnmodelledPortIsDeclinedByName:
         assert verdict.machine == "aarch64_be"
         assert verdict.decline_reason is not None
         assert "aarch64_be" in verdict.decline_reason
+
+    def test_an_attributed_config_still_names_the_port(self) -> None:
+        """A landing port is exactly the traffic A11's attribution gate must
+        not eat, and nothing else reaches this combination: `_config_claim`
+        passes neither half, so the gate is bypassed on every other test here,
+        and the A11 class exercises a *modelled* arm64 config throughout. So
+        this is the only place an ``aarch64_be`` config arrives with an
+        agreeing header, which is the shape a real big-endian arm64 image
+        would take."""
+        claim = claim_from_kernel_config(
+            parse_config_options(_AARCH64_BE_CONFIG),
+            config_version="5.15.0",
+            banner=_AGREEING_BANNER,
+        )
+        assert claim.speaks
+        assert claim.arch is None
+        assert claim.support is ArchSupport.UNIMPLEMENTED
+        assert claim.machine == "aarch64_be"
+        assert claim.endianness is Endianness.BIG
+        assert claim.pointer_size == 8
 
 
 class TestADecisiveRungOutranksTheConfigButTheClashIsRecorded:
