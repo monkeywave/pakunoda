@@ -40,6 +40,8 @@ from pakunoda.recovery.system_map import (
     _MIN_AGREEMENT,
     _MIN_SHARED_NAMES,
     SYSTEM_MAP_LOW_AGREEMENT_WARNING,
+    SYSTEM_MAP_NO_LINES_WARNING,
+    SYSTEM_MAP_NO_ORACLE_WARNING,
     SYSTEM_MAP_NO_REGION_WARNING,
     SYSTEM_MAP_TOO_FEW_SHARED_WARNING,
     SystemMapFacts,
@@ -285,7 +287,8 @@ class TestResolveDuplicates:
 
 
 def _build_system_map_dump(
-    *, agree: int, disagree: int, unshared: int = 0, segment_start: int = 0x1000_0000,
+    *, agree: int, disagree: int, unshared: int = 0, oracle_only: int = 0,
+    ambiguous_duplicates: int = 0, segment_start: int = 0x1000_0000,
 ) -> tuple[_FakeDump, dict[str, int]]:
     """A single-segment fake dump with an anchor line plus controlled overlap.
 
@@ -293,6 +296,22 @@ def _build_system_map_dump(
     ``disagree`` names resolve to a different one, and ``unshared`` names are
     absent from kallsyms altogether -- so the caller can hit any exact shared
     count or agreement fraction it needs.
+
+    ``oracle_only`` is the mirror of ``unshared``: names kallsyms carries that
+    the map does not. It exists because the *size* of the oracle is now a gate
+    in its own right -- an oracle below `_MIN_SHARED_NAMES` names is refused as
+    unusable before the overlap is even measured. Without this knob the oracle
+    is exactly the shared names and nothing else, which makes ``agree=99``
+    ambiguous between "the map overlaps too little" and "the oracle is too
+    small to judge with"; padding separates the two so a test can aim at one.
+
+    ``ambiguous_duplicates`` gives that many of the ``agree`` names a second
+    line, at a different address and with a second *lowercase* type letter, so
+    `_resolve_duplicates` sees no globally-linked instance and abstains. It is
+    the only knob that makes a line and a name two different quantities: with
+    every other setting the map holds exactly one line per name, so
+    ``line_count`` and ``unique_names`` are numerically equal on every other
+    fixture in this file and no assertion can tell them apart.
     """
     lines = [_map_line(0x1000, "T", "_text")]  # anchor bait; kept out of kallsyms
     kallsyms: dict[str, int] = {}
@@ -302,6 +321,16 @@ def _build_system_map_dump(
         name = f"agree_sym_{i}"
         lines.append(_map_line(addr, "d", name))
         kallsyms[name] = addr
+        addr += 0x40
+
+    # A second line for a name already emitted above, at a different address
+    # and with a second lowercase letter, so neither instance is globally
+    # linked and the name resolves to nothing. Emitted here rather than beside
+    # the original so the two instances are not adjacent in the byte stream --
+    # `_parse_window` groups by name, and this keeps the fixture from
+    # accidentally testing adjacency instead.
+    for i in range(ambiguous_duplicates):
+        lines.append(_map_line(addr, "b", f"agree_sym_{i}"))
         addr += 0x40
 
     for i in range(disagree):
@@ -315,13 +344,41 @@ def _build_system_map_dump(
         lines.append(_map_line(addr, "d", name))
         addr += 0x40
 
+    # Deliberately never appended to `lines`: these are in kallsyms only.
+    for i in range(oracle_only):
+        kallsyms[f"oracle_only_sym_{i}"] = addr
+        addr += 0x40
+
     dump = _FakeDump({segment_start: b"".join(lines)})
     return dump, kallsyms
 
 
+def _map_with_no_shared_names(*, oracle_only: int = 0) -> tuple[_FakeDump, dict[str, int]]:
+    """A map the parse fully accepts, overlapping the oracle on nothing.
+
+    Every oracle-side test needs the same background: a region that is
+    unmistakably a System.map, so that whatever the refusal names, it cannot
+    be the map's own legibility. 500 lines is far above any gate and none of
+    them is shared, which leaves the oracle's size as the only variable --
+    set here by *oracle_only*, or by the dict the test hands `_recover`.
+    """
+    return _build_system_map_dump(
+        agree=0, disagree=0, unshared=500, oracle_only=oracle_only,
+    )
+
+
 class TestValidationGate:
     def test_fewer_than_the_floor_refuses_naming_the_actual_count(self) -> None:
-        dump, kallsyms = _build_system_map_dump(agree=_MIN_SHARED_NAMES - 1, disagree=0)
+        """The overlap is 99; the oracle itself is a comfortable 199 names.
+
+        The padding is what aims this test at the overlap gate rather than at
+        the oracle-size gate that now precedes it. Without it the oracle would
+        be exactly the 99 shared names, and the run would be refused for having
+        nothing to validate against -- a true statement, but not this test's.
+        """
+        dump, kallsyms = _build_system_map_dump(
+            agree=_MIN_SHARED_NAMES - 1, disagree=0, oracle_only=_MIN_SHARED_NAMES,
+        )
 
         facts, refusal = _recover(dump, kallsyms)
 
@@ -372,6 +429,35 @@ class TestValidationGate:
         assert facts.shared_with_kallsyms == 200
         assert facts.agreement_rate == pytest.approx(1.0)
 
+    def test_the_reported_counters_are_pinned_apart_by_a_duplicate_name(self) -> None:
+        """Lines, names and abstentions must be three numbers, not one repeated.
+
+        Every other fixture here emits exactly one line per name, so
+        ``line_count`` and ``unique_names`` come out equal -- 201 and 201 on
+        ``agree=200`` -- and an assertion on either is satisfied by the other.
+        Measured with this test deselected: replacing the ``line_count``
+        computation with ``0``, or with ``len(groups)``, leaves every other
+        test in this file green.
+
+        One duplicated name is enough to separate all four counters: 202 lines
+        over 201 names, one of which resolves to nothing, leaving 199 of the
+        200 agreeing names shared. The agreement rate stays 1.0, so the run
+        still reaches the facts rather than a refusal.
+        """
+        dump, kallsyms = _build_system_map_dump(
+            agree=200, disagree=0, ambiguous_duplicates=1,
+        )
+
+        facts, refusal = _recover(dump, kallsyms)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.line_count == 202
+        assert facts.unique_names == 201
+        assert facts.ambiguous_names == 1
+        assert facts.shared_with_kallsyms == 199
+        assert facts.agreement_rate == pytest.approx(1.0)
+
     def test_kallsyms_symbols_argument_is_not_mutated(self) -> None:
         dump, kallsyms = _build_system_map_dump(agree=200, disagree=0)
         before = dict(kallsyms)
@@ -381,12 +467,182 @@ class TestValidationGate:
         assert kallsyms == before
 
     def test_no_anchor_hit_anywhere_returns_the_no_region_warning(self) -> None:
+        """A dump with neither a map nor an oracle reports the missing map.
+
+        The empty dict is not incidental: it makes this test pin the region
+        search's *precedence* as well as its result. The oracle-size gate that
+        now runs later would also fire on this input, so if the two were ever
+        reordered the refusal here would name the oracle instead -- and every
+        dump without kallsyms would be reported as an oracle failure even when
+        the page cache simply holds no System.map.
+        """
         dump = _FakeDump({0x1000: b"nothing resembling a System.map here\n" * 5})
 
         facts, refusal = _recover(dump, {})
 
         assert facts is None
         assert refusal == SYSTEM_MAP_NO_REGION_WARNING
+
+
+# ---------------------------------------------------------------------------
+# The oracle-side gate: is there anything to validate against at all?
+# ---------------------------------------------------------------------------
+
+
+class TestUnusableOracleIsNamedAsTheCause:
+    """The rung must not blame the map for the failure that summoned it.
+
+    This tier runs *because* the tiers above it fell short, so the run that
+    most needs a page-cache System.map is the run with the least to check one
+    against. The overlap gate cannot see that: with an empty oracle ``shared``
+    is empty by construction, and the old refusal read "System.map shares only
+    0 names with kallsyms" -- a sentence about the map, describing a failure of
+    kallsyms. Both outcomes still refuse; what these tests pin is that the
+    reported cause is the true one.
+    """
+
+    def test_an_empty_oracle_names_the_oracle_not_the_overlap(self) -> None:
+        dump, _ = _map_with_no_shared_names()
+
+        facts, refusal = _recover(dump, {})
+
+        assert facts is None
+        assert refusal == SYSTEM_MAP_NO_ORACLE_WARNING.format(0, _MIN_SHARED_NAMES)
+        # The pre-fix sentence must be gone, not merely joined: it is the
+        # wrong cause, and a refusal naming both would still mislead.
+        assert "shares only" not in refusal
+        # Pinned as literals rather than through the constant. Comparing a
+        # refusal against `SYSTEM_MAP_NO_ORACLE_WARNING.format(...)` says the
+        # right branch was taken but nothing about what it says -- measured,
+        # emptying the constant's text leaves every other test in this file
+        # green. The wording is the deliverable of this tier, so these two pin
+        # it: the sentence identifies the missing table, and it stops at the
+        # supplier rather than going on to assert what kallsyms did.
+        assert refusal.startswith("no symbol table to validate System.map against")
+        assert refusal.endswith("kallsyms is the usual supplier")
+
+    def test_a_near_empty_oracle_names_the_oracle_too(self) -> None:
+        """One recovered name -- `linux_banner` on a kallsyms-less dump.
+
+        The literal empty dict is not the production shape: the pipeline hands
+        this function its whole accumulated table, and the banner-synthesis
+        tier above assigns ``symbols["linux_banner"]`` before this call. A gate
+        keyed on emptiness alone would therefore almost never fire on a real
+        dump, so the gate is keyed on the floor instead.
+        """
+        dump, _ = _map_with_no_shared_names()
+
+        facts, refusal = _recover(dump, {"linux_banner": 0xFFFFFFFF81000080})
+
+        assert facts is None
+        assert refusal == SYSTEM_MAP_NO_ORACLE_WARNING.format(1, _MIN_SHARED_NAMES)
+        # The gate measures the accumulated table, not kallsyms, and this one
+        # is not empty. An earlier draft of the message ended "kallsyms is the
+        # usual supplier and it produced none", which is a claim about a thing
+        # the check never looked at -- and false here, and false on any partial
+        # kallsyms decode that lands under the floor.
+        assert "produced none" not in refusal
+
+    def test_one_short_of_the_floor_still_names_the_oracle(self) -> None:
+        dump, kallsyms = _map_with_no_shared_names(
+            oracle_only=_MIN_SHARED_NAMES - 1,
+        )
+        assert len(kallsyms) == _MIN_SHARED_NAMES - 1
+
+        facts, refusal = _recover(dump, kallsyms)
+
+        assert facts is None
+        assert refusal == SYSTEM_MAP_NO_ORACLE_WARNING.format(
+            _MIN_SHARED_NAMES - 1, _MIN_SHARED_NAMES,
+        )
+
+    def test_at_the_floor_the_map_is_judged_on_the_overlap_again(self) -> None:
+        """The far side of the same boundary, so the gate cannot swallow both.
+
+        One more oracle name than the previous case. The oracle is now large
+        enough to mean something, the map overlaps it on nothing, and the
+        refusal must go back to naming the overlap -- otherwise a gate meant to
+        special-case a missing oracle would have quietly replaced the overlap
+        gate for every map.
+        """
+        dump, kallsyms = _map_with_no_shared_names(
+            oracle_only=_MIN_SHARED_NAMES,
+        )
+        assert len(kallsyms) == _MIN_SHARED_NAMES
+
+        facts, refusal = _recover(dump, kallsyms)
+
+        assert facts is None
+        assert refusal == SYSTEM_MAP_TOO_FEW_SHARED_WARNING.format(
+            0, _MIN_SHARED_NAMES,
+        )
+
+
+def _thirty_two_bit_map_dump() -> tuple[_FakeDump, int, int]:
+    """An i386 System.map: real grammar, real anchors, 8-hex-digit addresses.
+
+    Returns the dump plus the region bounds `_locate_best_window` will report
+    for it, so a caller can assert on the formatted refusal without restating
+    the arithmetic. Measured: all four strings in `_ANCHORS` occur exactly
+    once in this payload, so the region is located the same way a real map's
+    would be; what none of the text can do is match `_LINE`, which requires
+    16 hex digits per address rather than 8.
+    """
+    payload = b"".join(
+        f"{addr:08x} {letter} {name}\n".encode("ascii")
+        for addr, letter, name in [
+            (0xC0100000, "T", "_text"),
+            (0xC0100000, "T", "_stext"),
+            (0xC03D2000, "D", "socket_file_ops"),
+            (0xC03D3000, "D", "module_kset"),
+        ]
+    )
+    start = 0x1000_0000
+    return _FakeDump({start: payload}), start, start + len(payload)
+
+
+class TestRegionWithoutGrammarNamesTheWidth:
+    def test_a_32_bit_map_names_the_address_width(self) -> None:
+        """`_LINE` demands 16 hex digits, so an i386 map matches zero lines.
+
+        The module's own note on `_LINE` recorded that this used to fall
+        through to the overlap gate and report "shares 0 names with kallsyms".
+        The region is real and was located by a real anchor; what is wrong with
+        it is its address width, and that is what the refusal must say.
+
+        The oracle here is deliberately far above `_MIN_SHARED_NAMES`, so the
+        oracle-size gate cannot fire and the address width is the only cause
+        left standing. That isolation is the point: the sibling test below is
+        the one that reads both gates at once, and it is the only one that may.
+        """
+        dump, start, end = _thirty_two_bit_map_dump()
+        oracle = {f"unrelated_sym_{i}": 0x1000 + i for i in range(_MIN_SHARED_NAMES * 2)}
+
+        facts, refusal = _recover(dump, oracle)
+
+        assert facts is None
+        assert refusal == SYSTEM_MAP_NO_LINES_WARNING.format(start, end)
+        assert "shares only" not in refusal
+
+    def test_the_grammar_gate_is_asked_before_the_oracle_gate(self) -> None:
+        """Both gates hold at once; the refusal must name the map, not the oracle.
+
+        This is the only input in the file on which the two gates added for
+        this rung are *both* applicable, so it is the only one whose refusal
+        distinguishes their order. Swapping them in the module changes the
+        message here and nowhere else.
+
+        The empty oracle is therefore load-bearing and must not be widened.
+        Measured: with the oracle raised to 200 names, a module whose two
+        gates are swapped passes the entire suite -- the swap becomes
+        invisible, which is exactly what happened before this test existed.
+        """
+        dump, start, end = _thirty_two_bit_map_dump()
+
+        facts, refusal = _recover(dump, {})
+
+        assert facts is None
+        assert refusal == SYSTEM_MAP_NO_LINES_WARNING.format(start, end)
 
 
 # ---------------------------------------------------------------------------

@@ -41,6 +41,17 @@ running kernel is already known to carry, and refuses if too few names
 overlap or if the overlap disagrees too often to be the same kernel. The
 caller decides what to do with what is returned -- this module identifies a
 System.map and validates that it belongs to the dump, nothing more.
+
+That validation has a floor the module cannot lift for itself, and it says so
+rather than papering over it. This tier is reached precisely when the tiers
+above it came up short, so the very run that needs a System.map most is the
+run least able to check one: when kallsyms produced nothing, there is no
+independent table to compare against, and *no* map -- correct or stale --
+could clear the overlap floor. The module refuses in that case, as it must,
+because a stale map adopted on no evidence is the failure mode the whole
+agreement check exists to prevent. What it does not do is blame the map for
+it. The refusal names the missing oracle, so a reader can tell "this map is
+wrong" apart from "we had nothing to judge it with."
 """
 
 from __future__ import annotations
@@ -71,10 +82,11 @@ PROVENANCE = "page-cache System.map"
 #: a line embedded inside unrelated text -- rather than being one -- cannot match.
 #:
 #: The 16-digit width is a 64-bit assumption: a genuine 32-bit System.map uses
-#: 8 hex digits per address and would match zero lines here. That fails safe --
-#: `_MIN_SHARED_NAMES` then refuses the empty result -- but the refusal message
-#: names the wrong cause, reporting "shares 0 names with kallsyms" rather than
-#: "this map is 32-bit."
+#: 8 hex digits per address and would match zero lines here. That fails safe,
+#: and it now fails *legibly*: a located region that yields no grammar line at
+#: all is refused by `SYSTEM_MAP_NO_LINES_WARNING`, which names the width,
+#: rather than falling through to `_MIN_SHARED_NAMES` and reporting the
+#: unrelated "shares 0 names with kallsyms."
 #:
 #: Compiled with `re.MULTILINE` so `^`/`$` anchor at line boundaries within a
 #: buffer matched directly by `finditer` -- see `_parse_window` for why that
@@ -126,6 +138,14 @@ _REGION_RADIUS = 16 << 20
 
 #: Below this many names shared with kallsyms, agreement cannot mean anything:
 #: a single coincidental match is otherwise indistinguishable from a perfect score.
+#:
+#: One constant serves two gates in `recover_page_cache_system_map`, and they
+#: cannot be tuned apart: the shared names are a subset of the oracle's, so an
+#: oracle holding fewer than this many names can never supply this many shared
+#: ones. Splitting them would either revive the mis-attribution this module
+#: guards against -- a lower oracle floor lets a run with an unusable oracle
+#: reach the overlap gate, where the shortfall gets blamed on the map -- or
+#: refuse maps that could still have been validated, with a higher one.
 _MIN_SHARED_NAMES = 100
 
 #: Below this fraction of agreement on the shared names, the map is read as
@@ -166,6 +186,40 @@ class SystemMapFacts:
 #: Recorded when no window scored well enough to look like the map's grammar.
 SYSTEM_MAP_NO_REGION_WARNING = "no System.map grammar region found in page cache"
 
+#: Recorded when a region was located but not one line of it parsed. One real
+#: cause is a genuine 32-bit map, whose 8-hex-digit addresses `_LINE` cannot
+#: match by construction -- see the note on `_LINE`. It is not the only one,
+#: and nothing here has measured which of them is commoner. An anchor is only
+#: a string: `" _stext\n"` also occurs in ordinary text that is not a map at
+#: all -- a linker warning, a build log, an ELF string table -- and such a hit
+#: locates a window on a dump holding no System.map whatsoever. Measured
+#: against this module: a dump whose only content is `"ld: warning: cannot
+#: find entry symbol _stext\n"` and neighbouring non-address text reaches
+#: exactly this refusal, with zero grammar lines and no 32-bit map anywhere.
+#: The message's parenthetical states what `_LINE` requires, which holds
+#: either way; it is not a claim about what this particular dump contained.
+SYSTEM_MAP_NO_LINES_WARNING = (
+    "System.map region [{:#x}, {:#x}) yielded no 64-bit grammar lines "
+    "(a 32-bit map writes 8 hex digits per address, not 16)"
+)
+
+#: Recorded when the table this module validates *against* is itself smaller
+#: than the overlap floor, so no map could ever clear that floor. This is the
+#: cause to report whenever kallsyms failed: the rung exists to cover exactly
+#: that failure, and blaming the map for an overlap the oracle cannot supply
+#: hides the real one. See `recover_page_cache_system_map`.
+#:
+#: The message reports the size of the *accumulated* table and names kallsyms
+#: only as its usual supplier, because that is all the gate measures. It does
+#: not say kallsyms produced nothing: the gate fires on any table below the
+#: floor, and a partial or truncated kallsyms decode contributing, say, 40
+#: names trips it while having produced plenty. Reporting a cause the check
+#: did not test is the exact defect this constant was added to remove.
+SYSTEM_MAP_NO_ORACLE_WARNING = (
+    "no symbol table to validate System.map against: {} names recovered before "
+    "this tier (need {}); kallsyms is the usual supplier"
+)
+
 #: Recorded when too few names overlap kallsyms to judge agreement at all.
 SYSTEM_MAP_TOO_FEW_SHARED_WARNING = (
     "System.map shares only {} names with kallsyms (need {})"
@@ -192,13 +246,38 @@ def recover_page_cache_system_map(
     should not need to special-case this one's arity. *kallsyms_symbols* is
     never mutated -- it is read only to judge whether this map belongs to the
     running kernel.
+
+    *kallsyms_symbols* is named for its usual supplier but is in practice
+    whatever the caller has accumulated by this point -- on the pipeline's
+    path, kallsyms plus vmcoreinfo plus the pointer-following recoveries plus
+    the synthesised ``linux_banner``. Its *size* is therefore a fact worth
+    reading before its contents: below `_MIN_SHARED_NAMES` names it cannot
+    validate anything, and the refusal says that instead of reporting a
+    shortfall in the overlap, which would attribute the tiers' failure to the
+    map. Nothing here tries to substitute a weaker oracle and accept anyway --
+    *arch* could confirm the addresses are plausible kernel VAs for this
+    machine, but plausibility is not identity, and a stale map from a
+    neighbouring build passes it. An absent address beats a confidently wrong
+    one; that rule is the reason this module has a gate at all.
     """
     del arch, config
     best = _locate_best_window(dump)
     if best is None:
         return None, SYSTEM_MAP_NO_REGION_WARNING
     region_start, region_end, groups = best.start, best.end, best.groups
-    line_count = sum(len(v) for v in groups.values())
+    if not groups:
+        return None, SYSTEM_MAP_NO_LINES_WARNING.format(region_start, region_end)
+
+    # Asked before the overlap is computed, because when it holds the overlap
+    # answers a question that was already decided: an oracle with fewer than
+    # `_MIN_SHARED_NAMES` names cannot be overlapped by `_MIN_SHARED_NAMES`
+    # names, so `shared` would be short no matter how perfect the map is. The
+    # count that reaches the caller must therefore describe the oracle, not
+    # the map -- see `SYSTEM_MAP_NO_ORACLE_WARNING`.
+    if len(kallsyms_symbols) < _MIN_SHARED_NAMES:
+        return None, SYSTEM_MAP_NO_ORACLE_WARNING.format(
+            len(kallsyms_symbols), _MIN_SHARED_NAMES,
+        )
 
     resolved, ambiguous_names = _resolve_duplicates(groups)
     shared = [name for name in resolved if name in kallsyms_symbols]
@@ -213,6 +292,7 @@ def recover_page_cache_system_map(
             agreement * 100, len(shared), _MIN_AGREEMENT * 100,
         )
 
+    line_count = sum(len(instances) for instances in groups.values())
     logger.debug(
         "System.map resolved %d/%d names (%d ambiguous), %.2f%% agreement over "
         "%d shared with kallsyms",
