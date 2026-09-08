@@ -28,10 +28,19 @@ the kernel encodes ``sym - .`` as a plain truncated ``s32``, so an
 ``.data..percpu`` offset -- a wrap the virtual frame performs and the physical
 frame, whose addresses are nowhere near the modulus, cannot. Measured against a
 6.1 vmlinux, 37 of 12,026 exports are per-CPU, and they chop the table into
-runs whose longest is 2,136 entries. The carve reports the longest run rather
-than the table, which is why every entry count it publishes -- 1,055 on one
-CentOS 7 image against that kernel's several thousand exports -- is a floor
-under the table's size and not the size itself.
+runs whose longest is 2,136 entries.
+
+The longest run is where the carve starts and no longer where it stops, because
+the array carries one more invariant that no per-entry gate can see: the linker
+emits the exports under ``SORT(___ksymtab*+*)``, so ``__ksymtab`` and
+``__ksymtab_gpl`` are each laid down in ascending name order and, being
+contiguous, read as one ascending array with exactly one drop at the boundary
+between them. ``_extend_by_name_order`` walks outward from the located run in
+both directions on that test alone, recovering the entries the value gate had
+to break the run at. It is an extension and never a rejection: a kernel old
+enough to predate the sort directive fails the invariant on the run's own
+names, no extension is attempted, and the carve returns the longest run exactly
+as before. The measurements behind all of that live with the function.
 
 Three historical layouts of ``struct kernel_symbol`` are decoded, and the one
 giving the longest run of consecutive valid entries wins:
@@ -111,7 +120,8 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import pairwise
 from struct import Struct
 from struct import error as struct_error
 from typing import TYPE_CHECKING
@@ -122,7 +132,7 @@ from pakunoda.recovery._reads import containing_segment, read_validated_ascii
 from pakunoda.recovery._scan import UNCAPPED
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from pakunoda.arch.base import ArchDefinition, ScanRegion
     from pakunoda.config import PakunodaConfig
@@ -345,6 +355,22 @@ _MAX_TABLE_CANDIDATES = 4
 #: Candidate table starts are stepped by this; a ``s32`` field is 4-aligned and
 #: the ``abs64`` sweep tightens to pointer alignment on top of it.
 _SCAN_STEP = 4
+
+#: Lexicographic resets the whole extended table may contain, and the entire
+#: content of what the linker's sort is allowed to assert.
+#:
+#: ``include/asm-generic/vmlinux.lds.h`` emits the export tables under
+#: ``SORT(___ksymtab*+*)``, so each is laid down in ascending name order -- but
+#: there are two of them, ``__ksymtab`` and ``__ksymtab_gpl``, contiguous in
+#: ``.rodata`` and each sorted within itself. One array read across both is
+#: therefore ascending with exactly one drop, at the boundary. Measured on a 6.1
+#: image: 6,434 of 6,434 adjacent pairs inside ``__ksymtab`` strictly increasing,
+#: and across all 19 ground-truth profiles in the corpus (3.10 to 6.11.4, x86_64
+#: and aarch64, all three layouts) exactly one inversion each, always at that
+#: boundary. One, not two: a second drop is the signal that the walk has left the
+#: tables, which is the only thing stopping `_extend_by_name_order` from running
+#: off the end of one.
+_MAX_NAME_RESETS = 1
 
 
 @dataclass(frozen=True)
@@ -580,6 +606,10 @@ def carve_ksymtab(
         return _decline_naming(
             match, blob, symbols, delta_supplied=va_pa_delta is not None
         )
+    match, symbols = _extend_by_name_order(
+        dump, arch, blob, match, symbols,
+        va_bits=va_bits, version_hint=version_hint,
+    )
     logger.debug(
         "__ksymtab carve: %d/%d %s entries named, delta %#x, table phys %#x",
         len(symbols), match.entry_count, match.layout, match.delta, match.table_start,
@@ -981,15 +1011,10 @@ def _locate_table(
     """
     if segment is None:
         return None
-    seg_start, _ = segment
-    search_start = max(seg_start, blob.start - _TABLE_SEARCH_BACK)
-    span = blob.start - search_start
-    if span <= 0:
+    window = _search_window(dump, blob, segment[0])
+    if window is None:
         return None
-    try:
-        buf = dump.read(search_start, span)
-    except OutOfBoundsError:
-        return None
+    search_start, buf = window
 
     best: _TableMatch | None = None
     for match in _candidate_tables(
@@ -999,6 +1024,28 @@ def _locate_table(
         if best is None or match.entry_count > best.entry_count:
             best = match
     return best
+
+
+def _search_window(
+    dump: MemoryDump, blob: _StringsBlob, seg_start: int
+) -> tuple[int, bytes] | None:
+    """Where the table search may look before *blob*, and those bytes, or None.
+
+    ``__ksymtab`` sits a few megabytes ahead of ``__ksymtab_strings`` in the
+    same ``.rodata``, and clamping to the segment keeps a LiME or ELF image's
+    gaps out of the window. Two callers share the whole ladder -- the clamp,
+    the empty-span refusal and the out-of-bounds refusal -- because they must
+    agree on all three: `_locate_table` finds a run inside this window, and
+    `_extend_by_name_order` may not grow that run past it.
+    """
+    base = max(seg_start, blob.start - _TABLE_SEARCH_BACK)
+    span = blob.start - base
+    if span <= 0:
+        return None
+    try:
+        return base, dump.read(base, span)
+    except OutOfBoundsError:
+        return None
 
 
 def _candidate_tables(
@@ -1054,7 +1101,7 @@ def _best_prel32(
     merged = _kernels_merge_name_tails(layout)
     return _sweep(
         buf, base, entry_size, _SCAN_STEP, layout, decode, value_ok,
-        blob.holds_name if merged else blob.starts_name, delta,
+        _name_gate(blob, layout), delta,
         run_ok=(
             _start_anchored_run_gate(entry_size, decode, blob) if merged else None
         ),
@@ -1082,7 +1129,7 @@ def _best_abs64(
         )
         return _sweep(
             buf, base, entry_size, arch.pointer_size, LAYOUT_ABS64,
-            decode, value_ok, blob.starts_name, delta,
+            decode, value_ok, _name_gate(blob, LAYOUT_ABS64), delta,
         )
     return _abs64_self_derive(
         arch, ptr, buf, base, blob, segment, entry_size,
@@ -1247,6 +1294,19 @@ def _start_anchored_run_gate(
     return run_ok
 
 
+def _name_gate(blob: _StringsBlob, layout: str) -> _NameGate:
+    """Which of *blob*'s two name tests *layout*'s kernels justify.
+
+    A layout whose kernels merge name tails must accept a token's suffix as a
+    name; the others must not, and the two readings are not interchangeable --
+    see `_kernels_merge_name_tails` for why the layout settles it and what
+    admitting tails on the wrong one costs. The rule lives here rather than at
+    each sweep that needs it, so a new caller cannot pick the wrong reading by
+    copying the wrong neighbour.
+    """
+    return blob.holds_name if _kernels_merge_name_tails(layout) else blob.starts_name
+
+
 def _kernels_merge_name_tails(layout: str) -> bool:
     """Whether *layout*'s kernels store one export name inside another.
 
@@ -1310,6 +1370,10 @@ _ValueGate = Callable[[int, "int | None"], bool]
 _NameGate = Callable[[int], bool]
 #: A whole-run test: (start_phys, entry_count) -> whether the run is worth keeping.
 _RunGate = Callable[[int, int], bool]
+#: A single-entry test used only by the run extension: physical offset -> the
+#: entry's name and the VA to publish for it, None for a name the physical frame
+#: cannot express, or None outright when the offset is not a table entry.
+_Prober = Callable[[int], "tuple[str, int | None] | None"]
 
 
 def _prel32_decoder(i32: Struct, buf: bytes, base: int, delta: int | None) -> _Decoder:
@@ -1476,7 +1540,7 @@ def _abs64_self_derive(
         decode = _abs64_decoder(ptr, buf, base, delta)
         match = _sweep(
             buf, base, entry_size, arch.pointer_size, LAYOUT_ABS64,
-            decode, value_ok, blob.starts_name, delta,
+            decode, value_ok, _name_gate(blob, LAYOUT_ABS64), delta,
             run_ok=_namable_run_gate(entry_size, decode),
         )
         if match is not None and (best is None or match.entry_count > best.entry_count):
@@ -1677,12 +1741,13 @@ def _derive_delta_run(
     gap = _second_name_gap(ptr, buf, (start_p - base) + entry_size, name_va)
     if gap is None:
         return None
+    name_ok = _name_gate(blob, LAYOUT_ABS64)
     for token in blob.ordered_token_starts:
         if token + gap not in blob.token_starts:
             continue
         delta = name_va - token
         decode = _abs64_decoder(ptr, buf, base, delta)
-        count = _count_run(start_p, entry_size, decode, value_ok, blob.starts_name)
+        count = _count_run(start_p, entry_size, decode, value_ok, name_ok)
         if count < _MIN_RUN or not _run_can_be_named(start_p, count, entry_size, decode):
             continue
         return _TableMatch(start_p, LAYOUT_ABS64, entry_size, count, delta)
@@ -1699,19 +1764,34 @@ def _emit_symbols(
 ) -> dict[str, int]:
     """Read each entry's name string and pair it with its value VA."""
     assert match.delta is not None  # emission only runs with a known delta
+    return {
+        name: value_va
+        for name, value_va in _decoded_entries(dump, arch, match)
+        if name is not None and value_va is not None
+    }
+
+
+def _decoded_entries(
+    dump: MemoryDump, arch: ArchDefinition, match: _TableMatch
+) -> Iterator[tuple[str | None, int | None]]:
+    """The located run's entries in address order, as ``(name, value VA)`` pairs.
+
+    A None name is an entry whose name would not read back as a token; a None
+    VA is one the layout could not resolve. Both are yielded rather than
+    decided here, because the two consumers disagree about what a missing name
+    means: `_emit_symbols` skips it and keeps going, since a symbol it cannot
+    read is one symbol lost, while `_run_names` stops, since the sequence it is
+    building is evidence about *adjacency* and a hole in it is not evidence at
+    all. An entry that will not decode ends the walk for both.
+    """
     decode = _entry_decoder(arch, buf_for=dump, match=match)
-    symbols: dict[str, int] = {}
     p = match.table_start
     for _ in range(match.entry_count):
         decoded = decode(p)
         if decoded is None:
-            break
-        name_phys, _value_phys, value_va = decoded
-        name = _read_token(dump, name_phys)
-        if name is not None and value_va is not None:
-            symbols[name] = value_va
+            return
+        yield _read_token(dump, decoded[0]), decoded[2]
         p += match.entry_size
-    return symbols
 
 
 def _entry_decoder(
@@ -1723,11 +1803,328 @@ def _entry_decoder(
     """Rebuild the winning layout's decoder over a fresh read of the table span."""
     span = match.entry_size * match.entry_count
     buf = buf_for.read(match.table_start, span)
-    base = match.table_start
+    return _decoder_over(arch, buf, match.table_start, match)
+
+
+def _decoder_over(
+    arch: ArchDefinition, buf: bytes, base: int, match: _TableMatch
+) -> _Decoder:
+    """*match*'s layout decoder bound to an already-read *buf* addressed at *base*.
+
+    Split out of `_entry_decoder` because the two readers of a located table
+    want different windows over the same layout: emission reads exactly the
+    run's own span, while `_extend_by_name_order` needs one that also covers
+    the bytes on either side of it.
+    """
     if match.layout == LAYOUT_ABS64:
         assert match.delta is not None
         return _abs64_decoder(Struct(arch.pointer_format), buf, base, match.delta)
     return _prel32_decoder(Struct(arch.struct_format("i")), buf, base, match.delta)
+
+
+# ── run extension by name order ──────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class _Extension:
+    """What one directional walk out of a located run took, and what it cost.
+
+    ``symbols`` holds only the entries whose value the physical frame can
+    express, which is strictly fewer than ``count``: a per-CPU export belongs
+    to the table and extends its extent while naming no address this carve can
+    stand behind. ``resets`` is the running total spent against
+    `_MAX_NAME_RESETS`, carried out of the first walk and into the second so
+    the budget is one across the whole extended table rather than one per
+    direction.
+    """
+
+    count: int
+    symbols: Mapping[str, int]
+    resets: int
+
+
+def _extend_by_name_order(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    blob: _StringsBlob,
+    match: _TableMatch,
+    symbols: Mapping[str, int],
+    *,
+    va_bits: int | None = None,
+    version_hint: str | None = None,
+) -> tuple[_TableMatch, dict[str, int]]:
+    """Grow *match* outward over the entries the linker's own sort vouches for.
+
+    The located run is shorter than the table it belongs to and always has
+    been, because `_count_run` ends at the first entry failing `_value_gate`
+    and a per-CPU export fails it by construction -- its ``sym - .`` is a
+    truncated ``s32`` that resolves, in the physical frame, nowhere near the
+    image. Measured on a 6.1 ``CONFIG_KALLSYMS=n`` image: 37 of 12,026 exports
+    are per-CPU, they chop the array into runs, and the longest is 2,136
+    entries between ``current_task`` and ``irq_stat``. The published count was
+    a floor under the table and not the table.
+
+    What closes the gap is a property of the array the per-entry gates cannot
+    see: ``SORT(___ksymtab*+*)`` lays the exports down in ascending name order,
+    so an entry immediately past a run whose name continues that order is the
+    next export and not a coincidence. Walking outward on that test recovers
+    the entries the value gate had to drop, and both directions matter -- the
+    best run on that image starts at index 1,294, so a forward-only walk would
+    leave 1,293 entries behind it unrecovered.
+
+    The sort is used only to *extend*, never to reject or to corroborate, and
+    the reason is measured rather than cautious. The linker predates neither
+    invariant uniformly: on Debian 5's i386 2.6.26 image the 3,326
+    ``__ksymtab`` entries are in essentially random order, 1,485 of 3,325
+    adjacent pairs increasing. So the gate is the run's *own* names
+    (`_monotone_resets`): a table that is not sorted fails it, no extension is
+    attempted, and the carve returns exactly what it returns today. No kernel
+    version enters into it.
+
+    Extension supplements the existing gates and replaces none of them. Every
+    entry taken still has to resolve a name inside *blob* under the same
+    `_name_gate` the sweep used, and still has to read back as a token. Only
+    `_value_gate` is relaxed, and only to the extent of withholding a symbol:
+    an entry whose value the frame cannot express joins the extent and names
+    nothing. That relaxation cannot admit the 4,168-entry ``char *`` decoy
+    `_value_gate` exists for, because a run is only ever *grown* here -- the
+    decoy would have to have won the sweep first, where the gate is intact.
+
+    The extension is reached only where a delta is, and that is by design
+    rather than by where the call happens to sit. A PREL32 name offset is
+    self-relative, so a delta-less walk could resolve every name it needs --
+    but no value it took could be tested, because `_value_gate`'s virtual half
+    is the whole of what corroborates a name-order extent. What that would
+    publish into `KSYMTAB_NO_DELTA_WARNING` and `KsymtabFacts.entry_count` is a
+    larger number with strictly less behind it, on the one corpus image whose
+    figure is already reported. So the no-delta return in `carve_ksymtab`
+    stands above this call and stays there.
+
+    Reading the run's names back costs a second pass over the entries
+    `_emit_symbols` just read. That is deliberate: it keeps emission's contract
+    unchanged, and the pass is over the located run alone -- thousands of
+    ``read_cstring`` calls against a carve measured in seconds.
+    """
+    segment = containing_segment(dump, blob.start)
+    if segment is None:
+        return match, dict(symbols)
+    names = _run_names(dump, arch, match)
+    resets = _monotone_resets(names)
+    searched = None if resets is None else _search_window(dump, blob, segment[0])
+    if resets is None or searched is None:
+        return match, dict(symbols)
+    base, buf = searched
+    probe = _entry_prober(
+        dump, arch, blob, segment, match, buf, base,
+        va_bits=va_bits, version_hint=version_hint,
+    )
+    forward, backward = _walk_both_ways(
+        match, names, resets, probe, (base, blob.start)
+    )
+    return _adopt_extension(match, symbols, forward, backward)
+
+
+def _run_names(dump: MemoryDump, arch: ArchDefinition, match: _TableMatch) -> list[str]:
+    """The located run's export names, in address order, stopping at the first gap.
+
+    Stopping rather than skipping, because the sequence this returns is the
+    evidence `_monotone_resets` decides on and a skip would quietly strengthen
+    it: removing an element from a sequence can only remove inversions, never
+    add one, so a run sampled with holes looks more sorted than it is and biases
+    the self-gate toward attempting a walk it has not earned. A contiguous
+    prefix makes the invariant true by construction instead of by argument.
+
+    On the naming path every entry in the run already passed `_name_gate` and
+    resolves a token, so this is a guard rather than a case that fires.
+
+    The caller's own ``symbols`` mapping is not a substitute for this pass even
+    though its keys are in address order, because a mapping deduplicates and
+    the sequence is being tested for order. Fifteen entries spelling one name
+    would read back as a single sorted element and buy an extension the run
+    never earned; the same fifteen read here spell fourteen resets and buy
+    nothing.
+    """
+    names: list[str] = []
+    for name, _value_va in _decoded_entries(dump, arch, match):
+        if name is None:
+            break
+        names.append(name)
+    return names
+
+
+def _monotone_resets(names: Sequence[str]) -> int | None:
+    """Lexicographic resets in *names*, or None once the budget is exceeded.
+
+    None is the self-gate: it says this run is not a sorted one, which on a
+    kernel predating ``SORT(___ksymtab*+*)`` is simply the truth and must cost
+    the carve nothing but the extension it would not have been entitled to.
+    Ties count as resets -- the linker gives every export a distinct name, so
+    two equal names in address order are not the sorted array either.
+    """
+    if not names:
+        return None
+    resets = 0
+    for earlier, later in pairwise(names):
+        if later > earlier:
+            continue
+        resets += 1
+        if resets > _MAX_NAME_RESETS:
+            return None
+    return resets
+
+
+def _entry_prober(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    blob: _StringsBlob,
+    segment: tuple[int, int],
+    match: _TableMatch,
+    buf: bytes,
+    base: int,
+    *,
+    va_bits: int | None = None,
+    version_hint: str | None = None,
+) -> _Prober:
+    """A one-entry test over the whole searched window, or None if unreadable.
+
+    Returns ``(name, value_va)`` for an entry that belongs to the table and
+    ``(name, None)`` for one that belongs to it but whose value the physical
+    frame cannot express, so the caller can extend an extent without emitting
+    a symbol. A plain None means *p* is not a table entry at all.
+
+    *buf* is the `_search_window` the caller already read, addressed at *base*
+    -- the same window `_locate_table` found the run in, so the probe cannot
+    answer for an offset the location phase never looked at. Keeping the walk
+    inside it is what makes the caller's bound do real work: a negative index
+    into ``unpack_from`` counts from the end of a buffer in Python, so a walk
+    that stepped below *base* would silently decode the far end of ``.rodata``.
+    """
+    decode = _decoder_over(arch, buf, base, match)
+    name_ok = _name_gate(blob, match.layout)
+    value_ok = _value_gate(
+        segment, arch, blob, va_bits=va_bits, version_hint=version_hint
+    )
+
+    def probe(p: int) -> tuple[str, int | None] | None:
+        decoded = decode(p)
+        if decoded is None:
+            return None
+        name_phys, value_phys, value_va = decoded
+        if not name_ok(name_phys):
+            return None
+        name = _read_token(dump, name_phys)
+        if name is None:
+            return None
+        expressible = value_va is not None and value_ok(value_phys, value_va)
+        return name, value_va if expressible else None
+
+    return probe
+
+
+def _walk_both_ways(
+    match: _TableMatch,
+    names: Sequence[str],
+    resets: int,
+    probe: _Prober,
+    window: tuple[int, int],
+) -> tuple[_Extension, _Extension]:
+    """Extend past the run's end and before its start, sharing one reset budget.
+
+    Forward first, and then backward starting from whatever budget forward left,
+    so the permitted reset is spent by whichever direction actually crosses the
+    ``__ksymtab``/``__ksymtab_gpl`` boundary rather than by both.
+    """
+    size = match.entry_size
+    forward = _walk_outward(
+        match.table_start + size * match.entry_count, size, names[-1], resets,
+        ascending=True, probe=probe, window=window,
+    )
+    backward = _walk_outward(
+        match.table_start - size, size, names[0], forward.resets,
+        ascending=False, probe=probe, window=window,
+    )
+    return forward, backward
+
+
+def _walk_outward(
+    start_p: int,
+    size: int,
+    anchor: str,
+    resets: int,
+    *,
+    ascending: bool,
+    probe: _Prober,
+    window: tuple[int, int],
+) -> _Extension:
+    """Take entries from *start_p* outward while the name order holds.
+
+    *anchor* is the run's own name at that end, and every entry taken becomes
+    the anchor for the next, so the walk tests the sequence it is building and
+    not merely its distance from the run. *window* is the region `_locate_table`
+    searched, and both of its bounds are load bearing, one per direction: the
+    lower keeps a backward walk from indexing a buffer from its far end, and
+    the upper keeps a forward walk from taking an entry that overhangs the
+    strings blob -- which a twelve-byte ``prel32_v3`` entry can do while still
+    decoding, since only its first eight bytes are ever read.
+    """
+    lo, hi = window
+    step = size if ascending else -size
+    gained: dict[str, int] = {}
+    count = 0
+    current = anchor
+    p = start_p
+    while lo <= p and p + size <= hi:
+        probed = probe(p)
+        if probed is None:
+            break
+        name, value_va = probed
+        if not (name > current if ascending else name < current):
+            if resets >= _MAX_NAME_RESETS:
+                break
+            resets += 1
+        count += 1
+        current = name
+        if value_va is not None:
+            gained[name] = value_va
+        p += step
+    return _Extension(count, gained, resets)
+
+
+def _adopt_extension(
+    match: _TableMatch,
+    symbols: Mapping[str, int],
+    forward: _Extension,
+    backward: _Extension,
+) -> tuple[_TableMatch, dict[str, int]]:
+    """Fold both walks into one match, or keep the located run untouched.
+
+    The located run's own names win every collision. An export name is unique
+    within a kernel, so a name arriving from both the run and an extension is
+    not a better reading of that export -- it is evidence the walk went
+    somewhere it should not have, and the reading that passed the intact value
+    gate is the one to keep.
+
+    `_naming_is_sufficient` is re-applied to the extended pair and the whole
+    extension is dropped if it fails, so growing a table can never turn a
+    carve that publishes into a carve that declines.
+    """
+    gained = forward.count + backward.count
+    if gained == 0:
+        return match, dict(symbols)
+    kept = {**forward.symbols, **backward.symbols, **symbols}
+    entry_count = match.entry_count + gained
+    if not _naming_is_sufficient(len(kept), entry_count):
+        return match, dict(symbols)
+    logger.debug(
+        "__ksymtab run extended by name order: %d entries (%d before, %d after) "
+        "added to %d, naming %d symbols",
+        gained, backward.count, forward.count, match.entry_count, len(kept),
+    )
+    return replace(
+        match,
+        table_start=match.table_start - backward.count * match.entry_size,
+        entry_count=entry_count,
+    ), kept
 
 
 def _read_token(dump: MemoryDump, name_phys: int) -> str | None:

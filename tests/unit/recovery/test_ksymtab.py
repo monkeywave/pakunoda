@@ -45,6 +45,22 @@ candidates and check that a strided sample still reaches it, that a prefix
 sample of the same size would not, and that varying the probe budget -- down to
 one, and up past any candidate population -- never changes which table is
 returned.
+
+Eighth, a located run is not the table: an export whose value the physical
+frame cannot express breaks the run without ending the array, so the run is
+grown outward on the one invariant the per-entry gates cannot see -- the
+linker's ``SORT(___ksymtab*+*)`` name order, with one permitted drop at the
+``__ksymtab``/``__ksymtab_gpl`` boundary. Every fixture in this file up to here
+spells its names in an order that is *not* sorted, which is deliberate and
+load bearing: it means each of those cases exercises the un-extended carve
+exactly as it did before the extension existed, and the sorted fixtures
+`_build_sorted` lays out are the only ones that reach it. The cases that carry
+the weight are that the walk goes both ways (the longest run on the measured
+image starts 1,293 entries into the array), that the boundary drop is spent
+once and not twice, that an entry the value gate refuses joins the extent and
+names nothing, and -- the one that matters most -- that a table which is not
+sorted at all, as an i386 2.6.26 kernel's genuinely is not, is returned
+un-extended rather than refused.
 """
 
 from __future__ import annotations
@@ -66,8 +82,10 @@ from pakunoda.recovery.ksymtab import (
     _BLOB_PROBE_RADIUS,
     _KERNEL_BLOB_TOKENS,
     _MAX_DELTA_PROBES,
+    _MAX_NAME_RESETS,
     _MIN_ANCHORS,
     _MIN_TOKENS,
+    _SCAN_STEP,
     _STRINGS_HINT_RADII,
     KSYMTAB_BAD_DELTA_WARNING,
     KSYMTAB_NO_DELTA_WARNING,
@@ -85,7 +103,9 @@ from pakunoda.recovery.ksymtab import (
     _distinct_blobs,
     _expand_blob,
     _locate_table,
+    _monotone_resets,
     _prel32_decoder,
+    _Prober,
     _rank_strings_blobs,
     _run_can_be_named,
     _run_containing,
@@ -93,6 +113,7 @@ from pakunoda.recovery.ksymtab import (
     _strided_sample,
     _StringsBlob,
     _value_gate,
+    _walk_outward,
     carve_ksymtab,
 )
 from tests.conftest import ARM64_39BIT_IMAGE_FLOOR, image_va_floor
@@ -129,6 +150,11 @@ _DEFAULT_ANCHORS = ("jiffies", "printk", "system_wq", "module_layout")
 
 #: Entry size in bytes per layout (abs64 is two pointers, filled in per arch).
 _PREL32_ENTRY = {LAYOUT_PREL32_V2: 8, LAYOUT_PREL32_V3: 12}
+
+
+def _entry_size(layout: str, arch: ArchDefinition) -> int:
+    """Bytes one ``struct kernel_symbol`` occupies in *layout* on *arch*."""
+    return arch.pointer_size * 2 if layout == LAYOUT_ABS64 else _PREL32_ENTRY[layout]
 
 _ARCHES = [X86_64Arch(), AArch64Arch()]
 _ARCH_IDS = ["x86_64", "aarch64"]
@@ -286,7 +312,7 @@ def _build(
     if floor is None:
         floor = image_va_floor(arch)
     delta = floor - _TABLE_PHYS  # value_va == floor  <=>  value_phys == _TABLE_PHYS
-    entry_size = arch.pointer_size * 2 if layout == LAYOUT_ABS64 else _PREL32_ENTRY[layout]
+    entry_size = _entry_size(layout, arch)
 
     tokens = _tokens(max(64, n + 4), repeated_from=repeated_from)
     blob, token_starts = _build_strings(tokens, strings_phys)
@@ -353,7 +379,7 @@ def _strings_pointer_array(
     *n_entries*.
     """
     _, token_starts = _build_strings(_tokens(n_tokens), strings_phys)
-    entry_size = arch.pointer_size * 2 if layout == LAYOUT_ABS64 else _PREL32_ENTRY[layout]
+    entry_size = _entry_size(layout, arch)
     out = bytearray()
     for i in range(n_entries):
         value_phys, name_phys = token_starts[2 * i], token_starts[2 * i + 1]
@@ -2092,3 +2118,336 @@ class TestBannerAnchoredSearch:
         assert list(_STRINGS_HINT_RADII) == sorted(_STRINGS_HINT_RADII)
         assert len(set(_STRINGS_HINT_RADII)) == len(_STRINGS_HINT_RADII)
         assert _KERNEL_BLOB_TOKENS > _MIN_TOKENS
+
+
+# ── sorted fixtures, for the run extension ───────────────────────────────────
+
+#: Name families the sorted fixture draws from, in the order a table lays them
+#: down. Each prefix sorts *below* the one before it (``s`` > ``g`` > ``a``), so
+#: moving from one family to the next is exactly the lexicographic drop the
+#: ``__ksymtab``/``__ksymtab_gpl`` boundary produces in a real image, while
+#: names stay strictly ascending within a family.
+_FAMILIES = ("sym_", "gpl_", "abc_")
+
+
+def _sorted_names(n: int, resets_at: Sequence[int] = ()) -> list[str]:
+    """*n* strictly ascending export names, dropping once per index in *resets_at*.
+
+    The index is where the *next* family starts, so ``resets_at=(20,)`` spells
+    one sorted array of 20 names followed by a second sorted array -- one drop,
+    the shape a linker leaves behind when it emits two sorted sections
+    back to back.
+    """
+    names = []
+    family = 0
+    for i in range(n):
+        if i in resets_at:
+            family += 1
+        names.append(f"{_FAMILIES[family]}{i:04d}")
+    return names
+
+
+def _build_sorted(
+    layout: str,
+    arch: ArchDefinition,
+    *,
+    n: int = 40,
+    off_ram: Sequence[int] = (),
+    resets_at: Sequence[int] = (),
+    names: Sequence[str] | None = None,
+    table_phys: int = _TABLE_PHYS,
+) -> _Built:
+    """Lay out a table whose names ascend, which is what lets the run be extended.
+
+    Distinct from `_build` in exactly one respect that matters: the names run in
+    ascending order, so `_monotone_resets` admits the run and the extension is
+    reachable. `_build`'s names are not sorted -- its blob opens with the four
+    scan anchors, and ``system_wq`` precedes ``module_layout`` -- which is why
+    every case built on it exercises the un-extended carve.
+
+    *off_ram* names the entries whose value is a plausible kernel-image address
+    that resolves past the end of the dump, which is this fixture's stand-in for
+    an ``EXPORT_PER_CPU_SYMBOL``: the entry is a real table entry with a real
+    name, and only its *value* is unreachable in the physical frame. Each one
+    breaks the located run without ending the array, so where they sit decides
+    which segment the sweep adopts and therefore which direction the extension
+    has to walk.
+
+    *names* overrides the generated sequence outright, for the case that has to
+    be unsorted on purpose. The blob carries the four scan anchors so it can be
+    found at all, plus padding to clear `_MIN_TOKENS`; neither is ever pointed
+    at by an entry, so the sequence the table spells is exactly *names*.
+    """
+    floor = image_va_floor(arch)
+    delta = floor - _TABLE_PHYS
+    entry_size = _entry_size(layout, arch)
+    used = list(names) if names is not None else _sorted_names(n, resets_at)
+
+    padding = [f"zzpad{i:04d}" for i in range(max(0, _MIN_TOKENS + 4 - len(used)))]
+    tokens = list(_DEFAULT_ANCHORS) + used + padding
+    blob, token_starts = _build_strings(tokens, _STRINGS_PHYS)
+    name_phys = dict(zip(used, token_starts[len(_DEFAULT_ANCHORS):], strict=False))
+
+    expected: dict[str, int] = {}
+    table = bytearray()
+    for i, name in enumerate(used):
+        entry_phys = table_phys + i * entry_size
+        value_va = floor + (i + 1) * 0x1000
+        if i in off_ram:
+            value_va = floor + _DUMP_SIZE  # in the image window, past real RAM
+        else:
+            expected[name] = value_va
+        table += _encode_entry(
+            layout, arch, "<", value_va=value_va, name_va=name_phys[name] + delta,
+            value_phys=value_va - delta, name_phys=name_phys[name],
+            entry_phys=entry_phys,
+        )
+    patches = {_STRINGS_PHYS: blob, table_phys: bytes(table)}
+    return _Built(patches, delta, expected, len(used))
+
+
+class TestRunExtensionByNameOrder:
+    """A located run is grown to the whole table on the linker's name order.
+
+    Every case here asserts the extended ``entry_count`` *and* that no name the
+    un-extended carve produced was lost or repriced, because those are the two
+    ways an extension could be a regression rather than a gain. The value gate
+    is never relaxed into a symbol: an entry it refuses is counted and left
+    unnamed, which is what the 37 per-CPU exports of the measured 6.1 image do.
+    """
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
+    def test_the_run_grows_forward_past_the_entry_that_broke_it(
+        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+    ) -> None:
+        # The break sits late, so the sweep adopts the 30 entries before it and
+        # the 9 after it are reachable only by walking forward.
+        built = _build_sorted(layout, arch, n=40, off_ram=(30,))
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 40
+        assert dict(facts.symbols) == built.expected
+        assert facts.table_start == _TABLE_PHYS
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
+    def test_the_run_grows_backward_before_the_start_the_sweep_found(
+        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+    ) -> None:
+        # The break sits early, so the sweep adopts entries 10 to 39 and the
+        # nine before it can only be recovered by walking backward -- which is
+        # the direction that matters on the measured image, where the longest
+        # run starts 1,293 entries into a 12,026-entry array.
+        built = _build_sorted(layout, arch, n=40, off_ram=(9,))
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 40
+        assert dict(facts.symbols) == built.expected
+        # Backward extension reached entry zero, so the reported start is the
+        # array's own and not the run's.
+        assert facts.table_start == _TABLE_PHYS
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_one_name_reset_is_crossed_and_is_the_gpl_boundary(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        # Entries 0-18 spell one ascending family and 20-39 another, with the
+        # break at 19 -- so the sweep adopts the *second* family and reaching
+        # the first means walking backward across a lexicographic drop. That
+        # drop is the one thing the extension is allowed to spend.
+        built = _build_sorted(
+            LAYOUT_PREL32_V3, arch, n=40, off_ram=(19,), resets_at=(20,)
+        )
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 40
+        assert dict(facts.symbols) == built.expected
+        assert facts.table_start == _TABLE_PHYS
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_second_reset_stops_the_walk(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        # Three families now: 0-18, 20-29 and 30-39. The sweep adopts 20-39,
+        # which already contains one drop of its own, so the drop the backward
+        # walk would need at entry 19 is the second and the walk stops there.
+        # Two drops is not a sorted array read across a boundary; it is a walk
+        # that has left the array.
+        built = _build_sorted(
+            LAYOUT_PREL32_V3, arch, n=40, off_ram=(19,), resets_at=(20, 30)
+        )
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 20
+        assert set(facts.symbols) == set(_sorted_names(40, resets_at=(20, 30))[20:])
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_an_unnameable_value_extends_the_extent_and_emits_nothing(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        # Two breaks, one on each side of the adopted run, so both walks have to
+        # step over an entry whose value the frame cannot express. Both are
+        # counted; neither is named, and neither may be published under a
+        # guessed address.
+        built = _build_sorted(
+            LAYOUT_PREL32_V3, arch, n=40, off_ram=(9, 30)
+        )
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 40
+        assert len(facts.symbols) == 38
+        assert dict(facts.symbols) == built.expected
+        names = _sorted_names(40)
+        assert {names[9], names[30]}.isdisjoint(facts.symbols)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_an_unsorted_table_is_returned_un_extended_and_not_refused(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        """The self-gate, and the whole reason it is measured and not versioned.
+
+        ``SORT(___ksymtab*+*)`` postdates 2.6.26: on Debian 5's i386 image the
+        3,326 ``__ksymtab`` entries are in essentially random order, 1,485 of
+        3,325 adjacent pairs increasing. A kernel like that must lose the
+        extension it was never entitled to and nothing else -- no refusal, no
+        shrink, no warning that reads as a failure. Gating on the run's own
+        names delivers exactly that, and needs no kernel-version boundary.
+        """
+        names = _sorted_names(40)
+        shuffled = [names[i] for i in (
+            17, 3, 29, 8, 35, 21, 0, 12, 38, 5, 26, 31, 14, 1, 23, 9, 36, 19,
+            7, 33, 2, 27, 11, 39, 16, 4, 30, 22, 6, 34, 13, 25, 18, 10, 37,
+            20, 15, 32, 24, 28,
+        )]
+        built = _build_sorted(
+            LAYOUT_PREL32_V3, arch, n=40, off_ram=(9,), names=shuffled
+        )
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        # The longest run is entries 10 to 39; nothing is added and nothing is
+        # taken away.
+        assert facts.entry_count == 30
+        assert set(facts.symbols) == set(shuffled[10:])
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_the_walk_stops_at_the_strings_blob(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        """A forward walk may not take an entry that straddles the blob.
+
+        The array runs up to ``__ksymtab_strings`` and never into it, and on
+        ``prel32_v3`` the two are not the same statement: the decoder reads only
+        the value and name offsets, the first eight bytes of a twelve-byte
+        entry, so an entry whose namespace field lies inside the blob still
+        decodes and still resolves a perfectly good name. The bound is the only
+        thing that refuses it.
+
+        The fixture puts entry 40 exactly there -- its eight readable bytes
+        below ``strings_start``, its third field above -- and truncates the
+        table at the blob so the two structures do not overlap on disk. Without
+        the bound the walk takes that entry and reports 41.
+        """
+        entry_size = _PREL32_ENTRY[LAYOUT_PREL32_V3]
+        blob_start = _STRINGS_PHYS + 1
+        straddle = blob_start - 8 - (blob_start - 8) % _SCAN_STEP
+        table_phys = straddle - 40 * entry_size
+        built = _build_sorted(
+            LAYOUT_PREL32_V3, arch, n=41, off_ram=(30,), table_phys=table_phys
+        )
+        patches = dict(built.patches)
+        patches[table_phys] = patches[table_phys][: blob_start - table_phys]
+
+        facts, refusal = _carve(tmp_path, patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.table_start == table_phys
+        assert facts.entry_count == 40
+        assert _sorted_names(41)[40] not in facts.symbols
+        assert facts.table_start + facts.entry_count * entry_size <= facts.strings_start
+
+
+class TestNameOrderPrimitives:
+    """The two pure pieces the extension is built from, tested without a dump."""
+
+    def test_an_ascending_sequence_spends_no_resets(self) -> None:
+        assert _monotone_resets(["a", "b", "c", "d"]) == 0
+
+    def test_one_drop_is_the_gpl_boundary_and_is_permitted(self) -> None:
+        assert _monotone_resets(["b", "c", "a", "d"]) == _MAX_NAME_RESETS
+
+    def test_two_drops_refuse_the_sequence_outright(self) -> None:
+        assert _monotone_resets(["b", "c", "a", "d", "b"]) is None
+
+    def test_a_repeated_name_counts_as_a_drop(self) -> None:
+        # Every export has a distinct name, so an equal pair is not the sorted
+        # array either -- and admitting it would let a run of one repeated
+        # token extend without bound.
+        assert _monotone_resets(["a", "a", "b"]) == 1
+        assert _monotone_resets(["a", "a", "b", "b"]) is None
+
+    def test_an_empty_sequence_is_refused_rather_than_called_sorted(self) -> None:
+        assert _monotone_resets([]) is None
+
+    def test_the_upper_bound_stops_a_forward_walk(self) -> None:
+        # 104 + 4 > 104, so the second entry does not fit below the bound even
+        # though it is a perfectly good entry.
+        probe: _Prober = {100: ("b", 0x10), 104: ("c", 0x20)}.get
+
+        taken = _walk_outward(
+            100, 4, "a", 0, ascending=True, probe=probe, window=(0, 104)
+        )
+
+        assert taken.count == 1
+        assert dict(taken.symbols) == {"b": 0x10}
+
+    def test_the_lower_bound_stops_a_backward_walk(self) -> None:
+        probe: _Prober = {96: ("b", 0x10), 92: ("a", 0x20)}.get
+
+        taken = _walk_outward(
+            96, 4, "c", 0, ascending=False, probe=probe, window=(96, 1000)
+        )
+
+        assert taken.count == 1
+        assert dict(taken.symbols) == {"b": 0x10}
+
+    def test_an_entry_the_prober_declines_ends_the_walk(self) -> None:
+        # A gap is not a per-CPU entry: the prober answers None for an offset
+        # that is not a table entry at all, and there is nothing past it to
+        # believe in.
+        probe: _Prober = {100: ("b", 0x10), 108: ("d", 0x20)}.get
+
+        taken = _walk_outward(
+            100, 4, "a", 0, ascending=True, probe=probe, window=(0, 1000)
+        )
+
+        assert taken.count == 1
+
+    def test_a_walk_carries_its_reset_spending_out(self) -> None:
+        probe: _Prober = {100: ("b", 0x10), 104: ("a", 0x20), 108: ("c", 0x30)}.get
+
+        taken = _walk_outward(
+            100, 4, "a2", 0, ascending=True, probe=probe, window=(0, 1000)
+        )
+
+        assert taken.count == 3
+        assert taken.resets == 1
