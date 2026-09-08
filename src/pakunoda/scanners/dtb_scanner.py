@@ -87,10 +87,14 @@ class DTBScanner(Scanner):
     def can_run(
         self, dump: MemoryDump, arch: ArchDefinition | None
     ) -> bool:
-        """DTB scanning is only useful on ARM architectures."""
-        if arch is not None and arch.name in ("x86_64", "x86_32"):
-            return False
-        return True
+        """Only where the platform's firmware leaves a device tree in RAM.
+
+        ``arch is None`` runs the scan, and that is not a fallback: this is a
+        `ScannerWave.DISCOVERY` scanner and identifying the SoC is one of the
+        things that *establishes* the architecture, so it cannot require an
+        answer from the thing it is helping to determine.
+        """
+        return arch is None or arch.boots_from_device_tree
 
     def _scan(
         self,

@@ -59,3 +59,8 @@ class X86_32Arch(ArchDefinition):
     def kernel_text_vaddr_range(self) -> tuple[int, int]:
         # Default CONFIG_VMSPLIT_3G: kernel at 0xC0000000+
         return (0xC000_0000, 0xFFFF_FFFF)
+
+    @property
+    def boots_from_device_tree(self) -> bool:
+        """ACPI, not FDT: x86 firmware leaves no device tree in memory."""
+        return False

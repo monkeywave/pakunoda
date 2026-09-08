@@ -26,6 +26,7 @@ import pytest
 
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.errors import ParseError
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
@@ -42,6 +43,40 @@ from tests.conftest import mock_dump_context as _mock_dump_context
 
 _X86_SLIDE = 0x0100_0000
 _X86_TEXT_BASE = 0xFFFF_FFFF_8100_0000
+
+
+_REJECTED_OFFSET = 0x3A0_0000
+_ACCEPTED_OFFSET = 0xC20_0000
+
+
+def _accepted_note(kernel_offset: int) -> VMCoreinfoFacts:
+    """The note `select_vmcoreinfo` accepted, carrying only its slide."""
+    return VMCoreinfoFacts(
+        osrelease="3.10.0-1062.el7.x86_64",
+        kernel_offset=kernel_offset,
+        symbols={},
+        numbers={},
+        page_size=4096,
+        cross_validated=True,
+        compared_symbols=4,
+    )
+
+
+def _rejected_note_result(kernel_offset: int) -> ScanResult:
+    """A raw vmcoreinfo scan result -- published before selection judges it.
+
+    `Pipeline._merge_vmcoreinfo` extends ``result.scan_results`` with every
+    candidate, accepted or not, so a result of this shape says nothing about
+    whether the run believes the note.
+    """
+    return ScanResult(
+        offset=0x2000,
+        scanner_name="vmcoreinfo",
+        confidence=0.95,
+        evidence=("osrelease_found",),
+        artifact_type="vmcoreinfo",
+        metadata={"kernel_offset": kernel_offset},
+    )
 
 
 def _x86_anchor(slide: int = _X86_SLIDE) -> AnchorResult:
@@ -153,21 +188,83 @@ class TestCarveSkippedWhenSlideEstablished:
 
 class TestEstablishedSlide:
     def test_nonzero_kallsyms_shift_wins(self) -> None:
-        assert Pipeline._established_kaslr_slide(0x4000, []) == 0x4000
+        assert Pipeline._established_kaslr_slide(0x4000, None) == 0x4000
 
     def test_zero_shift_falls_back_to_vmcoreinfo_kernel_offset(self) -> None:
-        note = ScanResult(
-            offset=0x2000,
-            scanner_name="vmcoreinfo",
-            confidence=0.95,
-            evidence=("osrelease_found",),
-            artifact_type="vmcoreinfo",
-            metadata={"kernel_offset": 0x8000},
+        assert (
+            Pipeline._established_kaslr_slide(0, _accepted_note(0x8000)) == 0x8000
         )
-        assert Pipeline._established_kaslr_slide(0, [note]) == 0x8000
 
     def test_zero_shift_and_no_note_is_none(self) -> None:
-        assert Pipeline._established_kaslr_slide(0, [_banner_result()]) is None
+        assert Pipeline._established_kaslr_slide(0, None) is None
+
+    def test_a_kallsyms_slide_still_wins_over_a_disagreeing_note(self) -> None:
+        """The rungs are ordered, not merged: kallsyms outranks the note.
+
+        Changing where the second rung reads from must not promote it above
+        the first, so the note here states a slide that is not the answer.
+        """
+        assert (
+            Pipeline._established_kaslr_slide(0x4000, _accepted_note(0x8000))
+            == 0x4000
+        )
+
+    def test_a_stated_zero_is_not_an_answer(self) -> None:
+        """``KERNELOFFSET=0`` is read as "this rung did not answer"."""
+        assert Pipeline._established_kaslr_slide(0, _accepted_note(0)) is None
+
+
+class TestOnlyTheAcceptedNoteEstablishesASlide:
+    """The rung reads `PipelineResult.vmcoreinfo`, never ``scan_results``.
+
+    `Pipeline._merge_vmcoreinfo` publishes every candidate note to
+    ``result.scan_results`` *before* `select_vmcoreinfo` decides which one, if
+    any, describes the running kernel; ``result.vmcoreinfo`` holds only the
+    survivor and stays None when every candidate was rejected. Reading the raw
+    list therefore adopted a number the run had already refused to believe --
+    and since the slide de-shifts every symbol, on a ``CONFIG_KALLSYMS=n`` dump
+    that is a silently misplaced symbol table with exit 0.
+    """
+
+    def test_the_accepted_note_wins_over_a_rejected_one_listed_first(self) -> None:
+        """List order decided this before; the acceptance decides it now."""
+        result = PipelineResult()
+        result.scan_results.extend(
+            [
+                _rejected_note_result(_REJECTED_OFFSET),
+                _rejected_note_result(_ACCEPTED_OFFSET),
+            ]
+        )
+        result.vmcoreinfo = _accepted_note(_ACCEPTED_OFFSET)
+
+        assert (
+            Pipeline._established_kaslr_slide(0, result.vmcoreinfo)
+            == 0xC20_0000
+        )
+
+    def test_every_note_rejected_establishes_nothing(self) -> None:
+        """``result.vmcoreinfo is None`` with candidate notes still on record."""
+        result = PipelineResult()
+        result.scan_results.append(_rejected_note_result(_REJECTED_OFFSET))
+        assert result.vmcoreinfo is None
+
+        assert Pipeline._established_kaslr_slide(0, result.vmcoreinfo) is None
+
+    def test_the_gate_does_not_open_on_a_rejected_note(self) -> None:
+        """End of the same path: the carve gate must not read a refused slide.
+
+        `_maybe_carve_hardware_anchor` asks the same predicate, so a rejected
+        note in ``scan_results`` used to close the first gate and skip the one
+        carve a note-less, kallsyms-less dump has left.
+        """
+        result = PipelineResult()
+        result.scan_results.append(_rejected_note_result(_REJECTED_OFFSET))
+        carve = MagicMock(return_value=_x86_anchor())
+        with patch("pakunoda.pipeline.carve_hardware_anchors", carve):
+            Pipeline()._maybe_carve_hardware_anchor(
+                MagicMock(), X86_64Arch(), result, {}, 0, MagicMock()
+            )
+        carve.assert_called_once()
 
 
 class TestTheAnchorIsNotARung:
@@ -189,9 +286,7 @@ class TestTheAnchorIsNotARung:
     def test_silence_stands_even_though_an_anchor_was_carved(self) -> None:
         result = PipelineResult()
         result.hardware_anchor = _x86_anchor()
-        assert (
-            Pipeline._established_kaslr_slide(0, [_banner_result()]) is None
-        )
+        assert Pipeline._established_kaslr_slide(0, None) is None
 
     def test_an_already_carved_anchor_still_blocks_a_repeat_sweep(self) -> None:
         """The idempotence the anchor rung used to provide, asked directly.

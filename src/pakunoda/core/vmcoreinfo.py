@@ -124,12 +124,27 @@ class VMCoreinfoFacts:
 
     @property
     def kimage_voffset(self) -> int | None:
-        """AArch64 kernel-image VA-to-PA delta, ``phys = va - kimage_voffset``."""
+        """AArch64 kernel-image VA-to-PA delta, ``phys = va - kimage_voffset``.
+
+        Not the path that computes the image delta. Both this and `phys_base`
+        below are arch-blind convenience readers: each names one architecture's
+        key, so a caller holding a note reads whichever one it happens to think
+        of and can read AArch64's key off an x86_64 note. The live path is
+        `core.translate.published_image_delta`, which hands the raw ``numbers``
+        map to `ArchDefinition.image_delta_from_vmcoreinfo` and lets the
+        architecture name its own key. Keep the two in step if either changes.
+        """
         return self.numbers.get("kimage_voffset")
 
     @property
     def phys_base(self) -> int | None:
-        """x86_64 physical base of the kernel text mapping."""
+        """x86_64 physical base of the kernel text mapping.
+
+        The x86_64 half of the pair described on `kimage_voffset` above, and
+        the same caution applies: this states a load base, not a delta.
+        `X86_64Arch.image_delta_from_vmcoreinfo` is what turns it into one, by
+        subtracting it from ``__START_KERNEL_map``.
+        """
         return self.numbers.get("phys_base")
 
     @property

@@ -1169,6 +1169,139 @@ class TestLinearMapIsWidthAware:
         assert arch.default_linear_map_base(va_bits=va_bits) is None
 
 
+class TestImageDeltaFromVmcoreinfo:
+    """Each architecture reads the image ``VA - PA`` delta out of its own key.
+
+    Every expectation here is written out rather than recomputed from the
+    constant under test: a test whose answer is ``X86_64_START_KERNEL_MAP -
+    phys_base`` would agree with the subtraction whichever way round it ran,
+    which is precisely the bug this guards. The x86_64 literals are the ones
+    measured on the ``CONFIG_KALLSYMS=n`` capture the delta exists for --
+    ``NUMBER(phys_base)=5305794560``.
+    """
+
+    def test_x86_64_subtracts_the_measured_phys_base_from_start_kernel_map(
+        self,
+    ) -> None:
+        arch = X86_64Arch()
+        assert (
+            arch.image_delta_from_vmcoreinfo({"phys_base": 5305794560})
+            == 0xFFFF_FFFE_43C0_0000
+        )
+
+    def test_x86_64_reads_a_zero_phys_base_as_a_stated_delta(self) -> None:
+        """A kernel loaded at its link address has a delta, not a missing one."""
+        arch = X86_64Arch()
+        assert (
+            arch.image_delta_from_vmcoreinfo({"phys_base": 0})
+            == 0xFFFF_FFFF_8000_0000
+        )
+
+    def test_x86_64_does_not_read_the_aarch64_key(self) -> None:
+        arch = X86_64Arch()
+        assert arch.image_delta_from_vmcoreinfo({"kimage_voffset": 0x1234}) is None
+
+    def test_x86_64_says_nothing_when_the_note_says_nothing(self) -> None:
+        assert X86_64Arch().image_delta_from_vmcoreinfo({}) is None
+
+    def test_aarch64_returns_kimage_voffset_verbatim(self) -> None:
+        arch = AArch64Arch()
+        assert (
+            arch.image_delta_from_vmcoreinfo({"kimage_voffset": 0xFFFF_7DFE_0000_0000})
+            == 0xFFFF_7DFE_0000_0000
+        )
+
+    def test_aarch64_does_not_read_the_x86_64_key(self) -> None:
+        arch = AArch64Arch()
+        assert arch.image_delta_from_vmcoreinfo({"phys_base": 5305794560}) is None
+
+    def test_aarch64_says_nothing_when_the_note_says_nothing(self) -> None:
+        assert AArch64Arch().image_delta_from_vmcoreinfo({}) is None
+
+    @pytest.mark.parametrize("arch", DISTINCT_ARCHS, ids=lambda a: a.name)
+    def test_an_unmodelled_architecture_declines_rather_than_guesses(
+        self, arch: ArchDefinition
+    ) -> None:
+        """Only the two architectures that publish a key may answer one."""
+        answered = arch.image_delta_from_vmcoreinfo(
+            {"phys_base": 5305794560, "kimage_voffset": 0xFFFF_7DFE_0000_0000}
+        )
+        if arch.name in {"x86_64", "aarch64"}:
+            assert answered is not None
+        else:
+            assert answered is None
+
+
+class TestImageDeltaFromPhysBase:
+    """Whether a load base determines the image delta is an architectural fact.
+
+    Same discipline as `TestImageDeltaFromVmcoreinfo`: every expectation is a
+    written-out literal, never ``X86_64_START_KERNEL_MAP - phys_base``. A test
+    that recomputed the subtraction would pass with the operands swapped, which
+    is exactly the mistake worth guarding. The measured base is the same
+    ``NUMBER(phys_base)=5305794560`` the vmcoreinfo cases use, so the two
+    readers can be checked against each other below.
+    """
+
+    #: ``0xffffffff80000000 - 5305794560``.
+    MEASURED_PHYS_BASE = 5305794560
+    MEASURED_DELTA = 0xFFFF_FFFE_43C0_0000
+
+    #: The canonical name of every `ArchDefinition` subclass, written out. The
+    #: list doubles as a count assertion: a tenth architecture must decide this
+    #: question explicitly rather than inherit a pass.
+    ALL_ARCH_NAMES = [
+        "aarch64",
+        "arm32",
+        "arm32be",
+        "mips32",
+        "mips32be",
+        "mips64",
+        "mips64be",
+        "x86_32",
+        "x86_64",
+    ]
+
+    def test_x86_64_subtracts_the_measured_base_from_start_kernel_map(self) -> None:
+        arch = X86_64Arch()
+        assert (
+            arch.image_delta_from_phys_base(self.MEASURED_PHYS_BASE)
+            == 0xFFFF_FFFE_43C0_0000
+        )
+
+    def test_x86_64_reads_a_zero_base_as_a_stated_delta(self) -> None:
+        """Loaded at the link address is a delta of the constant, not None."""
+        assert X86_64Arch().image_delta_from_phys_base(0) == 0xFFFF_FFFF_8000_0000
+
+    def test_aarch64_declines_because_kimage_voffset_is_not_derivable(self) -> None:
+        assert AArch64Arch().image_delta_from_phys_base(self.MEASURED_PHYS_BASE) is None
+        assert AArch64Arch().image_delta_from_phys_base(0) is None
+
+    def test_the_registry_holds_exactly_the_enumerated_architectures(self) -> None:
+        assert sorted(arch.name for arch in DISTINCT_ARCHS) == self.ALL_ARCH_NAMES
+
+    @pytest.mark.parametrize("name", ALL_ARCH_NAMES)
+    def test_only_x86_64_answers_a_bare_load_base(self, name: str) -> None:
+        """Every architecture but x86_64 declines rather than guesses."""
+        arch = get_arch(name)
+        assert arch is not None
+        answered = arch.image_delta_from_phys_base(self.MEASURED_PHYS_BASE)
+        if name == "x86_64":
+            assert answered == 0xFFFF_FFFE_43C0_0000
+        else:
+            assert answered is None
+
+    def test_the_note_reader_and_the_bare_reader_agree_on_x86_64(self) -> None:
+        """Pins the delegation: one subtraction serves both entry points."""
+        arch = X86_64Arch()
+        assert arch.image_delta_from_vmcoreinfo(
+            {"phys_base": self.MEASURED_PHYS_BASE}
+        ) == arch.image_delta_from_phys_base(self.MEASURED_PHYS_BASE)
+        assert arch.image_delta_from_vmcoreinfo({"phys_base": 0}) == (
+            arch.image_delta_from_phys_base(0)
+        )
+
+
 class TestArchRegistry:
     def test_get_x86_64(self) -> None:
         arch = get_arch("x86_64")
@@ -1290,3 +1423,103 @@ class TestAndroidGKI:
         assert result is not None
         assert result["android_version"] == "12"
         assert "compiler" not in result
+
+
+#: Every architecture in the registry, spelled out by name and answer rather
+#: than derived from a deny-list. Written this way on purpose: a tenth
+#: architecture cannot inherit an answer by omission, because
+#: `test_every_registered_architecture_is_named_here` fails until someone adds
+#: a deliberate row for it.
+_DEVICE_TREE_EXPECTATIONS: dict[str, bool] = {
+    "x86_64": False,
+    "x86_32": False,
+    "aarch64": True,
+    "arm32": True,
+    "arm32be": True,
+    "mips32": True,
+    "mips32be": True,
+    "mips64": True,
+    "mips64be": True,
+}
+
+
+class _UndeclaredArch(ArchDefinition):
+    """An architecture that implements only what is abstract, declaring nothing.
+
+    It stands in for the tenth architecture somebody adds without thinking
+    about device trees, and so pins what the ABC hands such a subclass.
+    """
+
+    @property
+    def name(self) -> str:
+        return "undeclared"
+
+    @property
+    def pointer_size(self) -> int:
+        return 8
+
+    @property
+    def endianness(self) -> Endianness:
+        return Endianness.LITTLE
+
+    @property
+    def page_size(self) -> int:
+        return 4096
+
+    @property
+    def btf_scan_regions(self) -> tuple[ScanRegion, ...]:
+        return ()
+
+    @property
+    def kallsyms_scan_regions(self) -> tuple[ScanRegion, ...]:
+        return ()
+
+    @property
+    def kernel_text_vaddr_range(self) -> tuple[int, int]:
+        return (0xFFFF_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
+
+
+class TestBootsFromDeviceTree:
+    """`ArchDefinition.boots_from_device_tree`, the capability behind the DTB gate.
+
+    It replaced an ``arch.name in ("x86_64", "x86_32")`` deny-list inside
+    `DTBScanner.can_run`, which put architecture knowledge in a scanner instead
+    of in an `ArchDefinition` -- the thing CLAUDE.md's "architecture as data"
+    rule exists to prevent.
+    """
+
+    @pytest.mark.parametrize(
+        ("arch_name", "expected"), sorted(_DEVICE_TREE_EXPECTATIONS.items())
+    )
+    def test_each_architecture_declares_its_own_answer(
+        self, arch_name: str, expected: bool
+    ) -> None:
+        assert get_arch(arch_name).boots_from_device_tree is expected
+
+    def test_every_registered_architecture_is_named_here(self) -> None:
+        """No architecture may reach the gate without an expectation written down."""
+        assert {arch.name for arch in DISTINCT_ARCHS} == set(
+            _DEVICE_TREE_EXPECTATIONS
+        )
+
+    def test_the_base_class_default_is_true(self) -> None:
+        """Over-scanning costs a fruitless pass; under-scanning loses DRAM ranges.
+
+        An architecture nobody remembered to declare gets the scan, so the
+        failure of omission is the cheap one.
+        """
+        assert _UndeclaredArch().boots_from_device_tree is True
+
+    def test_only_x86_overrides_the_default(self) -> None:
+        """The two False answers are declared, not inherited from a sibling.
+
+        The three big-endian variants subclass their little-endian
+        counterparts, so an override placed on the wrong class would still
+        produce the right table; this pins where the overrides actually live.
+        """
+        owners = {
+            arch.name
+            for arch in DISTINCT_ARCHS
+            if "boots_from_device_tree" in type(arch).__dict__
+        }
+        assert owners == {"x86_64", "x86_32"}

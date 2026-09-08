@@ -12,6 +12,7 @@ from pakunoda.core.translate import (
     X86_64_DIRECT_MAP_LO,
     X86_64_LA57_DIRECT_MAP_HI,
     X86_64_LA57_DIRECT_MAP_LO,
+    X86_64_START_KERNEL_MAP,
 )
 
 if TYPE_CHECKING:
@@ -199,6 +200,11 @@ class X86_64Arch(ArchDefinition):
         return True
 
     @property
+    def boots_from_device_tree(self) -> bool:
+        """ACPI, not FDT: x86_64 firmware leaves no device tree in memory."""
+        return False
+
+    @property
     def required_symbol_aliases(self) -> Mapping[str, tuple[str, ...]]:
         """`swapper_pg_dir` is `init_top_pgt` here, by the kernel's own definition.
 
@@ -247,6 +253,31 @@ class X86_64Arch(ArchDefinition):
         if la57 is None:
             return None
         return _X86_64_LA57_VA_BITS if la57 else _X86_64_DEFAULT_VA_BITS
+
+    def image_delta_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
+        """x86_64 prints the image's physical base, not its delta.
+
+        ``__START_KERNEL_map`` is the link-time start of the text mapping and is
+        fixed, so ``NUMBER(phys_base)`` states the whole of what the note knows:
+        the delta is the constant minus that base. A note without the key has
+        said nothing, and None is the answer -- ``phys_base`` is zero on a
+        kernel loaded at the link address, which is a *stated* delta, not a
+        missing one.
+        """
+        phys_base = numbers.get("phys_base")
+        if phys_base is None:
+            return None
+        return self.image_delta_from_phys_base(phys_base)
+
+    def image_delta_from_phys_base(self, phys_base: int) -> int | None:
+        """``__START_KERNEL_map`` is fixed, so the base states the whole delta.
+
+        x86_64 links its text at a compile-time constant and KASLR moves only
+        where that mapping lands physically, so the delta is the constant minus
+        the load base -- exactly, at every paging width, LA57 included. The
+        reader above delegates here so the subtraction is written once.
+        """
+        return X86_64_START_KERNEL_MAP - phys_base
 
     def paging_format(
         self, *, va_bits: int | None = None, page_size: int | None = None

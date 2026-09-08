@@ -85,6 +85,7 @@ from pakunoda.recovery.ksymtab import (
     _distinct_blobs,
     _expand_blob,
     _locate_table,
+    _prel32_decoder,
     _rank_strings_blobs,
     _run_can_be_named,
     _run_containing,
@@ -735,6 +736,96 @@ class TestDeltaHandling:
         assert facts.entry_count == 10
         assert facts.va_pa_delta is None
         assert facts.table_start == _TABLE_PHYS
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    @pytest.mark.parametrize("layout", _PREL32_LAYOUTS)
+    def test_prel32_with_a_delta_names_every_export(
+        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+    ) -> None:
+        """The delta is the whole of what a PREL32 carve lacks.
+
+        The same fixture the case above locates and cannot name is named in
+        full once a delta is supplied, which is the property the vmcoreinfo
+        note now satisfies on a ``CONFIG_KALLSYMS=n`` dump.
+        """
+        built = _build(layout, arch, n=10)
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.layout == layout
+        assert dict(facts.symbols) == built.expected
+        assert len(facts.symbols) == 10
+        assert facts.va_pa_delta == built.delta
+
+    @pytest.mark.parametrize("layout", _PREL32_LAYOUTS)
+    def test_the_extent_is_the_same_with_and_without_a_delta(
+        self, tmp_path: Path, layout: str,
+    ) -> None:
+        """Supplying a delta names the table; it cannot lengthen it.
+
+        The reported ``entry_count`` is a floor either way, so a run measured
+        delta-free and the same run measured with the real delta must agree --
+        otherwise the count would silently mean two different things depending
+        on which rung produced it.
+        """
+        arch = X86_64Arch()
+        built = _build(layout, arch, n=10)
+
+        bare, _ = _carve(tmp_path, built.patches, arch, va_pa_delta=None)
+        named, _ = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert bare is not None
+        assert named is not None
+        assert bare.entry_count == named.entry_count == 10
+        assert bare.table_start == named.table_start
+
+    def test_a_flipped_delta_sign_names_nothing(self, tmp_path: Path) -> None:
+        """``VA = PA + delta``, and the other direction leaves the image.
+
+        A negated delta is exactly what a sign error produces, and every value
+        it resolves lands outside the kernel-image window, so the run cannot
+        form at all. Pinned because the sign is the one thing about the delta
+        contract that no round-trip test can catch on its own -- a fixture
+        built and read under the same wrong sign agrees with itself.
+        """
+        arch = X86_64Arch()
+        built = _build(LAYOUT_PREL32_V3, arch, n=10)
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=-built.delta)
+
+        assert facts is None
+        assert refusal is not None
+
+    def test_the_measured_centos_delta_resolves_init_task_to_its_measured_va(
+        self,
+    ) -> None:
+        """The decoder's sign, pinned to literals measured on a real capture.
+
+        ``NUMBER(phys_base)=5305794560`` gives the delta below, and ``init_task``
+        sits at physical ``0x14b214a40`` in that image; the kernel was running
+        it at ``0xffffffff8ee14a40``. All three numbers are written out, so a
+        flipped sign in `_prel32_decoder` cannot be agreed with: it resolves to
+        a negative value, nowhere near the image window.
+
+        This is asserted on the decoder rather than through `_carve` because the
+        physical address is 5.3 GiB into the capture and the fixtures here are
+        1 MiB dumps -- the arithmetic is reachable, the byte layout is not.
+        """
+        delta = 0xFFFF_FFFE_43C0_0000
+        entry_phys = 0x1_4B21_4A00
+        buf = struct.pack("<iii", 0x40, 0, 0)
+        decode = _prel32_decoder(
+            struct.Struct("<i"), buf, entry_phys, delta
+        )
+
+        decoded = decode(entry_phys)
+
+        assert decoded is not None
+        _, value_phys, value_va = decoded
+        assert value_phys == 0x1_4B21_4A40
+        assert value_va == 0xFFFF_FFFF_8EE1_4A40
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_abs64_self_derives_its_delta_with_none_supplied(

@@ -50,6 +50,13 @@ VA_BITS_CONFLICT_WARNING = (
     "wrong and every layout answer downstream depends on which"
 )
 
+# The architecture constants below live in this generic module deliberately.
+# They are the shared vocabulary of kernel VA layout, imported by name from the
+# arch definitions, `profile_probe` and the research modules alike; relocating
+# them would only move that import surface. This module itself no longer reads
+# any of them -- the last self-use went when `translate_va_to_pa` started
+# asking `ArchDefinition.image_delta_from_phys_base` for the image delta.
+
 #: Pre-4.15 x86_64 used a fixed ``PAGE_OFFSET``; post-4.15 with
 #: ``CONFIG_RANDOMIZE_MEMORY`` the base is randomised upward at 1 GiB
 #: granularity. The low bound is the pre-4.15 constant so that CentOS 7 /
@@ -75,9 +82,22 @@ AARCH64_LINEAR_MAP_LO = 0xFFFF_0000_0000_0000
 AARCH64_LINEAR_MAP_HI = 0xFFFF_7FFF_FFFF_FFFF
 
 
-def _published_va_bits(
-    arch: ArchDefinition, vmcoreinfo: object
-) -> int | None:
+def _vmcoreinfo_numbers(vmcoreinfo: object) -> Mapping[str, int] | None:
+    """The note's raw ``NUMBER()`` map, or None when there is not one to read.
+
+    Both published-fact fetchers below start here. The `getattr` keeps this
+    module from importing `VMCoreinfoFacts` -- the tests hand it bare stand-in
+    objects and the pipeline hands it the real thing -- and the `Mapping` test
+    refuses a note whose ``numbers`` is some other shape, rather than letting a
+    `.get` fail inside an architecture.
+    """
+    numbers = getattr(vmcoreinfo, "numbers", None)
+    if not isinstance(numbers, Mapping):
+        return None
+    return numbers
+
+
+def _published_va_bits(arch: ArchDefinition, vmcoreinfo: object) -> int | None:
     """Ask *arch* to read the virtual address width out of the note.
 
     Which ``NUMBER()`` key states the address width is an architectural fact --
@@ -88,10 +108,33 @@ def _published_va_bits(
     architecture with its own convention had to edit generic code, which is the
     "architecture as data" rule this package exists to keep.
     """
-    numbers = getattr(vmcoreinfo, "numbers", None)
-    if not isinstance(numbers, Mapping):
+    numbers = _vmcoreinfo_numbers(vmcoreinfo)
+    if numbers is None:
         return None
     return arch.va_bits_from_vmcoreinfo(numbers)
+
+
+def published_image_delta(arch: ArchDefinition, vmcoreinfo: object) -> int | None:
+    """Ask *arch* to read the kernel-image ``VA - PA`` delta out of the note.
+
+    The counterpart to `_published_va_bits`, and public because the pipeline
+    needs the same answer before it has a translator: the ``__ksymtab`` carve
+    is handed a delta long before a page-table walk exists to derive one.
+
+    Which ``NUMBER()`` key states the delta is architectural -- AArch64 prints
+    ``kimage_voffset``, x86_64 prints ``phys_base`` and expects the reader to
+    subtract it from ``__START_KERNEL_map`` -- so the architecture owns the
+    mapping and this module only fetches the raw numbers.
+
+    The delta this returns is a *runtime* fact. Both keys describe where the
+    kernel was actually loaded, so an address resolved through it is in the
+    runtime frame and still needs the KASLR slide taken off before it can join
+    a link-frame symbol table.
+    """
+    numbers = _vmcoreinfo_numbers(vmcoreinfo)
+    if numbers is None:
+        return None
+    return arch.image_delta_from_vmcoreinfo(numbers)
 
 
 def _reconcile_va_bits(
@@ -372,11 +415,7 @@ class VirtualTranslator:
         image_va_range: tuple[int, int] | None = None
 
         if vmcoreinfo is not None:
-            published_delta = getattr(vmcoreinfo, "kimage_voffset", None)
-            if published_delta is None:
-                phys_base = getattr(vmcoreinfo, "phys_base", None)
-                if phys_base is not None:
-                    published_delta = X86_64_START_KERNEL_MAP - phys_base
+            published_delta = published_image_delta(arch, vmcoreinfo)
             if published_delta is not None:
                 image_delta = published_delta
 
@@ -706,7 +745,19 @@ def translate_va_to_pa(
     :class:`VirtualTranslator` directly, which is arch-data-driven and models
     the vmalloc regime this signature cannot express.
 
-    Behaviour is unchanged for x86_64. For AArch64 the linear map now has the
+    The image delta is the architecture's answer, not this function's: it asks
+    ``arch.image_delta_from_phys_base``. The point is uniformity with the rest
+    of the package, and it closes a latent hazard rather than a live bug. The
+    string test this replaced compared *arch_name* against ``"x86_64"``, so a
+    caller spelling the architecture ``"amd64"`` -- a spelling `get_arch`
+    accepts, per `arch.registry` -- resolved to a full x86_64 translator and
+    was then handed no delta, silently declining every image address. Measured:
+    no in-tree caller could reach it, because both research callers pass
+    ``arch.name``, which is always the canonical spelling. Only an out-of-tree
+    caller passing a raw alias was exposed; it now translates them.
+
+    Behaviour is unchanged for a caller that already spelled the architecture
+    ``x86_64``. For AArch64 the linear map now has the
     upper bound it always should have had: an address above
     ``0xffff7fff_ffffffff`` is in the image or in vmalloc, and this signature
     carries no ``kimage_voffset`` with which to translate either, so it
@@ -730,9 +781,10 @@ def translate_va_to_pa(
 
     translator = VirtualTranslator(
         arch=arch,
-        image_delta=(
-            X86_64_START_KERNEL_MAP - phys_base if arch_name == "x86_64" else None
-        ),
+        # The architecture owns whether a load base determines a delta and how:
+        # x86_64 subtracts it from `__START_KERNEL_map`, AArch64 declines
+        # because `kimage_voffset` is not derivable from one.
+        image_delta=arch.image_delta_from_phys_base(phys_base),
         linear_map_base=page_offset_base,
         # Provenance belongs to the caller, and the callers disagree: two pass a
         # value `DirectMappingCalibrator` voted on from sampled dump pointers,

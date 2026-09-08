@@ -636,6 +636,25 @@ class ArchDefinition(ABC):
         return False
 
     @property
+    def boots_from_device_tree(self) -> bool:
+        """Whether this architecture is booted with a Flattened Device Tree.
+
+        A platform whose firmware hands the kernel an FDT leaves that blob
+        resident in RAM, which is what makes carving it worthwhile: it names
+        the SoC and states the DRAM ranges outright. x86 describes the same
+        hardware through ACPI and leaves no such blob, so a search for the FDT
+        magic there can only find a false positive.
+
+        Defaults to True, and deliberately in that direction. Over-scanning
+        costs a pass that finds nothing; under-scanning would silently deny SoC
+        and DRAM-range identification on an architecture nobody remembered to
+        declare, and every ARM64 scan-region choice downstream is built on
+        those ranges. Subclasses override to False only where the absence of a
+        device tree is the platform's own convention.
+        """
+        return True
+
+    @property
     def inapplicable_required_symbols(self) -> frozenset[str]:
         """`VOL3_REQUIRED_SYMBOLS` names that cannot exist on this architecture.
 
@@ -698,6 +717,35 @@ class ArchDefinition(ABC):
 
         None means the note said nothing about it, which leaves `paging_format`
         to apply a default and the caller to verify the resulting walk.
+        """
+        return None
+
+    def image_delta_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
+        """The kernel-image ``VA - PA`` delta the note states, or None.
+
+        Which key states it is an architectural fact: AArch64 prints
+        ``kimage_voffset`` outright, x86_64 prints ``NUMBER(phys_base)`` and
+        leaves the reader to subtract it from ``__START_KERNEL_map``. Each
+        architecture owns its own key names, so generic code hands over only
+        the raw numbers.
+        """
+        return None
+
+    def image_delta_from_phys_base(self, phys_base: int) -> int | None:
+        """The kernel-image ``VA - PA`` delta implied by a physical load base.
+
+        The counterpart to `image_delta_from_vmcoreinfo` for a caller that
+        holds the load base already and has no note to read it from. Whether a
+        load base even determines a delta is an architectural fact: x86_64
+        links its text at the fixed ``__START_KERNEL_map`` and subtracts, while
+        AArch64's ``kimage_voffset`` is not derivable from a physical base at
+        all and has to be stated. Each architecture therefore owns the
+        arithmetic and generic code hands over only the base.
+
+        None is the default and it is a decline: an architecture that has not
+        modelled this has said nothing, and a caller must leave an image
+        address untranslated rather than translate it against a fabricated
+        delta.
         """
         return None
 

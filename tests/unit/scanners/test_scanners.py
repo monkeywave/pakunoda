@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from pakunoda.arch.base import Endianness
+from pakunoda.arch.registry import get_arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.scanners.dtb_scanner import DTBScanner
@@ -191,6 +192,60 @@ class TestDTBScanner:
         scanner = DTBScanner()
         assert scanner.name == "dtb"
         assert scanner.wave == 0  # DISCOVERY
+
+    # ── the gate: `can_run` asks the architecture, not a name deny-list ──
+
+    #: Every registered architecture, spelled out by name and answer. This is
+    #: deliberately not derived from `boots_from_device_tree`, or the test
+    #: would agree with any bug the capability contains; and not derived from
+    #: a deny-list, or a tenth architecture would inherit an answer nobody
+    #: chose. `tests/unit/arch/test_arch.py` holds the twin of this table and
+    #: asserts the registry contains nothing outside it.
+    _CAN_RUN_BY_ARCH: dict[str, bool] = {
+        "x86_64": False,
+        "x86_32": False,
+        "aarch64": True,
+        "arm32": True,
+        "arm32be": True,
+        "mips32": True,
+        "mips32be": True,
+        "mips64": True,
+        "mips64be": True,
+    }
+
+    @pytest.mark.parametrize(
+        ("arch_name", "expected"), sorted(_CAN_RUN_BY_ARCH.items())
+    )
+    def test_can_run_follows_the_architecture_capability(
+        self, arch_name: str, expected: bool
+    ) -> None:
+        """x86 leaves no FDT in RAM; every other supported platform may.
+
+        `can_run` reads nothing from the dump, so an empty one is honest here
+        rather than a stub.
+        """
+        path = _write_temp(b"\x00" * 4096)
+        try:
+            with MemoryDump(path) as dump:
+                assert (
+                    DTBScanner().can_run(dump, get_arch(arch_name)) is expected
+                )
+        finally:
+            path.unlink()
+
+    def test_an_unknown_architecture_still_gets_scanned(self) -> None:
+        """``arch is None`` is the DISCOVERY case, not a fallback.
+
+        Identifying the SoC is one of the things that establishes the
+        architecture, so this scanner cannot require an answer from the thing
+        it is helping to determine.
+        """
+        path = _write_temp(b"\x00" * 4096)
+        try:
+            with MemoryDump(path) as dump:
+                assert DTBScanner().can_run(dump, None) is True
+        finally:
+            path.unlink()
 
 
 # ── banner termination evidence at a segment tail (T0.2) ─────────────

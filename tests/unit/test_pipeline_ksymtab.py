@@ -4,8 +4,10 @@
 nothing in the pipeline called them. These tests pin the four decisions the
 wiring makes: when the carve is worth its full-dump cost, what it is allowed to
 fill, what survives a carve that finds nothing, and when the module-list
-recovery rides along -- only when the carve self-derived an image delta, its
-outcome recorded whether the head was adopted or refused.
+recovery rides along -- whenever the carve ends up holding an image delta at
+all, whether the ``abs64`` layout self-derived it or a PREL32 carve echoed back
+one supplied from the vmcoreinfo note, its outcome recorded whether the head
+was adopted or refused.
 """
 
 from __future__ import annotations
@@ -14,10 +16,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
-from pakunoda.arch.registry import X86_64
+from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import KSYMTAB_SUPPLIABLE, VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.deshift import KALLSYMS_VA_BITS_KEY
+from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.pipeline import (
     KSYMTAB_ADOPTED_KEY,
@@ -28,6 +31,7 @@ from pakunoda.pipeline import (
     PipelineResult,
     _ksymtab_va_pa_delta,
     _physical_pointer_reader,
+    _usable_note_image_delta,
 )
 from pakunoda.recovery.ksymtab import (
     KSYMTAB_NO_TABLE_WARNING,
@@ -49,6 +53,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     import pytest
+
+    from pakunoda.arch.base import ArchDefinition
 
 _ARCH = X86_64
 _CONFIG = PakunodaConfig()
@@ -87,6 +93,8 @@ def _merge(
     require_suppliable: bool = False,
     scan_results: Sequence[Any] = (),
     banner_bytes: bytes | None = None,
+    vmcoreinfo: VMCoreinfoFacts | None = None,
+    arch: ArchDefinition = _ARCH,
 ) -> PipelineResult:
     """Drive `_merge_ksymtab` with the two recoveries and the cost gate patched.
 
@@ -103,6 +111,11 @@ def _merge(
     *scan_results* and *banner_bytes* are what `_banner_phys` reads to resolve
     the banner window the carve searches first; both default to "no banner
     was found", which is the state every case written before them assumed.
+    *vmcoreinfo* is the note the run merged, and the only source of an image
+    delta this early; it defaults to None, the no-BTF branch's state, so every
+    case written before it keeps its delta-free carve. *arch* is the
+    architecture the rung reasons with, and defaults to `_ARCH` (x86_64)
+    because only the note's delta keys differ by architecture.
     """
     monkeypatch.setattr(
         "pakunoda.core.constants.unsatisfied_required_symbols",
@@ -119,10 +132,11 @@ def _merge(
     result = PipelineResult(kernel_version=kernel_version)
     result.scan_results = list(scan_results)
     result.banner_bytes = banner_bytes
+    result.vmcoreinfo = vmcoreinfo
     if va_bits is not None:
         result.metadata[KALLSYMS_VA_BITS_KEY] = va_bits
     Pipeline._merge_ksymtab(
-        result, MagicMock(name="dump"), _ARCH, _CONFIG, symbols, kaslr_shift,
+        result, MagicMock(name="dump"), arch, _CONFIG, symbols, kaslr_shift,
         require_suppliable=require_suppliable,
     )
     return result
@@ -275,6 +289,48 @@ class TestModulesRideAlong:
         assert result.ksymtab is facts
         assert result.metadata[KSYMTAB_ADOPTED_KEY]["symbols"] == ["printk"]
 
+    def test_a_prel32_carve_with_a_supplied_delta_also_rides_along(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The gate is the delta, not the layout, and now two sources give one.
+
+        Before the vmcoreinfo delta reached this rung the only carve that ended
+        with one was ``abs64``'s self-derive, so the ride-along was in practice
+        an ``abs64``-only scan. A note-supplied delta puts a PREL32 carve in the
+        same position, and the ride-along must fire there too -- the list head
+        is in the kernel-image window either way and the layout says nothing
+        about whether it can be translated.
+        """
+        facts = _facts(
+            symbols={"printk": 0x1},
+            entry_count=1,
+            layout=LAYOUT_PREL32_V3,
+            va_pa_delta=0xFFFF_FFFE_43C0_0000,
+        )
+        symbols = {"init_task": 1}
+        result = _merge(
+            monkeypatch, symbols, missing=["modules"],
+            carve=lambda *a, **k: (facts, None),
+            recover=lambda *a, **k: (0xCAFE, MODULE_LIST_PROVENANCE),
+        )
+
+        assert symbols["modules"] == 0xCAFE
+        assert result.metadata[MODULES_SYMBOL_KEY]["address"] == 0xCAFE
+
+    def test_a_prel32_carve_without_a_delta_still_skips_the_recovery(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No delta, no translation, no scan -- the cost gate that still holds."""
+        facts = _facts(
+            symbols={}, entry_count=10, layout=LAYOUT_PREL32_V3, va_pa_delta=None
+        )
+        result = _merge(
+            monkeypatch, {"init_task": 1}, missing=["modules"],
+            carve=lambda *a, **k: (facts, None),
+        )
+
+        assert MODULES_SYMBOL_KEY not in result.metadata
+
     def test_the_inferred_address_width_reaches_the_recovery(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -328,6 +384,33 @@ class TestDeshiftIntoLinkFrame:
         )
 
         assert symbols["printk"] == expected
+
+    def test_the_measured_init_task_lands_on_its_system_map_address(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The whole delta path, end to end, in measured literals.
+
+        The CentOS note's ``phys_base`` resolves ``init_task`` to the runtime
+        VA below; the note's ``KERNELOFFSET`` takes it to the address
+        System.map records byte-exactly. Both are written out, so neither the
+        delta's sign nor the de-shift's direction can be agreed with by a
+        recomputation.
+        """
+        facts = _facts(
+            symbols={"init_task": 0xFFFF_FFFF_8EE1_4A40},
+            entry_count=1,
+            layout=LAYOUT_PREL32_V3,
+            va_pa_delta=0xFFFF_FFFE_43C0_0000,
+        )
+        symbols: dict[str, int] = {}
+        _merge(
+            monkeypatch, symbols, missing=["init_task"],
+            carve=lambda *a, **k: (facts, None),
+            recover=lambda *a, **k: (None, None),
+            kaslr_shift=0xC20_0000,
+        )
+
+        assert symbols["init_task"] == 0xFFFF_FFFF_82C1_4A40
 
     def test_modules_va_is_deshifted(self, monkeypatch: pytest.MonkeyPatch) -> None:
         expected = _ARCH.deshift_va(self._RUNTIME_VA, self._SHIFT)
@@ -451,10 +534,14 @@ class TestVersionHintPlumbing:
 
 
 class TestKsymtabVaPaDelta:
-    """`_ksymtab_va_pa_delta` is the single reader of the self-derived delta.
+    """`_ksymtab_va_pa_delta` is the single reader of the carve's image delta.
 
-    Two later rungs ask it the same question and read the answer differently,
-    so it is pinned directly here rather than only through those call sites.
+    Not only of a self-derived one. The ``abs64`` layout works its delta out
+    for itself, but a PREL32 carve echoes back whatever delta it was handed --
+    so since the vmcoreinfo note reaches this rung, a note-bearing PREL32 dump
+    answers here too. Two later rungs ask this the same question and read the
+    answer differently, so it is pinned directly here rather than only through
+    those call sites.
     """
 
     def test_none_when_no_ksymtab_rung_ran(self) -> None:
@@ -476,6 +563,261 @@ class TestKsymtabVaPaDelta:
             va_pa_delta=None,
         )
         assert _ksymtab_va_pa_delta(result) is None
+
+
+def _note(
+    *, kernel_offset: int, numbers: dict[str, int], osrelease: str = "3.10.0"
+) -> VMCoreinfoFacts:
+    """A merged vmcoreinfo note carrying just the fields this rung reads."""
+    return VMCoreinfoFacts(
+        osrelease=osrelease,
+        kernel_offset=kernel_offset,
+        symbols={},
+        numbers=numbers,
+        page_size=4096,
+        cross_validated=True,
+        compared_symbols=0,
+    )
+
+
+class TestUsableNoteImageDelta:
+    """`_usable_note_image_delta` decides, alone, whether the delta may be used.
+
+    The withholding test is a conjunction of three independent conditions, and
+    the class below can only reach it through the whole rung. Each conjunct is
+    therefore pinned here against the helper directly, so that dropping any one
+    of them fails a test that names it.
+
+    Every literal is the measured CentOS capture: ``NUMBER(phys_base)``
+    ``5305794560`` (0x13c400000), ``KERNELOFFSET=0xc200000``, and the delta
+    ``0xffffffff80000000 - 5305794560 == 0xfffffffe43c00000``.
+    """
+
+    #: The delta itself is deliberately not a constant here: every assertion
+    #: below writes ``0xfffffffe43c00000`` out, so a test cannot agree with a
+    #: subtraction that ran the wrong way round.
+    _PHYS_BASE = 5305794560
+    _KERNEL_OFFSET = 0xC20_0000
+
+    @staticmethod
+    def _result(note: VMCoreinfoFacts | None) -> PipelineResult:
+        result = PipelineResult(kernel_version="3.10.0")
+        result.vmcoreinfo = note
+        return result
+
+    def test_no_note_means_no_delta(self) -> None:
+        """The no-BTF branch's state: this rung runs before any note is merged."""
+        assert _usable_note_image_delta(self._result(None), _ARCH, 0) is None
+
+    def test_a_note_without_phys_base_states_no_delta(self) -> None:
+        """x86_64 reads ``phys_base``; a note lacking it publishes no delta."""
+        note = _note(kernel_offset=self._KERNEL_OFFSET, numbers={"VA_BITS": 48})
+        assert (
+            _usable_note_image_delta(
+                self._result(note), _ARCH, self._KERNEL_OFFSET
+            )
+            is None
+        )
+
+    def test_a_note_with_nothing_to_withhold_says_nothing(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The ``image_delta is not None`` conjunct, which nothing else pins.
+
+        It cannot change the answer -- both paths return None -- so the return
+        value alone cannot tell whether it is there. What it guards is the
+        claim: without it, a note that published no delta at all trips the
+        withholding branch and announces a withholding of ``None``, which
+        `logging` then fails to render against ``%#x`` (measured: "--- Logging
+        error --- ... TypeError" on stderr, the record dropped). A reader
+        chasing a missing symbol table would be told the delta was refused
+        when in truth there never was one.
+        """
+        note = _note(kernel_offset=self._KERNEL_OFFSET, numbers={"VA_BITS": 48})
+        with caplog.at_level("DEBUG", logger="pakunoda.pipeline"):
+            assert _usable_note_image_delta(self._result(note), _ARCH, 0) is None
+        assert not [r for r in caplog.records if "withholding" in r.msg]
+
+    def test_an_established_slide_lets_the_delta_through(self) -> None:
+        note = _note(
+            kernel_offset=self._KERNEL_OFFSET,
+            numbers={"phys_base": self._PHYS_BASE},
+        )
+        assert (
+            _usable_note_image_delta(
+                self._result(note), _ARCH, self._KERNEL_OFFSET
+            )
+            == 0xFFFF_FFFE_43C0_0000
+        )
+
+    def test_a_slid_note_is_withheld_when_no_slide_was_established(self) -> None:
+        """The safety case: a stated slide with nothing in hand to undo it.
+
+        `deshift_symbols` is the identity at a zero slide, so handing the delta
+        over here would name 2,136 runtime-frame addresses in a link-frame
+        table, each wrong by exactly ``KERNELOFFSET`` -- with no kallsyms left
+        on this dump to contradict them.
+        """
+        note = _note(
+            kernel_offset=self._KERNEL_OFFSET,
+            numbers={"phys_base": self._PHYS_BASE},
+        )
+        assert _usable_note_image_delta(self._result(note), _ARCH, 0) is None
+
+    def test_a_negative_slide_is_also_no_slide(self) -> None:
+        """``<= 0`` mirrors `deshift_va`, which is the identity below zero too.
+
+        A negative shift counts as "established" by
+        `Pipeline._established_kaslr_slide`'s truthiness test, but the de-shift
+        it would reach does nothing -- so the delta must still be withheld.
+        """
+        note = _note(
+            kernel_offset=self._KERNEL_OFFSET,
+            numbers={"phys_base": self._PHYS_BASE},
+        )
+        assert (
+            _usable_note_image_delta(self._result(note), _ARCH, -0xC20_0000)
+            is None
+        )
+
+    def test_a_kaslr_disabled_kernel_still_gets_its_delta(self) -> None:
+        """``KERNELOFFSET=0`` is a stated zero, not a missing slide.
+
+        With no relocation the runtime frame *is* the link frame, so nothing
+        needs de-shifting and withholding would cost the carve its names.
+        """
+        note = _note(
+            kernel_offset=0, numbers={"phys_base": self._PHYS_BASE}
+        )
+        assert (
+            _usable_note_image_delta(self._result(note), _ARCH, 0)
+            == 0xFFFF_FFFE_43C0_0000
+        )
+
+
+class TestVmcoreinfoImageDelta:
+    """The note's image delta reaches the carve -- and only in the right frame.
+
+    On a ``CONFIG_KALLSYMS=n`` dump the note is the only source of a VA/PA
+    delta at this rung: ``init_task``'s self-referential `list_head` is carved
+    later, and only the ``abs64`` layout self-derives. Without it a PREL32
+    carve locates the export table and names nothing.
+
+    Every literal here was measured on the CentOS capture the change exists
+    for: ``NUMBER(phys_base)=5305794560``, ``KERNELOFFSET=0xc200000``, and
+    ``init_task`` at runtime ``0xffffffff8ee14a40`` against System.map's
+    ``0xffffffff82c14a40``.
+    """
+
+    _PHYS_BASE = 5305794560
+    _DELTA = 0xFFFF_FFFE_43C0_0000
+    _KERNEL_OFFSET = 0xC20_0000
+
+    def test_the_notes_phys_base_becomes_the_carves_delta(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen, carve = TestVersionHintPlumbing._capturing_carve()
+
+        _merge(
+            monkeypatch, {}, missing=["printk"], carve=carve,
+            kaslr_shift=self._KERNEL_OFFSET,
+            vmcoreinfo=_note(
+                kernel_offset=self._KERNEL_OFFSET,
+                numbers={"phys_base": self._PHYS_BASE},
+            ),
+        )
+
+        assert seen["va_pa_delta"] == self._DELTA
+
+    def test_no_note_leaves_the_carve_delta_free(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The no-BTF branch's state: it reaches this rung before any note."""
+        seen, carve = TestVersionHintPlumbing._capturing_carve()
+
+        _merge(monkeypatch, {}, missing=["printk"], carve=carve, vmcoreinfo=None)
+
+        assert seen["va_pa_delta"] is None
+
+    def test_a_note_without_phys_base_states_no_delta(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen, carve = TestVersionHintPlumbing._capturing_carve()
+
+        _merge(
+            monkeypatch, {}, missing=["printk"], carve=carve,
+            kaslr_shift=self._KERNEL_OFFSET,
+            vmcoreinfo=_note(
+                kernel_offset=self._KERNEL_OFFSET, numbers={"VA_BITS": 48}
+            ),
+        )
+
+        assert seen["va_pa_delta"] is None
+
+    def test_an_aarch64_note_supplies_kimage_voffset(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The key is the architecture's to name, and arm64 names another one."""
+        seen, carve = TestVersionHintPlumbing._capturing_carve()
+
+        _merge(
+            monkeypatch, {}, missing=["printk"], carve=carve, arch=AARCH64,
+            kaslr_shift=0x1_0000_0000, kernel_version="6.1.0",
+            vmcoreinfo=_note(
+                kernel_offset=0x1_0000_0000,
+                numbers={"kimage_voffset": 0xFFFF_7FFE_3440_0000},
+                osrelease="6.1.0",
+            ),
+        )
+
+        assert seen["va_pa_delta"] == 0xFFFF_7FFE_3440_0000
+
+    def test_a_slid_note_is_withheld_when_no_slide_was_established(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The frame-coupling guard, and the reason the guard exists.
+
+        ``phys_base`` states where the kernel was *loaded*, so the delta names
+        runtime VAs. `deshift_symbols` is the identity at a zero slide, so
+        handing the delta over here would adopt 2,136 addresses each wrong by
+        exactly ``KERNELOFFSET`` -- and on the dump this matters for there is
+        no kallsyms left to contradict them. The note says the kernel moved;
+        with nothing to move it back, the delta is refused.
+        """
+        seen, carve = TestVersionHintPlumbing._capturing_carve()
+
+        _merge(
+            monkeypatch, {}, missing=["printk"], carve=carve,
+            kaslr_shift=0,
+            vmcoreinfo=_note(
+                kernel_offset=self._KERNEL_OFFSET,
+                numbers={"phys_base": self._PHYS_BASE},
+            ),
+        )
+
+        assert seen["va_pa_delta"] is None
+
+    def test_a_kaslr_disabled_kernel_still_gets_its_delta(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``KERNELOFFSET=0`` is not a missing slide: it is a stated zero.
+
+        With no relocation the runtime frame *is* the link frame, so nothing
+        needs de-shifting and withholding the delta would cost the carve its
+        names for no reason. The guard therefore tests the note's offset, not
+        the slide alone.
+        """
+        seen, carve = TestVersionHintPlumbing._capturing_carve()
+
+        _merge(
+            monkeypatch, {}, missing=["printk"], carve=carve,
+            kaslr_shift=0,
+            vmcoreinfo=_note(
+                kernel_offset=0, numbers={"phys_base": self._PHYS_BASE}
+            ),
+        )
+
+        assert seen["va_pa_delta"] == self._DELTA
 
 
 class TestBtfBranchReachability:

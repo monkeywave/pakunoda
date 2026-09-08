@@ -786,6 +786,8 @@ def _validate_isf_structure(
                 f"({banner_deficit}) — needed for Vol3 banner matching"
             )
 
+    _check_banner_address(symbols, result)
+
     # Check for at least one DTB symbol
     if not set(DTB_SYMBOLS).intersection(symbols):
         result.warnings.append(
@@ -796,6 +798,63 @@ def _validate_isf_structure(
     _report_symbol_invariants(symbols, user_types, result)
 
     return result
+
+
+def _check_banner_address(symbols: Mapping[str, Any], result: ValidationResult) -> None:
+    """Record an error when a present ``linux_banner`` carries no usable address.
+
+    An error rather than a warning, unlike every other symbol finding above,
+    because this one is not a quality judgement: Volatility 3's aarch64
+    automagic derives the address width straight from this number --
+    ``va_bits = (address ^ (2**64 - 1)).bit_length() + 1`` -- so an address of
+    zero asks it to build a 65-bit translation layer and the profile never
+    loads. A document that states an address no kernel could have put a symbol
+    at contradicts itself, which is a well-formedness question and so belongs
+    here rather than in a contract gate.
+
+    Measured before this existed: a profile whose ``linux_banner`` had
+    ``"address": 0`` came back ``is_valid=True`` with no error and no warning,
+    because `CRITICAL_SYMBOLS` only asks whether the *name* is present and the
+    banner check beside it only reads ``constant_data``.
+    `pipeline.assess_vol3_loadability` did not cover it either -- the stacker
+    contract asks for the name and the ``constant_data``, and a zero satisfies
+    both -- so a profile Volatility can never load was reported loadable.
+
+    An *absent* ``linux_banner`` is deliberately not an error here. Measured on
+    the same corpus profile: deleting the symbol breaks the stacker gate, so
+    `Vol3Loadability.loadable` is already False and the CLI already exits 3.
+    Adding a second, redundant verdict for it would also reclassify every
+    minimal synthetic profile in the suite -- 16 tests, five files, most of
+    them asserting things about schema conformance or dangling types that have
+    nothing to do with the banner. The absence keeps its existing
+    `CRITICAL_SYMBOLS` warning.
+
+    Only ``linux_banner`` is checked this way, and deliberately so. It is the
+    one symbol whose *value* Volatility reads before it has a translation
+    layer to sanity-check it against; every other address in the profile is
+    judged by `core.symbol_invariants`, which reports and never invalidates.
+
+    "Usable" is three refusals, and each is the same aarch64 formula failing.
+    A JSON boolean has to be named separately because `bool` is a subclass of
+    `int` in Python, so ``True`` satisfies `isinstance` and is not ``0`` --
+    measured: ``{"address": true}`` passed this check unchanged, and the
+    schema's ``"number"`` type only catches it on the `check_schema` path,
+    which callers can and do turn off. A *negative* address fails the formula
+    identically: ``(-1) ^ (2**64 - 1)`` has a 64-bit magnitude, so it asks for
+    the same impossible 65-bit layer that zero does, and the vendored schema
+    puts no ``minimum`` on the field to stop it.
+    """
+    entry = symbols.get("linux_banner")
+    if entry is None:
+        return
+
+    address = entry.get("address") if isinstance(entry, dict) else None
+    if not isinstance(address, int) or isinstance(address, bool) or address <= 0:
+        result.errors.append(
+            f"linux_banner has no usable address ({address!r}) — Vol3 derives "
+            f"aarch64 VA_BITS from it and cannot load a profile without one"
+        )
+        result.is_valid = False
 
 
 #: How the ISF spells the struct whose size sets the ksymtab stride. The

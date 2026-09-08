@@ -78,6 +78,7 @@ from pakunoda.core.symbol_invariants import (
     omit_anomalous_symbols,
 )
 from pakunoda.core.symbol_merge import adopt_gap_symbols
+from pakunoda.core.translate import published_image_delta
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.vmcoreinfo import (
     VMCoreinfoFacts,
@@ -935,13 +936,22 @@ def _attempt_modules_symbol(
 ) -> None:
     """Recover the ``modules`` head from a carved image delta, and record the outcome.
 
-    Reached only when `carve_ksymtab` self-derived a VA/PA delta (the abs64
-    case): the head sits in the kernel-image window that delta can translate,
-    while the ring's ``struct module`` nodes live in vmalloc, which no delta
-    reaches -- so ``va_to_phys`` answers None there and the walk-less branch
-    refuses honestly rather than guessing. The outcome is recorded whether the
-    head was adopted or refused; a refusal is a distinct recorded state, like
-    System.map's, and never bears on the ksymtab carve that reached here.
+    Reached whenever the ksymtab rung ended up holding a VA/PA delta, from
+    either of its two sources: the ``abs64`` self-derive, and -- since the
+    vmcoreinfo note reaches that rung -- a PREL32 carve on a dump whose note
+    published ``phys_base`` or ``kimage_voffset``. The head sits in the
+    kernel-image window that delta can translate, while the ring's ``struct
+    module`` nodes live in vmalloc, which no delta reaches -- so ``va_to_phys``
+    answers None there and the walk-less branch refuses honestly rather than
+    guessing. The outcome is recorded whether the head was adopted or refused;
+    a refusal is a distinct recorded state, like System.map's, and never bears
+    on the ksymtab carve that reached here.
+
+    The recovery is a whole-dump pointer-aligned sweep, so widening the gate
+    widened the population that pays for it: a PREL32 dump with a note now
+    spends that sweep where it previously spent nothing. It is still reached
+    only through `_merge_ksymtab`'s own cost gate, which has already committed
+    to a full-dump carve by the time it gets here.
 
     `recover_modules_symbol` returns a runtime VA and documents that the single
     caller de-shifts it once, alongside every other recovered symbol; that
@@ -971,18 +981,77 @@ def _attempt_modules_symbol(
 
 
 def _ksymtab_va_pa_delta(result: PipelineResult) -> int | None:
-    """The image VA/PA delta the ``__ksymtab`` rung self-derived, or None.
+    """The image VA/PA delta the ``__ksymtab`` rung came away with, or None.
 
-    The ``abs64`` (< 4.19) ksymtab layout is the one delta that can exist on the
-    no-BTF branch before the page-table tier runs, so every later rung that needs
-    a delta reads it from here. Named once because two rungs ask the same
-    question and a duplicated conditional is a place for the two to drift apart.
+    Two sources put a delta here. The ``abs64`` (< 4.19) layout self-derives
+    one, and a PREL32 carve echoes back whatever delta it was handed -- which
+    since the vmcoreinfo note reached this rung means a note-bearing dump has
+    one too. Either way it is the only delta available before the page-table
+    tier runs, so every later rung that needs one reads it from here. Named
+    once because two rungs ask the same question and a duplicated conditional
+    is a place for the two to drift apart.
     The two read it differently -- `Pipeline._merge_tracepoints` treats None as a
     precondition failure and skips, `Pipeline._carve_bug_table` passes None
     straight through as a legitimate input -- so this answers the question
     without deciding what the answer means.
     """
     return result.ksymtab.va_pa_delta if result.ksymtab is not None else None
+
+
+def _usable_note_image_delta(
+    result: PipelineResult, arch: ArchDefinition, kaslr_shift: int
+) -> int | None:
+    """The vmcoreinfo note's image VA/PA delta, or None when it is unsafe here.
+
+    The note is the only source of an image delta at the ``__ksymtab`` rung on
+    a PREL32 kernel -- the ``abs64`` (< 4.19) layout self-derives one, the
+    PREL32 layouts cannot, and `init_task`'s self-referential `list_head` is
+    not carved until a later rung. Without a delta the carve locates the export
+    table and names nothing, so the default answer is "use it" and this
+    function exists to name the one case where the answer is no.
+
+    That case is a *frame* mismatch. The delta names runtime VAs, because
+    ``phys_base`` and ``kimage_voffset`` state where the kernel was actually
+    loaded, while the symbol table it feeds is kept in the link frame.
+    `ArchDefinition.deshift_symbols` reconciles the two, but it is the identity
+    when no slide was established -- so supplying the delta without one would
+    adopt every carved address off by exactly the slide, and on a
+    ``CONFIG_KALLSYMS=n`` dump nothing downstream holds the oracle to catch it.
+    Measured on the CentOS capture this exists for: 2,136 addresses, each wrong
+    by ``KERNELOFFSET`` = 0xc200000.
+
+    All three conditions carry weight, and each is asked as its own early
+    return so that dropping one is visible in the return value rather than
+    only in a log line. A note that published no delta has nothing to
+    withhold, and asking that first is what makes ``image_delta`` provably
+    non-None at the ``%#x`` below -- inline in a conjunction the formatting
+    hazard is real and silent, because `logging.Handler.handleError` swallows
+    the ``TypeError`` onto stderr. A *falsy* ``KERNELOFFSET`` is not a missing
+    slide but a stated zero -- a KASLR-disabled kernel whose runtime frame *is*
+    its link frame -- so the delta is safe there and the test is on the note's
+    own offset, not on the slide alone. And the slide test is ``<= 0`` because
+    it mirrors `ArchDefinition.deshift_va`'s own identity condition, which is
+    the predicate that actually decides whether any de-shifting happens;
+    `Pipeline._established_kaslr_slide` asks a different question (truthiness)
+    for a different purpose, and a negative slide counted as established there
+    would still reach a de-shift that does nothing and publish runtime-frame
+    addresses.
+    """
+    note = result.vmcoreinfo
+    if note is None:
+        return None
+    image_delta = published_image_delta(arch, note)
+    if image_delta is None:
+        return None
+    if note.kernel_offset and kaslr_shift <= 0:
+        logger.debug(
+            "__ksymtab: withholding the note's image delta %#x -- it "
+            "names runtime VAs and no KASLR slide is established to "
+            "de-shift them",
+            image_delta,
+        )
+        return None
+    return image_delta
 
 
 def _hardware_anchor_text_base(
@@ -2190,10 +2259,37 @@ class Pipeline:
                     deadline=clock,
                 )
 
+                # Step 5.4b': adopt the note's slide when kallsyms had none.
+                #
+                # `kaslr_shift` is this branch's statement of which frame the
+                # run is reasoning in, and until here only the kallsyms
+                # de-shift could set it. Under `CONFIG_KALLSYMS=n` it therefore
+                # stays zero while `_merge_vmcoreinfo` has just filled
+                # `symbols` with link-frame addresses -- `select_vmcoreinfo`
+                # subtracts the note's `KERNELOFFSET` from everything it
+                # adopts. Every candidate carved from memory content below is a
+                # runtime VA de-shifted by `kaslr_shift`, so a zero slide
+                # leaves the two halves one KASLR slide apart and they collide
+                # wherever they are compared: the R25 `_stext` bound reads a
+                # correct `init_task` as 194 MiB further from `_stext` than it
+                # is and rejects the only right answer in the dump.
+                #
+                # `_established_kaslr_slide` returns the kallsyms slide
+                # unchanged whenever there is one and never answers with zero,
+                # so this speaks only for the dump that has no other source.
+                established_slide = self._established_kaslr_slide(
+                    kaslr_shift, result.vmcoreinfo
+                )
+                if established_slide is not None:
+                    kaslr_shift = established_slide
+
                 # Step 5.4c (Ladder C on the BTF branch): the profile-free
                 # hardware anchor. Placed after the note, not before it, so the
-                # first cost gate can see a `KERNELOFFSET` this step just
-                # merged and decline on it.
+                # first cost gate declines on a `KERNELOFFSET` the note just
+                # supplied. It sees that offset as `kaslr_shift` rather than as
+                # a note: step 5.4b' above has already folded it in, and
+                # `_established_kaslr_slide` answers from `kaslr_shift` before
+                # it ever looks at the note.
                 #
                 # BTF describes types; it says nothing about where the kernel
                 # was loaded. A kernel with `CONFIG_DEBUG_INFO_BTF=y` and
@@ -2597,7 +2693,24 @@ class Pipeline:
                     va_bits=inferred_va_bits(result.metadata),
                     kernel_version=result.kernel_version or None,
                 )
-                symbols["linux_banner"] = banner_va
+                # Only a real VA is stored. `compute_banner_va` returns 0 when
+                # it finds no kernel-image copy, and a stored 0 is worse than
+                # no entry at all: `adopt_gap_symbols` keys on name presence,
+                # so the zero shadows the /boot/System.map tier below -- which
+                # does carry `linux_banner` -- and the layout-anomaly gate
+                # (`_check_and_omit_layout_anomalies`) then deletes the zero
+                # anyway, leaving the profile with neither. Measured: with
+                # `{"linux_banner": 0}` in hand, `adopt_gap_symbols` adopts
+                # nothing and `unsatisfied_required_symbols` reports the name
+                # as satisfied.
+                if banner_va:
+                    symbols["linux_banner"] = banner_va
+                else:
+                    logger.debug(
+                        "Not storing linux_banner: no kernel-image copy of the "
+                        "banner was located, and a zero would shadow the "
+                        "later gap-filling tiers"
+                    )
 
             # Step 5.8b: publish the kallsyms tables the scan located. Placed
             # after the banner synthesis above and not before it, because the
@@ -3247,16 +3360,22 @@ class Pipeline:
         branch. Confined to the no-BTF branch the rung was therefore absent
         from the one regime that has nothing else left.
 
-        `va_pa_delta` is passed as None because no image delta exists yet at
-        this point in the branch. The ``abs64`` (< 4.19) layout self-derives its
-        delta and returns named symbols; the PREL32 layouts locate the table but
-        cannot name it without a delta, so they report its existence and extent
-        and name nothing -- the naming completes later when the page-table tier
-        supplies a delta. The modules-symbol recovery is attempted only when the
-        carve yielded a delta (the ``abs64`` case), and its outcome is recorded
-        whether adopted or refused: ``struct module`` lives in vmalloc, so the
-        walk-less branch usually refuses, which is a recorded state, not a
-        failure.
+        `va_pa_delta` comes from the vmcoreinfo note when the run has merged
+        one, and is None otherwise. That is the only image delta in existence
+        this early: the ``abs64`` (< 4.19) layout self-derives its own, but the
+        PREL32 layouts cannot, and `init_task`'s self-referential `list_head` --
+        the other source of a delta -- is not carved until a later rung. Without
+        a delta the PREL32 layouts locate the table and name nothing, reporting
+        only its existence and extent. The no-BTF branch reaches this rung
+        before any vmcoreinfo scan, so `result.vmcoreinfo` is None there and it
+        keeps exactly the delta-free behaviour it always had.
+
+        Whether the note's delta may be used at all is a question of its own,
+        asked and reasoned about in `_usable_note_image_delta`. The
+        modules-symbol recovery is attempted whenever the carve ended up with a
+        delta, and its outcome is recorded whether adopted or refused: ``struct
+        module`` lives in vmalloc, so the walk-less branch usually refuses,
+        which is a recorded state, not a failure.
         """
         from pakunoda.core.constants import (
             KSYMTAB_SUPPLIABLE,
@@ -3282,10 +3401,13 @@ class Pipeline:
         # would cost the two narrow tiers and then be corrected by the
         # whole-image one, so this is a speed input, not an evidence one.
         banner_phys = _banner_phys(result)
+
+        image_delta = _usable_note_image_delta(result, arch, kaslr_shift)
+
         t0 = time.monotonic()
         try:
             facts, reason = carve_ksymtab(
-                dump, arch, config, va_pa_delta=None,
+                dump, arch, config, va_pa_delta=image_delta,
                 va_bits=inferred_va_bits(result.metadata),
                 version_hint=result.kernel_version or None,
                 banner_phys_hints=() if banner_phys is None else (banner_phys,),
@@ -3318,8 +3440,10 @@ class Pipeline:
             "symbols": sorted(adopted),
         }
 
-        # Only the abs64 self-derive gives a delta able to translate the head,
-        # which sits in the kernel-image window. A modules refusal is recorded
+        # A delta is what translates the list head, which sits in the
+        # kernel-image window. Two sources now supply one -- the ``abs64``
+        # self-derive and the vmcoreinfo note above -- so this fires on PREL32
+        # dumps too whenever a note was merged. A modules refusal is recorded
         # in its own key and never bears on the ksymtab success above.
         if facts.va_pa_delta is not None:
             _attempt_modules_symbol(
@@ -3621,7 +3745,7 @@ class Pipeline:
 
         if result.hardware_anchor is not None:
             return
-        established = self._established_kaslr_slide(kaslr_shift, result.scan_results)
+        established = self._established_kaslr_slide(kaslr_shift, result.vmcoreinfo)
         if established is not None:
             return
         if not unsatisfied_required_symbols(
@@ -3634,7 +3758,7 @@ class Pipeline:
     @staticmethod
     def _established_kaslr_slide(
         kaslr_shift: int,
-        scan_results: list[ScanResult],
+        note: VMCoreinfoFacts | None,
     ) -> int | None:
         """The KASLR slide this run already holds, or None if no source has one.
 
@@ -3644,9 +3768,21 @@ class Pipeline:
         answer" and the next one is asked.
 
         The kallsyms de-shift is the primary source. A vmcoreinfo note's
-        ``KERNELOFFSET`` (``kernel_offset``) is the second rung, read straight
-        off the scan result because the note is not merged on the no-BTF branch
-        until the vmcoreinfo-types leg runs.
+        ``KERNELOFFSET`` (``kernel_offset``) is the second rung, and *note* is
+        the note `select_vmcoreinfo` accepted -- `PipelineResult.vmcoreinfo` --
+        never a raw scan result. `Pipeline._merge_vmcoreinfo` publishes *every*
+        candidate note to ``result.scan_results`` before selection runs, so a
+        note rejected for describing a different kernel, for disagreeing with
+        kallsyms about its own displacement, or for stating a ``KERNELOFFSET``
+        its symbols contradict is sitting in that list with its offset intact.
+        Reading the list took the first entry that carried one, which on a
+        two-note dump is a coin toss and on a dump whose only note was rejected
+        is a number the run had just decided not to believe. The slide is
+        adopted as the run's own frame and then de-shifts every symbol, so on a
+        ``CONFIG_KALLSYMS=n`` dump -- where nothing downstream holds an oracle
+        -- that is a whole symbol table uniformly misplaced with exit 0.
+        Sourcing the rung from the accepted note is what makes "this run
+        believes the note" and "this run uses the note's slide" one decision.
 
         **The hardware anchor is deliberately not a third rung.** It was wired
         in as one on the reasoning that under ``CONFIG_KALLSYMS=n`` with no
@@ -3672,11 +3808,8 @@ class Pipeline:
         """
         if kaslr_shift:
             return kaslr_shift
-        for sr in scan_results:
-            if sr.scanner_name == "vmcoreinfo":
-                offset = sr.metadata.get("kernel_offset")
-                if isinstance(offset, int) and offset:
-                    return offset
+        if note is not None and note.kernel_offset:
+            return note.kernel_offset
         return None
 
 

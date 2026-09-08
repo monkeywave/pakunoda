@@ -444,6 +444,23 @@ class AArch64Arch(ArchDefinition):
         """AArch64 states the width outright as ``NUMBER(VA_BITS)``."""
         return numbers.get("VA_BITS")
 
+    def image_delta_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
+        """AArch64 states the delta outright as ``NUMBER(kimage_voffset)``."""
+        return numbers.get("kimage_voffset")
+
+    def image_delta_from_phys_base(self, phys_base: int) -> int | None:
+        """A load base does not determine ``kimage_voffset`` on AArch64.
+
+        There is no fixed link address to subtract from. The image's virtual
+        base is ``KIMAGE_VADDR`` plus a KASLR offset drawn at boot, so the
+        delta depends on a randomised quantity a physical base says nothing
+        about -- unlike x86_64, where ``__START_KERNEL_map`` is a compile-time
+        constant and KASLR moves only the physical side. The delta therefore
+        has to be *stated*, by the vmcoreinfo reader above or by the kimage
+        search in this module, and this declines rather than manufacture one.
+        """
+        return None
+
     def paging_format(
         self, *, va_bits: int | None = None, page_size: int | None = None
     ) -> PagingFormat | None:

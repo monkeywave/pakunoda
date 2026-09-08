@@ -20,7 +20,9 @@ from pakunoda.core.translate import (
     X86_64_START_KERNEL_MAP,
     MapRegime,
     VirtualTranslator,
+    _published_va_bits,
     banner_image_delta,
+    published_image_delta,
     translate_va_to_pa,
 )
 from tests.conftest import ARM64_DEBIAN_12_END, ARM64_LOWEST_MODULE_ALLOCATION
@@ -334,13 +336,21 @@ class TestTaggedPointers:
 
 class TestFromVmcoreinfo:
     class _Facts:
-        """The AArch64 note's constants, verbatim from the real dump."""
+        """The AArch64 note's constants, verbatim from the real dump.
+
+        ``numbers`` carries the same raw ``NUMBER()`` map a real
+        `VMCoreinfoFacts` derives ``kimage_voffset`` from, because the image
+        delta is now read through `ArchDefinition.image_delta_from_vmcoreinfo`
+        rather than off a convenience attribute -- the same reason `_Note`
+        below carries one for the address width.
+        """
 
         kimage_voffset = ARM64_KIMAGE_VOFFSET
         phys_offset = ARM64_PHYS_OFFSET
         phys_base = None
         modules_range = (0xFFFF_8000_0000_0000, 0xFFFF_8000_0800_0000)
         vmalloc_range = (0xFFFF_8000_0800_0000, 0xFFFF_FBFF_F000_0000)
+        numbers = {"kimage_voffset": ARM64_KIMAGE_VOFFSET}
 
     def test_published_constants_beat_inferred_ones(self) -> None:
         translator = VirtualTranslator.for_dump(
@@ -354,14 +364,92 @@ class TestFromVmcoreinfo:
         assert translator.translate(ARM64_INIT_TASK_VA) == ARM64_INIT_TASK_PHYS
 
     def test_x86_64_phys_base_becomes_the_image_delta(self) -> None:
+        """The expectation is the hand-written result, not the recipe.
+
+        ``__START_KERNEL_map - phys_base`` is the body of
+        `X86_64Arch.image_delta_from_vmcoreinfo`, so writing it out here would
+        re-derive the answer from the code under test and follow any
+        redefinition of `X86_64_START_KERNEL_MAP` without complaint.
+        ``0xffffffff80000000 - 0x100000000`` is the literal below.
+        """
+
         class Facts:
             kimage_voffset = None
             phys_base = 0x1_0000_0000
             phys_offset = None
             vmalloc_range = None
+            numbers = {"phys_base": 0x1_0000_0000}
 
         translator = VirtualTranslator.for_dump(X86_64, vmcoreinfo=Facts())
-        assert translator.image_delta == X86_64_START_KERNEL_MAP - 0x1_0000_0000
+        assert translator.image_delta == 0xFFFF_FFFE_8000_0000
+
+    def test_a_note_without_a_numbers_map_states_no_delta(self) -> None:
+        """The fetcher reads the raw ``NUMBER()`` map and nothing else.
+
+        A convenience attribute is not a substitute: `published_image_delta`
+        hands the numbers to the architecture precisely so that the key names
+        stay out of this module, so an object carrying only ``phys_base``
+        answers None rather than being read behind the architecture's back.
+        """
+
+        class NoNumbers:
+            phys_base = 5305794560
+            kimage_voffset = 0xFFFF_7DFE_0000_0000
+
+        assert published_image_delta(X86_64, NoNumbers()) is None
+        assert published_image_delta(AARCH64, NoNumbers()) is None
+
+    def test_a_note_without_a_numbers_map_states_no_width_either(self) -> None:
+        """The address-width fetcher shares the same guard, and needs it.
+
+        AArch64 answers ``numbers.get("VA_BITS")``, so reaching the
+        architecture with no map at all raises rather than returning None. The
+        two fetchers are pinned separately because one object can satisfy the
+        other: every stand-in in this class carries ``numbers`` now, and that
+        alone left this early return unexercised.
+        """
+
+        class NoNumbers:
+            va_bits = 48
+
+        assert _published_va_bits(AARCH64, NoNumbers()) is None
+        assert _published_va_bits(X86_64, NoNumbers()) is None
+
+    def test_a_published_width_is_read_off_the_numbers_map(self) -> None:
+        """The control: with a map present the architecture does answer."""
+
+        class WithNumbers:
+            numbers = {"VA_BITS": 48}
+
+        assert _published_va_bits(AARCH64, WithNumbers()) == 48
+
+    def test_a_non_mapping_numbers_attribute_is_refused(self) -> None:
+        class BadNumbers:
+            numbers = [("phys_base", 5305794560)]
+
+        assert published_image_delta(X86_64, BadNumbers()) is None
+
+    def test_an_empty_numbers_map_states_no_delta(self) -> None:
+        class Empty:
+            numbers: dict[str, int] = {}
+
+        assert published_image_delta(X86_64, Empty()) is None
+        assert published_image_delta(AARCH64, Empty()) is None
+
+    def test_the_measured_centos_note_yields_its_measured_delta(self) -> None:
+        """The same path, pinned to a literal measured on a real capture.
+
+        ``phys_base`` 5305794560 was read out of the vmcoreinfo note of the
+        ``CONFIG_KALLSYMS=n`` dump this delta exists for, and the answer below
+        is written out rather than recomputed -- an expectation derived from
+        the subtraction under test would agree with a flipped sign.
+        """
+
+        class Facts:
+            numbers = {"phys_base": 5305794560}
+
+        translator = VirtualTranslator.for_dump(X86_64, vmcoreinfo=Facts())
+        assert translator.image_delta == 0xFFFF_FFFE_43C0_0000
 
     def test_inferred_values_are_used_when_nothing_is_published(self) -> None:
         translator = VirtualTranslator.for_dump(
@@ -1137,6 +1225,49 @@ class TestLegacyWrapper:
 
     def test_an_unknown_architecture_declines(self) -> None:
         assert translate_va_to_pa(0xFFFF_0000, 0xFFFF_0000, "vax") is None
+
+    def test_an_architecture_with_no_linear_map_returns_early(self) -> None:
+        """MIPS32 models no linear map, so this signature cannot answer at all.
+
+        `page_offset_base` would have nothing to be the base of, and the guard
+        fires before any translator is built. Unchanged by the image-delta
+        rework, and here so that a regression in the guard shows up as a
+        failure rather than as a plausible number.
+        """
+        assert translate_va_to_pa(0x8000_1000, 0x8000_0000, "mips32") is None
+        assert translate_va_to_pa(0x8000_1000, 0x8000_0000, "mips32", 0x1000) is None
+
+    @pytest.mark.parametrize(
+        ("va", "expected"),
+        [
+            (POB + 0x1000, 0x1000),
+            (0xFFFF_FFFF_8100_0000, 0x0100_0000 + PHYS_BASE),
+            (0x0000_0000_0040_0000, None),
+        ],
+    )
+    def test_the_amd64_spelling_translates_identically_to_x86_64(
+        self, va: int, expected: int | None
+    ) -> None:
+        """`get_arch` accepts both spellings, so both must translate the same.
+
+        This failed before the image delta became the architecture's answer.
+        The old body tested ``arch_name == "x86_64"`` literally, so an
+        ``"amd64"`` caller got a full x86_64 translator with no image delta and
+        silently declined every kernel-image address -- the second case below,
+        which returned None.
+        """
+        assert translate_va_to_pa(va, self.POB, "amd64", self.PHYS_BASE) == expected
+        assert translate_va_to_pa(va, self.POB, "amd64", self.PHYS_BASE) == (
+            translate_va_to_pa(va, self.POB, "x86_64", self.PHYS_BASE)
+        )
+
+    def test_the_uppercase_spelling_translates_identically_too(self) -> None:
+        """`get_arch` lowercases, and the delta now follows the object it found."""
+        image_va = 0xFFFF_FFFF_8100_0000
+        assert (
+            translate_va_to_pa(image_va, self.POB, "AMD64", self.PHYS_BASE)
+            == 0x0100_0000 + self.PHYS_BASE
+        )
 
 
 class TestBannerImageDelta:
