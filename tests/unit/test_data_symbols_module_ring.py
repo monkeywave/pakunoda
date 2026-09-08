@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.core.translate import MapRegime
 from pakunoda.data_symbols import (
     _module_name_len,
     _MAX_MODULE_RING,
@@ -66,6 +67,23 @@ def _va_to_phys(va: int) -> int | None:
     """Kernel-image translation: the identity the real scan uses for .data."""
     phys = va - _DELTA
     return phys if phys >= 0 else None
+
+
+def _members_in_vmalloc(va: int) -> MapRegime:
+    """Classify every address as vmalloc, the regime a real module lives in.
+
+    ``module_alloc`` never returns kernel-image memory, so this is what
+    ``regime_of`` reports for a genuine ring member.  Every case that probes a
+    *different* rejection reason passes this, because the image-residency test
+    runs first in the walk and would otherwise reject the ring before the
+    behaviour under test is ever reached.
+    """
+    return MapRegime.VMALLOC
+
+
+def _members_in_kernel_image(va: int) -> MapRegime:
+    """Classify every address as kernel-image, the regime of a static ring."""
+    return MapRegime.IMAGE
 
 
 def _entry_phys(index: int) -> int:
@@ -116,6 +134,7 @@ def _walk(
     *,
     first_entry_va: int = _FIRST_ENTRY_PHYS + _DELTA,
     va_to_phys: Any = _va_to_phys,
+    regime_of: Any = _members_in_vmalloc,
 ) -> int | None:
     """Invoke ``_walk_module_ring`` with the synthetic layout's parameters."""
     return _walk_module_ring(
@@ -125,6 +144,7 @@ def _walk(
         va_to_phys=va_to_phys,
         mod_list_off=_MOD_LIST_OFF,
         mod_name_off=_MOD_NAME_OFF,
+        regime_of=regime_of,
     )
 
 
@@ -307,6 +327,26 @@ class TestWalkModuleRing:
 
         assert _walk(dump) is None
 
+    def test_rejects_ring_whose_members_are_image_resident(self) -> None:
+        """A flawless ring of static structs is rejected on regime alone.
+
+        This is the ``devfreq_governor_list`` shape.  Its five governors are
+        named ``passive``, ``userspace``, ``powersave``, ``performance`` and
+        ``simple_ondemand`` -- all identifier-like -- and the ring closes on
+        its sentinel, so no name rule and no closure rule can tell it from the
+        module list.  What separates them is where the members live:
+        ``module_alloc`` never hands back kernel-image memory, so a member in
+        the image is a static ``.data`` object and not a ``struct module``.
+        ``tcf_proto_base`` is the same shape.
+        """
+        dump = _build_ring([
+            b"passive", b"userspace", b"powersave", b"performance",
+            b"simple_ondemand",
+        ])
+
+        assert _walk(dump) == 5  # the ring is otherwise beyond reproach
+        assert _walk(dump, regime_of=_members_in_kernel_image) is None
+
     def test_returns_none_for_untranslatable_entry(self) -> None:
         """An entry VA that va_to_phys cannot translate rejects the ring."""
         dump = _build_ring([b"ext4"])
@@ -364,13 +404,16 @@ def _build_decoy_dump(names: Sequence[bytes]) -> _StubDump:
     return _StubDump(data=bytes(buf))
 
 
-def _scan(dump: _StubDump) -> int | None:
+def _scan(
+    dump: _StubDump, *, regime_of: Any = _members_in_vmalloc,
+) -> int | None:
     """Invoke ``_scan_for_modules_list`` over the scan-level layout."""
     return _scan_for_modules_list(
         dump, X86_64Arch(), _SCAN_INIT_TASK_PHYS,
         _MOD_LIST_OFF, _MOD_NAME_OFF,
         va_to_phys=_va_to_phys,
         va_pa_delta=_DELTA,
+        regime_of=regime_of,
     )
 
 

@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import struct
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import pytest
 
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.constants import PLUGIN_REQUIRED_SYMBOLS, VOL3_REQUIRED_SYMBOLS
+from pakunoda.core.vol3_contract import SYMBOL_REQUIREMENTS
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.data_symbols import (
     INIT_MM_NOT_IDENTIFIED_WARNING,
@@ -29,6 +31,7 @@ from pakunoda.data_symbols import (
     INIT_MM_SCAN_NOT_CONFIRMED_WARNING,
     INIT_MM_SCAN_TRUNCATED_WARNING,
     INIT_MM_SCAN_UNREADABLE_WARNING,
+    INIT_MM_UNCONFIRMED_WARNING,
     INIT_MM_WITHDRAWN_WARNING,
     SWAPPER_PG_DIR_DECLINED_WARNING,
     SYNTHESIZABLE_SYMBOLS,
@@ -96,8 +99,65 @@ class TestSynthesizableSymbols:
         assert not sockstat - SYNTHESIZABLE_SYMBOLS
 
     def test_advertises_nothing_volatility_does_not_want(self) -> None:
-        """A name here that no plugin needs would make the synthesis run for it."""
-        assert not SYNTHESIZABLE_SYMBOLS - set(VOL3_REQUIRED_SYMBOLS)
+        """A name here that no Vol3 profile carries would make the synthesis run for it.
+
+        Checked against `SYMBOL_REQUIREMENTS` rather than
+        `VOL3_REQUIRED_SYMBOLS`, which is what it used to say. The two ask
+        different questions and only the wider one is the right gate here:
+        `VOL3_REQUIRED_SYMBOLS` is the *preflight* set, whose members are
+        reported as missing on every dump that lacks them, while
+        `SYMBOL_REQUIREMENTS` is every global Pakunoda knows how to type -- the
+        names dwarf2json emits and a complete profile carries.
+
+        The distinction became load-bearing when the namespace and credential
+        family landed. `init_pid_ns` is in both, being a hard requirement of
+        `linux.pidhashtable`; `init_nsproxy`, `init_fs`, `init_cred` and
+        `init_user_ns` are typed by the contract and dereferenced by no plugin
+        today, so promoting them into the preflight set to satisfy this
+        assertion would have made four names report as missing on every dump in
+        the corpus -- changing a published figure to keep a test literal.
+        """
+        assert not SYNTHESIZABLE_SYMBOLS - set(SYMBOL_REQUIREMENTS)
+
+    def test_every_hard_plugin_requirement_here_is_also_preflighted(self) -> None:
+        """The narrower relation the assertion above used to carry, kept explicit.
+
+        Widening the gate must not quietly let a *required* name drift out of
+        `VOL3_REQUIRED_SYMBOLS`, so the names that are in both stay pinned to
+        both. `init_pid_ns` is the one this protects: it is synthesizable, and
+        `linux.pidhashtable` will not run without it.
+        """
+        assert "init_pid_ns" in SYNTHESIZABLE_SYMBOLS
+        assert "init_pid_ns" in VOL3_REQUIRED_SYMBOLS
+
+    def test_the_set_is_exactly_these_fourteen(self) -> None:
+        """The paper prints this number, and nothing else pins it.
+
+        Every other assertion here is a set *relation*, so the cardinality is
+        free to drift: it was eight at `d096a86` (2026-08-10), nine four days
+        later when `module_kset` landed, and fourteen once the namespace and
+        credential family was wired -- `init_nsproxy`, `init_fs`, `init_cred`,
+        `init_pid_ns` and `init_user_ns`. One more `TableSignature` is all it
+        takes to move it again, and that would silently falsify a published
+        figure. Changing this test is therefore a deliberate act that comes with
+        a paper edit.
+        """
+        assert {
+            "init_cred",
+            "init_files",
+            "init_fs",
+            "init_mm",
+            "init_net",
+            "init_nsproxy",
+            "init_pid_ns",
+            "init_user_ns",
+            "module_kset",
+            "modules",
+            "net_namespace_list",
+            "socket_file_ops",
+            "sockfs_dentry_operations",
+            "swapper_pg_dir",
+        } == SYNTHESIZABLE_SYMBOLS
 
 
 class TestRefusalReporter:
@@ -695,6 +755,202 @@ class TestWithdrawalSurvivesAlongsideTheNewDecline:
         assert refusals["swapper_pg_dir"] == SWAPPER_PG_DIR_DECLINED_WARNING.format(
             scan_cause,
         )
+
+
+class TestUnconfirmedCandidateIsNotPublished:
+    """The `.data` scan found a candidate and nothing could confirm it.
+
+    With no vmcoreinfo `swapper_pg_dir` there is no discriminator, so the scan
+    can only rank candidates by distance from `init_task`. The window's filter
+    admits 1132 slots on `debian-12_6.1.0-28-arm64`, so nearest-of-many is a
+    tie-break and not an identification, and neither symbol may be published.
+
+    The candidate is still returned, because the page-table walker can test it
+    in a way this function cannot; what must not happen is a symbol appearing.
+    """
+
+    ARCH = X86_64Arch()
+    DELTA = 0xFFFF_FFFF_8000_0000
+    INIT_TASK_PHYS = 0x0200_0000
+    #: The nearer of two rivals, so it is the one nearest-wins would pick.
+    DECOY_OFFSET = 0x1_0000
+    #: A second, further slot that passes the same filters. Two is the whole
+    #: point: with one candidate the window identifies it by elimination, and
+    #: the recovery is entitled to publish. Nearest-of-two is a tie-break.
+    RIVAL_OFFSET = 0x30_0000
+    #: Page-aligned and kernel-image, so both pass every structural filter.
+    #: Nothing here says either is the *right* mm_struct, which is the point.
+    DECOY_PGD = 0xFFFF_FFFF_8100_0000
+    RIVAL_PGD = 0xFFFF_FFFF_8180_0000
+
+    def _synthesize(self) -> tuple[dict[str, int], dict[str, str]]:
+        """No vmcoreinfo at all, so `expected_pgd_va` is None."""
+        size = self.INIT_TASK_PHYS + 8 * 1024 * 1024
+        buf = bytearray(size)
+        decoy_phys = self.INIT_TASK_PHYS + self.DECOY_OFFSET
+        struct.pack_into("<Q", buf, decoy_phys + _MM_PGD_OFF, self.DECOY_PGD)
+        rival_phys = self.INIT_TASK_PHYS + self.RIVAL_OFFSET
+        struct.pack_into("<Q", buf, rival_phys + _MM_PGD_OFF, self.RIVAL_PGD)
+        dump = _StubDump(data=bytes(buf))
+        init_result = InitTaskResult(
+            va=self.INIT_TASK_PHYS + self.DELTA,
+            phys=self.INIT_TASK_PHYS,
+            va_to_pa_delta=self.DELTA,
+        )
+        refusals: dict[str, str] = {}
+        syms = synthesize_data_symbols(
+            dump, self.ARCH, init_result, 0, _make_standard_btf_table(),
+            refusal_sink=refusals,
+        )
+        return syms, refusals
+
+    def _expected_cause(self) -> str:
+        mm_va = self.INIT_TASK_PHYS + self.DECOY_OFFSET + self.DELTA
+        return INIT_MM_UNCONFIRMED_WARNING.format(
+            2, mm_va, self.DECOY_PGD, self.DECOY_OFFSET,
+        )
+
+    def test_neither_symbol_is_published(self) -> None:
+        """The regression this class exists for."""
+        syms, _ = self._synthesize()
+
+        assert "init_mm" not in syms
+        assert "swapper_pg_dir" not in syms
+
+    def test_init_mm_says_why_rather_than_falling_to_the_backstop(self) -> None:
+        _, refusals = self._synthesize()
+
+        assert refusals["init_mm"] == INIT_MM_NOT_IDENTIFIED_WARNING.format(
+            self._expected_cause(),
+        )
+        assert refusals["init_mm"] != UNEXPLAINED_ABSENCE_WARNING.format("init_mm")
+
+    def test_swapper_pg_dir_inherits_the_same_cause(self) -> None:
+        _, refusals = self._synthesize()
+
+        assert refusals["swapper_pg_dir"] == SWAPPER_PG_DIR_DECLINED_WARNING.format(
+            self._expected_cause(),
+        )
+        # The narrow wording R39 exists to protect, on this branch too.
+        assert "not that swapper_pg_dir is absent from the profile" in (
+            refusals["swapper_pg_dir"]
+        )
+
+    def test_the_cause_names_proximity_as_the_thing_that_is_not_evidence(self) -> None:
+        """A reader of `symbol_refusals` must be able to tell this apart.
+
+        "0 of 1 candidates carry pgd X" (an oracle existed and nothing matched)
+        and "nothing could confirm it" are different failures with different
+        fixes, so they must not render alike.
+        """
+        _, refusals = self._synthesize()
+
+        assert "distance does not identify a static symbol" in refusals["init_mm"]
+
+
+class TestConfirmedCandidateIsPublished:
+    """The other arm of the gate: an oracle match does publish.
+
+    Guarded because the gate has two arms and the suite only ever exercised
+    one. `test_arm64_active_mm_is_user_mm_fallback_scan` used to reach this
+    arm; when it was retargeted to assert the abstention, nothing replaced it,
+    and `synthesize_data_symbols` could have stopped publishing `init_mm`
+    altogether without a single test noticing.
+    """
+
+    ARCH = X86_64Arch()
+    DELTA = 0xFFFF_FFFF_8000_0000
+    INIT_TASK_PHYS = 0x0200_0000
+    REAL_OFFSET = 0x30_0000
+    DECOY_OFFSET = 0x1_0000
+    #: What vmcoreinfo publishes, and what exactly one planted candidate
+    #: carries -- the confirmation the unconfirmed case lacks.
+    REAL_PGD = 0xFFFF_FFFF_8200_0000
+    DECOY_PGD = 0xFFFF_FFFF_8100_0000
+
+    def _synthesize(self) -> tuple[dict[str, int], dict[str, str]]:
+        size = self.INIT_TASK_PHYS + 8 * 1024 * 1024
+        buf = bytearray(size)
+        # The decoy is nearer, so distance alone would pick the wrong one.
+        # Only the oracle separates them, which is the point.
+        struct.pack_into(
+            "<Q", buf,
+            self.INIT_TASK_PHYS + self.DECOY_OFFSET + _MM_PGD_OFF, self.DECOY_PGD,
+        )
+        struct.pack_into(
+            "<Q", buf,
+            self.INIT_TASK_PHYS + self.REAL_OFFSET + _MM_PGD_OFF, self.REAL_PGD,
+        )
+        dump = _StubDump(data=bytes(buf))
+        init_result = InitTaskResult(
+            va=self.INIT_TASK_PHYS + self.DELTA,
+            phys=self.INIT_TASK_PHYS,
+            va_to_pa_delta=self.DELTA,
+        )
+        vmcoreinfo = VMCoreinfoFacts(
+            osrelease="6.1.0-test", kernel_offset=0,
+            symbols={"swapper_pg_dir": self.REAL_PGD},
+            numbers={}, page_size=None, cross_validated=True, compared_symbols=1,
+        )
+        refusals: dict[str, str] = {}
+        syms = synthesize_data_symbols(
+            dump, self.ARCH, init_result, 0, _make_standard_btf_table(),
+            vmcoreinfo=vmcoreinfo, refusal_sink=refusals,
+        )
+        return syms, refusals
+
+    def test_the_confirmed_candidate_is_published_not_the_nearest(self) -> None:
+        syms, _ = self._synthesize()
+
+        assert syms["init_mm"] == self.INIT_TASK_PHYS + self.REAL_OFFSET + self.DELTA
+        assert syms["swapper_pg_dir"] == self.REAL_PGD
+
+    def test_neither_symbol_is_refused_when_one_was_confirmed(self) -> None:
+        _, refusals = self._synthesize()
+
+        assert "init_mm" not in refusals
+        assert "swapper_pg_dir" not in refusals
+
+
+class TestUnconfirmedCandidateStillReachesTheWalker:
+    """The half of the fix that preserves capability, rather than removing it.
+
+    Withholding the symbol is only half the change; the pgd must still be
+    offered to `_build_verified_walker`, which can test it in a way this
+    function cannot. Line coverage cannot see this -- both lines execute
+    either way -- so it is asserted on the call instead: deleting either the
+    hint assignment or the anchor append leaves every other test green.
+    """
+
+    def test_the_unconfirmed_pgd_is_offered_as_a_hinted_anchor(self) -> None:
+        cls = TestUnconfirmedCandidateIsNotPublished
+        size = cls.INIT_TASK_PHYS + 8 * 1024 * 1024
+        buf = bytearray(size)
+        struct.pack_into(
+            "<Q", buf,
+            cls.INIT_TASK_PHYS + cls.DECOY_OFFSET + _MM_PGD_OFF, cls.DECOY_PGD,
+        )
+        struct.pack_into(
+            "<Q", buf,
+            cls.INIT_TASK_PHYS + cls.RIVAL_OFFSET + _MM_PGD_OFF, cls.RIVAL_PGD,
+        )
+        dump = _StubDump(data=bytes(buf))
+        init_result = InitTaskResult(
+            va=cls.INIT_TASK_PHYS + cls.DELTA,
+            phys=cls.INIT_TASK_PHYS,
+            va_to_pa_delta=cls.DELTA,
+        )
+
+        with patch(
+            "pakunoda.data_symbols._build_verified_walker", return_value=None,
+        ) as build:
+            synthesize_data_symbols(
+                dump, cls.ARCH, init_result, 0, _make_standard_btf_table(),
+            )
+
+        assert build.call_args.kwargs["fallback_anchors"] == [
+            ("unconfirmed init_mm.pgd", cls.DECOY_PGD),
+        ]
 
 
 class TestSpecificRefusalSurvivesBackstop:

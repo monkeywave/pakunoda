@@ -14,10 +14,17 @@ import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.core.translate import MapRegime
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
+from pakunoda.recovery.fingerprints import TABLE_SIGNATURES
 from pakunoda.data_symbols import (
+    FINGERPRINTS_NO_SYMBOLS_WARNING,
+    INIT_MM_UNCONFIRMED_WARNING,
+    INIT_MM_WITHDRAWN_WARNING,
+    MODULES_AMBIGUOUS_WARNING,
+    SWAPPER_PG_DIR_DECLINED_WARNING,
     SYNTHESIZABLE_SYMBOLS,
     _follow_nsproxy_to_init_net,
     _scan_for_kernel_pgd,
@@ -291,7 +298,10 @@ class TestSynthesizeDataSymbols:
           whose pgd is also in the linear map (user page table)
         - The STATIC init_mm lives near init_task in .data with its pgd
           in the kernel-image range (0xffff8000… = swapper_pg_dir)
-        - The scan should find init_mm by its unique kernel-image pgd.
+        - The scan finds that mm_struct, but nothing here confirms it: no
+          vmcoreinfo publishes swapper_pg_dir, so the scan can only rank.
+          Neither symbol may therefore be published, and the borrowed
+          active_mm value must be withdrawn rather than left standing.
         """
         arch = AArch64Arch()
         kaslr_shift = 0x4_0000
@@ -336,17 +346,34 @@ class TestSynthesizeDataSymbols:
             va_to_pa_delta=delta,
         )
 
+        refusals: dict[str, str] = {}
         syms = synthesize_data_symbols(
-            dump, arch, init_result, kaslr_shift, btf,
+            dump, arch, init_result, kaslr_shift, btf, refusal_sink=refusals,
         )
 
         assert "init_files" in syms
         assert syms["init_files"] == init_files_va - kaslr_shift
-        # active_mm gave us the user mm (still stored as init_mm)
-        assert "init_mm" in syms
-        # swapper_pg_dir found via .data scan fallback
-        assert "swapper_pg_dir" in syms
-        assert syms["swapper_pg_dir"] == swapper_pg_dir_va - kaslr_shift
+
+        # Neither symbol is published, and the refusals pin *why* -- absence
+        # alone would also pass if the scan had simply broken, which would
+        # leave this fixture's 30 lines of planted mm_struct unexercised.
+        assert "init_mm" not in syms
+        assert "swapper_pg_dir" not in syms
+
+        # The scan reached the planted mm_struct: the cause names its pgd,
+        # which is the value that goes on to the walker as a hint.
+        static_init_mm_va = static_init_mm_phys + delta
+        cause = INIT_MM_UNCONFIRMED_WARNING.format(
+            1, static_init_mm_va, swapper_pg_dir_va, 0xC_0000,
+        )
+        assert refusals["swapper_pg_dir"] == (
+            SWAPPER_PG_DIR_DECLINED_WARNING.format(cause)
+        )
+        # active_mm borrowed a user mm, so this is the withdrawal branch
+        # rather than the never-borrowed one.
+        assert refusals["init_mm"] == INIT_MM_WITHDRAWN_WARNING.format(
+            user_mm_va - kaslr_shift,
+        )
 
     def test_null_active_mm_skips_mm_and_pgd(self) -> None:
         """If active_mm is NULL, init_mm and swapper_pg_dir are skipped."""
@@ -692,11 +719,45 @@ class TestFollowNsproxyToInitNet:
             phys = va - delta
             return phys if phys >= 0 else None
 
-        result, refusal = _follow_nsproxy_to_init_net(
+        chain = _follow_nsproxy_to_init_net(
             btf, init_task_phys, btf_member_offset, _read_ptr, _va_to_phys,
         )
-        assert result == init_net_va
-        assert refusal == "", "a success has nothing to explain"
+        assert chain.init_net_va == init_net_va
+        assert chain.init_net_refusal == "", "a success has nothing to explain"
+
+    def test_keeps_the_intermediate_nsproxy_pointer(self) -> None:
+        """The walk names `init_nsproxy` as well as `init_net`.
+
+        The intermediate used to be read and discarded, which cost a symbol
+        Volatility types for no saving -- the read had already happened. It is
+        also the first step of the cheapest derivation of `init_pid_ns`.
+        """
+        arch = X86_64Arch()
+        delta = 0xFFFF_8880_0000_0000
+        init_task_phys = 0x200_0000
+        nsproxy_va = 0xFFFF_8880_0300_0000
+
+        buf = bytearray(b"\x00" * (init_task_phys + 8192))
+        struct.pack_into("<Q", buf, init_task_phys + _TASK_NSPROXY_OFF, nsproxy_va)
+        dump = _StubDump(data=bytes(buf))
+
+        def _read_ptr(phys: int) -> int | None:
+            try:
+                raw = struct.unpack("<Q", dump.read(phys, 8))[0]
+            except Exception:
+                return None
+            return arch.mask_pointer(raw) if raw else None
+
+        chain = _follow_nsproxy_to_init_net(
+            _make_nsproxy_btf_table(), init_task_phys, btf_member_offset,
+            _read_ptr, lambda va: None,
+        )
+        assert chain.nsproxy_va == nsproxy_va
+        assert chain.nsproxy_refusal == ""
+        # The second step could not be taken, and that is reported separately.
+        assert chain.init_net_va is None
+        assert "could not be translated" in chain.init_net_refusal
+        assert chain.as_source().va == nsproxy_va
 
     def test_returns_none_when_nsproxy_is_null(self) -> None:
         """Returns None *and says which step failed* when nsproxy is NULL.
@@ -726,22 +787,28 @@ class TestFollowNsproxyToInitNet:
         def _va_to_phys(va: int) -> int | None:
             return va - 0xFFFF_8880_0000_0000
 
-        result, refusal = _follow_nsproxy_to_init_net(
+        chain = _follow_nsproxy_to_init_net(
             btf, init_task_phys, btf_member_offset, _read_ptr, _va_to_phys,
         )
-        assert result is None
-        assert "init_task.nsproxy" in refusal
+        assert chain.init_net_va is None
+        assert "init_task.nsproxy" in chain.init_net_refusal
+        # The first step is what failed, so `init_nsproxy` refuses too, in its
+        # own words rather than by borrowing init_net's sentence.
+        assert chain.nsproxy_va is None
+        assert "did not read as a kernel pointer" in chain.nsproxy_refusal
 
     def test_returns_none_when_btf_lacks_nsproxy_struct(self) -> None:
         """An absent BTF member names itself rather than reading as a miss."""
         btf = _build_btf_table([])  # empty BTF
 
-        result, refusal = _follow_nsproxy_to_init_net(
+        chain = _follow_nsproxy_to_init_net(
             btf, 0x200_0000, btf_member_offset,
             lambda p: None, lambda v: None,
         )
-        assert result is None
-        assert "task_struct.nsproxy" in refusal
+        assert chain.init_net_va is None
+        assert "task_struct.nsproxy" in chain.init_net_refusal
+        assert chain.nsproxy_va is None
+        assert "task_struct.nsproxy" in chain.nsproxy_refusal
 
 
 # ---------------------------------------------------------------------------
@@ -887,6 +954,18 @@ class TestScanForKernelPgd:
 # ---------------------------------------------------------------------------
 
 
+def _all_linear(va: int) -> MapRegime:
+    """Classify every VA in this section's layouts as direct-mapped.
+
+    The layouts in ``TestScanForModulesList`` put the sentinel and the module
+    structs alike behind a single direct-map delta, so LINEAR is what a real
+    translator would say about them. Those tests exercise the ``list_head``
+    checks; the image-residency rule they would otherwise trip over gets its
+    own layout in ``TestModulesScanWeighsRingsNotDistance``.
+    """
+    return MapRegime.LINEAR
+
+
 class TestScanForModulesList:
     """Tests for _scan_for_modules_list (.data scan for modules sentinel)."""
 
@@ -935,6 +1014,7 @@ class TestScanForModulesList:
             mod_list_off, mod_name_off,
             va_to_phys=va_to_phys,
             va_pa_delta=delta,
+            regime_of=_all_linear,
         )
         assert result == sentinel_va
 
@@ -964,6 +1044,7 @@ class TestScanForModulesList:
             mod_list_off=16, mod_name_off=24,
             va_to_phys=va_to_phys,
             va_pa_delta=delta,
+            regime_of=_all_linear,
         )
         assert result is None
 
@@ -1007,6 +1088,7 @@ class TestScanForModulesList:
             mod_list_off, mod_name_off,
             va_to_phys=va_to_phys,
             va_pa_delta=delta,
+            regime_of=_all_linear,
         )
         assert result is None
 
@@ -1052,6 +1134,7 @@ class TestScanForModulesList:
             mod_list_off, mod_name_off,
             va_to_phys=va_to_phys,
             va_pa_delta=delta,
+            regime_of=_all_linear,
         )
         assert result is None
 
@@ -1065,8 +1148,236 @@ class TestScanForModulesList:
             mod_list_off=16, mod_name_off=24,
             va_to_phys=lambda va: va - 0xFFFF_8880_0000_0000,
             va_pa_delta=0xFFFF_8880_0000_0000,
+            regime_of=_all_linear,
         )
         assert result is None
+
+
+# ---------------------------------------------------------------------------
+# _scan_for_modules_list -- rival rings (R112)
+# ---------------------------------------------------------------------------
+
+# A layout with two mapping regimes, because that is what tells a `struct
+# module` from a static struct. `.data` -- where the `modules` sentinel lives
+# -- sits in the kernel image; a loaded module's own `struct module` is
+# allocated in module space, above the image. The addresses are the shapes
+# measured on a real x86_64 dump: a true ring member at 0xffffffffc0936348 and
+# the `ftrace_events` decoy's members down at 0xffffffffb6b9ff20, inside the
+# image window.
+_MODULES_IMAGE_DELTA = 0xFFFF_FFFF_8000_0000
+_MODULES_VMALLOC_VA_BASE = 0xFFFF_FFFF_C000_0000
+_MODULES_VMALLOC_PHYS_BASE = 0x30_0000
+
+_MODULES_LIST_OFF = 16   # struct module.list byte offset
+_MODULES_NAME_OFF = 48   # struct module.name byte offset (past the list_head)
+
+_MODULES_INIT_TASK_PHYS = 0x200_0000
+_MODULES_DUMP_SIZE = 0x260_0000  # covers init_task's +/- 4 MB scan window
+
+# Three module-space `struct module.list` addresses, far enough apart that the
+# structs they belong to do not overlap.
+_MOD_NF_TABLES_VA = 0xFFFF_FFFF_C093_6348
+_MOD_SND_HDA_VA = 0xFFFF_FFFF_C0A2_0100
+_MOD_XFS_VA = 0xFFFF_FFFF_C0B1_4200
+
+
+def _modules_va_to_phys(va: int) -> int | None:
+    """Translate both regimes of the rival-ring layout."""
+    if va >= _MODULES_VMALLOC_VA_BASE:
+        return va - _MODULES_VMALLOC_VA_BASE + _MODULES_VMALLOC_PHYS_BASE
+    phys = va - _MODULES_IMAGE_DELTA
+    return phys if phys >= 0 else None
+
+
+def _modules_regime_of(va: int) -> MapRegime:
+    """Classify a VA of the rival-ring layout, as `VirtualTranslator` would.
+
+    The premise these tests rest on is stated here rather than borrowed from an
+    architecture window, so the cases cannot be invalidated by a change to how
+    a real kernel image range is modelled: anything below module space is
+    statically linked and therefore IMAGE, anything above it is a runtime
+    allocation and therefore VMALLOC.
+    """
+    if va >= _MODULES_VMALLOC_VA_BASE:
+        return MapRegime.VMALLOC
+    return MapRegime.IMAGE
+
+
+def _image_va(phys: int) -> int:
+    """The kernel-image VA that the rival-ring layout maps *phys* to."""
+    return phys + _MODULES_IMAGE_DELTA
+
+
+def _write_module_ring(
+    buf: bytearray, *, sentinel_phys: int, members: list[tuple[int, bytes]],
+) -> int:
+    """Close a doubly-linked ring from *sentinel_phys* through *members*.
+
+    Each member is a ``(list_va, name)`` pair naming the VA of a
+    ``struct module.list``; it is written at whatever physical address the same
+    translator the scan is given resolves that VA to, so a caller states only
+    the regime it wants. Returns the sentinel's runtime VA.
+    """
+    sentinel_va = _image_va(sentinel_phys)
+    prev_va, prev_phys = sentinel_va, sentinel_phys
+    for list_va, name in members:
+        list_phys = _modules_va_to_phys(list_va)
+        if list_phys is None:
+            raise ValueError(f"untranslatable test address {list_va:#x}")
+        struct.pack_into("<Q", buf, prev_phys, list_va)       # predecessor.next
+        struct.pack_into("<Q", buf, list_phys + 8, prev_va)   # this.prev
+        name_at = list_phys - _MODULES_LIST_OFF + _MODULES_NAME_OFF
+        buf[name_at:name_at + len(name) + 1] = name + b"\x00"
+        prev_va, prev_phys = list_va, list_phys
+    struct.pack_into("<Q", buf, prev_phys, sentinel_va)       # last.next
+    struct.pack_into("<Q", buf, sentinel_phys + 8, prev_va)   # sentinel.prev
+    return sentinel_va
+
+
+def _run_modules_scan(
+    buf: bytearray, *, refusal_sink: list[str] | None = None,
+) -> int | None:
+    """Run `_scan_for_modules_list` over the rival-ring layout in *buf*."""
+    return _scan_for_modules_list(
+        _StubDump(data=bytes(buf)),
+        X86_64Arch(),
+        _MODULES_INIT_TASK_PHYS,
+        _MODULES_LIST_OFF,
+        _MODULES_NAME_OFF,
+        va_to_phys=_modules_va_to_phys,
+        va_pa_delta=_MODULES_IMAGE_DELTA,
+        regime_of=_modules_regime_of,
+        refusal_sink=refusal_sink,
+    )
+
+
+class TestModulesScanWeighsRingsNotDistance:
+    """The `modules` sentinel is chosen by what its ring contains.
+
+    A `struct module` is allocated when the module is loaded, so it cannot lie
+    inside the statically linked kernel image. A ring whose members do lie
+    there is therefore a chain of static structs -- the `ftrace_events` decoy
+    class, which put 1293 trace events in Volatility's `lsmod` -- no matter how
+    consistent its pointers are. Proximity to `init_task` carries no such
+    argument, and two rings that both survive the content test are a question
+    the scan cannot answer, so it declines rather than guesses. This is the
+    same invariant `recover_net_namespace_list` applies to `net_namespace_list`.
+    """
+
+    def _decoy_ring(self, buf: bytearray) -> int:
+        """A closed, plausibly named ring 4 KB from init_task, in the image."""
+        return _write_module_ring(
+            buf,
+            sentinel_phys=_MODULES_INIT_TASK_PHYS + 0x1000,
+            members=[
+                (_image_va(_MODULES_INIT_TASK_PHYS + 0x2000), b"initcall_finish"),
+                (_image_va(_MODULES_INIT_TASK_PHYS + 0x3000), b"sys_enter"),
+            ],
+        )
+
+    def _genuine_ring(self, buf: bytearray) -> int:
+        """A closed ring 1 MB from init_task whose members are in module space."""
+        return _write_module_ring(
+            buf,
+            sentinel_phys=_MODULES_INIT_TASK_PHYS + 0x10_0000,
+            members=[
+                (_MOD_NF_TABLES_VA, b"nf_tables"),
+                (_MOD_SND_HDA_VA, b"snd_hda_intel"),
+            ],
+        )
+
+    def _rival_genuine_ring(self, buf: bytearray) -> int:
+        """A second module-space ring, 2 MB from init_task."""
+        return _write_module_ring(
+            buf,
+            sentinel_phys=_MODULES_INIT_TASK_PHYS + 0x20_0000,
+            members=[(_MOD_XFS_VA, b"xfs")],
+        )
+
+    def test_a_nearer_image_resident_ring_does_not_beat_a_farther_real_one(
+        self,
+    ) -> None:
+        """The decoy wins on distance and loses on content, so content decides.
+
+        This is the shape the scan actually met: a static ring sits closer to
+        `init_task` than the real sentinel does. While candidates were pruned
+        by distance *before* their rings were walked, the farther ring was
+        invisible by construction and the decoy was published.
+        """
+        buf = bytearray(_MODULES_DUMP_SIZE)
+        decoy_va = self._decoy_ring(buf)
+        genuine_va = self._genuine_ring(buf)
+        assert decoy_va < genuine_va  # the decoy really is the nearer one
+
+        sink: list[str] = []
+
+        assert _run_modules_scan(buf, refusal_sink=sink) == genuine_va
+        assert sink == []
+
+    def test_an_image_resident_member_rejects_the_ring(self) -> None:
+        """The decoy alone is refused, not merely outranked.
+
+        Its pointers close, its names are identifier-like, and its back pointer
+        agrees -- every check the scan had before this one. Only where its
+        members live separates it from the real list.
+        """
+        buf = bytearray(_MODULES_DUMP_SIZE)
+        self._decoy_ring(buf)
+        assert _modules_regime_of(
+            _image_va(_MODULES_INIT_TASK_PHYS + 0x2000),
+        ) is MapRegime.IMAGE
+
+        sink: list[str] = []
+
+        assert _run_modules_scan(buf, refusal_sink=sink) is None
+        assert sink == []  # no candidate survived, so nothing was ambiguous
+
+    def test_two_surviving_rings_abstain_and_say_why(self) -> None:
+        """Ambiguity is reported, because either answer would be a guess.
+
+        Publishing one of two equally supported sentinels would make Volatility
+        walk a list it cannot check, which is worse than a missing symbol.
+        """
+        buf = bytearray(_MODULES_DUMP_SIZE)
+        self._genuine_ring(buf)
+        self._rival_genuine_ring(buf)
+
+        sink: list[str] = []
+
+        assert _run_modules_scan(buf, refusal_sink=sink) is None
+        assert sink == [MODULES_AMBIGUOUS_WARNING.format(2)]
+
+    def test_a_lone_surviving_ring_is_still_published(self) -> None:
+        """The abstention is about rivals, not about being strict."""
+        buf = bytearray(_MODULES_DUMP_SIZE)
+        genuine_va = self._genuine_ring(buf)
+
+        sink: list[str] = []
+
+        assert _run_modules_scan(buf, refusal_sink=sink) == genuine_va
+        assert sink == []
+
+    def test_an_image_resident_sentinel_is_not_itself_disqualifying(
+        self,
+    ) -> None:
+        """`modules` is a static `list_head`, so the sentinel is always IMAGE.
+
+        The rule applies to ring members only. Applying it to the sentinel too
+        would reject every real module list on every kernel.
+        """
+        buf = bytearray(_MODULES_DUMP_SIZE)
+        genuine_va = self._genuine_ring(buf)
+
+        assert _modules_regime_of(genuine_va) is MapRegime.IMAGE
+        assert _run_modules_scan(buf) == genuine_va
+
+    def test_the_scan_runs_without_a_refusal_sink(self) -> None:
+        """`refusal_sink` is optional, so an ambiguous dump must not crash."""
+        buf = bytearray(_MODULES_DUMP_SIZE)
+        self._genuine_ring(buf)
+        self._rival_genuine_ring(buf)
+
+        assert _run_modules_scan(buf) is None
 
 
 class TestAliasDoesNotSuppressThisRecovery:
@@ -1138,3 +1449,64 @@ class TestAliasDoesNotSuppressThisRecovery:
         pre_merge = SYNTHESIZABLE_SYMBOLS - needed
 
         assert pre_merge == {"init_files"}
+
+
+class TestNoSymbolTableIsAnAbstentionNotAMiss:
+    """`symbols=None` must produce a refusal that names the missing input.
+
+    The table fingerprints are the one recovery here that needs kallsyms' own
+    table -- it supplies the ``_etext`` search bound and the address every
+    signature member has to contain -- so without one they are not attempted at
+    all. `FINGERPRINTS_NO_SYMBOLS_WARNING` says exactly that, and it was
+    unreachable in practice: `Pipeline._execute` passed its `symbols` dict
+    unconditionally, and a dict is never None, so a `CONFIG_KALLSYMS=n` kernel
+    was told its fingerprints had missed rather than that they could not run.
+    This is the behaviour the pipeline-side fix makes reachable; it is pinned
+    here so the two halves cannot drift apart silently.
+    """
+
+    @staticmethod
+    def _refusals() -> dict[str, str]:
+        """Run the synthesis with no symbol table and return every refusal."""
+        refusals: dict[str, str] = {}
+        synthesize_data_symbols(
+            _StubDump(data=b"\x00" * 0x200_0000),
+            X86_64Arch(),
+            InitTaskResult(
+                va=0xFFFF_FFFF_0000_0000, phys=0x100_0000,
+                va_to_pa_delta=0xFFFF_8880_0000_0000,
+            ),
+            0,
+            _build_btf_table([]),
+            refusal_sink=refusals,
+            symbols=None,
+        )
+        return refusals
+
+    def test_every_fingerprinted_symbol_says_why_it_was_not_attempted(self) -> None:
+        refusals = TestNoSymbolTableIsAnAbstentionNotAMiss._refusals()
+        fingerprinted = {signature.symbol for signature in TABLE_SIGNATURES}
+        assert fingerprinted
+        for name in fingerprinted:
+            assert FINGERPRINTS_NO_SYMBOLS_WARNING in refusals[name]
+
+    def test_the_refusal_reaches_the_operator_channel_too(self) -> None:
+        """A symbol the caller asked for must reach `warning_sink`, not only the
+        diagnostic sink -- otherwise the reason is recorded where no operator
+        looks."""
+        warnings: list[str] = []
+        wanted = sorted({signature.symbol for signature in TABLE_SIGNATURES})
+        synthesize_data_symbols(
+            _StubDump(data=b"\x00" * 0x200_0000),
+            X86_64Arch(),
+            InitTaskResult(
+                va=0xFFFF_FFFF_0000_0000, phys=0x100_0000,
+                va_to_pa_delta=0xFFFF_8880_0000_0000,
+            ),
+            0,
+            _build_btf_table([]),
+            warning_sink=warnings,
+            needed=wanted,
+            symbols=None,
+        )
+        assert [w for w in warnings if FINGERPRINTS_NO_SYMBOLS_WARNING in w]

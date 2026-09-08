@@ -17,7 +17,7 @@ from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.pagetable import PageTableWalker
 from pakunoda.core.symbol_invariants import symbol_span
-from pakunoda.core.translate import VirtualTranslator
+from pakunoda.core.translate import MapRegime, VirtualTranslator
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.init_task import InitTaskResult, btf_member_offset
 from pakunoda.parsers.btf.parser import BTFTypeTable
@@ -53,6 +53,16 @@ SYNTHESIZABLE_SYMBOLS: frozenset[str] = frozenset(
         "modules",
         "module_kset",
         "net_namespace_list",
+        # The namespace and credential family, all statically linked globals
+        # one or two dereferences from `init_task`. `init_pid_ns` is the reason
+        # the family is here: `linux.pidhashtable` requires it outright and it
+        # had no recovery of any kind, while sitting one pointer away from data
+        # `_follow_nsproxy_to_init_net` was already reading and discarding.
+        "init_nsproxy",
+        "init_fs",
+        "init_cred",
+        "init_pid_ns",
+        "init_user_ns",
     }
     | {signature.symbol for signature in TABLE_SIGNATURES}
 )
@@ -128,14 +138,35 @@ INIT_MM_SCAN_NOT_CONFIRMED_WARNING = (
 )
 
 #: Appended to `_scan_for_init_mm`'s own *refusal_sink* when the scan ran to
-#: completion and no slot in the window passed the structural filters at all,
-#: with no independently-known ``swapper_pg_dir`` available to confirm a
-#: nearest guess against even if one had. R39.
+#: completion and no slot in the window passed the structural filters at all.
+#: Says nothing about whether a ``swapper_pg_dir`` was known, because this
+#: constant is also filed on the ``image_window is None`` path where one may
+#: well be -- an emptiness claim, not a confirmation one. R39.
 INIT_MM_SCAN_NO_CANDIDATE_WARNING = (
     "no mm_struct in the .data scan's {}-byte window around init_task had a "
-    "page-aligned, kernel-image pgd with plausible mm_count and mm_users, "
-    "and no independently-known swapper_pg_dir was available to confirm a "
-    "nearest guess against"
+    "page-aligned, kernel-image pgd with plausible mm_count and mm_users"
+)
+
+#: Filed against ``init_mm`` and ``swapper_pg_dir`` when candidates passed the
+#: structural filters but nothing could confirm one: no independently-known
+#: ``swapper_pg_dir`` was available, so the field could only be *ranked*.
+#:
+#: Ranking is by distance from ``init_task``, and distance is not evidence of
+#: identity -- the filters admit 1132 slots on ``debian-12_6.1.0-28-arm64``.
+#: Publishing the winner would put an unproven identity under a static
+#: symbol's name, which is the failure :data:`INIT_MM_WITHDRAWN_WARNING`
+#: prevents on the other route. The candidate is still handed to
+#: `_build_verified_walker` as a hinted anchor, where ``self_test`` must
+#: reproduce ``init_task``'s mapping before it is used.
+#:
+#: Phrased as a bare evidence clause, like its siblings above, because both
+#: consumers embed it in a sentence that has already named the symbol.
+INIT_MM_UNCONFIRMED_WARNING = (
+    "{} candidates in the window passed the structural filters and no "
+    "independently-known swapper_pg_dir was available to confirm one, so "
+    "mm_struct {:#x} (pgd {:#x}) at {} bytes from init_task is the nearest "
+    "rather than the identified one; distance does not identify a static "
+    "symbol"
 )
 
 #: Filed against ``swapper_pg_dir`` when `_scan_for_init_mm` returned None,
@@ -215,6 +246,25 @@ MODULES_UNREACHABLE_WARNING = (
     "Vol3 lsmod/check_modules will report no modules."
 )
 
+#: Appended to `_scan_for_modules_list`'s *refusal_sink* when more than one
+#: candidate ring passed the conclusive walk.
+#:
+#: The kernel has exactly one ``modules`` ring, so two rings that each read as
+#: loaded modules mean the scan is looking at a frame that admits impostors,
+#: and neither head can be preferred over the other on the evidence held here.
+#: R112: multiplicity used to be resolved by proximity to ``init_task`` -- the
+#: nearest validating candidate won and the rest were never walked -- which
+#: made a second validating ring invisible rather than disqualifying. Two dumps
+#: in the corpus carry one, so the tie is real and has to be reported as a
+#: refusal.
+MODULES_AMBIGUOUS_WARNING = (
+    "'modules' was withheld, not merely absent: {} distinct list_head "
+    "candidates near init_task each anchor a ring whose every entry reads as "
+    "a loaded module, where exactly one must. Neither can be preferred over "
+    "the other on the evidence this scan holds. Vol3 lsmod/check_modules will "
+    "report no modules rather than pick one of them and walk it."
+)
+
 
 #: Recorded when the ``modules`` scan could not be attempted at all.
 #:
@@ -241,6 +291,129 @@ FINGERPRINTS_NO_SYMBOLS_WARNING = (
     "signature member must contain, and no symbol table was supplied to the "
     "synthesis."
 )
+
+#: Said of one derivation that read something outside the kernel image.
+#:
+#: Phrased as a bare evidence clause, like the ``_scan_for_init_mm`` causes
+#: above, because every consumer embeds it in a sentence that has already named
+#: the symbol and the derivation.
+#:
+#: ``init_nsproxy``, ``init_fs``, ``init_cred``, ``init_pid_ns`` and
+#: ``init_user_ns`` are statically linked globals, so their addresses are image
+#: addresses by construction. The pointer fields that reach them are not:
+#: ``active_mm`` already taught this module what a borrowed slab address does
+#: when it is published under a static symbol's name -- Volatility reads a live
+#: process's object as the kernel's, which is the R16 defect. Residency is the
+#: cheapest test that separates the two, and it is a *rejection* rather than a
+#: selector: it can only remove an answer, never promote one.
+OFF_IMAGE_SILENCE = (
+    "it read as {value:#x}, which is outside the kernel-image window "
+    "[{low:#x}, {high:#x}]; a statically linked global is an image address by "
+    "construction, so this pointer is holding some other object"
+)
+
+#: Said of one derivation whose answer could not be residency-tested at all.
+#:
+#: `ArchDefinition.kernel_image_va_range` returns None when it cannot place the
+#: image at this address width, and a caller must refuse rather than fall
+#: through -- accepting an address the architecture cannot place is the failure
+#: that None exists to prevent. Distinct from
+#: :data:`OFF_IMAGE_SILENCE`, which is a measured rejection.
+NO_IMAGE_WINDOW_SILENCE = (
+    "it read as {value:#x}, and the architecture declines to place the kernel "
+    "image at this address width, so no residency test could be applied"
+)
+
+#: Filed against a one-hop static global that no step could produce.
+#:
+#: The whole reason lives in the composed *source* and *silence*: which
+#: derivation was walked, and what it hit. Naming the route matters because the
+#: three symbols on this path fail for three different reasons on real dumps --
+#: a pre-BTF kernel has no ``task_struct.fs`` member described, a truncated
+#: dump has the member and no readable pointer, and an over-wide window has
+#: both and an address it cannot place.
+STATIC_GLOBAL_WITHHELD_WARNING = (
+    "'{symbol}' was withheld, not merely absent: {source} -- {silence}."
+)
+
+#: Filed when every independent derivation of a corroborated symbol was silent.
+#:
+#: Distinct from :data:`CORROBORATION_SINGLE_SOURCE_WARNING` in what it says
+#: about the dump: nothing was read, so nothing was rejected. The silences are
+#: listed in full because they are the only content -- "this kernel predates
+#: ``task_struct.thread_pid``" and "the nsproxy pointer was NULL" are different
+#: findings and a summary count would erase both.
+CORROBORATION_NO_SOURCE_WARNING = (
+    "'{symbol}' was not recovered: none of its {total} independent "
+    "derivations produced an address. {silences}"
+)
+
+#: Filed when exactly one derivation answered and nothing could confirm it.
+#:
+#: The acceptance rule here is two agreeing sources, and this is the refusal
+#: that rule generates most often. One reading is not a recovery: a single
+#: wrong BTF offset, or one stale pointer in a crash-time dump, publishes the
+#: wrong object under a static symbol's name with nothing to contradict it --
+#: and ``init_pid_ns`` is a *hard* requirement of ``linux.pidhashtable``, so a
+#: wrong value there is not a missing plugin but a lying one.
+CORROBORATION_SINGLE_SOURCE_WARNING = (
+    "'{symbol}' was withheld, not merely absent: only one of its {total} "
+    "independent derivations answered ({reading}), and one reading is not a "
+    "recovery -- nothing here could contradict a wrong BTF offset or a stale "
+    "pointer. {silences}"
+)
+
+#: Filed when two or more derivations answered and disagreed.
+#:
+#: Loudly, and without a tie-break. Proximity, source order and "prefer the
+#: exported one" are all available and all wrong: two structural routes to one
+#: static global that return different addresses mean either this tool reads a
+#: member incorrectly or the dump is inconsistent, and both are defects that a
+#: silently chosen winner would hide. This is the one refusal in this module
+#: that reports a bug rather than a limit.
+CORROBORATION_DISAGREEMENT_WARNING = (
+    "'{symbol}' was withheld, not merely absent: {answered} independent "
+    "derivations answered and they do not agree ({readings}). A disagreement "
+    "between independent derivations is a defect signal about this tool or "
+    "about the dump, not a tie to be broken on proximity or on source order."
+)
+
+#: Filed when the agreed ``init_pid_ns`` address could not be inspected.
+#:
+#: The structural gates below are what turn two agreeing readings into an
+#: accepted symbol, so an address that cannot be read is not an accepted
+#: symbol: the gates did not pass, they never ran.
+PID_NAMESPACE_UNREADABLE_WARNING = (
+    "'{symbol}' was withheld, not merely absent: the agreed address {value:#x} "
+    "could not be read as a pid_namespace, so the level and child_reaper "
+    "checks that confirm the *initial* namespace never ran."
+)
+
+#: Filed when the agreed ``init_pid_ns`` candidate is some other namespace.
+#:
+#: ``level`` is the depth in the pid-namespace hierarchy and the initial
+#: namespace is its root. A container's ``pid_namespace`` agrees with the
+#: initial one on every other structural property and differs here, which is
+#: exactly what makes this a useful gate on a dump taken from a container host.
+PID_NAMESPACE_LEVEL_WARNING = (
+    "'{symbol}' was withheld, not merely absent: the pid_namespace at "
+    "{value:#x} has level={level}, and the initial namespace is the root of "
+    "the hierarchy, so its level is 0. Volatility would walk a container's "
+    "namespace as if it were the host's."
+)
+
+#: Filed when the agreed ``init_pid_ns`` candidate has no usable ``child_reaper``.
+#:
+#: Every live pid_namespace has the task that inherits its orphans -- PID 1 for
+#: the initial one -- so a candidate whose ``child_reaper`` is not a kernel
+#: pointer into readable memory is not a pid_namespace at all, however well the
+#: two derivations that produced it agreed.
+PID_NAMESPACE_CHILD_REAPER_WARNING = (
+    "'{symbol}' was withheld, not merely absent: the pid_namespace at "
+    "{value:#x} has a child_reaper that does not read as a task_struct "
+    "({detail}). Every live pid_namespace has one."
+)
+
 
 #: The backstop's message, for a symbol that went missing with nothing to say.
 #:
@@ -331,6 +504,60 @@ class _RefusalReporter:
             return
         logger.warning(refusal)
         self.warning_sink.append(refusal)
+
+
+@dataclass(frozen=True)
+class DerivationSource:
+    """One independent answer to "where does this static global live?".
+
+    Corroboration has to report *silence* as precisely as it reports an
+    address. "BTF does not describe ``task_struct.thread_pid`` on this kernel"
+    and "the member is there and the pointer was NULL" are different findings
+    about a dump, and a bare ``int | None`` per source throws the difference
+    away -- which is the same reporting hole `UNEXPLAINED_ABSENCE_WARNING`
+    exists to backstop, reintroduced one level down.
+
+    ``va`` is always a *runtime* VA, never a de-shifted one, so sources derived
+    by walking memory and sources restated from an already-de-shifted symbol
+    table are comparable at all. The single caller de-shifts once, at the end.
+    """
+
+    #: The route walked, e.g. ``"init_task.nsproxy -> nsproxy.net_ns"``. It
+    #: appears verbatim in refusals, and `_dereference` extends it one arrow at
+    #: a time so a failure three hops down still prints the whole route.
+    name: str
+    va: int | None = None
+    #: Why this source did not answer. Empty exactly when ``va`` is not None.
+    silence: str = ""
+
+
+@dataclass(frozen=True)
+class NsproxyChain:
+    """Everything one walk of ``init_task.nsproxy`` is able to name.
+
+    The walk used to return ``init_net`` alone and drop the intermediate
+    ``nsproxy`` pointer on the floor. That made ``init_nsproxy`` -- a global
+    Volatility types and dwarf2json emits -- unrecoverable for want of a read
+    the module was already performing, and it cost the pid-namespace recovery
+    its cheapest derivation, since ``nsproxy.pid_ns_for_children`` is one more
+    dereference from a pointer that was already in hand.
+
+    Two refusals rather than one, because the two symbols fail independently: a
+    walk that reaches ``nsproxy`` and then finds ``nsproxy.net_ns`` NULL has
+    *named* ``init_nsproxy`` and *refused* ``init_net``, and a single reason
+    string cannot say that.
+    """
+
+    nsproxy_va: int | None
+    nsproxy_refusal: str
+    init_net_va: int | None
+    init_net_refusal: str
+
+    def as_source(self) -> DerivationSource:
+        """The ``nsproxy`` pointer as a corroboration source."""
+        return DerivationSource(
+            "init_task.nsproxy", self.nsproxy_va, self.nsproxy_refusal,
+        )
 
 
 def synthesize_data_symbols(
@@ -529,6 +756,35 @@ def synthesize_data_symbols(
         masked = arch.mask_pointer(raw)
         return masked if arch.is_kernel_va(masked) else None
 
+    def _read_u32(phys: int) -> int | None:
+        """Read a 32-bit unsigned field at *phys*, or None if unreadable.
+
+        The scalar counterpart of `_read_ptr`, added for the one structural
+        gate that reads a count rather than an address:
+        ``pid_namespace.level``. It applies no validity test of its own,
+        because every value a u32 can hold is a legal one -- the gate that
+        calls it owns the judgement, and conflating "could not read" with
+        "read zero" is precisely what its None return prevents.
+        """
+        try:
+            value: int = _struct.unpack(
+                f"{arch.endianness.value}I", dump.read(phys, 4),
+            )[0]
+        except Exception:
+            return None
+        return value
+
+    def _reshift(deshifted_va: int) -> int:
+        """Convert a de-shifted ISF address back into the runtime frame.
+
+        The inverse of `_de_shift`, and needed for exactly one reason: the
+        symbol table this function is handed holds de-shifted addresses while
+        every derivation here walks live memory, so a cross-check between them
+        has to happen in one frame. Comparing the two frames directly would
+        make agreement impossible on a KASLR dump and vacuous without one.
+        """
+        return arch.mask_pointer(arch.reshift_va(deshifted_va, kaslr_shift))
+
     def _de_shift(runtime_va: int) -> int:
         """Convert runtime VA to de-shifted ISF base VA.
 
@@ -579,6 +835,8 @@ def synthesize_data_symbols(
     # linear map we fall back to scanning .data for the real init_mm.
     pgd_off = btf_member_offset(btf_table, "mm_struct", "pgd")
     swapper_pgd_va: int | None = None
+    # Withheld from `synthesized`; offered to the walker, which self-tests it.
+    unconfirmed_pgd_hint: int | None = None
 
     # Resolved once, above the branch that reads it, and asked with the same
     # width and release the translator was built from so the two cannot disagree
@@ -669,19 +927,21 @@ def synthesize_data_symbols(
             va_bits=translator.va_bits,
             kernel_version=release,
         )
-        if candidate is not None:
+        if candidate is not None and candidate.confirmed:
             swapper_pgd_va = candidate.pgd_va
             synthesized["init_mm"] = _de_shift(candidate.mm_va)
             logger.info(
-                "init_mm from .data scan: %#x (%s)",
+                "init_mm from .data scan: %#x (confirmed against "
+                "swapper_pg_dir)",
                 synthesized["init_mm"],
-                "confirmed against swapper_pg_dir"
-                if candidate.confirmed
-                else "nearest candidate, unconfirmed",
             )
         else:
-            # `_scan_for_init_mm` always appends exactly one cause on a None
-            # return, so this is never empty here.
+            if candidate is not None:
+                # Ranked, not identified. It is withheld from `synthesized`
+                # and offered to the walker, which can test it.
+                unconfirmed_pgd_hint = candidate.pgd_va
+            # `_scan_for_init_mm` appends exactly one cause whenever it
+            # declines to identify, so this is never empty here.
             scan_cause = init_mm_scan_causes[0]
 
             # swapper_pg_dir is derived from init_mm.pgd and nothing else, so
@@ -690,6 +950,8 @@ def synthesize_data_symbols(
             # `swapper_pgd_va` is still None at this point (R40 stays closed:
             # nothing below assigns it from `expected_pgd_va` or anywhere
             # else), so the symbol genuinely is not produced by this route.
+            # An unconfirmed candidate does not change that: it reaches the
+            # walker as a hint and never `synthesized`.
             reporter.refuse(
                 "swapper_pg_dir",
                 SWAPPER_PG_DIR_DECLINED_WARNING.format(scan_cause),
@@ -730,10 +992,12 @@ def synthesize_data_symbols(
 
     # --- init_net: init_task.nsproxy -> nsproxy.net_ns -> net ---
     # Vol3 sockstat needs init_net to access network namespace data.
-    init_net_va, init_net_refusal = _follow_nsproxy_to_init_net(
+    nsproxy_chain = _follow_nsproxy_to_init_net(
         btf_table, init_task.phys,
         btf_member_offset, _read_ptr, _va_to_phys,
     )
+    init_net_va = nsproxy_chain.init_net_va
+    init_net_refusal = nsproxy_chain.init_net_refusal
     if init_net_va is None:
         reporter.refuse("init_net", init_net_refusal)
     else:
@@ -776,6 +1040,93 @@ def synthesize_data_symbols(
         else:
             reporter.refuse("net_namespace_list", refusal)
 
+    # --- the namespace and credential family ---
+    #
+    # Placed here, and not beside `init_files` where the other one-hop chains
+    # live, for two reasons that both bind it to this point in the function.
+    # The residency gate every symbol below shares needs `image_window`, which
+    # is settled with the `swapper_pg_dir` work above; and `init_nsproxy` is
+    # the pointer the `init_net` walk has just read, so reading it a second
+    # time would be nothing but a second chance to disagree with ourselves.
+    #
+    # It is equally deliberate that this sits *above* the page-table walker
+    # built for `modules`: every target here is a statically linked global or a
+    # slab object in the linear map, so the image and linear regimes reach all
+    # of them and none of this work has to wait on a walk that may never be
+    # available.
+    def _adopt_static_global(symbol: str, source: DerivationSource) -> DerivationSource:
+        """Publish *source* under *symbol*, or refuse it, applying residency.
+
+        Returns the (possibly silenced) source rather than the address, so a
+        later derivation that builds on this one inherits the reason it failed
+        instead of inventing a new one.
+        """
+        resident = _only_if_image_resident(source, image_window)
+        if resident.va is None:
+            reporter.refuse(symbol, STATIC_GLOBAL_WITHHELD_WARNING.format(
+                symbol=symbol, source=resident.name, silence=resident.silence,
+            ))
+            return resident
+        synthesized[symbol] = _de_shift(resident.va)
+        logger.debug(
+            "%s=%#x (runtime VA %#x)", symbol, synthesized[symbol], resident.va,
+        )
+        return resident
+
+    _adopt_static_global("init_nsproxy", nsproxy_chain.as_source())
+    _adopt_static_global(
+        "init_fs", _init_task_pointer(btf_table, init_task.phys, "fs", _read_ptr),
+    )
+    init_cred_source = _adopt_static_global(
+        "init_cred", _init_task_pointer(btf_table, init_task.phys, "cred", _read_ptr),
+    )
+
+    # --- init_pid_ns: three independent derivations that have to agree ---
+    # A hard requirement of Vol3 `linux.pidhashtable`, and the one symbol in
+    # this module where a wrong answer is worse than an absent one: the plugin
+    # does not degrade on a bad namespace, it walks it and prints a container's
+    # processes as the host's.
+    pid_ns_va, pid_ns_refusal = _recover_init_pid_ns(
+        btf_table, init_task.phys, nsproxy_chain,
+        read_ptr=_read_ptr,
+        read_u32=_read_u32,
+        va_to_phys=_va_to_phys,
+        image_window=image_window,
+        symbols=symbols,
+        reshift=_reshift,
+    )
+    if pid_ns_va is None:
+        reporter.refuse("init_pid_ns", pid_ns_refusal)
+    else:
+        synthesized["init_pid_ns"] = _de_shift(pid_ns_va)
+        logger.debug(
+            "init_pid_ns=%#x (runtime VA %#x)",
+            synthesized["init_pid_ns"], pid_ns_va,
+        )
+
+    # --- init_user_ns: reached from the two objects just recovered ---
+    # Only ever as good as its anchors, which is why both are passed as
+    # sources: a refused `init_pid_ns` or `init_cred` propagates its own reason
+    # rather than reading here as an unexplained silence.
+    user_ns_va, user_ns_refusal = _recover_init_user_ns(
+        btf_table,
+        pid_ns=DerivationSource("init_pid_ns", pid_ns_va, pid_ns_refusal),
+        init_cred=init_cred_source,
+        read_ptr=_read_ptr,
+        va_to_phys=_va_to_phys,
+        image_window=image_window,
+        symbols=symbols,
+        reshift=_reshift,
+    )
+    if user_ns_va is None:
+        reporter.refuse("init_user_ns", user_ns_refusal)
+    else:
+        synthesized["init_user_ns"] = _de_shift(user_ns_va)
+        logger.debug(
+            "init_user_ns=%#x (runtime VA %#x)",
+            synthesized["init_user_ns"], user_ns_va,
+        )
+
     # --- modules: scan .data near init_task for modules list_head ---
     # Vol3 check_modules needs the 'modules' symbol to walk the
     # loaded module list.  The sentinel is a standalone list_head in
@@ -785,13 +1136,25 @@ def synthesize_data_symbols(
     # is `swapper_pg_dir`, which the pointer-following above recovers. Both the
     # `modules` ring walk and `module_kset` need it, and verifying the same walk
     # twice would buy nothing.
-    vmcoreinfo_pgd_fallback: list[tuple[str, int]] = []
+    hinted_pgd_anchors: list[tuple[str, int]] = []
     if expected_pgd_va is not None:
-        vmcoreinfo_pgd_fallback.append(("vmcoreinfo swapper_pg_dir", expected_pgd_va))
+        hinted_pgd_anchors.append(("vmcoreinfo swapper_pg_dir", expected_pgd_va))
+    if unconfirmed_pgd_hint is not None:
+        # The .data scan's nearest candidate, withheld from `synthesized`
+        # because nothing confirmed it. It reaches the walker on exactly the
+        # terms vmcoreinfo's value does -- a hint that must self-test against
+        # init_task's known mapping. The list never holds both, and that is
+        # structural rather than lucky: a hint exists only when the candidate
+        # was unconfirmed, which happens only on the `expected_pgd_va is None`
+        # path, which is the same condition that leaves the branch above
+        # unentered.
+        hinted_pgd_anchors.append(
+            ("unconfirmed init_mm.pgd", unconfirmed_pgd_hint),
+        )
     walker = _build_verified_walker(
         dump, translator, init_task, swapper_pgd_va, arch,
         page_size=vmcoreinfo.page_size if vmcoreinfo is not None else None,
-        fallback_anchors=vmcoreinfo_pgd_fallback,
+        fallback_anchors=hinted_pgd_anchors,
     )
     walking_translator = (
         translator if walker is None else translator.with_walker(walker)
@@ -955,13 +1318,24 @@ def _recover_modules(
     no walk is available -- which is also why the two refusals differ. "Nothing
     could be read" and "everything was read and rejected" are different findings
     about a dump, and the caller reports whichever actually happened.
+
+    The scan's own refusal outranks that pair. A scan that proved two rings did
+    not fail for want of reach or for want of a provable candidate, so naming
+    either of those causes would misreport what the dump actually showed.
     """
+    # Collects the scan's own reason for returning None, so an ambiguous result
+    # can name itself instead of being folded into the two generic causes below.
+    scan_causes: list[str] = []
     modules_va = _scan_for_modules_list(
         dump, arch, init_task.phys,
         mod_list_off, mod_name_off,
         va_to_phys=walking_translator.translate,
         va_pa_delta=va_pa_delta,
+        regime_of=walking_translator.regime,
+        refusal_sink=scan_causes,
     )
+    if scan_causes:
+        return modules_va, scan_causes[0]
     # Asked of the translator rather than tracked beside it: hoisting the walker
     # to the caller gave this function two ways to answer "was a walk
     # available", and the refusal text turns on exactly that fact.
@@ -994,7 +1368,8 @@ def _build_verified_walker(
     the assumption becomes a checked fact before anything relies on it.
 
     *swapper_pgd_va* (labelled ``"init_mm.pgd"``) is tried first, then each of
-    *fallback_anchors* in order -- e.g. vmcoreinfo's own `swapper_pg_dir`, for
+    *fallback_anchors* in order -- vmcoreinfo's own `swapper_pg_dir`, and
+    the `.data` scan's unconfirmed candidate, for
     the dumps where `active_mm` borrows a user mm and the .data scan cannot
     uniquely confirm the real `init_mm`. A hinted anchor is not trusted on
     vmcoreinfo's say-so: it is only ever used to build a walker, and the walker
@@ -1062,11 +1437,18 @@ def _follow_nsproxy_to_init_net(
     _btf_member_offset: Any,
     _read_ptr: Any,
     _va_to_phys: Any,
-) -> tuple[int | None, str]:
-    """Follow init_task.nsproxy -> nsproxy.net_ns to find init_net VA.
+) -> NsproxyChain:
+    """Follow init_task.nsproxy -> nsproxy.net_ns, keeping both addresses.
 
-    Returns ``(runtime VA, "")`` on success, or ``(None, reason)`` naming which
-    of the four steps failed.
+    Returns a :class:`NsproxyChain`: the intermediate ``nsproxy`` pointer, the
+    ``init_net`` pointer it leads to, and a refusal for each that is empty
+    exactly when that address was found. Naming which of the four steps failed
+    is the point of both refusals.
+
+    The intermediate used to be discarded. It is `init_nsproxy` -- a global
+    Volatility types and dwarf2json emits -- and it is also the cheapest of the
+    three derivations of `init_pid_ns`, so throwing it away cost two symbols
+    for no saving at all: the read had already happened.
 
     It returned a bare ``None`` until R26. Four distinct failures collapsed
     into one absent key, and because `net_namespace_list` is walked *from*
@@ -1079,36 +1461,457 @@ def _follow_nsproxy_to_init_net(
     """
     nsproxy_off = _btf_member_offset(btf_table, "task_struct", "nsproxy")
     if nsproxy_off is None:
-        return None, (
+        missing = "BTF does not describe 'task_struct.nsproxy'"
+        return NsproxyChain(None, missing, None, (
             "BTF does not describe 'task_struct.nsproxy', so the chain to "
             "init_net has no first step."
-        )
-    nsproxy_va = _read_ptr(init_task_phys + nsproxy_off)
+        ))
+    nsproxy_va: int | None = _read_ptr(init_task_phys + nsproxy_off)
     if nsproxy_va is None:
-        return None, (
+        unread = f"the field at +{nsproxy_off} did not read as a kernel pointer"
+        return NsproxyChain(None, unread, None, (
             f"init_task.nsproxy (at +{nsproxy_off}) did not read as a kernel "
             f"pointer, so init_net could not be reached."
-        )
+        ))
     nsproxy_phys = _va_to_phys(nsproxy_va)
     if nsproxy_phys is None:
-        return None, (
+        return NsproxyChain(nsproxy_va, "", None, (
             f"init_task.nsproxy={nsproxy_va:#x} could not be translated to a "
             f"physical address; the nsproxy lives in a mapping regime this "
             f"dump does not let us follow."
-        )
+        ))
     net_ns_off = _btf_member_offset(btf_table, "nsproxy", "net_ns")
     if net_ns_off is None:
-        return None, (
+        return NsproxyChain(nsproxy_va, "", None, (
             "BTF does not describe 'nsproxy.net_ns', so the second step of "
             "the chain to init_net cannot be taken."
-        )
+        ))
     result: int | None = _read_ptr(nsproxy_phys + net_ns_off)
     if result is None:
-        return None, (
+        return NsproxyChain(nsproxy_va, "", None, (
             f"nsproxy.net_ns (at +{net_ns_off}) did not read as a kernel "
             f"pointer, so init_net could not be identified."
+        ))
+    return NsproxyChain(nsproxy_va, "", result, "")
+
+
+# ------------------------------------------------------------------
+# One-hop static globals, and the corroboration rule for the rest
+# ------------------------------------------------------------------
+
+
+def _init_task_pointer(
+    btf_table: BTFTypeTable,
+    init_task_phys: int,
+    member: str,
+    read_ptr: Callable[[int], int | None],
+) -> DerivationSource:
+    """Read one pointer member of ``init_task``, naming the step that failed.
+
+    The shape every one-hop static global shares: ``init_task.fs`` reaches
+    ``init_fs``, ``init_task.cred`` reaches ``init_cred``, ``init_task.nsproxy``
+    reaches ``init_nsproxy``. Written once because the *reporting* is the half
+    that gets copied wrong -- the read itself is three lines, while "BTF does
+    not describe this member on this kernel" and "the member is there and held
+    no kernel pointer" are the two findings a hand-written copy per symbol
+    reliably collapses into one absent key.
+    """
+    name = f"init_task.{member}"
+    offset = btf_member_offset(btf_table, "task_struct", member)
+    if offset is None:
+        return DerivationSource(
+            name, None, f"BTF does not describe 'task_struct.{member}'",
         )
-    return result, ""
+    va = read_ptr(init_task_phys + offset)
+    if va is None:
+        return DerivationSource(
+            name, None, f"the field at +{offset} did not read as a kernel pointer",
+        )
+    return DerivationSource(name, va)
+
+
+def _dereference(
+    btf_table: BTFTypeTable,
+    owner: DerivationSource,
+    struct_name: str,
+    member: str,
+    *,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+) -> DerivationSource:
+    """Follow ``<struct_name>.<member>`` from whatever *owner* named.
+
+    Composes rather than restarts: the result's name is the owner's with one
+    more arrow on it, so a refusal three hops down still prints the whole route
+    instead of its last step. A silent owner stays silent carrying its own
+    reason, because the first thing that went wrong is the thing worth
+    reporting -- restating it as "the second step could not be taken" is how a
+    chain loses the only sentence that identified the cause.
+    """
+    name = f"{owner.name} -> {struct_name}.{member}"
+    if owner.va is None:
+        return DerivationSource(name, None, owner.silence)
+    offset = btf_member_offset(btf_table, struct_name, member)
+    if offset is None:
+        return DerivationSource(
+            name, None, f"BTF does not describe '{struct_name}.{member}'",
+        )
+    owner_phys = va_to_phys(owner.va)
+    if owner_phys is None:
+        return DerivationSource(
+            name, None,
+            f"{struct_name} at {owner.va:#x} did not translate to a physical "
+            f"address",
+        )
+    va = read_ptr(owner_phys + offset)
+    if va is None:
+        return DerivationSource(
+            name, None,
+            f"{struct_name}.{member} (at +{offset}) did not read as a kernel "
+            f"pointer",
+        )
+    return DerivationSource(name, va)
+
+
+def _upid_zero_namespace(
+    btf_table: BTFTypeTable,
+    owner: DerivationSource,
+    *,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+) -> DerivationSource:
+    """Read ``pid.numbers[0].ns`` out of the ``struct pid`` *owner* names.
+
+    Deliberately not `_dereference`. ``numbers`` is a flexible array of
+    ``struct upid`` embedded in the object, not a pointer to one, so the wanted
+    address is ``pid + numbers_offset + ns_offset``; reading a pointer *at*
+    ``numbers`` would return the first upid's ``nr`` field reinterpreted as an
+    address. Index 0 is the outermost namespace -- the initial one on a host --
+    so no element stride is needed and none is assumed, which is what keeps
+    this correct across the several sizes ``struct upid`` has had.
+    """
+    name = f"{owner.name} -> pid.numbers[0].ns"
+    if owner.va is None:
+        return DerivationSource(name, None, owner.silence)
+    numbers_off = btf_member_offset(btf_table, "pid", "numbers")
+    ns_off = btf_member_offset(btf_table, "upid", "ns")
+    if numbers_off is None or ns_off is None:
+        return DerivationSource(
+            name, None,
+            "BTF does not describe both 'pid.numbers' and 'upid.ns'",
+        )
+    pid_phys = va_to_phys(owner.va)
+    if pid_phys is None:
+        return DerivationSource(
+            name, None,
+            f"struct pid at {owner.va:#x} did not translate to a physical address",
+        )
+    va = read_ptr(pid_phys + numbers_off + ns_off)
+    if va is None:
+        return DerivationSource(
+            name, None,
+            f"pid.numbers[0].ns (at +{numbers_off + ns_off}) did not read as "
+            f"a kernel pointer",
+        )
+    return DerivationSource(name, va)
+
+
+def _published_derivation(
+    symbol: str,
+    symbols: Mapping[str, int] | None,
+    reshift: Callable[[int], int],
+) -> DerivationSource:
+    """The value an earlier rung already resolved, back in the runtime frame.
+
+    ``init_pid_ns`` and ``init_user_ns`` are both ``EXPORT_SYMBOL_GPL``ed and
+    appear as ``__ksymtab_<name>`` on all 18 ground-truth profiles from 3.10 to
+    6.14, so on most dumps kallsyms or the ``__ksymtab`` carve has already
+    answered and this source speaks. That is a reason to *check against* it,
+    never a reason to stand down: `pipeline.py`'s ``verify_data_symbol_recovery``
+    mode exists precisely so the recoveries run where the answer is already
+    known, and a recovery that skips itself there can never be tested.
+
+    *symbols* holds de-shifted ISF addresses, while every other source here
+    walks live memory, so the value is re-shifted on the way in. Comparing the
+    two frames directly would make agreement impossible on any dump with KASLR
+    and trivially true on any dump without it.
+    """
+    name = f"the symbol table's '{symbol}'"
+    if symbols is None:
+        return DerivationSource(
+            name, None, "no symbol table was supplied to the synthesis",
+        )
+    published = symbols.get(symbol)
+    if published is None:
+        return DerivationSource(
+            name, None, f"'{symbol}' is not among the symbols this dump yielded",
+        )
+    return DerivationSource(name, reshift(published))
+
+
+def _only_if_image_resident(
+    source: DerivationSource, image_window: tuple[int, int] | None,
+) -> DerivationSource:
+    """Silence *source* unless its answer lies inside the kernel image.
+
+    A rejection gate, never a selector. It can only move a source from the
+    answering population to the silent one, so it cannot promote a lone reading
+    into an accepted symbol and cannot break a disagreement in favour of
+    whichever address happens to be resident. A disqualified source keeps
+    reporting, under :data:`OFF_IMAGE_SILENCE`, because an off-image pointer is
+    positive evidence that this derivation found something other than the
+    static global it was aiming at -- the most informative silence there is.
+    """
+    if source.va is None:
+        return source
+    if image_window is None:
+        return DerivationSource(
+            source.name, None,
+            NO_IMAGE_WINDOW_SILENCE.format(value=source.va),
+        )
+    low, high = image_window
+    if low <= source.va <= high:
+        return source
+    return DerivationSource(
+        source.name, None,
+        OFF_IMAGE_SILENCE.format(value=source.va, low=low, high=high),
+    )
+
+
+def _partition_sources(
+    sources: Sequence[DerivationSource],
+) -> tuple[list[tuple[str, int]], str]:
+    """Split *sources* into the answers and one rendered line of silences."""
+    answered: list[tuple[str, int]] = []
+    silences: list[str] = []
+    for source in sources:
+        if source.va is None:
+            silences.append(f"{source.name}: {source.silence}.")
+        else:
+            answered.append((source.name, source.va))
+    return answered, " ".join(silences)
+
+
+def _corroborate(
+    symbol: str, sources: Sequence[DerivationSource],
+) -> tuple[int | None, str]:
+    """Return the address every answering derivation agrees on, or refuse.
+
+    Two independent derivations that agree is the acceptance rule, and the
+    three ways it fails are three different findings, so each gets its own
+    refusal: nothing answered, exactly one answered, or several answered and
+    disagreed. Collapsing them would make the one that reports a *defect* --
+    the disagreement -- indistinguishable from the two that report a limit.
+
+    Deliberately has no tie-break. Preferring the exported reading, or the
+    first source in the list, is available and wrong: the sources are
+    independent by construction, so a disagreement is evidence that one of them
+    is misreading memory, and a silently chosen winner hides it.
+    """
+    answered, silences = _partition_sources(sources)
+    if not answered:
+        return None, CORROBORATION_NO_SOURCE_WARNING.format(
+            symbol=symbol, total=len(sources), silences=silences,
+        )
+    if len({va for _, va in answered}) > 1:
+        readings = "; ".join(f"{name} = {va:#x}" for name, va in answered)
+        return None, CORROBORATION_DISAGREEMENT_WARNING.format(
+            symbol=symbol, answered=len(answered), readings=readings,
+        )
+    if len(answered) == 1:
+        return None, CORROBORATION_SINGLE_SOURCE_WARNING.format(
+            symbol=symbol, total=len(sources), silences=silences,
+            reading=f"{answered[0][0]} = {answered[0][1]:#x}",
+        )
+    return answered[0][1], ""
+
+
+def _reject_on_level(
+    symbol: str,
+    va: int,
+    phys: int,
+    btf_table: BTFTypeTable,
+    read_u32: Callable[[int], int | None],
+) -> str:
+    """Reject a candidate namespace that is not the root of the hierarchy.
+
+    Returns the refusal, or ``""`` when the gate passes or cannot run. A member
+    BTF does not describe leaves the gate unrun rather than failing it: this is
+    evidence *against* a candidate, and absent evidence is not evidence
+    against. That is the same version-tolerance rule the table fingerprints
+    follow.
+    """
+    level_off = btf_member_offset(btf_table, "pid_namespace", "level")
+    if level_off is None:
+        return ""
+    level = read_u32(phys + level_off)
+    if level is None:
+        return PID_NAMESPACE_UNREADABLE_WARNING.format(symbol=symbol, value=va)
+    if level != 0:
+        return PID_NAMESPACE_LEVEL_WARNING.format(
+            symbol=symbol, value=va, level=level,
+        )
+    return ""
+
+
+def _reject_on_child_reaper(
+    symbol: str,
+    va: int,
+    phys: int,
+    btf_table: BTFTypeTable,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+) -> str:
+    """Reject a candidate namespace whose ``child_reaper`` is not a task.
+
+    Returns the refusal, or ``""`` when the gate passes or cannot run. The
+    plausibility asked for is deliberately weak -- a kernel pointer that
+    resolves to readable physical memory -- because the reaper is PID 1's
+    ``task_struct``, which the slab allocator placed wherever it liked; a
+    stronger claim would need a second structural recovery to back it and would
+    reject honest candidates on dumps whose linear map is partially captured.
+    """
+    reaper_off = btf_member_offset(btf_table, "pid_namespace", "child_reaper")
+    if reaper_off is None:
+        return ""
+    reaper_va = read_ptr(phys + reaper_off)
+    if reaper_va is None:
+        return PID_NAMESPACE_CHILD_REAPER_WARNING.format(
+            symbol=symbol, value=va,
+            detail=f"the field at +{reaper_off} is not a kernel pointer",
+        )
+    if va_to_phys(reaper_va) is None:
+        return PID_NAMESPACE_CHILD_REAPER_WARNING.format(
+            symbol=symbol, value=va,
+            detail=f"child_reaper={reaper_va:#x} does not translate to "
+                   f"physical memory",
+        )
+    return ""
+
+
+def _reject_implausible_pid_namespace(
+    symbol: str,
+    va: int,
+    *,
+    btf_table: BTFTypeTable,
+    read_ptr: Callable[[int], int | None],
+    read_u32: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+) -> str:
+    """Return ``""`` when *va* reads as the initial pid_namespace, else why not.
+
+    Structural cross-checks, applied only after `_corroborate` has already
+    accepted the address, and only ever able to take that acceptance away. They
+    are not selectors: running them over a population of candidates and keeping
+    the survivor is what turns a weak filter into a fabricated identity, which
+    is the mistake `_scan_for_init_mm`'s ``confirmed`` flag exists to prevent.
+    """
+    phys = va_to_phys(va)
+    if phys is None:
+        return PID_NAMESPACE_UNREADABLE_WARNING.format(symbol=symbol, value=va)
+    return _reject_on_level(symbol, va, phys, btf_table, read_u32) or (
+        _reject_on_child_reaper(symbol, va, phys, btf_table, read_ptr, va_to_phys)
+    )
+
+
+def _recover_init_pid_ns(
+    btf_table: BTFTypeTable,
+    init_task_phys: int,
+    chain: NsproxyChain,
+    *,
+    read_ptr: Callable[[int], int | None],
+    read_u32: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+    image_window: tuple[int, int] | None,
+    symbols: Mapping[str, int] | None,
+    reshift: Callable[[int], int],
+) -> tuple[int | None, str]:
+    """Return the runtime VA of ``init_pid_ns``, or None and why it was refused.
+
+    ``init_pid_ns`` is a *hard* requirement of ``linux.pidhashtable`` and had no
+    recovery at all, while sitting one dereference from data this module was
+    already reading. Three independent derivations, because a wrong answer here
+    is worse than none: the plugin does not degrade, it walks whatever
+    namespace it is handed and prints its processes as the host's.
+
+    The three are independent in the kernel's own bookkeeping, not merely in
+    code path. ``nsproxy.pid_ns_for_children`` is written at namespace
+    assignment; ``pid.numbers[0].ns`` is written at PID allocation and reaches
+    the same object through ``struct pid``; the symbol table's value comes from
+    kallsyms or the ``__ksymtab`` carve and touches neither. On a kernel older
+    than 4.19 the second drops out -- ``task_struct.thread_pid`` did not exist,
+    a task's pids lived in ``task_struct.pids[]`` -- and BTF's silence about the
+    member is what makes it drop out, so no version test is written here.
+    """
+    sources = [
+        _only_if_image_resident(source, image_window)
+        for source in (
+            _dereference(
+                btf_table, chain.as_source(), "nsproxy", "pid_ns_for_children",
+                read_ptr=read_ptr, va_to_phys=va_to_phys,
+            ),
+            _upid_zero_namespace(
+                btf_table,
+                _init_task_pointer(btf_table, init_task_phys, "thread_pid", read_ptr),
+                read_ptr=read_ptr, va_to_phys=va_to_phys,
+            ),
+            _published_derivation("init_pid_ns", symbols, reshift),
+        )
+    ]
+    agreed, refusal = _corroborate("init_pid_ns", sources)
+    if agreed is None:
+        return None, refusal
+    rejection = _reject_implausible_pid_namespace(
+        "init_pid_ns", agreed, btf_table=btf_table,
+        read_ptr=read_ptr, read_u32=read_u32, va_to_phys=va_to_phys,
+    )
+    return (None, rejection) if rejection else (agreed, "")
+
+
+def _recover_init_user_ns(
+    btf_table: BTFTypeTable,
+    *,
+    pid_ns: DerivationSource,
+    init_cred: DerivationSource,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+    image_window: tuple[int, int] | None,
+    symbols: Mapping[str, int] | None,
+    reshift: Callable[[int], int],
+) -> tuple[int | None, str]:
+    """Return the runtime VA of ``init_user_ns``, or None and why it was refused.
+
+    Same acceptance rule as ``init_pid_ns`` and for the same reason: it is also
+    ``EXPORT_SYMBOL``ed on all 18 ground-truth profiles, so the symbol table
+    usually answers, and a structural derivation that only ever runs where the
+    answer is already known has to be checkable against it.
+
+    The two structural routes are independent. ``init_pid_ns.user_ns`` is the
+    namespace's owning user namespace; ``init_task.cred -> cred.user_ns`` is the
+    initial credential's, reached through an object this module recovers
+    separately. They coincide on a booted kernel because both are
+    ``&init_user_ns``, and they are written by different subsystems, so their
+    agreement is evidence rather than tautology.
+
+    *pid_ns* is passed as a source rather than as an address so that a refused
+    ``init_pid_ns`` propagates its own reason here instead of reading as a
+    fourth kind of silence.
+    """
+    sources = [
+        _only_if_image_resident(source, image_window)
+        for source in (
+            _dereference(
+                btf_table, pid_ns, "pid_namespace", "user_ns",
+                read_ptr=read_ptr, va_to_phys=va_to_phys,
+            ),
+            _dereference(
+                btf_table, init_cred, "cred", "user_ns",
+                read_ptr=read_ptr, va_to_phys=va_to_phys,
+            ),
+            _published_derivation("init_user_ns", symbols, reshift),
+        )
+    ]
+    return _corroborate("init_user_ns", sources)
 
 
 # ------------------------------------------------------------------
@@ -1131,6 +1934,12 @@ class InitMmCandidate:
     distance: int
     #: True when the candidate's ``pgd`` matched an independently-known
     #: ``swapper_pg_dir``, which is a proof rather than a preference.
+    #: Nothing weaker may publish a symbol, and in particular a survivor
+    #: count of one may not: the filters admit 1132
+    #: slots on ``debian-12_6.1.0-28-arm64``, so "only one passed" describes
+    #: synthetic memory rather than a real image, and it would make the weak
+    #: filter its own discriminator. `recovery/utsname.py` states the rule --
+    #: a cap is a budget for work, never a licence to answer.
     confirmed: bool = False
 
 
@@ -1167,9 +1976,13 @@ def _scan_for_init_mm(
     match, or none, means the window does not settle it and the caller is told
     so rather than handed a neighbour.
 
-    Without *expected_pgd_va* the old closest-wins rule still applies, because
-    a guess beats nothing when ``swapper_pg_dir`` is genuinely unknown, but the
-    result is marked ``confirmed=False`` so a caller can tell the two apart.
+    Without *expected_pgd_va* there is no discriminator, so the closest
+    candidate is returned with ``confirmed=False``. That flag decides what the
+    caller may do with it: an unconfirmed candidate is never published as
+    ``init_mm`` or ``swapper_pg_dir``, and is passed to the page-table walker
+    as a hinted anchor, which accepts it only if it reproduces ``init_task``'s
+    known mapping. Returning it rather than None hands evidence to the one
+    consumer that can test it. See :data:`INIT_MM_UNCONFIRMED_WARNING`.
 
     Scans ±4 MB around *init_task_phys* at pointer alignment. *image_delta*
     converts a physical slot back to its runtime VA; ``init_mm`` is a static
@@ -1188,14 +2001,20 @@ def _scan_for_init_mm(
     where it cannot place the image at that width at all it answers None, and
     this function refuses rather than scanning with no upper bound.
 
-    *refusal_sink*, when given, receives the specific reason on every ``None``
-    return -- one of :data:`INIT_MM_SCAN_UNREADABLE_WARNING`,
+    *refusal_sink*, when given, receives the specific reason whenever this
+    function declines to *identify* a candidate -- one of
+    :data:`INIT_MM_SCAN_UNREADABLE_WARNING`,
     :data:`INIT_MM_SCAN_TRUNCATED_WARNING`,
-    :data:`INIT_MM_SCAN_NOT_CONFIRMED_WARNING`, or
-    :data:`INIT_MM_SCAN_NO_CANDIDATE_WARNING`. Optional, and appending is the
-    only thing it is used for: this function's own return value is unchanged
-    by whether a sink was given, so the one existing caller that does not need
-    the cause (:func:`_scan_for_kernel_pgd`) is untouched. R39.
+    :data:`INIT_MM_SCAN_NOT_CONFIRMED_WARNING`,
+    :data:`INIT_MM_SCAN_NO_CANDIDATE_WARNING`, or
+    :data:`INIT_MM_UNCONFIRMED_WARNING`. Note that is wider than "on every
+    ``None`` return": the unconfirmed case files a cause *and* returns the
+    candidate, because the caller must still hand it to the walker.
+
+    Optional, and appending is the only thing it is used for: this function's
+    own return value is unchanged by whether a sink was given, so the one
+    existing caller that does not need the cause
+    (:func:`_scan_for_kernel_pgd`) is untouched. R39.
     """
     import struct as _struct
 
@@ -1317,11 +2136,15 @@ def _scan_for_init_mm(
         return None
 
     if nearest is not None:
-        logger.info(
-            "init_mm guessed at %#x (pgd %#x, %d bytes from init_task, "
-            "nearest of %d candidates -- no swapper_pg_dir to confirm against)",
-            nearest.mm_va, nearest.pgd_va, nearest.distance, passing,
+        # Same single-source-of-truth rule the confirmed path follows: the
+        # sink and the log must not be able to drift apart on why this
+        # declined, so both render one string. R39.
+        cause = INIT_MM_UNCONFIRMED_WARNING.format(
+            passing, nearest.mm_va, nearest.pgd_va, nearest.distance,
         )
+        logger.info("init_mm not identified: %s", cause)
+        if refusal_sink is not None:
+            refusal_sink.append(cause)
         return nearest
 
     if refusal_sink is not None:
@@ -1430,6 +2253,7 @@ def _walk_module_ring(
     va_to_phys: Any,
     mod_list_off: int,
     mod_name_off: int,
+    regime_of: Callable[[int], MapRegime | None],
 ) -> int | None:
     """Count the modules on the ring anchored at *sentinel_va*.
 
@@ -1446,6 +2270,22 @@ def _walk_module_ring(
     identifier-like rejects it, and rejected all 109 candidates the scan
     produced on the one dump that needs this path.
 
+    Every ring *member* must additionally live outside the kernel image.
+    A `struct module` is allocated by `module_alloc`, which never returns
+    image memory, so an image-resident member proves the ring is a chain
+    of static structures -- the `ftrace_events` / `event_initcall_finish`
+    class -- and not the module list.  The test is deliberately never
+    applied to *sentinel_va*: `modules` itself is a static `.data` object
+    and is image-resident by definition.
+
+    *regime_of* classifies rather than the architecture's window helper,
+    because the translator prefers the *measured* image range whenever
+    vmcoreinfo publishes one.  A derived window is an approximation that
+    a non-KASLR x86_64 kernel falsifies -- its `MODULES_VADDR` of
+    `0xffffffffa0000000` sits inside the derived image range, so every
+    real module address would classify as image-resident and the true
+    ring would be the one rejected.
+
     A consequence worth stating: on current kernels `struct module` lives
     inside the module's own image in vmalloc space, which the caller's
     kernel-image delta cannot translate, so entries read as garbage and
@@ -1459,6 +2299,10 @@ def _walk_module_ring(
     seen: set[int] = set()
     entry_va = first_entry_va
     for count in range(1, _MAX_MODULE_RING + 1):
+        # Members only -- the loop returns on the sentinel before reaching
+        # here, so the sentinel's own image residency never disqualifies it.
+        if regime_of(entry_va) is MapRegime.IMAGE:
+            return None
         if entry_va in seen:
             return None  # a ring that closes on itself, not on the sentinel
         seen.add(entry_va)
@@ -1491,6 +2335,8 @@ def _scan_for_modules_list(
     *,
     va_to_phys: Any,
     va_pa_delta: int,
+    regime_of: Callable[[int], MapRegime | None],
+    refusal_sink: list[str] | None = None,
 ) -> int | None:
     """Find the ``modules`` list_head by scanning .data near init_task.
 
@@ -1511,13 +2357,27 @@ def _scan_for_modules_list(
     closer than the real sentinel -- which made Volatility's ``lsmod``
     report 1293 trace events instead of 44 modules.
 
-    *va_to_phys* translates kernel VAs to physical addresses,
-    handling both kernel-image and linear-map regions on ARM64.
-    Module structs are slab-allocated and may reside in the linear
-    map, so a simple kernel-image delta is insufficient.
+    *va_to_phys* translates kernel VAs to physical addresses across every
+    regime the ring crosses, so a simple kernel-image delta is insufficient.
+    On current kernels ``struct module`` is embedded in the module's own
+    ``module_alloc`` allocation in vmalloc space, which only a page-table
+    walk resolves; on kernels old enough to have kmalloc'd it separately it
+    lands in the linear map instead. Either way it is not in the image, which
+    is what the regime test below relies on.
 
     *va_pa_delta* is the kernel-image mapping offset, used only for
     the sentinel itself (which lives in ``.data``).
+
+    *regime_of* is forwarded to :func:`_walk_module_ring`, which uses it
+    to reject a ring whose members are kernel-image resident.
+
+    Every candidate that passes the cheap structural filters is walked,
+    and the symbol is published only when exactly one ring validates.
+    Multiplicity is a finding, not a tie to be broken: the kernel has one
+    ``modules`` ring, so a second validating ring means the scan cannot
+    tell which head is real, and the reason is appended to *refusal_sink*
+    as :data:`MODULES_AMBIGUOUS_WARNING`.  A scan that validates nothing
+    appends nothing, leaving the caller's own choice of cause intact.
 
     Returns the runtime VA of the sentinel, or None.
     """
@@ -1539,8 +2399,7 @@ def _scan_for_modules_list(
     if len(window) < lh_size:
         return None
 
-    best_va: int | None = None
-    best_dist = scan_size
+    validating: list[int] = []
 
     for off in range(0, len(window) - lh_size, STEP):
         next_val = _struct.unpack_from(ptr_fmt, window, off)[0]
@@ -1586,15 +2445,6 @@ def _scan_for_modules_list(
         if name is None or not _is_plausible_module_name(name):
             continue
 
-        # Checked before the ring walk, not after: the walk's only effect
-        # is to accept or reject, so a candidate already farther from
-        # init_task than the incumbent can never win and need not be
-        # walked.  On the one dump that needs this path that prunes about
-        # half of the walks.
-        dist = abs(candidate_phys - init_task_phys)
-        if dist >= best_dist:
-            continue
-
         # Everything above validates that this is *a* consistent
         # doubly-linked ring, which any static list_head also is.  Walk
         # the whole ring and require every entry to read as a module
@@ -1606,23 +2456,32 @@ def _scan_for_modules_list(
             va_to_phys=va_to_phys,
             mod_list_off=mod_list_off,
             mod_name_off=mod_name_off,
+            regime_of=regime_of,
         )
         if ring_len is None:
             continue
 
-        best_dist = dist
-        best_va = candidate_va
+        validating.append(candidate_va)
         logger.debug(
             "modules candidate at phys %#x (VA %#x, "
-            "first module=%s, modules on ring=%d, dist=%d)",
+            "first module=%s, modules on ring=%d)",
             candidate_phys, candidate_va,
-            name.decode("ascii", errors="replace"), ring_len, dist,
+            name.decode("ascii", errors="replace"), ring_len,
         )
 
-    if best_va is not None:
-        logger.info(
-            "Found modules list_head via .data scan: "
-            "VA=%#x (%d bytes from init_task)",
-            best_va, best_dist,
-        )
-    return best_va
+    if len(validating) > 1:
+        if refusal_sink is not None:
+            refusal_sink.append(
+                MODULES_AMBIGUOUS_WARNING.format(len(validating)),
+            )
+        return None
+    if not validating:
+        return None
+
+    sentinel_va = validating[0]
+    logger.info(
+        "Found modules list_head via .data scan: VA=%#x "
+        "(the only candidate whose whole ring reads as modules)",
+        sentinel_va,
+    )
+    return sentinel_va

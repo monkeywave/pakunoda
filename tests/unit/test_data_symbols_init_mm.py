@@ -127,8 +127,22 @@ class TestProvableSelection:
 
 
 class TestUnconfirmedFallback:
+    """What the scan returns when no oracle can confirm a candidate.
+
+    It hands back the nearest one marked `confirmed=False`, which the caller
+    passes to the page-table walker as a hint and never publishes. The
+    abstention itself is asserted by `TestUnconfirmedCandidateIsNotPublished`
+    in `tests/unit/test_data_symbols_reporting.py`; the flag asserted here is
+    what drives it, so the two move together.
+    """
+
     def test_without_an_expected_pgd_the_nearest_candidate_is_returned(self) -> None:
-        """A guess beats nothing when swapper_pg_dir is genuinely unknown."""
+        """Returned for the walker to self-test, not for publication.
+
+        Nearest-wins is a ranking over candidates that the filter could not
+        separate -- here the decoy is nearer than the real pgd and wins, which
+        is precisely why the caller may not treat this as an identification.
+        """
         near = INIT_TASK_PHYS + 0x1_0000
         far = INIT_TASK_PHYS + 0x30_0000
         dump = _dump_with({near: DECOY_PGD, far: REAL_PGD})
