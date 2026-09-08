@@ -10,12 +10,15 @@ outcome recorded whether the head was adopted or refused.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from pakunoda.arch.registry import X86_64
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.constants import KSYMTAB_SUPPLIABLE, VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.deshift import KALLSYMS_VA_BITS_KEY
+from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.pipeline import (
     KSYMTAB_ADOPTED_KEY,
     KSYMTAB_PROVENANCE,
@@ -33,9 +36,17 @@ from pakunoda.recovery.ksymtab import (
     KsymtabFacts,
 )
 from pakunoda.recovery.module_list import MODULE_LIST_NO_TRANSLATION_WARNING
+from tests.conftest import (
+    banner_result,
+    btf_result,
+    kallsyms_result,
+    mock_dump_context,
+    mock_type_store,
+    mock_type_table,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     import pytest
 
@@ -73,6 +84,9 @@ def _merge(
     kaslr_shift: int = 0,
     kernel_version: str = "4.9.0",
     va_bits: int | None = None,
+    require_suppliable: bool = False,
+    scan_results: Sequence[Any] = (),
+    banner_bytes: bytes | None = None,
 ) -> PipelineResult:
     """Drive `_merge_ksymtab` with the two recoveries and the cost gate patched.
 
@@ -83,7 +97,12 @@ def _merge(
     runtime VAs by; it defaults to 0, the identity, for the cases that do not
     care about the frame. *kernel_version* is the release the result carries,
     which the wiring forwards to the carve as ``version_hint``; the cost gate
-    is patched out, so it reaches nothing else here.
+    is patched out, so it reaches nothing else here. *require_suppliable*
+    selects the narrowed BTF-branch gate, and defaults to False -- the no-BTF
+    branch's value -- so every case written before it keeps its behaviour.
+    *scan_results* and *banner_bytes* are what `_banner_phys` reads to resolve
+    the banner window the carve searches first; both default to "no banner
+    was found", which is the state every case written before them assumed.
     """
     monkeypatch.setattr(
         "pakunoda.core.constants.unsatisfied_required_symbols",
@@ -98,10 +117,13 @@ def _merge(
         "pakunoda.pipeline.recover_modules_symbol", recover or _forbidden
     )
     result = PipelineResult(kernel_version=kernel_version)
+    result.scan_results = list(scan_results)
+    result.banner_bytes = banner_bytes
     if va_bits is not None:
         result.metadata[KALLSYMS_VA_BITS_KEY] = va_bits
     Pipeline._merge_ksymtab(
-        result, MagicMock(name="dump"), _ARCH, _CONFIG, symbols, kaslr_shift
+        result, MagicMock(name="dump"), _ARCH, _CONFIG, symbols, kaslr_shift,
+        require_suppliable=require_suppliable,
     )
     return result
 
@@ -454,3 +476,226 @@ class TestKsymtabVaPaDelta:
             va_pa_delta=None,
         )
         assert _ksymtab_va_pa_delta(result) is None
+
+
+class TestBtfBranchReachability:
+    """The rung must be reachable with BTF present, and free when it is idle.
+
+    ``EXPORT_SYMBOL`` is gated on ``CONFIG_MODULES``, not on
+    ``CONFIG_KALLSYMS``, so ``__ksymtab`` is the only symbol source that
+    survives a fully stripped kernel. A stripped kernel built with
+    ``CONFIG_DEBUG_INFO_BTF=y`` takes the BTF branch, and the call used to
+    exist only on the no-BTF one -- so the rung was absent from the single
+    regime that has nothing else left. What keeps the happy path fast is the
+    cost gate `TestCostGate` pins, not the branch, and both halves of that are
+    asserted here through a whole `Pipeline.run`.
+    """
+
+    @staticmethod
+    def _run_btf_branch(symbols: dict[str, int]) -> MagicMock:
+        """Drive a full BTF-branch run and report whether `carve_ksymtab` ran.
+
+        Stubs the same collaborators the other BTF-path suites do, so what is
+        under test is the reachability of the call and nothing else. The carve
+        answers ``(None, reason)`` -- a declined carve -- because the wiring
+        after a successful carve already has its own tests above; here the only
+        question is whether the carve was reached at all.
+        """
+        carve = MagicMock(return_value=(None, KSYMTAB_NO_TABLE_WARNING))
+        with (
+            patch("pakunoda.pipeline.MemoryDump") as mock_dump,
+            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline.BTFScanner") as mock_btf,
+            patch("pakunoda.pipeline.BTFParser") as mock_parser,
+            patch("pakunoda.pipeline.KallsymsScanner") as mock_kallsyms,
+            patch("pakunoda.pipeline.ISFGenerator") as mock_generator,
+            patch("pakunoda.pipeline.validate_isf") as mock_validate,
+            patch("pakunoda.pipeline.carve_ksymtab", carve),
+        ):
+            mock_dump.return_value = mock_dump_context()
+            mock_banner.return_value.scan.return_value = [banner_result()]
+            mock_dtb.return_value.can_run.return_value = False
+            mock_btf.return_value.scan.return_value = [btf_result()]
+            mock_parser.return_value.parse.return_value = mock_type_table()
+            mock_kallsyms.return_value.can_run.return_value = True
+            mock_kallsyms.return_value.scan.return_value = [
+                kallsyms_result(symbols=dict(symbols))
+            ]
+            mock_generator.return_value.generate.return_value = mock_type_store()
+            mock_validate.return_value = ValidationResult(is_valid=True)
+
+            Pipeline().run(
+                Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"),
+            )
+        return carve
+
+    def test_a_stripped_kernel_with_btf_still_reaches_the_carve(self) -> None:
+        """The regime the rung exists for: BTF present, symbol table hollow."""
+        carve = TestBtfBranchReachability._run_btf_branch({"_stext": 0x1000})
+        carve.assert_called_once()
+
+    def test_the_btf_plus_kallsyms_happy_path_never_carves(self) -> None:
+        """A satisfied table closes the gate, so the ~24s budget is untouched.
+
+        This is the assertion that makes putting the call on the BTF branch
+        safe. Without it the rung would add a full-dump sweep to every
+        ordinary dump in the corpus.
+        """
+        satisfied = {
+            name: 0xFFFF_FFFF_8100_0000 + index * 0x1000
+            for index, name in enumerate(VOL3_REQUIRED_SYMBOLS)
+        }
+        carve = TestBtfBranchReachability._run_btf_branch(satisfied)
+        carve.assert_not_called()
+
+
+class TestSuppliableGate:
+    """The BTF branch only carves for names ``__ksymtab`` could actually hold.
+
+    The rung is cost-gated on "some required symbol is still missing", which
+    on ``debian-12_6.1.0-28-arm64`` was true for ``_text``, ``clear_idx`` and
+    ``log_buf`` -- none of them ``EXPORT_SYMBOL``ed on any of the 18
+    ground-truth ISFs measured for `KSYMTAB_SUPPLIABLE`. The carve spent
+    81.7 s (34.95 s -> 121.80 s) sweeping the dump, rejected with "no
+    ``__ksymtab`` array found before strings blob", and adopted zero symbols.
+    `require_suppliable` intersects the unsatisfied set with the exported one
+    so that run never starts.
+    """
+
+    _UNEXPORTABLE = ["_text", "clear_idx", "log_buf"]
+
+    def test_closes_when_every_gap_is_unexportable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The measured real case: 82 s bought nothing, so it is not spent."""
+        def _boom(*a: Any, **k: Any) -> Any:
+            raise AssertionError("carve_ksymtab must not be called")
+
+        result = _merge(
+            monkeypatch, {"init_task": 1},
+            missing=list(TestSuppliableGate._UNEXPORTABLE),
+            carve=_boom, require_suppliable=True,
+        )
+
+        assert result.ksymtab is None
+        assert KSYMTAB_ADOPTED_KEY not in result.metadata
+        assert "ksymtab" not in result.timings
+
+    def test_opens_when_one_gap_is_exported(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A single exported name among the leftovers is a real reason to look."""
+        carve = MagicMock(return_value=(None, KSYMTAB_NO_TABLE_WARNING))
+
+        result = _merge(
+            monkeypatch, {"_stext": 1},
+            missing=[*TestSuppliableGate._UNEXPORTABLE, "init_task"],
+            carve=carve, require_suppliable=True,
+        )
+
+        carve.assert_called_once()
+        assert "ksymtab" in result.timings
+
+    def test_no_btf_branch_keeps_the_looser_gate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Default False: the same unexportable set still carves off the BTF path.
+
+        That branch has already committed to a full-dump scan and is the one
+        where ``CONFIG_KALLSYMS=n`` leaves the export table as the only symbol
+        source, so it must not be talked out of a speculative attempt.
+        """
+        carve = MagicMock(return_value=(None, KSYMTAB_NO_TABLE_WARNING))
+
+        result = _merge(
+            monkeypatch, {"init_task": 1},
+            missing=list(TestSuppliableGate._UNEXPORTABLE), carve=carve,
+        )
+
+        carve.assert_called_once()
+        assert "ksymtab" in result.timings
+
+
+class TestSuppliableSet:
+    """`KSYMTAB_SUPPLIABLE` is a claim about `VOL3_REQUIRED_SYMBOLS`.
+
+    The two lists are maintained independently -- the set below is measured
+    against ground-truth ISFs, the tuple is what a complete profile owes
+    Volatility -- so a name in one and not the other is a typo, not a fact,
+    and the gate would silently never fire for it.
+    """
+
+    def test_every_suppliable_name_is_required(self) -> None:
+        assert KSYMTAB_SUPPLIABLE <= set(VOL3_REQUIRED_SYMBOLS)
+
+    def test_the_measured_unexportable_names_are_absent(self) -> None:
+        """The three that cost 82 s on debian-12 arm64 must stay out."""
+        assert not KSYMTAB_SUPPLIABLE & {"_text", "clear_idx", "log_buf"}
+
+
+class TestBannerWindowPlumbing:
+    """The carve is told where the banner is, and only when that is known.
+
+    ``__ksymtab_strings`` shares ``.rodata`` with ``linux_banner``, so the carve
+    sweeps banner-local windows before the whole image -- 91 % of its cost is
+    that sweep, 79 s of an 88 s carve on an 8.5 GB capture. The hint is a speed
+    input and never an evidence one: the whole-image sweep is still the last
+    tier, so a hint that is wrong costs two narrow sweeps and changes no answer.
+    What the wiring must get right is only that the address it passes is the
+    *verified* ``.rodata`` copy, which is exactly what `_banner_phys` returns or
+    declines to guess at.
+    """
+
+    @staticmethod
+    def _capturing_carve() -> tuple[dict[str, Any], Any]:
+        seen: dict[str, Any] = {}
+
+        def _stub(*a: Any, **k: Any) -> Any:
+            seen.update(k)
+            return None, "no table"
+
+        return seen, _stub
+
+    def test_the_verified_banner_offset_is_passed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen, carve = self._capturing_carve()
+        banner = banner_result(offset=0x4B00_0180)
+
+        _merge(
+            monkeypatch, {}, missing=["printk"], carve=carve,
+            scan_results=[banner], banner_bytes=banner.data,
+        )
+
+        assert seen["banner_phys_hints"] == (0x4B00_0180,)
+
+    def test_no_banner_leaves_the_carve_sweeping_the_whole_image(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen, carve = self._capturing_carve()
+
+        _merge(monkeypatch, {}, missing=["printk"], carve=carve)
+
+        assert seen["banner_phys_hints"] == ()
+
+    def test_an_unmatched_candidate_is_not_guessed_at(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Two candidates and neither spelling the chosen banner: no hint.
+
+        `_banner_phys` refuses to name one, and the wiring must forward that
+        refusal rather than reach for ``scan_results[0]``. A dmesg or
+        page-cache copy can sit gigabytes from ``.rodata`` -- measured, 5,463 MB
+        on one Debian 10 capture -- so a guessed hint would spend both narrow
+        tiers on bytes that cannot hold the table.
+        """
+        seen, carve = self._capturing_carve()
+
+        _merge(
+            monkeypatch, {}, missing=["printk"], carve=carve,
+            scan_results=[banner_result(offset=0x1000), banner_result(offset=0x9000)],
+            banner_bytes=b"Linux version 9.9.9 (nobody@nowhere) #1",
+        )
+
+        assert seen["banner_phys_hints"] == ()

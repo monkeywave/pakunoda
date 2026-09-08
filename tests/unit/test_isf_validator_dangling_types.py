@@ -575,7 +575,7 @@ requires_corpus = pytest.mark.skipif(
 #: Misfiled ground truth: dwarf2json-from-vmlinux output that the `.gt.` naming
 #: convention missed, so the filename filter below cannot catch it. There is no
 #: `ubuntu-24.04_6.8.0-106-generic.lime` in `acquired/` -- the dump does not
-#: exist and never did (`CLAUDE.md` records the ISF as an orphan), so Pakunoda
+#: exist and never did, so Pakunoda
 #: cannot have run on it and it is not an emission. Excluded by name rather
 #: than by producer because its `metadata.producer` block is byte-identical to
 #: the three genuine donor outputs' (`{"name": "dwarf2json", "version":

@@ -218,8 +218,8 @@ class TestBannerTerminationEvidenceAtASegmentTail:
 
     `linux_banner_scanner.py:84` reads a fixed 512-byte chunk, and `:143-145`
     appends the `clean_termination` evidence item only when the two bytes after
-    the match are ``\n\x00``. `CLAUDE.md` records why that item decides
-    rankings: `dump.mem` holds three digit-qualified 163-byte banner
+    the match are ``\n\x00``. 
+    Why that item decides rankings: `dump.mem` holds three digit-qualified 163-byte banner
     candidates, and the real `linux_banner` -- confirmed by translating its
     delta against System.map -- is the middle one, distinguished from the other
     two by ending ``\n\x00`` where they end ``\x00\x00``. A version-qualified

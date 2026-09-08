@@ -1,0 +1,246 @@
+{
+ "image_id": "rocky-9_5.14.0-427.el9",
+ "banner_release": "5.14.0-611.5.1.el9_7.x86_64",
+ "dump_path": "experiments/dumps/acquired/rocky-9_5.14.0-427.el9.lime",
+ "wall_seconds": 33.687,
+ "pipeline_success": true,
+ "kernel_version": "5.14.0-611.5.1.el9_7.x86_64",
+ "architecture": "x86_64",
+ "btf_present": true,
+ "recovery_ran": true,
+ "precondition": "met",
+ "init_task_anchor": {
+  "va": 18446744071610411200,
+  "phys": 6268496064,
+  "va_to_pa_delta": 18446744065406926848
+ },
+ "package_source": "frozen-snapshot",
+ "ground_truth_kind": "paired_isf",
+ "errors": [],
+ "base_disagreements": [
+  "Symbol base disagreement: init_mm=0xffffffff82e31c00: pointer-following disagrees with kallsyms (0xffffffff8327cb20) by -0x44af20"
+ ],
+ "kallsyms_oracle_count": 13,
+ "cells": {
+  "init_cred": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071610667904,
+    "truth": [
+     18446744071610667904
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071610667904,
+    "truth": [
+     18446744071610667904
+    ]
+   }
+  },
+  "init_files": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071615098752,
+    "truth": [
+     18446744071615098752
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071615098752,
+    "truth": [
+     18446744071615098752
+    ]
+   }
+  },
+  "init_fs": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071615133696,
+    "truth": [
+     18446744071615133696
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071615133696,
+    "truth": [
+     18446744071615133696
+    ]
+   }
+  },
+  "init_mm": {
+   "kallsyms": {
+    "verdict": "wrong",
+    "recovered": 18446744071610506240,
+    "truth": [
+     18446744071615007520
+    ],
+    "delta": -4501280
+   },
+   "reference": {
+    "verdict": "wrong",
+    "recovered": 18446744071610506240,
+    "truth": [
+     18446744071615007520
+    ],
+    "delta": -4501280
+   }
+  },
+  "init_net": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071629251200,
+    "truth": [
+     18446744071629251200
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071629251200,
+    "truth": [
+     18446744071629251200
+    ]
+   }
+  },
+  "init_nsproxy": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071610667328,
+    "truth": [
+     18446744071610667328
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071610667328,
+    "truth": [
+     18446744071610667328
+    ]
+   }
+  },
+  "init_pid_ns": {
+   "kallsyms": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071610666496
+    ],
+    "refusal": "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffff86c58e00 has a child_reaper that does not read as a task_struct (child_reaper=0xff1eabbb4024a440 does not translate to physical memory). Every live pid_namespace has one."
+   },
+   "reference": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071610666496
+    ],
+    "refusal": "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffff86c58e00 has a child_reaper that does not read as a task_struct (child_reaper=0xff1eabbb4024a440 does not translate to physical memory). Every live pid_namespace has one."
+   }
+  },
+  "init_user_ns": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071610635328,
+    "truth": [
+     18446744071610635328
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071610635328,
+    "truth": [
+     18446744071610635328
+    ]
+   }
+  },
+  "module_kset": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071626347616,
+    "truth": [
+     18446744071626347616
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071626347616,
+    "truth": [
+     18446744071626347616
+    ]
+   }
+  },
+  "modules": {
+   "kallsyms": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071614784000
+    ],
+    "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense."
+   },
+   "reference": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071614784000
+    ],
+    "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense."
+   }
+  },
+  "net_namespace_list": {
+   "kallsyms": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071615696176
+    ],
+    "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+   },
+   "reference": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071615696176
+    ],
+    "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+   }
+  },
+  "socket_file_ops": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071597576352,
+    "truth": [
+     18446744071597576352
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071597576352,
+    "truth": [
+     18446744071597576352
+    ]
+   }
+  },
+  "sockfs_dentry_operations": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071597575616,
+    "truth": [
+     18446744071597575616
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071597575616,
+    "truth": [
+     18446744071597575616
+    ]
+   }
+  },
+  "swapper_pg_dir": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071610368000
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071610368000
+   }
+  }
+ }
+}

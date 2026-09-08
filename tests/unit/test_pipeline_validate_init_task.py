@@ -1131,6 +1131,80 @@ class TestImplausibilityReason:
         reason = _implausibility_reason(0x1000, {"_stext": self._STEXT}, X86_64Arch())
         assert "not a kernel virtual address" in reason
 
+    def test_names_the_hardware_anchor_when_that_is_what_it_judged(self) -> None:
+        """The message must not imply kallsyms answered when it did not."""
+        va = self._STEXT + 441 * 1024 * 1024
+        reason = _implausibility_reason(
+            va, {}, X86_64Arch(), text_base=self._STEXT
+        )
+        assert "hardware-anchor text base" in reason
+        assert "441.0 MiB" in reason
+        assert "_stext" not in reason
+
+    def test_says_nothing_can_judge_when_no_source_answers(self) -> None:
+        reason = _implausibility_reason(
+            self._STEXT + 900 * 1024 * 1024, {}, X86_64Arch()
+        )
+        assert "neither kallsyms nor a hardware anchor" in reason
+
+
+class TestPlausibilityWithoutKallsyms:
+    """The R25 guard under `CONFIG_KALLSYMS=n`, where it used to fail open.
+
+    With no `_stext` and no `_text` the distance test was unreachable, so
+    `_is_plausible_init_task_va` degraded to `arch.is_kernel_va()` on every
+    candidate -- and published the first address that looked like a kernel VA.
+    The kallsyms-free hardware anchor closes that: the bound binds whenever any
+    source can state where text starts, and only when *nothing* can does the
+    fail-open survive.
+    """
+
+    _TEXT_BASE = 0xFFFF_FFFF_8100_0000
+
+    def test_the_anchor_rejects_an_out_of_range_candidate(self) -> None:
+        """The R25 distances, judged with no kallsyms in the symbol table."""
+        for megabytes in (256, 398, 441):
+            va = self._TEXT_BASE + megabytes * 1024 * 1024
+            assert not _is_plausible_init_task_va(
+                va, {}, X86_64Arch(), text_base=self._TEXT_BASE
+            ), megabytes
+
+    def test_the_anchor_accepts_a_realistic_distance(self) -> None:
+        va = self._TEXT_BASE + 26 * 1024 * 1024
+        assert _is_plausible_init_task_va(
+            va, {}, X86_64Arch(), text_base=self._TEXT_BASE
+        )
+
+    def test_the_anchor_rejects_a_candidate_below_text(self) -> None:
+        assert not _is_plausible_init_task_va(
+            self._TEXT_BASE - 4096, {}, X86_64Arch(), text_base=self._TEXT_BASE
+        )
+
+    def test_the_same_candidate_would_have_been_accepted_before(self) -> None:
+        """Pins the defect itself: without the anchor the guard says yes."""
+        va = self._TEXT_BASE + 441 * 1024 * 1024
+        assert _is_plausible_init_task_va(va, {}, X86_64Arch())
+
+    def test_kallsyms_still_wins_over_the_anchor(self) -> None:
+        """A candidate near `_stext` is accepted even if the anchor is stale."""
+        stext = 0xFFFF_FFFF_9000_0000
+        va = stext + 8 * 1024 * 1024
+        assert _is_plausible_init_task_va(
+            va, {"_stext": stext}, X86_64Arch(), text_base=self._TEXT_BASE
+        )
+
+    def test_still_fails_open_when_neither_source_answers(self) -> None:
+        """Refusing every kallsyms-free, anchor-free dump is worse than this."""
+        va = self._TEXT_BASE + 900 * 1024 * 1024
+        assert _is_plausible_init_task_va(va, {}, X86_64Arch(), text_base=None)
+
+    def test_text_stands_in_for_stext(self) -> None:
+        """`_text` is the fallback name, and it outranks the anchor too."""
+        va = self._TEXT_BASE + 441 * 1024 * 1024
+        assert not _is_plausible_init_task_va(
+            va, {"_text": self._TEXT_BASE}, X86_64Arch()
+        )
+
 
 def _task_struct_btf(
     *,
@@ -1199,6 +1273,60 @@ class TestMisalignedPidCandidate:
         assert result is not None
         assert result.phys == task_base
         assert result.va_to_pa_delta == delta
+
+
+class TestSynthesisConsumesTheHardwareAnchor:
+    """`text_base` reaches every strategy's guard, not just the predicate.
+
+    The parameter is keyword-only and defaults to None, so nothing forces the
+    threading to be complete; these drive the whole of
+    `synthesize_init_task_va` to prove it is. The synthetic dump resolves to
+    `0xFFFF_FFFF_8100_0000`, so an anchor placed 285 MiB below it is the R25
+    signature and must be refused with no kallsyms present at all.
+    """
+
+    _TASK_BASE = 0x100_0000
+    _DELTA = 0xFFFF_FFFF_8000_0000
+    _PID = 1340
+    _COMM = 2208
+    _RESOLVED_VA = 0xFFFF_FFFF_8100_0000
+
+    def _synthesize(self, **kwargs: Any) -> InitTaskResult | None:
+        data = _build_synth_dump_for_va_synthesis(
+            task_base=self._TASK_BASE,
+            pid_offset=self._PID,
+            tasks_offset=1800,
+            comm_offset=self._COMM,
+            self_ref_offsets=(2400, 2416, 2480),
+            delta=self._DELTA,
+            total_size=self._TASK_BASE + self._COMM + 4096,
+        )
+        return synthesize_init_task_va(
+            _ScanDump(data), X86_64Arch(),  # type: ignore[arg-type]
+            kaslr_shift=0,
+            symbols={},
+            btf_table=_task_struct_btf(
+                pid_offset=self._PID,
+                comm_offset=self._COMM,
+                self_ref={"ptraced": 2400, "ptrace_entry": 2416,
+                          "thread_group": 2480},
+            ),
+            **kwargs,
+        )
+
+    def test_no_kallsyms_and_no_anchor_still_publishes(self) -> None:
+        """The control: this is the fail-open the anchor exists to close."""
+        result = self._synthesize()
+        assert result is not None
+        assert result.va == self._RESOLVED_VA
+
+    def test_an_agreeing_anchor_publishes_the_same_answer(self) -> None:
+        result = self._synthesize(text_base=self._RESOLVED_VA)
+        assert result is not None
+        assert result.va == self._RESOLVED_VA
+
+    def test_an_anchor_285_mib_below_refuses_the_candidate(self) -> None:
+        assert self._synthesize(text_base=0xFFFF_FFFF_7000_0000) is None
 
 
 class TestModernKernelTie:

@@ -6,8 +6,12 @@ recoveries run only where kallsyms is *missing* the symbols -- that is, only
 where there is nothing to compare against -- and the emitted profile shows
 kallsyms' value wherever both halves answer, so the recovered value is
 unobservable from the ISF. Two gates stand in the way and the flag has to lift
-both: the `init_task` anchor is computed only as a fallback, and the synthesis
-runs only when something is missing.
+both: the `init_task` anchor is computed only on demand, and the synthesis runs
+only when something is missing. "On demand" is the part that changed -- the
+anchor used to be computed only when `init_task` itself was absent, so a table
+missing any of the other eight got no recovery at all; it now answers to any of
+the nine. Both gates still close on a complete table, which is the case the
+flag exists to reach.
 
 Pinned here rather than left to the real-dump suite because the branch is about
 control flow, not about memory content, and a stub says so more directly than
@@ -43,7 +47,7 @@ from tests.conftest import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Mapping
 
 _STEXT = 0xFFFF_FFFF_8100_0000
 _INIT_TASK = 0xFFFF_FFFF_8200_0000
@@ -80,15 +84,22 @@ class _RecordingSynthesis:
 
     def __init__(self) -> None:
         self.calls: list[Collection[str] | None] = []
+        #: The `symbols` argument each call received, recorded separately from
+        #: `calls` because None and an empty table are the two things the
+        #: caller has to keep apart and a single list of `needed` cannot say
+        #: which arrived.
+        self.symbol_tables: list[Mapping[str, int] | None] = []
 
     def __call__(
         self,
         *_args: Any,
         needed: Collection[str] | None = None,
         refusal_sink: dict[str, str] | None = None,
+        symbols: Mapping[str, int] | None = None,
         **_kwargs: Any,
     ) -> dict[str, int]:
         self.calls.append(needed)
+        self.symbol_tables.append(symbols)
         if refusal_sink is not None:
             refusal_sink[_REFUSED_SYMBOL] = _REFUSAL_TEXT
         return {"modules": _RECOVERED_MODULES}
@@ -163,19 +174,44 @@ class TestDefaultBehaviourIsUnchanged:
         assert synthesis.calls == []
         assert not anchor.called
 
-    def test_a_missing_symbol_alone_is_not_enough(self) -> None:
-        """The default path needs `init_task` missing too, and that is the gap.
+    def test_a_missing_symbol_alone_is_now_enough(self) -> None:
+        """A missing symbol triggers the recovery even when `init_task` is not.
 
-        Two gates, not one: the synthesis is anchored on `init_task`, which is
-        computed only when kallsyms lacks it. So a kernel that publishes
-        `init_task` and happens to be missing `modules` gets no recovery at
-        all -- pinned here because it is surprising, and because it is half of
-        what the verification flag exists to lift.
+        This assertion was inverted, and its old name -- ``..._is_not_enough``
+        -- pinned the defect rather than the behaviour. The synthesis is
+        anchored on `init_task`, and the anchor used to be computed only when
+        kallsyms lacked *that one name*, so a kernel that published `init_task`
+        and happened to be missing `modules` got no recovery at all. The
+        docstring called that "surprising"; it was in fact the whole claim that
+        recovery fires "whenever a required symbol is absent" failing silently.
+
+        The gate now asks `_symbols_absent_entirely`, so demand for any of the
+        nine opens it. `needed` is unchanged and still carries only what is
+        genuinely wanted -- here, `modules` alone.
         """
         symbols = _complete_kallsyms_table()
         del symbols["modules"]
         _, synthesis, _, _ = _run(verify=False, symbols=symbols)
+        assert synthesis.calls == [frozenset({"modules"})]
+
+    def test_an_alias_is_not_a_missing_symbol(self) -> None:
+        """`swapper_pg_dir` present only as an alias must not open the gate.
+
+        The cost gate: on x86_64 `swapper_pg_dir` is a preprocessor alias of
+        `init_top_pgt` and is therefore permanently in
+        `_symbols_needing_recovery`'s answer. Gating on that set would fire the
+        full-dump ``swapper/0`` sweep plus the synthesis on essentially every
+        x86_64 dump -- measured at 15 of the 19 BTF-branch corpus images, where
+        `init_task_synthesis` alone costs 3.663 s on one of them. Here the
+        table carries `init_top_pgt` and no literal `swapper_pg_dir`, exactly
+        as a real x86_64 kallsyms table does, and nothing may run.
+        """
+        symbols = _complete_kallsyms_table()
+        del symbols["swapper_pg_dir"]
+        symbols["init_top_pgt"] = 0xFFFF_FFFF_8500_0000
+        _, synthesis, anchor, _ = _run(verify=False, symbols=symbols)
         assert synthesis.calls == []
+        assert not anchor.called
 
     def test_the_pre_existing_trigger_still_works(self) -> None:
         """Both gates open: no `init_task`, and something else missing too."""
@@ -370,3 +406,50 @@ class TestACrashIsNotSilence:
     def test_the_failure_itself_is_reported(self) -> None:
         result = self._run_with_exploding_synthesis()
         assert any("injected fault" in e for e in result.errors)
+
+
+class TestTheFingerprintsRefusalCanReachAnOperator:
+    """No symbol table must arrive as None, not as an empty dict.
+
+    `synthesize_data_symbols` reads its *symbols* argument as a tri-state: a
+    table means "the fingerprints were attempted", None means "they could not
+    be, and `FINGERPRINTS_NO_SYMBOLS_WARNING` says why". The call site passed
+    the dict unconditionally, so the None branch was unreachable and a kernel
+    with no symbol table at all -- `CONFIG_KALLSYMS=n` with BTF, the one regime
+    where the fingerprints genuinely cannot run -- was told its fingerprints
+    had *missed*. A wrong reason is worse than a silent one: it points the
+    reader at the signature table instead of at the absent kallsyms.
+
+    The trap is that by the time the synthesis is called the dict is no longer
+    empty: the `init_task` anchor above has written its one key into it. So the
+    predicate has to be read before that write, which is what
+    `symbol_table_present` in `Pipeline._execute` exists for.
+    """
+
+    def test_an_empty_kallsyms_table_arrives_as_none(self) -> None:
+        _, synthesis, _, _ = _run(verify=False, symbols={})
+        assert synthesis.symbol_tables == [None]
+
+    def test_the_synthesized_init_task_does_not_count_as_a_table(self) -> None:
+        """The one key the anchor writes must not make an empty table look full.
+
+        Pinned separately because it is the failure mode a naive
+        ``symbols or None`` at the call site would reintroduce: `init_task` is
+        written into the dict between the two points, so a predicate read at
+        the call site sees a populated table on exactly the dumps this is
+        meant to catch.
+        """
+        result, _, _, _ = _run(verify=False, symbols={})
+        assert result.metadata[SYNTHESIZED_SYMBOLS_KEY] == {
+            "modules": _RECOVERED_MODULES,
+        }
+
+    def test_a_real_table_is_still_passed_through(self) -> None:
+        """The other half: a table the run does hold must reach the synthesis."""
+        symbols = _complete_kallsyms_table()
+        del symbols["modules"]
+        _, synthesis, _, _ = _run(verify=False, symbols=symbols)
+        assert len(synthesis.symbol_tables) == 1
+        table = synthesis.symbol_tables[0]
+        assert table is not None
+        assert table["init_task"] == _INIT_TASK

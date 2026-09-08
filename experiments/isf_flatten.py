@@ -32,7 +32,7 @@ import pathlib
 import sys
 from typing import Any
 
-# Project-mandated fork (see CLAUDE.md); the stock pip `volatility3` is not used
+# Project-mandated fork; the stock pip `volatility3` is not used
 # anywhere in evaluation. Overridable so the artifact can be relocated.
 DEFAULT_VOL3_FORK = (
     "/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/"

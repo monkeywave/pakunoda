@@ -1,17 +1,24 @@
 """Pipeline wiring for the profile-free hardware anchor (Ladder C).
 
-`carve_hardware_anchors` recovers the kernel-text base and, on x86-64, the KASLR
-slide from a CPU-mandated table with zero symbols. It is a full-dump aligned-frame
-scan, so the wiring carves it only when it is actually needed: on the no-BTF
-branch AND only when neither kallsyms nor vmcoreinfo already established a KASLR
-slide -- the profile-free fallback for the page-table tier. These tests pin that:
-the carve runs and is recorded when no slide is established, it is skipped when a
-slide already exists, and it never runs on the BTF happy path.
+`carve_hardware_anchors` recovers the kernel-text base -- on x86-64 as a virtual
+address, and with it an upper bound on the KASLR slide -- from a CPU-mandated
+table with zero symbols. It is a full-dump aligned-frame
+scan, so the wiring carves it only when it can pay for itself: two cost gates,
+"no KASLR slide established yet" and "required symbols still unsatisfied", and
+both must open. The gates -- not the branch -- are what protect the BTF happy
+path's ~24s budget, which is why the carve is now reachable with BTF present.
+
+These tests pin that: the carve runs and is recorded when nothing else answers,
+each gate independently skips it, it never runs on a BTF+kallsyms happy path, and
+`_established_kaslr_slide` does *not* read the anchor at all -- its slide is
+an upper bound (measured 0-18 MiB high against ``KERNELOFFSET``), so the carve's
+own idempotence is asked directly on the result instead.
 """
 
 from __future__ import annotations
 
 from contextlib import ExitStack
+from inspect import signature
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -20,10 +27,13 @@ import pytest
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.errors import ParseError
+from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
 from pakunoda.pipeline import (
     HARDWARE_ANCHOR_KEY,
     Pipeline,
     PipelineResult,
+    _hardware_anchor_text_base,
 )
 from pakunoda.recovery.hardware_anchors import AnchorResult
 from tests.conftest import banner_result as _banner_result
@@ -52,6 +62,7 @@ def _run_no_btf(
     *,
     carve_return: AnchorResult | None,
     kallsyms_shift: int,
+    kallsyms_symbols: dict[str, int] | None = None,
 ) -> tuple[PipelineResult, MagicMock]:
     """Drive `Pipeline.run` into the no-BTF branch with the carve patched.
 
@@ -74,7 +85,7 @@ def _run_no_btf(
         ).return_value.can_run.return_value = False
         stack.enter_context(
             patch("pakunoda.pipeline._scan_live_kallsyms")
-        ).return_value = ({}, kallsyms_shift)
+        ).return_value = (dict(kallsyms_symbols or {}), kallsyms_shift)
         stack.enter_context(
             patch("pakunoda.pipeline.no_btf_fallback")
         ).return_value = None
@@ -124,6 +135,21 @@ class TestCarveSkippedWhenSlideEstablished:
         assert HARDWARE_ANCHOR_KEY not in result.metadata
         assert "hardware_anchor" not in result.timings
 
+    def test_a_satisfied_symbol_table_skips_the_full_dump_scan(self) -> None:
+        """No-BTF but kallsyms-complete: nothing is left for the anchor to
+        position, so the second gate closes even with no slide established."""
+        result, carve = _run_no_btf(
+            carve_return=_x86_anchor(),
+            kallsyms_shift=0,
+            kallsyms_symbols={
+                name: 0xFFFF_FFFF_8100_0000 for name in VOL3_REQUIRED_SYMBOLS
+            },
+        )
+
+        carve.assert_not_called()
+        assert result.hardware_anchor is None
+        assert "hardware_anchor" not in result.timings
+
 
 class TestEstablishedSlide:
     def test_nonzero_kallsyms_shift_wins(self) -> None:
@@ -142,6 +168,82 @@ class TestEstablishedSlide:
 
     def test_zero_shift_and_no_note_is_none(self) -> None:
         assert Pipeline._established_kaslr_slide(0, [_banner_result()]) is None
+
+
+class TestTheAnchorIsNotARung:
+    """The anchor's slide is an upper bound and must never establish a slide.
+
+    It was briefly wired in as a third rung on the argument that under
+    ``CONFIG_KALLSYMS=n`` it is the only source that exists. Measured against
+    the kernel's own ``KERNELOFFSET`` on five x86-64 dumps it over-states the
+    true slide by up to 0x1200000, because the lowest IDT handler is
+    ``irq_entries_start`` rather than ``_stext``. A slide relocates every
+    symbol, so the pipeline stays silent instead.
+    """
+
+    def test_the_predicate_takes_no_anchor_at_all(self) -> None:
+        """Not "ignores an anchor" -- there is no parameter to pass one to."""
+        params = signature(Pipeline._established_kaslr_slide).parameters
+        assert "anchor" not in params
+
+    def test_silence_stands_even_though_an_anchor_was_carved(self) -> None:
+        result = PipelineResult()
+        result.hardware_anchor = _x86_anchor()
+        assert (
+            Pipeline._established_kaslr_slide(0, [_banner_result()]) is None
+        )
+
+    def test_an_already_carved_anchor_still_blocks_a_repeat_sweep(self) -> None:
+        """The idempotence the anchor rung used to provide, asked directly.
+
+        The rung is gone, so `_maybe_carve_hardware_anchor` has to ask
+        "already carved?" itself or a second call would re-sweep the dump.
+        """
+        result = PipelineResult()
+        result.hardware_anchor = _x86_anchor()
+        carve = MagicMock(return_value=_x86_anchor())
+        with patch("pakunoda.pipeline.carve_hardware_anchors", carve):
+            Pipeline()._maybe_carve_hardware_anchor(
+                MagicMock(), X86_64Arch(), result, {}, 0, MagicMock()
+            )
+        carve.assert_not_called()
+        assert "hardware_anchor" not in result.timings
+
+
+class TestAnchorTextBaseFrame:
+    """`_hardware_anchor_text_base` converts frames; it must not guess."""
+
+    def test_none_without_an_anchor(self) -> None:
+        assert _hardware_anchor_text_base(PipelineResult(), 0) is None
+
+    def test_none_when_text_was_only_located_physically(self) -> None:
+        """The aarch64 vector table's branches reveal no absolute VA."""
+        result = PipelineResult()
+        result.hardware_anchor = AnchorResult(
+            arch="aarch64",
+            text_base=None,
+            text_base_phys=0x4008_0000,
+            kaslr_slide=None,
+            confidence=0.8,
+            evidence=("synthetic vectors",),
+            provenance="hardware_anchor:aarch64_vectors",
+        )
+        assert _hardware_anchor_text_base(result, 0) is None
+
+    def test_a_zero_shift_leaves_the_runtime_base_untouched(self) -> None:
+        """The CONFIG_KALLSYMS=n regime: no de-shift, so the frames coincide."""
+        result = PipelineResult()
+        result.hardware_anchor = _x86_anchor()
+        assert _hardware_anchor_text_base(result, 0) == _X86_TEXT_BASE
+
+    def test_a_nonzero_shift_is_subtracted(self) -> None:
+        """The anchor is a runtime VA; symbols downstream are de-shifted."""
+        result = PipelineResult()
+        result.hardware_anchor = _x86_anchor()
+        assert (
+            _hardware_anchor_text_base(result, _X86_SLIDE)
+            == _X86_TEXT_BASE - _X86_SLIDE
+        )
 
 
 class TestHappyPathDoesNotCarve:
@@ -178,6 +280,50 @@ class TestHappyPathDoesNotCarve:
         carve.assert_not_called()
         assert result.hardware_anchor is None
         assert HARDWARE_ANCHOR_KEY not in result.metadata
+
+
+class TestCostGate:
+    """`_maybe_carve_hardware_anchor` is the whole reason the carve may now run
+    with BTF present: the gates, not the branch, protect the ~24s budget."""
+
+    @staticmethod
+    def _gate(
+        symbols: dict[str, int],
+        kaslr_shift: int,
+        *,
+        anchor: AnchorResult | None = None,
+    ) -> MagicMock:
+        """Drive the gate once and report whether `carve_hardware_anchors` ran."""
+        result = PipelineResult()
+        result.hardware_anchor = anchor
+        carve = MagicMock(return_value=_x86_anchor())
+        clock = MagicMock()
+        with patch("pakunoda.pipeline.carve_hardware_anchors", carve):
+            Pipeline()._maybe_carve_hardware_anchor(
+                MagicMock(), X86_64Arch(), result, symbols, kaslr_shift, clock
+            )
+        return carve
+
+    def test_btf_plus_kallsyms_happy_path_never_sweeps_the_dump(self) -> None:
+        """A satisfied symbol table closes the second gate on its own.
+
+        This is the assertion that makes lifting the branch guard safe: the
+        happy path reaches the gate and is turned away by the symbol table it
+        already has, without a slide being needed to turn it away.
+        """
+        satisfied = {name: 0xFFFF_FFFF_8100_0000 for name in VOL3_REQUIRED_SYMBOLS}
+        assert TestCostGate._gate(satisfied, 0).call_count == 0
+
+    def test_an_established_slide_closes_the_first_gate(self) -> None:
+        assert TestCostGate._gate({}, _X86_SLIDE).call_count == 0
+
+    def test_an_already_carved_anchor_is_not_carved_twice(self) -> None:
+        """The gate consults the anchor it holds, so a second call is a no-op."""
+        assert TestCostGate._gate({}, 0, anchor=_x86_anchor()).call_count == 0
+
+    def test_both_gates_open_means_the_carve_runs(self) -> None:
+        carve = TestCostGate._gate({}, 0)
+        carve.assert_called_once()
 
 
 if __name__ == "__main__":  # pragma: no cover

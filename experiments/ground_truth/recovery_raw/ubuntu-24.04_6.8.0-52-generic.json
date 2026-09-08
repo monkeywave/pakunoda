@@ -1,0 +1,242 @@
+{
+ "image_id": "ubuntu-24.04_6.8.0-52-generic",
+ "banner_release": "6.8.0-106-generic",
+ "dump_path": "experiments/dumps/acquired/ubuntu-24.04_6.8.0-52-generic.lime",
+ "wall_seconds": 27.936,
+ "pipeline_success": true,
+ "kernel_version": "6.8.0-106-generic",
+ "architecture": "x86_64",
+ "btf_present": true,
+ "recovery_ran": true,
+ "precondition": "met",
+ "init_task_anchor": {
+  "va": 18446744071618755904,
+  "phys": 8615165248,
+  "va_to_pa_delta": 18446744063861325824
+ },
+ "package_source": "frozen-snapshot",
+ "ground_truth_kind": "paired_isf",
+ "errors": [],
+ "base_disagreements": [],
+ "kallsyms_oracle_count": 13,
+ "cells": {
+  "init_cred": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071619282624,
+    "truth": [
+     18446744071619282624
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071619282624,
+    "truth": [
+     18446744071619282624
+    ]
+   }
+  },
+  "init_files": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071621161984,
+    "truth": [
+     18446744071621161984
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071621161984,
+    "truth": [
+     18446744071621161984
+    ]
+   }
+  },
+  "init_fs": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071621197248,
+    "truth": [
+     18446744071621197248
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071621197248,
+    "truth": [
+     18446744071621197248
+    ]
+   }
+  },
+  "init_mm": {
+   "kallsyms": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071621045184
+    ],
+    "refusal": "'init_mm' was not identified: 2 of 29 candidates in the window carry pgd 0xffffffffb683c000, so the window does not identify it."
+   },
+   "reference": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071621045184
+    ],
+    "refusal": "'init_mm' was not identified: 2 of 29 candidates in the window carry pgd 0xffffffffb683c000, so the window does not identify it."
+   }
+  },
+  "init_net": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071630683200,
+    "truth": [
+     18446744071630683200
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071630683200,
+    "truth": [
+     18446744071630683200
+    ]
+   }
+  },
+  "init_nsproxy": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071619281344,
+    "truth": [
+     18446744071619281344
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071619281344,
+    "truth": [
+     18446744071619281344
+    ]
+   }
+  },
+  "init_pid_ns": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071619279840,
+    "truth": [
+     18446744071619279840
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071619279840,
+    "truth": [
+     18446744071619279840
+    ]
+   }
+  },
+  "init_user_ns": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071619245920,
+    "truth": [
+     18446744071619245920
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071619245920,
+    "truth": [
+     18446744071619245920
+    ]
+   }
+  },
+  "module_kset": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071628946112,
+    "truth": [
+     18446744071628946112
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071628946112,
+    "truth": [
+     18446744071628946112
+    ]
+   }
+  },
+  "modules": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071620647808,
+    "truth": [
+     18446744071620647808
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071620647808,
+    "truth": [
+     18446744071620647808
+    ]
+   }
+  },
+  "net_namespace_list": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071622522608,
+    "truth": [
+     18446744071622522608
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071622522608,
+    "truth": [
+     18446744071622522608
+    ]
+   }
+  },
+  "socket_file_ops": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071603425696,
+    "truth": [
+     18446744071603425696
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071603425696,
+    "truth": [
+     18446744071603425696
+    ]
+   }
+  },
+  "sockfs_dentry_operations": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071603424960,
+    "truth": [
+     18446744071603424960
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071603424960,
+    "truth": [
+     18446744071603424960
+    ]
+   }
+  },
+  "swapper_pg_dir": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "refusal": "'swapper_pg_dir' was not produced by this recovery: it is derived from init_mm.pgd, and init_mm could not be identified here because 2 of 29 candidates in the window carry pgd 0xffffffffb683c000, so the window does not identify it. This says only that this route produced nothing, not that swapper_pg_dir is absent from the profile -- vmcoreinfo, when it publishes the symbol, reaches the ISF through a separate path."
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "refusal": "'swapper_pg_dir' was not produced by this recovery: it is derived from init_mm.pgd, and init_mm could not be identified here because 2 of 29 candidates in the window carry pgd 0xffffffffb683c000, so the window does not identify it. This says only that this route produced nothing, not that swapper_pg_dir is absent from the profile -- vmcoreinfo, when it publishes the symbol, reaches the ISF through a separate path."
+   }
+  }
+ }
+}

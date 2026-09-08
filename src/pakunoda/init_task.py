@@ -527,6 +527,8 @@ def synthesize_init_task_va(
     kaslr_shift: int,
     symbols: dict[str, int],
     btf_table: BTFTypeTable | None = None,
+    *,
+    text_base: int | None = None,
 ) -> InitTaskResult | None:
     """Derive init_task virtual address from self-referential list_head fields.
 
@@ -547,6 +549,19 @@ def synthesize_init_task_va(
 
     Returns an InitTaskResult with de-shifted VA, physical address,
     and the VA-to-PA delta (for pointer-following), or None on failure.
+
+    *text_base* is a kallsyms-free start-of-kernel-text VA -- in practice the
+    hardware anchor's (`recovery.hardware_anchors`), carved from the x86-64
+    IDT with no symbols at all. It exists so the R25 plausibility bound still
+    binds when *symbols* holds neither ``_stext`` nor ``_text``: see
+    `_is_plausible_init_task_va`. It must be expressed in the same de-shifted
+    frame as *symbols*, so a caller holding a runtime-frame anchor subtracts
+    *kaslr_shift* before passing it. This function does not do that conversion
+    itself and must not: it cannot tell a runtime-frame anchor from an
+    already-de-shifted one, and guessing wrong moves the bound by the whole
+    KASLR slide. Deliberately *not* written into *symbols* as a synthetic
+    ``_stext`` -- that dict is emitted into the ISF, and a carved estimate is
+    not a symbol the kernel has.
     """
     # --- Get known self-referential field offsets from BTF ---
     # These fields are self-referential on init_task because it's
@@ -651,6 +666,7 @@ def synthesize_init_task_va(
                 agreeing, best_delta, task_phys, read_start, data,
                 btf_field_offsets, arch, kaslr_shift, symbols, ptr_fmt,
                 comm_phys=comm_phys, comm_offset=comm_offset,
+                text_base=text_base,
             )
             if resolved is not None:
                 va, base_phys = resolved
@@ -662,23 +678,67 @@ def synthesize_init_task_va(
     return None
 
 
-def _stext_distance(
-    de_shifted_va: int, symbols: dict[str, int],
-) -> int | None:
-    """Distance from ``_stext`` to a candidate init_task, or None if unknowable.
+def _text_anchor(
+    symbols: dict[str, int], text_base: int | None,
+) -> tuple[int, str] | None:
+    """The start-of-text VA an ``init_task`` candidate is judged against, named.
 
-    Both operands are de-shifted, so this is a comparison within kallsyms' own
-    frame. None means kallsyms supplied no text anchor -- an absence of
-    evidence, which callers must not read as evidence of absence.
+    Returns ``(virtual_address, source_name)``, or None when no source answered.
+    The name travels with the address because `_implausibility_reason` has to
+    say which oracle it judged against: "beyond 128 MiB from ``_stext``" and
+    "beyond 128 MiB from a carved IDT's text base" are different statements
+    with different confidence, and a rejection that blurs them is the R24
+    defect again.
+
+    kallsyms answers first -- ``_stext``, else ``_text`` -- because it is the
+    sharpest statement of where ``.text`` begins and it already lives in the
+    de-shifted frame the candidate is expressed in. The kallsyms-free hardware
+    anchor (`recovery.hardware_anchors`, the x86-64 IDT's lowest handler
+    rounded down to the KASLR alignment) is the fallback. It is coarser, and
+    coarse downwards: rounding can place it below the true ``_stext``, which
+    can only widen the accepted window, never narrow it below the truth. That
+    is the safe direction for a bound whose job is to reject answers 256 MiB
+    and further out.
+
+    None means neither source answered -- an absence of evidence, which callers
+    must not read as evidence of absence.
     """
-    stext_va = symbols.get("_stext") or symbols.get("_text")
-    if stext_va is None:
+    for name in ("_stext", "_text"):
+        va = symbols.get(name)
+        if va:
+            return va, name
+    if text_base is not None:
+        return text_base, "the hardware-anchor text base"
+    return None
+
+
+def _stext_distance(
+    de_shifted_va: int,
+    symbols: dict[str, int],
+    *,
+    text_base: int | None = None,
+) -> int | None:
+    """Distance from the start of kernel text to a candidate init_task.
+
+    Both operands are de-shifted, so this is a comparison within one frame --
+    kallsyms' own when kallsyms answered, and the frame *text_base* was handed
+    over in when it did not (the caller owes that conversion; see
+    `synthesize_init_task_va`). None means neither kallsyms nor a hardware
+    anchor supplied a text anchor -- an absence of evidence, which callers must
+    not read as evidence of absence.
+    """
+    anchor = _text_anchor(symbols, text_base)
+    if anchor is None:
         return None
-    return de_shifted_va - stext_va
+    return de_shifted_va - anchor[0]
 
 
 def _is_plausible_init_task_va(
-    de_shifted_va: int, symbols: dict[str, int], arch: ArchDefinition,
+    de_shifted_va: int,
+    symbols: dict[str, int],
+    arch: ArchDefinition,
+    *,
+    text_base: int | None = None,
 ) -> bool:
     """Whether *de_shifted_va* can be ``init_task`` at all.
 
@@ -693,36 +753,59 @@ def _is_plausible_init_task_va(
     an entirely different copy of the kernel image was published as
     ``init_task`` and then used to anchor every pointer-following recovery in
     the pipeline. Roadmap R25.
+
+    *text_base* is why the guard no longer collapses under
+    ``CONFIG_KALLSYMS=n``. Without it the distance test was reachable only when
+    kallsyms had supplied ``_stext``, so on a kernel built with no kallsyms at
+    all -- exactly the regime the R25 wrong answers were measured in -- the
+    guard degraded to ``arch.is_kernel_va()`` on *every* candidate and
+    published the first plausible-looking address. A kallsyms-free text base
+    from the hardware anchor closes that: the bound is enforced whenever any
+    source can state where text starts, and the fail-open below survives only
+    for the case where genuinely nothing can.
     """
     if not arch.is_kernel_va(de_shifted_va):
         return False
-    distance = _stext_distance(de_shifted_va, symbols)
+    distance = _stext_distance(de_shifted_va, symbols, text_base=text_base)
     if distance is None:
         return True
     return 0 <= distance <= MAX_STEXT_TO_INIT_TASK
 
 
 def _implausibility_reason(
-    de_shifted_va: int, symbols: dict[str, int], arch: ArchDefinition,
+    de_shifted_va: int,
+    symbols: dict[str, int],
+    arch: ArchDefinition,
+    *,
+    text_base: int | None = None,
 ) -> str:
     """Say which clause of `_is_plausible_init_task_va` a candidate failed.
 
     A rejection that cannot name its cause is the R24 defect in miniature, and
-    this one rejects the anchor everything else is built on.
+    this one rejects the anchor everything else is built on. The message names
+    the oracle it judged against, not just the distance, because a rejection
+    measured from a carved IDT's text base carries different weight from one
+    measured against kallsyms' ``_stext``.
     """
     if not arch.is_kernel_va(de_shifted_va):
         return f"{de_shifted_va:#x} is not a kernel virtual address"
-    distance = _stext_distance(de_shifted_va, symbols)
-    if distance is None:
-        return "no reason (kallsyms supplied no _stext to judge against)"
+    anchor = _text_anchor(symbols, text_base)
+    if anchor is None:
+        return (
+            "no reason (neither kallsyms nor a hardware anchor supplied a "
+            "text base to judge against)"
+        )
+    text_va, source = anchor
+    distance = de_shifted_va - text_va
     if distance < 0:
         return (
-            f"it precedes _stext by {-distance / 1048576:.1f} MiB, and "
-            f".data follows .text"
+            f"it precedes {source} ({text_va:#x}) by "
+            f"{-distance / 1048576:.1f} MiB, and .data follows .text"
         )
     return (
-        f"it follows _stext by {distance / 1048576:.1f} MiB, beyond the "
-        f"{MAX_STEXT_TO_INIT_TASK / 1048576:.0f} MiB seen across the corpus"
+        f"it follows {source} ({text_va:#x}) by {distance / 1048576:.1f} MiB, "
+        f"beyond the {MAX_STEXT_TO_INIT_TASK / 1048576:.0f} MiB seen across "
+        f"the corpus"
     )
 
 
@@ -740,6 +823,7 @@ def _resolve_init_task_base(
     *,
     comm_phys: int,
     comm_offset: int | None,
+    text_base: int | None = None,
 ) -> tuple[int, int] | None:
     """Compute init_task de-shifted VA from self-referential pairs + delta.
 
@@ -773,7 +857,7 @@ def _resolve_init_task_base(
                 "comm-anchored init_task base %#x is not 64-byte aligned; "
                 "falling through to the vote", base_phys,
             )
-        elif _is_plausible_init_task_va(va, symbols, arch):
+        elif _is_plausible_init_task_va(va, symbols, arch, text_base=text_base):
             logger.info(
                 "init_task VA (comm-anchored): %#x (base_phys=%#x, "
                 "comm at +%d)", va, base_phys, comm_offset,
@@ -784,7 +868,8 @@ def _resolve_init_task_base(
                 "Rejecting comm-anchored init_task VA %#x: %s. This is the "
                 "signature of a candidate derived against a different copy of "
                 "the kernel image than the running one.",
-                va, _implausibility_reason(va, symbols, arch),
+                va,
+                _implausibility_reason(va, symbols, arch, text_base=text_base),
             )
     # --- Strategy 1 (preferred): BTF-guided exact computation ---
     # If BTF gives us the byte offset of a known self-ref field within
@@ -806,7 +891,9 @@ def _resolve_init_task_base(
                 va = de_shift(base_phys)
                 # Filtered before the vote, not after: an implausible candidate
                 # that out-votes a plausible one used to win outright.
-                if not _is_plausible_init_task_va(va, symbols, arch):
+                if not _is_plausible_init_task_va(
+                    va, symbols, arch, text_base=text_base
+                ):
                     continue
                 va_with_phys.append((va, base_phys))
 
@@ -864,13 +951,15 @@ def _resolve_init_task_base(
         # supports. This branch used to carry its own 256 MiB test, which the
         # tightest R25 wrong answer cleared *exactly*; the shared predicate is
         # both tighter and directional, since .data cannot precede .text.
-        if not _is_plausible_init_task_va(de_shifted, symbols, arch):
+        if not _is_plausible_init_task_va(
+            de_shifted, symbols, arch, text_base=text_base
+        ):
             continue
         if not all(0 < (p - base) < MAX_TASK_STRUCT_SIZE for p, _ in agreeing):
             continue
 
         score = 0
-        dist = _stext_distance(de_shifted, symbols)
+        dist = _stext_distance(de_shifted, symbols, text_base=text_base)
         if dist is not None:
             score += max(0, 28 - (dist >> 20))
 

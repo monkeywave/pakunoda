@@ -20,6 +20,7 @@ from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.recovery.hardware_anchors import (
+    HARDWARE_ANCHOR_SYMBOLS,
     AnchorResult,
     carve_hardware_anchors,
 )
@@ -144,6 +145,47 @@ def test_x86_zero_slide_when_unslid(tmp_path: Path) -> None:
     assert result is not None
     assert result.text_base == _X86_REFERENCE
     assert result.kaslr_slide == 0
+
+
+#: Real geometry, transcribed from ``memory.vmem`` (Ubuntu 6.5.0-41-generic):
+#: runtime ``_stext`` from the kernel's own ``KERNELOFFSET``, and the lowest
+#: populated IDT handler as the carver measured it on that image.
+_VMEM_TRUE_SLIDE = 0x880_0000
+_VMEM_RUNTIME_STEXT = _X86_REFERENCE + _VMEM_TRUE_SLIDE  # 0xffffffff89800000
+_VMEM_LOWEST_HANDLER = 0xFFFF_FFFF_8AA0_0258  # irq_entries_start + 8, slid
+#: ``round_down(irq_entries_start - _stext, 2 MiB)`` for that build: the entry
+#: stubs sit 18 MiB into ``.text``, and that whole distance lands in the slide.
+_VMEM_SLIDE_ERROR = 0x120_0000
+
+
+def test_x86_slide_overstates_the_true_slide_by_the_entry_stub_offset(
+    tmp_path: Path,
+) -> None:
+    """The reason `AnchorResult.kaslr_slide` is a bound and not a measurement.
+
+    The carve reports ``round_down(lowest_handler, 2 MiB) - link_time_stext``,
+    and the lowest handler is ``irq_entries_start`` -- an entry stub the linker
+    places wherever ``.entry.text`` falls inside ``.text``, not ``_stext``. On
+    this build that is 18 MiB in, so the reported slide is 18 MiB high. The
+    numbers are the measured ones, so this test fails the day the carver starts
+    claiming a sharper slide than the geometry supports.
+    """
+    frame = bytearray()
+    for i in range(256):
+        frame += _make_gate(_VMEM_LOWEST_HANDLER + i * 0x10)
+    path = _write_dump(tmp_path, 0x8000, {0x2000: frame})
+    with MemoryDump(path) as dump:
+        result = carve_hardware_anchors(dump, X86_64Arch())
+
+    assert result is not None
+    assert result.metadata["min_handler_va"] == _VMEM_LOWEST_HANDLER
+    assert result.text_base == 0xFFFF_FFFF_8AA0_0000
+    assert result.kaslr_slide == _VMEM_TRUE_SLIDE + _VMEM_SLIDE_ERROR
+    # An upper bound, never an under-estimate: text_base can only round down
+    # to at worst the alignment unit holding runtime _stext itself.
+    assert result.kaslr_slide is not None
+    assert result.kaslr_slide >= _VMEM_TRUE_SLIDE
+    assert result.text_base >= _VMEM_RUNTIME_STEXT
 
 
 def test_x86_declines_on_noise(tmp_path: Path) -> None:
@@ -280,3 +322,95 @@ def test_anchor_result_requires_a_location() -> None:
             evidence=(),
             provenance="test",
         )
+
+
+# ── the carved table as a symbol in its own right ────────────────────────────
+
+
+def test_x86_names_the_carved_table_and_its_address(tmp_path: Path) -> None:
+    """The IDT is not only a landmark, it is `idt_table`.
+
+    The page's physical address was computed and discarded on every carve
+    before this: `metadata` kept a copy for auditing while the typed result
+    said nothing, so `linux.check_idt`'s hard requirement went unrecovered on
+    every dump. Both fields are asserted together because publishing needs
+    both -- a name with no address is unusable and an address with no name has
+    nowhere to go.
+    """
+    path = _write_dump(tmp_path, 0x8000, {0x2000: _make_idt()})
+    with MemoryDump(path) as dump:
+        result = carve_hardware_anchors(dump, X86_64Arch())
+    assert result is not None
+    assert result.table_symbol == "idt_table"
+    assert result.table_phys == 0x2000
+    # The audit bag still mirrors it; the typed field is the contract.
+    assert result.metadata["table_phys"] == result.table_phys
+
+
+def test_aarch64_reports_its_table_address_but_declines_to_name_it(
+    tmp_path: Path,
+) -> None:
+    """The two fields are independent, and aarch64 exercises the difference.
+
+    Its vector table is carved successfully and its address is a fact worth
+    reporting. What the architecture declines is the *name*: the kernel calls
+    it ``vectors``, no Volatility plugin asks for it, and the PC-relative
+    branches recover no absolute VA to publish anyway. That decline is what
+    keeps `idt_table` out of an aarch64 profile without a conditional at any
+    consumer.
+    """
+    table = _make_vector_table()
+    path = _write_dump(tmp_path, 0x9_2000, {_AARCH64_TABLE_PHYS: table})
+    with MemoryDump(path) as dump:
+        result = carve_hardware_anchors(dump, AArch64Arch())
+    assert result is not None
+    assert result.table_symbol is None
+    assert result.table_phys == _AARCH64_TABLE_PHYS
+
+
+def test_hardware_anchor_symbols_is_derived_from_the_registry() -> None:
+    """Only x86-64 contributes, and it contributes exactly one name.
+
+    Pinned rather than left implicit because `SYNTHESIZABLE_SYMBOLS` unions
+    this set in: a strategy that started naming its table would silently widen
+    the advertised set, and one that stopped would silently narrow it.
+    """
+    assert set(HARDWARE_ANCHOR_SYMBOLS) == {"idt_table"}
+
+
+def test_anchor_result_rejects_a_named_table_with_no_address() -> None:
+    """A name the consumer cannot resolve is worse than no name at all.
+
+    Without this, a strategy that named its table and forgot to pass
+    ``table_phys`` would produce a result advertising a symbol it cannot
+    place, and the failure would surface as a silent absence one module away
+    instead of here.
+    """
+    with pytest.raises(ValueError, match="no physical address"):
+        AnchorResult(
+            arch="x86_64",
+            text_base=_X86_TEXT_BASE,
+            text_base_phys=None,
+            kaslr_slide=0,
+            confidence=1.0,
+            evidence=(),
+            provenance="test",
+            table_symbol="idt_table",
+            table_phys=None,
+        )
+
+
+def test_anchor_result_allows_an_address_with_no_name() -> None:
+    """The converse is legal: aarch64 is exactly this shape."""
+    result = AnchorResult(
+        arch="aarch64",
+        text_base=None,
+        text_base_phys=0x9_0000,
+        kaslr_slide=None,
+        confidence=0.9,
+        evidence=(),
+        provenance="test",
+        table_symbol=None,
+        table_phys=0x9_0000,
+    )
+    assert result.table_symbol is None

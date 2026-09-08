@@ -1,0 +1,248 @@
+{
+ "image_id": "ubuntu-24.04-arm64_6.8.0-106-generic",
+ "banner_release": "6.8.0-106-generic",
+ "dump_path": "experiments/dumps/acquired/ubuntu-24.04-arm64_6.8.0-106-generic_lime.lime",
+ "wall_seconds": 14.14,
+ "pipeline_success": true,
+ "kernel_version": "6.8.0-106-generic",
+ "architecture": "aarch64",
+ "btf_present": true,
+ "recovery_ran": true,
+ "precondition": "met",
+ "init_task_anchor": {
+  "va": 18446603338422393472,
+  "phys": 2993920640,
+  "va_to_pa_delta": 18446603335428472832
+ },
+ "package_source": "frozen-snapshot",
+ "ground_truth_kind": "paired_isf",
+ "errors": [],
+ "base_disagreements": [],
+ "kallsyms_oracle_count": 14,
+ "cells": {
+  "init_cred": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338422554504,
+    "truth": [
+     18446603338422554504
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338422554504,
+    "truth": [
+     18446603338422554504
+    ]
+   }
+  },
+  "init_files": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338424070400,
+    "truth": [
+     18446603338424070400
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338424070400,
+    "truth": [
+     18446603338424070400
+    ]
+   }
+  },
+  "init_fs": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338424102632,
+    "truth": [
+     18446603338424102632
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338424102632,
+    "truth": [
+     18446603338424102632
+    ]
+   }
+  },
+  "init_mm": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338423961536,
+    "truth": [
+     18446603338423961536
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338423961536,
+    "truth": [
+     18446603338423961536
+    ]
+   }
+  },
+  "init_net": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338428843328,
+    "truth": [
+     18446603338428843328
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338428843328,
+    "truth": [
+     18446603338428843328
+    ]
+   }
+  },
+  "init_nsproxy": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338422553360,
+    "truth": [
+     18446603338422553360
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338422553360,
+    "truth": [
+     18446603338422553360
+    ]
+   }
+  },
+  "init_pid_ns": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338422550832,
+    "truth": [
+     18446603338422550832
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338422550832,
+    "truth": [
+     18446603338422550832
+    ]
+   }
+  },
+  "init_user_ns": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338422520720,
+    "truth": [
+     18446603338422520720
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338422520720,
+    "truth": [
+     18446603338422520720
+    ]
+   }
+  },
+  "module_kset": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338427725688,
+    "truth": [
+     18446603338427725688
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338427725688,
+    "truth": [
+     18446603338427725688
+    ]
+   }
+  },
+  "modules": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338423588144,
+    "truth": [
+     18446603338423588144
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338423588144,
+    "truth": [
+     18446603338423588144
+    ]
+   }
+  },
+  "net_namespace_list": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338426876792,
+    "truth": [
+     18446603338426876792
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338426876792,
+    "truth": [
+     18446603338426876792
+    ]
+   }
+  },
+  "socket_file_ops": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338396104704,
+    "truth": [
+     18446603338396104704
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338396104704,
+    "truth": [
+     18446603338396104704
+    ]
+   }
+  },
+  "sockfs_dentry_operations": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338396105920,
+    "truth": [
+     18446603338396105920
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338396105920,
+    "truth": [
+     18446603338396105920
+    ]
+   }
+  },
+  "swapper_pg_dir": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603338409693184,
+    "truth": [
+     18446603338409693184
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603338409693184,
+    "truth": [
+     18446603338409693184
+    ]
+   }
+  }
+ }
+}

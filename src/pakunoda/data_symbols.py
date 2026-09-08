@@ -2,8 +2,9 @@
 
 Reads pointer fields in init_task (using BTF field offsets) from
 physical memory, follows pointer chains to discover related kernel
-globals (init_files, init_mm, swapper_pg_dir, init_net, modules),
-and de-shifts the runtime VAs to produce ISF symbol addresses.
+globals (init_files, init_mm, swapper_pg_dir, init_net, modules, and
+the namespace and credential family around init_pid_ns), and
+de-shifts the runtime VAs to produce ISF symbol addresses.
 """
 
 from __future__ import annotations
@@ -21,7 +22,13 @@ from pakunoda.core.translate import MapRegime, VirtualTranslator
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.init_task import InitTaskResult, btf_member_offset
 from pakunoda.parsers.btf.parser import BTFTypeTable
-from pakunoda.recovery.fingerprints import TABLE_SIGNATURES, recover_table_symbols
+from pakunoda.recovery.fingerprints import (
+    ARRAY_SIGNATURE_SYMBOLS,
+    TABLE_SIGNATURES,
+    recover_array_symbols,
+    recover_table_symbols,
+)
+from pakunoda.recovery.hardware_anchors import HARDWARE_ANCHOR_SYMBOLS, AnchorResult
 from pakunoda.recovery.kobject import recover_module_kset
 from pakunoda.recovery.list_sentinels import (
     NET_NAMESPACE_LIST_NO_ANCHOR_WARNING,
@@ -63,8 +70,22 @@ SYNTHESIZABLE_SYMBOLS: frozenset[str] = frozenset(
         "init_cred",
         "init_pid_ns",
         "init_user_ns",
+        # The root of the I/O memory tree. `linux.iomem` lists it as a hard
+        # requirement and nothing points *at* it, so it is identified by the
+        # field values only a tree root can hold -- see
+        # `_scan_for_iomem_resource`.
+        "iomem_resource",
     }
     | {signature.symbol for signature in TABLE_SIGNATURES}
+    # Both halves are derived rather than restated, for the reason the comment
+    # above gives: a literal here went stale the first time the producing
+    # module learned a new name. `ARRAY_SIGNATURE_SYMBOLS` is the pointer
+    # arrays `recover_array_symbols` identifies by ABI index (``sys_call_table``);
+    # `HARDWARE_ANCHOR_SYMBOLS` is the CPU-mandated tables that are themselves
+    # symbols (``idt_table``). The latter is the only entry here that needs
+    # neither BTF nor a symbol table to reach.
+    | ARRAY_SIGNATURE_SYMBOLS
+    | HARDWARE_ANCHOR_SYMBOLS
 )
 
 # Where the kernel image sits is a property of the architecture, not of this
@@ -145,6 +166,39 @@ INIT_MM_SCAN_NOT_CONFIRMED_WARNING = (
 INIT_MM_SCAN_NO_CANDIDATE_WARNING = (
     "no mm_struct in the .data scan's {}-byte window around init_task had a "
     "page-aligned, kernel-image pgd with plausible mm_count and mm_users"
+)
+
+#: Appended to `_scan_for_init_mm`'s own *refusal_sink* when every candidate
+#: carrying the known ``swapper_pg_dir`` turned out not to head its own
+#: ``mmlist``.
+#:
+#: This is the R23 defect stated as a refusal. ``tboot_mm``
+#: (``arch/x86/kernel/tboot.c``) is declared with ``.pgd = swapper_pg_dir``,
+#: ``.mm_users = ATOMIC_INIT(2)`` and ``.mm_count = ATOMIC_INIT(1)``, so it
+#: passes every filter this scan had and it carries the *same* pgd as the real
+#: ``init_mm``: measured byte-identical pgd on all nine x86-64 corpus images
+#: that have a paired ISF. The page-table walker cannot separate them either,
+#: because they share one page table, and every Linux PGD maps the kernel half
+#: identically -- ``PageTableWalker.self_test`` checks granule and level count,
+#: not identity. Reaching this refusal therefore means the window held the twin
+#: and not the original, which is what happens when ``init_mm`` sits outside
+#: the scan radius. Filed rather than resolved by proximity, because on those
+#: three images the twin is the *nearer* of the two.
+#:
+#: The wording says "could not be shown to" rather than "is a twin" on purpose.
+#: `_heads_its_own_list` fails closed, so a candidate whose ``mmlist`` neighbour
+#: could not be read lands in the same bucket as one that was proved unlinked,
+#: and the two are not the same finding. Every corpus image measured has an
+#: empty ``mmlist``, where the test needs no read at all, so the distinction is
+#: defensive -- but a refusal that asserts an identification it did not make is
+#: the failure this whole item exists to remove.
+INIT_MM_SCAN_UNLINKED_TWIN_WARNING = (
+    "{count} of {passing} candidates in the window carry pgd {pgd:#x} and not "
+    "one of them ({addresses}) could be shown to head its own mmlist. A "
+    "statically initialised twin cannot -- tboot_mm is declared with init_mm's "
+    "pgd and with .mmlist = LIST_HEAD_INIT(init_mm.mmlist) -- and neither can "
+    "a candidate whose mmlist neighbour was unreadable, so this window does "
+    "not identify init_mm"
 )
 
 #: Filed against ``init_mm`` and ``swapper_pg_dir`` when candidates passed the
@@ -334,6 +388,112 @@ NO_IMAGE_WINDOW_SILENCE = (
 #: both and an address it cannot place.
 STATIC_GLOBAL_WITHHELD_WARNING = (
     "'{symbol}' was withheld, not merely absent: {source} -- {silence}."
+)
+
+#: Filed against a hardware-carved table that could not be published.
+#:
+#: Deliberately not :data:`STATIC_GLOBAL_WITHHELD_WARNING`, whose "was
+#: withheld, not merely absent" opens a claim this route usually cannot make.
+#: The dominant silence here is that no carve ran at all -- the sweep is gated
+#: on the run holding no KASLR slide, because it visits every aligned frame in
+#: the image -- and "withheld" would report an abstention as a refusal.
+HARDWARE_TABLE_WITHHELD_WARNING = (
+    "'{symbol}' was not recovered from hardware geometry: {source} -- {silence}."
+)
+
+#: Said of the hardware-anchor derivation when no table was carved at all.
+#:
+#: Not a statement about the dump. `Pipeline._maybe_carve_hardware_anchor` runs
+#: the sweep only when no sharper source has already produced a KASLR slide,
+#: so on the common dump -- kallsyms present, slide resolved -- this silence is
+#: the *expected* one and says only that the cheaper path already answered.
+HARDWARE_ANCHOR_NOT_CARVED_SILENCE = (
+    "no CPU-mandated table was carved from this dump, so the geometry that "
+    "locates one without symbols or BTF never ran or never validated a frame"
+)
+
+#: Said when a table was carved, but it is not the one this symbol names.
+#:
+#: What fires on aarch64. Its vector table is carved successfully and yields a
+#: physical text base, but the kernel calls it ``vectors``, no Volatility
+#: plugin asks for it, and the PC-relative branches reveal no absolute virtual
+#: address to publish -- so `_AArch64VectorStrategy.table_symbol` is None and
+#: this names what was found instead of implying ``idt_table`` was looked for
+#: and missed.
+HARDWARE_ANCHOR_OTHER_TABLE_SILENCE = (
+    "the carve produced {provenance}, whose table is not '{symbol}'"
+)
+
+#: Said when the carved table's address does not survive the round trip.
+#:
+#: The carve reports a *physical* address, and a symbol is a virtual one. The
+#: kernel image is mapped with a single fixed delta, so the conversion is an
+#: addition -- but an addition is not evidence, and publishing its result
+#: unchecked is how a physical offset reaches a profile dressed as a VA. The
+#: gate is that translating the candidate back through the same
+#: `VirtualTranslator` every other recovery here uses must return the physical
+#: address the carve actually read its 256 gates from.
+HARDWARE_ANCHOR_UNTRANSLATED_SILENCE = (
+    "the table carved at physical {phys:#x} reads as {value:#x} under the "
+    "kernel-image delta, and translating that back gives {back} rather than "
+    "{phys:#x}, so the two frames do not agree about where this table is"
+)
+
+#: Said when BTF cannot describe the fields the ``iomem_resource`` scan reads.
+#:
+#: Nothing in the kernel points at ``iomem_resource``: it is the root of the
+#: I/O memory tree, so every ``struct resource`` reachable from it is a
+#: *child*, and children are exactly what must not be published under its name.
+#: It is therefore identified by its own field values, which means the layout
+#: has to be known and a pre-BTF kernel gets this silence rather than a guess.
+IOMEM_NO_BTF_SILENCE = (
+    "BTF does not describe struct resource's {} member, and the root of the "
+    "I/O memory tree is identified by its field values rather than by anything "
+    "pointing at it"
+)
+
+#: Said when ``start`` and ``end`` are not adjacent same-width fields.
+#:
+#: ``resource_size_t`` is 4 bytes on a 32-bit kernel without PAE and 8
+#: everywhere else, and ``struct resource`` opens with ``start`` immediately
+#: followed by ``end`` on every release from 2.6 to 6.x. That adjacency is how
+#: this scan learns the width without a second BTF query, so a layout where it
+#: does not hold is one this scan has no right to read.
+IOMEM_ODD_FIELD_WIDTH_SILENCE = (
+    "BTF puts struct resource's 'end' {} bytes after its 'start', and "
+    "resource_size_t is 4 or 8 bytes wide on every port"
+)
+
+#: Said when the ``iomem_resource`` scan window could not be read.
+#: The counterpart of :data:`INIT_MM_SCAN_UNREADABLE_WARNING` for this scan:
+#: the window is not part of the dump, so no candidate was ever inspected.
+IOMEM_SCAN_UNREADABLE_SILENCE = (
+    "the {}-byte .data window around init_task at physical {:#x} could not be "
+    "read from the dump"
+)
+
+#: Said when the window was read and nothing in it is the tree root.
+#:
+#: The four tests are quoted in the text because each one rejects a different
+#: impostor and an operator reading a refusal needs to know which held. A child
+#: node has a non-NULL ``parent``; ``ioport_resource``, which sits 64 bytes
+#: away in the same ``.data`` and shares ``start == 0`` and a NULL parent, has
+#: ``end == 0xffff`` and is named ``"PCI IO"``.
+IOMEM_SCAN_NO_CANDIDATE_SILENCE = (
+    "no struct resource in the {}-byte window around init_task is a tree root: "
+    "none has start 0, an all-ones end of at least 32 bits, a NULL parent and "
+    "a name reading {!r}"
+)
+
+#: Said when more than one slot in the window passes the root-of-the-tree test.
+#:
+#: Refused rather than resolved, like every other ambiguity in this module.
+#: There is exactly one root of the I/O memory tree, so a second match means
+#: the test is not the discriminator it is claimed to be, and preferring the
+#: one nearer ``init_task`` would publish a proximity guess as an identification.
+IOMEM_SCAN_AMBIGUOUS_SILENCE = (
+    "{count} slots in the window pass the root-of-the-tree test ({addresses}), "
+    "where exactly one must, so the window does not identify it"
 )
 
 #: Filed when every independent derivation of a corroborated symbol was silent.
@@ -574,6 +734,7 @@ def synthesize_data_symbols(
     symbols: Mapping[str, int] | None = None,
     inferred_va_bits: int | None = None,
     kernel_version: str | None = None,
+    hardware_anchor: AnchorResult | None = None,
 ) -> dict[str, int]:
     """Follow pointers from init_task to synthesize missing data symbols.
 
@@ -586,18 +747,56 @@ def synthesize_data_symbols(
         init_task.files      -> init_files   (files_struct)
         init_task.active_mm  -> init_mm      (mm_struct)
         init_mm.pgd          -> swapper_pg_dir (page table base)
+        init_task.nsproxy    -> init_nsproxy  (struct nsproxy)
         init_task.nsproxy    -> nsproxy.net_ns -> init_net (struct net)
+        init_task.fs         -> init_fs      (fs_struct)
+        init_task.cred       -> init_cred    (struct cred)
         .data scan near init_task -> modules  (list_head sentinel)
 
-    Not every symbol is reachable from ``init_task``, and the last step is not
-    a pointer chain at all: a statically allocated function-pointer table has
-    nothing pointing *at* it, so `recover_table_symbols` identifies it by the
-    functions it points at instead::
+    Two of them are not single chains but *corroborations*: an address is
+    published only when two independent derivations agree on it and it is
+    kernel-image-resident. ``init_pid_ns`` is a hard requirement of Vol3
+    ``linux.pidhashtable``, which does not degrade on a wrong namespace -- it
+    walks it and prints a container's processes as the host's -- so a lone
+    reading is refused::
 
-        [_etext, _etext + 32 MiB) fingerprint -> socket_file_ops
+        init_task.nsproxy    -> nsproxy.pid_ns_for_children  \
+        init_task.thread_pid -> pid.numbers[0].ns             > init_pid_ns
+        the symbol table's 'init_pid_ns' (kallsyms/__ksymtab) /
 
-    Note: init_task.mm is NULL for kernel threads (PID 0 = swapper).
-    We use active_mm instead, which always points to init_mm.
+        init_pid_ns.user_ns                                  \
+        init_task.cred -> cred.user_ns                        > init_user_ns
+        the symbol table's 'init_user_ns'                     /
+
+    Not every symbol is reachable from ``init_task``, and the last steps are
+    not pointer chains at all. A statically allocated function-pointer table
+    has nothing pointing *at* it, so `recover_table_symbols` and
+    `recover_array_symbols` identify one by the functions it points at instead,
+    the first by struct-member fingerprint and the second by ABI index::
+
+        [_etext, _etext + 32 MiB) fingerprint       -> socket_file_ops
+        [_etext, _etext + 32 MiB) syscall numbering -> sys_call_table
+
+    The root of the I/O memory tree has nothing pointing at it either, and is
+    identified by the field values only a root can hold. The x86-64 IDT is
+    found by CPU-mandated geometry, with no symbol table and no BTF at all::
+
+        .data scan near init_task -> iomem_resource
+        hardware-anchor carve     -> idt_table
+
+    Note: init_task.mm is NULL for kernel threads (PID 0 = swapper), so
+    ``active_mm`` is tried first. It does *not* always point at ``init_mm``, and
+    the claim that it does used to sit here in contradiction with
+    :data:`INIT_MM_WITHDRAWN_WARNING` two hundred lines above. Measured on
+    ``alma-8_4.18.0-553.16.1.el8_10``: of the 90 tasks on the ring with
+    ``mm == NULL``, 89 hold ``active_mm == NULL`` -- ``context_switch`` clears
+    it when it switches *away* from a kernel thread -- and the one that does
+    not is swapper itself, holding ``0xffff89368876b600``, a slab
+    ``mm_struct`` borrowed from the last process to run. The withdrawal path
+    below exists for exactly that reading, and it is why a majority vote over
+    kernel threads' ``active_mm`` is not the discriminator it looks like:
+    almost every witness abstains and the loudest one is wrong. The
+    discriminator is `_heads_its_own_list`.
 
     All steps are wrapped in try/except for graceful degradation —
     partial results are still useful (e.g. init_files alone unblocks
@@ -660,6 +859,15 @@ def synthesize_data_symbols(
     rather than narrowest, the candidates being equally wide -- which is still a
     subset of what the old bare floor admitted and so cannot newly accept an
     address this function used to reject.
+
+    *hardware_anchor*, when given, is the CPU-mandated table
+    `carve_hardware_anchors` located, and it is the one input here that needs
+    neither BTF nor a symbol table: the carve identifies the x86-64 IDT by gate
+    geometry alone. Its ``table_phys`` is converted to a virtual address and
+    published as ``idt_table``, a hard requirement of ``linux.check_idt``. Its
+    ``kaslr_slide`` is deliberately ignored -- see
+    `_recover_hardware_anchor_table` for why the coarse slide must not be used
+    where the exact image delta is already in hand.
     """
     import struct as _struct
 
@@ -886,8 +1094,11 @@ def synthesize_data_symbols(
     # below finds the real init_mm, and what it finds must *overwrite* the
     # borrowed one rather than fill a gap.
     #
-    # Empirical distance from init_task to init_mm is 800 KB - 1.6 MB, so a
-    # ±4 MB window covers it.
+    # How far out the scan looks, and why, is settled by
+    # :data:`_INIT_MM_SCAN_RADIUS`. The figure that used to stand here --
+    # "800 KB - 1.6 MB, so a +/-4 MB window covers it" -- was measured on too
+    # few images: `alma-9` and `rocky-9` put init_mm 4.38 MiB out, outside that
+    # window, which is half of how R23 happened.
     # An independently-known swapper_pg_dir turns the scan from a
     # nearest-neighbour guess into a unique match. vmcoreinfo publishes it
     # on both architectures; its symbols are in the link frame, so
@@ -907,6 +1118,21 @@ def synthesize_data_symbols(
     if swapper_pgd_va is None and pgd_off is not None:
         mm_count_off = btf_member_offset(btf_table, "mm_struct", "mm_count")
         mm_users_off = btf_member_offset(btf_table, "mm_struct", "mm_users")
+        # The one member that separates `init_mm` from `tboot_mm`; every other
+        # field the scan reads is byte-identical between them by declaration.
+        mmlist_off = btf_member_offset(btf_table, "mm_struct", "mmlist")
+
+        def _read_ptr_at_va(va: int) -> int | None:
+            """Read a pointer at runtime VA *va*, or None if it is unreachable.
+
+            The `mmlist` gate needs it only for a *non-empty* list, where the
+            neighbour is a slab ``mm_struct`` in the linear map rather than a
+            static one in the image. Composed from the two helpers above so the
+            regime decision stays in `VirtualTranslator` and is not duplicated
+            here.
+            """
+            phys = _va_to_phys(va)
+            return None if phys is None else _read_ptr(phys)
 
         # Collects the scan's own reason for returning None, so the two
         # refusals below can name a cause instead of falling through to the
@@ -918,8 +1144,10 @@ def synthesize_data_symbols(
             image_delta=delta,
             mm_count_off=mm_count_off,
             mm_users_off=mm_users_off,
+            mmlist_off=mmlist_off,
             expected_pgd_va=expected_pgd_va,
             refusal_sink=init_mm_scan_causes,
+            read_ptr_at_va=_read_ptr_at_va,
             # The scan filters candidates on a kernel-image window, so it needs
             # the same two halves of that window's key this function settled
             # above. Defaulting them would hand a 39-bit kernel the 48-bit
@@ -1054,16 +1282,28 @@ def synthesize_data_symbols(
     # slab object in the linear map, so the image and linear regimes reach all
     # of them and none of this work has to wait on a walk that may never be
     # available.
-    def _adopt_static_global(symbol: str, source: DerivationSource) -> DerivationSource:
+    def _adopt_static_global(
+        symbol: str,
+        source: DerivationSource,
+        *,
+        withheld: str = STATIC_GLOBAL_WITHHELD_WARNING,
+    ) -> DerivationSource:
         """Publish *source* under *symbol*, or refuse it, applying residency.
 
         Returns the (possibly silenced) source rather than the address, so a
         later derivation that builds on this one inherits the reason it failed
         instead of inventing a new one.
+
+        *withheld* is the sentence a refusal is composed into. It is a
+        parameter for one caller, the hardware-carved table below, whose
+        dominant silence is "the carve never ran" -- an abstention that the
+        default's "was withheld, not merely absent" would misreport as a
+        refusal. Everything else keeps the default, and the composition itself
+        (symbol, source, silence) stays in one place.
         """
         resident = _only_if_image_resident(source, image_window)
         if resident.va is None:
-            reporter.refuse(symbol, STATIC_GLOBAL_WITHHELD_WARNING.format(
+            reporter.refuse(symbol, withheld.format(
                 symbol=symbol, source=resident.name, silence=resident.silence,
             ))
             return resident
@@ -1125,6 +1365,49 @@ def synthesize_data_symbols(
         logger.debug(
             "init_user_ns=%#x (runtime VA %#x)",
             synthesized["init_user_ns"], user_ns_va,
+        )
+
+    # --- idt_table: the CPU-mandated table is itself a symbol ---
+    #
+    # Placed here rather than beside the other one-hop globals for the same
+    # reason the namespace family is: `_adopt_static_global` and the residency
+    # window it applies are both in scope from this point on, and this needs
+    # nothing else -- no BTF member, no pointer chain, and above all no symbol
+    # table. It sits above the page-table walker built for `modules` because
+    # the IDT is in the kernel image, which the image regime already reaches.
+    for table_symbol in sorted(HARDWARE_ANCHOR_SYMBOLS):
+        _adopt_static_global(
+            table_symbol,
+            _recover_hardware_anchor_table(
+                table_symbol, hardware_anchor, arch,
+                image_delta=delta,
+                va_to_phys=_va_to_phys,
+            ),
+            withheld=HARDWARE_TABLE_WITHHELD_WARNING,
+        )
+
+    # --- iomem_resource: two derivations that have to agree ---
+    # Corroborated, unlike `idt_table`, because both of its sources survive the
+    # regime that motivates the recovery: the symbol is `EXPORT_SYMBOL`ed on all
+    # 18 ground-truth profiles, so `__ksymtab` reaches it even under
+    # CONFIG_KALLSYMS=n, and the structural scan needs only BTF. Two sources
+    # that both speak is the case the acceptance rule was written for.
+    iomem_va, iomem_refusal = _recover_iomem_resource(
+        dump, arch, init_task.phys,
+        image_delta=delta,
+        btf_table=btf_table,
+        va_to_phys=_va_to_phys,
+        image_window=image_window,
+        symbols=symbols,
+        reshift=_reshift,
+    )
+    if iomem_va is None:
+        reporter.refuse("iomem_resource", iomem_refusal)
+    else:
+        synthesized["iomem_resource"] = _de_shift(iomem_va)
+        logger.debug(
+            "iomem_resource=%#x (runtime VA %#x)",
+            synthesized["iomem_resource"], iomem_va,
         )
 
     # --- modules: scan .data near init_task for modules list_head ---
@@ -1228,6 +1511,14 @@ def synthesize_data_symbols(
     # no window scan can validate it structurally the way a list_head ring can.
     # What identifies it is its contents, and on a CONFIG_KALLSYMS_ALL=n kernel
     # those contents are exactly the symbols that survived.
+    #
+    # `sys_call_table` is recovered right beside them and under the same
+    # precondition, because it is the same kind of object reached by a
+    # different key: `recover_array_symbols` needs no BTF -- an ABI index times
+    # the pointer size is the offset -- but it does need the symbol table, for
+    # the `_etext` search bound and for the `__x64_sys_*` handler addresses each
+    # entry must hold. So both live inside this one `symbols is not None` gate
+    # rather than each restating it.
     if symbols is not None:
         _fingerprint_tables(
             dump, arch, symbols, kaslr_shift, btf_table,
@@ -1235,11 +1526,26 @@ def synthesize_data_symbols(
             synthesized=synthesized,
             reporter=reporter,
         )
+        _adopt_recovered(
+            *recover_array_symbols(
+                dump, arch,
+                symbols=symbols,
+                kaslr_shift=kaslr_shift,
+                va_to_phys=_va_to_phys,
+            ),
+            de_shift=_de_shift,
+            synthesized=synthesized,
+            reporter=reporter,
+        )
     else:
-        for signature in TABLE_SIGNATURES:
+        fingerprinted = (
+            {signature.symbol for signature in TABLE_SIGNATURES}
+            | ARRAY_SIGNATURE_SYMBOLS
+        )
+        for fingerprint_symbol in sorted(fingerprinted):
             reporter.refuse(
-                signature.symbol,
-                f"'{signature.symbol}' {FINGERPRINTS_NO_SYMBOLS_WARNING}",
+                fingerprint_symbol,
+                f"'{fingerprint_symbol}' {FINGERPRINTS_NO_SYMBOLS_WARNING}",
             )
 
     # --- backstop: refusal totality, structurally rather than per-branch ---
@@ -1272,18 +1578,47 @@ def _fingerprint_tables(
     synthesized: dict[str, int],
     reporter: _RefusalReporter,
 ) -> None:
-    """Record every fingerprinted table, and report the refusals worth hearing.
+    """Run the struct-member fingerprints and hand their result to the adopter.
 
-    Extracted so `synthesize_data_symbols` keeps one shape per recovery: decide,
-    de-shift, and report a refusal only to a caller that wanted the symbol.
+    Kept as a named step, rather than inlined at the one call site, because it
+    is where the fingerprints' *inputs* are spelled out: `recover_table_symbols`
+    needs the symbol table, the KASLR shift, BTF and a translator, and naming
+    the assembly of those four keeps `synthesize_data_symbols`'s body reading as
+    one line per recovery. What used to live here -- the de-shift loop and the
+    refusal loop -- moved into `_adopt_recovered` when `recover_array_symbols`
+    became a second caller of the same shape; this docstring described that
+    moved code until 2026-09-08.
     """
-    recovered, refusals = recover_table_symbols(
-        dump, arch,
-        symbols=symbols,
-        kaslr_shift=kaslr_shift,
-        btf_table=btf_table,
-        va_to_phys=va_to_phys,
+    _adopt_recovered(
+        *recover_table_symbols(
+            dump, arch,
+            symbols=symbols,
+            kaslr_shift=kaslr_shift,
+            btf_table=btf_table,
+            va_to_phys=va_to_phys,
+        ),
+        de_shift=de_shift,
+        synthesized=synthesized,
+        reporter=reporter,
     )
+
+
+def _adopt_recovered(
+    recovered: Mapping[str, int],
+    refusals: Mapping[str, str],
+    *,
+    de_shift: Callable[[int], int],
+    synthesized: dict[str, int],
+    reporter: _RefusalReporter,
+) -> None:
+    """De-shift every recovered address and file every refusal, once.
+
+    `recover_table_symbols` and `recover_array_symbols` return the identical
+    ``(runtime VAs, refusals-by-symbol)`` pair, deliberately, so that one
+    caller can de-shift both. Naming that consumption here is what makes the
+    second recovery a four-line call rather than a second copy of this loop --
+    which is exactly how the first copy would have drifted from it.
+    """
     for name, runtime_va in recovered.items():
         synthesized[name] = de_shift(runtime_va)
         logger.debug(
@@ -1943,6 +2278,397 @@ class InitMmCandidate:
     confirmed: bool = False
 
 
+#: The name Linux gives the root of the I/O memory tree, with its terminator.
+#:
+#: Measured, not assumed. ``kernel/resource.c`` has declared
+#: ``iomem_resource = { .name = "PCI mem", ... }`` since 2.4, and the literal is
+#: present in every dump in the validation corpus: CentOS 7 (3.10), Debian
+#: lenny (2.6.26, i386), Ubuntu 22.04 (6.5.0-41), Ubuntu 24.04 arm64 (6.8) and
+#: the 6.14 calibration image. The trailing NUL is part of the pattern so a
+#: longer name beginning "PCI mem" cannot match, and because the neighbouring
+#: ``ioport_resource`` -- which shares ``start == 0`` and a NULL parent -- is
+#: named ``"PCI IO"`` and is laid out immediately after it in the same
+#: ``.data``, eight bytes further along the same string pool.
+_IOMEM_ROOT_NAME = b"PCI mem\x00"
+
+#: tunable -- how far either side of ``init_task`` the ``iomem_resource`` scan
+#: looks. Measured on ``memory.vmem`` (6.5.0-41, x86_64): ``iomem_resource``
+#: sits 0x72a80 bytes -- 470 KiB -- above ``init_task``, well inside this
+#: window. It no longer matches `_INIT_MM_SCAN_RADIUS`, which was widened for a
+#: symbol measured five times further out; the two radii are separate
+#: measurements of separate distances and a shared value would only hide that.
+_IOMEM_SCAN_RADIUS = 4 * 1024 * 1024
+
+#: The smallest all-ones ``end`` this scan will accept as a tree root.
+#:
+#: ``iomem_resource.end`` is the highest addressable physical byte: ``-1`` as
+#: ``kernel/resource.c`` initialises it, narrowed on x86 to
+#: ``(1 << boot_cpu_data.x86_phys_bits) - 1`` by ``setup_arch``. Measured
+#: 0x1fffffffffff (45 physical address bits) on ``memory.vmem``. Requiring at
+#: least 32 bits of ones is what separates it from ``ioport_resource``, whose
+#: ``end`` is 0xffff and which passes every other test here.
+_IOMEM_MIN_END_BITS = 32
+
+
+def _is_all_ones(value: int) -> bool:
+    """Whether *value* is a non-zero run of set bits from bit 0 upwards.
+
+    ``2**n - 1`` for some ``n``, which is the shape of a maximum-address bound
+    and not the shape of a length, an offset or an ordinary pointer. Written as
+    a mask test rather than a power-of-two check on ``value + 1`` so that the
+    all-ones 64-bit case -- the value ``kernel/resource.c`` starts with, and the
+    one an architecture that never narrows it keeps -- is accepted rather than
+    overflowing into a 65-bit ``1 << 64``.
+    """
+    return value != 0 and (value & (value + 1)) == 0
+
+
+def _recover_hardware_anchor_table(
+    symbol: str,
+    anchor: AnchorResult | None,
+    arch: ArchDefinition,
+    *,
+    image_delta: int,
+    va_to_phys: Callable[[int], int | None],
+) -> DerivationSource:
+    """Turn a carved CPU-mandated table into the address of the table itself.
+
+    The strongest evidence class this tool has, and the only one that needs
+    neither a symbol table nor BTF: `carve_hardware_anchors` finds the x86-64
+    IDT by geometry the CPU mandates -- 256 sixteen-byte gates on one page,
+    ``__KERNEL_CS`` in every selector, a present bit, one of four legal
+    attributes, a zero reserved dword -- and none of that depends on
+    ``CONFIG_KALLSYMS``, on ``CONFIG_DEBUG_INFO_BTF``, or on the kernel version.
+    The carve already computed the page's physical address and kept only the
+    text base derived from it; this is what stops it being thrown away.
+
+    Deliberately *not* corroborated, unlike ``init_pid_ns`` and
+    ``iomem_resource``. The acceptance rule there is two agreeing derivations,
+    and applying it here would refuse the symbol in precisely the regime it
+    exists to serve: a ``CONFIG_KALLSYMS=n`` kernel has no second source, so a
+    corroboration gate would turn the one recovery that works there into the
+    one that never fires. There is therefore no second reading, and the round
+    trip below is **not** one -- claiming otherwise would overstate the
+    evidence. What it is: a regime-membership test. `va_to_phys` here is the
+    image-regime translator, whose arithmetic branch returns
+    ``va - image_delta`` exactly, so the comparison can only fail when the
+    candidate is *not* classified as a kernel-image address -- when it lands in
+    the linear map, in vmalloc, or outside kernel space altogether. That is the
+    check worth having, because it is the one that stops a physical offset
+    reaching a profile dressed as a virtual address, and it asks the translator
+    rather than this function's own arithmetic. `_adopt_static_global` then
+    re-asks the same membership question against
+    `ArchDefinition.kernel_image_va_range`, which is a different source for the
+    same bound; the overlap is deliberate belt-and-braces, not a second
+    derivation.
+
+    ``anchor.kaslr_slide`` is not used and must not be: it is the lowest IDT
+    handler rounded down to the KASLR alignment, and that handler is
+    ``irq_entries_start``, not ``_stext``. Measured against ``KERNELOFFSET``
+    it overstates the true slide by ``round_down(irq_entries_start - _stext,
+    2 MiB)`` -- 0x1200000 on ``memory.vmem``, 0xE00000 on the three 6.1.128
+    ablation builds, and 0x0 on the 6.14 ipsec dump, whose ``.text`` happens to
+    open with the entry stubs. (An earlier note put the ``memory.vmem`` error at
+    0x9a00000; that is the anchor's whole slide, measured against a true slide
+    wrongly taken as zero. The true slide there is 0x8800000.) The image delta
+    is exact where that is a bound.
+    """
+    name = "the CPU-mandated table carve"
+    if anchor is None:
+        return DerivationSource(name, None, HARDWARE_ANCHOR_NOT_CARVED_SILENCE)
+    # `table_phys is None` is unreachable beside a matching `table_symbol`:
+    # `AnchorResult.__post_init__` rejects a named table with no address, so
+    # this second clause narrows the Optional for mypy and never renders. It
+    # shares the message rather than earning its own, which would be a refusal
+    # constant no dump can produce.
+    if anchor.table_symbol != symbol or anchor.table_phys is None:
+        return DerivationSource(name, None, HARDWARE_ANCHOR_OTHER_TABLE_SILENCE.format(
+            provenance=anchor.provenance, symbol=symbol,
+        ))
+    phys = anchor.table_phys
+    candidate = arch.mask_pointer(phys + image_delta)
+    back = va_to_phys(candidate)
+    if back != phys:
+        return DerivationSource(name, None, HARDWARE_ANCHOR_UNTRANSLATED_SILENCE.format(
+            phys=phys, value=candidate,
+            back="nothing" if back is None else f"{back:#x}",
+        ))
+    return DerivationSource(f"{name} ({anchor.provenance})", candidate)
+
+
+def _iomem_field_offsets(
+    btf_table: BTFTypeTable,
+) -> tuple[dict[str, int] | None, str]:
+    """Resolve the ``struct resource`` members the root test reads, or say why not.
+
+    Four members and no more: ``start`` and ``end`` carry the bound that only a
+    root holds, ``parent`` is what every child has and the root does not, and
+    ``name`` carries the string that settles it. ``sibling``, ``child``,
+    ``flags`` and ``desc`` are deliberately unread -- each would be one more
+    member a version could rename or drop, buying no separation the four
+    already give.
+    """
+    resolved: dict[str, int] = {}
+    missing: list[str] = []
+    for member in ("start", "end", "name", "parent"):
+        offset = btf_member_offset(btf_table, "resource", member)
+        if offset is None:
+            missing.append(member)
+        else:
+            resolved[member] = offset
+    if missing:
+        return None, IOMEM_NO_BTF_SILENCE.format("/".join(missing))
+    return resolved, ""
+
+
+def _recover_iomem_resource(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    init_task_phys: int,
+    *,
+    image_delta: int,
+    btf_table: BTFTypeTable,
+    va_to_phys: Callable[[int], int | None],
+    image_window: tuple[int, int] | None,
+    symbols: Mapping[str, int] | None,
+    reshift: Callable[[int], int],
+) -> tuple[int | None, str]:
+    """Return the runtime VA of ``iomem_resource``, or None and why it was refused.
+
+    Shaped like `_recover_init_pid_ns` and `_recover_init_user_ns` on purpose:
+    every corroborated symbol in this module owns its residency comprehension
+    and its `_corroborate` call in one named function, so that
+    `synthesize_data_symbols` reads as one line per recovery rather than
+    growing a fourth inline copy of the same four lines.
+
+    The two derivations are independent in the kernel's own bookkeeping, not
+    merely in code path. The ``.data`` scan reads the object's own fields, as
+    ``kernel/resource.c`` initialised them and ``setup_arch`` narrowed them;
+    the symbol table's value comes from kallsyms or the ``__ksymtab`` carve and
+    touches no ``struct resource`` at all. Both survive ``CONFIG_KALLSYMS=n`` --
+    ``iomem_resource`` is ``EXPORT_SYMBOL``ed on all 18 ground-truth profiles,
+    so the export table reaches it -- which is what makes the two-source rule
+    affordable here and not for `_recover_hardware_anchor_table`.
+    """
+    return _corroborate("iomem_resource", [
+        _only_if_image_resident(source, image_window)
+        for source in (
+            _scan_for_iomem_resource(
+                dump, arch, init_task_phys,
+                image_delta=image_delta,
+                btf_table=btf_table,
+                va_to_phys=va_to_phys,
+            ),
+            _published_derivation("iomem_resource", symbols, reshift),
+        )
+    ])
+
+
+def _scan_for_iomem_resource(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    init_task_phys: int,
+    *,
+    image_delta: int,
+    btf_table: BTFTypeTable,
+    va_to_phys: Callable[[int], int | None],
+) -> DerivationSource:
+    """Find ``iomem_resource`` by the properties only a tree root can hold.
+
+    ``linux.iomem`` requires the symbol outright, and nothing in the kernel
+    points at it: it is the root of the I/O memory tree, so every
+    ``struct resource`` a pointer chain could reach from it is a *child*, and a
+    child published under the root's name would make Volatility print one
+    device's window as the whole address space. So it is identified by its own
+    contents instead, on four tests that a child cannot pass together:
+
+    * ``parent`` is NULL -- true of the two roots and of nothing below them;
+    * ``start`` is 0 -- the tree covers physical memory from zero;
+    * ``end`` is an unbroken run of at least 32 set bits -- the highest
+      addressable physical byte, ``-1`` as ``kernel/resource.c`` writes it and
+      ``(1 << x86_phys_bits) - 1`` after ``setup_arch`` narrows it on x86;
+    * ``name`` points at :data:`_IOMEM_ROOT_NAME`.
+
+    The last is what separates it from ``ioport_resource``, the only other root,
+    which sits 64 bytes away in the same ``.data`` and passes the first two --
+    its ``end`` is 0xffff, so the 32-bit floor rejects it as well, and the two
+    tests are kept independent rather than collapsed because a port whose
+    ``x86_phys_bits`` reading is unavailable is a plausible future and a decoy
+    named ``"PCI IO"`` is not.
+
+    Returns a `DerivationSource`, silent with a reason rather than raising, so
+    that `_corroborate` can weigh it against the symbol table's own answer and
+    report both silences when neither speaks.
+    """
+    name = "the .data scan for the root of the I/O memory tree"
+    offsets, silence = _iomem_field_offsets(btf_table)
+    if offsets is None:
+        return DerivationSource(name, None, silence)
+    width = offsets["end"] - offsets["start"]
+    if width not in (4, 8):
+        return DerivationSource(
+            name, None, IOMEM_ODD_FIELD_WIDTH_SILENCE.format(width),
+        )
+
+    ptr_size = arch.pointer_size
+    bound_fmt = arch.struct_format("I" if width == 4 else "Q")
+    ptr_fmt = arch.pointer_format
+    footprint = max(
+        offsets["end"] + width,
+        offsets["name"] + ptr_size,
+        offsets["parent"] + ptr_size,
+    )
+    span = 2 * _IOMEM_SCAN_RADIUS
+    need = span + footprint
+    scan_start = max(0, init_task_phys - _IOMEM_SCAN_RADIUS)
+    try:
+        window = dump.read(scan_start, need)
+    except Exception:
+        return DerivationSource(
+            name, None, IOMEM_SCAN_UNREADABLE_SILENCE.format(need, scan_start),
+        )
+
+    found = _iomem_root_candidates(
+        window, dump, arch,
+        offsets=offsets, footprint=footprint, ptr_size=ptr_size,
+        bound_fmt=bound_fmt, ptr_fmt=ptr_fmt,
+        scan_start=scan_start, va_to_phys=va_to_phys,
+    )
+    if not found:
+        return DerivationSource(
+            name, None,
+            IOMEM_SCAN_NO_CANDIDATE_SILENCE.format(span, _IOMEM_ROOT_NAME),
+        )
+    if len(found) > 1:
+        return DerivationSource(name, None, IOMEM_SCAN_AMBIGUOUS_SILENCE.format(
+            count=len(found),
+            addresses=", ".join(f"{phys:#x}" for phys in found),
+        ))
+    return DerivationSource(name, arch.mask_pointer(found[0] + image_delta))
+
+
+def _iomem_root_candidates(
+    window: bytes,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    *,
+    offsets: Mapping[str, int],
+    footprint: int,
+    ptr_size: int,
+    bound_fmt: str,
+    ptr_fmt: str,
+    scan_start: int,
+    va_to_phys: Callable[[int], int | None],
+) -> list[int]:
+    """Every physical slot in *window* that reads as the I/O memory tree's root.
+
+    Split out of `_scan_for_iomem_resource` so the loop that judges bytes is
+    separate from the code that decides what a failure means. The four tests
+    run cheapest-and-most-selective first: ``end`` rejects essentially every
+    slot in a window that is mostly zeroes and mostly ordinary data, and only
+    what survives it costs a pointer read, let alone a second `MemoryDump.read`
+    to check the name.
+    """
+    import struct as _struct
+
+    found: list[int] = []
+    for slot in range(0, len(window) - footprint + 1, ptr_size):
+        end = _struct.unpack_from(bound_fmt, window, slot + offsets["end"])[0]
+        if not _is_all_ones(end) or end.bit_length() < _IOMEM_MIN_END_BITS:
+            continue
+        if _struct.unpack_from(bound_fmt, window, slot + offsets["start"])[0]:
+            continue
+        if _struct.unpack_from(ptr_fmt, window, slot + offsets["parent"])[0]:
+            continue
+        name_va = _struct.unpack_from(ptr_fmt, window, slot + offsets["name"])[0]
+        if not name_va:
+            continue
+        name_phys = va_to_phys(arch.mask_pointer(name_va))
+        if name_phys is None:
+            continue
+        try:
+            label = dump.read(name_phys, len(_IOMEM_ROOT_NAME))
+        except Exception:
+            continue
+        if label == _IOMEM_ROOT_NAME:
+            found.append(scan_start + slot)
+    return found
+
+
+#: tunable -- how far either side of ``init_task`` the ``init_mm`` scan looks.
+#:
+#: Measured, and widened from 4 MiB for a measurement rather than for comfort.
+#: The distance from ``init_task`` to ``init_mm`` across the thirteen corpus
+#: images that carry a paired ISF runs from 0.76 MiB
+#: (``debian-12_6.1.0-28-arm64``) to **4.38 MiB** (``alma-9`` and ``rocky-9``,
+#: both 5.14.0-427.el9), with ``alma-8`` at 4.29 MiB. The old 4 MiB radius put
+#: those three outside the window -- and since ``tboot_mm`` sits 0.08-0.09 MiB
+#: from ``init_task`` on the same images, the window contained the twin and not
+#: the original, which is precisely how R23 published ``tboot_mm``. 8 MiB is
+#: the next power of two above the measured maximum, 1.8x the largest distance
+#: observed. It costs one 16 MiB read and twice the loop iterations; the scan
+#: runs once per image inside a 25-second pipeline.
+_INIT_MM_SCAN_RADIUS = 8 * 1024 * 1024
+
+#: The radii the scan tries, widest first.
+#:
+#: `MemoryDump.read` is all-or-nothing: it raises rather than truncating when a
+#: span leaves the physical range it starts in. So the wider radius, on its own,
+#: could newly refuse a dump whose ``init_task`` sits within 8 MiB of the end of
+#: its range -- a dump the previous 4 MiB window read without trouble. Retrying
+#: at the old radius makes the widening purely additive: it can gain a window,
+#: never lose one. A narrower window is a smaller search, never a wrong answer,
+#: because every acceptance rule below is a property of the candidate rather
+#: than of the population.
+_INIT_MM_SCAN_RADII = (_INIT_MM_SCAN_RADIUS, 4 * 1024 * 1024)
+
+
+def _heads_its_own_list(
+    node_va: int,
+    next_va: int,
+    pointer_size: int,
+    read_ptr_at_va: Callable[[int], int | None] | None,
+) -> bool:
+    """Whether the ``list_head`` at *node_va* is really on the list it names.
+
+    The invariant is the one ``list_add`` maintains and a static initialiser
+    cannot fake: for any node genuinely linked into a ring,
+    ``node->next->prev == node``. An empty, well-formed head satisfies it
+    trivially, because ``next`` is the node itself.
+
+    This is what separates ``init_mm`` from ``tboot_mm``. Both are static
+    ``mm_struct`` objects in ``.data``, both carry ``pgd == swapper_pg_dir``,
+    both have ``mm_users == 2``, and their ``mm_count`` values (2 and 1 on the
+    corpus) overlap the plausible range -- no filter over an ``mm_struct``'s own
+    fields tells them apart. But ``tboot_mm`` is declared
+    ``.mmlist = LIST_HEAD_INIT(init_mm.mmlist)``, so its ``next`` and ``prev``
+    both point at *init_mm's* ``mmlist`` and nothing ever links it in.
+    Following ``next`` and reading back ``prev`` therefore lands on
+    ``&init_mm.mmlist``, not on ``&tboot_mm.mmlist``, and the twin is rejected.
+    Measured on all thirteen corpus images with a paired ISF: ``init_mm``
+    passes on 13 of 13, and ``tboot_mm`` fails on all 9 of the x86-64 ones
+    (the other four are AArch64, which has no ``tboot_mm``). No threshold, no
+    margin -- a structural invariant that either holds or does not. ``efi_mm``,
+    the third static ``mm_struct``, does head its own ``mmlist`` and is
+    rejected instead by the pgd test: its ``pgd`` is 0 on every x86-64 image
+    measured and a linear-map address on every AArch64 one, never
+    ``swapper_pg_dir``.
+
+    *read_ptr_at_va* reads a pointer at a runtime virtual address, and is only
+    consulted for a non-empty list. Without it -- or when it declines, which a
+    ``mmlist`` neighbour in the slab can provoke on a dump with no usable
+    translation -- a non-empty head cannot be verified and this returns False.
+    Failing closed here costs an abstention; failing open costs a wrong
+    ``init_mm`` published where, under ``CONFIG_KALLSYMS_ALL=n``, nothing
+    downstream can contradict it.
+    """
+    if next_va == node_va:
+        return True
+    if read_ptr_at_va is None:
+        return False
+    return read_ptr_at_va(next_va + pointer_size) == node_va
+
+
 def _scan_for_init_mm(
     dump: MemoryDump,
     arch: ArchDefinition,
@@ -1952,10 +2678,12 @@ def _scan_for_init_mm(
     image_delta: int,
     mm_count_off: int | None = None,
     mm_users_off: int | None = None,
+    mmlist_off: int | None = None,
     expected_pgd_va: int | None = None,
     refusal_sink: list[str] | None = None,
     va_bits: int | None = None,
     kernel_version: str | None = None,
+    read_ptr_at_va: Callable[[int], int | None] | None = None,
 ) -> InitMmCandidate | None:
     """Find ``init_mm`` by scanning ``.data`` near ``init_task``.
 
@@ -1968,25 +2696,48 @@ def _scan_for_init_mm(
     have found "the unique ``mm_struct``" -- a nearest-neighbour guess
     presented as a proof.
 
-    *expected_pgd_va* turns it back into a proof. ``swapper_pg_dir`` is known
-    independently -- vmcoreinfo publishes it, and the ``active_mm`` chain
-    supplies it whenever that chain lands on the real ``init_mm`` -- and on the
-    same dump **exactly one** slot in the whole window holds a ``pgd`` equal to
-    it. Requiring a unique match makes the answer verifiable; more than one
-    match, or none, means the window does not settle it and the caller is told
-    so rather than handed a neighbour.
+    *expected_pgd_va* narrows it. ``swapper_pg_dir`` is known independently --
+    vmcoreinfo publishes it, and the ``active_mm`` chain supplies it whenever
+    that chain lands on the real ``init_mm`` -- and requiring a candidate to
+    carry it removes all but a handful. It is not on its own a proof, which is
+    the R23 defect: on x86-64 ``tboot_mm`` is statically declared with
+    ``.pgd = swapper_pg_dir``, so it carries the expected value byte-for-byte,
+    and it sits 0.08 MiB from ``init_task`` where ``init_mm`` can sit 4.4 MiB
+    away. On ``alma-8``, ``alma-9`` and ``rocky-9`` the old 4 MiB window held
+    the twin alone, called it unique and published it.
 
-    Without *expected_pgd_va* there is no discriminator, so the closest
-    candidate is returned with ``confirmed=False``. That flag decides what the
+    *mmlist_off* supplies the discriminator, and it is a structural invariant
+    rather than a preference: a candidate is accepted only if it heads its own
+    ``mmlist`` (``node->next->prev == node``), which ``tboot_mm``'s
+    ``LIST_HEAD_INIT(init_mm.mmlist)`` initialiser cannot satisfy. See
+    `_heads_its_own_list` for the measurement. When it is None the gate cannot
+    run -- no BTF in the corpus lacks ``mm_struct.mmlist``, so this is the
+    defensive path -- and the pgd test stands alone, exactly as before.
+    *read_ptr_at_va* is passed straight to that gate, and matters only for a
+    non-empty ``mmlist``; every corpus image measured has an empty one.
+
+    Requiring a unique surviving match is what makes the answer verifiable;
+    more than one match, or none, means the window does not settle it and the
+    caller is told so rather than handed a neighbour.
+
+    Without *expected_pgd_va* the ``mmlist`` gate has nothing to run on -- it
+    is applied to pgd matches only, so that a candidate pays for the extra read
+    only once it has earned it -- and the closest candidate is returned with
+    ``confirmed=False``. On x86-64 that nearest candidate may well be
+    ``tboot_mm``, which sits an order of magnitude closer to ``init_task`` than
+    ``init_mm`` does. It is not published, and as a walker anchor it is
+    harmless for the same reason it is undetectable there: it carries
+    ``init_mm``'s own ``pgd``. That flag decides what the
     caller may do with it: an unconfirmed candidate is never published as
     ``init_mm`` or ``swapper_pg_dir``, and is passed to the page-table walker
     as a hinted anchor, which accepts it only if it reproduces ``init_task``'s
     known mapping. Returning it rather than None hands evidence to the one
     consumer that can test it. See :data:`INIT_MM_UNCONFIRMED_WARNING`.
 
-    Scans ±4 MB around *init_task_phys* at pointer alignment. *image_delta*
-    converts a physical slot back to its runtime VA; ``init_mm`` is a static
-    ``.data`` symbol, so the kernel-image regime is the right one.
+    Scans ±:data:`_INIT_MM_SCAN_RADIUS` around *init_task_phys* at pointer
+    alignment. *image_delta* converts a physical slot back to its runtime VA;
+    ``init_mm`` is a static ``.data`` symbol, so the kernel-image regime is the
+    right one.
 
     *va_bits* and *kernel_version* are the two halves of the key the kernel-image
     window is drawn from, and a caller that has them must pass them, because the
@@ -2006,7 +2757,8 @@ def _scan_for_init_mm(
     :data:`INIT_MM_SCAN_UNREADABLE_WARNING`,
     :data:`INIT_MM_SCAN_TRUNCATED_WARNING`,
     :data:`INIT_MM_SCAN_NOT_CONFIRMED_WARNING`,
-    :data:`INIT_MM_SCAN_NO_CANDIDATE_WARNING`, or
+    :data:`INIT_MM_SCAN_NO_CANDIDATE_WARNING`,
+    :data:`INIT_MM_SCAN_UNLINKED_TWIN_WARNING`, or
     :data:`INIT_MM_UNCONFIRMED_WARNING`. Note that is wider than "on every
     ``None`` return": the unconfirmed case files a cause *and* returns the
     candidate, because the caller must still hand it to the walker.
@@ -2018,7 +2770,6 @@ def _scan_for_init_mm(
     """
     import struct as _struct
 
-    SCAN_RADIUS = 4 * 1024 * 1024
     STEP = 8  # pointer-aligned (mm_struct may not be cache-line aligned)
     endian = arch.endianness.value
     ptr_size = arch.pointer_size
@@ -2031,9 +2782,11 @@ def _scan_for_init_mm(
         max_field = max(max_field, mm_count_off + 4)
     if mm_users_off is not None:
         max_field = max(max_field, mm_users_off + 4)
+    if mmlist_off is not None:
+        max_field = max(max_field, mmlist_off + ptr_size)
 
-    scan_start = max(0, init_task_phys - SCAN_RADIUS)
-    scan_size = 2 * SCAN_RADIUS
+    scan_start = max(0, init_task_phys - _INIT_MM_SCAN_RADIUS)
+    scan_size = 2 * _INIT_MM_SCAN_RADIUS
     need = scan_size + max_field
 
     # Resolved before the read, because a window the architecture declines to
@@ -2054,9 +2807,20 @@ def _scan_for_init_mm(
         return None
     image_lo, image_hi = image_window
 
-    try:
-        window = dump.read(scan_start, need)
-    except Exception:
+    # Widest first, narrowing only on a read that failed outright. The refusal,
+    # if every radius fails, names the widest attempt: that is the window the
+    # scan wanted, and reporting the fallback's smaller span would understate
+    # what is missing from the dump.
+    window = b""
+    for radius in _INIT_MM_SCAN_RADII:
+        attempt_start = max(0, init_task_phys - radius)
+        try:
+            window = dump.read(attempt_start, 2 * radius + max_field)
+        except Exception:
+            continue
+        scan_start, scan_size = attempt_start, 2 * radius
+        break
+    else:
         if refusal_sink is not None:
             refusal_sink.append(
                 INIT_MM_SCAN_UNREADABLE_WARNING.format(need, scan_start),
@@ -2070,6 +2834,11 @@ def _scan_for_init_mm(
         return None
 
     confirmed: list[InitMmCandidate] = []
+    #: Candidates that carry the expected pgd but do not head their own
+    #: mmlist -- ``tboot_mm`` and anything else statically initialised from
+    #: ``init_mm``. Kept so the refusal can name them rather than report a
+    #: bare zero, which would read as "the window was empty".
+    unlinked_twins: list[InitMmCandidate] = []
     nearest: InitMmCandidate | None = None
     passing = 0
 
@@ -2111,7 +2880,21 @@ def _scan_for_init_mm(
             confirmed=expected_pgd_va is not None and masked == expected_pgd_va,
         )
         if candidate.confirmed:
-            confirmed.append(candidate)
+            # The pgd got it this far and cannot get it further: `tboot_mm`
+            # carries the same one. Only the list-head invariant separates
+            # them, and it runs here rather than in the filter above because
+            # it may cost a second read and only a pgd match earns that.
+            if mmlist_off is None or _heads_its_own_list(
+                arch.mask_pointer(candidate.mm_va + mmlist_off),
+                arch.mask_pointer(
+                    _struct.unpack_from(ptr_fmt, window, off + mmlist_off)[0]
+                ),
+                ptr_size,
+                read_ptr_at_va,
+            ):
+                confirmed.append(candidate)
+            else:
+                unlinked_twins.append(candidate)
         if nearest is None or candidate.distance < nearest.distance:
             nearest = candidate
 
@@ -2126,9 +2909,23 @@ def _scan_for_init_mm(
         # Single source of truth for both audiences: `logger` and
         # `refusal_sink` must never be able to drift apart on why this
         # declined. R39.
-        cause = INIT_MM_SCAN_NOT_CONFIRMED_WARNING.format(
-            len(confirmed), passing, expected_pgd_va,
-        )
+        if not confirmed and unlinked_twins:
+            # Every pgd match was a static twin. Saying "0 of N candidates
+            # carry pgd X" here would be false -- they all carried it -- and
+            # would send an operator looking for a missing candidate instead
+            # of at the one the window actually holds. R23.
+            cause = INIT_MM_SCAN_UNLINKED_TWIN_WARNING.format(
+                count=len(unlinked_twins),
+                passing=passing,
+                pgd=expected_pgd_va,
+                addresses=", ".join(
+                    f"{c.mm_va:#x}" for c in unlinked_twins
+                ),
+            )
+        else:
+            cause = INIT_MM_SCAN_NOT_CONFIRMED_WARNING.format(
+                len(confirmed), passing, expected_pgd_va,
+            )
         # The log line carries the headline the refusals supply themselves.
         logger.warning("init_mm not confirmed: %s", cause)
         if refusal_sink is not None:
@@ -2169,6 +2966,14 @@ def _scan_for_kernel_pgd(
     It cannot confirm anything -- confirmation needs an ``expected_pgd_va``,
     and a caller asking for the pgd is by definition the one that does not have
     it -- so this is always the nearest-candidate guess.
+
+    It therefore also passes no ``mmlist_off``, and R23's ``tboot_mm`` gate
+    never runs here. That is not an oversight left open: the gate only ever
+    filters candidates that already matched an ``expected_pgd_va``, and this
+    entry point has none to give it. As of R23 it has no production caller at
+    all -- ``synthesize_data_symbols`` reaches `_scan_for_init_mm` directly --
+    so what it exercises is the nearest-candidate contract itself, and its
+    tests are the only thing holding that contract in place.
 
     *va_bits* and *kernel_version* are forwarded unchanged to the scan, and they
     are published here rather than left to the default so that a caller of this

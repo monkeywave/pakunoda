@@ -363,11 +363,11 @@ class PipelineResult:
     #: aarch64 exception vectors), when one validated. Carried only on the
     #: no-BTF branch -- the carve is a full-dump aligned-frame scan and must not
     #: be paid on the BTF happy path's budget. Profile-free: on x86-64 it gives
-    #: a virtual ``text_base`` and ``kaslr_slide``, on aarch64 only a physical
-    #: ``text_base_phys`` (the virtual slide needs a second anchor). It
-    #: corroborates the slide the kallsyms/vmcoreinfo legs establish and stands
-    #: as a fallback when they establish none; it never overrides a
-    #: higher-confidence source.
+    #: a virtual ``text_base``, on aarch64 only a physical ``text_base_phys``
+    #: (the virtual slide needs a second anchor). What is consumed is the
+    #: *text base*, as a plausibility bound; the ``kaslr_slide`` field is an
+    #: upper bound published for audit and is deliberately never read as a
+    #: slide -- see `AnchorResult.kaslr_slide`.
     hardware_anchor: AnchorResult | None = None
     #: The ``__ksymtab`` export table carved from ``.rodata``, when one was
     #: located. Present whenever the carve found the table -- even when it could
@@ -569,6 +569,15 @@ SYMBOL_ALIASES_KEY = "symbol_aliases"
 #: `AnchorResult` on `result.hardware_anchor`, so a ``--json`` reader that walks
 #: `metadata` sees the anchor the way it sees the vmcoreinfo and System.map
 #: tiers, without having to reach into a dataclass.
+#:
+#: The recorded ``kaslr_slide`` is an **upper bound, not a measurement**, and
+#: nothing in the pipeline reads it back. It is published for audit only, and a
+#: ``--json`` consumer must not de-shift with it: measured against
+#: ``KERNELOFFSET`` on five x86-64 dumps it over-states the true slide by
+#: 0--18 MiB, the error being the distance from ``_stext`` to the kernel's
+#: interrupt-entry stubs, which is a per-build layout fact. See
+#: `AnchorResult.kaslr_slide` for the table and
+#: `Pipeline._established_kaslr_slide` for why it is not a rung.
 HARDWARE_ANCHOR_KEY = "hardware_anchor"
 
 #: ``PipelineResult.metadata`` key holding ``{"provenance", "layout",
@@ -948,8 +957,70 @@ def _ksymtab_va_pa_delta(result: PipelineResult) -> int | None:
     return result.ksymtab.va_pa_delta if result.ksymtab is not None else None
 
 
+def _hardware_anchor_text_base(
+    result: PipelineResult, kaslr_shift: int
+) -> int | None:
+    """The carved kernel-text base, brought into the de-shifted symbol frame.
+
+    `AnchorResult.text_base` is a *runtime* virtual address: it comes from a
+    gate descriptor the running kernel wrote, so it already carries the KASLR
+    slide. Every symbol the pipeline hands downstream has had that slide taken
+    back off. Consumers such as `init_task.synthesize_init_task_va` compare the
+    two against each other, so the conversion has to happen once, here, where
+    *kaslr_shift* is in scope -- not inside the consumer, which cannot tell a
+    runtime-frame anchor from a link-frame one and would move the R25 bound by
+    a whole slide if it guessed wrong.
+
+    In the regime that motivates the anchor the subtraction is a no-op: no
+    kallsyms means no de-shift means *kaslr_shift* is zero, and the anchor's
+    frame and the symbol frame are the same runtime frame. It is written out
+    anyway because "the two frames coincide" is a property of that regime, not
+    an invariant of this function, and the day a caller passes a non-zero shift
+    the silent version would be off by exactly the amount that matters.
+
+    None when nothing was carved, or when the carve located text only
+    physically (the aarch64 vector table's branches are PC-relative and reveal
+    no absolute VA).
+    """
+    anchor = result.hardware_anchor
+    if anchor is None or anchor.text_base is None:
+        return None
+    return anchor.text_base - kaslr_shift
+
+
+def _synthesizable_here(arch: ArchDefinition | None) -> frozenset[str]:
+    """`SYNTHESIZABLE_SYMBOLS`, minus the names this architecture cannot have.
+
+    The same correction `unsatisfied_required_symbols` makes, applied to the
+    recovery gate, and it became necessary the moment ``idt_table`` joined the
+    synthesizable set: an ARM64 kernel has no IDT, so that name is absent from
+    every ARM64 symbol table by construction. Without this subtraction
+    `_symbols_absent_entirely` is *permanently* non-empty on ARM64, the demand
+    gate can never close, and every ARM64 dump pays the full ``swapper/0``
+    sweep and the pointer-following synthesis however complete its kallsyms is
+    -- measured at 3.663 s on ``debian-12_6.1.0-28-arm64`` for the sweep alone.
+    It also silenced a permanent user-facing warning: with the name in
+    ``needed``, `data_symbols.py` reported ``idt_table`` as withheld on every
+    ARM64 run, which is a statement about the architecture and not about the
+    dump.
+
+    ``arch`` may be None -- the caller has not always resolved one by this
+    point -- and the default then excuses nothing. That over-reports demand,
+    which costs a recovery that finds nothing, rather than under-reporting it,
+    which would skip a recovery Volatility needed. The asymmetry is the same
+    one `ArchDefinition.inapplicable_required_symbols` documents, and the safe
+    direction is the same.
+    """
+    if arch is None:
+        return SYNTHESIZABLE_SYMBOLS
+    return SYNTHESIZABLE_SYMBOLS - arch.inapplicable_required_symbols
+
+
 def _symbols_needing_recovery(
-    symbols: Mapping[str, int], aliased: Mapping[str, str]
+    symbols: Mapping[str, int],
+    aliased: Mapping[str, str],
+    *,
+    arch: ArchDefinition | None = None,
 ) -> frozenset[str]:
     """Which `SYNTHESIZABLE_SYMBOLS` still want an independent derivation.
 
@@ -964,8 +1035,68 @@ def _symbols_needing_recovery(
     Named rather than inlined because three tests and one metadata stamp all
     have to agree on the same predicate, and a set expression re-derived at
     four sites is one edit away from four different answers.
+
+    *arch*, when given, drops the names it cannot have -- see
+    `_synthesizable_here`. This is the *reporting* half of that correction: a
+    name left in here is one `data_symbols.py` is allowed to warn about.
     """
-    return SYNTHESIZABLE_SYMBOLS - (symbols.keys() - aliased.keys())
+    return _synthesizable_here(arch) - (symbols.keys() - aliased.keys())
+
+
+def _symbols_absent_entirely(
+    symbols: Mapping[str, int], *, arch: ArchDefinition | None = None,
+) -> frozenset[str]:
+    """Which `SYNTHESIZABLE_SYMBOLS` the run holds no value for, under any name.
+
+    The *demand* half of the recovery gate, and deliberately not
+    `_symbols_needing_recovery`. The two answer different questions and the
+    difference is the whole design of this gate:
+
+    - `_symbols_needing_recovery` asks "which of these still want an
+      independent derivation", and keeps aliased names because an alias
+      restates a value rather than deriving it. It is the right input to the
+      synthesis once the synthesis is running.
+    - This asks "which of these does the run not have at all". An aliased name
+      is *had*: `_apply_symbol_aliases` materialised x86_64's ``#define
+      swapper_pg_dir init_top_pgt`` into *symbols* before this is asked, so the
+      profile carries the value Volatility needs.
+
+    Measured, because the naive choice is a serious regression rather than a
+    style preference. Over the 19 BTF-branch images in
+    ``experiments/ground_truth/harness_results.json`` (the corpus's 26 minus
+    the four donor-path dumps, which return before this code, and the three
+    that emit no profile):
+
+    ==================================  =========  ================
+    gate                                new fires  cost
+    ==================================  =========  ================
+    ``not init_task_known`` (old)       1 of 19    baseline
+    ``not init_task_known or needed``   15 of 19   +14 dumps
+    ``not init_task_known or absent``    1 of 19    none
+    ==================================  =========  ================
+
+    The naive middle row fires on all 14 x86_64 images for one reason:
+    ``swapper_pg_dir`` is a preprocessor alias there and so is permanently in
+    `_symbols_needing_recovery`'s answer. Each of those 14 would newly pay the
+    full-dump ``swapper/0`` sweep in `synthesize_init_task_va` -- 3.663 s on
+    ``debian-12_6.1.0-28-arm64`` -- plus the pointer-following synthesis, on a
+    run whose headline figure is ~24 s.
+
+    The bottom row costs nothing on today's corpus and still makes the claim
+    true: every BTF-branch image either has `init_task` absent (``pixel7``,
+    which already fired) or holds a value for all nine names. What changes is
+    that the trigger is now *demand* rather than the accident that `init_task`
+    and the other eight go missing together -- a dump whose kallsyms carries
+    `init_task` but not `init_net` gets a recovery, where before it got none
+    and the gate could not even see the question.
+
+    *arch*, when given, drops the names it cannot have -- see
+    `_synthesizable_here`, which also records what this gate costs on ARM64
+    without it. This is the *demand* half of that correction, and the more
+    expensive one: a name that can never be present keeps the gate open on
+    every dump of that architecture.
+    """
+    return _synthesizable_here(arch) - symbols.keys()
 
 
 def _no_btf_diagnosis(result: PipelineResult) -> str:
@@ -1556,29 +1687,18 @@ class Pipeline:
 
                 # Ladder C: profile-free KASLR from a CPU-mandated table (the
                 # x86-64 IDT or the aarch64 exception vectors). It is a
-                # full-dump aligned-frame scan, so it is carved ONLY when it is
-                # actually needed: on this no-BTF branch (never the BTF happy
-                # path's ~24s budget, where BTF fixes the layout) AND only when
-                # neither kallsyms nor vmcoreinfo established a KASLR slide -- the
-                # profile-free fallback the page-table tier (Tier 4/5) will
-                # consume. When a slide already exists the anchor adds nothing a
-                # higher-confidence source has not, and its own text-base
-                # estimate is too coarse to cross-check it reliably (the lowest
-                # IDT handler is bounded only to within `.text` above `_stext`, so
-                # a rounded text base can overshoot by a whole alignment unit), so
-                # the scan is skipped rather than run to emit an unreliable
-                # corroboration. Guarded on `arch`, which `_discovery_wave` always
-                # resolves to a concrete definition; the ksymtab rung below shares
-                # the guard.
+                # full-dump aligned-frame scan, so `_maybe_carve_hardware_anchor`
+                # owns the cost gates that decide whether it runs at all -- an
+                # established slide, or an already-satisfied symbol table, and
+                # either one closes it. The same call is made on the BTF branch
+                # (step 5.4c); the gates, not the branch, are what protect the
+                # happy path's ~24s budget. Guarded on `arch`, which
+                # `_discovery_wave` always resolves to a concrete definition;
+                # the ksymtab rung below shares the guard.
                 if arch is not None:
-                    if (
-                        self._established_kaslr_slide(
-                            kaslr_shift, result.scan_results
-                        )
-                        is None
-                    ):
-                        clock.begin("hardware_anchor")
-                        self._carve_hardware_anchor(dump, arch, result)
+                    self._maybe_carve_hardware_anchor(
+                        dump, arch, result, syms, kaslr_shift, clock
+                    )
 
                     # Ladder B rung 3: carve __ksymtab exports (survives
                     # CONFIG_KALLSYMS=n, byte-identical on ARM64) and gap-fill the
@@ -1969,6 +2089,61 @@ class Pipeline:
                     deadline=clock,
                 )
 
+                # Step 5.4c (Ladder C on the BTF branch): the profile-free
+                # hardware anchor. Placed after the note, not before it, so the
+                # first cost gate can see a `KERNELOFFSET` this step just
+                # merged and decline on it.
+                #
+                # BTF describes types; it says nothing about where the kernel
+                # was loaded. A kernel with `CONFIG_DEBUG_INFO_BTF=y` and
+                # `CONFIG_KALLSYMS=n` therefore arrives here with a full type
+                # table and no `_stext` at all, and until now the only carve
+                # that could supply one lived on the branch this dump does not
+                # take. The gates inside keep the ordinary BTF+kallsyms dump
+                # from paying for the sweep.
+                self._maybe_carve_hardware_anchor(
+                    dump, arch, result, symbols, kaslr_shift, clock
+                )
+
+                # Step 5.4d (Ladder B rung 3 on the BTF branch): carve
+                # ``__ksymtab`` exports and gap-fill the shared table.
+                #
+                # `EXPORT_SYMBOL` is gated on `CONFIG_MODULES`, not on
+                # `CONFIG_KALLSYMS`, so the export table is the one symbol
+                # source that survives a fully stripped kernel -- and a
+                # stripped kernel built with `CONFIG_DEBUG_INFO_BTF=y` lands on
+                # *this* branch, which is precisely where the rung used to be
+                # unreachable. The 6.14 ground-truth ISF carries 14,073
+                # ``__ksymtab_*`` entries, among them `init_task`,
+                # `init_pid_ns`, `init_net`, `net_namespace_list`,
+                # `iomem_resource` and `init_user_ns`.
+                #
+                # Same method as the no-BTF branch calls, not a second copy,
+                # but gated harder, because this branch is the one with a time
+                # budget. `unsatisfied_required_symbols` alone closes only on a
+                # *fully* satisfied kallsyms table; intersecting it with
+                # `KSYMTAB_SUPPLIABLE` also closes it when everything still
+                # missing is a name no kernel exports. That is not a corner
+                # case -- on `debian-12_6.1.0-28-arm64` the leftovers were
+                # `_text`, `clear_idx` and `log_buf`, and the carve burned
+                # 81.7 s (34.95 s -> 121.80 s) to reject and adopt nothing.
+                # `require_suppliable` is passed only here; the no-BTF branch
+                # keeps the looser gate on purpose, having no budget to protect
+                # and nothing else left when CONFIG_KALLSYMS=n.
+                #
+                # Ordered after the anchor for the same reason the no-BTF
+                # branch orders them that way: the anchor's second gate is
+                # "required symbols still unsatisfied", so a carve that ran
+                # first and gap-filled the table could close that gate and deny
+                # `synthesize_init_task_va` the `text_base` its R25 bound needs.
+                # `kaslr_shift` de-shifts carved runtime VAs into the link frame
+                # the shared table is kept in.
+                clock.begin("ksymtab")
+                self._merge_ksymtab(
+                    result, dump, arch, config, symbols, kaslr_shift,
+                    require_suppliable=True,
+                )
+
             # Step 5.5 (A10): Revalidate banner against BTF/kallsyms anchors.
             # On ARM64 or when stale banners are in page cache, the
             # highest-confidence banner may be >128 MB from .rodata
@@ -2027,19 +2202,56 @@ class Pipeline:
             # Vol3 requires init_task to walk the process list.
             init_task_result: InitTaskResult | None = None
             init_task_known = "init_task" in symbols
+            # Whether anything downstream actually wants a recovery, asked
+            # before the anchor is computed rather than after. The anchor is
+            # not wanted for its own sake: it exists to position the
+            # pointer-following synthesis below, so the question that decides
+            # whether to pay for it is that synthesis's demand.
+            #
+            # Snapshotted here, above the block that may write `init_task` into
+            # `symbols`, so it describes the table the earlier tiers left
+            # behind. See `_symbols_absent_entirely` for the measurement that
+            # chose this predicate over `_symbols_needing_recovery`, and for
+            # why the naive choice would fire on every x86_64 dump.
+            absent_data_symbols = _symbols_absent_entirely(symbols, arch=arch)
+            # Whether the run holds a symbol table at all, distinct from
+            # whether it holds these nine. `synthesize_data_symbols` refuses
+            # the table fingerprints outright without one -- they need
+            # kallsyms' `_etext` bound and the `sock_*` addresses each
+            # signature member must contain -- and says so through
+            # `FINGERPRINTS_NO_SYMBOLS_WARNING`. That refusal could never reach
+            # an operator while the call site passed `symbols` unconditionally:
+            # a `CONFIG_KALLSYMS=n` kernel with BTF arrives here with an empty
+            # dict, and an empty dict is not None, so the fingerprints ran
+            # against nothing and reported a miss instead of an abstention.
+            # Read before the synthesis below writes `init_task`, because after
+            # that write the dict is non-empty on exactly the dumps this is
+            # meant to catch.
+            symbol_table_present = bool(symbols)
             # Normally a fallback, computed only when kallsyms has no
-            # init_task. Under verification it is computed anyway, because
-            # every memory-content recovery below is anchored on it and the
-            # whole point of verifying is to run them on the dumps where
-            # kallsyms already knows the answer they should produce.
+            # init_task. It is computed anyway when some other synthesizable
+            # symbol is missing, because it is the anchor every recovery below
+            # is positioned by and gating it on `init_task` alone silently
+            # denied a recovery to any dump whose kallsyms happened to carry
+            # that one name. Under verification it is computed regardless,
+            # because the whole point of verifying is to run the recoveries on
+            # the dumps where kallsyms already knows the answer they should
+            # produce.
             if arch is not None and (
-                not init_task_known or config.verify_data_symbol_recovery
+                not init_task_known
+                or absent_data_symbols
+                or config.verify_data_symbol_recovery
             ):
                 clock.begin("init_task_synthesis")
                 t0 = time.monotonic()
                 init_task_result = synthesize_init_task_va(
                     dump, arch, kaslr_shift, symbols,
                     btf_table=btf_table,
+                    # The R25 bound needs *some* statement of where text
+                    # starts. When kallsyms supplied `_stext` this is ignored;
+                    # when it did not, it is the only thing standing between
+                    # the guard and `arch.is_kernel_va()`.
+                    text_base=_hardware_anchor_text_base(result, kaslr_shift),
                 )
                 if init_task_result is not None:
                     # The anchor's own answer, recorded before kallsyms wins.
@@ -2097,7 +2309,7 @@ class Pipeline:
                 # `KALLSYMS_PRE_MERGE_KEY` ("what kallsyms already had")
                 # honest: recording an alias there would invert the provenance
                 # that stamp exists to make legible.
-                needed = _symbols_needing_recovery(symbols, aliased)
+                needed = _symbols_needing_recovery(symbols, aliased, arch=arch)
                 if needed or config.verify_data_symbol_recovery:
                     assert arch is not None  # guaranteed by init_task gate
                     clock.begin("data_symbol_synthesis")
@@ -2115,9 +2327,15 @@ class Pipeline:
                     # `S & (K - A)`, which excludes them by construction. That
                     # is the required behaviour, since an alias is precisely
                     # what kallsyms did *not* have.
+                    #
+                    # `_synthesizable_here` rather than the whole set, because
+                    # `needed` is now drawn from it too: subtracting a smaller
+                    # `needed` from the full set would put an
+                    # architecture-inapplicable name in this comprehension and
+                    # index `symbols` with a key that cannot be there.
                     kallsyms_pre_merge = {
                         name: symbols[name]
-                        for name in SYNTHESIZABLE_SYMBOLS - needed
+                        for name in _synthesizable_here(arch) - needed
                     }
                     # The sink carries a symbol the synthesis deliberately
                     # withheld, which the returned dict cannot express -- an
@@ -2164,7 +2382,20 @@ class Pipeline:
                         # fingerprints need `_etext` for their bound and the
                         # `sock_*` text symbols for their expected contents;
                         # the pointer chains ignore this entirely.
-                        symbols=symbols,
+                        #
+                        # None, not the dict, when no tier supplied a symbol
+                        # table. `synthesize_data_symbols` distinguishes the
+                        # two: None means "not attempted, and here is why"
+                        # (`FINGERPRINTS_NO_SYMBOLS_WARNING`), while a dict
+                        # means "attempted". Passing the dict unconditionally
+                        # made the refusal unreachable, so a
+                        # `CONFIG_KALLSYMS=n` kernel -- the one regime where
+                        # the fingerprints genuinely cannot be run -- was told
+                        # its fingerprints had missed. `symbol_table_present`
+                        # rather than `bool(symbols)` because by this point the
+                        # init_task synthesis above may have written the one
+                        # key that makes an empty table look populated.
+                        symbols=symbols if symbol_table_present else None,
                         # The width the de-shift's winning link base implied,
                         # published by `apply_report` above. Read back out of
                         # metadata rather than from the report itself, which is
@@ -2174,6 +2405,18 @@ class Pipeline:
                         # is every dump, since it writes no note at all.
                         inferred_va_bits=inferred_va_bits(result.metadata),
                         kernel_version=result.kernel_version or None,
+                        # The CPU-mandated table carve, whose own address is
+                        # `idt_table`. Passed straight through rather than
+                        # reduced to a text base as
+                        # `_hardware_anchor_text_base` does for the R25 bound:
+                        # that helper answers "where does text start", and this
+                        # recovery asks "where is the table itself", which is a
+                        # different field of the same result and is exact where
+                        # the text base is rounded. None on every run where
+                        # `_maybe_carve_hardware_anchor` declined the sweep,
+                        # which the synthesis reports as an abstention rather
+                        # than a miss.
+                        hardware_anchor=result.hardware_anchor,
                     )
                     result.warnings.extend(synthesis_warnings)
                     result.metadata[SYNTHESIZED_SYMBOLS_KEY] = dict(data_syms)
@@ -2186,12 +2429,17 @@ class Pipeline:
                     #
                     # KNOWN GAP, now closable on demand rather than never. By
                     # default this still cannot fire on the case that needs it
-                    # most: it sits behind `if needed:` and behind the
-                    # `init_task not in symbols` guard above, so when kallsyms
-                    # already supplied every synthesizable symbol -- at a wrong
-                    # base, which is precisely the defect being hunted --
-                    # `needed` is empty, no recovery runs, and there is nothing
-                    # to compare against.
+                    # most: it sits behind `if needed:` and behind the anchor
+                    # gate above, which asks for demand
+                    # (`_symbols_absent_entirely`), so when kallsyms already
+                    # supplied every synthesizable symbol -- at a wrong base,
+                    # which is precisely the defect being hunted -- nothing is
+                    # absent, no recovery runs, and there is nothing to compare
+                    # against. Widening the gate from `init_task` alone to
+                    # demand narrowed that blind spot without closing it: a
+                    # dump missing *some* of the nine now reaches the
+                    # comparison for all nine, but a dump missing none still
+                    # does not.
                     #
                     # `config.verify_data_symbol_recovery` closes it: it runs
                     # both the recoveries and the init_task anchor they depend
@@ -2809,14 +3057,45 @@ class Pipeline:
         config: PakunodaConfig,
         symbols: dict[str, int],
         kaslr_shift: int,
+        *,
+        require_suppliable: bool = False,
     ) -> None:
         """Carve ``__ksymtab`` exports and gap-fill *symbols* (Ladder B rung 3).
 
-        Runs on the no-BTF branch only, filling gaps in *symbols* through
-        `_adopt_gap_symbols` so a symbol kallsyms already answered is left
-        untouched. Cost-gated on `unsatisfied_required_symbols`: a satisfied
-        table -- the no-BTF-but-kallsyms-present regime -- skips the full-dump
-        scan entirely, the region having no bounded location.
+        Called from both branches -- the no-BTF one and, since A4, the BTF one
+        (step 5.4d) -- filling gaps in *symbols* through `_adopt_gap_symbols` so
+        a symbol kallsyms already answered is left untouched. Cost-gated on
+        `unsatisfied_required_symbols`: a satisfied table -- the
+        no-BTF-but-kallsyms-present regime, and equally the BTF+kallsyms happy
+        path -- skips the full-dump scan entirely, the region having no bounded
+        location. That gate, not the branch, is what protects the ~24 s budget,
+        which is why reaching the BTF branch costs the happy path nothing.
+
+        *require_suppliable* narrows that gate to names the export table could
+        actually produce, and the BTF branch passes it. "Something is still
+        missing" is not a reason to sweep a whole dump for ``__ksymtab``,
+        because ``__ksymtab`` holds only what the kernel ``EXPORT_SYMBOL``s:
+        on ``debian-12_6.1.0-28-arm64`` the unsatisfied set was ``_text``,
+        ``clear_idx``, ``log_buf`` and friends -- measured across 18
+        ground-truth ISFs as exported by no kernel at all -- and the carve
+        spent 81.7 s (34.95 s -> 121.80 s) before rejecting and adopting zero
+        symbols. Intersecting with `KSYMTAB_SUPPLIABLE` asks the honest
+        question instead: is some *still missing* required symbol one the
+        export table could supply.
+
+        It defaults to False so the no-BTF branch keeps the looser gate, which
+        is deliberate and not an oversight. That branch has already committed
+        to a full-dump scan and has no happy-path budget to protect, so a
+        speculative carve there is free -- and it is the branch where
+        ``CONFIG_KALLSYMS=n`` leaves the export table as the only symbol
+        source, so it must not be talked out of trying.
+
+        Reaching the BTF branch matters because `EXPORT_SYMBOL` is gated on
+        `CONFIG_MODULES` and not on `CONFIG_KALLSYMS`: the export table is the
+        only symbol source that survives a fully stripped kernel, and a
+        stripped kernel built with `CONFIG_DEBUG_INFO_BTF=y` takes the BTF
+        branch. Confined to the no-BTF branch the rung was therefore absent
+        from the one regime that has nothing else left.
 
         `va_pa_delta` is passed as None because no image delta exists yet at
         this point in the branch. The ``abs64`` (< 4.19) layout self-derives its
@@ -2829,20 +3108,37 @@ class Pipeline:
         walk-less branch usually refuses, which is a recorded state, not a
         failure.
         """
-        from pakunoda.core.constants import unsatisfied_required_symbols
+        from pakunoda.core.constants import (
+            KSYMTAB_SUPPLIABLE,
+            unsatisfied_required_symbols,
+        )
 
         missing = unsatisfied_required_symbols(
             symbols, arch=arch, kernel_version=result.kernel_version
         )
         if not missing:
             return
+        if require_suppliable and not KSYMTAB_SUPPLIABLE.intersection(missing):
+            logger.debug(
+                "__ksymtab skipped: none of the %d unsatisfied required "
+                "symbols is EXPORT_SYMBOL'd (%s)",
+                len(missing), ", ".join(missing),
+            )
+            return
 
+        # The verified `.rodata` banner copy only, and never a guess: the carve
+        # sweeps banner-local windows before the image, and `_banner_phys`
+        # returns None rather than naming an unmatched candidate. A wrong hint
+        # would cost the two narrow tiers and then be corrected by the
+        # whole-image one, so this is a speed input, not an evidence one.
+        banner_phys = _banner_phys(result)
         t0 = time.monotonic()
         try:
             facts, reason = carve_ksymtab(
                 dump, arch, config, va_pa_delta=None,
                 va_bits=inferred_va_bits(result.metadata),
                 version_hint=result.kernel_version or None,
+                banner_phys_hints=() if banner_phys is None else (banner_phys,),
             )
         except PakunodaError as exc:
             result.warnings.append(f"__ksymtab carve failed: {exc}")
@@ -3127,19 +3423,102 @@ class Pipeline:
             anchor.provenance,
         )
 
+    def _maybe_carve_hardware_anchor(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        result: PipelineResult,
+        symbols: dict[str, int],
+        kaslr_shift: int,
+        clock: _RunClock,
+    ) -> None:
+        """Carve the hardware anchor when, and only when, it can pay for itself.
+
+        `carve_hardware_anchors` sweeps every aligned frame in the whole dump,
+        so it is never unconditional: on a multi-gigabyte image that sweep is
+        the single most expensive thing a run could do, and the BTF happy
+        path's ~24 s budget has no room for it. Two cost gates decide, and both
+        must open.
+
+        The first is "no slide established yet" (`_established_kaslr_slide`).
+        kallsyms and vmcoreinfo both outrank the anchor, so when either has
+        answered the sweep can only produce a coarser duplicate of a sharper
+        number. A run that already carved an anchor is short-circuited on
+        *result* directly rather than through that predicate: the anchor is not
+        one of its rungs (its slide is an upper bound, not a measurement -- see
+        `_established_kaslr_slide`), so "already carved" has to be asked as its
+        own question, and asking it keeps a second call in one run a no-op
+        instead of a repeat sweep.
+
+        The second is "required symbols still unsatisfied"
+        (`unsatisfied_required_symbols`, the same predicate `_merge_ksymtab`
+        and `_merge_tracepoints` gate on -- one definition of "the symbol table
+        is complete", not a private restatement per tier). A run whose table
+        already answers everything Volatility needs has nothing left for a
+        text-base anchor to position.
+
+        Those two gates, not the branch it sits on, are what keep the happy
+        path fast, which is why this may now run with BTF present. The carve
+        used to be reachable only from the no-BTF branch, and that made it a
+        dead end for the one regime that needs it most: a kernel built with
+        ``CONFIG_DEBUG_INFO_BTF=y`` *and* ``CONFIG_KALLSYMS=n`` takes the BTF
+        branch, so it reached `synthesize_init_task_va` with no text anchor at
+        all and the R25 plausibility guard failing open on every candidate.
+        On a dump with BTF *and* kallsyms the second gate is already closed, so
+        the happy path pays nothing.
+        """
+        from pakunoda.core.constants import unsatisfied_required_symbols
+
+        if result.hardware_anchor is not None:
+            return
+        established = self._established_kaslr_slide(kaslr_shift, result.scan_results)
+        if established is not None:
+            return
+        if not unsatisfied_required_symbols(
+            symbols, arch=arch, kernel_version=result.kernel_version
+        ):
+            return
+        clock.begin("hardware_anchor")
+        self._carve_hardware_anchor(dump, arch, result)
+
     @staticmethod
     def _established_kaslr_slide(
-        kaslr_shift: int, scan_results: list[ScanResult]
+        kaslr_shift: int,
+        scan_results: list[ScanResult],
     ) -> int | None:
-        """The KASLR slide the no-BTF legs already hold, or None if none is.
+        """The KASLR slide this run already holds, or None if no source has one.
 
-        The kallsyms de-shift is the primary source; a zero shift is treated as
-        "none established" -- it is ambiguous between a KASLR-disabled kernel and
-        a de-shift that could not resolve a base, and the hardware anchor is a
-        corroborator, not a source that should read into that ambiguity. A
-        vmcoreinfo note's ``KERNELOFFSET`` (``kernel_offset``) is the fallback,
-        read straight off the scan result because the note is not merged on this
-        branch until the vmcoreinfo-types leg runs.
+        Two rungs, strongest first, and a rung answers only with a non-zero
+        slide: zero is ambiguous between a KASLR-disabled kernel and a source
+        that could not resolve a base, so it is read as "this rung did not
+        answer" and the next one is asked.
+
+        The kallsyms de-shift is the primary source. A vmcoreinfo note's
+        ``KERNELOFFSET`` (``kernel_offset``) is the second rung, read straight
+        off the scan result because the note is not merged on the no-BTF branch
+        until the vmcoreinfo-types leg runs.
+
+        **The hardware anchor is deliberately not a third rung.** It was wired
+        in as one on the reasoning that under ``CONFIG_KALLSYMS=n`` with no
+        vmcoreinfo note it is the only slide source that exists, and a coarse
+        answer beats none. Measurement refutes the premise that it is merely
+        coarse. `AnchorResult.kaslr_slide` is
+        ``round_down(lowest_IDT_handler, 2 MiB) - link_time_stext``, and the
+        lowest IDT handler is ``irq_entries_start``, which the linker places
+        wherever the build's ``.entry.text`` lands inside ``.text`` -- at the
+        very front on Ubuntu 6.14, but 14 MiB in on 6.1.128 and 18 MiB in on
+        6.5.0-41. Against ``KERNELOFFSET`` on five x86-64 dumps the anchor
+        over-stated the true slide by 0x0, 0xE00000, 0xE00000, 0xE00000 and
+        0x1200000 respectively: right once, and only because that build happens
+        to open ``.text`` with the entry stubs. The residual is a per-build
+        layout fact, so it is neither constant nor recoverable without the
+        symbol table whose absence is the whole premise -- there is no
+        correction to apply. A slide is used to relocate *every* symbol, so a
+        14 MiB over-statement is not a degraded answer, it is a wrong one, and
+        returning None here leaves the stripped-kernel regime honestly without
+        a slide rather than silently mis-placed. The anchor's *text base* is
+        still consumed, as the plausibility bound `_hardware_anchor_text_base`
+        feeds; a bound tolerates the same error a slide cannot.
         """
         if kaslr_shift:
             return kaslr_shift

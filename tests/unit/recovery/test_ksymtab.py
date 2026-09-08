@@ -64,9 +64,11 @@ from pakunoda.recovery.ksymtab import (
     _ANCHOR_HIT_CAP,
     _BLOB_EDGE_MARGIN,
     _BLOB_PROBE_RADIUS,
+    _KERNEL_BLOB_TOKENS,
     _MAX_DELTA_PROBES,
     _MIN_ANCHORS,
     _MIN_TOKENS,
+    _STRINGS_HINT_RADII,
     KSYMTAB_BAD_DELTA_WARNING,
     KSYMTAB_NO_DELTA_WARNING,
     KSYMTAB_NO_STRINGS_WARNING,
@@ -82,7 +84,8 @@ from pakunoda.recovery.ksymtab import (
     _boundary_is_proven,
     _distinct_blobs,
     _expand_blob,
-    _locate_strings_blob,
+    _locate_table,
+    _rank_strings_blobs,
     _run_can_be_named,
     _run_containing,
     _second_name_gap,
@@ -94,6 +97,7 @@ from pakunoda.recovery.ksymtab import (
 from tests.conftest import ARM64_39BIT_IMAGE_FLOOR, image_va_floor
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from pakunoda.arch.base import ArchDefinition
@@ -232,7 +236,9 @@ def _build(
     *,
     n: int = 10,
     endian: str = "<",
-    mid_token_entry: int | None = None,
+    merged_tail_entry: int | None = None,
+    merged_tail_from: int | None = None,
+    nul_name_entry: int | None = None,
     off_ram_entry: int | None = None,
     trailing_valid: int = 0,
     collapse_names_from: int | None = None,
@@ -245,11 +251,20 @@ def _build(
 
     The image delta is fixed so the lowest export value maps to the kernel-image
     floor. Two knobs break a single entry, one per half of what an entry must
-    satisfy: *mid_token_entry* aims its name one byte past a token start, and
-    *off_ram_entry* gives it a value that is a perfectly plausible kernel-image
-    address but resolves to a physical offset past the end of the dump. Either
-    way *trailing_valid* adds well-formed entries after the broken one, to prove
-    the run stops at the rejection rather than resuming past it.
+    satisfy: *nul_name_entry* aims its name at the NUL that ends a token, which
+    is a position in the blob that spells nothing, and *off_ram_entry* gives it
+    a value that is a perfectly plausible kernel-image address but resolves to
+    a physical offset past the end of the dump. Either way *trailing_valid*
+    adds well-formed entries after the broken one, to prove the run stops at
+    the rejection rather than resuming past it.
+
+    *merged_tail_entry* aims one name one byte past a token start, which does
+    *not* break the entry: from 5.4 ``__ksymtab_strings`` is a mergeable string
+    section and a name that is a suffix of another name is stored only once, so
+    a suffix is a real export name. *merged_tail_from* does the same from that
+    index onward, which is how a run stops being a table -- a majority of
+    merged tails is the shape coincidence produces, not the shape a linker
+    does.
 
     The two degenerate shapes a wrong delta produces each get a knob, because
     they fail different tests. *collapse_names_from* aims every entry from that
@@ -279,7 +294,7 @@ def _build(
     expected: dict[str, int] = {}
     table = bytearray()
     # Whichever knob is set names the index at which the run must stop.
-    stop_at = mid_token_entry if mid_token_entry is not None else off_ram_entry
+    stop_at = off_ram_entry if off_ram_entry is not None else nul_name_entry
     total = n + (0 if stop_at is None else trailing_valid)
     for i in range(total):
         entry_phys = table_phys + i * entry_size
@@ -290,15 +305,21 @@ def _build(
         collapsed = collapse_names_from is not None and i >= collapse_names_from
         name_index = 0 if collapsed else i
         name_phys = token_starts[name_index]
-        if mid_token_entry is not None and i == mid_token_entry:
-            name_phys += 1  # one byte into the token: not a token start
+        name = tokens[name_index]
+        if i == merged_tail_entry or (
+            merged_tail_from is not None and i >= merged_tail_from
+        ):
+            name_phys += 1  # a suffix the linker merged into a longer name
+            name = name[1:]
+        elif i == nul_name_entry:
+            name_phys += len(name)  # the token's NUL: not a name at all
         name_va = name_phys + delta
         table += _encode_entry(
             layout, arch, endian, value_va=value_va, name_va=name_va,
             value_phys=value_phys, name_phys=name_phys, entry_phys=entry_phys,
         )
         if stop_at is None or i < stop_at:
-            expected[tokens[name_index]] = value_va
+            expected[name] = value_va
     patches[table_phys] = bytes(table)
     entry_count = n if stop_at is None else stop_at
     return _Built(patches, delta, expected, entry_count)
@@ -396,12 +417,14 @@ class _MaxResultsRecordingDump:
 def _carve(
     tmp_path: Path, patches: dict[int, bytes], arch: ArchDefinition,
     *, va_pa_delta: int | None, va_bits: int | None = None,
+    banner_phys_hints: Sequence[int] = (),
 ) -> tuple[KsymtabFacts | None, str | None]:
     path = _write_dump(tmp_path, patches)
     with MemoryDump(path) as dump:
         return carve_ksymtab(
             dump, arch, PakunodaConfig(),
             va_pa_delta=va_pa_delta, va_bits=va_bits,
+            banner_phys_hints=banner_phys_hints,
         )
 
 
@@ -438,13 +461,65 @@ class TestValidationGates:
     """Token-boundary and run-length gates refuse rather than guess."""
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
-    def test_a_name_landing_mid_token_stops_the_run(
+    def test_a_merged_tail_keeps_the_run_going_on_the_layout_that_merges(
         self, tmp_path: Path, arch: ArchDefinition,
     ) -> None:
-        # Eight valid entries, then one whose name lands one byte into a token,
-        # then three more valid ones: the run must stop at eight, not resume.
+        # This gate used to stop the run here, on the reading that a name must
+        # begin a token. From 5.4 that reading loses most of the table: the
+        # series that added the namespace field -- which is what makes the
+        # entry twelve bytes and the layout ``prel32_v3`` -- also emits
+        # ``__ksymtab_strings`` as an ``aMS`` mergeable section, so the linker
+        # stores a name that is a suffix of another name only once and points
+        # the shorter export into the middle of the longer string:
+        # ``PageMovable`` inside ``__ClearPageMovable``. Measured against a 6.1
+        # vmlinux, 470 of 12,026 exports name a merged tail, and refusing them
+        # chopped the longest run its dump decodes from 2,136 entries to 442.
+        built = _build(LAYOUT_PREL32_V3, arch, n=12, merged_tail_entry=8)
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+        )
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 12
+        assert dict(facts.symbols) == built.expected
+        # The suffix really is read back as the shorter name, not the token.
+        merged = _tokens(max(64, 12 + 4))[8]
+        assert merged[1:] in facts.symbols
+        assert merged not in facts.symbols
+
+    @pytest.mark.parametrize("layout", [LAYOUT_ABS64, LAYOUT_PREL32_V2])
+    def test_a_merged_tail_still_stops_the_run_on_the_older_layouts(
+        self, tmp_path: Path, layout: str,
+    ) -> None:
+        # The scoping, and it is not tidiness. Before 5.4 no kernel merged its
+        # export names, so on these layouts a name landing mid-token is a
+        # coincidence and admitting it is pure loss -- measured, admitting
+        # tails everywhere collapsed a 1,055-entry CentOS 7 ``abs64`` run to 10
+        # and a 1,060-entry one to 8, because the delta search keeps the first
+        # token hypothesis reaching ``_MIN_RUN`` and twenty times as many name
+        # positions is twenty times as many accidents. So the older layouts
+        # keep the strict reading: eight valid, one mid-token, and the run ends.
+        arch = X86_64Arch()
+        built = _build(layout, arch, n=8, merged_tail_entry=8, trailing_valid=3)
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+        )
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 8
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_name_pointing_at_a_nul_stops_the_run(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        # Admitting merged tails does not admit every offset into the blob. The
+        # byte that ends a token spells nothing, so an entry naming it is not an
+        # entry: eight valid, then one aimed at a NUL, then three more valid
+        # ones, and the run stops at eight rather than resuming past it. Run on
+        # the merging layout, where the relaxed reading is in force and this is
+        # therefore the boundary it stops at.
         built = _build(
-            LAYOUT_PREL32_V2, arch, n=8, mid_token_entry=8, trailing_valid=3,
+            LAYOUT_PREL32_V3, arch, n=8, nul_name_entry=8, trailing_valid=3,
         )
         facts, refusal = _carve(
             tmp_path, built.patches, arch, va_pa_delta=built.delta,
@@ -453,6 +528,24 @@ class TestValidationGates:
         assert facts is not None
         assert facts.entry_count == 8
         assert dict(facts.symbols) == built.expected
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_run_that_is_mostly_merged_tails_is_refused(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        # What pays for admitting suffixes on the layout that needs them. A
+        # 239 KB blob offers about twenty times as many interior positions as
+        # token starts, so accepting them per entry makes a coincidental
+        # landing that much likelier -- and the coincidence's signature is that
+        # almost every name is an interior, where a real table measured 96 %
+        # starts. Ten tails behind two starts is refused outright: no sub-run
+        # of eight clears the majority either.
+        built = _build(LAYOUT_PREL32_V3, arch, n=12, merged_tail_from=2)
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+        )
+        assert facts is None
+        assert refusal == KSYMTAB_NO_TABLE_WARNING.format(8)
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_a_value_outside_real_memory_stops_the_run(
@@ -483,7 +576,7 @@ class TestValidationGates:
     ) -> None:
         # A run of seven is one short of the eight-entry acceptance floor.
         built = _build(
-            LAYOUT_PREL32_V2, arch, n=7, mid_token_entry=7, trailing_valid=0,
+            LAYOUT_PREL32_V2, arch, n=7, nul_name_entry=7, trailing_valid=0,
         )
         facts, refusal = _carve(
             tmp_path, built.patches, arch, va_pa_delta=built.delta,
@@ -940,23 +1033,26 @@ class TestStringsBlobSelection:
         assert facts is None
         assert refusal == KSYMTAB_NO_STRINGS_WARNING.format(64, 2)
 
-    def test_two_equally_dense_blobs_resolve_to_the_lower_address(
+    def test_two_equally_dense_blobs_with_equal_tables_take_the_lower_address(
         self, tmp_path: Path,
     ) -> None:
         # Not hypothetical: one Debian 10 image carries two copies of its
         # ``__ksymtab_strings``, both 7,379 tokens and six anchors, an exact tie
-        # at the top of the argmax -- and the tables behind them differ. Here
-        # the two blobs are the same size and the two arrays are not, so the
-        # entry count names which blob won. Dict order or highest-address would
-        # silently take the other one.
+        # at the top of the ranking. Density cannot separate them and neither
+        # can table length when the tables match, so `_blob_rank`'s tie-break
+        # is what decides -- and it must decide the same way on every run
+        # rather than following whichever order the hits arrived in.
+        #
+        # Where the two tables *differ* in length it is length that decides,
+        # not this tie-break; `TestDenserBlobWithoutATable` covers that, and it
+        # is why the two blobs here carry arrays of the same size.
         arch = X86_64Arch()
         low = _build(
             LAYOUT_PREL32_V2, arch, n=12,
             table_phys=_LOW_TABLE_PHYS, strings_phys=_LOW_STRINGS_PHYS,
         )
-        high = _build(LAYOUT_PREL32_V2, arch, n=20)
-        blob_tokens = len(_tokens(max(64, 12 + 4)))
-        assert blob_tokens == len(_tokens(max(64, 20 + 4)))  # a genuine tie
+        high = _build(LAYOUT_PREL32_V2, arch, n=12)
+        assert len(_tokens(max(64, 12 + 4))) == 64  # both blobs, a genuine tie
 
         facts, refusal = _carve(
             tmp_path, {**low.patches, **high.patches}, arch, va_pa_delta=low.delta,
@@ -990,6 +1086,191 @@ class TestStringsBlobSelection:
         assert max([low, blob(0x9000, 65)], key=_blob_rank).start == 0x9000
 
 
+class TestDenserBlobWithoutATable:
+    """Density ranks the candidates; having a table before it decides them.
+
+    The defect this closes is not hypothetical and not rare -- it is every
+    kernel built with BTF. A vmlinux's ``.BTF`` string section is this module's
+    shape exactly, a dense NUL-separated run of C identifiers, and it names
+    every symbol in the kernel rather than only the exported ones. Measured on
+    a 6.1 ``CONFIG_KALLSYMS=n`` image, the two blobs eligible within 8 MB of the
+    banner are BTF's at 116,483 tokens and the real ``__ksymtab_strings`` at
+    11,564, both carrying three anchor names. The argmax took BTF's, found no
+    ``__ksymtab`` in front of it, and ended the carve reporting "no table" on a
+    dump whose table was one rank below.
+
+    No property of the blob separates the two. What separates them is that only
+    one has an export table pointing into it, which is the definition of
+    ``__ksymtab_strings``, so the ranking is walked rather than read off.
+    """
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_denser_blob_with_no_table_falls_through_to_the_one_with_it(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        built = _build(LAYOUT_PREL32_V2, arch, n=12)
+        decoy = _strings_only(
+            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=200,
+            anchors=("jiffies", "printk"),
+        )
+        assert len(_tokens(max(64, 12 + 4))) < 200  # the decoy really is denser
+
+        facts, refusal = _carve(
+            tmp_path, {**decoy, **built.patches}, arch, va_pa_delta=built.delta,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.strings_start == _STRINGS_PHYS + 1
+        assert facts.entry_count == 12
+        assert dict(facts.symbols) == built.expected
+
+    def test_a_short_spurious_table_loses_to_a_long_real_one(
+        self, tmp_path: Path,
+    ) -> None:
+        """Why the walk ranks tables by length instead of taking the first.
+
+        Taking the first candidate to yield anything was tried and measured:
+        on the 6.1 image the BTF blob decodes a bare eight-entry run -- BTF
+        type records at a 12-byte stride, whose ``name_off`` fields land in
+        BTF's own string section because that is where they point -- and the
+        walk ended one rank above a 12,029-entry table. Here the denser blob
+        carries a minimal eight-entry array and the real one a 140-entry array,
+        and length is what settles it.
+        """
+        arch = X86_64Arch()
+        real = _build(LAYOUT_PREL32_V2, arch, n=140)
+        spurious = _build(
+            LAYOUT_PREL32_V2, arch, n=8,
+            table_phys=_LOW_TABLE_PHYS, strings_phys=_LOW_STRINGS_PHYS,
+        )
+        # The spurious array's blob is padded past the real one's, so density
+        # ranks it first and only the table lengths can separate them.
+        spurious_blob, _ = _build_strings(
+            _tokens(200), _LOW_STRINGS_PHYS
+        )
+        patches = {**spurious.patches, _LOW_STRINGS_PHYS: spurious_blob,
+                   **real.patches}
+        assert len(_tokens(200)) > len(_tokens(max(64, 140 + 4)))
+
+        facts, refusal = _carve(
+            tmp_path, patches, arch, va_pa_delta=real.delta,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.strings_start == _STRINGS_PHYS + 1
+        assert facts.entry_count == 140
+
+    def test_only_a_bounded_number_of_candidates_is_examined(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The walk is bounded, so a pathological image cannot become the carve.
+
+        One Debian 10 image expands 23,497 anchor hits into 18,110 blobs, and
+        each candidate examined costs a whole `_locate_table` -- measured 9.3 s
+        against the largest blob on the 6.1 image. `_MAX_TABLE_CANDIDATES` is
+        what keeps that a bounded cost rather than an unbounded one.
+        """
+        monkeypatch.setattr(
+            "pakunoda.recovery.ksymtab._MAX_TABLE_CANDIDATES", 1
+        )
+        arch = X86_64Arch()
+        built = _build(LAYOUT_PREL32_V2, arch, n=12)
+        decoy = _strings_only(
+            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=200,
+            anchors=("jiffies", "printk"),
+        )
+        seen: list[int] = []
+        real_locate = _locate_table
+
+        def recording(dump, a, blob, segment, delta, **kw):  # type: ignore[no-untyped-def]
+            seen.append(blob.start)
+            return real_locate(dump, a, blob, segment, delta, **kw)
+
+        monkeypatch.setattr(
+            "pakunoda.recovery.ksymtab._locate_table", recording
+        )
+        facts, refusal = _carve(
+            tmp_path, {**decoy, **built.patches}, arch, va_pa_delta=built.delta,
+        )
+
+        # Only the top-ranked (decoy) blob is examined, so the real table one
+        # rank below is never reached and the carve declines.
+        assert seen == [_DECOY_STRINGS_PHYS + 1]
+        assert facts is None
+        assert refusal == KSYMTAB_NO_TABLE_WARNING.format(8)
+
+    def test_no_candidate_with_a_table_still_reports_the_table_refusal(
+        self, tmp_path: Path,
+    ) -> None:
+        """Exhausting the walk is a table refusal, not a strings refusal.
+
+        Two eligible blobs and no array behind either. The carve did find
+        kernel-shaped strings, so saying so is honest; what it did not find is
+        an export table, and the two refusals are separate because only one of
+        them means "this is not a Linux image".
+        """
+        patches = {
+            **_strings_only(
+                strings_phys=_DECOY_STRINGS_PHYS, n_tokens=200,
+                anchors=("jiffies", "printk"),
+            ),
+            **_strings_only(
+                strings_phys=_STRINGS_PHYS, n_tokens=100,
+                anchors=("jiffies", "printk", "system_wq"),
+            ),
+        }
+
+        facts, refusal = _carve(tmp_path, patches, X86_64Arch(), va_pa_delta=None)
+
+        assert facts is None
+        assert refusal == KSYMTAB_NO_TABLE_WARNING.format(8)
+
+
+class TestBlobHoldsName:
+    """Which offsets into a blob are names, checked on the value object.
+
+    Three populations, and the middle one is the whole point: token starts are
+    names, token interiors are names the linker merged, and NULs are not names
+    at all. The interior case is checked here as well as through a carve
+    because it is derived rather than stored -- `_StringsBlob` keeps only the
+    token starts, and a NUL is recognised as "the byte before a start", which
+    is exact but is not obviously exact.
+    """
+
+    @staticmethod
+    def _blob(tokens: tuple[str, ...]) -> tuple[_StringsBlob, list[int]]:
+        data, starts = _build_strings(list(tokens), 0x1000)
+        run_start = 0x1001  # `_build_strings` frames the run with a leading NUL
+        return _StringsBlob(
+            start=run_start, end=0x1000 + len(data),
+            token_starts=frozenset(starts), ordered_token_starts=tuple(starts),
+            anchor_count=2,
+        ), starts
+
+    def test_a_token_start_is_a_name(self) -> None:
+        blob, starts = self._blob(("jiffies", "printk"))
+        assert all(blob.holds_name(start) for start in starts)
+
+    def test_every_interior_byte_of_a_token_is_a_name(self) -> None:
+        blob, starts = self._blob(("jiffies", "printk"))
+        assert all(blob.holds_name(starts[0] + i) for i in range(len("jiffies")))
+
+    def test_the_nul_that_ends_a_token_is_not_a_name(self) -> None:
+        blob, starts = self._blob(("jiffies", "printk"))
+        assert not blob.holds_name(starts[0] + len("jiffies"))
+
+    def test_the_runs_final_nul_is_not_a_name(self) -> None:
+        blob, _ = self._blob(("jiffies", "printk"))
+        assert not blob.holds_name(blob.end - 1)
+
+    def test_offsets_outside_the_blob_are_not_names(self) -> None:
+        blob, _ = self._blob(("jiffies", "printk"))
+        assert not blob.holds_name(blob.start - 1)
+        assert not blob.holds_name(blob.end)
+
+
 class TestAnchorHitCap:
     """Every anchor hit is a candidate; the scan is not allowed to stop early."""
 
@@ -1006,9 +1287,9 @@ class TestAnchorHitCap:
 
         with MemoryDump(path) as real:
             recording = _MaxResultsRecordingDump(real)
-            blob = _locate_strings_blob(recording, X86_64Arch())  # type: ignore[arg-type]
+            ranked = _rank_strings_blobs(recording, X86_64Arch())  # type: ignore[arg-type]
 
-        assert blob is not None
+        assert ranked
         assert recording.max_results == _ANCHOR_HIT_CAP
         # One Debian 10 image yields 23,497 hits, so any cap that could plausibly
         # be reached is the wrong cap; this pins "unbounded", not a number.
@@ -1482,3 +1763,241 @@ def test_the_real_prel32_corpus_dump_carves_its_measured_record() -> None:
     assert facts.strings_start == 0x4B26BDC4
     assert facts.symbols == {}
     assert reason == KSYMTAB_NO_DELTA_WARNING.format(1138, LAYOUT_PREL32_V2)
+
+
+class _RegionRecordingDump:
+    """A ``MemoryDump`` that records the regions each anchor sweep was given.
+
+    Wrapping rather than subclassing, for `_MaxResultsRecordingDump`'s reason:
+    ``MemoryDump.__init__`` opens a file and this needs the real one already
+    open. Every sweep the search runs appends one entry, so the recording says
+    both how many tiers ran and which bytes each of them was allowed to read.
+    """
+
+    def __init__(self, dump: MemoryDump) -> None:
+        self._dump = dump
+        self.sweeps: list[list[tuple[int, int]]] = []
+
+    def scan_patterns(
+        self, patterns: object, regions: object, max_results: int
+    ) -> list[int]:
+        spans = [(r.start, r.end) for r in regions]  # type: ignore[attr-defined]
+        self.sweeps.append(spans)
+        return self._dump.scan_patterns(patterns, regions, max_results)  # type: ignore[arg-type]
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._dump, name)
+
+    def covers(self, phys: int) -> bool:
+        """Whether any sweep so far was allowed to read *phys*."""
+        return any(
+            start <= phys < end for spans in self.sweeps for start, end in spans
+        )
+
+
+class TestBannerAnchoredSearch:
+    """Where the anchor sweep looks first, and why it may stop looking there.
+
+    The sweep is 91 % of this carve -- 79 s of an 88 s carve on an 8.5 GB
+    image, and 210 s of that image's Ubuntu 18.04 sibling once 117,430 hits are
+    expanded -- and almost all of it reads userspace. It need not: the banner,
+    the vmlinux BTF, the kallsyms tables and ``__ksymtab_strings`` are all
+    emitted into ``.rodata``, which FG_KASLR does not randomise, so the blob
+    sits a few megabytes from a banner the pipeline has already found.
+    Measured banner-to-blob distance on every corpus image where this carve
+    locates a table: 3.29 MB, 3.31 MB, 2.42 MB, 4.02 MB and 0.50 MB.
+
+    Speed is not the property these tests defend. A narrow sweep is a
+    *different search*, because selection is an argmax and an argmax over a
+    subset is not the argmax over the whole: a window holding a userspace
+    ``.dynstr`` but not the kernel's table returns the ``.dynstr``. So the
+    tiers are allowed to answer only above `_KERNEL_BLOB_TOKENS`, and the
+    whole image is always the last tier. What is pinned here is that the
+    narrow tier answers when it is right, stays silent when it is not, and
+    never becomes the last word.
+    """
+
+    @staticmethod
+    def _locate(
+        tmp_path: Path, patches: dict[int, bytes], hints: Sequence[int],
+    ) -> tuple[_StringsBlob | None, _RegionRecordingDump]:
+        path = _write_dump(tmp_path, patches)
+        with MemoryDump(path) as real:
+            recording = _RegionRecordingDump(real)
+            ranked = _rank_strings_blobs(
+                recording, X86_64Arch(), hints,  # type: ignore[arg-type]
+            )
+        return (ranked[0] if ranked else None), recording
+
+    def test_a_hint_finds_the_same_blob_the_whole_image_sweep_finds(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The floor is lowered because no dump this file can write reaches
+        # 1,024 tokens -- `_DUMP_SIZE` is 1 MiB -- so at the shipped value every
+        # fixture falls through to the whole image and the narrow tier is
+        # untestable. Lowering it tests the tier; the shipped value is pinned
+        # separately below.
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._KERNEL_BLOB_TOKENS", 64)
+        built = _build(LAYOUT_PREL32_V2, X86_64Arch(), n=140)
+        decoy = _strings_only(
+            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=100,
+            anchors=("jiffies", "printk"),
+        )
+        patches = {**decoy, **built.patches}
+
+        hinted, _ = self._locate(tmp_path, patches, [_STRINGS_PHYS])
+        swept, _ = self._locate(tmp_path, patches, [])
+
+        assert hinted is not None
+        assert swept is not None
+        assert (hinted.start, hinted.end) == (swept.start, swept.end)
+
+    def test_a_satisfied_tier_never_reads_the_rest_of_the_image(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The saving is real only if the whole-image sweep does not still run."""
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._KERNEL_BLOB_TOKENS", 64)
+        monkeypatch.setattr(
+            "pakunoda.recovery.ksymtab._STRINGS_HINT_RADII", (0x8000,)
+        )
+        built = _build(LAYOUT_PREL32_V2, X86_64Arch(), n=140)
+        decoy = _strings_only(
+            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=100,
+            anchors=("jiffies", "printk"),
+        )
+
+        blob, recording = self._locate(
+            tmp_path, {**decoy, **built.patches}, [_STRINGS_PHYS]
+        )
+
+        assert blob is not None
+        assert blob.start == _STRINGS_PHYS + 1
+        assert len(recording.sweeps) == 1
+        assert not recording.covers(_DECOY_STRINGS_PHYS)
+
+    def test_a_hint_in_the_wrong_neighbourhood_widens_instead_of_answering(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The case the floor exists for: the window holds only the decoy.
+
+        A non-canonical banner copy -- a printk ring-buffer or page-cache
+        duplicate -- sits gigabytes from ``.rodata`` on real captures (5,463 MB
+        on one Debian 10 image), so a hint can point at a neighbourhood the
+        kernel's table is not in. The argmax inside that window is the decoy,
+        and returning it would not merely pick a worse blob: nothing decodes as
+        a table before it, so the carve would decline where it used to succeed.
+        """
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._KERNEL_BLOB_TOKENS", 120)
+        monkeypatch.setattr(
+            "pakunoda.recovery.ksymtab._STRINGS_HINT_RADII", (0x2000, 0x4000)
+        )
+        built = _build(LAYOUT_PREL32_V2, X86_64Arch(), n=140)
+        decoy = _strings_only(
+            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=100,
+            anchors=("jiffies", "printk"),
+        )
+
+        blob, recording = self._locate(
+            tmp_path, {**decoy, **built.patches}, [_DECOY_STRINGS_PHYS]
+        )
+
+        assert blob is not None
+        assert blob.start == _STRINGS_PHYS + 1  # the kernel table, not the decoy
+        assert len(recording.sweeps) == 3  # two tiers refused, then the image
+
+    def test_without_the_floor_that_same_hint_would_lose_the_table(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The counterfactual, so the floor is held in place by its own defect."""
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._KERNEL_BLOB_TOKENS", 64)
+        monkeypatch.setattr(
+            "pakunoda.recovery.ksymtab._STRINGS_HINT_RADII", (0x2000,)
+        )
+        built = _build(LAYOUT_PREL32_V2, X86_64Arch(), n=140)
+        decoy = _strings_only(
+            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=100,
+            anchors=("jiffies", "printk"),
+        )
+
+        blob, _ = self._locate(
+            tmp_path, {**decoy, **built.patches}, [_DECOY_STRINGS_PHYS]
+        )
+
+        assert blob is not None
+        assert blob.start == _DECOY_STRINGS_PHYS + 1
+
+    def test_a_hint_outside_every_physical_range_is_harmless(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An out-of-range hint yields no windows, and no windows is not an answer."""
+        monkeypatch.setattr(
+            "pakunoda.recovery.ksymtab._STRINGS_HINT_RADII", (0x2000,)
+        )
+        built = _build(LAYOUT_PREL32_V2, X86_64Arch(), n=140)
+
+        blob, recording = self._locate(
+            tmp_path, built.patches, [_DUMP_SIZE * 4]
+        )
+
+        assert blob is not None
+        assert blob.start == _STRINGS_PHYS + 1
+        assert recording.sweeps[0] == []  # the tier had nothing to read
+        assert len(recording.sweeps) == 2
+
+    def test_the_carve_answers_identically_with_and_without_a_hint(
+        self, tmp_path: Path
+    ) -> None:
+        """End to end, at the shipped floor, on the layout that self-derives.
+
+        Nothing is monkeypatched here: at 1,024 tokens every fixture blob falls
+        through to the whole-image tier, so this is the property that a hint is
+        never load bearing -- the same table, the same layout, the same names.
+        """
+        arch = X86_64Arch()
+        built = _build(LAYOUT_ABS64, arch, n=140)
+
+        hinted, hint_refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=None,
+            banner_phys_hints=[_STRINGS_PHYS],
+        )
+        swept, sweep_refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=None,
+        )
+
+        assert hint_refusal is None
+        assert sweep_refusal is None
+        assert hinted == swept
+
+    def test_a_declining_dump_still_declines_when_it_is_hinted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The negative control's shape: one anchor, and a hint right at it.
+
+        A hint must not turn "none of these" into an answer. The anchor floor
+        is the only rule that can decline, and it applies inside a window
+        exactly as it applies over the image.
+        """
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._KERNEL_BLOB_TOKENS", 64)
+        patches = _strings_only(
+            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=239, anchors=("jiffies",),
+        )
+
+        facts, refusal = _carve(
+            tmp_path, patches, X86_64Arch(), va_pa_delta=None,
+            banner_phys_hints=[_DECOY_STRINGS_PHYS],
+        )
+
+        assert facts is None
+        assert refusal == KSYMTAB_NO_STRINGS_WARNING.format(_MIN_TOKENS, _MIN_ANCHORS)
+
+    def test_the_tiers_widen_and_the_floor_sits_above_eligibility(self) -> None:
+        """The two constants' shapes, which their measurements do not pin.
+
+        Ascending radii, because a wider tier that ran first would make the
+        narrow one dead code. And a floor strictly above `_MIN_TOKENS`: at or
+        below it, every eligible blob would satisfy a tier and the whole-image
+        argmax would never be reached for a dump whose window holds a decoy.
+        """
+        assert list(_STRINGS_HINT_RADII) == sorted(_STRINGS_HINT_RADII)
+        assert len(set(_STRINGS_HINT_RADII)) == len(_STRINGS_HINT_RADII)
+        assert _KERNEL_BLOB_TOKENS > _MIN_TOKENS

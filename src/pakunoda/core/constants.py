@@ -160,6 +160,90 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
     "net_namespace_list",
 )
 
+#: The subset of `VOL3_REQUIRED_SYMBOLS` that a ``__ksymtab`` carve could
+#: actually answer -- the names the kernel ``EXPORT_SYMBOL``s.
+#:
+#: The export table holds exactly what ``EXPORT_SYMBOL``/``EXPORT_SYMBOL_GPL``
+#: put there. Nothing else can ever come out of it, however long the carve
+#: runs. So "some required symbol is still missing" is the wrong question to
+#: ask before paying for a full-dump sweep; the right one is "is some *still
+#: missing* required symbol one the export table could supply". The two
+#: differ sharply in practice: on ``debian-12_6.1.0-28-arm64`` the unsatisfied
+#: set is dominated by ``_text``, ``clear_idx`` and ``log_buf``, none of which
+#: is exported by any kernel, and the carve spent 81.7 s (a 34.95 s run became
+#: 121.80 s) before rejecting with "no ``__ksymtab`` array found before
+#: strings blob" and adopting zero symbols. Eighty-two seconds for names that
+#: could not have been in the table.
+#:
+#: Measured, not recalled. Ground-truth dwarf2json ISFs record every export as
+#: a ``__ksymtab_<name>`` entry in their ``symbols`` map, so membership here is
+#: a lookup, not a judgement. Checked across **18 profiles**: the 16
+#: ``experiments/dumps/acquired/*.gt.isf.json``, the paired 6.14 x86_64 ISF,
+#: and the 6.5 Ubuntu 22.04 ISF from the validation set -- 3.10 through 6.14,
+#: x86_64 and aarch64, carrying 7,379 to 15,320 ``__ksymtab_*`` entries each.
+#: Nine of the thirty-nine required names are exported anywhere:
+#:
+#: ==========================  ====================  ==========================
+#: Name                        Exported / present    Where it is not exported
+#: ==========================  ====================  ==========================
+#: ``init_task``               18 / 18               --
+#: ``init_pid_ns``             18 / 18               --
+#: ``init_net``                18 / 18               --
+#: ``net_namespace_list``      18 / 18               --
+#: ``__per_cpu_offset``        18 / 18               --
+#: ``page_offset_base``        14 / 14               x86_64-only symbol
+#: ``vmalloc_base``            14 / 14               x86_64-only symbol
+#: ``vmemmap_base``            14 / 18               the 4 aarch64 profiles
+#: ``init_level4_pgt``          1 / 1                pre-4.13 x86_64 only
+#: ==========================  ====================  ==========================
+#:
+#: The other thirty are exported on **zero** of the eighteen: ``init_mm``,
+#: ``init_files``, ``modules``, ``module_kset``, ``socket_file_ops``,
+#: ``sockfs_dentry_operations``, ``linux_banner``, ``_text``, ``_stext``,
+#: ``_etext``, ``log_buf``, ``log_buf_len``, ``log_first_idx``,
+#: ``log_next_idx``, ``clear_idx``, ``prb``, ``super_blocks``,
+#: ``mount_hashtable``, ``mountpoint_hashtable``, the four
+#: ``*_seq_afinfo`` tables, ``sysctl_table_root``, ``idt_table``,
+#: ``vmap_area_list``, ``vmap_nodes``, ``nr_vmap_nodes``, ``init_top_pgt`` and
+#: ``swapper_pg_dir``.
+#:
+#: Two entries earn their place by the version-tolerance rule -- a name
+#: exported on *some* kernels belongs here even when it is not exported on
+#: all, because the gate must not close on the kernel where the carve would
+#: have worked. ``vmemmap_base`` is exported on all 14 x86_64 profiles and on
+#: none of the 4 aarch64 ones, where the symbol exists but carries no
+#: ``EXPORT_SYMBOL``. ``init_level4_pgt`` exists on exactly one profile in the
+#: corpus (CentOS 7 / 3.10, the pre-4.13 spelling of ``init_top_pgt``) and is
+#: exported there; one-of-one is thin evidence, and including it costs at most
+#: a carve attempt on a pre-4.13 x86_64 dump -- precisely the ``abs64`` layout
+#: the carve handles best.
+#:
+#: The gate this feeds is ``unsatisfied_required_symbols(...) &
+#: KSYMTAB_SUPPLIABLE`` and it narrows *only* the BTF branch (pipeline step
+#: 5.4d), which has a ~24 s happy-path budget to protect. The no-BTF branch
+#: keeps the looser "anything unsatisfied" gate on purpose: that branch has
+#: already committed to a full-dump scan, so a speculative carve there is
+#: free, and the export table is the one symbol source that survives
+#: ``CONFIG_KALLSYMS=n``.
+#:
+#: Not derived from `VOL3_REQUIRED_SYMBOLS` at import time and not a
+#: `frozenset` comprehension over it: the point is that the two lists are
+#: independent facts about the kernel, and a name added to the required tuple
+#: must be *measured* against the corpus before it is claimed to be exported.
+#: An intersection here is a deliberate assertion that every name below is
+#: also required, which the unit tests check.
+KSYMTAB_SUPPLIABLE: frozenset[str] = frozenset({
+    "init_task",
+    "init_pid_ns",
+    "init_net",
+    "net_namespace_list",
+    "__per_cpu_offset",
+    "page_offset_base",
+    "vmalloc_base",
+    "vmemmap_base",
+    "init_level4_pgt",
+})
+
 #: The release window in which each name above actually exists upstream, as
 #: ``(introduced_in, removed_in)`` half-open ``[introduced, removed)`` pairs of
 #: ``(major, minor)``; ``None`` on either side means open-ended. Only names

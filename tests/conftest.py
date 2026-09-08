@@ -274,11 +274,31 @@ def mock_type_store() -> TypeStore:
 
 
 def mock_dump_context() -> MagicMock:
-    """Create a mock MemoryDump context manager."""
+    """Create a mock MemoryDump context manager.
+
+    ``format.physical_ranges()`` is stubbed to the empty list rather than left
+    as an unconfigured attribute. The two are not equivalent: an unconfigured
+    `MagicMock` attribute is *truthy* yet iterates empty, a combination no real
+    `DumpFormat` can produce, and every caller written as ``if not ranges:
+    decline`` followed by ``max(end for _, end in ranges)`` -- which is how
+    `init_task.synthesize_init_task_va` reads it -- sails past the guard and
+    dies on ``ValueError: max() iterable argument is empty``. The double was
+    only ever safe because no suite reached such a caller; the moment the
+    data-symbol gate widened, ten orchestrator tests failed on the double
+    rather than on the pipeline.
+
+    The empty list is also the honest description of this double: it declares
+    no physical extents, so a recovery that needs to sweep the dump declines,
+    which is what a bare `MagicMock` cannot say. A real range is deliberately
+    *not* used -- `core.dump_viability` reads the same call, and handing it an
+    extent it can page through makes it abort every run with "all pages are
+    byte-identical". Suites that need a sweep to succeed override this.
+    """
     mock_dump = MagicMock()
     mock_dump.__len__ = lambda self: 0x1000_0000  # 256 MB
     mock_dump.__enter__ = lambda self: self
     mock_dump.__exit__ = lambda self, *a: None
+    mock_dump.format.physical_ranges.return_value = []
     return mock_dump
 
 

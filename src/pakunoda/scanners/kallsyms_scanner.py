@@ -250,6 +250,10 @@ _MAX_MARKER_DIFF = 0x10_0000   # max compressed names per 256 symbols
 _MAX_MARKER_VALUE = 100_000_000
 _MIN_NUM_SYMS_SCAN = 10_000    # min symbols for forward scan validation
 _MAX_RELATIVE_OFFSET = 0x1000_0000  # 256 MB
+#: Entries inspected when deciding whether an offsets array uses the
+#: ABSOLUTE_PERCPU signed encoding. One negative entry is proof, and
+#: `ALL=n` tables are negative from index 0, so a head window suffices.
+_PERCPU_DETECT_SAMPLE = 500
 
 # Internal upper bound on the length of a single token in
 # kallsyms_token_table.  Real kernel tokens are typically 1–6 bytes but
@@ -268,6 +272,17 @@ _MAX_TOKEN_BYTE_LEN: int = 31
 _SLOW_PATH_CHUNK_BYTES: int = 4 * 1024 * 1024
 _SLOW_PATH_OVERLAP_BYTES: int = 8192
 _SLOW_PATH_STEP_BYTES: int = _SLOW_PATH_CHUNK_BYTES - _SLOW_PATH_OVERLAP_BYTES
+
+#: Granularity of the slow path's candidate pre-filter, in bytes. Any value at
+#: or above the widest possible token table works; 4 KB is the smallest such
+#: value that is also a page, which keeps a tile boundary aligned with the
+#: zero-page runs the filter is most effective against.
+_CANDIDATE_TILE_BYTES: int = 4096
+
+#: Matches one printable-ASCII byte. A token table opens with a non-empty
+#: token, so its first byte is printable -- the half of the pre-filter that
+#: rejects a zero page, which the NUL-density half admits.
+_PRINTABLE_BYTE = _re.compile(rb"[\x20-\x7e]")
 
 # Kernel-sized num_symbols sanity gate (analogue of KERNEL_BTF_MIN_TOTAL_SIZE).
 # Production Linux kernels export 80k–300k symbols via kallsyms; anything
@@ -489,6 +504,10 @@ class KallsymsScanner(Scanner):
         #: Memoised `_try_decode_symbols` results, reset per scan in `_scan`.
         #: Declared here so the decoder can index it unconditionally.
         self._decoded_symbols_cache: _DecodeCache = {}
+        #: How many times `_try_decode_symbols` was entered in the current
+        #: `_scan_for_table` pass. Zero means no candidate table was ever
+        #: reached, which is what lets `_scan` skip its second pass.
+        self._decode_attempts = 0
 
     @property
     def name(self) -> str:
@@ -530,6 +549,21 @@ class KallsymsScanner(Scanner):
         if _has_kernel_sized_kallsyms(results):
             return results
 
+        # The flag the second pass exists to flip is read in exactly two
+        # places, both inside `_try_decode_symbols`'s address-table readers.
+        # So when the first pass never entered that decoder, it never
+        # consulted the flag, and the second pass would re-read the same bytes
+        # with the same predicates and reach the same empty answer. On a
+        # `CONFIG_KALLSYMS=n` image that is not a marginal saving: no
+        # candidate table exists anywhere, so the pass costs a full blind
+        # sweep of the image to reproduce a negative already established.
+        if self._decode_attempts == 0:
+            logger.debug(
+                "No candidate table reached a decode; second pass would "
+                "repeat the same sweep, skipping it"
+            )
+            return results
+
         logger.debug(
             "No table with a stored relative_base; retrying with inferred bases"
         )
@@ -551,6 +585,7 @@ class KallsymsScanner(Scanner):
         # cleared here so the two passes of `_scan`, which differ in whether a
         # base may be inferred, do not reuse each other's decodes.
         self._decoded_symbols_cache = {}
+        self._decode_attempts = 0
 
         # --- Phase 1: graduated-radius search around hints ---
         # Both banner and BTF offsets anchor into .rodata.  BTF is the
@@ -1086,86 +1121,170 @@ class KallsymsScanner(Scanner):
         """Look for a valid token table within a data chunk.
 
         Uses a fast scan that minimises wasted work:
+        - `_candidate_spans` narrows the walk to the byte ranges that could
+          open a token table at all, so the per-byte Python loop below never
+          runs over a zero page or a string table.
         - _try_parse_token_table returns the byte position where parsing
           failed, so the caller can skip ahead instead of advancing by 1.
         - A quick two-token pre-check filters out most positions before
           entering the expensive 256-token loop.
+
+        `pos` is carried across spans rather than reset per span, so a
+        `skip_to` that jumps past the end of one span is still honoured in the
+        next -- the walk only ever moves forward, exactly as it did when the
+        span was the whole chunk.
         """
         endian = arch.endianness.value
         data_len = len(data)
         max_tok = config.token_max_length
 
         pos = 0
-        while pos < data_len - KALLSYMS_TOKEN_INDEX_SIZE:
-            # Quick pre-check: first byte must be printable ASCII
-            if not (32 <= data[pos] <= 126):
-                pos += 1
-                continue
-
-            # Quick pre-check: a null must follow within max_tok bytes
-            null1 = data.find(b"\x00", pos, pos + max_tok + 1)
-            if null1 < 0 or null1 == pos:
-                pos = (null1 + 1) if null1 >= 0 else (pos + max_tok + 1)
-                continue
-
-            # Quick pre-check: the second token must also start with
-            # printable ASCII and end with a null within max_tok bytes
-            next_start = null1 + 1
-            if (
-                next_start >= data_len
-                or not (32 <= data[next_start] <= 126)
-            ):
-                pos = next_start + 1
-                continue
-            null2 = data.find(b"\x00", next_start, next_start + max_tok + 1)
-            if null2 < 0 or null2 == next_start:
-                pos = next_start + 1
-                continue
-
-            # Two consecutive token-like patterns found.  Attempt a
-            # full 256-token parse.  On failure, skip_to tells us
-            # where the parse broke — we jump there instead of pos+1.
-            tokens, table_end, skip_to = self._try_parse_token_table_ex(
-                data, pos, config
-            )
-            if tokens is None:
-                pos = max(pos + 1, skip_to)
-                continue
-
-            # Cross-validate token_index right after token_table
-            token_index_pos = None
-            for align in (4, 8):
-                candidate = ((table_end + align - 1) // align) * align
-                if candidate + KALLSYMS_TOKEN_INDEX_SIZE > data_len:
+        for span_start, span_end in self._candidate_spans(data, config):
+            if pos < span_start:
+                pos = span_start
+            while pos < span_end and pos < data_len - KALLSYMS_TOKEN_INDEX_SIZE:
+                # Quick pre-check: first byte must be printable ASCII
+                if not (32 <= data[pos] <= 126):
+                    pos += 1
                     continue
-                if self._validate_token_index(
-                    data, candidate, tokens, endian
+
+                # Quick pre-check: a null must follow within max_tok bytes
+                null1 = data.find(b"\x00", pos, pos + max_tok + 1)
+                if null1 < 0 or null1 == pos:
+                    pos = (null1 + 1) if null1 >= 0 else (pos + max_tok + 1)
+                    continue
+
+                # Quick pre-check: the second token must also start with
+                # printable ASCII and end with a null within max_tok bytes
+                next_start = null1 + 1
+                if (
+                    next_start >= data_len
+                    or not (32 <= data[next_start] <= 126)
                 ):
-                    token_index_pos = candidate
-                    break
+                    pos = next_start + 1
+                    continue
+                null2 = data.find(b"\x00", next_start, next_start + max_tok + 1)
+                if null2 < 0 or null2 == next_start:
+                    pos = next_start + 1
+                    continue
 
-            if token_index_pos is None:
-                pos += 1
-                continue
+                # Two consecutive token-like patterns found.  Attempt a
+                # full 256-token parse.  On failure, skip_to tells us
+                # where the parse broke — we jump there instead of pos+1.
+                tokens, table_end, skip_to = self._try_parse_token_table_ex(
+                    data, pos, config
+                )
+                if tokens is None:
+                    pos = max(pos + 1, skip_to)
+                    continue
 
-            phys_offset = base_offset + pos
-            token_index_phys = base_offset + token_index_pos
-            evidence = ["token_table_found", "token_index_valid"]
+                # Cross-validate token_index right after token_table
+                token_index_pos = None
+                for align in (4, 8):
+                    candidate = ((table_end + align - 1) // align) * align
+                    if candidate + KALLSYMS_TOKEN_INDEX_SIZE > data_len:
+                        continue
+                    if self._validate_token_index(
+                        data, candidate, tokens, endian
+                    ):
+                        token_index_pos = candidate
+                        break
 
-            decoded = self._try_decode_symbols(
-                dump, phys_offset,
-                tokens, arch, config,
-                token_index_phys=token_index_phys,
-            )
+                if token_index_pos is None:
+                    pos += 1
+                    continue
 
-            if decoded and decoded.symbols:
-                return self._build_kallsyms_result(
-                    phys_offset, decoded, evidence,
+                phys_offset = base_offset + pos
+                token_index_phys = base_offset + token_index_pos
+                evidence = ["token_table_found", "token_index_valid"]
+
+                decoded = self._try_decode_symbols(
+                    dump, phys_offset,
+                    tokens, arch, config,
+                    token_index_phys=token_index_phys,
                 )
 
-            pos += 1
+                if decoded and decoded.symbols:
+                    return self._build_kallsyms_result(
+                        phys_offset, decoded, evidence,
+                    )
+
+                pos += 1
 
         return None
+
+    @staticmethod
+    def _candidate_spans(
+        data: bytes, config: PakunodaConfig
+    ) -> list[tuple[int, int]]:
+        """Positions in *data* at which a token table could begin, in C.
+
+        The loop above used to test every byte of every chunk in Python, and
+        on a stripped kernel that is the whole bill: with `CONFIG_KALLSYMS=n`
+        there is nothing to find, so the loop runs to completion over the
+        entire image -- measured at 480.7 s of a 505.0 s run on a 4.29 GB
+        capture of a purpose-built 6.1.128 build, 95 % of the wall clock spent
+        proving a negative.
+
+        What this returns is a *necessary* condition, evaluated with
+        `bytes.count` and one compiled regex rather than a per-byte Python
+        loop, so a position it excludes is one `_try_parse_token_table` could
+        not have accepted anyway:
+
+        * A table is 256 NUL-terminated tokens of at most
+          `config.token_max_length` bytes each, so it spans at most
+          `256 * (token_max_length + 1)` bytes and contains exactly 256 NULs.
+          Tiles are sized at or above that span, so a table beginning in tile
+          *i* lies wholly within tiles *i* and *i+1* and those two tiles
+          therefore hold at least 256 NULs between them.
+        * The first token is non-empty -- `_try_parse_token_table` returns
+          `None` when the very first byte is a NUL -- and every token is
+          printable ASCII, so tile *i* contains at least one printable byte.
+
+        The NUL half alone admits a zero page and the printable half alone
+        admits a string table; together they reject both, which is what makes
+        the pair worth computing. Measured on the `nokallsyms` capture: 9.8 %
+        of tiles admitted, 4.00 GiB of Python-loop work down to 401 MiB.
+
+        The final tile has no successor to add NULs from, so it is admitted on
+        the printable test alone. A table straddling the end of the chunk
+        cannot be parsed out of this chunk in any case -- `data.find` runs off
+        the end -- and `_SLOW_PATH_OVERLAP_BYTES` is what actually catches it,
+        on the next chunk. Admitting rather than excluding keeps the soundness
+        argument free of that reasoning.
+
+        Rejected on measurement, and recorded so it is not re-proposed: a
+        whole-image predicate on `kallsyms_token_index` -- the one structure
+        both search paths require -- is sound but costs more than the scan it
+        would skip. Sweeping the 31 admissible `\\x00\\x00`-prefixed forms and
+        testing each hit for 256 non-decreasing u16 took 100 s via one regex
+        alternation and 143 s via `mmap.find` per prefix, against 3.7 M raw
+        prefix hits and 19 survivors. The cost is the hit count, not the
+        validation, and no cheaper anchor for that structure exists.
+        """
+        table_span = KALLSYMS_TOKEN_COUNT * (config.token_max_length + 1)
+        tile = max(_CANDIDATE_TILE_BYTES, table_span)
+        data_len = len(data)
+        tile_count = (data_len + tile - 1) // tile
+        nuls = [
+            data.count(b"\x00", i * tile, min((i + 1) * tile, data_len))
+            for i in range(tile_count)
+        ]
+
+        spans: list[tuple[int, int]] = []
+        for i in range(tile_count):
+            start = i * tile
+            end = min(start + tile, data_len)
+            last = i + 1 >= tile_count
+            if not last and nuls[i] + nuls[i + 1] < KALLSYMS_TOKEN_COUNT:
+                continue
+            if _PRINTABLE_BYTE.search(data, start, end) is None:
+                continue
+            if spans and spans[-1][1] == start:
+                spans[-1] = (spans[-1][0], end)
+            else:
+                spans.append((start, end))
+        return spans
 
     def _try_parse_token_table_ex(
         self,
@@ -1673,6 +1792,11 @@ class KallsymsScanner(Scanner):
         3. Read address table: try BEFORE num_syms (old layout),
            then AFTER token_index (new layout, kernel 6.2+)
         """
+        # Counted before the memo, because what `_scan` needs to know is
+        # whether any candidate table was reached at all, not how much work
+        # decoding it cost.
+        self._decode_attempts += 1
+
         cache = self._decoded_symbols_cache
         if token_table_phys in cache:
             return cache[token_table_phys]
@@ -2497,28 +2621,45 @@ class KallsymsScanner(Scanner):
         """Resolve i32 offsets to virtual addresses, arch-aware.
 
         - x86_64: May use ABSOLUTE_PERCPU (kernel < 6.15).
-          Detected by checking for a mix of positive and negative offsets.
           Positive = absolute percpu address, negative = relative_base - 1 - offset.
+          See `_uses_absolute_percpu` for how the encoding is recognised.
         - All other archs: simple unsigned: addr = relative_base + (u32)offset.
         """
         mask = _all_ones(arch.pointer_size)
 
-        if arch.has_absolute_percpu:
-            # Detect ABSOLUTE_PERCPU by sampling
-            sample = offsets[:min(500, len(offsets))]
-            has_negative = any(o < 0 for o in sample)
-            has_small_positive = any(0 <= o < 0x10_0000 for o in sample)
-
-            if has_negative and has_small_positive:
-                # ABSOLUTE_PERCPU: positive = absolute, negative = relative
-                return [
-                    (off & mask) if off >= 0
-                    else ((relative_base - 1 - off) & mask)
-                    for off in offsets
-                ]
+        if arch.has_absolute_percpu and self._uses_absolute_percpu(offsets):
+            # ABSOLUTE_PERCPU: positive = absolute, negative = relative
+            return [
+                (off & mask) if off >= 0
+                else ((relative_base - 1 - off) & mask)
+                for off in offsets
+            ]
 
         # Default: simple unsigned offsets (all archs, or x86_64 >= 6.15)
         return [(relative_base + (off & 0xFFFF_FFFF)) & mask for off in offsets]
+
+    @staticmethod
+    def _uses_absolute_percpu(offsets: list[int]) -> bool:
+        """Return True if *offsets* carry the ABSOLUTE_PERCPU signed encoding.
+
+        A single negative entry settles it. Without the encoding the array
+        holds *unsigned* offsets from `kallsyms_relative_base`, so an entry
+        only reads back negative as i32 once it passes 2 GiB -- an image span
+        no Linux build reaches, and one `_MAX_RELATIVE_OFFSET` (256 MB) rejects
+        anyway. With the encoding, every non-percpu symbol is stored negative.
+
+        The earlier rule also demanded a small positive entry as proof that
+        percpu symbols were present. Measured on a purpose-built 6.1.128 pair
+        differing only in `CONFIG_KALLSYMS_ALL`: with `ALL=n` the table holds
+        text symbols only, so all 61,942 offsets are negative, no positive
+        entry exists to find, and every address was resolved with the wrong
+        formula -- `relative_base + (u32)offset` overflowed out of kernel VA
+        space, the whole table was rejected, and the absolute-u32 reader then
+        returned the raw i32 offsets as if they were 32-bit addresses
+        (`_stext = 0xffffff9f`). Presence of percpu symbols is a property of
+        `KALLSYMS_ALL`, not of the encoding, so it cannot gate the encoding.
+        """
+        return any(off < 0 for off in offsets[:_PERCPU_DETECT_SAMPLE])
 
     # ------------------------------------------------------------------
     # Address format detection helpers

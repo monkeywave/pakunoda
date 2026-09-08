@@ -334,19 +334,53 @@ class TestTheDeadlineReachesTheInnerLoops:
     ) -> None:
         """Through `_scan` -> `_scan_for_table` -> `_search_region` -> slow.
 
-        **Counts, not membership.** `_scan` calls `_scan_for_table` twice --
+        A zero dump reaches no candidate table, so `_scan` takes its
+        single-pass path and these are 16 windows and 15 prefixes seen once.
+        The two-call-site mutation trap this test used to carry moved to
+        `test_kallsyms_second_pass_also_forwards_the_deadline`, which forces
+        the second pass rather than relying on a dump that no longer triggers
+        it.
+        """
+        deadline = _CountingDeadline()
+        with MemoryDump(zero_dump) as dump:
+            KallsymsScanner().scan(dump, ARCH, CONFIG, deadline)
+        assert deadline.calls.count("kallsyms slow-path chunk scan") == 16
+        assert deadline.calls.count("kallsyms token-index prefix sweep") == 15
+        assert deadline.calls[0] == "scanner kallsyms startup"
+
+    def test_kallsyms_second_pass_also_forwards_the_deadline(
+        self, zero_dump: Path, small_windows: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The second `_scan_for_table` call site forwards its deadline too.
+
+        **Counts, not membership.** `_scan` can call `_scan_for_table` twice --
         once refusing to infer a base, once allowing it -- so dropping the
         ``deadline`` from either call still leaves the other forwarding it and
         an ``in deadline.calls`` assertion still passes. Measured, that trap is
         real: both mutants survived a membership-based version of this test.
-        16 windows and 15 prefixes, each doubled by the two passes.
+
+        The second pass is now taken only when the first reached a decode, so
+        the wrapper below reports one -- while still running the genuine
+        `_scan_for_table`, whose internal forwarding is what is under test.
+        Doubling both counts is the assertion.
         """
+        real = KallsymsScanner._scan_for_table
+
+        def force_second_pass(
+            self: KallsymsScanner, *args: object, **kwargs: object
+        ) -> list[ScanResult]:
+            out = real(self, *args, **kwargs)  # type: ignore[arg-type]
+            self._decode_attempts = 1
+            return out
+
+        monkeypatch.setattr(
+            KallsymsScanner, "_scan_for_table", force_second_pass
+        )
         deadline = _CountingDeadline()
         with MemoryDump(zero_dump) as dump:
             KallsymsScanner().scan(dump, ARCH, CONFIG, deadline)
         assert deadline.calls.count("kallsyms slow-path chunk scan") == 32
         assert deadline.calls.count("kallsyms token-index prefix sweep") == 30
-        assert deadline.calls[0] == "scanner kallsyms startup"
 
     def test_a_hinted_kallsyms_scan_reaches_the_phase_1_checkpoints(
         self, zero_dump: Path, small_windows: None
@@ -354,17 +388,18 @@ class TestTheDeadlineReachesTheInnerLoops:
         """Phase 1 runs only with hints, so an unhinted scan cannot pin it.
 
         Three radii around one hint, over one readable range, through
-        ``_search_region(fast_only=True)``: 3 x 15 prefix sweeps per pass, 90
-        for the two passes, plus phase 2's 30. Without a hint `all_hints` is
-        empty and the phase 1 loop body never executes at all -- which is why
-        dropping its ``deadline=`` survived until this test existed.
+        ``_search_region(fast_only=True)``: 3 x 15 prefix sweeps, plus phase
+        2's 15, in the one pass a zero dump now takes. Without a hint
+        `all_hints` is empty and the phase 1 loop body never executes at all
+        -- which is why dropping its ``deadline=`` survived until this test
+        existed.
         """
         deadline = _CountingDeadline()
         with MemoryDump(zero_dump) as dump:
             KallsymsScanner(banner_phys_hints=[0x4000]).scan(
                 dump, ARCH, CONFIG, deadline
             )
-        assert deadline.calls.count("kallsyms token-index prefix sweep") == 120
+        assert deadline.calls.count("kallsyms token-index prefix sweep") == 60
 
     def test_btf_scan_reaches_the_sweep_checkpoint(
         self, btf_magic_dump: Path

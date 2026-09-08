@@ -209,7 +209,7 @@ def normalise_arch(arch: str) -> str:
 def resolve_vol3_path(arch: str, override: Path | None = None) -> Path | None:
     """The ``vol.py`` to drive for *arch*, or None to fall back to ``vol``.
 
-    CLAUDE.md designates a different checkout per architecture, because the
+    We designate a different checkout per architecture, because the
     x86_64 one carries no AArch64 translation layer, so the default is derived
     from the dump. An override replaces both defaults: the published 31-plugin
     matrix was measured with a third checkout, and a number is only attributable

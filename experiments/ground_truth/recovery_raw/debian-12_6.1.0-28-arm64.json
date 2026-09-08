@@ -1,0 +1,209 @@
+{
+ "image_id": "debian-12_6.1.0-28-arm64",
+ "banner_release": "6.1.0-44-cloud-arm64",
+ "dump_path": "experiments/dumps/acquired/debian-12_6.1.0-28-arm64.lime",
+ "wall_seconds": 40.862,
+ "pipeline_success": true,
+ "kernel_version": "6.1.0-44-cloud-arm64",
+ "architecture": "aarch64",
+ "btf_present": true,
+ "recovery_ran": true,
+ "precondition": "met",
+ "init_task_anchor": {
+  "va": 18446603336380681344,
+  "phys": 7873072256,
+  "va_to_pa_delta": 18446603328507871232
+ },
+ "package_source": "frozen-snapshot",
+ "ground_truth_kind": "paired_isf",
+ "errors": [],
+ "base_disagreements": [],
+ "kallsyms_oracle_count": 1,
+ "cells": {
+  "init_cred": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336380779032
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336380779032,
+    "truth": [
+     18446603336380779032
+    ]
+   }
+  },
+  "init_files": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336381548736
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336381548736,
+    "truth": [
+     18446603336381548736
+    ]
+   }
+  },
+  "init_fs": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336381579848
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336381579848,
+    "truth": [
+     18446603336381579848
+    ]
+   }
+  },
+  "init_mm": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336381482056
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336381482056,
+    "truth": [
+     18446603336381482056
+    ]
+   }
+  },
+  "init_net": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336383214848
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336383214848,
+    "truth": [
+     18446603336383214848
+    ]
+   }
+  },
+  "init_nsproxy": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336380778544
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336380778544,
+    "truth": [
+     18446603336380778544
+    ]
+   }
+  },
+  "init_pid_ns": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336380776976
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336380776976,
+    "truth": [
+     18446603336380776976
+    ]
+   }
+  },
+  "init_user_ns": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336380751536
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336380751536,
+    "truth": [
+     18446603336380751536
+    ]
+   }
+  },
+  "module_kset": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336382716248
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336382716248,
+    "truth": [
+     18446603336382716248
+    ]
+   }
+  },
+  "modules": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336381285904
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336381285904,
+    "truth": [
+     18446603336381285904
+    ]
+   }
+  },
+  "net_namespace_list": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336382251064
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336382251064,
+    "truth": [
+     18446603336382251064
+    ]
+   }
+  },
+  "socket_file_ops": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336369053568
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336369053568,
+    "truth": [
+     18446603336369053568
+    ]
+   }
+  },
+  "sockfs_dentry_operations": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446603336369054336
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336369054336,
+    "truth": [
+     18446603336369054336
+    ]
+   }
+  },
+  "swapper_pg_dir": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446603336375836672,
+    "truth": [
+     18446603336375836672
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446603336375836672,
+    "truth": [
+     18446603336375836672
+    ]
+   }
+  }
+ }
+}

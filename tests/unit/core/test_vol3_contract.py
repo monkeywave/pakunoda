@@ -520,7 +520,7 @@ class TestPluginContracts:
         assert entries(VOL_STOCK_DEVELOP) == [True]
 
     def test_the_default_build_is_the_x86_64_evaluation_checkout(self) -> None:
-        """`CLAUDE.md` validates x86_64 against 2.28.2, so that is the default."""
+        """We validate x86_64 against 2.28.2, so that is the default."""
         assert DEFAULT_VOL_BUILD == VOL_STOCK_DEVELOP
         gate = PLUGIN_CONTRACTS["volatility3.LinuxKernelIntermedSymbols"]
         assert gate.types_for() == gate.types_for(VOL_STOCK_DEVELOP)

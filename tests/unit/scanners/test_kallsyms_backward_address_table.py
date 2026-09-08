@@ -365,3 +365,94 @@ class TestBackwardTableRebaseLoop:
         )
         # Resolved against the *first* offset (0x1000), not the base itself.
         assert resolved[0] == self.ACCEPTED_CANDIDATE + offsets[0]
+
+
+class TestBackwardTableAllNegativeAbsolutePercpu:
+    """`CONFIG_KALLSYMS_ALL=n`: an ABSOLUTE_PERCPU table with no positive entry.
+
+    Measured on a purpose-built pair of 6.1.128 x86_64 kernels built from one
+    source tree and differing in exactly one config line, `KALLSYMS_ALL`
+    (`experiments/dumps/acquired/ubuntu-22.04_6.1.128-pakunoda-kallsyms{all,n}.lime`).
+    Both set `CONFIG_KALLSYMS_BASE_RELATIVE=y` and `CONFIG_ABSOLUTE_PERCPU=y`,
+    so both store the signed encoding -- but percpu symbols are *data*
+    symbols, so `ALL=n` drops every one of them and all 61,942 offsets come
+    out negative.
+
+    The old detector demanded a small positive entry as proof of the
+    encoding, so on that image it fell through to `relative_base +
+    (u32)offset`, which overflows out of kernel VA space; the whole table was
+    then rejected and the absolute-u32 reader returned the raw i32 offsets as
+    32-bit addresses (`_stext = 0xffffff9f`, and 61,180 symbols dropped as
+    "not a kernel virtual address"). This pins the decode that image
+    actually requires: every entry negative, resolved as
+    `relative_base - 1 - offset`.
+    """
+
+    RELATIVE_BASE = 0xFFFF_FFFF_B740_0000
+    NUM_SYMS = 64
+
+    def _build_table(self) -> tuple[bytes, int, list[int]]:
+        # Shaped like the real table: the first entries sit at the base
+        # itself (offset -1) and the rest descend monotonically.
+        offsets = [-1, -1, -1] + [
+            -97 - i * 0x40 for i in range(self.NUM_SYMS - 3)
+        ]
+        buf, num_syms_offset = _pack_table(offsets, "i", 4, pad_len=64)
+        # `_pack_table` writes num_syms directly after the offsets; the real
+        # layout has `kallsyms_relative_base` in between.
+        head = buf[:num_syms_offset]
+        tail = buf[num_syms_offset:]
+        buf = head + struct.pack("<Q", self.RELATIVE_BASE) + tail
+        return buf, num_syms_offset + 8, offsets
+
+    def test_all_negative_offsets_still_decode_as_absolute_percpu(self) -> None:
+        buf, num_syms_offset, offsets = self._build_table()
+        scanner = KallsymsScanner()
+
+        reading = scanner._read_address_table(
+            buf, num_syms_offset, self.NUM_SYMS, X86_64Arch(), data_phys=0,
+        )
+
+        assert reading is not None
+        resolved, base = reading
+        assert base.value == self.RELATIVE_BASE
+        assert base.strategy == "backward_stored_relative_base"
+        assert resolved[0] == self.RELATIVE_BASE
+        assert resolved[3] == self.RELATIVE_BASE + 96
+        assert resolved == [
+            self.RELATIVE_BASE - 1 - off for off in offsets
+        ]
+        # The pre-fix failure mode: raw i32 offsets read back as u32.
+        assert resolved[3] != 0xFFFF_FF9F
+
+    def test_detector_reports_absolute_percpu_without_any_positive_entry(
+        self,
+    ) -> None:
+        _, _, offsets = self._build_table()
+
+        assert KallsymsScanner._uses_absolute_percpu(offsets)
+
+
+class TestUsesAbsolutePercpuDetector:
+    """The encoding test itself: one negative entry decides it."""
+
+    def test_all_unsigned_offsets_are_not_absolute_percpu(self) -> None:
+        assert not KallsymsScanner._uses_absolute_percpu(
+            [0x1000 + i * 0x40 for i in range(600)]
+        )
+
+    def test_mixed_signs_are_absolute_percpu(self) -> None:
+        assert KallsymsScanner._uses_absolute_percpu([0x100, 0x200, -0x1000])
+
+    def test_empty_offsets_are_not_absolute_percpu(self) -> None:
+        assert not KallsymsScanner._uses_absolute_percpu([])
+
+    def test_only_the_head_window_is_inspected(self) -> None:
+        """A negative entry past the sample window does not flip the verdict.
+
+        The window exists so the check stays O(1) on a 100k-entry table; a
+        real ABSOLUTE_PERCPU table is negative well inside it.
+        """
+        offsets = [0x1000] * 600 + [-1]
+
+        assert not KallsymsScanner._uses_absolute_percpu(offsets)

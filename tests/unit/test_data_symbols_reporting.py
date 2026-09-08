@@ -36,12 +36,17 @@ from pakunoda.data_symbols import (
     SWAPPER_PG_DIR_DECLINED_WARNING,
     SYNTHESIZABLE_SYMBOLS,
     UNEXPLAINED_ABSENCE_WARNING,
+    _INIT_MM_SCAN_RADIUS,
     _RefusalReporter,
     _scan_for_init_mm,
     synthesize_data_symbols,
 )
 from pakunoda.init_task import InitTaskResult
-from pakunoda.recovery.fingerprints import TABLE_SIGNATURES
+from pakunoda.recovery.fingerprints import (
+    ARRAY_SIGNATURE_SYMBOLS,
+    TABLE_SIGNATURES,
+)
+from pakunoda.recovery.hardware_anchors import HARDWARE_ANCHOR_SYMBOLS
 
 # The stub and BTF builder already exist for the pointer-following tests;
 # reuse them rather than laying out a second synthetic address space.
@@ -130,19 +135,33 @@ class TestSynthesizableSymbols:
         assert "init_pid_ns" in SYNTHESIZABLE_SYMBOLS
         assert "init_pid_ns" in VOL3_REQUIRED_SYMBOLS
 
-    def test_the_set_is_exactly_these_fourteen(self) -> None:
+    def test_the_set_is_exactly_these_seventeen(self) -> None:
         """The paper prints this number, and nothing else pins it.
 
         Every other assertion here is a set *relation*, so the cardinality is
         free to drift: it was eight at `d096a86` (2026-08-10), nine four days
-        later when `module_kset` landed, and fourteen once the namespace and
+        later when `module_kset` landed, fourteen once the namespace and
         credential family was wired -- `init_nsproxy`, `init_fs`, `init_cred`,
-        `init_pid_ns` and `init_user_ns`. One more `TableSignature` is all it
-        takes to move it again, and that would silently falsify a published
-        figure. Changing this test is therefore a deliberate act that comes with
-        a paper edit.
+        `init_pid_ns` and `init_user_ns` -- and seventeen with the three names
+        below. One more `TableSignature` is all it takes to move it again, and
+        that would silently falsify a published figure. Changing this test is
+        therefore a deliberate act that comes with a paper edit.
+
+        The three that took it from fourteen to seventeen are each a different
+        kind of evidence, which is why they landed together:
+
+        * ``idt_table`` comes from CPU-mandated geometry alone -- no symbol
+          table, no BTF -- and is the only name here recoverable under
+          ``CONFIG_KALLSYMS=n`` *and* ``CONFIG_DEBUG_INFO_BTF=n``. It is also
+          the only one of the three in `VOL3_REQUIRED_SYMBOLS`.
+        * ``iomem_resource`` is corroborated: a ``.data`` scan for the root of
+          the I/O memory tree, checked against the symbol table's exported
+          value.
+        * ``sys_call_table`` comes from `ARRAY_SIGNATURE_SYMBOLS`, unioned in
+          rather than listed, exactly as the `TABLE_SIGNATURES` half is.
         """
         assert {
+            "idt_table",
             "init_cred",
             "init_files",
             "init_fs",
@@ -151,13 +170,37 @@ class TestSynthesizableSymbols:
             "init_nsproxy",
             "init_pid_ns",
             "init_user_ns",
+            "iomem_resource",
             "module_kset",
             "modules",
             "net_namespace_list",
             "socket_file_ops",
             "sockfs_dentry_operations",
             "swapper_pg_dir",
+            "sys_call_table",
         } == SYNTHESIZABLE_SYMBOLS
+
+    @pytest.mark.parametrize("symbol", sorted(ARRAY_SIGNATURE_SYMBOLS))
+    def test_every_array_signature_is_advertised(self, symbol: str) -> None:
+        """The array half is unioned in, so adding a row cannot miss the caller.
+
+        The sibling of `test_every_table_signature_is_advertised`, and it pins
+        the same defect one module over: `recover_array_symbols` shipped fully
+        tested but unwired, so `sys_call_table` was recoverable and never
+        recovered. Deriving the names rather than restating them is what makes
+        a future ``ArraySignature`` reach `pipeline.py` on its own.
+        """
+        assert symbol in SYNTHESIZABLE_SYMBOLS
+
+    @pytest.mark.parametrize("symbol", sorted(HARDWARE_ANCHOR_SYMBOLS))
+    def test_every_hardware_anchor_table_is_advertised(self, symbol: str) -> None:
+        """Same derivation rule for the tables that are themselves symbols.
+
+        `HARDWARE_ANCHOR_SYMBOLS` comes from the strategy registry, so an
+        architecture whose ``table_symbol`` is None -- aarch64's vector table --
+        contributes nothing and needs no conditional here.
+        """
+        assert symbol in SYNTHESIZABLE_SYMBOLS
 
 
 class TestRefusalReporter:
@@ -520,15 +563,15 @@ class TestScanForInitMmRefusalSink:
     PGD_OFF = _MM_PGD_OFF
     MM_COUNT_OFF = 80
     MM_USERS_OFF = 84
-    #: 32 MiB in, so a buffer sized `INIT_TASK_PHYS + a few MB` comfortably
-    #: contains the +/-4 MB window the scan reads.
+    #: 32 MiB in, so a buffer sized `INIT_TASK_PHYS + _INIT_MM_SCAN_RADIUS`
+    #: plus headroom comfortably contains the window the scan reads.
     INIT_TASK_PHYS = 0x0200_0000
 
     def test_unreadable_window_appends_its_own_cause(self) -> None:
         """`dump.read` raising is a cause distinct from every other path."""
         dump = _StubDump(data=b"\x00" * 0x100)  # far smaller than the scan window
         sink: list[str] = []
-        scan_radius = 4 * 1024 * 1024
+        scan_radius = _INIT_MM_SCAN_RADIUS
         max_field = self.PGD_OFF + self.ARCH.pointer_size
         scan_start = max(0, self.INIT_TASK_PHYS - scan_radius)
         need = 2 * scan_radius + max_field
@@ -569,7 +612,7 @@ class TestScanForInitMmRefusalSink:
 
     def test_not_confirmed_appends_its_own_cause(self) -> None:
         """A candidate exists, but does not carry the expected pgd."""
-        size = self.INIT_TASK_PHYS + 5 * 1024 * 1024
+        size = self.INIT_TASK_PHYS + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(size)
         decoy_phys = self.INIT_TASK_PHYS + 0x1_0000
         decoy_pgd = 0xFFFF_FFFF_8100_0000
@@ -595,10 +638,10 @@ class TestScanForInitMmRefusalSink:
 
     def test_no_candidate_appends_its_own_cause(self) -> None:
         """No slot in the window passes the structural filters at all."""
-        size = self.INIT_TASK_PHYS + 5 * 1024 * 1024
+        size = self.INIT_TASK_PHYS + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         dump = _StubDump(data=b"\x00" * size)  # no mm_struct anywhere in the window
         sink: list[str] = []
-        scan_size = 2 * 4 * 1024 * 1024
+        scan_size = 2 * _INIT_MM_SCAN_RADIUS
 
         found = _scan_for_init_mm(
             dump, self.ARCH, self.INIT_TASK_PHYS, self.PGD_OFF,
@@ -651,7 +694,7 @@ class TestSwapperPgDirAndInitMmDeclineWording:
         shape, covered separately from
         `TestWithdrawalSurvivesAlongsideTheNewDecline` below.
         """
-        size = self.INIT_TASK_PHYS + 8 * 1024 * 1024
+        size = self.INIT_TASK_PHYS + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(size)
         decoy_phys = self.INIT_TASK_PHYS + 0x1_0000
         struct.pack_into("<Q", buf, decoy_phys + _MM_PGD_OFF, self.DECOY_PGD)
@@ -730,7 +773,7 @@ class TestWithdrawalSurvivesAlongsideTheNewDecline:
         # at the read itself, before any translation is attempted.
         active_mm_va = 0xFFFF_D000_0000_0000
 
-        size = init_task_phys + 8 * 1024 * 1024
+        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(size)
         struct.pack_into("<Q", buf, init_task_phys + _TASK_ACTIVE_MM_OFF, active_mm_va)
         # Deliberately nothing else in the window: the .data scan must find no
@@ -746,7 +789,7 @@ class TestWithdrawalSurvivesAlongsideTheNewDecline:
             refusal_sink=refusals,
         )
 
-        scan_size = 2 * 4 * 1024 * 1024
+        scan_size = 2 * _INIT_MM_SCAN_RADIUS
         scan_cause = INIT_MM_SCAN_NO_CANDIDATE_WARNING.format(scan_size)
 
         assert "init_mm" not in syms
@@ -785,7 +828,7 @@ class TestUnconfirmedCandidateIsNotPublished:
 
     def _synthesize(self) -> tuple[dict[str, int], dict[str, str]]:
         """No vmcoreinfo at all, so `expected_pgd_va` is None."""
-        size = self.INIT_TASK_PHYS + 8 * 1024 * 1024
+        size = self.INIT_TASK_PHYS + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(size)
         decoy_phys = self.INIT_TASK_PHYS + self.DECOY_OFFSET
         struct.pack_into("<Q", buf, decoy_phys + _MM_PGD_OFF, self.DECOY_PGD)
@@ -869,7 +912,7 @@ class TestConfirmedCandidateIsPublished:
     DECOY_PGD = 0xFFFF_FFFF_8100_0000
 
     def _synthesize(self) -> tuple[dict[str, int], dict[str, str]]:
-        size = self.INIT_TASK_PHYS + 8 * 1024 * 1024
+        size = self.INIT_TASK_PHYS + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(size)
         # The decoy is nearer, so distance alone would pick the wrong one.
         # Only the oracle separates them, which is the point.
@@ -924,7 +967,7 @@ class TestUnconfirmedCandidateStillReachesTheWalker:
 
     def test_the_unconfirmed_pgd_is_offered_as_a_hinted_anchor(self) -> None:
         cls = TestUnconfirmedCandidateIsNotPublished
-        size = cls.INIT_TASK_PHYS + 8 * 1024 * 1024
+        size = cls.INIT_TASK_PHYS + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(size)
         struct.pack_into(
             "<Q", buf,

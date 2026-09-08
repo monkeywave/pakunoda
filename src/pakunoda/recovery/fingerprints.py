@@ -18,6 +18,14 @@ The signatures are data.  A member's *name* is the definition; its address
 comes from the dump, and a member whose symbol this kernel does not export
 drops out of the signature rather than failing it, which is what makes one
 table entry span the kernel versions that added and removed members.
+
+Two shapes of table are described here and they differ only in where a slot's
+offset comes from.  A `TableSignature` is a struct, so BTF assigns the offsets
+and a kernel without BTF cannot be searched.  An `ArraySignature` is a bare
+pointer array indexed by a published ABI number -- ``sys_call_table`` is the
+one that matters -- so the offset is arithmetic and no BTF is required at all.
+Everything downstream of resolving a slot is shared between them, uniqueness
+included.
 """
 
 from __future__ import annotations
@@ -124,6 +132,44 @@ FINGERPRINT_AMBIGUOUS_WARNING = (
 )
 
 
+#: Recorded when no architecture's entry list applies to this kernel.
+#:
+#: The array signatures are per-ABI, and which one applies is decided by which
+#: entries resolve rather than by asking the architecture: an aarch64 kernel
+#: exports no ``__x64_sys_*`` and an x86_64 kernel exports no
+#: ``__arm64_sys_*``, so the wrong row starves itself. Nothing resolving means
+#: the kernel exports too few syscall handlers by name to fingerprint with --
+#: a genuinely stripped symbol table, not a wrong guess about the ABI.
+FINGERPRINT_NO_ABI_WARNING = (
+    "'{}' was not looked for: none of the {} known syscall-number layouts "
+    "resolved enough entries to search on. The best of them matched {} "
+    "exported handler names, under the {} required. The kernel's symbol table "
+    "names too few system calls to identify the array by its contents."
+)
+
+#: Recorded when the array's entries were searched for and nothing carried them.
+FINGERPRINT_ARRAY_NO_MATCH_WARNING = (
+    "'{}' was withheld, not merely absent: the {} resolved entries were "
+    f"searched for across the {_SPAN_MIB} MiB past '_etext' and no candidate "
+    "array carried at least {} of them at their ABI indices. Emitting the best "
+    "partial match would put an unverified address under a well-known "
+    "symbol's name."
+)
+
+#: Recorded when more than one candidate array cleared the threshold.
+#:
+#: Same rule as the struct tables and for the same reason. Here the second half
+#: of the evidence is doing unusually heavy lifting: a syscall handler's address
+#: also appears in the ftrace metadata the kernel keeps beside the table, so a
+#: single agreeing slot is common and only agreement at the *ABI's* offsets,
+#: found exactly once, identifies the array.
+FINGERPRINT_ARRAY_AMBIGUOUS_WARNING = (
+    "'{}' was withheld, not merely absent: {} distinct candidates in the "
+    "window each carried at least {} entries at their ABI indices, anchored "
+    "on '{}'. A signature that matches twice has not identified anything."
+)
+
+
 #: A `MemberSignature.symbols` of this value requires the slot to be NULL.
 #:
 #: Emptiness is the natural spelling: a member the table leaves unset points at
@@ -171,6 +217,57 @@ class TableSignature:
         """
         if any(m.is_anchor and not m.symbols for m in self.members):
             raise ValueError(f"{self.symbol}: a NULL member cannot be an anchor")
+
+
+@dataclass(frozen=True)
+class EntrySignature:
+    """One slot of a pointer array, named by its ABI index and its contents.
+
+    *index* is a published system-call number, which is what makes this usable
+    where a struct member name would be: the number is frozen by the kernel's
+    userspace ABI -- every compiled binary encodes it -- so it is as much a
+    stable name for the slot as ``read_iter`` is for a `file_operations` field.
+
+    *symbols* holds the acceptable names in preference order, which absorbs the
+    4.17 change that wrapped every handler: the table holds ``__x64_sys_read``
+    on kernels that have the wrapper and bare ``sys_read`` on those that do not.
+    """
+
+    index: int
+    symbols: tuple[str, ...]
+    is_anchor: bool = False
+
+
+@dataclass(frozen=True)
+class ArraySignature:
+    """A statically allocated pointer array, defined by what its indices hold.
+
+    The array's *length* is deliberately not modelled. Volatility derives the
+    system-call table's size itself, and ``dwarf2json`` emits the symbol with
+    an array type of ``count`` zero, so a length recovered here would be
+    ignored downstream and could only ever be wrong. What is recovered is the
+    base address, exactly as for a struct table.
+    """
+
+    symbol: str
+    entries: tuple[EntrySignature, ...]
+    min_agreeing: int = 8
+
+    def __post_init__(self) -> None:
+        """Reject a signature that cannot be searched for or would be trusted wrongly.
+
+        An entry naming nothing is the array's version of anchoring on NULL: an
+        unimplemented system call holds ``sys_ni_syscall``, a value some
+        hundred slots of the real table share, so a slot with no name attached
+        corroborates nothing and must not be spelled at all. A negative index
+        would read behind the base and score a table that is not there.
+        """
+        if not any(entry.is_anchor for entry in self.entries):
+            raise ValueError(f"{self.symbol}: no anchor to search on")
+        if any(not entry.symbols for entry in self.entries):
+            raise ValueError(f"{self.symbol}: an entry must name what it holds")
+        if any(entry.index < 0 for entry in self.entries):
+            raise ValueError(f"{self.symbol}: an entry index cannot be negative")
 
 
 @dataclass(frozen=True)
@@ -282,9 +379,114 @@ SOCKFS_DENTRY_OPERATIONS = TableSignature(
 #: of small integers, or one in a region the kernel image does not map linearly
 #: -- needs `_search_window` or `_count_agreeing` widened, not a new row. Stated
 #: because the alternative is discovering it after committing to the shape.
+#: A target that is an *array* rather than a struct is the one case that got a
+#: second shape instead: see `ARRAY_SIGNATURES`.
 TABLE_SIGNATURES: tuple[TableSignature, ...] = (
     SOCKET_FILE_OPS,
     SOCKFS_DENTRY_OPERATIONS,
+)
+
+
+def _syscall(
+    prefix: str, index: int, name: str, *, is_anchor: bool = False,
+) -> EntrySignature:
+    """Name the handler at ABI *index*, in both the wrapped and bare spellings.
+
+    4.17 renamed every handler from ``sys_read`` to ``__x64_sys_read`` when the
+    pt_regs wrappers landed, and aarch64 spells the same wrapper
+    ``__arm64_sys_read``. Writing both keeps one row spanning that boundary.
+    """
+    return EntrySignature(
+        index=index,
+        symbols=(f"{prefix}{name}", f"sys_{name}"),
+        is_anchor=is_anchor,
+    )
+
+
+#: ``sys_call_table`` as x86_64 numbers it, from ``arch/x86/entry/syscalls``.
+#:
+#: ``linux.check_syscall`` requires this symbol and nothing substitutes for it,
+#: and it is absent from every ``CONFIG_KALLSYMS_ALL=n`` kernel while the
+#: handlers it points at are all present -- the same asymmetry the struct
+#: tables exploit, over an array instead.
+#:
+#: The numbers are not a heuristic and cannot drift. A system-call number is
+#: burned into every binary ever compiled against the ABI, so ``read`` is 0 on
+#: x86_64 permanently, in the way ``read_iter`` is permanently the name of a
+#: `file_operations` member. Measured on ``linux-6.14.0-37-generic``: 467 of
+#: the array's 468 slots hold an exported ``__x64_sys_*`` address, and indices
+#: 0 through 3 read ``read``, ``write``, ``open``, ``close``.
+#:
+#: Twelve entries are declared and eight are required. Not all twelve because
+#: the set drifts at the edges -- a kernel built without a syscall does not
+#: export its handler -- and eight known addresses landing on eight exact ABI
+#: offsets is already far past what an unrelated array reproduces. The four
+#: anchors are the lowest-numbered calls, present since Linux had numbers.
+#:
+#: 6.9 added ``x64_sys_call``, a switch-based dispatch path, and did not retire
+#: the array: it is still emitted and still the fallback. Verified against the
+#: 6.14 image above and against 6.8 and 6.11 profiles, all of which carry both.
+SYS_CALL_TABLE_X86_64 = ArraySignature(
+    symbol="sys_call_table",
+    entries=(
+        _syscall("__x64_sys_", 0, "read", is_anchor=True),
+        _syscall("__x64_sys_", 1, "write", is_anchor=True),
+        _syscall("__x64_sys_", 2, "open", is_anchor=True),
+        _syscall("__x64_sys_", 3, "close", is_anchor=True),
+        _syscall("__x64_sys_", 4, "newstat"),
+        _syscall("__x64_sys_", 9, "mmap"),
+        _syscall("__x64_sys_", 10, "mprotect"),
+        _syscall("__x64_sys_", 11, "munmap"),
+        _syscall("__x64_sys_", 39, "getpid"),
+        _syscall("__x64_sys_", 57, "fork"),
+        _syscall("__x64_sys_", 60, "exit"),
+        _syscall("__x64_sys_", 62, "kill"),
+    ),
+)
+
+#: ``sys_call_table`` as aarch64 numbers it, from ``asm-generic/unistd.h``.
+#:
+#: A different row rather than a parameter on the first, because the numbering
+#: is the signature: aarch64 took the generic table, where ``read`` is 63 and
+#: there is no ``fork`` at all, and no arithmetic maps one layout onto the
+#: other. ``clone`` and ``openat`` stand in for the calls the generic ABI
+#: dropped.
+SYS_CALL_TABLE_AARCH64 = ArraySignature(
+    symbol="sys_call_table",
+    entries=(
+        _syscall("__arm64_sys_", 56, "openat", is_anchor=True),
+        _syscall("__arm64_sys_", 57, "close", is_anchor=True),
+        _syscall("__arm64_sys_", 62, "lseek"),
+        _syscall("__arm64_sys_", 63, "read", is_anchor=True),
+        _syscall("__arm64_sys_", 64, "write", is_anchor=True),
+        _syscall("__arm64_sys_", 93, "exit"),
+        _syscall("__arm64_sys_", 129, "kill"),
+        _syscall("__arm64_sys_", 172, "getpid"),
+        _syscall("__arm64_sys_", 215, "munmap"),
+        _syscall("__arm64_sys_", 220, "clone"),
+        _syscall("__arm64_sys_", 222, "mmap"),
+        _syscall("__arm64_sys_", 226, "mprotect"),
+    ),
+)
+
+#: The pointer arrays this module knows how to recover.
+#:
+#: Rows sharing a ``symbol`` are competing ABI layouts for one array, not two
+#: targets: `recover_array_symbols` searches every row that resolves and
+#: requires the whole group to agree on one base, so adding an architecture is
+#: adding a row and never a branch.
+ARRAY_SIGNATURES: tuple[ArraySignature, ...] = (
+    SYS_CALL_TABLE_X86_64,
+    SYS_CALL_TABLE_AARCH64,
+)
+
+#: The symbol names `recover_array_symbols` can supply, for the caller that
+#: unions them into the set of symbols worth reporting as absent.
+#:
+#: Exported as a set rather than derived at each use site because the rows are
+#: many-to-one onto names, and a caller counting rows would over-report.
+ARRAY_SIGNATURE_SYMBOLS: frozenset[str] = frozenset(
+    signature.symbol for signature in ARRAY_SIGNATURES
 )
 
 
@@ -333,6 +535,155 @@ def recover_table_symbols(
     return recovered, refusals
 
 
+def recover_array_symbols(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    *,
+    symbols: Mapping[str, int],
+    kaslr_shift: int,
+    va_to_phys: Callable[[int], int | None],
+    signatures: Sequence[ArraySignature] = ARRAY_SIGNATURES,
+) -> tuple[dict[str, int], dict[str, str]]:
+    """Recover each pointer array's base address from the dump's own bytes.
+
+    The counterpart of `recover_table_symbols` for arrays, and it takes no BTF:
+    an ABI index times the pointer size is the offset, so this runs unchanged
+    on a kernel that carries no type information at all. That is the point --
+    the kernels missing ``sys_call_table`` from their symbol table are largely
+    the same pre-BTF kernels a struct fingerprint cannot help.
+
+    *symbols* are de-shifted link-frame addresses and the returned addresses are
+    runtime VAs, matching `recover_table_symbols` exactly so one caller can
+    de-shift both results once.
+
+    Returns the recovered addresses and, keyed by the same symbol names, the
+    reason each absent one was refused. A symbol never appears in both.
+    """
+    names = tuple(dict.fromkeys(signature.symbol for signature in signatures))
+    window = _search_window(symbols, arch, kaslr_shift, va_to_phys)
+    if window is None:
+        return {}, {name: FINGERPRINT_NO_WINDOW_WARNING.format(name) for name in names}
+
+    recovered: dict[str, int] = {}
+    refusals: dict[str, str] = {}
+    for name in names:
+        rows = tuple(sig for sig in signatures if sig.symbol == name)
+        found, refusal = _match_array_group(
+            name, rows, dump, arch, symbols, kaslr_shift, window, va_to_phys,
+        )
+        if found is None:
+            refusals[name] = refusal
+        else:
+            recovered[name] = found
+    return recovered, refusals
+
+
+def _match_array_group(
+    name: str,
+    rows: tuple[ArraySignature, ...],
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    kaslr_shift: int,
+    window: _Window,
+    va_to_phys: Callable[[int], int | None],
+) -> tuple[int | None, str]:
+    """Return the array's runtime VA, or None and the reason it was refused.
+
+    Every row that resolves is searched and the *group* must agree on a single
+    base. Applicability is therefore decided by evidence rather than by asking
+    the architecture, which matters on a pre-4.17 kernel: there the handlers are
+    spelled bare ``sys_read`` and both ABI rows resolve, so a rule that picked
+    a row by counting resolved entries would pick by coin toss. The wrong
+    layout instead looks for ``read`` at an index holding something else, finds
+    nothing, and contributes no candidate.
+    """
+    resolved = tuple(
+        (row, _resolve_entries(row, symbols, arch, kaslr_shift)) for row in rows
+    )
+    searchable = tuple(
+        (row, slots) for row, slots in resolved
+        if len(slots) >= row.min_agreeing and any(slot.is_anchor for slot in slots)
+    )
+    if not searchable:
+        return None, FINGERPRINT_NO_ABI_WARNING.format(
+            name,
+            len(rows),
+            max((len(slots) for _, slots in resolved), default=0),
+            min((row.min_agreeing for row in rows), default=0),
+        )
+
+    bases, anchor_name = _candidates_across_rows(
+        searchable, dump, arch, window, va_to_phys,
+    )
+    threshold = min(row.min_agreeing for row, _ in searchable)
+    if len(bases) == 1:
+        base = next(iter(bases))
+        logger.debug(
+            "%s fingerprinted at runtime VA %#x via '%s'", name, base, anchor_name,
+        )
+        return base, ""
+    if bases:
+        return None, FINGERPRINT_ARRAY_AMBIGUOUS_WARNING.format(
+            name, len(bases), threshold, anchor_name,
+        )
+    return None, FINGERPRINT_ARRAY_NO_MATCH_WARNING.format(
+        name, max(len(slots) for _, slots in searchable), threshold,
+    )
+
+
+def _candidates_across_rows(
+    searchable: tuple[tuple[ArraySignature, tuple[_Slot, ...]], ...],
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    window: _Window,
+    va_to_phys: Callable[[int], int | None],
+) -> tuple[set[int], str]:
+    """Return every base any row accepted, and the anchor that first found one.
+
+    A set, because two rows accepting the same base is agreement rather than
+    ambiguity: the caller counts distinct addresses, so a layout that happens
+    to corroborate another cannot inflate the count and force an abstention.
+    """
+    bases: set[int] = set()
+    anchor_name = ""
+    for row, slots in searchable:
+        passing, hit_anchor = _passing_candidates(
+            slots, row.min_agreeing, dump, arch, window, va_to_phys,
+        )
+        bases.update(passing)
+        anchor_name = anchor_name or hit_anchor
+    return bases, anchor_name
+
+
+def _resolve_entries(
+    sig: ArraySignature,
+    symbols: Mapping[str, int],
+    arch: ArchDefinition,
+    kaslr_shift: int,
+) -> tuple[_Slot, ...]:
+    """Resolve each entry to an array offset and the address it must hold.
+
+    Where `_resolve_slots` asks BTF for the offset, this multiplies: an array's
+    element size is the pointer width and its index is the ABI's. An entry
+    whose handler this kernel does not export drops out on the same rule that
+    drops a struct member, which is what lets one row span the versions that
+    added and removed system calls.
+    """
+    slots = []
+    for entry in sig.entries:
+        expected = _expected_value(entry.symbols, symbols, arch, kaslr_shift)
+        if expected is None:
+            continue
+        slots.append(_Slot(
+            member=f"index {entry.index}",
+            offset=entry.index * arch.pointer_size,
+            expected_va=expected,
+            is_anchor=entry.is_anchor,
+        ))
+    return tuple(slots)
+
+
 def _match_signature(
     sig: TableSignature,
     slots: tuple[_Slot, ...],
@@ -349,25 +700,49 @@ def _match_signature(
             sig.min_agreeing, sig.struct_type,
         )
 
-    for anchor in anchors:
-        hits = _anchor_hits(dump, arch, window, anchor)
-        passing = [
-            base for base in hits
-            if _count_agreeing(dump, arch, slots, base, va_to_phys) >= sig.min_agreeing
-        ]
-        if len(passing) == 1:
-            logger.debug(
-                "%s fingerprinted at runtime VA %#x via '%s'",
-                sig.symbol, passing[0], anchor.member,
-            )
-            return passing[0], ""
-        if passing:
-            return None, FINGERPRINT_AMBIGUOUS_WARNING.format(
-                sig.symbol, len(passing), sig.min_agreeing, anchor.member,
-            )
+    passing, anchor_name = _passing_candidates(
+        slots, sig.min_agreeing, dump, arch, window, va_to_phys,
+    )
+    if len(passing) == 1:
+        logger.debug(
+            "%s fingerprinted at runtime VA %#x via '%s'",
+            sig.symbol, passing[0], anchor_name,
+        )
+        return passing[0], ""
+    if passing:
+        return None, FINGERPRINT_AMBIGUOUS_WARNING.format(
+            sig.symbol, len(passing), sig.min_agreeing, anchor_name,
+        )
     return None, FINGERPRINT_NO_MATCH_WARNING.format(
         sig.symbol, len(slots), sig.min_agreeing,
     )
+
+
+def _passing_candidates(
+    slots: tuple[_Slot, ...],
+    min_agreeing: int,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    window: _Window,
+    va_to_phys: Callable[[int], int | None],
+) -> tuple[list[int], str]:
+    """Return the bases the first productive anchor accepted, and its name.
+
+    Stops at the first anchor that accepts anything rather than merging every
+    anchor's verdict. The anchors are alternative ways of locating one table,
+    so a later anchor can only re-find what an earlier one already accepted,
+    while an anchor that finds nothing is evidence about that anchor's address
+    being rarer or commoner than assumed -- not about the table.
+    """
+    for anchor in (slot for slot in slots if slot.is_anchor):
+        hits = _anchor_hits(dump, arch, window, anchor)
+        passing = [
+            base for base in hits
+            if _count_agreeing(dump, arch, slots, base, va_to_phys) >= min_agreeing
+        ]
+        if passing:
+            return passing, anchor.member
+    return [], ""
 
 
 def _resolve_slots(
@@ -387,7 +762,7 @@ def _resolve_slots(
     slots: list[_Slot] = []
     for member in sig.members:
         offset = btf_member_offset(btf_table, sig.struct_type, member.member)
-        expected = _expected_value(member, symbols, arch, kaslr_shift)
+        expected = _expected_value(member.symbols, symbols, arch, kaslr_shift)
         if offset is None or expected is None:
             continue
         slots.append(_Slot(
@@ -400,20 +775,24 @@ def _resolve_slots(
 
 
 def _expected_value(
-    member: MemberSignature,
+    names: tuple[str, ...],
     symbols: Mapping[str, int],
     arch: ArchDefinition,
     kaslr_shift: int,
 ) -> int | None:
-    """Return what *member* must contain at runtime, or None to drop it.
+    """Return what a slot naming *names* must contain at runtime, or None.
 
     Zero is a value here and not an absence, which is why this returns None
     rather than a falsy default: a member declared :data:`EXPECT_NULL` is
     checked, while one whose function this kernel does not export is skipped.
+
+    Takes the names rather than the signature object so that a struct member
+    and an array entry resolve through the same rule: both are a preference
+    list over spellings, and neither should own a private copy of it.
     """
-    if not member.symbols:
+    if not names:
         return 0
-    link_va = next((symbols[n] for n in member.symbols if n in symbols), None)
+    link_va = next((symbols[n] for n in names if n in symbols), None)
     return None if link_va is None else arch.reshift_va(link_va, kaslr_shift)
 
 

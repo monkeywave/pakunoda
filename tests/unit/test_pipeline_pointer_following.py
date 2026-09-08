@@ -26,13 +26,19 @@ from pakunoda.data_symbols import (
     MODULES_AMBIGUOUS_WARNING,
     SWAPPER_PG_DIR_DECLINED_WARNING,
     SYNTHESIZABLE_SYMBOLS,
+    _INIT_MM_SCAN_RADIUS,
     _follow_nsproxy_to_init_net,
     _scan_for_kernel_pgd,
     _scan_for_modules_list,
     synthesize_data_symbols,
 )
 from pakunoda.init_task import InitTaskResult, btf_member_offset
-from pakunoda.pipeline import _apply_symbol_aliases, _symbols_needing_recovery
+from pakunoda.pipeline import (
+    _apply_symbol_aliases,
+    _symbols_absent_entirely,
+    _symbols_needing_recovery,
+    _synthesizable_here,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -733,7 +739,6 @@ class TestFollowNsproxyToInitNet:
         also the first step of the cheapest derivation of `init_pid_ns`.
         """
         arch = X86_64Arch()
-        delta = 0xFFFF_8880_0000_0000
         init_task_phys = 0x200_0000
         nsproxy_va = 0xFFFF_8880_0300_0000
 
@@ -835,7 +840,7 @@ class TestScanForKernelPgd:
         swapper_pgd_va = 0xFFFF_FFFF_8100_0000  # kernel-image range, page-aligned
 
         # Build the dump
-        size = init_task_phys + 5 * 1024 * 1024  # 5 MB past init_task
+        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(b"\x00" * size)
         # Write pgd = swapper_pg_dir_va at init_mm_phys + pgd_offset
         struct.pack_into("<Q", buf, init_mm_phys + pgd_byte_offset, swapper_pgd_va)
@@ -862,7 +867,7 @@ class TestScanForKernelPgd:
         user_mm_phys = init_task_phys + 0x1_0000
         user_pgd_va = 0xFFFF_8880_C4A0_1000  # x86_64 direct-map VA
 
-        size = init_task_phys + 5 * 1024 * 1024
+        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(b"\x00" * size)
         struct.pack_into("<Q", buf, user_mm_phys + pgd_byte_offset, user_pgd_va)
 
@@ -883,7 +888,7 @@ class TestScanForKernelPgd:
         # is the only reason this must be rejected.
         bad_pgd_va = 0xFFFF_FFFF_8100_0123
 
-        size = init_task_phys + 5 * 1024 * 1024
+        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(b"\x00" * size)
         struct.pack_into("<Q", buf, mm_phys + pgd_byte_offset, bad_pgd_va)
 
@@ -903,7 +908,7 @@ class TestScanForKernelPgd:
         mm_phys = init_task_phys + 0x1_0000
         swapper_pgd_va = 0xFFFF_8880_0100_0000
 
-        size = init_task_phys + 5 * 1024 * 1024
+        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(b"\x00" * size)
         struct.pack_into("<Q", buf, mm_phys + pgd_byte_offset, swapper_pgd_va)
         # mm_count = 0 (invalid — must be >= 1)
@@ -928,7 +933,7 @@ class TestScanForKernelPgd:
         close_pgd_va = 0xFFFF_FFFF_8100_0000
         far_pgd_va = 0xFFFF_FFFF_8200_0000
 
-        size = init_task_phys + 5 * 1024 * 1024
+        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(b"\x00" * size)
         struct.pack_into("<Q", buf, close_phys + pgd_byte_offset, close_pgd_va)
         struct.pack_into("<Q", buf, far_phys + pgd_byte_offset, far_pgd_va)
@@ -988,7 +993,7 @@ class TestScanForModulesList:
         mod_list_phys = mod_base_phys + mod_list_off
         mod_list_va = mod_list_phys + delta
 
-        size = init_task_phys + 5 * 1024 * 1024
+        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(b"\x00" * size)
 
         # Sentinel: next = mod_list_va, prev = mod_list_va (single-module list)
@@ -1027,7 +1032,7 @@ class TestScanForModulesList:
         sentinel_phys = init_task_phys + 0x1_0000
         sentinel_va = sentinel_phys + delta
 
-        size = init_task_phys + 5 * 1024 * 1024
+        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(b"\x00" * size)
         # Self-referential = empty list
         struct.pack_into("<Q", buf, sentinel_phys, sentinel_va)
@@ -1064,7 +1069,7 @@ class TestScanForModulesList:
         mod_list_phys = mod_base_phys + mod_list_off
         mod_list_va = mod_list_phys + delta
 
-        size = init_task_phys + 5 * 1024 * 1024
+        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(b"\x00" * size)
 
         # Set up valid list_head pointers
@@ -1108,7 +1113,7 @@ class TestScanForModulesList:
         mod_list_phys = mod_base_phys + mod_list_off
         mod_list_va = mod_list_phys + delta
 
-        size = init_task_phys + 5 * 1024 * 1024
+        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(b"\x00" * size)
 
         # Sentinel: next -> module
@@ -1449,6 +1454,59 @@ class TestAliasDoesNotSuppressThisRecovery:
         pre_merge = SYNTHESIZABLE_SYMBOLS - needed
 
         assert pre_merge == {"init_files"}
+
+
+class TestTheGateExcusesWhatAnArchitectureCannotHave:
+    """A name no ARM64 kernel links must not hold the recovery gate open.
+
+    `idt_table` is the case that forced this: an ARM64 kernel has no IDT, so
+    the name is absent from every ARM64 symbol table by construction. Left in
+    the set, it makes `_symbols_absent_entirely` permanently non-empty there --
+    the demand gate can never close, every ARM64 dump pays the full
+    ``swapper/0`` sweep and the pointer-following synthesis however complete
+    its kallsyms is, and `data_symbols.py` reports the symbol as withheld on
+    every run. That is the same architecture-blind-predicate defect R34 fixed
+    for `unsatisfied_required_symbols`, and it is fixed here the same way,
+    from the same `ArchDefinition` data.
+    """
+
+    @staticmethod
+    def _complete_arm64_table() -> dict[str, int]:
+        """Every synthesizable name an ARM64 kernel can actually carry."""
+        return {
+            name: 0xFFFF_8000_8100_0000 + index * 0x1000
+            for index, name in enumerate(sorted(_synthesizable_here(AArch64Arch())))
+        }
+
+    def test_a_complete_arm64_table_closes_the_demand_gate(self) -> None:
+        absent = _symbols_absent_entirely(
+            self._complete_arm64_table(), arch=AArch64Arch(),
+        )
+        assert absent == frozenset()
+
+    def test_without_the_architecture_it_stays_open_forever(self) -> None:
+        """The counterfactual, so the excusal cannot be silently dropped.
+
+        Also documents the safe default: an unresolved architecture excuses
+        nothing, which over-reports demand rather than skipping a recovery.
+        """
+        assert _symbols_absent_entirely(self._complete_arm64_table()) == frozenset(
+            {"idt_table"},
+        )
+
+    def test_the_reporting_gate_excuses_it_too(self) -> None:
+        """Otherwise every ARM64 run warns about a symbol ARM64 cannot have."""
+        symbols = self._complete_arm64_table()
+        needed = _symbols_needing_recovery(symbols, {}, arch=AArch64Arch())
+        assert "idt_table" not in needed
+
+    def test_x86_64_excuses_nothing_here(self) -> None:
+        """The exclusion is measured per architecture, not a general escape.
+
+        `X86_64Arch` declares no inapplicable required symbols, so the gate on
+        the primary architecture is exactly what it was before this change.
+        """
+        assert _synthesizable_here(X86_64Arch()) == SYNTHESIZABLE_SYMBOLS
 
 
 class TestNoSymbolTableIsAnAbstentionNotAMiss:

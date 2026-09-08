@@ -1,0 +1,242 @@
+{
+ "image_id": "fedora-40_6.8.5-301.fc40.x86_64",
+ "banner_release": "6.8.5-301.fc40.x86_64",
+ "dump_path": "experiments/dumps/acquired/fedora-40_6.8.5-301.fc40.x86_64.lime",
+ "wall_seconds": 43.841,
+ "pipeline_success": true,
+ "kernel_version": "6.8.5-301.fc40.x86_64",
+ "architecture": "x86_64",
+ "btf_present": true,
+ "recovery_ran": true,
+ "precondition": "met",
+ "init_task_anchor": {
+  "va": 18446744071616661888,
+  "phys": 819595648,
+  "va_to_pa_delta": 18446744070797066240
+ },
+ "package_source": "frozen-snapshot",
+ "ground_truth_kind": "paired_isf",
+ "errors": [],
+ "base_disagreements": [],
+ "kallsyms_oracle_count": 13,
+ "cells": {
+  "init_cred": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071616977376,
+    "truth": [
+     18446744071616977376
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071616977376,
+    "truth": [
+     18446744071616977376
+    ]
+   }
+  },
+  "init_files": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071618582080,
+    "truth": [
+     18446744071618582080
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071618582080,
+    "truth": [
+     18446744071618582080
+    ]
+   }
+  },
+  "init_fs": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071618615488,
+    "truth": [
+     18446744071618615488
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071618615488,
+    "truth": [
+     18446744071618615488
+    ]
+   }
+  },
+  "init_mm": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071618494976,
+    "truth": [
+     18446744071618494976
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071618494976,
+    "truth": [
+     18446744071618494976
+    ]
+   }
+  },
+  "init_net": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071632723392,
+    "truth": [
+     18446744071632723392
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071632723392,
+    "truth": [
+     18446744071632723392
+    ]
+   }
+  },
+  "init_nsproxy": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071616976128,
+    "truth": [
+     18446744071616976128
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071616976128,
+    "truth": [
+     18446744071616976128
+    ]
+   }
+  },
+  "init_pid_ns": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071616975360,
+    "truth": [
+     18446744071616975360
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071616975360,
+    "truth": [
+     18446744071616975360
+    ]
+   }
+  },
+  "init_user_ns": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071616948000,
+    "truth": [
+     18446744071616948000
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071616948000,
+    "truth": [
+     18446744071616948000
+    ]
+   }
+  },
+  "module_kset": {
+   "kallsyms": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071631058176
+    ],
+    "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol."
+   },
+   "reference": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071631058176
+    ],
+    "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol."
+   }
+  },
+  "modules": {
+   "kallsyms": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071618279008
+    ],
+    "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules."
+   },
+   "reference": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071618279008
+    ],
+    "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules."
+   }
+  },
+  "net_namespace_list": {
+   "kallsyms": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071619367088
+    ],
+    "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+   },
+   "reference": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071619367088
+    ],
+    "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+   }
+  },
+  "socket_file_ops": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071602301792,
+    "truth": [
+     18446744071602301792
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071602301792,
+    "truth": [
+     18446744071602301792
+    ]
+   }
+  },
+  "sockfs_dentry_operations": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071602301056,
+    "truth": [
+     18446744071602301056
+    ]
+   },
+   "reference": {
+    "verdict": "exact",
+    "recovered": 18446744071602301056,
+    "truth": [
+     18446744071602301056
+    ]
+   }
+  },
+  "swapper_pg_dir": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071616733184
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071616733184
+   }
+  }
+ }
+}

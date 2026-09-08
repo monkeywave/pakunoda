@@ -17,8 +17,21 @@ field's own address -- and self-relative arithmetic that normally runs on
 virtual addresses gives the identical answer on physical dump offsets, since
 the constant virtual-to-physical delta cancels out of a difference. So the
 table can be *found* with no knowledge of where the kernel is mapped: an entry
-is real when its resolved name offset lands exactly on a token boundary inside
-the strings blob and its value offset points into the kernel image.
+is real when its resolved name offset lands on a name inside the strings blob
+and its value offset points into the kernel image.
+
+A run of such entries is shorter than the table it belongs to, and always has
+been. An export whose value the physical frame cannot express breaks the run
+without ending the table, and per-CPU exports are exactly that case: from 5.4
+the kernel encodes ``sym - .`` as a plain truncated ``s32``, so an
+``EXPORT_PER_CPU_SYMBOL`` resolves by wrapping modulo 2**64 to a small
+``.data..percpu`` offset -- a wrap the virtual frame performs and the physical
+frame, whose addresses are nowhere near the modulus, cannot. Measured against a
+6.1 vmlinux, 37 of 12,026 exports are per-CPU, and they chop the table into
+runs whose longest is 2,136 entries. The carve reports the longest run rather
+than the table, which is why every entry count it publishes -- 1,055 on one
+CentOS 7 image against that kernel's several thousand exports -- is a floor
+under the table's size and not the size itself.
 
 Three historical layouts of ``struct kernel_symbol`` are decoded, and the one
 giving the longest run of consecutive valid entries wins:
@@ -45,9 +58,27 @@ one but choosing among many. ``__ksymtab_strings`` is unique in a kernel
 *image*, but a memory *dump* also holds every userspace process, and a shared
 library's ``.dynstr`` has the identical shape -- a dense NUL-separated run of C
 identifiers. The blob is therefore selected, not stumbled on: every anchor hit
-in the image is expanded and the densest candidate carrying at least
-``_MIN_ANCHORS`` distinct kernel export names wins, ties going to the lowest
-physical address (``_locate_strings_blob``).
+in the image is expanded and the candidates carrying at least ``_MIN_ANCHORS``
+distinct kernel export names are ranked by density, ties going to the lowest
+physical address (``_rank_strings_blobs``).
+
+Density ranks them and cannot decide among them, because on any kernel built
+with BTF the densest is the wrong one. A vmlinux's ``.BTF`` string section is
+this module's shape exactly and names every symbol in the kernel, so it clears
+the anchor floor and outscores the real table ten to one -- measured, 116,483
+tokens against 11,564 on a 6.1 image. Nothing about the blob itself separates
+the two. What separates them is that only one has an export table pointing into
+it, which is what ``__ksymtab_strings`` *is*, so the ranked candidates are
+walked and the one with the longest table before it wins
+(``_best_blob_with_a_table``).
+
+A name is not always a token start. From 5.4 the strings section is emitted
+``aMS``, mergeable, and the linker stores a name that is a suffix of another
+name only once: ``PageMovable`` lives inside ``__ClearPageMovable``. So on that
+generation -- and only there, which is what ``_kernels_merge_name_tails``
+decides -- an entry may name a token's tail, ``_StringsBlob.holds_name`` admits
+one, and ``_names_are_mostly_token_starts`` is what stops that admission from
+turning coincidental landings into runs.
 
 An export's *value* is where the last decoy lives, and it is the one place a
 delta cannot help. A kernel image carries arrays of ``char *`` into
@@ -85,15 +116,15 @@ from struct import Struct
 from struct import error as struct_error
 from typing import TYPE_CHECKING
 
-from pakunoda.arch.base import physical_regions
+from pakunoda.arch.base import hint_local_regions, physical_regions
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.recovery._reads import containing_segment, read_validated_ascii
 from pakunoda.recovery._scan import UNCAPPED
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
-    from pakunoda.arch.base import ArchDefinition
+    from pakunoda.arch.base import ArchDefinition, ScanRegion
     from pakunoda.config import PakunodaConfig
     from pakunoda.core.memory_dump import MemoryDump
 
@@ -227,7 +258,7 @@ _BLOB_GROWTH = 4
 #: loses the density argmax it should have won.
 _BLOB_EDGE_MARGIN = 512
 
-#: The cap ``_locate_strings_blob`` passes to ``scan_patterns``: none. Selection
+#: The cap ``_rank_strings_blobs`` passes to ``scan_patterns``: none. Selection
 #: is an argmax over the candidate blobs, and an argmax over a truncated
 #: candidate list is not an argmax -- on a CentOS 7 image the real
 #: ``__ksymtab_strings`` anchors rank 119 to 124 of 128 hits, so the former cap
@@ -240,6 +271,76 @@ _BLOB_EDGE_MARGIN = 512
 #: an unbounded record sweep is an OOM on a hostile image, and only an argmax
 #: like this one genuinely cannot tolerate a bound.
 _ANCHOR_HIT_CAP = UNCAPPED
+
+#: Radii the anchor sweep tries around the banner before it reads the whole
+#: image. ``__ksymtab_strings``, the banner and the kallsyms tables are all
+#: emitted into ``.rodata``, and FG_KASLR does not randomise ``.rodata``, so
+#: the blob is a few megabytes from the banner and the sweep does not have to
+#: start by reading every byte of the dump. Measured distance from the verified
+#: banner to the blob the whole-image sweep selects, on every corpus image that
+#: selects one: 3.29 MB (CentOS 7 3.10.0-1062), 3.31 MB (CentOS 7 3.10.0-1160),
+#: 2.42 MB (Debian 10 4.19.0-27), 4.02 MB (Ubuntu 18.04 4.15.0-213) and 0.50 MB
+#: (Debian 5, i386 2.6.26). Eight megabytes is `arch.base.ORIENTATION_RADIUS`,
+#: the same neighbourhood the architecture cascade probes and for the same
+#: reason -- and on this carve it is nearly tight rather than generous:
+#: ``debian-12-arm64``'s genuine export table, whose blob opens
+#: ``system_state``, ``static_key_initialized``, ``reset_devices``, sits
+#: **7.56 MB** from its banner. 64 MB is `kallsyms_scanner`'s widest hint
+#: radius, which exists because a non-canonical banner copy -- a printk
+#: ring-buffer or page-cache duplicate -- can sit far from the ``.rodata`` one,
+#: and here it is the tier that catches a ``.rodata`` laid out one step wider
+#: than any yet measured.
+#: Both tiers are cheap enough to be worth trying before the image: the sweep
+#: costs ~9.3 ns per byte, so 64 MB is ~0.6 s against ~79 s for an 8.5 GB image.
+_STRINGS_HINT_RADII: tuple[int, ...] = (8 << 20, 64 << 20)
+
+#: Tokens a banner-local candidate must spell before the search stops widening
+#: and adopts it. Without a floor a narrow window is not merely faster than the
+#: image, it is a *different* search: if the window holds a userspace
+#: ``.dynstr`` and not the kernel's table -- the case a banner hint on a
+#: non-canonical copy produces -- the argmax inside it returns the decoy, and
+#: an argmax over a subset is not the argmax the whole-image sweep would have
+#: reached. The floor is what makes a narrow tier either right or silent.
+#: Measured on the three corpus images where this carve actually decodes a
+#: table, the blob it decodes from spells 8,329 tokens (CentOS 7 3.10.0-1062),
+#: 8,367 (CentOS 7 3.10.0-1160) and 7,379 (Debian 10), while the userspace
+#: blobs that clear `_MIN_TOKENS` and `_MIN_ANCHORS` on those same images are
+#: two orders of magnitude smaller -- a 138-token krb5 ``.dynstr``, a
+#: 239-token libgcc list. 1,024 sits between the two populations and nearer
+#: the decoys, at roughly an eighth of the smallest table measured and four
+#: times the largest decoy. Being wrong high costs a table nothing: a real
+#: table below the floor is not refused, the search merely widens and the
+#: whole-image argmax answers for it exactly as it does today. Being wrong low
+#: would cost correctness, which is why the gap is spent on this side.
+_KERNEL_BLOB_TOKENS = 1024
+
+#: Ranked strings-blob candidates the carve will look for a table before, and
+#: the whole of what makes density a *ranking* rather than an answer.
+#:
+#: Density alone picks the wrong blob on any kernel that carries BTF. Measured
+#: on a 6.1 ``CONFIG_KALLSYMS=n`` image, the two eligible blobs within 8 MB of
+#: the banner are the ``.BTF`` section's string table -- 116,483 tokens, three
+#: anchor names, and no ``__ksymtab`` anywhere before it -- and the real
+#: ``__ksymtab_strings`` at 11,564 tokens and three anchors. BTF's string
+#: section is exactly this module's shape (a dense NUL-separated run of C
+#: identifiers) and names every kernel symbol, so it clears the anchor floor
+#: and then outscores the real table ten to one. It cannot be excluded by any
+#: property of the blob itself; what separates the two is that only one of them
+#: has an export table pointing into it, which is the definition of
+#: ``__ksymtab_strings`` and not a heuristic about it.
+#:
+#: So the argmax over density becomes a walk, and the candidate with the
+#: longest table wins (`_best_blob_with_a_table`). Four is a bound on *work*:
+#: every candidate examined costs one `_locate_table`, measured 9.3 s against
+#: the 116,483-token BTF blob and 3.8 s against the real one on that image.
+#: Four rather than the whole ranked list because the list is not short -- one
+#: Debian 10 image expands 23,497 anchor hits into 18,110 blobs -- and because
+#: the tiers of `_rank_strings_blobs` have already narrowed the search to a
+#: window around the banner, where the measured eligible-candidate count is one
+#: or two on every corpus image. The bound is therefore slack rather than
+#: tight, and what it buys is that a pathological image cannot turn this walk
+#: into the whole carve.
+_MAX_TABLE_CANDIDATES = 4
 
 #: Candidate table starts are stepped by this; a ``s32`` field is 4-aligned and
 #: the ``abs64`` sweep tightens to pointer alignment on top of it.
@@ -331,6 +432,50 @@ class _StringsBlob:
     ordered_token_starts: tuple[int, ...]
     anchor_count: int
 
+    def holds_name(self, phys: int) -> bool:
+        """Whether *phys* begins a name this blob spells, merged tails included.
+
+        A token start is the obvious case and was for a long time the only one.
+        The other is a token's *suffix*, which is a real exported name rather
+        than a coincidence: from 5.4 the kernel emits ``__ksymtab_strings`` as
+        an ``aMS`` mergeable string section, so the linker stores a name that
+        is a suffix of another name only once and points the shorter export
+        into the middle of the longer string. ``PageMovable`` lives inside
+        ``__ClearPageMovable``, ``__cond_resched`` inside
+        ``__SCT__cond_resched``, ``_dev_info`` inside ``noop_backing_dev_info``.
+        Measured against a 6.1 vmlinux, 470 of its 12,026 exports name a merged
+        tail, and refusing those tails chopped the longest decodable run on its
+        dump from 2,136 entries to 442.
+
+        Accepting suffixes is a real loss of per-entry selectivity -- a 239 KB
+        blob offers about twenty times as many interior positions as token
+        starts -- so it is spent only where a kernel actually merges
+        (`_kernels_merge_name_tails`) and paid back over a whole run by
+        `_names_are_mostly_token_starts`. Both guards are load bearing:
+        without the first, admitting tails cost two CentOS 7 images their
+        tables outright, and without the second a decoy assembled from
+        interiors is twenty times likelier per entry than one assembled from
+        starts.
+
+        A NUL is not a name. The byte before every token start is one, and so
+        is the run's last byte; both are refused here rather than reported as
+        an empty name downstream. That is also what makes the test cheap: the
+        NUL positions are exactly ``{t - 1 for t in token_starts}`` plus the
+        final byte, so membership needs no second copy of the blob's bytes.
+        """
+        if not self.start <= phys < self.end - 1:
+            return False
+        return phys + 1 not in self.token_starts
+
+    def starts_name(self, phys: int) -> bool:
+        """Whether *phys* is a token start, the pre-5.4 reading of a name.
+
+        Every export named a whole token before ``__ksymtab_strings`` became
+        mergeable, so on the two older layouts this is not merely the stricter
+        test but the correct one, and `_name_gate` is where that is decided.
+        """
+        return phys in self.token_starts
+
 
 @dataclass(frozen=True)
 class _TableMatch:
@@ -351,6 +496,7 @@ def carve_ksymtab(
     va_pa_delta: int | None = None,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    banner_phys_hints: Sequence[int] = (),
 ) -> tuple[KsymtabFacts | None, str | None]:
     """Carve ``__ksymtab`` and return its exported symbols, or decline.
 
@@ -399,19 +545,26 @@ def carve_ksymtab(
     whose vmcoreinfo states a module region, which anchors the window on the
     measured `MODULES_END`. It bites on a dump that publishes neither, an
     Android GKI build being the case that actually exists.
+
+    *banner_phys_hints* are physical addresses of ``linux_banner`` copies the
+    caller has already located, and they make the carve cheaper without making
+    it weaker. ``__ksymtab_strings`` shares ``.rodata`` with the banner, so the
+    anchor sweep tries banner-local windows before the image; see
+    `_rank_strings_blobs` for the tiers and for why the whole-image sweep
+    stays the last one. Passing none is the pre-existing behaviour exactly.
     """
     del config  # unused; see docstring
-    blob = _locate_strings_blob(dump, arch)
-    if blob is None:
+    candidates = _rank_strings_blobs(dump, arch, banner_phys_hints)
+    if not candidates:
         return None, KSYMTAB_NO_STRINGS_WARNING.format(_MIN_TOKENS, _MIN_ANCHORS)
 
-    segment = containing_segment(dump, blob.start)
-    match = _locate_table(
-        dump, arch, blob, segment, va_pa_delta,
+    located = _best_blob_with_a_table(
+        dump, arch, candidates, va_pa_delta,
         va_bits=va_bits, version_hint=version_hint,
     )
-    if match is None:
+    if located is None:
         return None, KSYMTAB_NO_TABLE_WARNING.format(_MIN_RUN)
+    blob, match = located
 
     if match.delta is None:
         logger.debug(
@@ -432,6 +585,55 @@ def carve_ksymtab(
         len(symbols), match.entry_count, match.layout, match.delta, match.table_start,
     )
     return _facts(match, blob, symbols), None
+
+
+def _best_blob_with_a_table(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    candidates: Sequence[_StringsBlob],
+    va_pa_delta: int | None,
+    *,
+    va_bits: int | None = None,
+    version_hint: str | None = None,
+) -> tuple[_StringsBlob, _TableMatch] | None:
+    """The candidate with the longest export table before it, or None.
+
+    Density ranks the candidates and this decides among them, because the
+    property that actually defines ``__ksymtab_strings`` is not that it is the
+    densest token run in ``.rodata`` -- on a BTF-carrying kernel it is not --
+    but that a ``__ksymtab`` points into it.
+
+    *Longest* table rather than the first candidate to produce one, and the
+    difference is the whole of whether this works. Taking the first was tried
+    and measured: on the 6.1 ``CONFIG_KALLSYMS=n`` image the BTF blob yields a
+    bare eight-entry run -- BTF type records happen to decode, at a 12-byte
+    stride, into a handful of entries whose ``name_off`` fields land in BTF's
+    own string section, which is where they genuinely point -- and taking it
+    ended the walk one rank above a 12,029-entry table. Eight against 12,029 is
+    not a close call, and the same margin is what makes ranking by table length
+    safe rather than merely better: a coincidence produces a run near
+    ``_MIN_RUN`` because that is the floor it barely clears, while a real table
+    produces one that is a substantial fraction of its blob's token count.
+
+    Ties go to the earlier candidate, which is the denser blob, so the density
+    ranking still settles what table length cannot.
+    """
+    best: tuple[_StringsBlob, _TableMatch] | None = None
+    for rank, blob in enumerate(candidates[:_MAX_TABLE_CANDIDATES]):
+        match = _locate_table(
+            dump, arch, blob, containing_segment(dump, blob.start), va_pa_delta,
+            va_bits=va_bits, version_hint=version_hint,
+        )
+        logger.debug(
+            "__ksymtab_strings candidate %d of %d: %d tokens at phys %#x -> %s",
+            rank + 1, len(candidates), len(blob.token_starts), blob.start,
+            "no table"
+            if match is None
+            else f"{match.entry_count} {match.layout} entries",
+        )
+        if match is not None and (best is None or match.entry_count > best[1].entry_count):
+            best = (blob, match)
+    return best
 
 
 def _decline_naming(
@@ -510,14 +712,16 @@ def _facts(
 # ── strings-blob location ────────────────────────────────────────────────────
 
 
-def _locate_strings_blob(
-    dump: MemoryDump, arch: ArchDefinition
-) -> _StringsBlob | None:
-    """Find the ``__ksymtab_strings`` blob via its anchor names, or None.
+def _rank_strings_blobs(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    banner_phys_hints: Sequence[int] = (),
+) -> list[_StringsBlob]:
+    """Candidate ``__ksymtab_strings`` blobs, densest first, or an empty list.
 
-    Every anchor hit in the image is expanded, and the blob with the most
-    tokens wins among those carrying at least ``_MIN_ANCHORS`` distinct anchor
-    names and ``_MIN_TOKENS`` tokens. This used to take the first sufficiently
+    Every anchor hit in the searched region is expanded, and those carrying at
+    least ``_MIN_ANCHORS`` distinct anchor names and ``_MIN_TOKENS`` tokens are
+    returned in descending density. This used to take the first sufficiently
     dense hit instead, on the reasoning that the strings table is unique in a
     kernel image -- true of an image, false of a dump, which also holds every
     userspace process's string tables, and a shared library's ``.dynstr`` is
@@ -525,20 +729,87 @@ def _locate_strings_blob(
     ``.dynstr`` of 138 tokens and one anchor, and the kernel's own table of
     8,329 tokens and six anchors does not surface until rank 119 of 128.
 
-    Density is what separates them on every Linux image measured, but density
-    is not on its own a rule, because an argmax always returns something. On a
-    non-Linux image it returns the densest coincidental ASCII run in the dump,
+    Density is what separates them on every pre-BTF Linux image measured, and
+    it is a *ranking* rather than an answer because on a BTF-carrying kernel it
+    ranks the wrong blob first -- see `_MAX_TABLE_CANDIDATES`, and
+    `_first_blob_with_a_table` for what settles it. Density is also not on its
+    own a rule, because an ordering always has a first element. On a non-Linux
+    image that first element is the densest coincidental ASCII run in the dump,
     which is why the anchor floor is a floor and not a tie-break: it is the
     only part of this that can answer "none of these".
+
+    *banner_phys_hints* narrows *where* the candidates are drawn from first,
+    and nothing else: each tier of `_STRINGS_HINT_RADII` runs the identical
+    selection over a banner-local window, and only a window whose best blob
+    passes `_KERNEL_BLOB_TOKENS` ends the search. The whole image is always the
+    last tier, so a dump whose ``.rodata`` is nowhere near the banner it
+    published, or that publishes no banner at all, gets exactly the search it
+    got before this parameter existed -- the decline contract is the
+    whole-image sweep's, not a window's. What the tiers buy is the common case:
+    the anchor sweep is 91 % of this carve, 79 s of an 88 s carve on an 8.5 GB
+    image, and it is reading 7.5 GB of userspace to re-derive a location
+    ``.rodata`` fixed relative to a banner the pipeline already found.
     """
     del arch  # anchors are ASCII, identical on every architecture
-    regions = physical_regions(dump, "ksymtab_strings")
+    near_banner = _banner_local_blobs(dump, banner_phys_hints)
+    if near_banner:
+        return near_banner
+    return _ranked_blobs(dump, physical_regions(dump, "ksymtab_strings"))
+
+
+def _banner_local_blobs(
+    dump: MemoryDump, banner_phys_hints: Sequence[int]
+) -> list[_StringsBlob]:
+    """Candidates from the tightest banner window holding a kernel-sized blob.
+
+    Empty means "keep looking", never "there is nothing": a window whose best
+    blob is below `_KERNEL_BLOB_TOKENS` is a window that found a userspace
+    string table, and answering with it would replace the whole-image ranking
+    with a ranking over a subset. No hints is the same answer for the same
+    reason -- nothing has been narrowed, so nothing has been decided.
+
+    The floor is read off the window's *best* candidate and the whole ranked
+    list is then returned, not just the blobs that clear it. A window good
+    enough to answer at all is good enough to have found the kernel's
+    ``.rodata``, and the runners-up in it are the fall-through
+    `_first_blob_with_a_table` needs -- on the 6.1 image measured there, the
+    kernel's own table is the runner-up behind BTF's.
+    """
+    if not banner_phys_hints:
+        return []
+    for radius in _STRINGS_HINT_RADII:
+        windows = hint_local_regions(
+            dump, banner_phys_hints, radius,
+            alignment=1, description="ksymtab_strings (banner-local)",
+        )
+        ranked = _ranked_blobs(dump, windows)
+        if ranked and len(ranked[0].token_starts) >= _KERNEL_BLOB_TOKENS:
+            logger.debug(
+                "__ksymtab_strings: %d candidate blobs within %d MB of a "
+                "banner, densest %d tokens at phys %#x; whole-image sweep "
+                "skipped",
+                len(ranked), radius >> 20,
+                len(ranked[0].token_starts), ranked[0].start,
+            )
+            return ranked
+    return []
+
+
+def _ranked_blobs(
+    dump: MemoryDump, regions: Sequence[ScanRegion]
+) -> list[_StringsBlob]:
+    """Every eligible blob anchored inside *regions*, densest first.
+
+    One sweep, one expansion pass, one ordering -- the selection every tier of
+    `_rank_strings_blobs` shares, extracted so that narrowing the region cannot
+    quietly become a different rule than searching the whole image.
+    """
     hits = dump.scan_patterns(_STRINGS_ANCHORS, regions, max_results=_ANCHOR_HIT_CAP)
     eligible = [
         blob for blob in _distinct_blobs(dump, hits)
         if len(blob.token_starts) >= _MIN_TOKENS and blob.anchor_count >= _MIN_ANCHORS
     ]
-    return max(eligible, key=_blob_rank, default=None)
+    return sorted(eligible, key=_blob_rank, reverse=True)
 
 
 def _blob_rank(blob: _StringsBlob) -> tuple[int, int]:
@@ -780,7 +1051,14 @@ def _best_prel32(
     value_ok = _value_gate(
         segment, arch, blob, va_bits=va_bits, version_hint=version_hint
     )
-    return _sweep(buf, base, entry_size, _SCAN_STEP, layout, decode, value_ok, blob, delta)
+    merged = _kernels_merge_name_tails(layout)
+    return _sweep(
+        buf, base, entry_size, _SCAN_STEP, layout, decode, value_ok,
+        blob.holds_name if merged else blob.starts_name, delta,
+        run_ok=(
+            _start_anchored_run_gate(entry_size, decode, blob) if merged else None
+        ),
+    )
 
 
 def _best_abs64(
@@ -804,7 +1082,7 @@ def _best_abs64(
         )
         return _sweep(
             buf, base, entry_size, arch.pointer_size, LAYOUT_ABS64,
-            decode, value_ok, blob, delta,
+            decode, value_ok, blob.starts_name, delta,
         )
     return _abs64_self_derive(
         arch, ptr, buf, base, blob, segment, entry_size,
@@ -820,7 +1098,7 @@ def _sweep(
     layout: str,
     decode: _Decoder,
     value_ok: _ValueGate,
-    blob: _StringsBlob,
+    name_ok: _NameGate,
     delta: int | None,
     *,
     run_ok: _RunGate | None = None,
@@ -829,17 +1107,22 @@ def _sweep(
 
     *run_ok* is an optional whole-run test applied only to a run that would
     otherwise become the new best, so its cost is paid a handful of times per
-    sweep rather than once per aligned start. It exists because a sweep run
-    under a delta the caller derived rather than received needs the same
-    arithmetic naming bound the derivation itself applied; without it a
-    degenerate run that folds many entries onto one token can outscore the real
-    table under the very delta that names the real table correctly. The two
-    PREL32 callers pass nothing and are unchanged.
+    sweep rather than once per aligned start. Two tests use it, and both are
+    there because a per-entry gate cannot see the shape they refuse. A sweep
+    run under a delta the caller derived rather than received needs the same
+    arithmetic naming bound the derivation itself applied, or a degenerate run
+    that folds many entries onto one token outscores the real table under the
+    very delta that names the real table correctly (`_namable_run_gate`). And
+    a sweep that admits merged tails needs the majority of its names to sit on
+    token starts anyway, or the suffixes `_StringsBlob.holds_name` admits turn
+    a coincidental landing inside the blob into a run
+    (`_start_anchored_run_gate`). Neither applies to a layout that neither
+    derives its own delta nor merges its names.
     """
     best: _TableMatch | None = None
     for offset in range(0, len(buf) - entry_size + 1, step):
         start_p = base + offset
-        count = _count_run(start_p, entry_size, decode, value_ok, blob)
+        count = _count_run(start_p, entry_size, decode, value_ok, name_ok)
         if count < _MIN_RUN or (best is not None and count <= best.entry_count):
             continue
         if run_ok is not None and not run_ok(start_p, count):
@@ -853,7 +1136,7 @@ def _count_run(
     entry_size: int,
     decode: _Decoder,
     value_ok: _ValueGate,
-    blob: _StringsBlob,
+    name_ok: _NameGate,
 ) -> int:
     """Count consecutive entries from *start_p* whose name and value validate."""
     count = 0
@@ -863,7 +1146,7 @@ def _count_run(
         if decoded is None:
             break
         name_phys, value_phys, value_va = decoded
-        if name_phys not in blob.token_starts or not value_ok(value_phys, value_va):
+        if not name_ok(name_phys) or not value_ok(value_phys, value_va):
             break
         count += 1
         p += entry_size
@@ -916,6 +1199,80 @@ def _namable_run_gate(entry_size: int, decode: _Decoder) -> _RunGate:
     return run_ok
 
 
+def _names_are_mostly_token_starts(
+    start_p: int, count: int, entry_size: int, decode: _Decoder, blob: _StringsBlob
+) -> bool:
+    """Whether a majority of *count* entries name a token start, not a suffix.
+
+    The counterweight to `_StringsBlob.holds_name`, and the reason accepting
+    merged tails does not simply make the per-entry name test twenty times
+    easier to satisfy by accident. A merged tail is the exception in a real
+    export table and the rule in a coincidence: measured against a 6.1
+    vmlinux, 470 of 12,026 exports name a suffix and the longest run the carve
+    decodes from its dump is 96 % token starts, while a run assembled from
+    displacements that merely happen to land inside the blob is about 95 %
+    suffixes, since the blob offers that many more interior positions than
+    starts.
+
+    A majority is the same fraction `_naming_is_sufficient` uses and is
+    deliberately far below the 96 % measured. What is being excluded is a run
+    made of interiors, not a run with more tails than some kernel has yet
+    shown; leaving the gap on this side costs a real table nothing and costs a
+    coincidental one everything.
+
+    Like `_run_can_be_named` this is a whole-run test, applied by `_sweep` only
+    to a run that would otherwise become the new best, so it costs one extra
+    decode pass a handful of times per sweep rather than once per aligned
+    start.
+    """
+    starts = 0
+    p = start_p
+    for _ in range(count):
+        decoded = decode(p)
+        if decoded is None:
+            break
+        starts += blob.starts_name(decoded[0])
+        p += entry_size
+    return 2 * starts >= count
+
+
+def _start_anchored_run_gate(
+    entry_size: int, decode: _Decoder, blob: _StringsBlob
+) -> _RunGate:
+    """Bind ``_names_are_mostly_token_starts`` for use as a ``_sweep`` gate."""
+    def run_ok(start_p: int, count: int) -> bool:
+        return _names_are_mostly_token_starts(
+            start_p, count, entry_size, decode, blob
+        )
+    return run_ok
+
+
+def _kernels_merge_name_tails(layout: str) -> bool:
+    """Whether *layout*'s kernels store one export name inside another.
+
+    The mergeable ``__ksymtab_strings`` section and the three-field
+    ``struct kernel_symbol`` arrived together, in the 5.4 series that rewrote
+    ``___EXPORT_SYMBOL`` in assembly to add symbol namespaces: the same patch
+    emits the section as ``"aMS",%progbits,1``, which is what lets the linker
+    store a name that is a suffix of another name only once. So the layout is
+    not a proxy for the merging -- it is the same kernel release, and
+    ``prel32_v3`` is exactly the era in which a name may be a token's tail.
+
+    Scoping matters because the relaxation is not free and the two older
+    layouts would pay its whole cost for none of its benefit. Measured,
+    admitting tails on every layout lost both CentOS 7 images: a 1,055-entry
+    ``abs64`` run collapsed to 10 and a 1,060-entry one to 8, because
+    `_derive_delta_run` keeps the first token hypothesis that reaches
+    ``_MIN_RUN`` and twenty times as many name positions is twenty times as
+    many hypotheses reaching it by accident. On the 6.1 image it lost the table
+    outright: BTF type records decode as ``prel32_v2`` entries whose
+    ``name_off`` fields point into BTF's own string section by construction, so
+    with tails admitted ten of them in a row validated and the carve adopted
+    that in place of the real table.
+    """
+    return layout == LAYOUT_PREL32_V3
+
+
 def _distinct_name_starts(
     start_p: int, count: int, entry_size: int, decode: _Decoder
 ) -> int:
@@ -948,6 +1305,9 @@ def _distinct_name_starts(
 _Decoded = tuple[int, int, "int | None"]
 _Decoder = Callable[[int], "_Decoded | None"]
 _ValueGate = Callable[[int, "int | None"], bool]
+#: A name test: does this physical offset begin a name the strings blob spells?
+#: Which of `_StringsBlob`'s two answers a sweep uses is `_name_gate`'s call.
+_NameGate = Callable[[int], bool]
 #: A whole-run test: (start_phys, entry_count) -> whether the run is worth keeping.
 _RunGate = Callable[[int, int], bool]
 
@@ -1116,7 +1476,7 @@ def _abs64_self_derive(
         decode = _abs64_decoder(ptr, buf, base, delta)
         match = _sweep(
             buf, base, entry_size, arch.pointer_size, LAYOUT_ABS64,
-            decode, value_ok, blob, delta,
+            decode, value_ok, blob.starts_name, delta,
             run_ok=_namable_run_gate(entry_size, decode),
         )
         if match is not None and (best is None or match.entry_count > best.entry_count):
@@ -1322,7 +1682,7 @@ def _derive_delta_run(
             continue
         delta = name_va - token
         decode = _abs64_decoder(ptr, buf, base, delta)
-        count = _count_run(start_p, entry_size, decode, value_ok, blob)
+        count = _count_run(start_p, entry_size, decode, value_ok, blob.starts_name)
         if count < _MIN_RUN or not _run_can_be_named(start_p, count, entry_size, decode):
             continue
         return _TableMatch(start_p, LAYOUT_ABS64, entry_size, count, delta)

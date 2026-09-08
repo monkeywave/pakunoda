@@ -152,8 +152,8 @@ VolBuild: TypeAlias = "tuple[int, int, int]"
 #: The four Volatility builds present on this machine, named so a table entry
 #: cites a build rather than a bare tuple.
 #:
-#: `CLAUDE.md` pins the two forks as the only permitted evaluation binaries and
-#: forbids the pip ``vol`` command. `VOL_PIP` is modelled anyway because it is
+#: There are two forks as the only permitted evaluation binaries and
+#: forbids the pip ``vol`` command on this machine. `VOL_PIP` is modelled anyway because it is
 #: what ``import volatility3`` resolves to inside this repo's venv -- and
 #: because it is the *only* one of the four whose type-class gate differs from
 #: the rest, so a contract that ignored it would be wrong exactly where it

@@ -41,6 +41,7 @@ from pakunoda.arch.base import (
     Endianness,
     ScanRegion,
     banner_local_regions,
+    hint_local_regions,
 )
 from pakunoda.arch.orientation import read_token_index_orientation
 from pakunoda.core.memory_dump import MemoryDump
@@ -424,3 +425,76 @@ class TestTheRegionsSayWhatTheyAreFor:
     def test_the_default_radius_is_eight_megabytes(self) -> None:
         """Banner, BTF and kallsyms all live in `.rodata` within a few MB."""
         assert ORIENTATION_RADIUS == 8 * 1024 * 1024
+
+
+class TestByteLiteralWindows:
+    """`hint_local_regions` is the same construction without the parity rule.
+
+    A window is handed to two kinds of caller. `arch.orientation` reads a
+    ``u16[256]`` out of it and needs the even start `banner_local_regions`
+    guards; the ``__ksymtab_strings`` anchor sweep searches it for ASCII
+    literals, which no linker aligns, and `ScanRegion.alignment` filters *match*
+    addresses inside `MemoryDump.scan_pattern` -- so for that caller an even
+    alignment silently discards every hit at an odd address. Hence one
+    construction with the alignment taken from the caller, and the parity guard
+    kept on the orientation entry point that needs it.
+    """
+
+    def test_alignment_one_keeps_a_window_start_the_parity_guard_would_move(
+        self, raw_dump: RawFactory
+    ) -> None:
+        (region,) = hint_local_regions(
+            raw_dump(), [0x8001], 0x400, alignment=1, description="anchors"
+        )
+        assert region.start == 0x7C01
+        assert region.alignment == 1
+
+    def test_the_parity_guard_still_refuses_an_odd_alignment_on_the_banner_door(
+        self, raw_dump: RawFactory
+    ) -> None:
+        """Generalising the construction must not generalise the guard."""
+        with pytest.raises(ValueError, match="even"):
+            banner_local_regions(raw_dump(), [0x8001], 0x400, alignment=1)
+
+    def test_a_zero_alignment_is_still_refused(self, raw_dump: RawFactory) -> None:
+        with pytest.raises(ValueError, match="alignment"):
+            hint_local_regions(
+                raw_dump(), [0x8000], 0x400, alignment=0, description="anchors"
+            )
+
+    def test_a_negative_radius_is_still_refused(self, raw_dump: RawFactory) -> None:
+        with pytest.raises(ValueError, match="radius"):
+            hint_local_regions(
+                raw_dump(), [0x8000], -1, alignment=1, description="anchors"
+            )
+
+    def test_the_caller_names_its_own_regions(self, raw_dump: RawFactory) -> None:
+        regions = hint_local_regions(
+            raw_dump(), [0x8000], 0x1000, alignment=1, description="anchors"
+        )
+        assert len(regions) == 1
+        assert all(r.description == "anchors" for r in regions)
+
+    def test_banner_local_regions_still_answers_exactly_as_before(
+        self, raw_dump: RawFactory
+    ) -> None:
+        """The delegation is a refactor: same windows, same order, same fields."""
+        dump = raw_dump()
+        hints = [0x1001, 0x9003, 0x1F005]
+        assert banner_local_regions(dump, hints, 0x400, alignment=8) == (
+            hint_local_regions(
+                dump, hints, 0x400,
+                alignment=8, description=ORIENTATION_DESCRIPTION,
+            )
+        )
+
+    def test_windows_still_merge_and_clip_at_alignment_one(
+        self, raw_dump: RawFactory
+    ) -> None:
+        """The four properties are implemented here, so they are checked here."""
+        dump = raw_dump(size=0x40000)
+        (region,) = hint_local_regions(
+            dump, [0x8000, 0x8400], 0x1000, alignment=1, description="anchors"
+        )
+        assert (region.start, region.end) == (0x7000, 0x9400)
+        assert containing_ranges(dump, region)

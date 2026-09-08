@@ -14,8 +14,10 @@ Two tables are carved, one per supported architecture:
   code selector (``__KERNEL_CS`` = 0x10), a present bit, one of four gate-type
   attributes, and a reserved trailing dword that must be zero. Because the
   handler address is stored *absolutely*, the IDT yields a kernel-text virtual
-  address directly, and from it the KASLR slide against the architecture's
-  link-time ``_stext``.
+  address directly, and from it an *upper bound* on the KASLR slide against the
+  architecture's link-time ``_stext`` -- an upper bound and not the slide,
+  because the handler is an entry stub somewhere inside ``.text`` rather than
+  ``_stext`` itself. `AnchorResult.kaslr_slide` carries the measured spread.
 
 - **aarch64 exception vectors** (the table ``VBAR_EL1`` points at). Sixteen
   128-byte slots, 2 KiB-aligned, each opening with the same ``kernel_ventry``
@@ -57,7 +59,7 @@ if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.memory_dump import MemoryDump
 
-__all__ = ["AnchorResult", "carve_hardware_anchors"]
+__all__ = ["HARDWARE_ANCHOR_SYMBOLS", "AnchorResult", "carve_hardware_anchors"]
 
 #: Precompiled unsigned readers, one per byte order, built once at import so the
 #: hot per-gate/per-word decode never rebuilds a ``struct`` format string. Keyed
@@ -95,6 +97,18 @@ _X86_VALID_GATE_ATTRS = frozenset({0x8E, 0x8F, 0xEE, 0xEF})
 #: accepted as an IDT. A real x86-64 kernel fills all 256 vectors, so this is a
 #: wide margin against a page that merely opens like a gate table.
 _X86_MIN_VALID_GATES = 32
+
+#: Linux's own name for the page this strategy carves.
+#:
+#: The IDT is not merely a landmark to measure text from -- it *is* a symbol a
+#: Volatility profile has to carry: ``linux.check_idt`` lists ``idt_table``
+#: among its hard requirements and does not run without it. The carve locates
+#: the page by CPU-mandated geometry alone, so this is the one address in the
+#: tool that needs neither a symbol table nor BTF to reach, which is exactly
+#: the regime (``CONFIG_KALLSYMS=n``) where nothing else can supply it. Naming
+#: it here rather than at the consumer is what lets `HARDWARE_ANCHOR_SYMBOLS`
+#: be derived from the strategy registry instead of restated as a literal.
+_X86_IDT_SYMBOL = "idt_table"
 
 
 class _GateState(Enum):
@@ -137,9 +151,10 @@ class AnchorResult:
     Exactly one of the two location fields is populated, decided by what the
     architecture's table physically stores:
 
-    - ``text_base`` -- kernel-text base *virtual* address. Populated on x86-64,
-      whose IDT gates store handler VAs absolutely, so the VA (and the
-      ``kaslr_slide`` derived from it) is recoverable.
+    - ``text_base`` -- an *upper bound* on the kernel-text base *virtual*
+      address. Populated on x86-64, whose IDT gates store handler VAs
+      absolutely, so a VA inside ``.text`` (and the ``kaslr_slide`` bound
+      derived from it) is recoverable.
     - ``text_base_phys`` -- kernel-text base *physical* address. Populated on
       aarch64, whose vector table branches are PC-relative and therefore locate
       text physically but not virtually; ``text_base`` and ``kaslr_slide`` are
@@ -148,22 +163,68 @@ class AnchorResult:
     ``confidence`` follows the ``ScanResult`` scale (0.0-1.0). ``evidence`` is
     human-readable justification; ``provenance`` names the carving method;
     ``metadata`` carries the numeric facts a caller may want to audit.
+
+    ``table_symbol`` and ``table_phys`` describe the carved table *itself*
+    rather than the text it locates. They exist because the table's own address
+    used to be computed and then discarded: the x86-64 strategy read the IDT's
+    physical address to derive a text base and dropped it, while ``idt_table``
+    -- a hard requirement of Volatility's ``linux.check_idt`` -- went
+    unrecovered on every dump. ``table_symbol`` is None when the architecture's
+    table is not a symbol a profile carries, which is how the aarch64 vector
+    table declines without a conditional at the consumer.
     """
 
     arch: str
     text_base: int | None
     text_base_phys: int | None
+    #: An **upper bound on** the KASLR slide, not the slide. Published for
+    #: audit; no consumer may de-shift with it, and none does.
+    #:
+    #: It is ``text_base - arch.default_stext``, and ``text_base`` is the
+    #: lowest IDT handler rounded down to the KASLR alignment. That handler is
+    #: ``irq_entries_start``, which sits wherever the build's ``.entry.text``
+    #: falls inside ``.text`` -- not at ``_stext``. Measured against the
+    #: kernel's own ``KERNELOFFSET`` on five x86-64 dumps:
+    #:
+    #: =========================== ============ ============ =========
+    #: dump                        anchor slide true slide   error
+    #: =========================== ============ ============ =========
+    #: ipsec 6.14.0-37             0x16A00000   0x16A00000   0x0
+    #: 6.1.128-nokallsyms          0xD000000    0xC200000    0xE00000
+    #: 6.1.128-kallsymsall         0x27600000   0x26800000   0xE00000
+    #: 6.1.128-kallsymsn           0x37200000   0x36400000   0xE00000
+    #: memory.vmem 6.5.0-41        0x9A00000    0x8800000    0x1200000
+    #: =========================== ============ ============ =========
+    #:
+    #: Each error is exactly ``round_down(irq_entries_start - _stext, 2 MiB)``
+    #: read off that build's own symbol table, so it is a per-build layout
+    #: fact: 14 MiB on the 6.1.128 kernel, 18 MiB on 6.5.0-41, and zero on
+    #: 6.14 only because that build opens ``.text`` with the entry stubs. It
+    #: cannot be corrected without the symbol table whose absence is this
+    #: carve's entire premise.
     kaslr_slide: int | None
     confidence: float
     evidence: tuple[str, ...]
     provenance: str
     metadata: Mapping[str, int] = field(default_factory=dict)
+    #: The symbol name of the carved table, or None when the kernel's name for
+    #: it is not one a Volatility profile is expected to carry.
+    table_symbol: str | None = None
+    #: Physical address of the carved table itself. Mirrored into ``metadata``
+    #: by every strategy, which is the audit bag rather than the contract;
+    #: consumers read this field, whose type says it is always an address.
+    table_phys: int | None = None
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.confidence <= 1.0:
             raise ValueError(f"confidence must be 0.0-1.0, got {self.confidence}")
         if self.text_base is None and self.text_base_phys is None:
             raise ValueError("an anchor must locate text virtually or physically")
+        if self.table_symbol is not None and self.table_phys is None:
+            raise ValueError(
+                f"anchor names table symbol {self.table_symbol!r} but gives it "
+                "no physical address"
+            )
 
 
 def _round_down(value: int, alignment: int) -> int:
@@ -239,6 +300,21 @@ class _AnchorStrategy(ABC, Generic[_Evidence]):
         Reaching it ends the sweep: no later frame can beat a ceiling match.
         """
 
+    @property
+    @abstractmethod
+    def table_symbol(self) -> str | None:
+        """The symbol name of this table, or None when it is not one.
+
+        Declared on the strategy rather than only on the result so that
+        `HARDWARE_ANCHOR_SYMBOLS` can be derived from the registry: a consumer
+        has to advertise the names it might publish *before* any dump is read,
+        and asking a result that does not exist yet is not an option. None here
+        is a positive statement, not an omission -- the aarch64 vector table is
+        genuinely nameless as far as a Volatility profile is concerned -- and it
+        is what keeps "x86-64 only" a property of the data instead of a branch
+        in the code that publishes.
+        """
+
     @abstractmethod
     def alignment(self, arch: ArchDefinition) -> int:
         """Address alignment the CPU mandates for this table."""
@@ -300,6 +376,10 @@ class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
     @property
     def confidence_ceiling(self) -> float:
         return 1.0  # all 256 gates valid: a VA-backed perfect match
+
+    @property
+    def table_symbol(self) -> str | None:
+        return _X86_IDT_SYMBOL
 
     def alignment(self, arch: ArchDefinition) -> int:
         return arch.page_size  # the IDT is one page, page-aligned
@@ -388,7 +468,9 @@ class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
             kaslr_slide: int | None = slide
             confidence = base_confidence
             slide_evidence = (
-                f"KASLR slide {slide:#x} vs link-time _stext {reference:#x}"
+                f"KASLR slide upper bound {slide:#x} vs link-time _stext "
+                f"{reference:#x} (the handler is an entry stub inside .text, "
+                "not _stext; measured 0-18 MiB high)"
             )
         else:
             # The arch rejected this candidate's shift. Honour that: keep the
@@ -415,6 +497,12 @@ class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
                 "valid_gates": valid_gates,
                 "min_handler_va": min_handler,
             },
+            # The page this frame *is*, not the text it points at. `phys` was
+            # already in hand here and was thrown away everywhere but the audit
+            # bag; surfacing it is what lets `idt_table` be published from
+            # hardware geometry alone.
+            table_symbol=self.table_symbol,
+            table_phys=phys,
         )
 
 
@@ -437,6 +525,20 @@ class _AArch64VectorStrategy(_AnchorStrategy[tuple[int, int]]):
         # Geometry + clustering is strong, but no absolute VA is recovered here,
         # so the ceiling stays below the IDT's VA-backed high.
         return 0.9
+
+    @property
+    def table_symbol(self) -> str | None:
+        """None: this table is not a symbol a Volatility profile carries.
+
+        Two independent reasons, and either alone would be enough. The kernel
+        calls the table ``vectors``, which no Volatility plugin asks for and
+        `SYMBOL_REQUIREMENTS` does not type. And this strategy recovers no
+        absolute virtual address at all -- the vector table's branches are
+        PC-relative, so it reports ``text_base_phys`` with ``kaslr_slide``
+        None -- which leaves nothing to publish under a symbol's name even if
+        one were wanted.
+        """
+        return None
 
     def alignment(self, arch: ArchDefinition) -> int:
         return _AARCH64_VECTOR_ALIGN  # VBAR_EL1 requires 2 KiB alignment
@@ -534,6 +636,11 @@ class _AArch64VectorStrategy(_AnchorStrategy[tuple[int, int]]):
                 "matching_slots": matching,
                 "cluster_min_phys": cluster_lo,
             },
+            # Reported even though `table_symbol` is None, so the two fields
+            # stay independent: the address is a fact about the carve, and it
+            # is the *name* that this architecture declines to supply.
+            table_symbol=self.table_symbol,
+            table_phys=phys,
         )
 
 
@@ -543,6 +650,23 @@ _STRATEGIES: Mapping[str, _AnchorStrategy[Any]] = {
     "x86_64": _X86IDTStrategy(),
     "aarch64": _AArch64VectorStrategy(),
 }
+
+#: Every symbol a hardware-anchor carve is able to publish, across all
+#: architectures.
+#:
+#: Derived from the registry rather than written out, for the same reason
+#: `ARRAY_SIGNATURE_SYMBOLS` is: the caller that unions these into the set of
+#: symbols worth reporting as absent must not be able to drift from the
+#: strategies that produce them. A literal here went stale the first time the
+#: set of strategies changed; a comprehension cannot.
+#:
+#: A strategy whose ``table_symbol`` is None contributes nothing, which is how
+#: aarch64 stays out of the set without a conditional at any consumer.
+HARDWARE_ANCHOR_SYMBOLS: frozenset[str] = frozenset(
+    strategy.table_symbol
+    for strategy in _STRATEGIES.values()
+    if strategy.table_symbol is not None
+)
 
 
 def carve_hardware_anchors(

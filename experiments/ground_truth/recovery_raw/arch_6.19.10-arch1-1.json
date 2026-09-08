@@ -1,0 +1,203 @@
+{
+ "image_id": "arch_6.19.10-arch1-1",
+ "banner_release": "6.19.11-arch1-1",
+ "dump_path": "experiments/dumps/acquired/arch_6.19.10-arch1-1.lime",
+ "wall_seconds": 29.917,
+ "pipeline_success": true,
+ "kernel_version": "6.19.11-arch1-1",
+ "architecture": "x86_64",
+ "btf_present": true,
+ "recovery_ran": true,
+ "precondition": "met",
+ "init_task_anchor": {
+  "va": 18446744071620864384,
+  "phys": 5771168128,
+  "va_to_pa_delta": 18446744065849696256
+ },
+ "package_source": "frozen-snapshot",
+ "ground_truth_kind": "none",
+ "errors": [],
+ "base_disagreements": [],
+ "kallsyms_oracle_count": 13,
+ "cells": {
+  "init_cred": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071620870336,
+    "truth": [
+     18446744071620870336
+    ]
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071620870336
+   }
+  },
+  "init_files": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071622390016,
+    "truth": [
+     18446744071622390016
+    ]
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071622390016
+   }
+  },
+  "init_fs": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071622427392,
+    "truth": [
+     18446744071622427392
+    ]
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071622427392
+   }
+  },
+  "init_mm": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071622298688,
+    "truth": [
+     18446744071622298688
+    ]
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071622298688
+   }
+  },
+  "init_net": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071636545536,
+    "truth": [
+     18446744071636545536
+    ]
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071636545536
+   }
+  },
+  "init_nsproxy": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071621136288,
+    "truth": [
+     18446744071621136288
+    ]
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071621136288
+   }
+  },
+  "init_pid_ns": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071621135136,
+    "truth": [
+     18446744071621135136
+    ]
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071621135136
+   }
+  },
+  "init_user_ns": {
+   "kallsyms": {
+    "verdict": "exact",
+    "recovered": 18446744071621107936,
+    "truth": [
+     18446744071621107936
+    ]
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071621107936
+   }
+  },
+  "module_kset": {
+   "kallsyms": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071635364352
+    ],
+    "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol."
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "refusal": "'module_kset' was not attempted: it is identified by walking the kset's own kobject ring and by proving the slot is resident in the kernel image, and both need a verified page-table walk that could not be built -- swapper_pg_dir was never recovered, or the walk failed to reproduce init_task's known mapping. Vol3 check_modules raises TypeError without this symbol."
+   }
+  },
+  "modules": {
+   "kallsyms": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071622050688
+    ],
+    "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules."
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, and no verified page-table walk was available for this dump -- either swapper_pg_dir is unknown, or the kernel uses a paging layout this tool declines to guess at (a 16K/64K granule or a 39-bit VA on AArch64). Any 'struct module' in vmalloc was therefore unreadable rather than rejected. Vol3 lsmod/check_modules will report no modules."
+   }
+  },
+  "net_namespace_list": {
+   "kallsyms": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071623218416
+    ],
+    "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+   }
+  },
+  "socket_file_ops": {
+   "kallsyms": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071604408288
+    ],
+    "refusal": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name."
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "refusal": "'socket_file_ops' was withheld, not merely absent: the 10 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 6 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name."
+   }
+  },
+  "sockfs_dentry_operations": {
+   "kallsyms": {
+    "verdict": "abstained",
+    "truth": [
+     18446744071604407552
+    ],
+    "refusal": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name."
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "refusal": "'sockfs_dentry_operations' was withheld, not merely absent: the 13 resolved signature members were searched for across the 32 MiB past '_etext' and no candidate table carried at least 8 of them. Emitting the best partial match would put an unverified address under a well-known symbol's name."
+   }
+  },
+  "swapper_pg_dir": {
+   "kallsyms": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071620935680
+   },
+   "reference": {
+    "verdict": "no_oracle",
+    "recovered": 18446744071620935680
+   }
+  }
+ }
+}

@@ -283,6 +283,11 @@ def banner_local_regions(
     the order the format reports them. An empty *hints*, a zero *radius*, or a
     hint whose whole window falls outside every physical range all yield an
     empty tuple: having nothing worth probing is a finding, not an error.
+
+    The construction itself is `hint_local_regions`; this function is that one
+    under the parity guard and the orientation description, so a second
+    banner-anchored caller can reuse the windows without inheriting a rule
+    written for ``token_index``.
     """
     if alignment < 2 or alignment % 2:
         raise ValueError(
@@ -290,6 +295,47 @@ def banner_local_regions(
             "2-byte parity orientation's token_index sweep depends on, got "
             f"{alignment}"
         )
+    return hint_local_regions(
+        dump,
+        hints,
+        radius,
+        alignment=alignment,
+        description=ORIENTATION_DESCRIPTION,
+    )
+
+
+def hint_local_regions(
+    dump: MemoryDump,
+    hints: Sequence[int],
+    radius: int,
+    *,
+    alignment: int,
+    description: str,
+) -> tuple[ScanRegion, ...]:
+    """Windows of *radius* bytes around each hint, clipped, aligned and merged.
+
+    The window machinery `banner_local_regions` documents, with its
+    orientation-specific parity guard and description lifted off, so a caller
+    searching for a byte *literal* can have the same clipping, splitting and
+    merging at ``alignment=1``. `ScanRegion.alignment` filters match addresses
+    inside `MemoryDump.scan_pattern`, and nothing aligns a C identifier in
+    ``__ksymtab_strings`` or an ASCII banner, so an even alignment does not
+    merely widen a window for those callers -- it discards every hit at an odd
+    address. That is `physical_regions`' reason for ``alignment=1`` and it is
+    this function's reason for taking the alignment from the caller instead of
+    fixing it at the parity orientation needs.
+
+    All four properties `banner_local_regions` states hold here unchanged,
+    because they are implemented here: starts round *up* to *alignment*, no
+    region spans a gap between two physical ranges, clipping is to
+    ``physical_ranges`` rather than ``readable_ranges``, and overlapping or
+    touching windows merge. Regions come back in ascending physical order
+    within each range, ranges in the order the format reports them -- which is
+    the order a hit-consuming caller like ``ksymtab._distinct_blobs`` relies on
+    to test only the most recently expanded blob.
+    """
+    if alignment < 1:
+        raise ValueError(f"alignment must be >= 1, got {alignment}")
     if radius < 0:
         raise ValueError(f"radius must be >= 0, got {radius}")
 
@@ -303,7 +349,7 @@ def banner_local_regions(
                 start=start,
                 end=end,
                 alignment=alignment,
-                description=ORIENTATION_DESCRIPTION,
+                description=description,
             )
             for start, end in _merge_spans(spans)
         )
