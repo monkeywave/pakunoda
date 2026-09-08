@@ -15,7 +15,7 @@ import os
 import shlex
 import sys
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import click
 
@@ -29,6 +29,7 @@ from pakunoda.core.isf_io import (
     read_isf,
     refuse_on_sniff,
     sniff,
+    vol3_discovery_problem,
 )
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
@@ -42,6 +43,9 @@ from pakunoda.generators.isf_validator import (
 )
 from pakunoda.pipeline import Pipeline, PipelineResult, Vol3Loadability
 from pakunoda.scanners.linux_banner_scanner import best_banner
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 #: Shared by ``extract`` and ``probe``: both run the pre-flight, so both need
@@ -98,7 +102,12 @@ _READINESS_ITEMS_SHOWN = 1
 _ACTIONABLE_VERDICTS = frozenset({Verdict.DEGRADED, Verdict.BROKEN})
 
 
-def _readiness_payload(isf: dict[str, object]) -> dict[str, object]:
+def _readiness_payload(
+    isf: dict[str, object],
+    *,
+    arch: str | None = None,
+    kernel_config: Mapping[str, str] | None = None,
+) -> dict[str, object]:
     """The ``--json`` shape: the counts, then a row per plugin.
 
     The key this lands under stays spelled ``plugin_readiness``: it is a
@@ -106,8 +115,12 @@ def _readiness_payload(isf: dict[str, object]) -> dict[str, object]:
     belongs on the human-readable line, where the misreading happened. What the
     verdicts mean is unchanged either way -- see
     `generators.isf_validator.document_plugin_readiness`.
+
+    *arch* is the architecture the run measured from the image, absent when
+    there was no image -- ``pakunoda validate`` is handed a profile and nothing
+    else, so there the banner is the only scope there has ever been.
     """
-    reports = document_plugin_readiness(isf)
+    reports = document_plugin_readiness(isf, arch=arch, kernel_config=kernel_config)
     return {
         "summary": readiness_summary(reports),
         "plugins": [report.as_dict() for report in reports],
@@ -189,7 +202,14 @@ def _echo_readiness_rows(
         _echo_compact_row(report, width=width, err=err)
 
 
-def _echo_plugin_readiness(isf: dict[str, object], *, verbose: bool, err: bool) -> None:
+def _echo_plugin_readiness(
+    isf: dict[str, object],
+    *,
+    arch: str | None = None,
+    kernel_config: Mapping[str, str] | None = None,
+    verbose: bool,
+    err: bool,
+) -> None:
     """Say what each Volatility plugin needs and whether the profile carries it.
 
     Printed at the end of a run because it is the question the user came with:
@@ -205,7 +225,7 @@ def _echo_plugin_readiness(isf: dict[str, object], *, verbose: bool, err: bool) 
     Compact by default -- the plugins with nothing missing are the ones needing
     no action -- and every missing item under ``-v``.
     """
-    reports = document_plugin_readiness(isf)
+    reports = document_plugin_readiness(isf, arch=arch, kernel_config=kernel_config)
     summary = readiness_summary(reports)
     click.echo(
         f"\nISF document check: {summary['ready']} of {len(reports)} "
@@ -601,6 +621,15 @@ def extract(
         sys.exit(_EXIT_TIMEOUT if result.timed_out else _EXIT_NO_PROFILE)
 
     final_path = _write_isf(result.isf_json, output, config.output_indent)
+    # Recorded on the result rather than printed beside the paste-ready
+    # commands, because those print on one of four paths: `--json` consumers
+    # read `output_path` and would see nothing, `--quiet` prints nothing, and
+    # an unusable profile takes the other branch and still lands on disk under
+    # the same unfindable name. A warning about where the file went belongs
+    # wherever the file is reported.
+    discovery = vol3_discovery_problem(final_path)
+    if discovery is not None:
+        result.warnings.append(discovery)
     blocker = _blocking_verdict(result.loadability)
 
     if json_output:
@@ -640,7 +669,7 @@ def _extract_payload(
         # same on both outcomes; empty string when the profile is loadable.
         "unusable_reason": "" if blocker is None else blocker.reason,
         "kernel_version": result.kernel_version,
-        "architecture": result.architecture.name if result.architecture else None,
+        "architecture": result.measured_arch,
         "type_count": ts.type_count if ts else 0,
         "symbol_count": ts.symbol_count if ts else 0,
         # A profile can be emitted *and* have recorded errors: the emitting leg
@@ -660,7 +689,9 @@ def _extract_payload(
         "metadata": result.metadata,
         # Per-plugin verdicts, so a consumer can gate on the plugin it is about
         # to run rather than on the profile as a whole.
-        "plugin_readiness": _readiness_payload(isf),
+        "plugin_readiness": _readiness_payload(
+            isf, arch=result.measured_arch, kernel_config=result.kernel_config
+        ),
     }
 
 
@@ -688,7 +719,13 @@ def _echo_extract_summary(
     for w in result.warnings:
         click.echo(f"  Warning: {w}", err=True)
     click.echo(f"  Time: {result.timings.get('total', 0):.2f}s", err=True)
-    _echo_plugin_readiness(result.isf_json or {}, verbose=verbose, err=True)
+    _echo_plugin_readiness(
+        result.isf_json or {},
+        arch=result.measured_arch,
+        kernel_config=result.kernel_config,
+        verbose=verbose,
+        err=True,
+    )
 
 
 def _echo_research_leg_hint(*, err: bool) -> None:

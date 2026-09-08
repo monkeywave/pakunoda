@@ -84,6 +84,7 @@ from pakunoda.core.vmcoreinfo import (
     note_declares_task_layout,
     select_vmcoreinfo,
 )
+from pakunoda.core.vol3_contract import PLUGIN_CONTRACTS
 from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS, synthesize_data_symbols
 from pakunoda.errors import (
     ArchDetectionError,
@@ -286,9 +287,18 @@ class Vol3Loadability:
 
 
 def assess_vol3_loadability(
-    isf: dict[str, Any], validation: ValidationResult
+    isf: dict[str, Any],
+    validation: ValidationResult,
+    arch: str | None = None,
 ) -> Vol3Loadability:
     """Judge whether Volatility 3 can load `isf`, given its already-run checks.
+
+    *arch* is the architecture this run measured, and it is not decorative
+    here. The stacker gate's page-table question is `_DTB_ANSWERS`, two of
+    whose three answers -- ``init_top_pgt`` and ``init_level4_pgt`` -- are
+    x86_64-only. Without the architecture those two are unanswerable rather
+    than inapplicable, so the reason a gate failure carries names symbols no
+    aarch64 kernel could ever have had.
 
     Takes `validation` instead of calling `validate_isf` itself. The schema
     half of that call costs 1.64 s on debian-10, 2.37 s on ubuntu-18.04 and
@@ -309,7 +319,7 @@ def assess_vol3_loadability(
                 else "no item recorded"
             ),
         )
-        for report in document_plugin_readiness(isf)
+        for report in document_plugin_readiness(isf, arch=arch)
         if report.plugin in VOL3_LOAD_GATE_CONTRACTS
         and report.verdict is Verdict.BROKEN
     )
@@ -359,6 +369,24 @@ class PipelineResult:
     #: -- data no ISF field has room for, but exactly what a reader needs to
     #: judge how much to trust the data symbols it filled in.
     system_map: SystemMapFacts | None = None
+    #: The kernel's own ``CONFIG_`` options, projected to
+    #: `core.vol3_contract.CONFIG_GATED_OPTIONS`, when the image carried a
+    #: config blob and some contract's verdict turned on one. None means the
+    #: question was never asked or could not be answered -- never that an
+    #: option is off. See `Pipeline._recover_contract_config`.
+    kernel_config: dict[str, str] | None = None
+
+    @property
+    def measured_arch(self) -> str | None:
+        """The architecture this run resolved, spelled as the contract table spells it.
+
+        `arch.base.ArchDefinition.name` and `core.vol3_contract.ARCH_X86_64` /
+        `ARCH_AARCH64` are the same strings by construction, so no translation
+        is needed -- only a name. It lives here rather than beside any one
+        consumer because three of them had written the conditional out by hand
+        and a fourth defaulted it to ``"unknown"``.
+        """
+        return self.architecture.name if self.architecture else None
     #: The kernel-text anchor carved from a CPU-mandated table (x86-64 IDT or
     #: aarch64 exception vectors), when one validated. Carried only on the
     #: no-BTF branch -- the carve is a full-dump aligned-frame scan and must not
@@ -1203,6 +1231,66 @@ def _arch_claim_record(claim: ArchClaim) -> dict[str, Any]:
     }
 
 
+def _contract_config_would_settle(isf: Mapping[str, Any]) -> bool:
+    """Whether any contract's verdict actually turns on a recovered ``CONFIG_``.
+
+    The gate in front of a whole-image sweep, so a healthy profile never pays
+    for one. True only when some contract is missing *every* symbol its option
+    compiles in -- the same all-or-nothing rule
+    `generators.isf_validator._ContractCheck._check_config_gate` applies, asked
+    one layer earlier so the sweep is not bought to answer a question that
+    would be refused anyway.
+    """
+    symbols = isf.get("symbols") or {}
+    return any(
+        contract.unbuilt_subject(symbols) for contract in PLUGIN_CONTRACTS.values()
+    )
+
+
+def _agreed_contract_config(
+    hits: Sequence[ScanResult], kernel_version: str | None
+) -> dict[str, str] | None:
+    """The build options every credible config blob agrees on, or None.
+
+    Two filters, in the order that makes the second cheap.
+
+    First attribution, the one a counting argument cannot reach: an image holds
+    every config its page cache happens to hold, and a ``/boot/config-*`` left
+    over from the previously installed kernel is *perfectly self-consistent*.
+    Only its preamble betrays it, so a blob naming a release the running kernel
+    does not is dropped -- the same defence `claim_from_kernel_config` mounts
+    for the architecture rung. A blob with no preamble is kept: silence is not
+    a contradiction.
+
+    Then unanimity. What survives must agree, because ranking two credible
+    configs would be inventing an oracle, which `_escalation_claims` refuses at
+    length for the same reason. Declining costs a NOT_APPLICABLE that would
+    have been earned; picking wrongly would excuse a real defect.
+    """
+    readings = set()
+    for hit in hits:
+        named = hit.metadata.get("config_kernel_version")
+        if (
+            isinstance(named, str)
+            and kernel_version is not None
+            and not kernel_version.startswith(named)
+        ):
+            logger.info(
+                "contract config ignored: blob names kernel %s, this is %s",
+                named,
+                kernel_version,
+            )
+            continue
+        options = hit.metadata.get("contract_config")
+        if isinstance(options, dict):
+            readings.add(tuple(sorted(options.items())))
+    if len(readings) != 1:
+        if readings:
+            logger.info("contract config declined: %d distinct readings", len(readings))
+        return None
+    return dict(readings.pop())
+
+
 def _kernel_config_options(found: ScanResult) -> Mapping[str, str] | None:
     """The projected ``CONFIG_`` mapping a config scan carries, or None.
 
@@ -1236,7 +1324,10 @@ def _kernel_config_version(found: ScanResult) -> str | None:
 
 
 def _escalation_claims(
-    dump: MemoryDump, config: PakunodaConfig, banner: str | None
+    dump: MemoryDump,
+    config: PakunodaConfig,
+    banner: str | None,
+    sink: list[ScanResult] | None = None,
 ) -> list[ArchClaim]:
     """The expensive rungs, run only when the cheap tier could not settle it.
 
@@ -1277,6 +1368,15 @@ def _escalation_claims(
     arriving as an abstention that reads like a finding about the image.
     """
     config_hits = KernelConfigScanner().scan(dump, None, config)
+    # *sink* is how the sweep gets paid once. This rung reads the whole image
+    # to answer an architecture question; `Pipeline._recover_contract_config`
+    # reads it again, later, to answer a plugin-applicability one. Handing the
+    # hits on rather than dropping them saves a second full pass -- 3.8 s on
+    # the 8.2 GB Pixel 7 image -- on exactly the runs that need both, which is
+    # not a coincidence: a banner too thin to name an architecture is the same
+    # banner that leaves the readiness check without one.
+    if sink is not None:
+        sink.extend(config_hits)
     # Several page-cached copies of one config are one fact, not several. The
     # dedup is on the projected *reading* rather than on the blob: identical
     # readings cannot disagree, so collapsing them cannot change a verdict, and
@@ -1778,6 +1878,7 @@ class Pipeline:
                     # paper's fallback timings predate this stage and need
                     # regenerating before they are quoted again.
                     clock.begin("isf_validate")
+                    self._recover_contract_config(result, dump, isf_json, config)
                     self._record_validation(result, isf_json)
                     result.isf_json = isf_json
                     result.success = True
@@ -2598,10 +2699,56 @@ class Pipeline:
             clock.begin("isf_validate")
             isf_dict = type_store.to_isf_dict()
             stamp_reconstructed_provenance(isf_dict)
+            self._recover_contract_config(result, dump, isf_dict, config)
             self._record_validation(result, isf_dict)
 
             result.isf_json = isf_dict
             result.success = True
+
+    @staticmethod
+    def _recover_contract_config(
+        result: PipelineResult,
+        dump: MemoryDump,
+        isf: Mapping[str, Any],
+        config: PakunodaConfig,
+    ) -> None:
+        """Read the kernel's own build options, but only when they would settle something.
+
+        `generators.isf_validator.document_plugin_readiness` reports a plugin
+        BROKEN when the profile lacks a symbol it dereferences, and on a kernel
+        built without that plugin's subject -- ``CONFIG_VT``, ``CONFIG_FB``,
+        ``CONFIG_FUNCTION_TRACER`` -- the symbol is in no profile of that
+        kernel and there is nothing to fix. Telling the two apart needs the
+        kernel's own configuration, which the image carries whenever
+        ``CONFIG_IKCONFIG`` is set.
+
+        Lazy, because the sweep is not free: 3.8 s on the 8.2 GB Pixel 7 image,
+        against a 33.7 s run. It is paid only when the answer can change a
+        verdict -- see `_contract_config_would_settle` -- and not at all when
+        the architecture tier already swept and left its hits behind.
+
+        Silent on failure by design. A dump with no config blob, one whose blob
+        will not decompress, and one whose blobs disagree all leave
+        `PipelineResult.kernel_config` None, and the readiness check then
+        excuses nothing: ignorance is not evidence that a kernel was built
+        without something.
+        """
+        if not _contract_config_would_settle(isf):
+            return
+        hits = [hit for hit in result.scan_results if hit.artifact_type == "kernel_config"]
+        if not hits:
+            t0 = time.monotonic()
+            try:
+                hits = list(KernelConfigScanner().scan(dump, None, config))
+            except (MemoryAccessError, PakunodaError) as exc:
+                logger.info("contract config unavailable: %s", exc)
+                return
+            finally:
+                result.timings["contract_config"] = time.monotonic() - t0
+        recovered = _agreed_contract_config(hits, result.kernel_version)
+        if recovered:
+            result.kernel_config = recovered
+            logger.info("Recovered build options from the kernel's own config: %s", recovered)
 
     @staticmethod
     def _record_validation(
@@ -2638,7 +2785,9 @@ class Pipeline:
         result.loadability = (
             loadability
             if loadability is not None
-            else assess_vol3_loadability(isf, validation)
+            else assess_vol3_loadability(
+                isf, validation, result.measured_arch
+            )
         )
 
     def _discovery_wave(
@@ -2832,7 +2981,8 @@ class Pipeline:
         escalate = needs_escalation(verdict)
         if escalate:
             verdict = resolve_architecture(
-                cheap_claims + _escalation_claims(dump, config, banner_text)
+                cheap_claims
+                + _escalation_claims(dump, config, banner_text, result.scan_results)
             )
         result.metadata[ARCH_VERDICT_KEY] = _arch_verdict_block(
             verdict,
@@ -3746,7 +3896,7 @@ class Pipeline:
         # Stamp before validating, so the checked dict is the emitted dict.
         stamp_reconstructed_provenance(isf)
         validation = validate_isf(isf, check_schema=True)
-        loadability = assess_vol3_loadability(isf, validation)
+        loadability = assess_vol3_loadability(isf, validation, arch.name)
         verdict = probe_profile(
             dump, arch, isf, _banner_phys(result), syms, kaslr_shift
         )
@@ -3840,7 +3990,7 @@ class Pipeline:
         #    dict is the emitted dict.
         stamp_reconstructed_provenance(isf)
         validation = validate_isf(isf, check_schema=True)
-        loadability = assess_vol3_loadability(isf, validation)
+        loadability = assess_vol3_loadability(isf, validation, arch.name)
         if not loadability.loadable:
             return False
         # The probe is recorded but not the gate: step 3's memory-content check

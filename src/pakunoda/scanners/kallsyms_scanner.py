@@ -248,6 +248,25 @@ _MARKER_BLOCK = 256
 _MIN_MARKER_DIFF = 0x100       # min compressed names per 256 symbols
 _MAX_MARKER_DIFF = 0x10_0000   # max compressed names per 256 symbols
 _MAX_MARKER_VALUE = 100_000_000
+#: How far below `kallsyms_token_table` the markers walk reads on its first
+#: attempt. Enough for the >90 % of kernels whose `kallsyms_markers` sits
+#: adjacent to the token table, and cheap.
+_MARKERS_WINDOW = 262_144
+#: The retry window, and the reason there has to be one. Since 6.2's
+#: `60443c88f3a8` the array `kallsyms_seqs_of_names` -- ``3 * num_syms`` bytes
+#: -- sits *between* `kallsyms_markers` and `kallsyms_token_table`, so the
+#: distance to walk back grows with the symbol count:
+#:
+#:     3 * num_syms  (seqs_of_names)  +  4 * ceil(num_syms / 256)  (markers)
+#:
+#: which is 3.016 bytes per symbol. `_MARKERS_WINDOW` therefore stops reaching
+#: the array at about 86,900 symbols, and every kernel above that silently lost
+#: `kallsyms_markers` -- measured on the Pixel 7 image (6.1.134 Android GKI,
+#: 101,664 symbols, seqs_of_names 304,992 bytes), and true of most current
+#: distro kernels, not only that one. This bound covers 650,000 symbols, which
+#: is comfortably past the largest table this project has measured, and is read
+#: only when the narrow window found nothing.
+_MARKERS_WINDOW_WIDE = 2_097_152
 _MIN_NUM_SYMS_SCAN = 10_000    # min symbols for forward scan validation
 _MAX_RELATIVE_OFFSET = 0x1000_0000  # 256 MB
 #: Entries inspected when deciding whether an offsets array uses the
@@ -1396,7 +1415,37 @@ class KallsymsScanner(Scanner):
         endian: str,
         pointer_size: int = 4,
     ) -> MarkersReading:
-        """Count kallsyms_markers entries right before token_table.
+        """Count `kallsyms_markers` entries below *token_table_phys*.
+
+        Two attempts, narrow then wide. The narrow one is what >90 % of
+        kernels need and is what the corpus pays; the wide one exists because
+        `kallsyms_seqs_of_names` pushes the array out of reach on any kernel
+        past about 86,900 symbols -- see `_MARKERS_WINDOW_WIDE` for the
+        arithmetic and the image it was measured on.
+
+        Retry rather than one wide read, because the wide read is eight times
+        the bytes and gives Phase 2 eight times as many zero-words to consider,
+        on every dump, to help the ones that need it. Paid only when the cheap
+        attempt found nothing, which cannot be a false negative: the walk
+        either located an array or it did not.
+        """
+        for read_size in (_MARKERS_WINDOW, _MARKERS_WINDOW_WIDE):
+            reading = self._count_markers_within(
+                dump, token_table_phys, endian, pointer_size, read_size
+            )
+            if reading.count > 0:
+                return reading
+        return MarkersReading(0)
+
+    def _count_markers_within(
+        self,
+        dump: MemoryDump,
+        token_table_phys: int,
+        endian: str,
+        pointer_size: int,
+        window: int,
+    ) -> MarkersReading:
+        """One markers walk, over the *window* bytes below *token_table_phys*.
 
         Markers are a u32 array where markers[i] = cumulative byte
         offset of the (i*256)-th symbol in the names section.  Values
@@ -1405,15 +1454,16 @@ class KallsymsScanner(Scanner):
         (256 symbols × 1..4096 compressed bytes each).
 
         On kernels <= 4.19 (x86_64), markers are PTR-sized (u64).
-        On kernels >= 6.1 with CONFIG_KALLSYMS_ALL, kallsyms_seqs_of_names
-        (3 bytes * num_syms, ~131KB) may sit between markers and token_table.
+        On kernels >= 6.2, kallsyms_seqs_of_names (``3 * num_syms`` bytes) sits
+        between markers and token_table, so *window* has to reach past it --
+        304,992 bytes on the Pixel 7's 101,664 symbols, and more on a larger
+        kernel. `_count_markers` owns that choice; this walks what it is given.
 
         Returns the walk's readings, whose `count` is 0 if invalid. The
         estimated num_syms is approximately `count * 256`, and `gap` and
         `elem_size` are what `_markers_phys` needs to place the array.
         """
-        # Read up to 256KB to handle large seqs_of_names gaps
-        read_size = min(262144, token_table_phys)
+        read_size = min(window, token_table_phys)
         try:
             data = dump.read(token_table_phys - read_size, read_size)
         except Exception:

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -43,8 +44,10 @@ import pytest
 
 from pakunoda.core.isf_flatten import flatten_isf_fields
 from pakunoda.core.vol3_contract import (
+    CONFIG_GATED_OPTIONS,
     DEFAULT_VOL_BUILD,
     PLUGIN_CONTRACTS,
+    PluginContract,
     SYMBOL_REQUIREMENTS,
     VOID_TYPE,
     VOL_ARM64_FORK,
@@ -72,7 +75,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from pakunoda.core.version_utils import Release
-    from pakunoda.core.vol3_contract import PluginContract
 
 # ---------------------------------------------------------------------------
 # The dump the baseline was measured on
@@ -1892,11 +1894,26 @@ class TestDocumentOnlyNaming:
         assert not hasattr(module, "plugin_readiness")
 
     def test_the_dump_is_not_a_parameter(self) -> None:
-        """Nothing here can consult the image; the signature says so."""
+        """Nothing here can consult the image; the signature says so.
+
+        The exhaustive list is the older half of this guard and stays, so a new
+        parameter has to be argued for rather than slipped in. The annotation
+        check is the half that carries the *reason*: every parameter is inert
+        data the caller already holds, and a future ``dump: MemoryDump`` would
+        fail here even if someone had updated the list to match it.
+        """
         import inspect
 
-        params = list(inspect.signature(document_plugin_readiness).parameters)
-        assert params == ["isf", "build"]
+        signature = inspect.signature(document_plugin_readiness)
+        assert list(signature.parameters) == [
+            "isf", "build", "arch", "kernel_config",
+        ]
+        for name, parameter in signature.parameters.items():
+            annotation = str(parameter.annotation)
+            assert not any(
+                reaches_the_image in annotation
+                for reaches_the_image in ("MemoryDump", "Path", "IO", "BinaryIO")
+            ), f"{name} could reach the image"
 
     def test_the_docstring_denies_the_stronger_claim(self) -> None:
         doc = document_plugin_readiness.__doc__ or ""
@@ -1910,3 +1927,204 @@ class TestDocumentOnlyNaming:
 
         assert len(reports) == len(PLUGIN_CONTRACTS)
         assert _named(reports, "linux.pslist.PsList").verdict is Verdict.READY
+
+
+#: The Pixel 7's real banner. Android GKI is built by clang and carries no
+#: target triple, so `detect_arch_from_banner` reads a release from it and no
+#: architecture at all -- the case this whole class exists for, and one no
+#: other fixture in this file covers.
+PIXEL7_ANDROID_BANNER = (
+    "Linux version 6.1.134-android14-11-g66e758f7d0c0-ab13748739 "
+    "(build-user@build-host) (Android (10087095, +pgo, +bolt, +lto, -mlgo, "
+    "based on r487747c) clang version 17.0.2, LLD 17.0.2) #1 SMP PREEMPT "
+    "Tue Jul  8 09:17:32 UTC 2025\n"
+)
+
+
+class TestCallerSuppliedScope:
+    """An architecture the caller measured, for a banner that names none.
+
+    `linux.check_idt` reads an x86 interrupt descriptor table and is the one
+    contract carrying `arch_scope`. Against an aarch64 profile whose banner is
+    silent about the architecture it was reported BROKEN -- the requirement was
+    right and the question was never owed. The extracting run knows the answer;
+    these pin that it is now asked.
+    """
+
+    def test_the_android_banner_names_no_architecture(self) -> None:
+        """The premise. If this ever fails, the rest of the class is vacuous."""
+        isf = _rebanner(_healthy_isf(), PIXEL7_ANDROID_BANNER)
+
+        release, arch = _profile_scope(isf)
+
+        assert release == (6, 1)
+        assert arch is None
+
+    def test_a_supplied_architecture_puts_an_x86_plugin_out_of_scope(self) -> None:
+        isf = _rebanner(_healthy_isf(), PIXEL7_ANDROID_BANNER)
+
+        report = _named(
+            document_plugin_readiness(isf, arch="aarch64"),
+            "linux.check_idt.Check_idt",
+        )
+
+        assert report.verdict is Verdict.NOT_APPLICABLE
+        assert "aarch64" in report.reason
+
+    def test_without_one_the_same_profile_is_still_judged(self) -> None:
+        """Non-vacuity: the exemption comes from the argument, not the fixture."""
+        isf = _rebanner(_healthy_isf(), PIXEL7_ANDROID_BANNER)
+
+        report = _named(
+            document_plugin_readiness(isf), "linux.check_idt.Check_idt"
+        )
+
+        assert report.verdict is not Verdict.NOT_APPLICABLE
+
+    def test_the_banner_still_answers_when_the_caller_does_not(self) -> None:
+        isf = _rebanner(_healthy_isf(), ARM64_6_8_BANNER)
+
+        report = _named(
+            document_plugin_readiness(isf), "linux.check_idt.Check_idt"
+        )
+
+        assert report.verdict is Verdict.NOT_APPLICABLE
+
+    def test_a_contradicted_banner_is_reported_and_the_caller_wins(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Silence is filled quietly; a contradiction is never silent."""
+        isf = _rebanner(_healthy_isf(), ARM64_6_8_BANNER)
+
+        with caplog.at_level(logging.WARNING):
+            report = _named(
+                document_plugin_readiness(isf, arch="x86_64"),
+                "linux.check_idt.Check_idt",
+            )
+
+        assert report.verdict is not Verdict.NOT_APPLICABLE
+        assert "architecture disagreement" in caplog.text
+
+    def test_no_supplied_fact_can_manufacture_a_ready_verdict(self) -> None:
+        """The invariant the entry point's docstring claims.
+
+        Scope can only decide whether a question was *owed*. There is no value
+        of *arch* or *kernel_config* that turns a gap into an answer, so
+        nothing supplied here may move a contract into READY that was not READY
+        without it.
+        """
+        isf = _rebanner(_healthy_isf(), PIXEL7_ANDROID_BANNER)
+        baseline = {
+            report.plugin: report.verdict
+            for report in document_plugin_readiness(isf)
+        }
+
+        supplied = document_plugin_readiness(
+            isf,
+            arch="aarch64",
+            kernel_config={"CONFIG_VT": "n", "CONFIG_FB": "n"},
+        )
+
+        promoted = [
+            report.plugin
+            for report in supplied
+            if report.verdict is Verdict.READY
+            and baseline[report.plugin] is not Verdict.READY
+        ]
+        assert promoted == []
+
+
+class TestConfigGatedContracts:
+    """A plugin whose whole subject the kernel was built without.
+
+    ``keyboard_notifier_list`` lives in ``drivers/tty/vt/keyboard.c`` and
+    exists only under ``CONFIG_VT``. On a kernel built without it the symbol is
+    in no profile of that kernel -- ours or dwarf2json's -- so BROKEN, which
+    reads "go and fix your profile", is the wrong verdict and there is nothing
+    to fix.
+    """
+
+    @staticmethod
+    def _without_keyboard_notifier() -> dict[str, Any]:
+        isf = _rebanner(_healthy_isf(), PIXEL7_ANDROID_BANNER)
+        isf["symbols"].pop("keyboard_notifier_list", None)
+        return isf
+
+    def test_an_option_the_kernel_turned_off_excuses_the_plugin(self) -> None:
+        report = _named(
+            document_plugin_readiness(
+                self._without_keyboard_notifier(),
+                kernel_config={"CONFIG_VT": "n"},
+            ),
+            "linux.keyboard_notifiers.Keyboard_notifiers",
+        )
+
+        assert report.verdict is Verdict.NOT_APPLICABLE
+        assert "CONFIG_VT" in report.reason
+
+    def test_the_excused_gap_stays_on_the_report(self) -> None:
+        """The excuse is visible, and so is what it excused."""
+        report = _named(
+            document_plugin_readiness(
+                self._without_keyboard_notifier(),
+                kernel_config={"CONFIG_VT": "n"},
+            ),
+            "linux.keyboard_notifiers.Keyboard_notifiers",
+        )
+
+        assert [item.name for item in report.missing] == [
+            "keyboard_notifier_list"
+        ]
+
+    def test_an_option_that_is_set_refuses_the_excuse(self) -> None:
+        """On a kernel that has CONFIG_VT, a missing symbol is a real defect."""
+        report = _named(
+            document_plugin_readiness(
+                self._without_keyboard_notifier(),
+                kernel_config={"CONFIG_VT": "y"},
+            ),
+            "linux.keyboard_notifiers.Keyboard_notifiers",
+        )
+
+        assert report.verdict is Verdict.BROKEN
+
+    def test_no_recovered_config_excuses_nothing(self) -> None:
+        """Ignorance is not evidence that a kernel was built without something."""
+        report = _named(
+            document_plugin_readiness(self._without_keyboard_notifier()),
+            "linux.keyboard_notifiers.Keyboard_notifiers",
+        )
+
+        assert report.verdict is Verdict.BROKEN
+
+    def test_a_half_missing_subject_cannot_launder_itself(self) -> None:
+        """``CONFIG_FB=n`` removes both fbdev globals, and a bad decode does not.
+
+        The all-or-nothing rule is what stops a half-failed extraction from
+        excusing itself as a build fact forever.
+        """
+        isf = _rebanner(_healthy_isf(), PIXEL7_ANDROID_BANNER)
+        isf["symbols"].pop("num_registered_fb", None)
+
+        report = _named(
+            document_plugin_readiness(isf, kernel_config={"CONFIG_FB": "n"}),
+            "linux.graphics.fbdev.Fbdev",
+        )
+
+        assert report.verdict is Verdict.BROKEN
+
+    def test_a_gated_contract_must_name_a_config_option(self) -> None:
+        with pytest.raises(ValueError, match="CONFIG_"):
+            PluginContract(plugin="x", symbols=("a",), config_option="VT")
+
+    def test_a_gated_contract_must_have_something_to_gate(self) -> None:
+        with pytest.raises(ValueError, match="hard symbol"):
+            PluginContract(plugin="x", config_option="CONFIG_VT")
+
+    def test_the_recovered_option_set_is_derived_from_the_table(self) -> None:
+        """The scanner's projection and the checker's questions cannot drift."""
+        assert CONFIG_GATED_OPTIONS == {
+            contract.config_option
+            for contract in PLUGIN_CONTRACTS.values()
+            if contract.config_option
+        }

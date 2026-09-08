@@ -81,7 +81,7 @@ values against `paper_tables_expected.json` and reports PASS/FAIL per cell.
   due to differences in mmap behavior. All functional results reproduce correctly.
 - **Vol3 forks required**: Stock Volatility 3 does not support ARM64 translation
   layers and has compatibility issues with newer x86_64 kernels. All Vol3 validation
-  uses project-specific forks (see CLAUDE.md for paths). Seven dumps are affected
+  uses project-specific forks. Seven dumps are affected
   by a Vol3 layer-traversal limitation returning only 2 processes despite correct ISFs.
 - **Android dump excluded**: The Android API 36 file was a QEMU/AVD emulator
   snapshot rather than a physical memory image -- it contains no `linux_banner`,

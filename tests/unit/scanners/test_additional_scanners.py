@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 
+from pakunoda.arch.kernel_config import NOT_SET
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import LIME_MAGIC
+from pakunoda.core.vol3_contract import CONFIG_GATED_OPTIONS
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.scanners.kernel_config_scanner import KernelConfigScanner
 from pakunoda.scanners.vmcoreinfo_scanner import VMCoreinfoScanner
@@ -215,6 +217,47 @@ class TestKernelConfigScanner:
         }
         assert "CONFIG_PRINTK" not in arch_config
         assert results[0].metadata.get("config_count") == 4
+
+    def test_contract_config_carries_the_plugin_gated_keys_only(self) -> None:
+        """The second projection, for the second consumer.
+
+        `generators.isf_validator.document_plugin_readiness` asks whether a
+        plugin's subject was built at all, and `core.vol3_contract` owns the
+        list of options that decides it. Kept disjoint from ``arch_config``
+        above because the two answer different questions -- widening the arch
+        projection would make `claim_from_kernel_config` read keys it has no
+        opinion about.
+
+        The key name is asserted here rather than only through the pipeline
+        stub that consumes it: this is the producing half, and without a test
+        on it a rename would leave every test green while the feature died
+        silently -- an empty reading excuses nothing, which looks exactly like
+        a kernel that had the options on.
+        """
+        options = b"".join(
+            b"# " + option.encode() + b" is not set\n"
+            for option in sorted(CONFIG_GATED_OPTIONS)
+        )
+        results = _scan_config(
+            _raw_image_with_config(b"CONFIG_X86_64=y\nCONFIG_PRINTK=y\n" + options)
+        )
+
+        contract_config = results[0].metadata.get("contract_config")
+        assert contract_config == dict.fromkeys(sorted(CONFIG_GATED_OPTIONS), NOT_SET)
+        assert "CONFIG_PRINTK" not in contract_config
+        assert "CONFIG_X86_64" not in contract_config
+
+    def test_an_option_that_is_on_is_carried_as_on(self) -> None:
+        """The distinction the whole mechanism rests on.
+
+        `parse_config_options` records ``# CONFIG_FOO is not set`` as `NOT_SET`
+        and leaves an undefined option out entirely, so "off", "on" and "never
+        mentioned" stay three different answers all the way to the checker --
+        which excuses a contract on the first and refuses on the other two.
+        """
+        results = _scan_config(_raw_image_with_config(b"CONFIG_X86_64=y\nCONFIG_VT=y\n"))
+
+        assert results[0].metadata.get("contract_config") == {"CONFIG_VT": "y"}
 
     def test_the_preamble_version_is_carried_beside_the_projection(self) -> None:
         """A11. The `ARCH_CONFIG_KEYS` projection drops every comment, and the

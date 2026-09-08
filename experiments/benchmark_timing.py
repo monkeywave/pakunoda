@@ -84,6 +84,7 @@ STAGE_ORDER = (
     "data_symbol_synthesis",
     "system_map",
     "isf_generate",
+    "contract_config",
     "isf_validate",
     "ws8_kallsyms",
     "ws8_structural_recovery",

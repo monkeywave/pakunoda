@@ -254,6 +254,41 @@ def sniff(path: Path) -> InputSniff:
     return InputSniff("raw")
 
 
+#: The suffixes Volatility 3 will scan for under ``-s``, verbatim from its
+#: ``framework/constants/__init__.py`` ``ISF_EXTENSIONS``. A file under a
+#: symbols directory whose name ends in none of these is not "not loaded" --
+#: it is never looked at, and the failure is silent.
+VOL3_ISF_SUFFIXES: tuple[str, ...] = (".json", ".json.xz", ".json.gz", ".json.bz2")
+
+
+def vol3_discovery_problem(path: Path) -> str | None:
+    """Why Volatility 3 will not load *path* from a ``-s`` directory, or None.
+
+    Two different failures, and telling them apart is the point. A name Vol3
+    does not scan for is invisible: it reports no profile at all and says
+    nothing about the file. A name it *does* scan for but cannot decompress is
+    the more confusing one, because Pakunoda writes uncompressed JSON, so a
+    ``.json.xz`` written by ``-o`` is found and then fails to open. A plain
+    "wrong extension" test would call that second case fine.
+
+    A message meant to be printed verbatim, so it names the fix.
+    """
+    name = path.name
+    if name.endswith(".json"):
+        return None
+    if name.endswith(VOL3_ISF_SUFFIXES):
+        return (
+            f"Volatility 3 will find {name} and then fail to open it: the "
+            f"suffix claims compression and Pakunoda writes plain JSON. "
+            f"Rename it to end in .json."
+        )
+    scanned = ", ".join(VOL3_ISF_SUFFIXES)
+    return (
+        f"Volatility 3 will not see {name}: it scans a -s directory for "
+        f"{scanned} and nothing else. Rename it to end in .json."
+    )
+
+
 def read_isf(path: Path) -> dict[str, Any]:
     """Parse *path* as a Volatility 3 ISF profile.
 

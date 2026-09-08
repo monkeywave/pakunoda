@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
 from pakunoda.arch.detection import detect_arch_from_banner
+from pakunoda.arch.kernel_config import NOT_SET
 from pakunoda.core.constants import (
     DTB_SYMBOLS,
     ISF_TOP_LEVEL_SECTIONS,
@@ -1196,6 +1197,41 @@ def _profile_scope(isf: Mapping[str, Any]) -> tuple[Release | None, str | None]:
     return release, arch.name if arch is not None else None
 
 
+def _measured_scope(
+    isf: Mapping[str, Any], arch: str | None
+) -> tuple[Release | None, str | None]:
+    """The scope to judge by, preferring the architecture the caller measured.
+
+    `_profile_scope` reads the banner, which is the only scope a bare document
+    carries -- and on a kernel whose banner names no architecture at all it
+    returns ``None`` for that half. An Android GKI banner is exactly that case:
+    it is built by clang and carries no target triple, so a correct aarch64
+    profile was reported BROKEN for lacking an x86 interrupt descriptor table.
+
+    Only the architecture is taken from the caller. The release half stays the
+    banner's because the banner has never failed to give it -- it is the one
+    thing every Linux banner states in the same place -- so a second parameter
+    would be plumbing with no caller to keep it honest.
+
+    The caller wins where the two disagree, and that is this project's own rule
+    rather than a new one: `arch.evidence.resolve_architecture` ranks by
+    strength and the banner is one rung inside it, so what a caller passes here
+    is the *output* of a cascade the banner already lost. Abstaining would
+    discard the stronger reading for nothing. It is logged, because a profile
+    whose banner contradicts the image it was reconstructed from is worth
+    saying out loud.
+    """
+    banner_release, banner_arch = _profile_scope(isf)
+    if arch is not None and banner_arch is not None and arch != banner_arch:
+        logger.warning(
+            "architecture disagreement: caller says %s, banner says %s -- judging as %s",
+            arch,
+            banner_arch,
+            arch,
+        )
+    return banner_release, arch if arch is not None else banner_arch
+
+
 def _spell_release(release: Release | None) -> str:
     """A release tuple as a user reads it, ``(3, 18)`` as ``3.18``."""
     return "unbounded" if release is None else ".".join(str(part) for part in release)
@@ -1263,12 +1299,18 @@ class _Profile:
     once rather than seven times is the difference between one walk and seven.
     """
 
-    def __init__(self, isf: Mapping[str, Any]) -> None:
+    def __init__(
+        self,
+        isf: Mapping[str, Any],
+        arch: str | None = None,
+        kernel_config: Mapping[str, str] | None = None,
+    ) -> None:
         self.isf = isf
+        self.kernel_config = kernel_config
         self.symbols: Mapping[str, Any] = isf.get("symbols") or {}
         self.user_types: Mapping[str, Any] = isf.get("user_types") or {}
         self.enums: Mapping[str, Any] = isf.get("enums") or {}
-        self.release, self.arch = _profile_scope(isf)
+        self.release, self.arch = _measured_scope(isf, arch)
         self._members: dict[str, dict[str, dict[str, Any]]] = {}
         self._usable = _UsableSymbols(self)
 
@@ -1362,6 +1404,30 @@ class _Profile:
             return _Scope.INDETERMINATE
         return _Scope.APPLIES
 
+    def built_without(self, option: str) -> bool:
+        """Whether the recovered kernel config says *option* is explicitly off.
+
+        Three states, and only one of them answers yes.
+        `arch.kernel_config.parse_config_options` records
+        ``# CONFIG_FOO is not set`` as `NOT_SET` and leaves an option the build
+        never defined absent entirely, so "off" and "unknown" stay
+        distinguishable -- which is the whole reason this reads a parsed
+        mapping rather than grepping the blob.
+
+        False when no config was recovered at all. That is the honest answer
+        and the conservative one: this predicate exists only to make a verdict
+        kinder, so ignorance must leave the contract judged exactly as it would
+        be if the field had never been set.
+
+        Not guarded against an empty *option*: the only caller returns before
+        reaching here, and `PluginContract.__post_init__` refuses to store a
+        string that is not a ``CONFIG_`` name, so there is no such option to
+        pass.
+        """
+        if self.kernel_config is None:
+            return False
+        return self.kernel_config.get(option) == NOT_SET
+
     def out_of_scope_reason(self, requirement: ScopedRequirement) -> str:
         """Why this profile falls outside *requirement*'s window, in one line.
 
@@ -1434,6 +1500,7 @@ class _ContractCheck:
             # turning half the plugin set into "n/a".
             self._note_indeterminate(f"plugin {self._contract.plugin}")
         self._check_producer_gate()
+        self._check_config_gate()
         self._check_symbols(self._contract.symbols, optional=False)
         self._check_symbols(self._contract.optional_symbols, optional=True)
         for group in self._contract.symbol_alternatives:
@@ -1484,6 +1551,49 @@ class _ContractCheck:
         self._indeterminate.append(
             f"{subject} is release- or arch-scoped and this profile's banner "
             f"did not say which kernel it describes"
+        )
+
+    def _check_config_gate(self) -> None:
+        """Excuse a plugin whose whole subject this kernel was built without.
+
+        Two independent conditions, and both are needed. The profile must carry
+        none of the contract's hard symbols -- see
+        `core.vol3_contract.PluginContract.unbuilt_subject` for why all-or-
+        nothing, which is what ``CONFIG_x=n`` produces and what a half-failed
+        decode does not. And the kernel's own recovered configuration must say
+        the option is off. An option that is *set* leaves the contract BROKEN,
+        which is the escape the member-level marker has never had: on a kernel
+        that really does carry ``CONFIG_FB``, a missing ``registered_fb`` is an
+        extraction defect and is still reported as one. A run that recovered no
+        configuration is in the same position -- ignorance is not evidence of
+        absence, so nothing is excused.
+
+        Absence is read from the profile rather than from this pass's own
+        findings. Scraping `_missing` for ``detail == "absent"`` was the shorter
+        spelling and the wrong one: `_check_symbols` never files a finding for a
+        symbol its scope excludes, so a contract that later gained a scoped
+        symbol would find that name silently missing from the set and stop
+        firing, for a reason nobody would trace. It also made this check
+        order-dependent on a sibling.
+
+        The findings stay on the report. `_note_config_absence` explains why at
+        length, and the reasoning is identical here: this is the one thing that
+        makes a verdict kinder, so the item it excuses has to remain visible
+        underneath the excuse.
+        """
+        option = self._contract.config_option
+        if not option or not self._profile.built_without(option):
+            return
+        present = {
+            name
+            for name in self._contract.symbols
+            if self._profile.symbol_state(name) != "absent"
+        }
+        if not self._contract.unbuilt_subject(present):
+            return
+        self._config_absent.append(
+            f"the kernel this profile describes was built with {option} unset, "
+            f"so the symbols this plugin reads are in no profile of it"
         )
 
     def _note_config_absence(
@@ -1866,17 +1976,35 @@ class _ContractCheck:
 
 
 def document_plugin_readiness(
-    isf: dict[str, Any], build: VolBuild = DEFAULT_VOL_BUILD
+    isf: dict[str, Any],
+    build: VolBuild = DEFAULT_VOL_BUILD,
+    *,
+    arch: str | None = None,
+    kernel_config: Mapping[str, str] | None = None,
 ) -> tuple[PluginReadiness, ...]:
     """Judge a finished ISF *document* against every Volatility plugin contract.
 
-    Named for its evidence, not its conclusion. The only argument is the
-    profile: no memory image is opened here or anywhere below, so a READY
-    verdict says the document carries every symbol and type that plugin looks
-    up, and says nothing about whether those entries describe the dump the
-    profile was reconstructed from. A wrong-but-complete donor profile scores
-    READY, which is exactly why the word "readiness" needed the qualifier --
-    this is not evidence that `linux.pslist` will produce correct rows.
+    Named for its evidence, not its conclusion: no memory image is opened here
+    or anywhere below, so a READY verdict says the document carries every
+    symbol and type that plugin looks up, and says nothing about whether those
+    entries describe the dump the profile was reconstructed from. A
+    wrong-but-complete donor profile scores READY, which is exactly why the
+    word "readiness" needed the qualifier -- this is not evidence that
+    `linux.pslist` will produce correct rows.
+
+    *arch* narrows *which questions are asked*; it does not widen the evidence.
+    It is optional and defaults to what the profile's own banner says. A caller that extracted the profile knows the architecture it
+    measured from the image, and an Android GKI banner names none -- see
+    `_measured_scope`. Supplying one turns a scoped contract from an
+    unanswerable question into a stated exemption; it never turns an absent
+    symbol into a present one.
+
+    *kernel_config* is the same kind of context under the same rule: the
+    ``CONFIG_`` options recovered from the image, projected to
+    `core.vol3_contract.CONFIG_GATED_OPTIONS`. It can excuse only a contract
+    whose whole subject the kernel was built without, and only on an option the
+    configuration says is explicitly off -- see
+    ``_ContractCheck._check_config_gate``. No configuration excuses nothing.
 
     One `PluginReadiness` per entry in `core.vol3_contract.PLUGIN_CONTRACTS`,
     in contract order, so the two pseudo-contracts that gate *every* plugin --
@@ -1896,7 +2024,7 @@ def document_plugin_readiness(
     answer, and there is no way to infer which build they will use from the
     profile.
     """
-    profile = _Profile(isf)
+    profile = _Profile(isf, arch, kernel_config)
     return tuple(
         _ContractCheck(profile, contract, build).run()
         for contract in PLUGIN_CONTRACTS.values()

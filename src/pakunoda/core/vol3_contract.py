@@ -746,6 +746,53 @@ class PluginContract:
     #: really does break ``extensions.hlist_head`` later; this flag only stops
     #: the readiness report from claiming the table will not construct.
     types_checked_by_name_only: bool = False
+    #: The single ``CONFIG_`` option that decides whether this plugin's subject
+    #: was *built into* the kernel at all -- not which version it is, which
+    #: `kernel_range` states, and not which architecture, which `arch_scope`
+    #: states. Two kernels of the same version on the same architecture can
+    #: disagree about it, so neither of the other two scopes can express it.
+    #:
+    #: An **option name**, and deliberately not the reason sentence that
+    #: `MemberRequirement.config_dependent` carries. The two markers answer
+    #: different questions. That one is a static assertion made where no
+    #: evidence is available, so all it can offer a reader is a claim to go and
+    #: check, and it is required to name the option inside it. This one is a
+    #: *lookup key*: `generators.isf_validator` resolves it against the kernel
+    #: configuration recovered from the image itself, so it must be the bare
+    #: option and nothing else.
+    #:
+    #: It can only ever make a verdict kinder, so it is deliberately weak. Only
+    #: an option the recovered config says is *explicitly off* excuses the
+    #: contract. An option that is set, and an option nothing was recovered
+    #: for, both leave the contract judged exactly as it would be without this
+    #: field -- otherwise a kernel that really does carry the symbol would have
+    #: a genuine extraction defect quietly excused. See
+    #: ``_ContractCheck._check_config_gate`` for the resolution.
+    config_option: str = ""
+
+    def __post_init__(self) -> None:
+        """Refuse a config marker that is not a config option.
+
+        Enforced at construction rather than left to review for the same reason
+        `MemberRequirement.__post_init__` is: this is a marker whose misuse is
+        silent, because from an ISF alone "the kernel was built without it" and
+        "Pakunoda failed to extract it" look identical.
+        """
+        if not self.config_option:
+            return
+        if not self.config_option.startswith("CONFIG_"):
+            raise ValueError(
+                f"{self.plugin}: config_option must be the bare CONFIG_ option "
+                f"this plugin's subject is built under, so it can be resolved "
+                f"against a recovered kernel config; got {self.config_option!r}"
+            )
+        if not self.symbols:
+            raise ValueError(
+                f"{self.plugin}: config_option needs at least one hard symbol "
+                f"to gate on -- the marker fires only when the profile carries "
+                f"none of them, and a contract with no hard symbol would be "
+                f"excused unconditionally"
+            )
 
     def applies_to(self, release: Release | None, arch: str | None) -> bool:
         """Whether this plugin can exist at all on *release* / *arch*."""
@@ -761,6 +808,29 @@ class PluginContract:
         """
         return tuple(
             requirement for requirement in self.types if requirement.asked_by(build)
+        )
+
+    def unbuilt_subject(self, present: Container[str]) -> bool:
+        """Whether *present* carries **none** of the symbols this option compiles in.
+
+        All-or-nothing on purpose, and it is the property that separates a build
+        fact from an extraction defect. ``CONFIG_FUNCTION_TRACER=n`` removes
+        ``ftrace_ops_list`` and ``ftrace_list_end`` together; a profile carrying
+        one and not the other was not built that way, it was read that way, and
+        letting the marker excuse it would let a half-failed decode launder
+        itself into "not applicable" forever.
+
+        Takes the names the profile *has*, the same polarity as
+        `MemberRequirement.satisfied_by` and `core.constants.group_is_answered`,
+        so a caller can pass the ISF's own ``symbols`` mapping rather than
+        building an inverted set to hand over.
+
+        Reads `symbols` rather than a second list of names beside it. For every
+        contract that carries a `config_option` the two are the same set, and a
+        copy would only give them somewhere to drift apart.
+        """
+        return bool(self.config_option) and not any(
+            name in present for name in self.symbols
         )
 
     @property
@@ -1213,9 +1283,19 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     # 6.2's `60443c88f3a8` added a name-sorted index so `kallsyms_lookup_name`
     # can binary-search instead of walking every entry. Each element is one
     # byte of a 3-byte big-endian symbol index, which is why the declaration is
-    # a `u8` array and not a `u32` one. Left ungated for the reason stated in
-    # the kernel-symbol-table section above; `optional` because a kernel older
-    # than 6.2 simply has no such table.
+    # a `u8` array and not a `u32` one.
+    #
+    # Deliberately *not* gated to 6.2, though the commit above is a 6.2 one.
+    # Tried and reverted 2026-09-08: gating it silences a DEGRADED line on the
+    # CentOS 3.10 donor leg, and `TestKallsymsMachinerySymbols` refuses the
+    # trade for a reason this same session then confirmed. A `since=` claims
+    # the symbol *cannot* exist below the version, and vendor trees backport --
+    # the Pixel 7's 6.1.134 Android GKI carries this very array, measured: its
+    # 101,664 symbols account for exactly 304,992 bytes between
+    # `kallsyms_markers` and `kallsyms_token_table`. A gate would have reported
+    # "not owed" on the one image that proves it is. `optional` already says
+    # the right thing -- the plugin guards the lookup and runs without it -- so
+    # a kernel that lacks it reads as degraded, never as broken.
     _sym("kallsyms_seqs_of_names", named(_array(_base("unsigned char"))), optional=True),
     # ---- Everything else a plugin dereferences ---------------------------
     _sym("iomem_resource", named(_struct("resource"))),
@@ -1843,7 +1923,14 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         types=(
             user_type("module", members=("name", "state", "list", _MODULE_MEMORY)),
             user_type("mod_tree_root", members=("addr_min", "addr_max"), optional=True),
-            user_type("module_memory", members=("base", "size"), optional=True),
+            # 6.4's `ac3b432839` replaced module.core_layout/init_layout with an
+            # array of `struct module_memory`. Scoped for the same reason
+            # `_MOD_TEXT_ENUM` two lines down already is: a 6.1 kernel has
+            # nowhere to put this type, so asking for it reports the kernel's
+            # own age as a gap in the profile.
+            user_type(
+                "module_memory", members=("base", "size"), optional=True, since=_V6_4
+            ),
             _MODULE_KOBJECT_TYPE,
             user_type("latch_tree_root", optional=True),
         ),
@@ -2267,7 +2354,13 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             user_type("atomic_notifier_head", members=("head",)),
             user_type("notifier_block", members=("notifier_call", "next")),
         ),
-        notes="Walks the notifier chain looking for a callback outside kernel text."
+        config_option="CONFIG_VT",
+        notes="Walks the notifier chain looking for a callback outside kernel text. "
+        "keyboard_notifier_list is defined in drivers/tty/vt/keyboard.c, which is "
+        "built only under CONFIG_VT, so a kernel without a virtual terminal -- "
+        "Android GKI, and most appliance builds -- has the symbol nowhere to give. "
+        "Measured on the Pixel 7 image: absent from the device's own /proc/kallsyms, "
+        "whose config blob says '# CONFIG_VT is not set'."
         + _MODULE_GATHERER_NOTE,
     ),
     # ---- Tracing --------------------------------------------------------
@@ -2294,7 +2387,14 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             user_type("ftrace_func_entry", members=("ip", "hlist")),
             _LIST_HEAD_TYPE,
         ),
-        notes="ftrace_list_end is the sentinel the ops chain terminates on, so it is a "
+        config_option="CONFIG_FUNCTION_TRACER",
+        notes="ftrace_ops_list and ftrace_list_end live in kernel/trace/ftrace.c, which "
+        "is built only under CONFIG_FUNCTION_TRACER; without it the ftrace_ops, "
+        "ftrace_hash and ftrace_func_entry types are absent too, so the profile has "
+        "nothing to carry. Measured on the Pixel 7 image: not one symbol matching "
+        "ftrace_ops* exists in the device's own /proc/kallsyms, whose config blob says "
+        "'# CONFIG_FUNCTION_TRACER is not set'. "
+        "ftrace_list_end is the sentinel the ops chain terminates on, so it is a "
         "hard requirement alongside the head pointer. ftrace_ops.flags is read as a "
         "raw integer -- there is no ftrace_ops_flags enum lookup. Note that neither "
         "era's code path reads notrace_hash: the plugin reports filter entries only, "
@@ -2410,6 +2510,14 @@ _CONTRACTS: tuple[PluginContract, ...] = (
     PluginContract(
         plugin="linux.graphics.fbdev.Fbdev",
         symbols=("num_registered_fb", "registered_fb"),
+        # Both symbols are defined in drivers/video/fbdev/core/fbmem.c, built
+        # only under CONFIG_FB. A kernel driving its display through DRM alone
+        # -- every modern Android device -- has neither. Measured on the Pixel 7
+        # image: both absent from the device's own /proc/kallsyms, whose config
+        # blob says '# CONFIG_FB is not set'. Note this is a coarser gate than
+        # `_FB_INFO_DEV_IS_CONFIGURED` below, which asks a second question about
+        # a kernel that *does* have fbdev.
+        config_option="CONFIG_FB",
         types=(
             user_type(
                 "fb_info",
@@ -2472,6 +2580,15 @@ _CONTRACTS: tuple[PluginContract, ...] = (
 #: Every plugin contract, keyed by the Volatility plugin path.
 PLUGIN_CONTRACTS: Mapping[str, PluginContract] = MappingProxyType(
     {contract.plugin: contract for contract in _CONTRACTS}
+)
+
+#: Every ``CONFIG_`` option some contract's applicability turns on, derived
+#: from the table rather than restated beside it. A recovering caller projects
+#: a kernel configuration down to these before handing it to the readiness
+#: check, so the set a scanner keeps and the set the checker asks about cannot
+#: come apart.
+CONFIG_GATED_OPTIONS: frozenset[str] = frozenset(
+    contract.config_option for contract in _CONTRACTS if contract.config_option
 )
 
 

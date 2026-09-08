@@ -67,7 +67,8 @@ def _patch_readiness(
     the predicate must NOT fail.
     """
     monkeypatch.setattr(
-        "pakunoda.pipeline.document_plugin_readiness", lambda _isf: reports,
+        "pakunoda.pipeline.document_plugin_readiness",
+        lambda _isf, **_kwargs: reports,
     )
 
 

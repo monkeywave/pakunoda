@@ -33,6 +33,7 @@ from pakunoda.arch.kernel_config import (
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.vol3_contract import CONFIG_GATED_OPTIONS
 from pakunoda.scanners.base import Scanner
 
 if TYPE_CHECKING:
@@ -156,6 +157,23 @@ class KernelConfigScanner(Scanner):
                 key: value
                 for key, value in config_opts.items()
                 if key in ARCH_CONFIG_KEYS
+            }
+            # A second, disjoint projection for a second consumer. These are
+            # the options that decide whether a *Volatility plugin* has a
+            # subject on this kernel at all, read by
+            # `generators.isf_validator.document_plugin_readiness`; the set is
+            # derived from `core.vol3_contract.PLUGIN_CONTRACTS` rather than
+            # listed here, for the same anti-drift reason `arch_config` takes
+            # its keys from `arch.kernel_config`.
+            #
+            # Kept apart from `arch_config` rather than merged into it because
+            # the two answer different questions and have different
+            # consumers -- and because widening the arch projection would make
+            # `claim_from_kernel_config` read keys it has no opinion about.
+            metadata["contract_config"] = {
+                key: value
+                for key, value in config_opts.items()
+                if key in CONFIG_GATED_OPTIONS
             }
 
             # The projection above throws away the one line that says *which

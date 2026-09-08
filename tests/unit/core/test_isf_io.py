@@ -16,7 +16,12 @@ from pathlib import Path
 
 import pytest
 
-from pakunoda.core.isf_io import read_isf, refuse_on_sniff, sniff
+from pakunoda.core.isf_io import (
+    read_isf,
+    refuse_on_sniff,
+    sniff,
+    vol3_discovery_problem,
+)
 from pakunoda.errors import NotAnISFError
 from tests.conftest import isf, lime_header
 
@@ -270,3 +275,39 @@ class TestReadIsf:
             {"user_types": {}, "enums": {}, "symbols": {}, "base_types": {}}
         ).encode()
         assert "metadata" not in read_isf(_write(tmp_path, "p.json", payload))
+
+
+class TestVol3DiscoveryProblem:
+    """Whether Volatility 3 will ever look at the file ``-o`` just wrote.
+
+    Volatility scans a ``-s`` directory for `VOL3_ISF_SUFFIXES` and nothing
+    else, so an extension-less path is not "rejected" -- it is never opened,
+    and the run reports no profile without mentioning the file. Measured: a
+    Pixel 7 profile written as ``-o .../pixel7_neu2`` was invisible while a
+    stale, unusable ``.json`` beside it was not.
+    """
+
+    def test_a_plain_json_name_is_fine(self) -> None:
+        assert vol3_discovery_problem(Path("p.isf.json")) is None
+
+    def test_an_extensionless_name_is_never_scanned(self) -> None:
+        problem = vol3_discovery_problem(Path("pixel7_neu2"))
+
+        assert problem is not None
+        assert "will not see" in problem
+        assert ".json" in problem
+
+    def test_a_compressed_suffix_is_a_different_failure(self) -> None:
+        """Found, then unopenable: Pakunoda writes plain JSON.
+
+        Worth its own message. A test that only asked "is the suffix in the
+        list" would call this one fine and leave the user with a decompression
+        error they cannot place.
+        """
+        problem = vol3_discovery_problem(Path("p.json.xz"))
+
+        assert problem is not None
+        assert "fail to open" in problem
+
+    def test_the_suffix_check_is_case_sensitive_as_volatility_is(self) -> None:
+        assert vol3_discovery_problem(Path("p.JSON")) is not None

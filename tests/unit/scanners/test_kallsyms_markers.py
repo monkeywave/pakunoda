@@ -26,6 +26,7 @@ import pytest
 
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.scanners.kallsyms_scanner import (
+    _MARKERS_WINDOW,
     _MAX_MARKER_DIFF,
     _MIN_MARKER_DIFF,
     KallsymsScanner,
@@ -418,3 +419,95 @@ class TestComputeNumSymsCandidatesWindowReadGuards:
             endian="<",
         )
         assert candidates == []
+
+
+class TestCountMarkersWideRetry:
+    """The narrow window stops reaching `kallsyms_markers` on a large kernel.
+
+    Since 6.2's `60443c88f3a8`, `kallsyms_seqs_of_names` -- ``3 * num_syms``
+    bytes -- sits between the markers array and `kallsyms_token_table`, so the
+    walk-back distance grows at 3.016 bytes per symbol and passes
+    `_MARKERS_WINDOW` at roughly 86,900 symbols. Every kernel above that lost
+    the symbol silently, which is what `_MARKERS_WINDOW_WIDE` exists to fix.
+
+    Measured on the Pixel 7 image (6.1.134 Android GKI): 101,664 symbols,
+    ``seqs_of_names`` 304,992 bytes, so the array sat 306,584 bytes below the
+    token table and the 262,144-byte window never saw it.
+    """
+
+    @staticmethod
+    def _image_with_seqs(num_syms: int) -> tuple[bytes, int]:
+        """A markers array pushed below the token table by a seqs_of_names gap.
+
+        Returns the buffer and its `token_table_phys`, laid out exactly as the
+        kernel lays it out: markers, then ``3 * num_syms`` bytes of
+        `kallsyms_seqs_of_names`, then the token table.
+
+        Built through `_build_markers_buffer` rather than by hand, for the
+        assertion it carries: the filler must contain no `elem_size`-aligned
+        run of zero bytes, so ``marker_values[0]`` is the only zero word and
+        Phase 2's zero-anchored scan has exactly one candidate to walk. Hand-
+        rolling the layout re-created that condition without the assertion, and
+        a later change to either filler would have made this test pass
+        vacuously.
+        """
+        n_markers = -(-num_syms // 256)
+        step = 2000  # inside [_MIN_MARKER_DIFF, _MAX_MARKER_DIFF]
+        prefix = 4096
+        total = prefix + 4 * n_markers + 3 * num_syms
+        buf = _build_markers_buffer(
+            total_size=total,
+            marker_values=[i * step for i in range(n_markers)],
+            markers_offset=prefix,
+        )
+        return bytes(buf), total
+
+    def test_a_gap_past_the_narrow_window_is_still_found(self) -> None:
+        body, token_table_phys = self._image_with_seqs(101_664)
+        assert token_table_phys - 4096 > _MARKERS_WINDOW, (
+            "fixture must place the array outside the narrow window, or this "
+            "test passes without exercising the retry"
+        )
+        path = _write_temp(body)
+        try:
+            with MemoryDump(path) as dump:
+                scanner = KallsymsScanner()
+                narrow = scanner._count_markers_within(
+                    dump, token_table_phys, "<", 8, _MARKERS_WINDOW
+                )
+                both = scanner._count_markers(dump, token_table_phys, "<", 8)
+            assert narrow.count == 0, "the narrow window must not reach it"
+            assert both.count == -(-101_664 // 256)
+            assert both.gap == 3 * 101_664
+        finally:
+            path.unlink()
+
+    def test_the_narrow_window_still_answers_an_adjacent_array(self) -> None:
+        """The common case must not start paying for the wide read."""
+        n_markers = 60
+        values = [i * 2000 for i in range(n_markers)]
+        body = b"\x00" * 200 + struct.pack(f"<{n_markers}I", *values)
+        path = _write_temp(body)
+        try:
+            with MemoryDump(path) as dump:
+                scanner = KallsymsScanner()
+                narrow = scanner._count_markers_within(
+                    dump, len(body), "<", 8, _MARKERS_WINDOW
+                )
+            assert narrow.count == n_markers
+            assert narrow.gap == 0
+        finally:
+            path.unlink()
+
+    def test_no_array_at_all_still_reports_nothing(self) -> None:
+        """The retry must not invent a reading out of a wider look."""
+        body = b"\xab" * (_MARKERS_WINDOW + 4096)
+        path = _write_temp(body)
+        try:
+            with MemoryDump(path) as dump:
+                markers = KallsymsScanner()._count_markers(
+                    dump, len(body), "<", 8
+                )
+            assert markers.count == 0
+        finally:
+            path.unlink()
