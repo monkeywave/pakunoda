@@ -13,6 +13,7 @@ was adopted or refused.
 from __future__ import annotations
 
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
@@ -20,8 +21,10 @@ from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import KSYMTAB_SUPPLIABLE, VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.deshift import KALLSYMS_VA_BITS_KEY
+from pakunoda.core.symbol_invariants import AddressClass
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.generators.isf_validator import ValidationResult
+from pakunoda.parsers.btf.parser import BTFDataSec
 from pakunoda.pipeline import (
     KSYMTAB_ADOPTED_KEY,
     KSYMTAB_PROVENANCE,
@@ -67,6 +70,7 @@ def _facts(
     entry_count: int,
     layout: str = LAYOUT_ABS64,
     va_pa_delta: int | None = _DELTA,
+    percpu_symbols: Mapping[str, int] = MappingProxyType({}),
 ) -> KsymtabFacts:
     """A synthetic `KsymtabFacts` carrying just the fields the wiring reads."""
     return KsymtabFacts(
@@ -77,6 +81,7 @@ def _facts(
         strings_end=0x1800,
         table_start=0x4000,
         va_pa_delta=va_pa_delta,
+        percpu_symbols=percpu_symbols,
     )
 
 
@@ -91,6 +96,8 @@ def _merge(
     kernel_version: str = "4.9.0",
     va_bits: int | None = None,
     require_suppliable: bool = False,
+    classes: dict[str, AddressClass] | None = None,
+    percpu: BTFDataSec | None = None,
     scan_results: Sequence[Any] = (),
     banner_bytes: bytes | None = None,
     vmcoreinfo: VMCoreinfoFacts | None = None,
@@ -113,7 +120,12 @@ def _merge(
     was found", which is the state every case written before them assumed.
     *vmcoreinfo* is the note the run merged, and the only source of an image
     delta this early; it defaults to None, the no-BTF branch's state, so every
-    case written before it keeps its delta-free carve. *arch* is the
+    case written before it keeps its delta-free carve. *classes* is the run's
+    address-class map, and defaults to None -- the no-BTF branch's deliberate
+    decline, since nothing on that leg layout-checks the table this rung
+    fills. *percpu* is the BTF ``.data..percpu`` DATASEC the carve reads to
+    name per-CPU exports, and likewise defaults to None: the no-BTF branch has
+    no BTF blob to take one from. *arch* is the
     architecture the rung reasons with, and defaults to `_ARCH` (x86_64)
     because only the note's delta keys differ by architecture.
     """
@@ -137,6 +149,8 @@ def _merge(
         result.metadata[KALLSYMS_VA_BITS_KEY] = va_bits
     Pipeline._merge_ksymtab(
         result, MagicMock(name="dump"), arch, _CONFIG, symbols, kaslr_shift,
+        classes=classes,
+        percpu=percpu,
         require_suppliable=require_suppliable,
     )
     return result
@@ -1041,3 +1055,192 @@ class TestBannerWindowPlumbing:
         )
 
         assert seen["banner_phys_hints"] == ()
+
+
+class _RangelessDump:
+    """A dump whose only feature is that it covers no physical range.
+
+    Step 5.9 reads `MemoryDump.format.physical_ranges()` to bound the PHYSICAL
+    class and nothing else, so an empty tuple is the honest stand-in: it is
+    what that class reads as "no opinion", and neither of the two classes these
+    cases exercise consults it at all.
+    """
+
+    class format:  # noqa: N801, A001 -- mirrors the attribute name it stands in for
+        @staticmethod
+        def physical_ranges() -> tuple[tuple[int, int], ...]:
+            return ()
+
+
+#: A `CONFIG_ABSOLUTE_PERCPU` offset as the ground-truth ISF spells it:
+#: `current_task` on the target kernel, section-relative and unrebased.
+_PERCPU_OFFSET = 0x1AD00
+
+
+def _step_5_9(
+    symbols: dict[str, int], classes: dict[str, AddressClass]
+) -> tuple[dict[str, int], PipelineResult]:
+    """Run Step 5.9 over *symbols* and return what survived, plus the report."""
+    result = PipelineResult(kernel_version="6.1.0")
+    kept = Pipeline._check_and_omit_layout_anomalies(
+        result, _RangelessDump(), _ARCH, symbols, classes=classes,
+    )
+    return kept, result
+
+
+class TestPercpuSurvivesStep59:
+    """The class map is what keeps a per-CPU offset alive to reach the ISF.
+
+    Step 5.9 reads a name absent from the map as `AddressClass.KERNEL_IMAGE`
+    and `omit_anomalous_symbols` then *deletes* whatever that class convicts.
+    A per-CPU offset is a small integer, not a kernel virtual address, so
+    without a class stamped on it every per-CPU name the ``__ksymtab`` carve
+    and the BTF ``.data..percpu`` DATASEC produce would be carved, merged,
+    judged and silently dropped. These two cases pin both halves: the class
+    rescues the offset, and the *default* still convicts an unclassed one.
+    """
+
+    def test_a_classed_percpu_offset_survives(self) -> None:
+        kept, result = _step_5_9(
+            {"current_task": _PERCPU_OFFSET},
+            {"current_task": AddressClass.PERCPU_OFFSET},
+        )
+
+        assert kept == {"current_task": _PERCPU_OFFSET}
+        assert not result.warnings
+
+    def test_an_unclassed_small_address_is_still_deleted(self) -> None:
+        """The KERNEL_IMAGE default is load-bearing and must not be weakened.
+
+        The fix for the per-CPU avalanche is to *supply* a class, never to stop
+        asking the question: an address that is not a kernel VA and carries no
+        class is a recovery that returned garbage, and that is exactly what
+        this check was written to catch.
+        """
+        kept, result = _step_5_9({"current_task": _PERCPU_OFFSET}, {})
+
+        assert kept == {}
+        assert any("not a kernel virtual address" in w for w in result.warnings)
+
+    def test_a_percpu_offset_past_the_section_end_is_still_deleted(self) -> None:
+        """The class narrows the question; it does not retire it.
+
+        `percpu_offset_span` bounds the class whenever `__per_cpu_start` and
+        `__per_cpu_end` are both in the table, and an offset outside that span
+        is as wrong as a linear-map address is for a static symbol.
+        """
+        kept, _ = _step_5_9(
+            {
+                "__per_cpu_start": 0x0,
+                "__per_cpu_end": 0x2CF28,
+                "current_task": _PERCPU_OFFSET,
+                "bogus_percpu": 0x9_0000,
+            },
+            {
+                "__per_cpu_start": AddressClass.PERCPU_OFFSET,
+                "__per_cpu_end": AddressClass.PERCPU_OFFSET,
+                "current_task": AddressClass.PERCPU_OFFSET,
+                "bogus_percpu": AddressClass.PERCPU_OFFSET,
+            },
+        )
+
+        assert "current_task" in kept
+        assert "bogus_percpu" not in kept
+
+
+class TestPercpuExports:
+    """The per-CPU half of a carve: a separate mapping, and a separate class.
+
+    An `EXPORT_PER_CPU_SYMBOL` names a variable in a section linked at virtual
+    zero, so its value is a small offset rather than an image address --
+    measured, 37 of 12,026 entries on the 6.1 `CONFIG_KALLSYMS=n` image. The
+    carve publishes those in `KsymtabFacts.percpu_symbols`, apart from
+    `symbols`, because the two are addresses in different spaces. The wiring
+    has to keep them apart for the same reason: an offset must not be
+    de-shifted, and it must not be judged against the kernel-image floor.
+    """
+
+    _DATASEC = BTFDataSec(
+        name=".data..percpu", size=0x2CF28, variables={"cpu_number": 0x159E0}
+    )
+
+    def test_the_datasec_reaches_the_carve(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen, carve = TestVersionHintPlumbing._capturing_carve()
+
+        _merge(monkeypatch, {}, missing=["printk"], carve=carve, percpu=self._DATASEC)
+
+        assert seen["percpu_span"] == 0x2CF28
+        assert seen["percpu_vars"] == {"cpu_number": 0x159E0}
+
+    def test_no_datasec_declines_both(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The no-BTF branch's state, and today's behaviour exactly."""
+        seen, carve = TestVersionHintPlumbing._capturing_carve()
+
+        _merge(monkeypatch, {}, missing=["printk"], carve=carve)
+
+        assert seen["percpu_span"] is None
+        assert seen["percpu_vars"] is None
+
+    def test_percpu_offsets_are_adopted_unshifted_and_classed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A slide does not apply to an offset, so it must not be subtracted."""
+        classes: dict[str, AddressClass] = {}
+        symbols: dict[str, int] = {}
+        facts = _facts(
+            symbols={"printk": 0xFFFF_FFFF_8110_0000 + 0x10_0000},
+            entry_count=2,
+            va_pa_delta=None,
+            percpu_symbols={"cpu_number": 0x159E0},
+        )
+
+        result = _merge(
+            monkeypatch, symbols, missing=["printk"],
+            carve=lambda *a, **k: (facts, None),
+            kaslr_shift=0x10_0000,
+            classes=classes,
+        )
+
+        assert symbols["cpu_number"] == 0x159E0
+        assert classes["cpu_number"] is AddressClass.PERCPU_OFFSET
+        assert symbols["printk"] == 0xFFFF_FFFF_8110_0000
+        assert "printk" not in classes
+        assert result.metadata[KSYMTAB_ADOPTED_KEY]["percpu_symbols"] == ["cpu_number"]
+
+    def test_kallsyms_keeps_its_own_percpu_answer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        classes: dict[str, AddressClass] = {}
+        symbols = {"cpu_number": 0x159E0}
+        facts = _facts(
+            symbols={}, entry_count=1, va_pa_delta=None,
+            percpu_symbols={"cpu_number": 0xDEAD},
+        )
+
+        result = _merge(
+            monkeypatch, symbols, missing=["printk"],
+            carve=lambda *a, **k: (facts, None), classes=classes,
+        )
+
+        assert symbols["cpu_number"] == 0x159E0
+        assert classes == {}
+        assert result.metadata[KSYMTAB_ADOPTED_KEY]["percpu_symbols"] == []
+
+    def test_a_none_class_map_still_adopts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The no-BTF branch declines the map; it does not decline the symbols."""
+        symbols: dict[str, int] = {}
+        facts = _facts(
+            symbols={}, entry_count=1, va_pa_delta=None,
+            percpu_symbols={"cpu_number": 0x159E0},
+        )
+
+        _merge(
+            monkeypatch, symbols, missing=["printk"],
+            carve=lambda *a, **k: (facts, None), classes=None,
+        )
+
+        assert symbols == {"cpu_number": 0x159E0}

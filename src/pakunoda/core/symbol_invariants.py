@@ -168,7 +168,9 @@ def symbol_span(symbols: Mapping[str, int], start: str, end: str) -> int | None:
     return end_address - start_address
 
 
-def percpu_offset_span(symbols: Mapping[str, int]) -> int | None:
+def percpu_offset_span(
+    symbols: Mapping[str, int], btf_span: int | None = None
+) -> int | None:
     """Return the width of `.data..percpu`, or None when it cannot be read.
 
     `__per_cpu_start` and `__per_cpu_end` bound the section exactly, so where
@@ -177,9 +179,24 @@ def percpu_offset_span(symbols: Mapping[str, int]) -> int | None:
     None means no opinion rather than an invented bound. A guessed section width
     used as grounds for *deleting* symbols would be worse than no check at all.
 
-    Once Phase 1.8 parses BTF `DATASEC` members, the 290 `.data..percpu` VARs
-    name the per-CPU variables directly and this becomes recoverable by name.
+    *btf_span* is the `size` of the BTF `.data..percpu` DATASEC, which the
+    parser now reads directly, and it wins where it is supplied. That is the
+    successor this docstring used to promise, and it is a strictly better
+    source than the symbol pair for two reasons. It is the linker's own section
+    size rather than a difference between two recovered addresses, so it
+    survives a table that lost one bound; and it is available on exactly the
+    kernels the pair is not, which is the whole point -- the DATASEC is in the
+    BTF blob whether or not `CONFIG_KALLSYMS_ALL` was set. Measured agreement
+    on the `nokallsyms` target build: the DATASEC size is 184,104 and
+    `__per_cpu_end` is `0x2cf28`, the same number, with `__per_cpu_start` at
+    zero. Do not read a *count* of DATASEC variables out of that agreement:
+    that number is per-kernel (296 on this vmlinux) and nothing here depends
+    on it.
+
+    None from both sources still means no opinion, as before.
     """
+    if btf_span is not None and btf_span > 0:
+        return btf_span
     return symbol_span(symbols, "__per_cpu_start", "__per_cpu_end")
 
 
@@ -190,6 +207,7 @@ def find_layout_anomalies(
     classes: Mapping[str, AddressClass] | None = None,
     physical_ranges: Sequence[tuple[int, int]] = (),
     kernel_version: str | None = None,
+    percpu_span: int | None = None,
 ) -> tuple[SymbolAnomaly, ...]:
     """Return symbols whose addresses contradict the layout their class implies.
 
@@ -214,6 +232,11 @@ def find_layout_anomalies(
     one it should have cleared, and a conviction here deletes the symbol
     downstream.
 
+    *percpu_span* is a `.data..percpu` width from outside the symbol table --
+    in practice the BTF DATASEC's own `size` -- and it reaches
+    `percpu_offset_span`, which prefers it. A caller with no BTF passes
+    nothing and the section bounds in *symbols* answer as they always did.
+
     The release is resolved into a window once, here, rather than per symbol.
     `percpu_offset_span` is hoisted for the same reason and threads the same
     way: a table holds six figures of names, both answers are the same for
@@ -221,7 +244,7 @@ def find_layout_anomalies(
     release parse behind it a hundred thousand times.
     """
     classes = classes or {}
-    span = percpu_offset_span(symbols)
+    span = percpu_offset_span(symbols, percpu_span)
     image_window = arch.kernel_image_va_range(kernel_version=kernel_version)
     anomalies = [
         anomaly

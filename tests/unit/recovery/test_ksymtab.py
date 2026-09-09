@@ -61,13 +61,25 @@ once and not twice, that an entry the value gate refuses joins the extent and
 names nothing, and -- the one that matters most -- that a table which is not
 sorted at all, as an i386 2.6.26 kernel's genuinely is not, is returned
 un-extended rather than refused.
+
+Ninth, the entries that break the run are not merely uncountable: an
+``EXPORT_PER_CPU_SYMBOL`` names a variable in a section linked at virtual zero,
+so what its entry stores is a section offset rather than an address. Given the
+section's size the carve reads them back and publishes them, separately from
+``symbols`` because they are addresses in a different space. The cases that
+carry the weight are that the two layouts store the offset differently
+(``abs64`` raw, PREL32 truncated and recovered modulo 2**32), that no span
+means no naming rather than a guessed bound, that BTF may contradict one entry
+without costing the run, and -- the architecture boundary -- that an entry
+which passed the value gate is never re-read as an offset however small its
+low 32 bits are.
 """
 
 from __future__ import annotations
 
 import os
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import pytest
@@ -104,7 +116,10 @@ from pakunoda.recovery.ksymtab import (
     _expand_blob,
     _locate_table,
     _monotone_resets,
+    _percpu_decode,
+    _PercpuDecode,
     _prel32_decoder,
+    _ProbedEntry,
     _Prober,
     _rank_strings_blobs,
     _run_can_be_named,
@@ -119,7 +134,7 @@ from pakunoda.recovery.ksymtab import (
 from tests.conftest import ARM64_39BIT_IMAGE_FLOOR, image_va_floor
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
     from pakunoda.arch.base import ArchDefinition
@@ -164,12 +179,18 @@ _ALL_LAYOUTS = [LAYOUT_ABS64, LAYOUT_PREL32_V2, LAYOUT_PREL32_V3]
 
 @dataclass(frozen=True)
 class _Built:
-    """A synthetic dump plus what the carve should recover from it."""
+    """A synthetic dump plus what the carve should recover from it.
+
+    ``percpu`` is the ``{name: .data..percpu offset}`` a carve given a span
+    should publish alongside ``expected``, and is empty for every fixture that
+    lays down no per-CPU export.
+    """
 
     patches: dict[int, bytes]
     delta: int
     expected: dict[str, int]
     entry_count: int
+    percpu: dict[str, int] = field(default_factory=dict)
 
 
 def _tokens(
@@ -243,14 +264,27 @@ def _dense_run(n_tokens: int, *, width: int = 20) -> bytes:
     return b"\x00" + body
 
 
+def _truncate_s32(value: int) -> int:
+    """*value* as the signed 32-bit field a PREL32 entry actually holds."""
+    return ((value + (1 << 31)) % (1 << 32)) - (1 << 31)
+
+
 def _encode_entry(
     layout: str, arch: ArchDefinition, endian: str, *, value_va: int, name_va: int,
     value_phys: int, name_phys: int, entry_phys: int,
 ) -> bytes:
-    """Encode one ``struct kernel_symbol`` in *layout*, self-relative where needed."""
+    """Encode one ``struct kernel_symbol`` in *layout*, self-relative where needed.
+
+    The PREL32 value displacement is truncated to ``s32`` rather than packed
+    raw, which is what the linker does and is a no-op for every ordinary
+    export -- an image address is always within 2 GiB of the entry naming it.
+    It is not a no-op for a per-CPU export, whose section is linked at virtual
+    zero: there the displacement genuinely does not fit, and the truncation is
+    the entire reason the carve has to recover the offset modulo 2**32.
+    """
     if layout == LAYOUT_ABS64:
         return struct.pack(f"{endian}QQ", value_va, name_va)
-    value_off = value_phys - entry_phys
+    value_off = _truncate_s32(value_phys - entry_phys)
     name_off = name_phys - (entry_phys + 4)
     if layout == LAYOUT_PREL32_V2:
         return struct.pack(f"{endian}ii", value_off, name_off)
@@ -445,6 +479,8 @@ def _carve(
     tmp_path: Path, patches: dict[int, bytes], arch: ArchDefinition,
     *, va_pa_delta: int | None, va_bits: int | None = None,
     banner_phys_hints: Sequence[int] = (),
+    percpu_span: int | None = None,
+    percpu_vars: Mapping[str, int] | None = None,
 ) -> tuple[KsymtabFacts | None, str | None]:
     path = _write_dump(tmp_path, patches)
     with MemoryDump(path) as dump:
@@ -452,7 +488,23 @@ def _carve(
             dump, arch, PakunodaConfig(),
             va_pa_delta=va_pa_delta, va_bits=va_bits,
             banner_phys_hints=banner_phys_hints,
+            percpu_span=percpu_span, percpu_vars=percpu_vars,
         )
+
+
+def _probes(entries: Mapping[int, tuple[str, int | None]]) -> _Prober:
+    """A `_Prober` reading a fixed ``{offset: (name, value VA)}`` table.
+
+    Every entry it answers for carries a virtual address and no per-CPU
+    offset, which is the shape the walk primitives were written against and
+    still the only shape they need to be tested on: whether an entry's value
+    is a VA or an offset is decided in `_entry_prober`, not in the walk.
+    """
+    probed = {
+        p: _ProbedEntry(name, value_va, None)
+        for p, (name, value_va) in entries.items()
+    }
+    return probed.get
 
 
 class TestRoundTripRecovery:
@@ -1879,6 +1931,7 @@ def test_the_real_prel32_corpus_dump_carves_its_measured_record() -> None:
     assert facts.table_start == 0x4B2622B8
     assert facts.strings_start == 0x4B26BDC4
     assert facts.symbols == {}
+    assert facts.percpu_symbols == {}
     assert reason == KSYMTAB_NO_DELTA_WARNING.format(1138, LAYOUT_PREL32_V2)
 
 
@@ -2153,6 +2206,7 @@ def _build_sorted(
     *,
     n: int = 40,
     off_ram: Sequence[int] = (),
+    percpu: Mapping[int, int] | None = None,
     resets_at: Sequence[int] = (),
     names: Sequence[str] | None = None,
     table_phys: int = _TABLE_PHYS,
@@ -2173,11 +2227,20 @@ def _build_sorted(
     which segment the sweep adopts and therefore which direction the extension
     has to walk.
 
+    *percpu* is the real thing *off_ram* stands in for: ``{entry index:
+    .data..percpu offset}``, laid down the way a linker lays down an
+    ``EXPORT_PER_CPU_SYMBOL``. On ``abs64`` the offset is stored whole; on a
+    PREL32 layout ``_encode_entry`` truncates the displacement to ``s32``,
+    which is what makes the offset recoverable only modulo 2**32. Either way
+    the entry fails the value gate, so it breaks the located run exactly as
+    *off_ram* does and reaches the carve only through the extension.
+
     *names* overrides the generated sequence outright, for the case that has to
     be unsorted on purpose. The blob carries the four scan anchors so it can be
     found at all, plus padding to clear `_MIN_TOKENS`; neither is ever pointed
     at by an entry, so the sequence the table spells is exactly *names*.
     """
+    offsets = dict(percpu or {})
     floor = image_va_floor(arch)
     delta = floor - _TABLE_PHYS
     entry_size = _entry_size(layout, arch)
@@ -2189,12 +2252,16 @@ def _build_sorted(
     name_phys = dict(zip(used, token_starts[len(_DEFAULT_ANCHORS):], strict=False))
 
     expected: dict[str, int] = {}
+    expected_percpu: dict[str, int] = {}
     table = bytearray()
     for i, name in enumerate(used):
         entry_phys = table_phys + i * entry_size
         value_va = floor + (i + 1) * 0x1000
         if i in off_ram:
             value_va = floor + _DUMP_SIZE  # in the image window, past real RAM
+        elif i in offsets:
+            value_va = offsets[i]  # a section offset, not an address at all
+            expected_percpu[name] = offsets[i]
         else:
             expected[name] = value_va
         table += _encode_entry(
@@ -2203,7 +2270,7 @@ def _build_sorted(
             entry_phys=entry_phys,
         )
     patches = {_STRINGS_PHYS: blob, table_phys: bytes(table)}
-    return _Built(patches, delta, expected, len(used))
+    return _Built(patches, delta, expected, len(used), expected_percpu)
 
 
 class TestRunExtensionByNameOrder:
@@ -2411,7 +2478,7 @@ class TestNameOrderPrimitives:
     def test_the_upper_bound_stops_a_forward_walk(self) -> None:
         # 104 + 4 > 104, so the second entry does not fit below the bound even
         # though it is a perfectly good entry.
-        probe: _Prober = {100: ("b", 0x10), 104: ("c", 0x20)}.get
+        probe = _probes({100: ("b", 0x10), 104: ("c", 0x20)})
 
         taken = _walk_outward(
             100, 4, "a", 0, ascending=True, probe=probe, window=(0, 104)
@@ -2421,7 +2488,7 @@ class TestNameOrderPrimitives:
         assert dict(taken.symbols) == {"b": 0x10}
 
     def test_the_lower_bound_stops_a_backward_walk(self) -> None:
-        probe: _Prober = {96: ("b", 0x10), 92: ("a", 0x20)}.get
+        probe = _probes({96: ("b", 0x10), 92: ("a", 0x20)})
 
         taken = _walk_outward(
             96, 4, "c", 0, ascending=False, probe=probe, window=(96, 1000)
@@ -2434,7 +2501,7 @@ class TestNameOrderPrimitives:
         # A gap is not a per-CPU entry: the prober answers None for an offset
         # that is not a table entry at all, and there is nothing past it to
         # believe in.
-        probe: _Prober = {100: ("b", 0x10), 108: ("d", 0x20)}.get
+        probe = _probes({100: ("b", 0x10), 108: ("d", 0x20)})
 
         taken = _walk_outward(
             100, 4, "a", 0, ascending=True, probe=probe, window=(0, 1000)
@@ -2443,7 +2510,7 @@ class TestNameOrderPrimitives:
         assert taken.count == 1
 
     def test_a_walk_carries_its_reset_spending_out(self) -> None:
-        probe: _Prober = {100: ("b", 0x10), 104: ("a", 0x20), 108: ("c", 0x30)}.get
+        probe = _probes({100: ("b", 0x10), 104: ("a", 0x20), 108: ("c", 0x30)})
 
         taken = _walk_outward(
             100, 4, "a2", 0, ascending=True, probe=probe, window=(0, 1000)
@@ -2451,3 +2518,238 @@ class TestNameOrderPrimitives:
 
         assert taken.count == 3
         assert taken.resets == 1
+
+
+# ── per-CPU exports ──────────────────────────────────────────────────────────
+
+#: ``__per_cpu_end`` on the 6.1 ``CONFIG_KALLSYMS=n`` image, which is the span
+#: every measured offset in this section was checked against.
+_MEASURED_PERCPU_SPAN = 0x2CF28
+
+#: ``current_task``'s measured offset on that image, and the one this section
+#: uses whenever it needs a plausible per-CPU value.
+_CURRENT_TASK_OFFSET = 0x1AD00
+
+
+class TestPerCpuExports:
+    """An export whose value is a section offset is named from that offset.
+
+    The entries these fixtures lay down are the ones the value gate has to
+    refuse -- their value is a small number, not an address -- so each reaches
+    the carve only through the run extension, and each is asserted against
+    ``percpu_symbols`` rather than ``symbols``, the two never being mixed.
+    """
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
+    def test_a_per_cpu_export_is_named_from_its_offset(
+        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+    ) -> None:
+        # abs64 stores the offset whole and PREL32 stores it truncated, so the
+        # same assertion over all three layouts is the whole of the claim that
+        # both readings land on the same number.
+        built = _build_sorted(
+            layout, arch, n=40, percpu={20: _CURRENT_TASK_OFFSET}
+        )
+
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            percpu_span=_MEASURED_PERCPU_SPAN,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 40
+        assert dict(facts.symbols) == built.expected
+        assert dict(facts.percpu_symbols) == built.percpu
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
+    def test_no_span_counts_the_entry_and_names_nothing(
+        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+    ) -> None:
+        # The pre-existing behaviour, asserted as such: the extent is the same
+        # 40 entries either way, and only the naming differs.
+        built = _build_sorted(
+            layout, arch, n=40, percpu={20: _CURRENT_TASK_OFFSET}
+        )
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 40
+        assert dict(facts.symbols) == built.expected
+        assert dict(facts.percpu_symbols) == {}
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_an_offset_at_or_past_the_span_is_not_named(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        # The span is the only bound there is, so it has to be exclusive at the
+        # top: ``__per_cpu_end`` is one past the last byte of the section.
+        built = _build_sorted(
+            LAYOUT_PREL32_V3, arch, n=40, percpu={20: _MEASURED_PERCPU_SPAN}
+        )
+
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            percpu_span=_MEASURED_PERCPU_SPAN,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 40
+        assert dict(facts.percpu_symbols) == {}
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_an_entry_that_gates_normally_is_never_read_as_an_offset(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        """The architecture boundary, in the only form a fixture can state it.
+
+        On aarch64, and on x86_64 from about 6.14, ``.data..percpu`` is linked
+        at a real kernel address, no truncation happens, and every per-CPU
+        entry gates like any other export. Nothing in the dump distinguishes
+        that case: the only thing keeping the decode off those entries is that
+        it runs after the value gate has failed. The span here is stretched to
+        cover the low 32 bits of *every* export in the fixture, so an
+        implementation that decoded first would move all 39 of them out of
+        ``symbols``.
+        """
+        floor = image_va_floor(arch)
+        span = floor % (1 << 32) + 41 * 0x1000
+        built = _build_sorted(LAYOUT_PREL32_V3, arch, n=40, percpu={20: 0x100})
+
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            percpu_span=span,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert dict(facts.symbols) == built.expected
+        assert dict(facts.percpu_symbols) == {_sorted_names(40)[20]: 0x100}
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_btf_disagreement_declines_that_entry_and_no_other(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        names = _sorted_names(40)
+        built = _build_sorted(
+            LAYOUT_PREL32_V3, arch, n=40,
+            percpu={10: _CURRENT_TASK_OFFSET, 30: 0x2B400},
+        )
+
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            percpu_span=_MEASURED_PERCPU_SPAN,
+            percpu_vars={names[10]: 0xDEAD0, names[30]: 0x2B400},
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 40
+        assert dict(facts.symbols) == built.expected
+        assert dict(facts.percpu_symbols) == {names[30]: 0x2B400}
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_name_btf_never_mentions_is_still_named(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        # ``fixed_percpu_data`` is assembly-defined and has no BTF ``VAR``, so
+        # an absence from the corroboration set cannot be grounds for refusal.
+        names = _sorted_names(40)
+        built = _build_sorted(
+            LAYOUT_PREL32_V3, arch, n=40,
+            percpu={10: _CURRENT_TASK_OFFSET, 30: 0x2B400},
+        )
+
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            percpu_span=_MEASURED_PERCPU_SPAN,
+            percpu_vars={names[30]: 0x2B400},
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert dict(facts.percpu_symbols) == built.percpu
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_an_unsorted_table_publishes_no_per_cpu_names_either(
+        self, tmp_path: Path, arch: ArchDefinition,
+    ) -> None:
+        # No extension, no probe, and so no per-CPU reading: the decode is
+        # strictly downstream of the self-gate that lets the walk happen. The
+        # descending sequence is the i386 2.6.26 case in its starkest form --
+        # every adjacent pair is a reset, so `_monotone_resets` refuses it.
+        built = _build_sorted(
+            LAYOUT_PREL32_V3, arch, n=40, names=_sorted_names(40)[::-1],
+            percpu={39: _CURRENT_TASK_OFFSET},
+        )
+
+        facts, refusal = _carve(
+            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            percpu_span=_MEASURED_PERCPU_SPAN,
+        )
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 39
+        assert dict(facts.percpu_symbols) == {}
+
+
+class TestPercpuDecodePrimitives:
+    """`_PercpuDecode` and its builder, away from any dump."""
+
+    @staticmethod
+    def _decode(layout: str, known: Mapping[str, int] | None = None) -> _PercpuDecode:
+        built = _percpu_decode(layout, _MEASURED_PERCPU_SPAN, known)
+        assert built is not None
+        return built
+
+    def test_abs64_reads_the_value_as_the_offset_untouched(self) -> None:
+        # Measured on centos-7 3.10.0-1160: all 33 per-CPU exports store the
+        # raw offset, matching the ground-truth ISF exactly.
+        assert self._decode(LAYOUT_ABS64).offset_for("current_task", 0x10EC0) == 0x10EC0
+
+    def test_prel32_recovers_the_offset_modulo_the_truncation(self) -> None:
+        decode = self._decode(LAYOUT_PREL32_V3)
+        assert decode.offset_for("current_task", (1 << 64) + _CURRENT_TASK_OFFSET) == (
+            _CURRENT_TASK_OFFSET
+        )
+
+    def test_abs64_does_not_wrap_a_value_that_is_merely_congruent(self) -> None:
+        # The distinction between the two layouts is load bearing: an abs64
+        # entry holds a whole ``unsigned long``, so a value that is only
+        # congruent to an offset is not one.
+        assert self._decode(LAYOUT_ABS64).offset_for("x", (1 << 32) + 0x100) is None
+
+    def test_an_offset_of_zero_is_a_real_offset(self) -> None:
+        # ``fixed_percpu_data`` sits at 0 and must not be lost to a falsy test.
+        assert self._decode(LAYOUT_ABS64).offset_for("fixed_percpu_data", 0) == 0
+
+    def test_the_span_is_exclusive_at_the_top(self) -> None:
+        decode = self._decode(LAYOUT_ABS64)
+        assert decode.offset_for("x", _MEASURED_PERCPU_SPAN - 1) is not None
+        assert decode.offset_for("x", _MEASURED_PERCPU_SPAN) is None
+
+    def test_a_value_the_layout_could_not_resolve_names_nothing(self) -> None:
+        assert self._decode(LAYOUT_PREL32_V3).offset_for("x", None) is None
+
+    def test_a_corroborating_name_must_agree_exactly(self) -> None:
+        decode = self._decode(LAYOUT_ABS64, {"x": 0x100})
+        assert decode.offset_for("x", 0x100) == 0x100
+        assert decode.offset_for("x", 0x104) is None
+
+    def test_a_name_outside_the_corroboration_set_is_unaffected(self) -> None:
+        assert self._decode(LAYOUT_ABS64, {"y": 0x100}).offset_for("x", 0x200) == 0x200
+
+    def test_no_span_builds_no_decoder_at_all(self) -> None:
+        assert _percpu_decode(LAYOUT_ABS64, None, None) is None
+
+    def test_a_degenerate_span_builds_no_decoder_either(self) -> None:
+        # A zero-width section can hold no export, so a span of zero is an
+        # opinion that names nothing rather than one that names everything.
+        assert _percpu_decode(LAYOUT_ABS64, 0, None) is None
+        assert _percpu_decode(LAYOUT_ABS64, -1, None) is None

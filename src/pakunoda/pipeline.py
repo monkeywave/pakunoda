@@ -111,7 +111,7 @@ from pakunoda.init_task import (
     synthesize_init_task_va,
 )
 from pakunoda.kallsyms_anchors import merge_kallsyms_anchors
-from pakunoda.parsers.btf.parser import BTFParser, BTFTypeTable
+from pakunoda.parsers.btf.parser import BTFDataSec, BTFParser, BTFTypeTable
 from pakunoda.profile_probe import probe_profile
 from pakunoda.profile_selector import (
     PROFILE_SELECTION_TIER_KEY,
@@ -552,6 +552,29 @@ VMCOREINFO_PROVENANCE = "vmcoreinfo"
 RESEARCH_PROVENANCE = "research"
 POINTER_FOLLOWING_PROVENANCE = "pointer-following"
 
+#: The BTF section that names the per-CPU variables. Every vmlinux built with
+#: `CONFIG_DEBUG_INFO_BTF=y` carries it as a `BTF_KIND_DATASEC` whose secinfo
+#: triples give each variable's offset from the start of the section, which is
+#: how a Volatility ISF addresses a per-CPU symbol.
+PERCPU_DATASEC_NAME = ".data..percpu"
+
+#: The tier label for symbols taken from that DATASEC, and the
+#: ``PipelineResult.metadata`` key recording which names it actually
+#: contributed. Its own tier because it is the only symbol source that
+#: survives *both* `CONFIG_KALLSYMS=n` and a kernel that exports nothing:
+#: `runqueues` is not `EXPORT_SYMBOL`'d and is in `VOL3_REQUIRED_SYMBOLS`, so
+#: on a stripped kernel BTF is the only place it comes from.
+BTF_PERCPU_PROVENANCE = "btf-percpu-datasec"
+BTF_PERCPU_ADOPTED_KEY = "btf_percpu_adopted"
+
+#: The tier label for the per-CPU *exports* the ``__ksymtab`` carve names, as
+#: distinct from `KSYMTAB_PROVENANCE` for the ordinary ones. Its own label
+#: because the two are addresses in different spaces -- a kernel VA and a byte
+#: offset into `.data..percpu` -- and a merge log that called both "__ksymtab
+#: carve" would give a reader no way to tell which of the two a five-digit
+#: value was meant to be.
+KSYMTAB_PERCPU_PROVENANCE = "__ksymtab carve (per-CPU)"
+
 #: ``PipelineResult.metadata`` key holding ``{"provenance", "symbols"}`` for
 #: the names actually adopted from a vmcoreinfo note -- the same shape
 #: `SYSTEM_MAP_ADOPTED_KEY` records for the tier below this one, and for the
@@ -854,6 +877,101 @@ def stamp_reconstructed_provenance(isf: dict[str, Any]) -> None:
 #: this module, which imports it -- and the private name is kept because six
 #: call sites and their tests spell it this way.
 _adopt_gap_symbols = adopt_gap_symbols
+
+
+def _percpu_datasec(btf_table: object | None) -> BTFDataSec | None:
+    """The `.data..percpu` DATASEC this run's BTF carries, or None.
+
+    Read through `getattr` because `btf_table` is not always a `BTFTypeTable`:
+    the Mode C leg substitutes a `ResearchTypeTable`, which has no DATASECs and
+    never will -- structural analysis recovers layouts, not section maps. A
+    BTF blob that carries no `.data..percpu` (a module's BTF, or a kernel built
+    without `CONFIG_SMP`) answers None the same way.
+    """
+    datasecs = getattr(btf_table, "datasecs", None)
+    if not datasecs:
+        return None
+    section = datasecs.get(PERCPU_DATASEC_NAME)
+    return section if isinstance(section, BTFDataSec) else None
+
+
+def _percpu_section_is_linked_at_zero(
+    symbols: Mapping[str, int], arch: ArchDefinition
+) -> bool:
+    """Whether raw DATASEC offsets share a frame with the table's own symbols.
+
+    DATASEC offsets are section-relative on every kernel, but the *value* a
+    profile is expected to carry for a per-CPU variable is not. Measured across
+    39 corpus profiles: x86_64 3.10 through 6.8 link `.data..percpu` at zero, so
+    an offset is the whole answer, and the ground-truth ISF for the stripped
+    target agrees exactly -- `current_task` is `0x1ad00`, `runqueues` is
+    `0x2bc40`, unrebased. Every aarch64 profile and the two newest x86_64 ones
+    (openSUSE 6.14, Arch 6.19) instead put `__per_cpu_start` at a real kernel
+    VA, and there the same offset is short by that base.
+
+    BTF alone cannot tell the two apart, so this asks the symbol table that is
+    already assembled. A `__per_cpu_start` that is a kernel VA is the section
+    saying outright that it is not linked at zero, and adopting offsets beside
+    it would leave one profile carrying two frames for one section -- the exact
+    defect `find_base_disagreements` exists to catch, manufactured on purpose.
+    An absent `__per_cpu_start` is not evidence of a base: it is the
+    `CONFIG_KALLSYMS_ALL=n` regime, where nothing contradicts the offsets and
+    they are the only answer available.
+    """
+    start = symbols.get("__per_cpu_start")
+    return start is None or not arch.is_kernel_va(start)
+
+
+def _merge_percpu_datasec(
+    result: PipelineResult,
+    arch: ArchDefinition,
+    symbols: dict[str, int],
+    classes: dict[str, AddressClass],
+    datasec: BTFDataSec | None,
+) -> None:
+    """Adopt the BTF `.data..percpu` variables as symbols, filling gaps only.
+
+    The last symbol source in the ladder and the only one that needs neither
+    kallsyms nor an `EXPORT_SYMBOL`: the DATASEC is compiled into the BTF blob
+    from the kernel's own debug info, so a kernel built with
+    `CONFIG_DEBUG_INFO_BTF=y` names every per-CPU variable it has whatever else
+    was stripped out of it. `runqueues` is the case that matters -- it is in
+    `VOL3_REQUIRED_SYMBOLS`, it is not exported, and no other tier reaches it.
+
+    Through `_adopt_gap_symbols` like every tier below kallsyms, so a dump
+    whose kallsyms already names these keeps kallsyms' answer and this tier
+    contributes nothing at all. That is the intended outcome on every
+    kallsyms-present dump in the corpus, and it is what keeps a change that
+    touches every BTF-carrying image from moving any of them.
+
+    Only names this tier actually adopted are classed. `AddressClass.
+    PERCPU_OFFSET` is what stops step 5.9 deleting them: an offset like
+    `0x1ad00` is not a kernel virtual address, and the KERNEL_IMAGE default
+    that every unclassed name is read through convicts exactly that.
+    """
+    if datasec is None or not datasec.variables:
+        return
+    if not _percpu_section_is_linked_at_zero(symbols, arch):
+        logger.info(
+            "BTF %s not adopted: __per_cpu_start=%#x is a kernel VA, so this "
+            "kernel does not link the section at zero and section-relative "
+            "offsets would contradict the table's own frame",
+            PERCPU_DATASEC_NAME, symbols["__per_cpu_start"],
+        )
+        return
+    adopted = _adopt_gap_symbols(symbols, datasec.variables, BTF_PERCPU_PROVENANCE)
+    for name in adopted:
+        classes[name] = AddressClass.PERCPU_OFFSET
+    # Recorded even when nothing was adopted, exactly as SYSTEM_MAP_ADOPTED_KEY
+    # and KSYMTAB_ADOPTED_KEY are: a DATASEC that was present and wholly
+    # redundant is a distinct, meaningful state from one that was absent, and
+    # Phase 2's mechanism column needs to tell them apart.
+    result.metadata[BTF_PERCPU_ADOPTED_KEY] = {
+        "provenance": BTF_PERCPU_PROVENANCE,
+        "section_size": datasec.size,
+        "variables": len(datasec.variables),
+        "symbols": sorted(adopted),
+    }
 
 
 def _apply_symbol_aliases(
@@ -1878,7 +1996,8 @@ class Pipeline:
                     # link frame the shared table is kept in.
                     clock.begin("ksymtab")
                     self._merge_ksymtab(
-                        result, dump, arch, config, syms, kaslr_shift
+                        result, dump, arch, config, syms, kaslr_shift,
+                        classes=None,
                     )
 
                     # Ladder B: carve __tracepoints_ptrs into __tracepoint_*
@@ -2243,6 +2362,17 @@ class Pipeline:
             # explicitly, the way `VMCOREINFO_ADOPTED_KEY` does.
             result.metadata[SYMBOL_ALIASES_KEY] = aliased
 
+            # The per-CPU section BTF describes, resolved once for the three
+            # places that consume it: the ``__ksymtab`` carve reads its `size`
+            # and `variables` to name the per-CPU exports it can otherwise only
+            # count, step 5.4e adopts the variables themselves as symbols, and
+            # step 5.9 uses the `size` to bound the per-CPU class. Out here
+            # rather than beside the first of those so that all three see one
+            # value however the branches below fall -- and it is None whenever
+            # the blob carries no such DATASEC, including the Mode C
+            # `ResearchTypeTable`, which has none by construction.
+            percpu_datasec = _percpu_datasec(btf_table)
+
             # Step 5.4b: consult the note the kernel wrote about itself.
             #
             # Runs unconditionally -- there used to be a cost gate here
@@ -2338,7 +2468,31 @@ class Pipeline:
                 clock.begin("ksymtab")
                 self._merge_ksymtab(
                     result, dump, arch, config, symbols, kaslr_shift,
+                    classes=symbol_classes,
+                    percpu=percpu_datasec,
                     require_suppliable=True,
+                )
+
+            # Step 5.4e: adopt the per-CPU variables BTF names outright.
+            #
+            # Ordered after the ksymtab rung on purpose. That rung's cost gate
+            # reads `unsatisfied_required_symbols`, and this tier supplies
+            # `runqueues`, which is one of them: adopting first would close the
+            # gate on some dumps and silence a carve that has nothing to do
+            # with per-CPU data. It also lets the carve's own per-CPU decode --
+            # which is corroborated entry by entry against these same
+            # variables -- have first refusal on the names both can supply.
+            # Costs nothing (the DATASEC was parsed with the rest of the blob)
+            # and is a no-op on every dump whose kallsyms already names these,
+            # `_adopt_gap_symbols` being fill-gaps-only.
+            #
+            # Outside the `arch is not None` block above because it reads no
+            # memory and needs no slide, but it does need the architecture to
+            # ask whether `__per_cpu_start` is a kernel VA, so it is guarded
+            # on its own.
+            if arch is not None:
+                _merge_percpu_datasec(
+                    result, arch, symbols, symbol_classes, percpu_datasec
                 )
 
             # Step 5.5 (A10): Revalidate banner against BTF/kallsyms anchors.
@@ -2786,10 +2940,17 @@ class Pipeline:
 
             # Step 5.9: Check the assembled table against the layout each
             # symbol's own class implies, and drop what it convicts.
+            #
+            # The DATASEC's own `size` bounds the per-CPU class where
+            # `__per_cpu_start`/`__per_cpu_end` are absent, which is the regime
+            # whose per-CPU symbols came from BTF in the first place. Measured
+            # agreement on the target build: 184,104, which is `__per_cpu_end`
+            # (`0x2cf28`) exactly.
             assert arch is not None
             clock.begin("layout_anomalies")
             symbols = self._check_and_omit_layout_anomalies(
                 result, dump, arch, symbols, classes=symbol_classes,
+                percpu_span=None if percpu_datasec is None else percpu_datasec.size,
             )
 
             # Step 6: Generate ISF (arch guaranteed non-None by _discovery_wave)
@@ -3321,6 +3482,8 @@ class Pipeline:
         symbols: dict[str, int],
         kaslr_shift: int,
         *,
+        classes: dict[str, AddressClass] | None,
+        percpu: BTFDataSec | None = None,
         require_suppliable: bool = False,
     ) -> None:
         """Carve ``__ksymtab`` exports and gap-fill *symbols* (Ladder B rung 3).
@@ -3376,6 +3539,29 @@ class Pipeline:
         delta, and its outcome is recorded whether adopted or refused: ``struct
         module`` lives in vmalloc, so the walk-less branch usually refuses,
         which is a recorded state, not a failure.
+
+        *classes* is the run's address-class map, and it is what keeps the
+        per-CPU exports alive. Step 5.9 reads a name absent from that map as
+        `AddressClass.KERNEL_IMAGE` -- deliberately, since weakening the
+        default would excuse every genuinely misplaced symbol -- and a
+        `CONFIG_ABSOLUTE_PERCPU` export arrives as a small section-relative
+        offset like ``0x1ad00``, which is not a kernel virtual address. Without
+        a class stamped here every per-CPU name this rung adopts would be
+        carved, merged, judged and then silently deleted before the ISF was
+        written. It is a required keyword and None is its deliberate decline,
+        not a forgotten argument: the no-BTF branch passes None because nothing
+        on that leg layout-checks the table this rung fills --
+        `profile_selector._check_merged_anchors` runs inside
+        `_scan_live_kallsyms`, before this rung, and judges only the anchors
+        that merge added.
+
+        *percpu* is the BTF `.data..percpu` DATASEC, and it is what lets the
+        carve name the per-CPU exports rather than merely count them. Its
+        `size` bounds the ``s32`` wrap the PREL32 layouts store such an entry
+        through, and its `variables` corroborate each decoded name. Both are
+        None-able together and None is the pre-existing behaviour exactly: the
+        no-BTF branch has no DATASEC to pass and those entries stay counted in
+        `entry_count` and named nowhere, as they always were.
         """
         from pakunoda.core.constants import (
             KSYMTAB_SUPPLIABLE,
@@ -3411,6 +3597,8 @@ class Pipeline:
                 va_bits=inferred_va_bits(result.metadata),
                 version_hint=result.kernel_version or None,
                 banner_phys_hints=() if banner_phys is None else (banner_phys,),
+                percpu_span=None if percpu is None else percpu.size,
+                percpu_vars=None if percpu is None else percpu.variables,
             )
         except PakunodaError as exc:
             result.warnings.append(f"__ksymtab carve failed: {exc}")
@@ -3429,6 +3617,19 @@ class Pipeline:
         # `deshift_symbols` is the identity when no slide was established.
         link_frame = arch.deshift_symbols(facts.symbols, kaslr_shift)
         adopted = _adopt_gap_symbols(symbols, link_frame, KSYMTAB_PROVENANCE)
+        # Deliberately not de-shifted, and deliberately a separate merge. A
+        # per-CPU export's value is a byte offset into `.data..percpu`, not an
+        # address, so a KASLR slide does not apply to it and subtracting one
+        # would corrupt every entry. `PERCPU_OFFSET` is what stops step 5.9
+        # deleting them for not being kernel virtual addresses; only names this
+        # tier actually adopted are classed, so a name kallsyms already
+        # answered keeps both kallsyms' value and kallsyms' class.
+        percpu_adopted = _adopt_gap_symbols(
+            symbols, facts.percpu_symbols, KSYMTAB_PERCPU_PROVENANCE
+        )
+        if classes is not None:
+            for name in percpu_adopted:
+                classes[name] = AddressClass.PERCPU_OFFSET
         # Recorded even when adopted is empty: a table located but not yet named
         # (a PREL32 carve with no delta, whose entry_count is still real) is a
         # distinct, meaningful state from a rejected one, exactly as
@@ -3438,6 +3639,8 @@ class Pipeline:
             "layout": facts.layout,
             "entry_count": facts.entry_count,
             "symbols": sorted(adopted),
+            "percpu_provenance": KSYMTAB_PERCPU_PROVENANCE,
+            "percpu_symbols": sorted(percpu_adopted),
         }
 
         # A delta is what translates the list head, which sits in the
@@ -3923,6 +4126,7 @@ class Pipeline:
         *,
         classes: Mapping[str, AddressClass],
         already_reported: frozenset[str] = frozenset(),
+        percpu_span: int | None = None,
     ) -> dict[str, int]:
         """Judge every symbol against its own class's layout; drop the convicted.
 
@@ -3946,6 +4150,12 @@ class Pipeline:
         the same anomaly would be warned about twice in one run. Drop warnings
         are never suppressed: a symbol being *removed* is new information that
         whoever reported the anomaly did not have.
+
+        *percpu_span* is the BTF `.data..percpu` DATASEC width when this run
+        parsed one, and it bounds the PERCPU_OFFSET class where the
+        `__per_cpu_start`/`__per_cpu_end` pair is absent -- which is every
+        `CONFIG_KALLSYMS_ALL=n` kernel, exactly the regime whose per-CPU
+        symbols now come from BTF in the first place.
         """
         anomalies = find_layout_anomalies(
             symbols,
@@ -3953,6 +4163,7 @@ class Pipeline:
             classes=classes,
             physical_ranges=tuple(dump.format.physical_ranges()),
             kernel_version=result.kernel_version or None,
+            percpu_span=percpu_span,
         )
         for warning in format_anomaly_warnings(
             tuple(a for a in anomalies if a.symbol not in already_reported)

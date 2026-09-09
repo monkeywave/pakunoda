@@ -257,6 +257,51 @@ class TestPercpuOffsetSpan:
         ) is None
 
 
+class TestPercpuSpanFromBTF:
+    """The BTF `.data..percpu` DATASEC size wins over the symbol pair.
+
+    Measured on the stripped target build: the DATASEC size is 184,104 and
+    `__per_cpu_end` is `0x2cf28`, which is the same number, so preferring BTF
+    changes no answer where both sources exist. It changes the answer where
+    only BTF does -- every `CONFIG_KALLSYMS_ALL=n` kernel -- and that is the
+    regime whose per-CPU symbols come from the DATASEC in the first place.
+    """
+
+    #: `__per_cpu_end` on the target vmlinux, and the DATASEC size beside it.
+    _TARGET_END = 0x2CF28
+
+    def test_the_btf_span_answers_where_the_bounds_are_absent(self) -> None:
+        assert percpu_offset_span({}, self._TARGET_END) == self._TARGET_END
+
+    def test_the_btf_span_is_preferred_over_the_symbol_pair(self) -> None:
+        symbols = {"__per_cpu_start": 0, "__per_cpu_end": 0x1000}
+        assert percpu_offset_span(symbols, self._TARGET_END) == self._TARGET_END
+
+    def test_no_btf_span_leaves_the_symbol_pair_answering(self) -> None:
+        symbols = {"__per_cpu_start": 0, "__per_cpu_end": self._TARGET_END}
+        assert percpu_offset_span(symbols, None) == self._TARGET_END
+
+    def test_a_zero_span_is_not_a_bound(self) -> None:
+        """A DATASEC of size zero bounds nothing and must not convict.
+
+        Zero would make every per-CPU offset but zero itself "outside the
+        section", which deletes them -- the exact avalanche the class map
+        exists to prevent, re-entered through the span instead.
+        """
+        symbols = {"__per_cpu_start": 0, "__per_cpu_end": self._TARGET_END}
+        assert percpu_offset_span(symbols, 0) == self._TARGET_END
+        assert percpu_offset_span({}, 0) is None
+
+    def test_it_reaches_find_layout_anomalies(self) -> None:
+        """The span threads through, so a bound-less table is still judged."""
+        symbols = {"current_task": 0x1AD00, "bogus": 0x9_0000}
+        classes = dict.fromkeys(symbols, AddressClass.PERCPU_OFFSET)
+        anomalies = find_layout_anomalies(
+            symbols, X86_64Arch(), classes=classes, percpu_span=self._TARGET_END
+        )
+        assert [a.symbol for a in anomalies] == ["bogus"]
+
+
 class TestClassAwareLayoutAnomalies:
     def test_percpu_offsets_are_not_flagged_against_the_image_floor(self) -> None:
         """The avalanche, in one assertion."""

@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import struct
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import Endianness
 from pakunoda.errors import CorruptedDataError, TruncatedDataError
@@ -24,6 +25,9 @@ from pakunoda.parsers.btf.kinds import (
     QUALIFIER_KINDS,
     BTFKind,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +51,20 @@ class BTFEnumValue:
 
     name: str
     value: int
+
+
+@dataclass(frozen=True)
+class BTFDataSec:
+    """A BTF_KIND_DATASEC with its member variables resolved by name.
+
+    ``variables`` maps a variable's C name to its offset relative to the
+    start of the section, which is exactly how Volatility ISF addresses
+    per-CPU symbols.
+    """
+
+    name: str
+    size: int
+    variables: Mapping[str, int]
 
 
 @dataclass
@@ -74,6 +92,10 @@ class BTFType:
     int_offset: int = 0
     # FUNC_PROTO
     params: list[tuple[str, int]] = field(default_factory=list)
+    # VAR
+    linkage: int = 0
+    # DATASEC: (var type_id, section-relative offset, size) triples
+    var_secinfo: list[tuple[int, int, int]] = field(default_factory=list)
 
 
 class BTFStringTable:
@@ -91,6 +113,46 @@ class BTFStringTable:
         return self._data[offset:end].decode("ascii", errors="replace")
 
 
+def _named_var_name(types: list[BTFType], type_id: int) -> str:
+    """Return the name of the VAR at ``type_id``, or "" if it is unusable.
+
+    Unusable means out of range, not a VAR, or nameless — each of which a
+    hostile or truncated blob can produce and none of which may abort the
+    surrounding section.
+    """
+    if type_id <= 0 or type_id >= len(types):
+        return ""
+    var = types[type_id]
+    if var.kind != BTFKind.VAR:
+        return ""
+    return var.name
+
+
+def _build_datasecs(types: list[BTFType]) -> dict[str, BTFDataSec]:
+    """Resolve every DATASEC's secinfo triples into a name -> offset map.
+
+    This walks the already-parsed type list, not the raw type section, so
+    it costs one cheap linear pass and copes with secinfo entries that
+    forward-reference their VAR.  Unusable entries are dropped one by one;
+    the first definition wins for a repeated name.
+    """
+    datasecs: dict[str, BTFDataSec] = {}
+    for section in types:
+        if section.kind != BTFKind.DATASEC or not section.name:
+            continue
+        if section.name in datasecs:
+            continue
+        variables: dict[str, int] = {}
+        for var_type_id, offset, _var_size in section.var_secinfo:
+            name = _named_var_name(types, var_type_id)
+            if name and name not in variables:
+                variables[name] = offset
+        datasecs[section.name] = BTFDataSec(
+            name=section.name, size=section.size, variables=variables
+        )
+    return datasecs
+
+
 class BTFTypeTable:
     """Parsed BTF type table with resolution utilities.
 
@@ -104,6 +166,7 @@ class BTFTypeTable:
         for t in types:
             if t.name:
                 self._name_index.setdefault(t.name, []).append(t.id)
+        self.datasecs: Mapping[str, BTFDataSec] = _build_datasecs(types)
 
     def __len__(self) -> int:
         return len(self.types)
@@ -370,14 +433,31 @@ class BTFParser:
                 t.type_id = size_or_type
                 if pos + 4 > len(type_section):
                     break
-                pos += 4  # skip linkage
+                t.linkage = struct.unpack_from(f"{self._endian}I", type_section, pos)[0]
+                pos += 4
 
             elif kind == BTFKind.DATASEC:
+                # DATASEC + VAR is the only BTF structure that carries an
+                # address for a named variable: ".data..percpu" names every
+                # per-CPU variable at its section-relative offset.  Names are
+                # resolved after the walk (see _build_datasecs) because a
+                # secinfo type-id may point forward.
+                #
+                # REFUTED — do not retry: BTF FUNC emission order is
+                # uncorrelated with text address order (Spearman rho 0.038,
+                # longest increasing subsequence 874 of 55,046 resolvable
+                # FUNCs), so the ~44k non-exported functions cannot be named
+                # by aligning BTF's name list to an ORC-derived address list.
                 t.size = size_or_type
                 skip = vlen * 12
                 if pos + skip > len(type_section):
                     break
-                pos += skip
+                for _ in range(vlen):
+                    v_type, v_offset, v_size = struct.unpack_from(
+                        f"{self._endian}III", type_section, pos
+                    )
+                    pos += 12
+                    t.var_secinfo.append((v_type, v_offset, v_size))
 
             elif kind == BTFKind.FLOAT:
                 t.size = size_or_type

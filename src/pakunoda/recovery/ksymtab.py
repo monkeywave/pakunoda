@@ -124,6 +124,7 @@ from dataclasses import dataclass, replace
 from itertools import pairwise
 from struct import Struct
 from struct import error as struct_error
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import hint_local_regions, physical_regions
@@ -372,6 +373,20 @@ _SCAN_STEP = 4
 #: off the end of one.
 _MAX_NAME_RESETS = 1
 
+#: The modulus a PREL32 per-CPU export's value is recovered through. A PREL32
+#: entry stores ``sym - .`` in an ``s32``, and on a kernel that links
+#: ``.data..percpu`` at virtual zero -- every x86_64 build from 3.10 to at
+#: least 6.8 -- ``sym`` is a small offset while ``.`` is a top-of-address-space
+#: image address, so the difference is only expressible after truncation.
+#: Adding it back to the entry's own address recovers the offset modulo this,
+#: which is exactly `_PercpuDecode`.
+_PREL32_VALUE_WRAP = 1 << 32
+
+#: The per-CPU reading a carve publishes when it was given nothing to test one
+#: against. Shared rather than rebuilt because it is immutable, and immutable
+#: rather than a plain ``{}`` so that no caller can grow a fact it was handed.
+_NO_PERCPU: Mapping[str, int] = MappingProxyType({})
+
 
 @dataclass(frozen=True)
 class KsymtabFacts:
@@ -389,6 +404,15 @@ class KsymtabFacts:
     ``LAYOUT_PREL32_V3``. The ``strings_*`` and ``table_start`` fields are
     physical dump offsets; ``va_pa_delta`` is the image's ``VA - PA``, echoed
     back from the caller rather than endorsed on the refused outcome.
+
+    ``percpu_symbols`` is ``{export_name: offset into .data..percpu}`` and is
+    deliberately not merged into ``symbols``. The two are addresses in
+    different spaces -- one a kernel virtual address, the other a byte offset
+    from ``__per_cpu_start`` that only means anything once added to a CPU's
+    ``__per_cpu_offset`` -- and a caller has to class them differently. Merging
+    them would put a five-digit integer in a mapping every other consumer reads
+    as a virtual address. It is empty unless the caller passed a
+    ``percpu_span``; see `carve_ksymtab`.
     """
 
     symbols: Mapping[str, int]
@@ -398,6 +422,7 @@ class KsymtabFacts:
     strings_end: int
     table_start: int
     va_pa_delta: int | None
+    percpu_symbols: Mapping[str, int] = _NO_PERCPU
 
 
 #: Recorded when no ``__ksymtab_strings`` blob was found to anchor the carve.
@@ -523,6 +548,8 @@ def carve_ksymtab(
     va_bits: int | None = None,
     version_hint: str | None = None,
     banner_phys_hints: Sequence[int] = (),
+    percpu_span: int | None = None,
+    percpu_vars: Mapping[str, int] | None = None,
 ) -> tuple[KsymtabFacts | None, str | None]:
     """Carve ``__ksymtab`` and return its exported symbols, or decline.
 
@@ -578,6 +605,29 @@ def carve_ksymtab(
     anchor sweep tries banner-local windows before the image; see
     `_rank_strings_blobs` for the tiers and for why the whole-image sweep
     stays the last one. Passing none is the pre-existing behaviour exactly.
+
+    *percpu_span* is the size of ``.data..percpu``, and it is what lets the
+    carve name the exports it can otherwise only count. An
+    ``EXPORT_PER_CPU_SYMBOL`` names a variable in a section linked at virtual
+    zero, so its value is a small offset rather than an image address and
+    fails every value gate by construction -- 37 of 12,026 on the 6.1
+    ``CONFIG_KALLSYMS=n`` image, 33 of 8,367 on CentOS 7. Given a span, those
+    entries are re-read as offsets and published in
+    ``KsymtabFacts.percpu_symbols``; given None they are counted in
+    ``entry_count`` and named nowhere, which is exactly the behaviour every
+    caller had before this parameter existed. There is deliberately no
+    fallback bound: a guessed section width used as grounds for *creating*
+    symbols is worse than no check at all, which is the argument
+    ``symbol_invariants`` already makes against guessing one as grounds for
+    deleting them.
+
+    *percpu_vars* is ``{name: offset}`` read out of BTF's ``.data..percpu``
+    ``DATASEC``, and it corroborates rather than gates. A name it holds must
+    agree with the decode exactly or that one entry is declined; a name it
+    does not hold is still accepted, because the absences are real -- an
+    assembly-defined export such as ``fixed_percpu_data`` gets no BTF ``VAR``.
+    Measured on the 6.1 image: 36 of the 37 appear in the ``DATASEC``, all 36
+    agree, and the one absentee is that assembly symbol.
     """
     del config  # unused; see docstring
     candidates = _rank_strings_blobs(dump, arch, banner_phys_hints)
@@ -606,15 +656,18 @@ def carve_ksymtab(
         return _decline_naming(
             match, blob, symbols, delta_supplied=va_pa_delta is not None
         )
-    match, symbols = _extend_by_name_order(
+    match, symbols, percpu_symbols = _extend_by_name_order(
         dump, arch, blob, match, symbols,
         va_bits=va_bits, version_hint=version_hint,
+        percpu=_percpu_decode(match.layout, percpu_span, percpu_vars),
     )
     logger.debug(
-        "__ksymtab carve: %d/%d %s entries named, delta %#x, table phys %#x",
-        len(symbols), match.entry_count, match.layout, match.delta, match.table_start,
+        "__ksymtab carve: %d/%d %s entries named (%d per-CPU), delta %#x, "
+        "table phys %#x",
+        len(symbols) + len(percpu_symbols), match.entry_count, match.layout,
+        len(percpu_symbols), match.delta, match.table_start,
     )
-    return _facts(match, blob, symbols), None
+    return _facts(match, blob, symbols, percpu_symbols), None
 
 
 def _best_blob_with_a_table(
@@ -725,7 +778,10 @@ def _extent_rests_on_delta(match: _TableMatch, *, delta_supplied: bool) -> bool:
 
 
 def _facts(
-    match: _TableMatch, blob: _StringsBlob, symbols: Mapping[str, int]
+    match: _TableMatch,
+    blob: _StringsBlob,
+    symbols: Mapping[str, int],
+    percpu: Mapping[str, int] = _NO_PERCPU,
 ) -> KsymtabFacts:
     """Assemble the public facts from a table match and its resolved symbols."""
     return KsymtabFacts(
@@ -736,6 +792,7 @@ def _facts(
         strings_end=blob.end,
         table_start=match.table_start,
         va_pa_delta=match.delta,
+        percpu_symbols=percpu,
     )
 
 
@@ -1370,10 +1427,9 @@ _ValueGate = Callable[[int, "int | None"], bool]
 _NameGate = Callable[[int], bool]
 #: A whole-run test: (start_phys, entry_count) -> whether the run is worth keeping.
 _RunGate = Callable[[int, int], bool]
-#: A single-entry test used only by the run extension: physical offset -> the
-#: entry's name and the VA to publish for it, None for a name the physical frame
-#: cannot express, or None outright when the offset is not a table entry.
-_Prober = Callable[[int], "tuple[str, int | None] | None"]
+#: A single-entry test used only by the run extension: physical offset -> what
+#: the entry says, or None when the offset is not a table entry at all.
+_Prober = Callable[[int], "_ProbedEntry | None"]
 
 
 def _prel32_decoder(i32: Struct, buf: bytes, base: int, delta: int | None) -> _Decoder:
@@ -1822,7 +1878,90 @@ def _decoder_over(
     return _prel32_decoder(Struct(arch.struct_format("i")), buf, base, match.delta)
 
 
+# ── per-CPU exports ──────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class _PercpuDecode:
+    """Reads an export value the frame could not express as a per-CPU offset.
+
+    This fires only where `_value_gate` has already failed, and that ordering
+    is the whole of what keeps it safe. On aarch64, and on x86_64 from roughly
+    6.14, ``.data..percpu`` is linked at a real kernel virtual address rather
+    than at zero: ``sym - .`` then fits in an ``s32`` with no truncation, the
+    entry's value gates normally, and this is never consulted. Reinterpreting
+    an entry that gated would take a genuine image address and republish it as
+    a five-digit section offset, so the caller in `_entry_prober` asks only
+    after the gate has said no.
+
+    ``span`` is ``.data..percpu``'s size and is required, not defaulted: it is
+    the only thing separating a real offset from an arbitrary 32-bit residue,
+    and there is no honest guess at it. ``known`` is BTF's reading of the same
+    section, and it decides only entries it actually covers -- a disagreement
+    declines that entry, an absence does not, because assembly-defined exports
+    such as ``fixed_percpu_data`` have no BTF ``VAR`` to disagree with.
+    """
+
+    layout: str
+    span: int
+    known: Mapping[str, int]
+
+    def offset_for(self, name: str, value_va: int | None) -> int | None:
+        """*name*'s ``.data..percpu`` offset, or None to leave it unnamed.
+
+        The two layouts store the value differently and so are read
+        differently. ``abs64`` holds a full ``unsigned long``, which expresses
+        a small offset exactly, so the value is the offset. A PREL32 layout
+        holds ``sym - .`` truncated to ``s32``, which cannot express one, so
+        the offset is what adding the entry's own address back gives modulo
+        ``_PREL32_VALUE_WRAP``.
+        """
+        if value_va is None:
+            return None
+        offset = (
+            value_va if self.layout == LAYOUT_ABS64
+            else value_va % _PREL32_VALUE_WRAP
+        )
+        if not 0 <= offset < self.span:
+            return None
+        corroborated = self.known.get(name)
+        if corroborated is not None and corroborated != offset:
+            return None
+        return offset
+
+
+def _percpu_decode(
+    layout: str, percpu_span: int | None, percpu_vars: Mapping[str, int] | None
+) -> _PercpuDecode | None:
+    """Bind the per-CPU reading to this carve, or None to decline it entirely.
+
+    None -- a caller with no opinion on the span, or one stating a degenerate
+    span -- is what makes ``percpu_span=None`` reproduce the carve exactly as
+    it behaved before per-CPU exports could be named.
+    """
+    if percpu_span is None or percpu_span <= 0:
+        return None
+    return _PercpuDecode(layout, percpu_span, percpu_vars or _NO_PERCPU)
+
+
 # ── run extension by name order ──────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class _ProbedEntry:
+    """One entry the run extension read: its name, and whichever value it has.
+
+    ``value_va`` is set when the entry's value passed `_value_gate`, and
+    ``percpu_offset`` when it failed that gate and then read back as a
+    ``.data..percpu`` offset. Never both, and both None is an entry that
+    belongs to the table and names no address this carve can stand behind --
+    the pre-existing outcome for a per-CPU export, and still the outcome when
+    no ``percpu_span`` was supplied to test one against.
+    """
+
+    name: str
+    value_va: int | None
+    percpu_offset: int | None
 
 
 @dataclass(frozen=True)
@@ -1831,16 +1970,32 @@ class _Extension:
 
     ``symbols`` holds only the entries whose value the physical frame can
     express, which is strictly fewer than ``count``: a per-CPU export belongs
-    to the table and extends its extent while naming no address this carve can
-    stand behind. ``resets`` is the running total spent against
-    `_MAX_NAME_RESETS`, carried out of the first walk and into the second so
-    the budget is one across the whole extended table rather than one per
-    direction.
+    to the table and extends its extent while naming no virtual address this
+    carve can stand behind. ``percpu`` holds those of them a `_PercpuDecode`
+    could read as section offsets instead, in an address space of their own
+    and so never mixed into ``symbols``; it is empty when the carve was given
+    no span. ``resets`` is the running total spent against `_MAX_NAME_RESETS`,
+    carried out of the first walk and into the second so the budget is one
+    across the whole extended table rather than one per direction.
     """
 
     count: int
     symbols: Mapping[str, int]
+    percpu: Mapping[str, int]
     resets: int
+
+
+def _unextended(
+    match: _TableMatch, symbols: Mapping[str, int]
+) -> tuple[_TableMatch, dict[str, int], dict[str, int]]:
+    """The carve as located: no entries added, and so no per-CPU names either.
+
+    Both the paths that attempt no extension and the one that walks an
+    extension and then refuses it return exactly this. Naming it keeps those
+    outcomes obviously identical rather than four spellings a reader has to
+    compare.
+    """
+    return match, dict(symbols), {}
 
 
 def _extend_by_name_order(
@@ -1852,7 +2007,8 @@ def _extend_by_name_order(
     *,
     va_bits: int | None = None,
     version_hint: str | None = None,
-) -> tuple[_TableMatch, dict[str, int]]:
+    percpu: _PercpuDecode | None = None,
+) -> tuple[_TableMatch, dict[str, int], dict[str, int]]:
     """Grow *match* outward over the entries the linker's own sort vouches for.
 
     The located run is shorter than the table it belongs to and always has
@@ -1904,19 +2060,23 @@ def _extend_by_name_order(
     `_emit_symbols` just read. That is deliberate: it keeps emission's contract
     unchanged, and the pass is over the located run alone -- thousands of
     ``read_cstring`` calls against a carve measured in seconds.
+
+    The third return is the per-CPU naming, and for the reason the first
+    paragraph gives it can only ever come from here: no per-CPU export is ever
+    inside the located run. It is empty when *percpu* is None.
     """
     segment = containing_segment(dump, blob.start)
     if segment is None:
-        return match, dict(symbols)
+        return _unextended(match, symbols)
     names = _run_names(dump, arch, match)
     resets = _monotone_resets(names)
     searched = None if resets is None else _search_window(dump, blob, segment[0])
     if resets is None or searched is None:
-        return match, dict(symbols)
+        return _unextended(match, symbols)
     base, buf = searched
     probe = _entry_prober(
         dump, arch, blob, segment, match, buf, base,
-        va_bits=va_bits, version_hint=version_hint,
+        va_bits=va_bits, version_hint=version_hint, percpu=percpu,
     )
     forward, backward = _walk_both_ways(
         match, names, resets, probe, (base, blob.start)
@@ -1984,13 +2144,15 @@ def _entry_prober(
     *,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    percpu: _PercpuDecode | None = None,
 ) -> _Prober:
     """A one-entry test over the whole searched window, or None if unreadable.
 
-    Returns ``(name, value_va)`` for an entry that belongs to the table and
-    ``(name, None)`` for one that belongs to it but whose value the physical
-    frame cannot express, so the caller can extend an extent without emitting
-    a symbol. A plain None means *p* is not a table entry at all.
+    Returns a `_ProbedEntry` for an entry that belongs to the table, carrying
+    a virtual address when the value gate accepted one, a ``.data..percpu``
+    offset when *percpu* could read the rejected value as one, and neither
+    otherwise -- so the caller can extend an extent without emitting a symbol.
+    A plain None means *p* is not a table entry at all.
 
     *buf* is the `_search_window` the caller already read, addressed at *base*
     -- the same window `_locate_table` found the run in, so the probe cannot
@@ -2005,7 +2167,7 @@ def _entry_prober(
         segment, arch, blob, va_bits=va_bits, version_hint=version_hint
     )
 
-    def probe(p: int) -> tuple[str, int | None] | None:
+    def probe(p: int) -> _ProbedEntry | None:
         decoded = decode(p)
         if decoded is None:
             return None
@@ -2015,8 +2177,10 @@ def _entry_prober(
         name = _read_token(dump, name_phys)
         if name is None:
             return None
-        expressible = value_va is not None and value_ok(value_phys, value_va)
-        return name, value_va if expressible else None
+        if value_va is not None and value_ok(value_phys, value_va):
+            return _ProbedEntry(name, value_va, None)
+        offset = None if percpu is None else percpu.offset_for(name, value_va)
+        return _ProbedEntry(name, None, offset)
 
     return probe
 
@@ -2070,6 +2234,7 @@ def _walk_outward(
     lo, hi = window
     step = size if ascending else -size
     gained: dict[str, int] = {}
+    percpu: dict[str, int] = {}
     count = 0
     current = anchor
     p = start_p
@@ -2077,17 +2242,18 @@ def _walk_outward(
         probed = probe(p)
         if probed is None:
             break
-        name, value_va = probed
-        if not (name > current if ascending else name < current):
+        if not (probed.name > current if ascending else probed.name < current):
             if resets >= _MAX_NAME_RESETS:
                 break
             resets += 1
         count += 1
-        current = name
-        if value_va is not None:
-            gained[name] = value_va
+        current = probed.name
+        if probed.value_va is not None:
+            gained[probed.name] = probed.value_va
+        elif probed.percpu_offset is not None:
+            percpu[probed.name] = probed.percpu_offset
         p += step
-    return _Extension(count, gained, resets)
+    return _Extension(count, gained, percpu, resets)
 
 
 def _adopt_extension(
@@ -2095,7 +2261,7 @@ def _adopt_extension(
     symbols: Mapping[str, int],
     forward: _Extension,
     backward: _Extension,
-) -> tuple[_TableMatch, dict[str, int]]:
+) -> tuple[_TableMatch, dict[str, int], dict[str, int]]:
     """Fold both walks into one match, or keep the located run untouched.
 
     The located run's own names win every collision. An export name is unique
@@ -2106,25 +2272,33 @@ def _adopt_extension(
 
     `_naming_is_sufficient` is re-applied to the extended pair and the whole
     extension is dropped if it fails, so growing a table can never turn a
-    carve that publishes into a carve that declines.
+    carve that publishes into a carve that declines. The per-CPU naming is
+    withheld from that floor on purpose. The floor asks whether the *delta*
+    named enough of the run to be believed, and a per-CPU offset is read
+    without the delta and cannot answer that question; counting it would let a
+    reading that owes the delta nothing vouch for it. So the floor sees the
+    same numerator it saw before this decode existed, and no carve's
+    accept-or-decline outcome moves because per-CPU exports became namable.
     """
     gained = forward.count + backward.count
     if gained == 0:
-        return match, dict(symbols)
+        return _unextended(match, symbols)
     kept = {**forward.symbols, **backward.symbols, **symbols}
+    percpu = {**forward.percpu, **backward.percpu}
     entry_count = match.entry_count + gained
     if not _naming_is_sufficient(len(kept), entry_count):
-        return match, dict(symbols)
+        return _unextended(match, symbols)
     logger.debug(
         "__ksymtab run extended by name order: %d entries (%d before, %d after) "
-        "added to %d, naming %d symbols",
-        gained, backward.count, forward.count, match.entry_count, len(kept),
+        "added to %d, naming %d symbols and %d per-CPU offsets",
+        gained, backward.count, forward.count, match.entry_count,
+        len(kept), len(percpu),
     )
     return replace(
         match,
         table_start=match.table_start - backward.count * match.entry_size,
         entry_count=entry_count,
-    ), kept
+    ), kept, percpu
 
 
 def _read_token(dump: MemoryDump, name_phys: int) -> str | None:

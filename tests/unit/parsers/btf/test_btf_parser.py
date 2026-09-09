@@ -834,3 +834,190 @@ class TestBTFBigEndian:
         assert table[1].kind == BTFKind.INT
         assert table[1].name == "int"
         assert table[1].bits == 32
+
+
+# ────────────────────────────────────────────────────────────────────
+# DATASEC members and VAR linkage
+# ────────────────────────────────────────────────────────────────────
+
+def _int(name_off: int) -> bytes:
+    """Build a 4-byte signed BTF_KIND_INT entry plus its trailing encoding word."""
+    return _make_btf_type(name_off, BTFKind.INT, 0, 4) + struct.pack(
+        "<I", (0x01 << 24) | 32
+    )
+
+
+def _var(name_off: int, type_id: int, linkage: int = 0) -> bytes:
+    """Build a BTF_KIND_VAR entry plus its trailing linkage word."""
+    return _make_btf_type(name_off, BTFKind.VAR, 0, type_id) + struct.pack(
+        "<I", linkage
+    )
+
+
+def _datasec(name_off: int, size: int, entries: list[tuple[int, int, int]]) -> bytes:
+    """Build a BTF_KIND_DATASEC entry plus its btf_var_secinfo triples."""
+    data = _make_btf_type(name_off, BTFKind.DATASEC, len(entries), size)
+    for var_type, offset, var_size in entries:
+        data += struct.pack("<III", var_type, offset, var_size)
+    return data
+
+
+class TestDataSecMembers:
+    """The .data..percpu DATASEC is the only BTF source of variable addresses."""
+
+    # strings: 1=".data..percpu" 15="alpha" 21="beta" 26="gamma" 32="int"
+    _STRINGS = b"\x00.data..percpu\x00alpha\x00beta\x00gamma\x00int\x00"
+
+    def _well_formed(self) -> bytes:
+        type_data = _int(32)                                       # 1: int
+        type_data += _var(15, 1, linkage=1)                        # 2: alpha
+        type_data += _var(21, 1, linkage=1)                        # 3: beta
+        type_data += _var(26, 1, linkage=0)                        # 4: gamma
+        type_data += _datasec(1, 0x2CF28, [                        # 5: section
+            (2, 0x1000, 4),
+            (3, 0x1ad00, 8),
+            (4, 0x2bc40, 16),
+        ])
+        return _make_btf_blob(type_data, self._STRINGS)
+
+    def test_variables_resolved_by_name(self) -> None:
+        table = BTFParser().parse(self._well_formed())
+        sec = table.datasecs[".data..percpu"]
+        assert sec.name == ".data..percpu"
+        assert sec.size == 0x2CF28
+        assert sec.variables == {"alpha": 0x1000, "beta": 0x1AD00, "gamma": 0x2BC40}
+
+    def test_datasec_type_keeps_raw_secinfo(self) -> None:
+        table = BTFParser().parse(self._well_formed())
+        assert table[5].var_secinfo == [
+            (2, 0x1000, 4), (3, 0x1AD00, 8), (4, 0x2BC40, 16)
+        ]
+
+    def test_var_linkage_retained(self) -> None:
+        table = BTFParser().parse(self._well_formed())
+        assert table[2].linkage == 1
+        assert table[4].linkage == 0
+
+    def test_no_datasecs_yields_empty_mapping(self) -> None:
+        """A BTF blob without DATASECs exposes an empty mapping, not None."""
+        strings = b"\x00int\x00"
+        type_data = _int(1)
+        table = BTFParser().parse(_make_btf_blob(type_data, strings))
+        assert table.datasecs == {}
+        assert table.datasecs.get(".data..percpu") is None
+
+    def test_forward_referenced_var(self) -> None:
+        """A DATASEC may precede the VARs it points at."""
+        type_data = _datasec(1, 64, [(2, 0x10, 4)])                # 1: section
+        type_data += _var(15, 0)                                   # 2: alpha
+        table = BTFParser().parse(_make_btf_blob(type_data, self._STRINGS))
+        assert table.datasecs[".data..percpu"].variables == {"alpha": 0x10}
+
+    def test_empty_variable_name_skipped(self) -> None:
+        """A nameless VAR cannot key the mapping, but its section survives."""
+        type_data = _var(0, 0)                                     # 1: unnamed
+        type_data += _var(15, 0)                                   # 2: alpha
+        type_data += _datasec(1, 64, [(1, 0x10, 4), (2, 0x20, 4)])
+        table = BTFParser().parse(_make_btf_blob(type_data, self._STRINGS))
+        assert table.datasecs[".data..percpu"].variables == {"alpha": 0x20}
+
+    def test_duplicate_variable_name_keeps_first(self) -> None:
+        type_data = _var(15, 0)                                    # 1: alpha
+        type_data += _var(15, 0)                                   # 2: alpha
+        type_data += _datasec(1, 64, [(1, 0x10, 4), (2, 0x20, 4)])
+        table = BTFParser().parse(_make_btf_blob(type_data, self._STRINGS))
+        assert table.datasecs[".data..percpu"].variables == {"alpha": 0x10}
+
+    def test_var_offsets_are_section_relative(self) -> None:
+        """Offsets are stored verbatim — ISF addresses per-CPU symbols this way."""
+        type_data = _var(15, 0)
+        type_data += _datasec(1, 0x2CF28, [(1, 0x159E0, 4)])
+        table = BTFParser().parse(_make_btf_blob(type_data, self._STRINGS))
+        assert table.datasecs[".data..percpu"].variables["alpha"] == 0x159E0
+
+
+class TestDataSecMalformed:
+    """Hostile secinfo must degrade entry by entry, never crash the parse."""
+
+    _STRINGS = b"\x00.data..percpu\x00alpha\x00beta\x00"
+
+    def test_var_type_id_out_of_range(self) -> None:
+        type_data = _var(15, 0)                                    # 1: alpha
+        type_data += _datasec(1, 64, [(1, 0x10, 4), (9999, 0x20, 4)])
+        table = BTFParser().parse(_make_btf_blob(type_data, self._STRINGS))
+        assert table.datasecs[".data..percpu"].variables == {"alpha": 0x10}
+
+    def test_var_type_id_zero_is_void(self) -> None:
+        type_data = _datasec(1, 64, [(0, 0x10, 4)])
+        table = BTFParser().parse(_make_btf_blob(type_data, self._STRINGS))
+        assert table.datasecs[".data..percpu"].variables == {}
+
+    def test_var_type_id_points_at_non_var(self) -> None:
+        """A secinfo entry aimed at an INT is dropped, not mis-named."""
+        type_data = _int(21)                                       # 1: beta INT
+        type_data += _var(15, 1)                                   # 2: alpha
+        type_data += _datasec(1, 64, [(1, 0x10, 4), (2, 0x20, 4)])
+        table = BTFParser().parse(_make_btf_blob(type_data, self._STRINGS))
+        assert table.datasecs[".data..percpu"].variables == {"alpha": 0x20}
+
+    def test_var_name_off_past_string_section(self) -> None:
+        type_data = _var(0xDEADBEEF, 0)                            # 1: bad name
+        type_data += _var(15, 0)                                   # 2: alpha
+        type_data += _datasec(1, 64, [(1, 0x10, 4), (2, 0x20, 4)])
+        table = BTFParser().parse(_make_btf_blob(type_data, self._STRINGS))
+        assert table.datasecs[".data..percpu"].variables == {"alpha": 0x20}
+
+    def test_datasec_name_off_past_string_section(self) -> None:
+        """A nameless section cannot be keyed, and the types still parse."""
+        type_data = _var(15, 0)
+        type_data += _datasec(0xDEADBEEF, 64, [(1, 0x10, 4)])
+        table = BTFParser().parse(_make_btf_blob(type_data, self._STRINGS))
+        assert table.datasecs == {}
+        assert table[1].name == "alpha"
+
+    def test_vlen_overruns_type_section(self) -> None:
+        """An overlong vlen stops the walk without raising or half-reading."""
+        type_data = _var(15, 0)                                    # 1: alpha
+        type_data += _make_btf_type(1, BTFKind.DATASEC, 4, 64)     # claims 48 B
+        type_data += struct.pack("<III", 1, 0x10, 4)               # supplies 12
+        table = BTFParser().parse(_make_btf_blob(type_data, self._STRINGS))
+        assert table.datasecs == {}
+        assert len(table) == 2  # void + alpha, the DATASEC dropped
+        assert table[1].name == "alpha"
+
+    def test_duplicate_section_name_keeps_first(self) -> None:
+        type_data = _var(15, 0)                                    # 1: alpha
+        type_data += _var(21, 0)                                   # 2: beta
+        type_data += _datasec(1, 64, [(1, 0x10, 4)])               # 3
+        type_data += _datasec(1, 128, [(2, 0x20, 4)])              # 4
+        table = BTFParser().parse(_make_btf_blob(type_data, self._STRINGS))
+        sec = table.datasecs[".data..percpu"]
+        assert sec.size == 64
+        assert sec.variables == {"alpha": 0x10}
+
+
+class TestDataSecDoesNotDisturbTheWalk:
+    """Types surrounding a DATASEC must parse exactly as they did before."""
+
+    def test_types_after_datasec_are_unshifted(self) -> None:
+        strings = b"\x00.data..percpu\x00alpha\x00s\x00m\x00int\x00"
+        type_data = _var(15, 0)                                    # 1: alpha
+        type_data += _datasec(1, 64, [(1, 0x10, 4)])               # 2: section
+        type_data += _make_btf_type(21, BTFKind.STRUCT, 1, 8)      # 3: struct s
+        type_data += struct.pack("<III", 23, 1, 0)                 # member m
+        type_data += _int(25)                                      # 4: int
+        table = BTFParser().parse(_make_btf_blob(type_data, strings))
+        assert len(table) == 5
+        assert table[3].kind == BTFKind.STRUCT
+        assert table[3].name == "s"
+        assert [m.name for m in table[3].members] == ["m"]
+        assert table[4].kind == BTFKind.INT
+        assert table[4].name == "int"
+        assert table[4].bits == 32
+
+    def test_non_datasec_types_carry_no_secinfo(self) -> None:
+        strings = b"\x00int\x00"
+        type_data = _int(1)
+        table = BTFParser().parse(_make_btf_blob(type_data, strings))
+        assert table[1].var_secinfo == []
+        assert table[1].linkage == 0
