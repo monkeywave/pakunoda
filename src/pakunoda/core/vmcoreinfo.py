@@ -96,9 +96,17 @@ class VMCoreinfoFacts:
     #: the values are used verbatim -- unlike ``symbols``, which is de-shifted.
     #: Empty when the note published no ``OFFSET()`` line.
     #: The `default_factory` returns the one shared immutable empty rather than
-    #: a fresh dict: dataclasses reject a `MappingProxyType` as a bare default
-    #: ("use default_factory"), and the proxy is immutable so the single
-    #: instance is safe to share.
+    #: a fresh dict, and the proxy is immutable so sharing one instance is safe.
+    #: Not because a bare default would be refused -- it would not.  Checked on
+    #: CPython 3.14.6: `dataclasses` rejects a default only when its *class*
+    #: sets ``__hash__ = None``, and `mappingproxy` has a real ``__hash__``
+    #: slot that raises only when the mapping it wraps is unhashable, so
+    #: ``struct_offsets: Mapping[...] = _EMPTY_NESTED_MAPPING`` is accepted
+    #: verbatim.  The factory is kept because it spells both defaulted fields
+    #: the same way; either form yields the same shared proxy, since the lambda
+    #: closes over the module constant and builds nothing.  See
+    #: `_EMPTY_NESTED_MAPPING` above, which states the same fact from the other
+    #: side.
     struct_offsets: Mapping[str, Mapping[str, int]] = field(
         default_factory=lambda: _EMPTY_NESTED_MAPPING
     )

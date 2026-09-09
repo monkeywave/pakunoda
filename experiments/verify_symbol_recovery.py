@@ -48,7 +48,12 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _shared import REPO_ROOT, git_commit, utc_timestamp  # noqa: E402
+from _shared import (  # noqa: E402
+    REPO_ROOT,
+    git_commit,
+    sanitize_path,
+    utc_timestamp,
+)
 
 DEFAULT_HARNESS = REPO_ROOT / "experiments" / "ground_truth" / "harness_results.json"
 DEFAULT_ARTIFACT = (
@@ -57,7 +62,12 @@ DEFAULT_ARTIFACT = (
 DEFAULT_RAW_DIR = REPO_ROOT / "experiments" / "ground_truth" / "recovery_raw"
 
 #: Bumped whenever a key is removed or its meaning changes.
-SCHEMA_VERSION = "1.1.0"
+#:
+#: 1.2.0 adds keys and removes none: every row gains ``tiers``, ``ksymtab_ran``
+#: and ``percpu_datasec_present``, and the summary gains ``tiers``.  The
+#: nine-symbol ``cells`` block and ``summary.per_symbol`` are untouched and mean
+#: exactly what they did, so a 1.1.0 reader still parses a 1.2.0 artifact.
+SCHEMA_VERSION = "1.2.0"
 
 #: Same ceiling the ground-truth harness uses, and for the same reason: it
 #: guards a wedged run, it is not a performance budget.
@@ -70,6 +80,13 @@ SKIP_IMAGES = frozenset({"mem_raw_windows"})
 #: Images the caller named as the mandatory representative subset; they run
 #: first so a truncated sweep still answers the questions that motivated it.
 PRIORITY_IMAGES = (
+    # The ablation trio first: they are the only images in the working set
+    # whose per-CPU and export tiers have an oracle at all, and they are one
+    # `.config` block apart, so a tier verified on `kallsymsall` transfers to
+    # `nokallsyms` by construction rather than by argument.
+    "ubuntu-22.04_6.1.128-pakunoda-kallsymsall",
+    "ubuntu-22.04_6.1.128-pakunoda-kallsymsn",
+    "ubuntu-22.04_6.1.128-pakunoda-nokallsyms",
     "debian-12_6.1.0-28-arm64",
     "memory_vmem",
     "alma-8_4.18.0-553.16.1.el8_10",
@@ -97,6 +114,64 @@ def load_corpus(harness_path: Path) -> list[dict[str, Any]]:
                 "expected": image.get("expected") or {},
             }
         )
+    return rows
+
+
+def acquired_rows() -> list[dict[str, Any]]:
+    """The on-disk acquired corpus, in `load_corpus`'s row shape.
+
+    The committed `harness_results.json` is a snapshot, and images acquired
+    after it was written are simply not in it -- the three
+    `ubuntu-22.04_6.1.128-pakunoda-*` ablation builds among them, which are the
+    only images in the working set whose export and per-CPU tiers have an
+    oracle at all.  Reading the directory rather than the artifact is what
+    reaches them without regenerating a 30-minute sweep.
+
+    `ground_truth_harness.acquired_corpus` is a pure directory walk: the module
+    runs no subprocess and writes nothing at import, and `PAKUNODA_BIN` is a
+    `Path` that is never executed unless a run is asked for.  Importing it here
+    therefore costs a stat of one directory.
+
+    Both paths go out through `sanitize_path`, as every other row producer's do
+    (`ground_truth_harness.measure_image`): these rows land in a committed
+    artifact, and an absolute ``/Users/<author>/...`` path there is a
+    double-blind anonymity break.  `resolve` expands the ``~``- and
+    repo-relative forms back out again, so no I/O is affected.
+    """
+    from ground_truth_harness import acquired_corpus
+
+    rows = []
+    for image in acquired_corpus():
+        ground_truth: dict[str, Any] = {"kind": image.ground_truth_kind}
+        if image.ground_truth_path is not None:
+            ground_truth["path"] = sanitize_path(image.ground_truth_path)
+        rows.append(
+            {
+                "image_id": image.image_id,
+                "banner_release": image.expected_release,
+                "description": image.description,
+                "dump_path": sanitize_path(image.dump_path),
+                "ground_truth": ground_truth,
+                "expected": {
+                    "release": image.expected_release,
+                    "architecture": image.expected_architecture,
+                },
+            }
+        )
+    return rows
+
+
+def select_corpus(harness_path: Path, choice: str) -> list[dict[str, Any]]:
+    """The rows a ``--corpus`` choice names, with harness rows taking priority.
+
+    An image present in both is kept once, from the harness, because that row
+    carries the curated ground-truth frame and decline expectations the
+    directory walk cannot know.
+    """
+    rows = load_corpus(harness_path) if choice in ("harness", "both") else []
+    if choice in ("acquired", "both"):
+        seen = {row["image_id"] for row in rows}
+        rows = rows + [r for r in acquired_rows() if r["image_id"] not in seen]
     return rows
 
 
@@ -191,6 +266,175 @@ def classify(
     return cell
 
 
+def score_tier(
+    tier: str,
+    *,
+    frame: str,
+    ran: bool,
+    carved: dict[str, int],
+    kallsyms: dict[str, int],
+    reference: dict[str, Any],
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """One tier's verdict counts, against both oracles, using `classify` verbatim.
+
+    The universe is what the tier produced plus what kallsyms knew about it --
+    deliberately *not* the reference profile as well.  A paired ISF lists every
+    symbol in the kernel, and a tier is answerable only for the names in its
+    own domain: scoring the `__ksymtab` carve against all 180,660 rows of a
+    ground-truth profile buried 11,992 real verdicts under 168,668 abstentions
+    for symbols that are not exports at all.  Measured on
+    `ubuntu-22.04_6.1.128-pakunoda-kallsymsall`, which is why the universe is
+    written this way.  Recall against the full export set is reported instead
+    by `expected_total`/`missed_total`, derived from kallsyms' own
+    ``__ksymtab_<name>`` slots.  The reference stays a second oracle over the
+    same universe, so it still catches a name kallsyms lacks.
+
+    A name the tier produced that no oracle carries scores `no_oracle`, and a
+    name kallsyms carries that the tier missed scores `abstained` -- neither
+    silently vanishes into the denominator.  `classify` is called unchanged
+    rather than reimplemented, because the whole value of these rows is that
+    they are commensurable with the nine-symbol cells beside them.
+
+    *ran* distinguishes "the tier abstained" from "the tier never ran", the same
+    rewrite `run_one` applies to the synthesizable cells.  Reported without it,
+    a carve the cost gate skipped would read as a carve that found nothing.
+    """
+    names = sorted(set(carved) | set(kallsyms))
+    counts = {
+        oracle: dict.fromkeys(VERDICTS, 0) for oracle in ("kallsyms", "reference")
+    }
+    wrong: dict[str, list[dict[str, Any]]] = {"kallsyms": [], "reference": []}
+    absent: dict[str, list[str]] = {"kallsyms": [], "reference": []}
+    for name in names:
+        for oracle, truth in (("kallsyms", kallsyms), ("reference", reference)):
+            cell = classify(name, carved, truth, {})
+            verdict = cell["verdict"]
+            if verdict == "abstained" and not ran:
+                verdict = "not_attempted"
+            counts[oracle][verdict] += 1
+            if verdict == "wrong" and len(wrong[oracle]) < TIER_WRONG_CAP:
+                wrong[oracle].append({"symbol": name, **cell})
+            elif verdict in ("abstained", "not_attempted") and (
+                len(absent[oracle]) < TIER_SAMPLE_CAP
+            ):
+                absent[oracle].append(name)
+    return {
+        "tier": tier,
+        "frame": frame,
+        "ran": ran,
+        "carved_total": len(carved),
+        "kallsyms_oracle_count": len(kallsyms),
+        "reference_oracle_count": len(reference),
+        "counts": counts,
+        "wrong": wrong,
+        "absent_sample": absent,
+        **(extra or {}),
+    }
+
+
+def tier_records(
+    ksymtab: dict[str, Any],
+    percpu_datasec: dict[str, Any],
+    reference: dict[str, Any],
+    *,
+    ksymtab_ran: bool,
+    datasec_ran: bool,
+) -> dict[str, Any]:
+    """Score the three tiers from the pipeline's verification records.
+
+    The two verification blocks and the two "did this tier run" bits arrive
+    already read rather than as metadata key names to look up: this module
+    inserts the measured `src_root` on `sys.path` inside `run_one`, so importing
+    the key constants up here would load whichever copy happened to be
+    importable and quietly defeat the pin `run_one` exists to hold.  Taking the
+    values keeps the pin without threading four strings through the signature.
+    """
+    exports = ksymtab.get("exports") or {}
+    percpu = ksymtab.get("percpu") or {}
+    return {
+        "ksymtab_exports": score_tier(
+            "ksymtab_exports",
+            frame=exports.get("frame", "link"),
+            ran=ksymtab_ran,
+            carved=dict(exports.get("carved") or {}),
+            kallsyms=dict(exports.get("oracle") or {}),
+            reference=reference,
+            extra={
+                "expected_total": exports.get("expected_total"),
+                "missed_total": exports.get("missed_total"),
+                "missed_sample": exports.get("missed_sample") or [],
+                "pipeline_disagreements": exports.get("disagreements") or [],
+                "layout": ksymtab.get("layout"),
+                "entry_count": ksymtab.get("entry_count"),
+            },
+        ),
+        "ksymtab_percpu": score_tier(
+            "ksymtab_percpu",
+            frame=percpu.get("frame", "percpu-offset"),
+            ran=ksymtab_ran,
+            carved=dict(percpu.get("carved") or {}),
+            kallsyms=dict(percpu.get("oracle") or {}),
+            # A per-CPU offset is not an address, and the reference oracles are
+            # address tables -- a System.map lists these at their section-
+            # relative value but a paired ISF need not, so scoring them against
+            # it would manufacture verdicts. kallsyms is the oracle here.
+            reference={},
+            extra={"frame_conflicts": percpu.get("frame_conflicts") or []},
+        ),
+        "btf_percpu": score_tier(
+            "btf_percpu",
+            frame=percpu_datasec.get("frame", "percpu-offset"),
+            ran=datasec_ran,
+            carved=dict(percpu_datasec.get("carved") or {}),
+            kallsyms=dict(percpu_datasec.get("oracle") or {}),
+            reference={},
+            extra={
+                "section_linked_at_zero": percpu_datasec.get(
+                    "section_linked_at_zero"
+                ),
+                "section_size": percpu_datasec.get("section_size"),
+                "variables": percpu_datasec.get("variables"),
+                "supplied_by_ksymtab": percpu_datasec.get("supplied_by_ksymtab")
+                or [],
+                "frame_conflicts": percpu_datasec.get("frame_conflicts") or [],
+            },
+        ),
+    }
+
+
+def summarise_tiers(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Corpus-wide verdict counts per tier, per oracle, plus every wrong answer."""
+    summary: dict[str, Any] = {}
+    for tier in TIERS:
+        totals = {
+            oracle: dict.fromkeys(VERDICTS, 0)
+            for oracle in ("kallsyms", "reference")
+        }
+        wrong_on: list[dict[str, Any]] = []
+        images_ran = 0
+        for row in rows:
+            record = (row.get("tiers") or {}).get(tier)
+            if record is None:
+                continue
+            if record["ran"]:
+                images_ran += 1
+            for oracle, counts in record["counts"].items():
+                for verdict, count in counts.items():
+                    totals[oracle][verdict] += count
+            for oracle, cells in record["wrong"].items():
+                for cell in cells:
+                    wrong_on.append(
+                        {"image_id": row["image_id"], "oracle": oracle, **cell}
+                    )
+        summary[tier] = {
+            "images_ran": images_ran,
+            "totals": totals,
+            "wrong_on": wrong_on,
+        }
+    return summary
+
+
 def classify_package_source(package_file: Path, src_root: Path | None) -> str:
     """Name which copy of the package was imported, without naming where it lives.
 
@@ -228,10 +472,16 @@ def run_one(image: dict[str, Any], src_root: Path | None = None) -> dict[str, An
     from pakunoda.config import PakunodaConfig
     from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS
     from pakunoda.pipeline import (
+        BTF_PERCPU_ADOPTED_KEY,
+        BTF_PERCPU_VERIFICATION_KEY,
         INIT_TASK_ANCHOR_KEY,
         KALLSYMS_PRE_MERGE_KEY,
+        KSYMTAB_ADOPTED_KEY,
+        KSYMTAB_VERIFICATION_KEY,
+        PRE_MERGE_TIER_SUPPLIED_KEY,
         SYMBOL_REFUSALS_KEY,
         SYNTHESIZED_SYMBOLS_KEY,
+        VMCOREINFO_LAYOUT_KEY,
         Pipeline,
     )
 
@@ -258,6 +508,10 @@ def run_one(image: dict[str, Any], src_root: Path | None = None) -> dict[str, An
     # reason is a missing precondition rather than an abstention.
     recovery_ran = SYMBOL_REFUSALS_KEY in meta
     anchor = meta.get(INIT_TASK_ANCHOR_KEY)
+    # The adopted key is the witness that a tier ran at all -- it is written
+    # whenever the carve located a table, including one it could not name.
+    ksymtab_ran = KSYMTAB_ADOPTED_KEY in meta
+    datasec_ran = BTF_PERCPU_ADOPTED_KEY in meta
 
     symbols = sorted(SYNTHESIZABLE_SYMBOLS)
     row: dict[str, Any] = {
@@ -287,7 +541,35 @@ def run_one(image: dict[str, Any], src_root: Path | None = None) -> dict[str, An
             w for w in result.warnings if "base disagreement" in w.lower()
         ],
         "kallsyms_oracle_count": len(pre_merge),
+        # The synthesizable names a tier below kallsyms had already written
+        # into the table when the stamp was taken, and which the stamp
+        # therefore excludes. Without this the subtraction is invisible: the
+        # oracle count alone cannot distinguish "kallsyms had nothing" from
+        # "a lower tier answered and was correctly held out".
+        "pre_merge_tier_supplied": meta.get(PRE_MERGE_TIER_SUPPLIED_KEY),
+        # Whether the two tiers below the synthesis ran at all, read from the
+        # records they write when they locate their table -- not inferred from
+        # whether they produced anything, which is the distinction between a
+        # tier that found nothing and a tier that was skipped.
+        "ksymtab_ran": ksymtab_ran,
+        "percpu_datasec_present": datasec_ran,
+        # The type side's only witness that needs no external profile: the
+        # emitted types against the running kernel's own published layout.
+        # Absent when no note was accepted, which is a different fact from
+        # "checked nothing" and is left as an absent key to say so.
+        "vmcoreinfo_layout": meta.get(VMCOREINFO_LAYOUT_KEY),
         "cells": {},
+        # Scored beside the nine synthesizable symbols rather than mixed into
+        # them: these are whole tiers, thousands of names, and folding them
+        # into `per_symbol` would drown the nine cells this artifact was built
+        # to publish.
+        "tiers": tier_records(
+            meta.get(KSYMTAB_VERIFICATION_KEY) or {},
+            meta.get(BTF_PERCPU_VERIFICATION_KEY) or {},
+            reference,
+            ksymtab_ran=ksymtab_ran,
+            datasec_ran=datasec_ran,
+        ),
     }
     for symbol in symbols:
         row["cells"][symbol] = {
@@ -316,6 +598,17 @@ def recovery_precondition(result: Any, recovery_ran: bool, anchor: Any) -> str:
 # --------------------------------------------------------------------------
 
 VERDICTS = ("exact", "wrong", "abstained", "not_attempted", "no_oracle")
+
+#: The tiers scored beside the nine synthesizable symbols, in cascade order.
+TIERS = ("ksymtab_exports", "ksymtab_percpu", "btf_percpu")
+
+#: Wrong cells are listed in full up to here -- a wrong answer is the finding,
+#: and truncating findings is how a measurement stops being one.  Absences and
+#: abstentions are merely sampled: they run to five figures on a stripped kernel
+#: without carrying five figures of information, and the untruncated count is
+#: published beside the sample either way.
+TIER_WRONG_CAP = 128
+TIER_SAMPLE_CAP = 32
 
 
 def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -446,7 +739,7 @@ def aggregate(
         "generator": "experiments/verify_symbol_recovery.py",
         "config": {"verify_data_symbol_recovery": True},
         "skipped": skipped,
-        "summary": summarise(rows),
+        "summary": summarise(rows) | {"tiers": summarise_tiers(rows)},
         "images": rows,
     }
     artifact.parent.mkdir(parents=True, exist_ok=True)
@@ -475,13 +768,32 @@ def main() -> int:
         help="Package tree to measure; defaults to the live src/ (see run_one)",
     )
     parser.add_argument(
+        "--corpus",
+        choices=("harness", "acquired", "both"),
+        default="both",
+        help=(
+            "Where the image list comes from. 'harness' is the committed "
+            "artifact; 'acquired' walks experiments/dumps/acquired, which is "
+            "what reaches images acquired after that artifact was written. "
+            "Defaults to 'both' because the three ubuntu-22.04_6.1.128-"
+            "pakunoda-* ablation builds in PRIORITY_IMAGES are the only "
+            "images with an oracle for the export and per-CPU tiers and are "
+            "absent from the committed artifact; select_corpus dedups with "
+            "harness rows winning, so every curated ground-truth frame "
+            "survives verbatim and this adds exactly those three."
+        ),
+    )
+    parser.add_argument(
         "--measured-commit",
         default=None,
         help="Commit the --src-root snapshot was taken from, recorded verbatim",
     )
     args = parser.parse_args()
 
-    corpus = {row["image_id"]: row for row in load_corpus(args.harness)}
+    corpus = {
+        row["image_id"]: row
+        for row in select_corpus(args.harness, args.corpus)
+    }
     args.raw_dir.mkdir(parents=True, exist_ok=True)
 
     if args.one:
@@ -523,6 +835,8 @@ def main() -> int:
                 str(args.raw_dir),
                 "--harness",
                 str(args.harness),
+                "--corpus",
+                args.corpus,
                 *(["--src-root", str(args.src_root)] if args.src_root else []),
             ],
             capture_output=True,

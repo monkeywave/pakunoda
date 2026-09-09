@@ -27,9 +27,12 @@ from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.parsers.btf.parser import BTFDataSec
 from pakunoda.pipeline import (
     KSYMTAB_ADOPTED_KEY,
+    KSYMTAB_PERCPU_PROVENANCE,
     KSYMTAB_PROVENANCE,
+    KSYMTAB_VERIFICATION_KEY,
     MODULE_LIST_PROVENANCE,
     MODULES_SYMBOL_KEY,
+    VERIFICATION_FRAME_LINK,
     Pipeline,
     PipelineResult,
     _ksymtab_va_pa_delta,
@@ -61,6 +64,9 @@ if TYPE_CHECKING:
 
 _ARCH = X86_64
 _CONFIG = PakunodaConfig()
+#: The verification config: identical but for the one flag, so a case that
+#: passes it differs from its default-path twin in exactly that bit.
+_VERIFY = PakunodaConfig(verify_data_symbol_recovery=True)
 _DELTA = 0xFFFF_FFFF_8000_0000
 
 
@@ -102,6 +108,7 @@ def _merge(
     banner_bytes: bytes | None = None,
     vmcoreinfo: VMCoreinfoFacts | None = None,
     arch: ArchDefinition = _ARCH,
+    config: PakunodaConfig = _CONFIG,
 ) -> PipelineResult:
     """Drive `_merge_ksymtab` with the two recoveries and the cost gate patched.
 
@@ -127,7 +134,9 @@ def _merge(
     name per-CPU exports, and likewise defaults to None: the no-BTF branch has
     no BTF blob to take one from. *arch* is the
     architecture the rung reasons with, and defaults to `_ARCH` (x86_64)
-    because only the note's delta keys differ by architecture.
+    because only the note's delta keys differ by architecture. *config*
+    defaults to `_CONFIG`, the production one, so every case written before
+    the verification flag keeps its gating exactly.
     """
     monkeypatch.setattr(
         "pakunoda.core.constants.unsatisfied_required_symbols",
@@ -148,7 +157,7 @@ def _merge(
     if va_bits is not None:
         result.metadata[KALLSYMS_VA_BITS_KEY] = va_bits
     Pipeline._merge_ksymtab(
-        result, MagicMock(name="dump"), arch, _CONFIG, symbols, kaslr_shift,
+        result, MagicMock(name="dump"), arch, config, symbols, kaslr_shift,
         classes=classes,
         percpu=percpu,
         require_suppliable=require_suppliable,
@@ -1244,3 +1253,272 @@ class TestPercpuExports:
         )
 
         assert symbols == {"cpu_number": 0x159E0}
+
+
+class TestVerificationLiftsTheCostGate:
+    """The comparison needs the carve to run where kallsyms already answered.
+
+    The cost gate is what makes this rung unmeasurable: it skips the carve on
+    exactly the dumps that carry an oracle, so no run anywhere ever compares
+    the two. Lifting it is confined to the flag, and the default-path twin
+    below is what pins that.
+    """
+
+    def test_a_satisfied_table_still_carves_under_verification(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        facts = _facts(
+            symbols={"kfree": 0xFFFF_FFFF_8100_0000}, entry_count=1,
+            va_pa_delta=None,
+        )
+        result = _merge(
+            monkeypatch, {"init_task": 1}, missing=[],
+            carve=lambda *a, **k: (facts, None), config=_VERIFY,
+        )
+
+        assert result.ksymtab is facts
+        assert "ksymtab" in result.timings
+
+    def test_the_default_path_is_untouched(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _boom(*a: Any, **k: Any) -> Any:
+            raise AssertionError("carve_ksymtab must not be called")
+
+        result = _merge(monkeypatch, {"init_task": 1}, missing=[], carve=_boom)
+
+        assert KSYMTAB_VERIFICATION_KEY not in result.metadata
+
+
+class TestVerificationLiftsTheSuppliableGate:
+    """Both gates must lift, not just the cost gate.
+
+    Under verification `missing` is routinely empty, and
+    ``KSYMTAB_SUPPLIABLE.intersection([])`` is empty with it. Lifting only the
+    cost gate would therefore leave the BTF branch -- the only caller that
+    passes ``require_suppliable`` -- shut on precisely the kallsyms-complete
+    dumps the comparison exists for. A test that only exercised the no-BTF
+    branch would not see it.
+    """
+
+    def test_an_unexportable_gap_still_carves_under_verification(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        facts = _facts(
+            symbols={"kfree": 0xFFFF_FFFF_8100_0000}, entry_count=1,
+            va_pa_delta=None,
+        )
+        result = _merge(
+            monkeypatch, {"init_task": 1},
+            # The measured unexportable set from `debian-12_6.1.0-28-arm64`.
+            missing=["_text", "clear_idx", "log_buf"],
+            carve=lambda *a, **k: (facts, None),
+            require_suppliable=True, config=_VERIFY,
+        )
+
+        assert result.ksymtab is facts
+
+    def test_the_narrowed_gate_still_closes_by_default(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _boom(*a: Any, **k: Any) -> Any:
+            raise AssertionError("carve_ksymtab must not be called")
+
+        result = _merge(
+            monkeypatch, {"init_task": 1},
+            missing=["_text", "clear_idx", "log_buf"],
+            carve=_boom, require_suppliable=True,
+        )
+
+        assert result.ksymtab is None
+
+
+class TestExportVerificationRecord:
+    """Exports are scored against kallsyms in the de-shifted link frame."""
+
+    def test_an_agreeing_export_is_recorded_with_no_disagreement(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        facts = _facts(
+            symbols={"printk": 0x1000, "kfree": 0x2000}, entry_count=2,
+            va_pa_delta=None,
+        )
+        result = _merge(
+            monkeypatch, {"printk": 0x1000}, missing=[],
+            carve=lambda *a, **k: (facts, None), config=_VERIFY,
+        )
+
+        exports = result.metadata[KSYMTAB_VERIFICATION_KEY]["exports"]
+        assert exports["frame"] == VERIFICATION_FRAME_LINK
+        assert exports["oracle"] == {"printk": 0x1000}
+        assert exports["carved"] == {"printk": 0x1000, "kfree": 0x2000}
+        assert exports["disagreements"] == []
+
+    def test_a_wrong_export_is_named(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        facts = _facts(
+            symbols={"printk": 0x9999}, entry_count=1, va_pa_delta=None,
+        )
+        result = _merge(
+            monkeypatch, {"printk": 0x1000}, missing=[],
+            carve=lambda *a, **k: (facts, None), config=_VERIFY,
+        )
+
+        disagreements = (
+            result.metadata[KSYMTAB_VERIFICATION_KEY]["exports"]["disagreements"]
+        )
+        assert len(disagreements) == 1
+        assert "printk" in disagreements[0]
+
+    def test_recall_comes_from_kallsyms_own_slots(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The expected set is the kernel's, not a corpus constant.
+
+        `__ksymtab_kfree` says this kernel exports `kfree` whatever the carve
+        found, so a carve that named only `printk` has missed one.
+        """
+        facts = _facts(
+            symbols={"printk": 0x1000}, entry_count=1, va_pa_delta=None,
+        )
+        result = _merge(
+            monkeypatch,
+            {"printk": 0x1000, "__ksymtab_printk": 0x8000,
+             "__ksymtab_kfree": 0x800C},
+            missing=[], carve=lambda *a, **k: (facts, None), config=_VERIFY,
+        )
+
+        exports = result.metadata[KSYMTAB_VERIFICATION_KEY]["exports"]
+        assert exports["expected_total"] == 2
+        assert exports["missed_total"] == 1
+        assert exports["missed_sample"] == ["kfree"]
+
+
+class TestExportRecordIsTakenBeforeAdoption:
+    """The record must not read back what the merge it precedes wrote.
+
+    Taken below `_adopt_gap_symbols`, every name the carve contributed would
+    appear in both halves and score `exact` against itself -- a perfect run,
+    reported by a comparison that compared nothing.
+    """
+
+    def test_a_carved_name_kallsyms_lacks_is_not_an_oracle(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        facts = _facts(
+            symbols={"kfree": 0x2000}, entry_count=1, va_pa_delta=None,
+        )
+        symbols = {"printk": 0x1000}
+        result = _merge(
+            monkeypatch, symbols, missing=[],
+            carve=lambda *a, **k: (facts, None), config=_VERIFY,
+        )
+
+        exports = result.metadata[KSYMTAB_VERIFICATION_KEY]["exports"]
+        # The merge did happen -- this is the state the record was taken above.
+        assert symbols["kfree"] == 0x2000
+        assert "kfree" in exports["carved"]
+        assert "kfree" not in exports["oracle"]
+
+
+class TestPercpuVerificationFrame:
+    """Per-CPU offsets are compared unshifted, and selected by class.
+
+    A slide does not apply to a byte offset into `.data..percpu`. De-shifting
+    either half would be a silent no-op on x86_64 below 6.14, where
+    `__per_cpu_start` is zero, and wrong everywhere else -- so the case runs
+    with a deliberately non-zero slide.
+    """
+
+    def test_a_slide_touches_neither_half(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        facts = _facts(
+            symbols={}, entry_count=1, va_pa_delta=None,
+            percpu_symbols=MappingProxyType({"current_task": 0x1AD00}),
+        )
+        result = _merge(
+            monkeypatch, {"current_task": 0x1AD00}, missing=[],
+            carve=lambda *a, **k: (facts, None),
+            kaslr_shift=0x1000_0000,
+            classes={"current_task": AddressClass.PERCPU_OFFSET},
+            config=_VERIFY,
+        )
+
+        percpu = result.metadata[KSYMTAB_VERIFICATION_KEY]["percpu"]
+        assert percpu["frame"] == AddressClass.PERCPU_OFFSET.value
+        assert percpu["oracle"] == {"current_task": 0x1AD00}
+        assert percpu["carved"] == {"current_task": 0x1AD00}
+        assert percpu["disagreements"] == []
+        assert percpu["frame_conflicts"] == []
+
+    def test_a_kernel_va_under_a_percpu_name_is_a_frame_conflict(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Not a wrong answer -- a defect one tier upstream.
+
+        Scoring it as a disagreement would blame the carve for a value some
+        other tier put in the table under the wrong class.
+        """
+        facts = _facts(
+            symbols={}, entry_count=1, va_pa_delta=None,
+            percpu_symbols=MappingProxyType({"current_task": 0x1AD00}),
+        )
+        result = _merge(
+            monkeypatch, {"current_task": 0xFFFF_FFFF_8200_0000}, missing=[],
+            carve=lambda *a, **k: (facts, None),
+            classes={"current_task": AddressClass.KERNEL_IMAGE},
+            config=_VERIFY,
+        )
+
+        percpu = result.metadata[KSYMTAB_VERIFICATION_KEY]["percpu"]
+        assert percpu["frame_conflicts"] == ["current_task"]
+        assert percpu["oracle"] == {}
+        assert percpu["disagreements"] == []
+
+    def test_without_classes_the_value_predicate_decides(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The no-BTF branch passes `classes=None` and still must not guess.
+
+        `_classify_one`'s own predicate applies instead: an absolute value on
+        an architecture with `CONFIG_KALLSYMS_ABSOLUTE_PERCPU` is an offset,
+        and a kernel VA is not.
+        """
+        facts = _facts(
+            symbols={}, entry_count=2, va_pa_delta=None,
+            percpu_symbols=MappingProxyType(
+                {"current_task": 0x1AD00, "runqueues": 0x2BC40}
+            ),
+        )
+        result = _merge(
+            monkeypatch,
+            {"current_task": 0x1AD00, "runqueues": 0xFFFF_FFFF_8200_0000},
+            missing=[], carve=lambda *a, **k: (facts, None),
+            classes=None, config=_VERIFY,
+        )
+
+        percpu = result.metadata[KSYMTAB_VERIFICATION_KEY]["percpu"]
+        assert percpu["oracle"] == {"current_task": 0x1AD00}
+        assert percpu["frame_conflicts"] == ["runqueues"]
+
+    def test_the_percpu_provenance_names_the_secondary_source(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        facts = _facts(
+            symbols={}, entry_count=1, va_pa_delta=None,
+            percpu_symbols=MappingProxyType({"current_task": 0x1AD00}),
+        )
+        result = _merge(
+            monkeypatch, {"current_task": 0x2BC40}, missing=[],
+            carve=lambda *a, **k: (facts, None),
+            classes={"current_task": AddressClass.PERCPU_OFFSET},
+            config=_VERIFY,
+        )
+
+        disagreements = (
+            result.metadata[KSYMTAB_VERIFICATION_KEY]["percpu"]["disagreements"]
+        )
+        assert len(disagreements) == 1
+        assert KSYMTAB_PERCPU_PROVENANCE in disagreements[0]

@@ -106,7 +106,18 @@ from pakunoda.core.constants import (  # noqa: E402
 #: ``exact_above_text_floor`` and ``text_floor`` nullable, withheld on a row
 #: scored in the runtime frame.  A reader diffing a 1.2.0 artifact against a
 #: 1.3.0 one must not read that agreement jump as a cascade improvement.
-SCHEMA_VERSION = "1.3.0"
+#:
+#: 1.4.0 adds three rung rows and nothing else: ``ksymtab_percpu``,
+#: ``btf_percpu`` and ``vmcoreinfo_layout``.  ``rung_ladder`` therefore grows
+#: from 14 entries to 17 and every image gains three ``rungs`` entries.  A
+#: reader diffing 1.3.0 against 1.4.0 must not read ``fired: false`` on a new
+#: row as a regression -- both
+#: tiers have been in the cascade all along and were simply never reported.
+#: The ``ksymtab`` row's meaning narrows correspondingly: it counted only the
+#: ``symbols`` field before and still does, but the per-CPU exports it always
+#: omitted now have a row of their own rather than being absent from the
+#: ladder entirely.
+SCHEMA_VERSION = "1.4.0"
 
 #: Where the committed artifact lands.  Versioned in the repo on purpose: T0.3
 #: and every regression run after it diff against this file, and a scratchpad
@@ -662,8 +673,34 @@ class Rung:
 RUNGS: tuple[Rung, ...] = (
     Rung("vmcoreinfo", "vmcoreinfo note", "vmcoreinfo_adopted", "symbols"),
     Rung("vmcoreinfo_types", "vmcoreinfo type sizes/offsets", "vmcoreinfo_types"),
+    # Attributes no symbols by construction: it is a *type*-side witness, the
+    # only one in the ladder that needs no external profile. It fires on the
+    # images that carry an accepted note, and its detail block carries the
+    # agreement counts.
+    Rung("vmcoreinfo_layout", "vmcoreinfo layout cross-check", "vmcoreinfo_layout"),
     Rung("system_map", "System.map in the page cache", "system_map_adopted", "symbols"),
     Rung("ksymtab", "__ksymtab exported symbols", "ksymtab_adopted", "symbols"),
+    # Two rows over one metadata key, deliberately. The carve produces
+    # addresses in two spaces -- a kernel VA and a byte offset into
+    # `.data..percpu` -- and the pipeline already labels them apart for that
+    # reason (`KSYMTAB_PROVENANCE` vs `KSYMTAB_PERCPU_PROVENANCE`: "a merge log
+    # that called both '__ksymtab carve' would give a reader no way to tell
+    # which of the two a five-digit value was meant to be"). One summed
+    # `answered` would put that ambiguity straight back into the artifact.
+    # Sharing a key is safe: `fired` is key presence, uniqueness is checked on
+    # `rung_id`, and `adopt_gap_symbols` guarantees one adopter per name, so
+    # the two rows partition rather than double count.
+    Rung(
+        "ksymtab_percpu", "__ksymtab per-CPU exports",
+        "ksymtab_adopted", "percpu_symbols",
+    ),
+    # The DATASEC tier had no row at all, so the one symbol source that
+    # survives both `CONFIG_KALLSYMS=n` and a kernel that exports nothing was
+    # invisible in every artifact published so far.
+    Rung(
+        "btf_percpu", ".data..percpu BTF DATASEC",
+        "btf_percpu_adopted", "symbols",
+    ),
     Rung("tracepoints", "__tracepoints_ptrs anchors", "tracepoints_adopted", "symbols"),
     Rung("bug_table", "__bug_table build fingerprint", "bug_table"),
     Rung("hardware_anchor", "CPU-mandated table anchor", "hardware_anchor"),
@@ -697,18 +734,47 @@ def rung_symbol_names(block: Any, symbols_field: str | None) -> tuple[str, ...]:
     return tuple(sorted(str(n) for n in names))
 
 
-def rung_detail(block: Any, symbols_field: str | None) -> dict[str, Any]:
+def symbol_fields_by_key(rungs: tuple[Rung, ...]) -> dict[str, frozenset[str]]:
+    """Every ``symbols_field`` reported under each ``metadata_key``.
+
+    A key normally has one, but `ksymtab` and `ksymtab_percpu` deliberately
+    share ``ksymtab_adopted`` to keep the carve's two address spaces apart.
+    `rung_detail` needs all of them: dropping only the row's own field leaves
+    each of the pair carrying the other's symbol list in its detail column,
+    which is the exact duplication `rung_detail` exists to prevent.
+    """
+    fields: dict[str, set[str]] = {}
+    for rung in rungs:
+        if rung.symbols_field and rung.symbols_field != "*":
+            fields.setdefault(rung.metadata_key, set()).add(rung.symbols_field)
+    return {key: frozenset(names) for key, names in fields.items()}
+
+
+SYMBOL_FIELDS_BY_KEY: dict[str, frozenset[str]] = symbol_fields_by_key(RUNGS)
+
+
+def rung_detail(
+    block: Any,
+    symbols_field: str | None,
+    siblings: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     """The rung's metadata minus its symbol list, for the artifact's detail column.
 
     The list is dropped because it is already reduced to counts beside it and
     can run to thousands of names, which would make the artifact undiffable --
     the one thing T0.3 needs from it.
+
+    *siblings* names the symbol lists of every other rung sharing this
+    ``metadata_key``; see `symbol_fields_by_key`.  It defaults to empty so the
+    single-rung case reads unchanged.
     """
     if not isinstance(block, dict):
         return {"value": block}
-    dropped = {symbols_field} if symbols_field and symbols_field != "*" else set()
     if symbols_field == "*":
         return {"count": len(block)}
+    dropped = set(siblings)
+    if symbols_field:
+        dropped.add(symbols_field)
     return {k: v for k, v in block.items() if k not in dropped and _is_small(v)}
 
 
@@ -1194,7 +1260,15 @@ def build_rung_reports(
                 answered_correctly=correct,
                 answered_incorrectly=wrong,
                 answered_unverifiable=unknown,
-                detail=rung_detail(block, rung.symbols_field) if fired else {},
+                detail=(
+                    rung_detail(
+                        block,
+                        rung.symbols_field,
+                        SYMBOL_FIELDS_BY_KEY.get(rung.metadata_key, frozenset()),
+                    )
+                    if fired
+                    else {}
+                ),
             )
         )
 

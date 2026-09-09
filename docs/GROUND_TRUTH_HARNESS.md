@@ -103,11 +103,18 @@ Two more columns that are routinely misread:
 ## The rung ladder
 
 The cascade is a ladder, and a per-dump verdict cannot say which rung paid for
-it. `RUNGS` (line 420) is a flat tuple of 13 `Rung` records, each naming the
+it. `RUNGS` is a flat tuple of 16 `Rung` records, each naming the
 `--json` metadata key the rung publishes and, when it publishes one, the field
 holding the symbol names it contributed. `build_rung_reports` turns that into
-one `RungReport` per rung per image, plus a 14th synthetic row,
+one `RungReport` per rung per image, plus a 17th synthetic row,
 `UNATTRIBUTED_RUNG`, for every emitted symbol no rung claims.
+
+Two of those rows share one metadata key. `ksymtab` and `ksymtab_percpu` both
+read `ksymtab_adopted`, because the carve produces addresses in two spaces --
+a kernel VA and a byte offset into `.data..percpu` -- and one summed `answered`
+would leave a reader unable to tell which of the two a five-digit value was.
+They partition rather than double count: `adopt_gap_symbols` guarantees one
+adopter per name.
 
 Adding a rung means adding a row to `RUNGS`. No other part of the harness knows
 the ladder's shape.
@@ -131,7 +138,12 @@ answered_incorrectly / answered_unverifiable**. The distinctions matter:
 Rungs that fire anywhere in the current artifact: `symbol_aliases` (18 rows),
 `vmcoreinfo` (17), `donor_profile` (4), `no_btf_fallback` (4), then
 `ksymtab`, `tracepoints`, `system_map`, `init_task_anchor` and
-`synthesized_symbols` at one row each.
+`synthesized_symbols` at one row each. Those counts predate `ksymtab_percpu`,
+`btf_percpu` and `vmcoreinfo_layout`, which have never been measured -- they were added to `RUNGS`
+after the current artifact was published, and until it is regenerated their
+absence from this list means "not yet reported", not "did not fire". The
+`ksymtab` row's own `answered 0` on all four images it fired on is a measured
+fact and a separate one.
 
 ## The cache, and why it is not disposable
 

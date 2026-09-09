@@ -1484,8 +1484,7 @@ class TestBootsFromDeviceTree:
 
     It replaced an ``arch.name in ("x86_64", "x86_32")`` deny-list inside
     `DTBScanner.can_run`, which put architecture knowledge in a scanner instead
-    of in an `ArchDefinition` -- the thing CLAUDE.md's "architecture as data"
-    rule exists to prevent.
+    of in an `ArchDefinition`.
     """
 
     @pytest.mark.parametrize(

@@ -120,12 +120,16 @@ class _BooleanFlag:
 #: The boolean switches `pakunoda extract` exposes, in its own words.
 #:
 #: `PakunodaConfig` has one more -- ``verify_data_symbol_recovery`` -- and it is
-#: deliberately absent: `cli.py` never exposes it either. Its only caller is
-#: `experiments/socket_symbol_gate.py`, which sets it to force the memory-content
-#: recoveries to run on dumps whose kallsyms already answers, so the two halves
-#: can be compared. That is a reproduction harness talking to a library, not a
-#: user option, and adding it here would put a knob in front of Volatility users
-#: that the tool's own CLI does not offer.
+#: deliberately absent: `cli.py` never exposes it either. Its callers are
+#: `experiments/socket_symbol_gate.py` and `experiments/verify_symbol_recovery.py`,
+#: which set it to force the recoveries -- the memory-content data-symbol tiers
+#: and, since the ksymtab comparison, the `__ksymtab` carve and the per-CPU
+#: tiers below it -- to run on dumps whose kallsyms already answers, so the two
+#: halves can be compared. That is a reproduction harness talking to a library,
+#: not a user option, and adding it here would put a knob in front of Volatility
+#: users that the tool's own CLI does not offer. On a large dump it now costs a
+#: full-dump `__ksymtab_strings` sweep on top of the recovery scans, which is a
+#: further reason to keep it off the user-facing surface.
 #:
 #: The sizing and limit fields (``min_btf_size_bytes``, ``kallsyms_num_syms_max``,
 #: ``token_table_max_size``, ...) are absent for the same reason: they are

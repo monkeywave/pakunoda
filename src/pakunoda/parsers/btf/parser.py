@@ -92,8 +92,6 @@ class BTFType:
     int_offset: int = 0
     # FUNC_PROTO
     params: list[tuple[str, int]] = field(default_factory=list)
-    # VAR
-    linkage: int = 0
     # DATASEC: (var type_id, section-relative offset, size) triples
     var_secinfo: list[tuple[int, int, int]] = field(default_factory=list)
 
@@ -431,9 +429,26 @@ class BTFParser:
 
             elif kind == BTFKind.VAR:
                 t.type_id = size_or_type
+                # The trailing u32 is `btf_var.linkage`, and it is skipped
+                # rather than kept.
+                #
+                # REFUTED — do not retry.  Measured on two independently built
+                # kernels, 6.1.128 and 6.5.0-41: FUNC linkage is uniformly
+                # BTF_FUNC_STATIC across all 56,181 and all 60,515 FUNCs, so
+                # the field distinguishes nothing for functions (and this
+                # parser never held it anyway -- FUNC linkage lives in `vlen`,
+                # dropped with the other qualifier kinds above).  VAR linkage
+                # does vary -- 86/210 and 97/301 global/static -- but every VAR
+                # in a vmlinux BTF sits in the single ".data..percpu" DATASEC,
+                # which on both kernels has zero duplicate names to break a tie
+                # over and zero BTF_VAR_GLOBAL_EXTERN entries to reject.  The
+                # one check it could still power, "an EXPORT_PER_CPU_SYMBOL
+                # must not resolve to a static VAR", is already subsumed:
+                # `recovery/ksymtab.py` corroborates each decoded per-CPU name
+                # against `datasec.variables` by *offset*, which rejects every
+                # entry a linkage test would and more.
                 if pos + 4 > len(type_section):
                     break
-                t.linkage = struct.unpack_from(f"{self._endian}I", type_section, pos)[0]
                 pos += 4
 
             elif kind == BTFKind.DATASEC:

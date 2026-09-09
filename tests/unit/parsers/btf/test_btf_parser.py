@@ -893,11 +893,6 @@ class TestDataSecMembers:
             (2, 0x1000, 4), (3, 0x1AD00, 8), (4, 0x2BC40, 16)
         ]
 
-    def test_var_linkage_retained(self) -> None:
-        table = BTFParser().parse(self._well_formed())
-        assert table[2].linkage == 1
-        assert table[4].linkage == 0
-
     def test_no_datasecs_yields_empty_mapping(self) -> None:
         """A BTF blob without DATASECs exposes an empty mapping, not None."""
         strings = b"\x00int\x00"
@@ -1020,4 +1015,3 @@ class TestDataSecDoesNotDisturbTheWalk:
         type_data = _int(1)
         table = BTFParser().parse(_make_btf_blob(type_data, strings))
         assert table[1].var_secinfo == []
-        assert table[1].linkage == 0

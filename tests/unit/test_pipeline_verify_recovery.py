@@ -6,8 +6,10 @@ recoveries run only where kallsyms is *missing* the symbols -- that is, only
 where there is nothing to compare against -- and the emitted profile shows
 kallsyms' value wherever both halves answer, so the recovered value is
 unobservable from the ISF. Two gates stand in the way and the flag has to lift
-both: the `init_task` anchor is computed only on demand, and the synthesis runs
-only when something is missing. "On demand" is the part that changed -- the
+four: the `init_task` anchor is computed only on demand, the synthesis runs
+only when something is missing, and -- since the `__ksymtab` comparison -- the
+carve's cost gate and its `require_suppliable` narrowing both skip the rung on
+exactly the tables that could check it. "On demand" is the part that changed -- the
 anchor used to be computed only when `init_task` itself was absent, so a table
 missing any of the other eight got no recovery at all; it now answers to any of
 the nine. Both gates still close on a complete table, which is the case the
@@ -20,6 +22,7 @@ control flow, not about memory content, and a stub says so more directly than
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
@@ -32,10 +35,14 @@ from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.init_task import InitTaskResult
 from pakunoda.pipeline import (
     KALLSYMS_PRE_MERGE_KEY,
+    PRE_MERGE_TIER_SUPPLIED_KEY,
     SYMBOL_REFUSALS_KEY,
     SYNTHESIZED_SYMBOLS_KEY,
+    VMCOREINFO_ADOPTED_KEY,
+    VMCOREINFO_PROVENANCE,
     Pipeline,
     PipelineResult,
+    _kallsyms_only,
 )
 from tests.conftest import (
     banner_result,
@@ -47,7 +54,7 @@ from tests.conftest import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
+    from collections.abc import Callable, Collection, Mapping
 
 _STEXT = 0xFFFF_FFFF_8100_0000
 _INIT_TASK = 0xFFFF_FFFF_8200_0000
@@ -105,7 +112,39 @@ class _RecordingSynthesis:
         return {"modules": _RECOVERED_MODULES}
 
 
-def _run(*, verify: bool, symbols: dict[str, int]) -> tuple[
+def _vmcoreinfo_supplying(name: str, address: int) -> Callable[..., None]:
+    """A `Pipeline._merge_vmcoreinfo` double that adopts one name into *symbols*.
+
+    The cheapest honest way to stage tier contamination: vmcoreinfo is the
+    first tier below kallsyms that writes to the shared table, it runs before
+    the pre-merge stamp is taken, and it records what it adopted in
+    `VMCOREINFO_ADOPTED_KEY` -- which is where `_tier_supplied_names` reads. A
+    carve would need a synthetic export table to say the same thing.
+    """
+
+    def _merge(
+        result: PipelineResult,
+        _dump: Any,
+        _arch: Any,
+        _config: Any,
+        symbols: dict[str, int],
+        **_kwargs: Any,
+    ) -> None:
+        symbols.setdefault(name, address)
+        result.metadata[VMCOREINFO_ADOPTED_KEY] = {
+            "provenance": VMCOREINFO_PROVENANCE,
+            "symbols": [name],
+        }
+
+    return _merge
+
+
+def _run(
+    *,
+    verify: bool,
+    symbols: dict[str, int],
+    tier_supplied: tuple[str, int] | None = None,
+) -> tuple[
     PipelineResult, _RecordingSynthesis, Any, Any,
 ]:
     """Drive the pipeline over stubs and hand back what each collaborator saw.
@@ -113,6 +152,12 @@ def _run(*, verify: bool, symbols: dict[str, int]) -> tuple[
     The ISF generator is stubbed, so the emitted profile cannot be inspected
     for the merge's outcome; the symbol table handed to that generator can, and
     it is the same dict.
+
+    *tier_supplied* stages a ``(name, address)`` a tier below kallsyms writes
+    into the shared table before the pre-merge stamp is taken. Patched in only
+    when asked for, so every other caller keeps running the real
+    `_merge_vmcoreinfo` -- which finds nothing against these doubles and must
+    stay the thing under test for them.
     """
     synthesis = _RecordingSynthesis()
     anchor = InitTaskResult(
@@ -145,10 +190,19 @@ def _run(*, verify: bool, symbols: dict[str, int]) -> tuple[
         mock_generator.return_value.generate.return_value = mock_type_store()
         mock_validate.return_value = ValidationResult(is_valid=True)
 
-        result = Pipeline().run(
-            Path("/fake/dump.raw"),
-            PakunodaConfig(arch="x86_64", verify_data_symbol_recovery=verify),
-        )
+        with ExitStack() as stack:
+            if tier_supplied is not None:
+                stack.enter_context(
+                    patch.object(
+                        Pipeline,
+                        "_merge_vmcoreinfo",
+                        staticmethod(_vmcoreinfo_supplying(*tier_supplied)),
+                    )
+                )
+            result = Pipeline().run(
+                Path("/fake/dump.raw"),
+                PakunodaConfig(arch="x86_64", verify_data_symbol_recovery=verify),
+            )
     return result, synthesis, mock_anchor, mock_generator
 
 
@@ -453,3 +507,74 @@ class TestTheFingerprintsRefusalCanReachAnOperator:
         table = synthesis.symbol_tables[0]
         assert table is not None
         assert table["init_task"] == _INIT_TASK
+
+
+class TestTheFlagDoesNotContaminateThePreMergeOracle:
+    """`KALLSYMS_PRE_MERGE_KEY` must hold kallsyms' answer, not a tier's.
+
+    Under the flag the `__ksymtab` rung runs *before* the synthesis, so a name
+    it supplied is sitting in the shared symbol table by the time the snapshot
+    is taken. Recorded there it would be read as "kallsyms already had this",
+    inverting the provenance the stamp exists to make legible, and a recovery
+    would be scored against another recovery.
+
+    The rule is the same on both paths -- the snapshot is one expression now,
+    ``_synthesizable_here(arch) - needed - supplied`` -- so the first two tests
+    exercise the subtraction directly, on the shared helper, and the third
+    drives it through a real default-path run to pin that the stamp is
+    actually written with the tier's name held out of it.
+    """
+
+    def test_a_tier_supplied_name_is_not_reported_as_kallsyms(self) -> None:
+        from pakunoda.pipeline import KSYMTAB_ADOPTED_KEY
+
+        result = PipelineResult(kernel_version="6.1.128")
+        result.metadata[KSYMTAB_ADOPTED_KEY] = {"symbols": ["init_net"]}
+        symbols = {"init_task": _INIT_TASK, "init_net": 0x4000}
+
+        oracle = _kallsyms_only(result, symbols, ["init_task", "init_net"])
+
+        assert oracle == {"init_task": _INIT_TASK}
+
+    def test_an_untouched_table_reports_everything(self) -> None:
+        """The guard subtracts tier answers, not the whole table.
+
+        A guard satisfied by excluding everything would make the comparison
+        silent rather than correct.
+        """
+        result = PipelineResult(kernel_version="6.1.128")
+        symbols = {"init_task": _INIT_TASK, "init_net": 0x4000}
+
+        oracle = _kallsyms_only(result, symbols, ["init_task", "init_net"])
+
+        assert oracle == symbols
+
+    def test_the_default_path_stamp_excludes_a_tier_supplied_name(self) -> None:
+        """A default-path run that actually writes the stamp holds the tier out.
+
+        The test this replaces ran over `_complete_kallsyms_table`, where
+        `needed` is empty and the whole synthesis block is skipped, so it only
+        ever asserted that the key was absent -- it could not have failed if
+        the snapshot had been wrong. No test anywhere reached a default-path
+        run that writes the stamp, which is where the contamination lives.
+
+        Here `modules` is missing so the block runs, and `init_net` is missing
+        from kallsyms but supplied by the vmcoreinfo tier above the stamp. The
+        tier's answer must not be filed as kallsyms', and it must be named in
+        `PRE_MERGE_TIER_SUPPLIED_KEY` rather than merely vanishing: an absent
+        key reads downstream as `no_oracle`, which is the inversion the stamp
+        exists to prevent.
+        """
+        symbols = _complete_kallsyms_table()
+        del symbols["modules"]
+        del symbols["init_net"]
+
+        result, _, _, _ = _run(
+            verify=False, symbols=symbols, tier_supplied=("init_net", 0x4000),
+        )
+
+        oracle = result.metadata[KALLSYMS_PRE_MERGE_KEY]
+        assert "init_net" not in oracle
+        assert result.metadata[PRE_MERGE_TIER_SUPPLIED_KEY] == ["init_net"]
+        # Not vacuously empty: a name kallsyms genuinely carries is still here.
+        assert "init_files" in oracle

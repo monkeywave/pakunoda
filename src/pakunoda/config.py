@@ -65,12 +65,23 @@ class PakunodaConfig:
     # no profile at all because nothing downstream can detect it.
     allow_unvalidated_profile: bool = False
 
-    # Run the memory-content data-symbol recoveries even when kallsyms already
-    # answered, so the two independent halves can be compared. Off by default
-    # because the scans cost time a run that needs nothing from them should not
-    # pay. On, it is what lets the reproduction gate ask the only question that
-    # earns trust in a recovery: does it agree with kallsyms on the dumps where
-    # kallsyms knows the answer?
+    # Run the recoveries even when kallsyms already answered, so the two
+    # independent halves can be compared. Off by default because the scans cost
+    # time a run that needs nothing from them should not pay. On, it is what
+    # lets the reproduction gate ask the only question that earns trust in a
+    # recovery: does it agree with kallsyms on the dumps where kallsyms knows
+    # the answer?
+    #
+    # It now lifts four gates, not the two the name suggests. Two are the
+    # memory-content data-symbol tiers this field was added for. The other two
+    # are the `__ksymtab` carve's cost gate and its `require_suppliable`
+    # narrowing, both in `Pipeline._merge_ksymtab`: without them lifted, the
+    # carve and the per-CPU tiers below it are skipped on precisely the dumps
+    # that carry an oracle, and no run anywhere ever compares them to kallsyms.
+    # The name is kept rather than widened to `verify_symbol_recovery` because
+    # `experiments/socket_symbol_gate.py`, `experiments/verify_symbol_recovery.py`
+    # and `volatility3/plugin.py` all spell it, and the rename buys nothing
+    # measurable.
     verify_data_symbol_recovery: bool = False
 
     # Skip the viability pre-flight. Escape hatch for the deliberately

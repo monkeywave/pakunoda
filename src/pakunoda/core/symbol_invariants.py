@@ -129,6 +129,23 @@ def classify_kallsyms_symbols(
     return classes
 
 
+def is_percpu_encoded(address: int, arch: ArchDefinition) -> bool:
+    """Whether *address* is a value in the per-CPU encoding rather than an address.
+
+    The single home for what "per-CPU encoding" means: under
+    `CONFIG_KALLSYMS_ABSOLUTE_PERCPU` the kernel stores such a symbol as a small
+    section-relative offset, so a value that is not a kernel VA on an
+    architecture with `has_absolute_percpu` is that offset. Every caller that
+    needs the question asked -- `_classify_one` here, and the pipeline's
+    `_percpu_oracle` where no type letter was recorded -- asks it through this
+    function, so the two cannot drift apart.
+
+    This is the encoding test alone. It says nothing about the kallsyms type
+    letter, which `_classify_one` weighs first and for its own reasons.
+    """
+    return arch.has_absolute_percpu and not arch.is_kernel_va(address)
+
+
 def _classify_one(letter: str, address: int, arch: ArchDefinition) -> AddressClass:
     """Classify one symbol from its kallsyms type letter and decoded value.
 
@@ -138,11 +155,7 @@ def _classify_one(letter: str, address: int, arch: ArchDefinition) -> AddressCla
     """
     if letter in _KERNEL_IMAGE_TYPE_LETTERS:
         return AddressClass.KERNEL_IMAGE
-    if (
-        letter in _ABSOLUTE_TYPE_LETTERS
-        and arch.has_absolute_percpu
-        and not arch.is_kernel_va(address)
-    ):
+    if letter in _ABSOLUTE_TYPE_LETTERS and is_percpu_encoded(address, arch):
         return AddressClass.PERCPU_OFFSET
     return AddressClass.UNKNOWN
 
@@ -713,6 +726,25 @@ def _slot_detail(
     return (
         f"{detail}; a ksymtab bound has no partner, so slots outside those "
         f"sections were not judged"
+    )
+
+
+def exported_names_from_kallsyms(symbols: Mapping[str, int]) -> frozenset[str]:
+    """The export names kallsyms' own ``__ksymtab_<name>`` slots imply.
+
+    The recall oracle for the `__ksymtab` carve. ``___EXPORT_SYMBOL`` emits the
+    label ``__ksymtab_##sym`` whichever of the tables the export lands in, so
+    stripping the prefix yields the set the carve *should* have produced --
+    derived from the kernel's own symbol table rather than from a corpus
+    constant.
+
+    Empty under ``CONFIG_KALLSYMS_ALL=n``, where those slots are data symbols
+    and are stripped. An empty result is therefore "no opinion", never "the
+    carve missed everything", and a caller that reads it the second way would
+    report a perfect table as a total failure.
+    """
+    return frozenset(
+        name[len(_KSYMTAB_SLOT_PREFIX):] for name, _ in _slot_symbols(symbols)
     )
 
 

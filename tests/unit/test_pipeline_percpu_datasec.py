@@ -23,6 +23,8 @@ from pakunoda.parsers.btf.parser import BTFDataSec
 from pakunoda.pipeline import (
     BTF_PERCPU_ADOPTED_KEY,
     BTF_PERCPU_PROVENANCE,
+    BTF_PERCPU_VERIFICATION_KEY,
+    KSYMTAB_ADOPTED_KEY,
     PERCPU_DATASEC_NAME,
     PipelineResult,
     _merge_percpu_datasec,
@@ -69,10 +71,18 @@ def _merge(
     symbols: dict[str, int],
     datasec: BTFDataSec | None = _TARGET_SECTION,
     arch: ArchDefinition = X86_64,
+    *,
+    verify: bool = False,
+    metadata: dict[str, object] | None = None,
 ) -> tuple[PipelineResult, dict[str, int], dict[str, AddressClass]]:
+    """Drive the tier. *verify* is the config bit; *metadata* pre-seeds the
+    result so a case can stand a lower tier's adoption record in front of it.
+    """
     result = PipelineResult(kernel_version="6.1.128")
+    if metadata:
+        result.metadata.update(metadata)
     classes: dict[str, AddressClass] = {}
-    _merge_percpu_datasec(result, arch, symbols, classes, datasec)
+    _merge_percpu_datasec(result, arch, symbols, classes, datasec, verify=verify)
     return result, symbols, classes
 
 
@@ -192,3 +202,100 @@ class TestFrameGuard:
         _, symbols, _ = _merge({"init_task": 0xFFFF_FFFF_8261_2940})
 
         assert symbols["runqueues"] == 0x2BC40
+
+
+class TestVerificationRecord:
+    """The tier's offsets, recorded beside kallsyms' own answers."""
+
+    def test_an_agreeing_section_records_no_disagreement(self) -> None:
+        result, _, _ = _merge(
+            dict(_TARGET_VARIABLES), verify=True,
+        )
+
+        record = result.metadata[BTF_PERCPU_VERIFICATION_KEY]
+        assert record["frame"] == AddressClass.PERCPU_OFFSET.value
+        assert record["section_linked_at_zero"] is True
+        assert record["section_size"] == _SECTION_SIZE
+        assert record["variables"] == len(_TARGET_VARIABLES)
+        assert record["carved"] == dict(_TARGET_VARIABLES)
+        assert record["oracle"] == dict(_TARGET_VARIABLES)
+        assert record["disagreements"] == []
+
+    def test_a_contradicted_offset_is_named(self) -> None:
+        symbols = dict(_TARGET_VARIABLES)
+        symbols["runqueues"] = 0xDEAD0
+        result, _, _ = _merge(symbols, verify=True)
+
+        disagreements = (
+            result.metadata[BTF_PERCPU_VERIFICATION_KEY]["disagreements"]
+        )
+        assert len(disagreements) == 1
+        assert "runqueues" in disagreements[0]
+
+    def test_no_record_without_the_flag(self) -> None:
+        result, _, _ = _merge(dict(_TARGET_VARIABLES))
+
+        assert BTF_PERCPU_VERIFICATION_KEY not in result.metadata
+
+
+class TestTheKsymtabTierIsNotItsOwnOracle:
+    """A tier must not grade itself against its predecessor's answer.
+
+    This is the case that actually occurs. Under ``CONFIG_KALLSYMS_ALL=n``
+    kallsyms carries no per-CPU data symbols, the ``__ksymtab`` rung supplies
+    some of them 25 lines earlier, and they are sitting in the shared
+    ``symbols`` dict by the time this tier runs. Counted as an oracle they
+    would produce a flattering agreement that measured nothing.
+    """
+
+    def test_a_name_the_ksymtab_rung_supplied_is_excluded(self) -> None:
+        result, _, _ = _merge(
+            {"current_task": 0x1AD00},
+            verify=True,
+            metadata={
+                KSYMTAB_ADOPTED_KEY: {"percpu_symbols": ["current_task"]}
+            },
+        )
+
+        record = result.metadata[BTF_PERCPU_VERIFICATION_KEY]
+        assert record["supplied_by_ksymtab"] == ["current_task"]
+        assert "current_task" not in record["oracle"]
+        assert record["disagreements"] == []
+
+    def test_a_name_kallsyms_itself_supplied_is_still_an_oracle(self) -> None:
+        """The exclusion is of *tier* answers, not of every name in the table.
+
+        Without this the guard could be satisfied by excluding everything, and
+        the comparison would report nothing at all rather than something wrong.
+        """
+        result, _, _ = _merge(
+            {"current_task": 0x1AD00},
+            verify=True,
+            metadata={KSYMTAB_ADOPTED_KEY: {"percpu_symbols": ["runqueues"]}},
+        )
+
+        record = result.metadata[BTF_PERCPU_VERIFICATION_KEY]
+        assert record["supplied_by_ksymtab"] == []
+        assert record["oracle"] == {"current_task": 0x1AD00}
+
+
+class TestTheDeclinedTierStillRecords:
+    """A decline is a measurement; an absent key reads as "never ran"."""
+
+    def test_a_kernel_va_per_cpu_start_records_the_decline(self) -> None:
+        result, _, _ = _merge(
+            {"__per_cpu_start": 0xFFFF_FFFF_8300_0000}, verify=True,
+        )
+
+        record = result.metadata[BTF_PERCPU_VERIFICATION_KEY]
+        assert record["section_linked_at_zero"] is False
+        assert record["carved"] == {}
+        assert record["oracle"] == {}
+        assert record["disagreements"] == []
+        # And the tier really did decline to adopt.
+        assert BTF_PERCPU_ADOPTED_KEY not in result.metadata
+
+    def test_no_decline_record_without_the_flag(self) -> None:
+        result, _, _ = _merge({"__per_cpu_start": 0xFFFF_FFFF_8300_0000})
+
+        assert BTF_PERCPU_VERIFICATION_KEY not in result.metadata

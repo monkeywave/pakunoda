@@ -24,7 +24,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from pakunoda.arch.evidence import ArchClaim, ArchVerdict
 
@@ -73,8 +73,10 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.symbol_invariants import (
     AddressClass,
+    exported_names_from_kallsyms,
     find_base_disagreements,
     find_layout_anomalies,
+    is_percpu_encoded,
     omit_anomalous_symbols,
 )
 from pakunoda.core.symbol_merge import adopt_gap_symbols
@@ -85,6 +87,7 @@ from pakunoda.core.vmcoreinfo import (
     note_declares_task_layout,
     select_vmcoreinfo,
 )
+from pakunoda.core.vmcoreinfo_layout import check_vmcoreinfo_layout
 from pakunoda.core.vol3_contract import PLUGIN_CONTRACTS
 from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS, synthesize_data_symbols
 from pakunoda.errors import (
@@ -514,6 +517,17 @@ SYMBOL_REFUSALS_KEY = "symbol_refusals"
 #: emitted profile is a comparison with itself. Roadmap R24(c).
 KALLSYMS_PRE_MERGE_KEY = "kallsyms_symbols_pre_merge"
 
+#: ``PipelineResult.metadata`` key holding the synthesizable names a tier
+#: *below* kallsyms had already written into the shared table when
+#: `KALLSYMS_PRE_MERGE_KEY` was stamped -- that is, precisely the names the
+#: snapshot beside it deliberately excludes.
+#:
+#: Empty on every corpus image measured so far. Published anyway, because the
+#: alternative is a comment asserting that contamination does not happen: with
+#: this key a future contamination is a number the corpus reports, rather than
+#: a claim someone has to re-derive by hand from two other metadata blocks.
+PRE_MERGE_TIER_SUPPLIED_KEY = "pre_merge_tier_supplied"
+
 #: ``PipelineResult.metadata`` key holding what `synthesize_init_task_va`
 #: produced: ``{"va", "phys", "va_to_pa_delta"}``.
 #:
@@ -595,6 +609,20 @@ VMCOREINFO_ADOPTED_KEY = "vmcoreinfo_adopted"
 #: column can attribute the whole profile to the note.
 VMCOREINFO_TYPES_PROVENANCE_KEY = "vmcoreinfo_types"
 
+#: ``PipelineResult.metadata`` key holding the agreement between the emitted
+#: types and the ``OFFSET()``/``SIZE()`` lines of the accepted note -- the only
+#: witness the type side has that does not come from an external profile.
+#:
+#: Recorded only when a note was accepted, which is a deliberate departure from
+#: `VMCOREINFO_ADOPTED_KEY`'s "record even when empty". The emptiness that
+#: precedent protects is "the tier ran and contributed nothing", and here that
+#: state is `checked: 0` *with a note in hand* -- a note publishing no layout
+#: line -- which is recorded. "No note was accepted" is a different tier's fact
+#: and `vmcoreinfo_adopted`'s absence already states it; recording a
+#: not-applicable block on every image would make the harness rung fire
+#: everywhere and destroy the signal it exists to carry.
+VMCOREINFO_LAYOUT_KEY = "vmcoreinfo_layout"
+
 #: ``PipelineResult.metadata`` key holding ``{target: source}`` for every name
 #: `_apply_symbol_aliases` materialised from `ArchDefinition.required_symbol_aliases`.
 #:
@@ -649,6 +677,61 @@ KSYMTAB_ADOPTED_KEY = "ksymtab_adopted"
 #: whenever the carve found the table, so Phase 2's mechanism column can tell a
 #: located-but-unnamed table apart from a rejected one.
 TRACEPOINTS_ADOPTED_KEY = "tracepoints_adopted"
+
+#: ``PipelineResult.metadata`` key holding the ``__ksymtab`` carve's answers
+#: beside kallsyms' own, for the two populations the carve produces. Written
+#: only under `PakunodaConfig.verify_data_symbol_recovery`, so it is absent from
+#: every production run.
+#:
+#: Its own key rather than a widening of `SYNTHESIZED_SYMBOLS_KEY` /
+#: `KALLSYMS_PRE_MERGE_KEY` / `SYMBOL_REFUSALS_KEY`, for three reasons that each
+#: suffice. Those three are written *after* this rung, so writing them here means
+#: clobbering or being clobbered. They are scoped to `SYNTHESIZABLE_SYMBOLS` by
+#: construction, and `experiments/socket_symbol_gate.py` and
+#: `experiments/verify_symbol_recovery.py` both read them with that scope
+#: assumed -- twelve thousand export names would break both. And they carry no
+#: frame label, where this record needs two: `exports` is the link frame and
+#: `percpu` is a byte offset into `.data..percpu`.
+KSYMTAB_VERIFICATION_KEY = "ksymtab_verification"
+
+#: The same, for the BTF `.data..percpu` DATASEC tier. Separate from
+#: `KSYMTAB_VERIFICATION_KEY` because the two tiers answer independently and a
+#: single record would hide which of them a disagreement belongs to. Written on
+#: the `_percpu_section_is_linked_at_zero` decline path too: "the tier declined,
+#: and here is why" is a measurement, where an absent key reads as "never ran".
+BTF_PERCPU_VERIFICATION_KEY = "btf_percpu_verification"
+
+#: The frame label for a comparison in the de-shifted link frame, as opposed to
+#: `AddressClass.PERCPU_OFFSET.value` for one in section-relative offsets. Spelt
+#: out in the record because the single most costly mistake available to this
+#: comparison is scoring one frame against the other, which on x86_64 below 6.14
+#: is a silent no-op and everywhere else is 36 fabricated mismatches.
+VERIFICATION_FRAME_LINK = "link"
+
+#: How many names a verification record samples in its `missed_sample` /
+#: `frame_conflicts` style lists. The full `carved` and `oracle` dicts are
+#: published whole -- the scorer needs a cell per name -- but an unbounded list
+#: of *absences* is the one part that can run to five figures without carrying
+#: five figures of information, and `ground_truth_harness._is_small` drops a
+#: detail block that grows past its cap.
+_VERIFY_SAMPLE = 64
+
+#: Every ``(metadata key, field)`` naming symbols a tier *below* kallsyms
+#: supplied. What a tier "already had from kallsyms" is the assembled table minus
+#: these -- without the subtraction a tier reads its predecessor's answer back
+#: out of the shared dict and scores itself `exact`. That is not a hypothetical:
+#: the `__ksymtab` rung runs before the DATASEC tier, and under
+#: `CONFIG_KALLSYMS_ALL=n` it supplies exactly the per-CPU names the DATASEC tier
+#: would then grade itself against. It is `KALLSYMS_PRE_MERGE_KEY`'s R24(c)
+#: argument, one tier over.
+ADOPTED_SYMBOL_KEYS: tuple[tuple[str, str], ...] = (
+    (VMCOREINFO_ADOPTED_KEY, "symbols"),
+    (SYSTEM_MAP_ADOPTED_KEY, "symbols"),
+    (KSYMTAB_ADOPTED_KEY, "symbols"),
+    (KSYMTAB_ADOPTED_KEY, "percpu_symbols"),
+    (BTF_PERCPU_ADOPTED_KEY, "symbols"),
+    (TRACEPOINTS_ADOPTED_KEY, "symbols"),
+)
 
 #: ``PipelineResult.metadata`` key holding ``{"provenance", "layout",
 #: "entry_count", "digest", "fingerprint_size"}`` for the ``__bug_table`` carve.
@@ -895,6 +978,115 @@ def _percpu_datasec(btf_table: object | None) -> BTFDataSec | None:
     return section if isinstance(section, BTFDataSec) else None
 
 
+def _tier_supplied_names(result: PipelineResult) -> frozenset[str]:
+    """Every name a tier *below* kallsyms has already written into the table.
+
+    Read out of the ``*_ADOPTED_KEY`` records rather than recomputed, because
+    those records are what each tier itself claimed to have contributed, and a
+    reconstruction would have to trust the merge rule that is under test.
+    """
+    supplied: set[str] = set()
+    for key, field_name in ADOPTED_SYMBOL_KEYS:
+        block = result.metadata.get(key)
+        if not isinstance(block, dict):
+            continue
+        names = block.get(field_name)
+        # dict and list are the two shapes the adopted records actually use --
+        # `Mapping` is a TYPE_CHECKING-only import in this module, so the test
+        # has to name concrete types. Anything else is dropped rather than
+        # coerced, the convention `_symbol_addresses` follows for the same
+        # reason: a value nobody measured is not defaulted into a comparison.
+        if isinstance(names, (dict, list, tuple)):
+            supplied.update(str(name) for name in names)
+    return frozenset(supplied)
+
+
+def _kallsyms_only(
+    result: PipelineResult,
+    symbols: Mapping[str, int],
+    names: Iterable[str],
+    *,
+    supplied: frozenset[str] | None = None,
+) -> dict[str, int]:
+    """*names* that are in *symbols* and that no lower tier supplied.
+
+    The oracle half of every comparison in this module. The subtraction is the
+    whole point: `symbols` is one shared dict every tier merges into, so an
+    intersection taken naively answers "does this tier agree with the table it
+    just wrote to", which is always yes. See `ADOPTED_SYMBOL_KEYS`.
+
+    *supplied* lets a caller that already computed the set pass it in rather
+    than have it rebuilt.
+    """
+    if supplied is None:
+        supplied = _tier_supplied_names(result)
+    return {
+        name: symbols[name]
+        for name in names
+        if name in symbols and name not in supplied
+    }
+
+
+def _disagreement_strings(
+    oracle: dict[str, int], carved: dict[str, int], secondary_source: str
+) -> list[str]:
+    """Rendered `find_base_disagreements` findings for a verification record.
+
+    Every verification block scores a carve against kallsyms and publishes the
+    findings as strings; only the carve's provenance name differs. Kept as one
+    helper so a change to how a disagreement reads reaches all three at once.
+    """
+    return [
+        str(anomaly)
+        for anomaly in find_base_disagreements(
+            oracle,
+            carved,
+            primary_source="kallsyms",
+            secondary_source=secondary_source,
+        )
+    ]
+
+
+def _percpu_oracle(
+    candidates: Mapping[str, int],
+    classes: Mapping[str, AddressClass] | None,
+    arch: ArchDefinition,
+) -> tuple[dict[str, int], list[str]]:
+    """kallsyms' per-CPU answers, and the names whose frame forbids comparing.
+
+    A name is an oracle only where the kernel itself said the value is not an
+    address: kallsyms type ``A`` on an architecture with `has_absolute_percpu`,
+    which `symbol_invariants._classify_one` has already turned into
+    `AddressClass.PERCPU_OFFSET`. Selecting by class rather than by value is
+    what keeps a wrong answer reportable -- a per-CPU name carrying a kernel VA
+    is a *frame* conflict, and scoring it as a plain disagreement would blame
+    the carve for a defect one tier upstream.
+
+    The class map is consulted where it has an opinion and only there. A name
+    it does not mention is not thereby a conflict -- the no-BTF branch passes
+    no map at all, and even on the BTF branch a name reaches here only because
+    kallsyms had it, so an unrecorded letter is missing information rather than
+    contradicting information. Those fall through to the same predicate
+    `_classify_one` itself applies once the letter is out of the way: an
+    architecture with `CONFIG_KALLSYMS_ABSOLUTE_PERCPU` and a value that is not
+    a kernel VA. Calling an unclassed name a frame conflict would report a
+    silence as a contradiction.
+    """
+    oracle: dict[str, int] = {}
+    conflicts: list[str] = []
+    for name, value in candidates.items():
+        classed = None if classes is None else classes.get(name)
+        if classed is not None:
+            is_percpu = classed is AddressClass.PERCPU_OFFSET
+        else:
+            is_percpu = is_percpu_encoded(value, arch)
+        if is_percpu:
+            oracle[name] = value
+        else:
+            conflicts.append(name)
+    return oracle, sorted(conflicts)
+
+
 def _percpu_section_is_linked_at_zero(
     symbols: Mapping[str, int], arch: ArchDefinition
 ) -> bool:
@@ -928,6 +1120,8 @@ def _merge_percpu_datasec(
     symbols: dict[str, int],
     classes: dict[str, AddressClass],
     datasec: BTFDataSec | None,
+    *,
+    verify: bool = False,
 ) -> None:
     """Adopt the BTF `.data..percpu` variables as symbols, filling gaps only.
 
@@ -948,6 +1142,12 @@ def _merge_percpu_datasec(
     PERCPU_OFFSET` is what stops step 5.9 deleting them: an offset like
     `0x1ad00` is not a kernel virtual address, and the KERNEL_IMAGE default
     that every unclassed name is read through convicts exactly that.
+
+    *verify* carries `PakunodaConfig.verify_data_symbol_recovery` -- one bit,
+    because that is all this needs and the function has never taken a config.
+    It adds a record and changes nothing else; the decline paths record too,
+    since "the tier declined, and here is why" is a measurement where an absent
+    key reads as "never ran".
     """
     if datasec is None or not datasec.variables:
         return
@@ -958,7 +1158,18 @@ def _merge_percpu_datasec(
             "offsets would contradict the table's own frame",
             PERCPU_DATASEC_NAME, symbols["__per_cpu_start"],
         )
+        if verify:
+            _record_percpu_datasec_verification(
+                result, arch, symbols, classes, datasec, linked_at_zero=False
+            )
         return
+    # Above the adoption, for the reason spelled out in `ADOPTED_SYMBOL_KEYS`:
+    # taken afterwards this tier would read its own freshly merged offsets back
+    # out of `symbols` and grade itself against them.
+    if verify:
+        _record_percpu_datasec_verification(
+            result, arch, symbols, classes, datasec, linked_at_zero=True
+        )
     adopted = _adopt_gap_symbols(symbols, datasec.variables, BTF_PERCPU_PROVENANCE)
     for name in adopted:
         classes[name] = AddressClass.PERCPU_OFFSET
@@ -972,6 +1183,66 @@ def _merge_percpu_datasec(
         "variables": len(datasec.variables),
         "symbols": sorted(adopted),
     }
+
+
+def _record_percpu_datasec_verification(
+    result: PipelineResult,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    classes: Mapping[str, AddressClass] | None,
+    datasec: BTFDataSec,
+    *,
+    linked_at_zero: bool,
+) -> None:
+    """Record the DATASEC's offsets beside kallsyms', in the per-CPU frame.
+
+    The contamination this guards against is not hypothetical and is the one
+    that actually bites. The `__ksymtab` rung runs before this tier, and under
+    `CONFIG_KALLSYMS_ALL=n` it supplies precisely the per-CPU names kallsyms
+    stripped. Without `_kallsyms_only` those names come straight back out of
+    the shared `symbols` dict and this tier scores itself `exact` against its
+    own predecessor. They are named in `supplied_by_ksymtab` rather than merely
+    dropped, so the exclusion is visible in the artifact instead of being a
+    property only the source shows.
+    """
+    # Hoisted: inside the comprehension this rebuilt the set once per variable,
+    # 296 times on a real DATASEC.
+    supplied = _tier_supplied_names(result)
+    supplied_here = sorted(
+        name
+        for name in datasec.variables
+        if name in symbols and name in supplied
+    )
+    # The decline path publishes the same key set with the comparison fields
+    # empty -- "this tier ran and adopted nothing" has to be distinguishable
+    # from "this tier never ran", and an absent key would say the latter. Built
+    # empty and filled in only where the section is comparable, so a declining
+    # image does not pay for a `_percpu_oracle` pass whose result it discards.
+    record: dict[str, Any] = {
+        "provenance": BTF_PERCPU_PROVENANCE,
+        "frame": AddressClass.PERCPU_OFFSET.value,
+        "section_linked_at_zero": linked_at_zero,
+        "section_size": datasec.size,
+        "variables": len(datasec.variables),
+        "carved": {},
+        "oracle": {},
+        "frame_conflicts": [],
+        "supplied_by_ksymtab": supplied_here,
+        "disagreements": [],
+    }
+    if linked_at_zero:
+        candidates = _kallsyms_only(
+            result, symbols, datasec.variables.keys(), supplied=supplied
+        )
+        oracle, frame_conflicts = _percpu_oracle(candidates, classes, arch)
+        carved = dict(datasec.variables)
+        record["carved"] = carved
+        record["oracle"] = oracle
+        record["frame_conflicts"] = frame_conflicts
+        record["disagreements"] = _disagreement_strings(
+            oracle, carved, BTF_PERCPU_PROVENANCE
+        )
+    result.metadata[BTF_PERCPU_VERIFICATION_KEY] = record
 
 
 def _apply_symbol_aliases(
@@ -2011,6 +2282,61 @@ class Pipeline:
                         result, dump, arch, config, syms, kaslr_shift
                     )
 
+                    # Consult the note the kernel wrote about itself, on this
+                    # branch too. Until now `_merge_vmcoreinfo` was called only
+                    # from the BTF branch and from WS8, and `VMCoreinfoScanner`
+                    # is instantiated nowhere else -- so a donor run left
+                    # `result.vmcoreinfo` at None, the emitted profile was
+                    # never cross-checked against the kernel's own layout
+                    # lines, and `_try_vmcoreinfo_types`' first gate,
+                    # `note_declares_task_layout(result.scan_results)`, was
+                    # unconditionally False because nothing had ever put a
+                    # vmcoreinfo candidate in `scan_results`. That leg was dead
+                    # for a structural reason rather than an evidential one.
+                    #
+                    # All four donor/no-BTF corpus images do carry a real,
+                    # acceptable note -- `centos7_dump_mem`,
+                    # `centos-7_3.10.0-1160.el7`, `debian-10_4.19.0-27-amd64`
+                    # and `ubuntu-18.04_4.15.0-213-generic` -- each with 13
+                    # `SYMBOL()`, 24-27 `OFFSET()`, 8 `SIZE()` and 11-12
+                    # `NUMBER()` lines, all accepted by `select_vmcoreinfo`
+                    # with zero rejections. The harness reported `fired: false`
+                    # for them because nothing ever looked, not because no note
+                    # exists.
+                    #
+                    # Cost: one full-dump `OSRELEASE=` sweep, measured at
+                    # 13.3-15.2 s cold and ~3 s warm on the 8.6 GB images and
+                    # 1.8 s on the 1.07 GB `dump.mem` -- 1-2 % of a warm donor
+                    # run, up to 11 % cold. That is the same order as
+                    # `isf_validate`, which this leg already pays. Value: the
+                    # layout cross-check gains 134 checkable facts across the
+                    # four images (measured: 0 contradictions), and the same
+                    # sweep yields `SYMBOL()` names the donor leg has no other
+                    # way to obtain -- `swapper_pg_dir`, `init_level4_pgt`,
+                    # `node_data`, `mem_section`, `vmap_area_list` -- plus
+                    # `NUMBER()` values such as CentOS 7's `phys_base`.
+                    #
+                    # Placed *after* `_merge_ksymtab`, not before it as the BTF
+                    # branch does, and that is deliberate: the earlier slot
+                    # would hand the carve `_usable_note_image_delta`. A wrong
+                    # delta on a leg with no oracle produces correctly-named,
+                    # uniformly-wrong symbols and exits 0 -- the failure the
+                    # 2026-09-08 work recorded -- so giving the carve a delta
+                    # here is a separate, measured change and is not part of
+                    # this one.
+                    #
+                    # Trap: `ubuntu-18.04_4.15.0-213-generic`'s image_id is a
+                    # stale label. The dump actually runs 4.15.0-212-generic,
+                    # which is what its banner, its `run.kernel_version` and
+                    # its note all say. Match a note against the image_id's
+                    # release and it is spuriously rejected; match against the
+                    # detected release, as `result.kernel_version` does here,
+                    # and it is accepted.
+                    clock.begin("vmcoreinfo")
+                    self._merge_vmcoreinfo(
+                        result, dump, arch, config, syms, deadline=clock,
+                    )
+
                 # Tier 1: exact metadata beats a near match. When the dump
                 # carries a cross-validated vmcoreinfo note with task_struct
                 # offsets, synthesize the profile from the kernel's own layout
@@ -2492,7 +2818,8 @@ class Pipeline:
             # on its own.
             if arch is not None:
                 _merge_percpu_datasec(
-                    result, arch, symbols, symbol_classes, percpu_datasec
+                    result, arch, symbols, symbol_classes, percpu_datasec,
+                    verify=config.verify_data_symbol_recovery,
                 )
 
             # Step 5.5 (A10): Revalidate banner against BTF/kallsyms anchors.
@@ -2684,9 +3011,56 @@ class Pipeline:
                     # `needed` from the full set would put an
                     # architecture-inapplicable name in this comprehension and
                     # index `symbols` with a key that cannot be there.
+                    #
+                    # One expression on both paths, and the set difference is
+                    # load-bearing: do NOT reach for `_kallsyms_only` here.
+                    # `needed` is `S_arch - (symbols.keys() - aliased.keys())`,
+                    # so `S_arch - needed` is a subset of `symbols.keys()` by
+                    # construction and the unguarded `symbols[name]` is a live
+                    # tripwire -- let `_symbols_needing_recovery` or either
+                    # `_synthesizable_here(arch)` call drift apart and it
+                    # raises on the spot. `_kallsyms_only` carries an
+                    # `if name in symbols` guard that would swallow exactly
+                    # that, and the swallowed failure is worse than the crash:
+                    # a name silently dropped reads downstream as `no_oracle`,
+                    # i.e. "kallsyms did not have it", which is the very
+                    # provenance inversion this stamp exists to prevent.
+                    # Subtracting `supplied` as a *set* keeps the lookup total
+                    # for every name that remains.
+                    #
+                    # Which tiers can contaminate this, measured rather than
+                    # assumed. Ahead of the stamp on the BTF branch run
+                    # vmcoreinfo (step 5.4b), the `__ksymtab` carve (5.4d) and
+                    # the BTF `.data..percpu` adoption (5.4e). System.map is
+                    # not among them -- step 5.8c runs *after* this line -- but
+                    # it once did, and the flip is on record beside that call:
+                    # `module_kset` on `debian-12_6.1.0-28-arm64` went from
+                    # `recovered_new` to `reproduced` and corpus-wide
+                    # `recovered_new` fell to zero, with every address still
+                    # correct and no test failing. That one was repaired by
+                    # reordering, which does not generalise here: this
+                    # synthesis consumes ksymtab's and vmcoreinfo's symbols, so
+                    # neither can be moved below it. The DATASEC tier is not a
+                    # source either -- no `SYNTHESIZABLE_SYMBOLS` name is
+                    # per-CPU.
+                    #
+                    # So the reachable set today is `swapper_pg_dir` from
+                    # vmcoreinfo on aarch64 only -- on x86_64
+                    # `_apply_symbol_aliases` has already materialised it from
+                    # `init_top_pgt` before vmcoreinfo runs, and aliased names
+                    # deliberately stay in `needed` -- plus any
+                    # `EXPORT_SYMBOL`'d synthesizable name the carve decodes:
+                    # `KSYMTAB_SUPPLIABLE` is only a cost gate, not an adoption
+                    # filter, so `_adopt_gap_symbols` takes the whole decoded
+                    # export table. Measured over the 26-image corpus, the
+                    # stamp is written on the default path for exactly one
+                    # image, `debian-12_6.1.0-28-arm64`, and there it was not
+                    # contaminated: its single oracle entry is
+                    # `swapper_pg_dir`, kallsyms' own.
+                    supplied = _tier_supplied_names(result)
                     kallsyms_pre_merge = {
                         name: symbols[name]
-                        for name in _synthesizable_here(arch) - needed
+                        for name in _synthesizable_here(arch) - needed - supplied
                     }
                     # The sink carries a symbol the synthesis deliberately
                     # withheld, which the returned dict cannot express -- an
@@ -2713,6 +3087,12 @@ class Pipeline:
                     # unexplained absences into a green light. R26.
                     result.metadata[SYMBOL_REFUSALS_KEY] = symbol_refusals
                     result.metadata[KALLSYMS_PRE_MERGE_KEY] = kallsyms_pre_merge
+                    # The complement of the line above, written beside it so
+                    # the exclusion is measurable instead of asserted. See
+                    # `PRE_MERGE_TIER_SUPPLIED_KEY`.
+                    result.metadata[PRE_MERGE_TIER_SUPPLIED_KEY] = sorted(
+                        (_synthesizable_here(arch) - needed) & supplied
+                    )
                     data_syms = synthesize_data_symbols(
                         dump, arch, init_task_result, kaslr_shift, btf_table,
                         warning_sink=synthesis_warnings,
@@ -3063,6 +3443,61 @@ class Pipeline:
                 isf, validation, result.measured_arch
             )
         )
+        # After the loadability judgement, and never feeding it. The source
+        # order is the point: this check reports, and a reader has to be able
+        # to see at the call site that a contradiction cannot withdraw a
+        # profile. See `core.vmcoreinfo_layout` for why that restraint is
+        # deliberate rather than timid.
+        Pipeline._report_vmcoreinfo_layout(result, isf)
+
+    @staticmethod
+    def _report_vmcoreinfo_layout(
+        result: PipelineResult, isf: dict[str, Any]
+    ) -> None:
+        """Cross-check the emitted types against the accepted note's layout lines.
+
+        Sited in `_record_validation` because that is the one funnel every
+        emitting leg passes through, and because it is the only place already
+        holding both operands -- so this costs no signature change anywhere.
+        """
+        facts = result.vmcoreinfo
+        if facts is None:
+            return
+        # A profile whose types were synthesized *from* the note agrees with
+        # the note by construction, and a metric reporting perfect agreement
+        # because it compared a document to its own source is worse than no
+        # metric. Inert today -- that leg obtains its facts locally and never
+        # assigns `result.vmcoreinfo` -- which is exactly why the guard has to
+        # be written down before someone makes it reachable.
+        if VMCOREINFO_TYPES_PROVENANCE_KEY in result.metadata:
+            return
+        user_types = isf.get("user_types")
+        if not isinstance(user_types, dict):
+            return
+        agreement = check_vmcoreinfo_layout(facts, user_types)
+        block = agreement.as_metadata()
+        result.metadata[VMCOREINFO_LAYOUT_KEY] = block
+        if not agreement.is_violated:
+            return
+        # The block's list is already rendered and already capped, so the
+        # warnings are the same strings by construction rather than by two
+        # call sites agreeing to slice at the same number.
+        reported = block["contradictions"]
+        for contradiction in reported:
+            result.warnings.append(f"Vmcoreinfo layout: {contradiction}")
+        hidden = agreement.contradicted - len(reported)
+        if hidden > 0:
+            result.warnings.append(
+                f"Vmcoreinfo layout: {hidden} further contradictions not "
+                f"listed; see metadata.{VMCOREINFO_LAYOUT_KEY}"
+            )
+        if agreement.systemic:
+            result.warnings.append(
+                f"Vmcoreinfo layout: {agreement.contradicted} of "
+                f"{agreement.checked} layout facts the running kernel "
+                f"published are contradicted by the emitted types -- the type "
+                f"source may describe a different kernel"
+            )
 
     def _discovery_wave(
         self,
@@ -3339,7 +3774,7 @@ class Pipeline:
             arch=arch,
             kernel_release=result.kernel_version or "",
             # Aliased names withheld. PRECAUTIONARY, not a fix for an observed
-            # failure: `_resolve_kernel_offset` (`core/vmcoreinfo.py:147-183`)
+            # failure: `core.vmcoreinfo._resolve_kernel_offset`
             # computes one delta per shared name and rejects the whole note
             # when `len(deltas) > 1`, and in the expected case the alias's
             # delta equals `init_top_pgt`'s, so nothing changes.
@@ -3474,6 +3909,84 @@ class Pipeline:
         }
 
     @staticmethod
+    def _record_ksymtab_verification(
+        result: PipelineResult,
+        arch: ArchDefinition,
+        symbols: Mapping[str, int],
+        classes: Mapping[str, AddressClass] | None,
+        facts: KsymtabFacts,
+        link_frame: Mapping[str, int],
+    ) -> None:
+        """Record the carve's answers beside kallsyms', in two frames.
+
+        Called only under `PakunodaConfig.verify_data_symbol_recovery`, and only
+        from above the adoptions -- see the comment at the call site for why the
+        position is load bearing rather than incidental.
+
+        The two populations are scored separately because they are addresses in
+        different spaces. `link_frame` has been de-shifted, and kallsyms' half
+        was de-shifted long before this rung, so both are link-frame virtual
+        addresses. `facts.percpu_symbols` is deliberately not de-shifted, and
+        `arch.deshift_va` is the identity on a per-CPU value anyway, so both
+        halves of that comparison are raw byte offsets into `.data..percpu`.
+        Adding `__per_cpu_start` to either would be a silent no-op on x86_64
+        below 6.14 and wrong on aarch64 and above it.
+
+        Recall is reported from kallsyms' own `__ksymtab_<name>` slots rather
+        than from a corpus constant. Those slots are data symbols, so
+        `CONFIG_KALLSYMS_ALL=n` strips them and the set is empty -- which the
+        record states as a count so a reader cannot mistake "no opinion" for
+        "the carve found nothing".
+        """
+        # Built once and passed to both comparisons, the way
+        # `_record_percpu_datasec_verification` does it. Left to
+        # `_kallsyms_only`'s default this walked the adopted blocks twice, and
+        # on an image whose System.map tier fired that is 86,767 names re-read
+        # for a set that cannot have changed between the two lines.
+        supplied = _tier_supplied_names(result)
+        export_oracle = _kallsyms_only(
+            result, symbols, link_frame.keys(), supplied=supplied
+        )
+        percpu_candidates = _kallsyms_only(
+            result, symbols, facts.percpu_symbols.keys(), supplied=supplied
+        )
+        percpu_oracle, frame_conflicts = _percpu_oracle(
+            percpu_candidates, classes, arch
+        )
+        # Bound once for the same reason `carved_percpu` is: the record and the
+        # disagreement scan want the same twelve-thousand-entry mapping, and
+        # `deshift_symbols` already returned a dict this frame owns.
+        carved_exports = dict(link_frame)
+        carved_percpu = dict(facts.percpu_symbols)
+        expected = exported_names_from_kallsyms(symbols)
+        missed = sorted(expected - link_frame.keys())
+        result.metadata[KSYMTAB_VERIFICATION_KEY] = {
+            "provenance": KSYMTAB_PROVENANCE,
+            "layout": facts.layout,
+            "entry_count": facts.entry_count,
+            "exports": {
+                "frame": VERIFICATION_FRAME_LINK,
+                "carved": carved_exports,
+                "oracle": export_oracle,
+                "disagreements": _disagreement_strings(
+                    export_oracle, carved_exports, KSYMTAB_PROVENANCE
+                ),
+                "expected_total": len(expected),
+                "missed_total": len(missed),
+                "missed_sample": missed[:_VERIFY_SAMPLE],
+            },
+            "percpu": {
+                "frame": AddressClass.PERCPU_OFFSET.value,
+                "carved": carved_percpu,
+                "oracle": percpu_oracle,
+                "frame_conflicts": frame_conflicts,
+                "disagreements": _disagreement_strings(
+                    percpu_oracle, carved_percpu, KSYMTAB_PERCPU_PROVENANCE
+                ),
+            },
+        }
+
+    @staticmethod
     def _merge_ksymtab(
         result: PipelineResult,
         dump: MemoryDump,
@@ -3562,6 +4075,26 @@ class Pipeline:
         None-able together and None is the pre-existing behaviour exactly: the
         no-BTF branch has no DATASEC to pass and those entries stay counted in
         `entry_count` and named nowhere, as they always were.
+
+        Both gates answer to `config.verify_data_symbol_recovery`. Off -- the
+        default, and the only thing `cli.py` and the Volatility adapter can
+        reach -- production is byte-identical. On, the carve runs on a table
+        that needs nothing from it, because the alternative is that this rung
+        is never once compared against kallsyms: the gate that protects the
+        budget is the same gate that guarantees the comparison can never
+        happen on a dump where an oracle exists. What that buys is measured on
+        an ablation corpus of three kernels from one v6.1.128 tree differing
+        only in `CONFIG_KALLSYMS*`, so a result verified against the
+        `kallsymsall` build transfers to the stripped one by construction.
+
+        The sweep it buys is not cheap -- a full-dump `__ksymtab_strings`
+        scan, 96 s measured on `debian-10_4.19.0-27-amd64`. That cost is the
+        reason the gate exists and the reason lifting it is confined to a flag.
+
+        `_merge_tracepoints` and the hardware-anchor rung have the same blind
+        spot and are deliberately *not* lifted here: they would multiply the
+        sweep cost and the review surface. The asymmetry is a scope decision,
+        not an oversight.
         """
         from pakunoda.core.constants import (
             KSYMTAB_SUPPLIABLE,
@@ -3571,9 +4104,22 @@ class Pipeline:
         missing = unsatisfied_required_symbols(
             symbols, arch=arch, kernel_version=result.kernel_version
         )
-        if not missing:
+        # Verification is the one caller that wants the sweep on a table that
+        # needs nothing from it. Both gates are correct for production and
+        # neither moves: the flag is False by default and is exposed by
+        # neither `cli.py` nor the Volatility adapter. The two are lifted
+        # separately on purpose -- under verification `missing` is routinely
+        # empty, `KSYMTAB_SUPPLIABLE.intersection([])` is empty with it, and
+        # lifting only the cost gate would leave the BTF branch shut on
+        # exactly the kallsyms-complete dumps the comparison exists for.
+        verifying = config.verify_data_symbol_recovery
+        if not missing and not verifying:
             return
-        if require_suppliable and not KSYMTAB_SUPPLIABLE.intersection(missing):
+        if (
+            require_suppliable
+            and not verifying
+            and not KSYMTAB_SUPPLIABLE.intersection(missing)
+        ):
             logger.debug(
                 "__ksymtab skipped: none of the %d unsatisfied required "
                 "symbols is EXPORT_SYMBOL'd (%s)",
@@ -3616,6 +4162,16 @@ class Pipeline:
         # Runtime frame -> link frame, once, so the two frames cannot mix;
         # `deshift_symbols` is the identity when no slide was established.
         link_frame = arch.deshift_symbols(facts.symbols, kaslr_shift)
+        # Taken here, above every line that writes to `symbols`, so "what
+        # kallsyms had" is a property of where this sits rather than a claim a
+        # later reader has to re-verify. Below the adoptions it would score the
+        # carve's own freshly merged names against themselves and report a
+        # perfect run. `KALLSYMS_PRE_MERGE_KEY` states the same discipline for
+        # the tier below.
+        if config.verify_data_symbol_recovery:
+            Pipeline._record_ksymtab_verification(
+                result, arch, symbols, classes, facts, link_frame
+            )
         adopted = _adopt_gap_symbols(symbols, link_frame, KSYMTAB_PROVENANCE)
         # Deliberately not de-shifted, and deliberately a separate merge. A
         # per-CPU export's value is a byte offset into `.data..percpu`, not an
@@ -4211,6 +4767,15 @@ class Pipeline:
         *syms*/*kaslr_shift* are the shared live-kallsyms scan, done once by the
         caller and handed to the donor path too, so the note's KASLR frame is
         cross-validated without this leg paying for a second scan.
+
+        The first gate only became answerable when `_merge_vmcoreinfo` started
+        running on this branch: before that, nothing put a vmcoreinfo candidate
+        into ``result.scan_results`` on a donor run, so
+        `note_declares_task_layout` was False for a structural reason and this
+        whole method was unreachable. It is still False on all four donor
+        corpus images -- 3.10, 4.15 and 4.19 notes publish no
+        ``SIZE(task_struct)`` -- so the leg keeps declining. The difference is
+        that it now declines on the evidence rather than on the plumbing.
         """
         if arch is None or not note_declares_task_layout(result.scan_results):
             return False

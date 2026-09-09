@@ -52,10 +52,12 @@ from ground_truth_harness import (
     profile_mode,
     render_table,
     run_cascade,
+    SYMBOL_FIELDS_BY_KEY,
     rung_detail,
     rung_symbol_names,
     symbol_verdict,
 )
+from pakunoda.pipeline import ADOPTED_SYMBOL_KEYS
 from system_map import load_system_map
 
 MAP_TEXT = """\
@@ -227,6 +229,32 @@ def test_rung_detail_wraps_a_scalar_block() -> None:
     assert rung_detail(True, None) == {"value": True}
 
 
+def test_symbol_fields_by_key_collects_every_field_sharing_a_key() -> None:
+    """The `ksymtab` pair shares one metadata key and must contribute both."""
+    assert SYMBOL_FIELDS_BY_KEY["ksymtab_adopted"] == frozenset(
+        {"symbols", "percpu_symbols"}
+    )
+
+
+def test_rung_detail_drops_a_sibling_rungs_symbol_list() -> None:
+    """Neither of two rows over one key may carry the other's names."""
+    block = {
+        "provenance": "k",
+        "entry_count": 9,
+        "symbols": ["a"],
+        "percpu_symbols": ["b"],
+    }
+    siblings = SYMBOL_FIELDS_BY_KEY["ksymtab_adopted"]
+    assert rung_detail(block, "symbols", siblings) == {
+        "provenance": "k",
+        "entry_count": 9,
+    }
+    assert rung_detail(block, "percpu_symbols", siblings) == {
+        "provenance": "k",
+        "entry_count": 9,
+    }
+
+
 def test_every_emitted_symbol_lands_in_exactly_one_rung() -> None:
     metadata = {"ksymtab_adopted": {"provenance": "k", "symbols": ["init_task"]}}
     pak = _symbols(init_task=0x100, other=0x200)
@@ -272,6 +300,82 @@ def test_a_fired_rung_that_adopted_nothing_is_still_fired() -> None:
     assert reports["ksymtab"].fired
     assert reports["ksymtab"].answered == 0
     assert reports["ksymtab"].detail["entry_count"] == 12
+
+
+def test_the_percpu_exports_have_a_rung_of_their_own() -> None:
+    """The carve's two halves partition rather than sharing one count.
+
+    They are addresses in different spaces -- a kernel VA and a byte offset
+    into `.data..percpu` -- and before this row existed the per-CPU half was
+    absent from the ladder entirely, so a carve that named 12,029 exports and
+    36 per-CPU variables reported the 36 nowhere.
+    """
+    metadata = {
+        "ksymtab_adopted": {
+            "provenance": "k",
+            "symbols": ["init_task"],
+            "percpu_symbols": ["current_task"],
+        }
+    }
+    pak = _symbols(init_task=0x100, current_task=0x1AD00)
+    reports = {r.rung_id: r for r in build_rung_reports(metadata, pak, None)}
+
+    assert reports["ksymtab"].answered == 1
+    assert reports["ksymtab_percpu"].fired
+    assert reports["ksymtab_percpu"].answered == 1
+    assert reports[UNATTRIBUTED_RUNG].answered == 0
+
+
+def test_the_two_ksymtab_rungs_do_not_double_count() -> None:
+    """Sharing one metadata key must not attribute a name twice.
+
+    `adopt_gap_symbols` guarantees one adopter per name, so the ladder's
+    counts still sum to the emitted table exactly.
+    """
+    metadata = {
+        "ksymtab_adopted": {
+            "provenance": "k",
+            "symbols": ["init_task"],
+            "percpu_symbols": ["current_task"],
+        }
+    }
+    pak = _symbols(init_task=0x100, current_task=0x1AD00, other=0x300)
+    reports = build_rung_reports(metadata, pak, None)
+
+    assert sum(r.answered for r in reports) == len(pak)
+
+
+def test_the_btf_percpu_tier_fires_on_its_own_key() -> None:
+    metadata = {
+        "btf_percpu_adopted": {
+            "provenance": "btf-percpu-datasec",
+            "section_size": 0x2CF28,
+            "variables": 296,
+            "symbols": ["runqueues"],
+        }
+    }
+    reports = {r.rung_id: r for r in build_rung_reports(
+        metadata, _symbols(runqueues=0x2BC40), {"runqueues": True}
+    )}
+
+    assert reports["btf_percpu"].fired
+    assert reports["btf_percpu"].answered_correctly == 1
+    assert reports["btf_percpu"].detail["variables"] == 296
+
+
+def test_a_located_table_that_named_no_percpu_export_is_still_fired() -> None:
+    """The state all four current corpus rows are in, now visible per tier."""
+    metadata = {
+        "ksymtab_adopted": {
+            "provenance": "k", "entry_count": 1138,
+            "symbols": [], "percpu_symbols": [],
+        }
+    }
+    reports = {r.rung_id: r for r in build_rung_reports(metadata, {}, None)}
+
+    assert reports["ksymtab_percpu"].fired
+    assert reports["ksymtab_percpu"].answered == 0
+    assert reports["ksymtab_percpu"].detail["entry_count"] == 1138
 
 
 def test_rung_ids_are_unique() -> None:
@@ -1893,3 +1997,30 @@ def test_a_refused_donor_shows_as_a_probe_without_a_tier(tmp_path: Path) -> None
     entry = measure_image(_ungrounded(tmp_path), run, hash_dumps=False)
     assert entry["run"]["profile_probe"] == refused
     assert entry["run"]["profile_selection_tier"] is None
+
+
+def test_the_rung_ladder_and_the_oracle_exclusion_name_the_same_tiers() -> None:
+    """`RUNGS` and `pipeline.ADOPTED_SYMBOL_KEYS` must not drift apart.
+
+    The two tables encode the same ``(metadata key, symbols field)`` pairs
+    independently -- one to publish a rung on the ladder, the other to subtract
+    a tier's own contribution before the tier above scores itself -- and either
+    direction of drift fails silently rather than loudly.
+
+    A tier present in `RUNGS` but absent from ``ADOPTED_SYMBOL_KEYS`` leaks its
+    names back into the verification oracle, so the tier above reads its
+    predecessor's answer out of the shared symbol dict and grades itself
+    `exact` against it.  The reverse makes a tier vanish from the published
+    ladder while still being subtracted, so its work is credited to nobody.
+    Equality is therefore the property, and the subset direction is asserted
+    separately because it is the one that corrupts a published number.
+    """
+    ladder_pairs = {
+        (rung.metadata_key, rung.symbols_field)
+        for rung in RUNGS
+        if rung.symbols_field and rung.symbols_field != "*"
+    }
+    adopted_pairs = set(ADOPTED_SYMBOL_KEYS)
+
+    assert adopted_pairs <= ladder_pairs
+    assert ladder_pairs == adopted_pairs

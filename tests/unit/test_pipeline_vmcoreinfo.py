@@ -9,26 +9,28 @@ usable.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 from pakunoda.arch.registry import AARCH64
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
-from pakunoda.core.vmcoreinfo import VMCOREINFO_ARTIFACT
+from pakunoda.core.vmcoreinfo import VMCOREINFO_ARTIFACT, VMCoreinfoFacts
 from pakunoda.pipeline import (
     VMCOREINFO_ADOPTED_KEY,
+    VMCOREINFO_LAYOUT_KEY,
     VMCOREINFO_PROVENANCE,
     VMCOREINFO_TYPES_PROVENANCE_KEY,
     Pipeline,
     PipelineResult,
 )
+from tests.conftest import banner_result, mock_dump_context
 
 RELEASE = "6.1.0-44-cloud-arm64"
 SHIFT = 0x40000
@@ -602,3 +604,227 @@ class TestVmcoreinfoTypesBlindLeg:
             assert self._run(dump, result) is False
 
         assert not result.success
+
+
+class TestLayoutCrossCheck:
+    """The note's `OFFSET()`/`SIZE()` lines, checked against the emitted types.
+
+    Reported and never raised. `ValidationResult.is_valid` feeds
+    `Vol3Loadability.document_valid`, which the vmcoreinfo-types and donor legs
+    gate acceptance on, so an error here would cost an image its whole profile
+    rather than costing it a warning -- on a check whose true-positive rate has
+    never been observed. `test_a_contradiction_does_not_withdraw_the_profile`
+    is what pins that.
+    """
+
+    @staticmethod
+    def _facts(offsets: dict[str, dict[str, int]], sizes: dict[str, int]) -> Any:
+        return VMCoreinfoFacts(
+            osrelease=RELEASE,
+            kernel_offset=0,
+            symbols=MappingProxyType({}),
+            numbers=MappingProxyType({}),
+            page_size=4096,
+            cross_validated=True,
+            compared_symbols=(),
+            struct_offsets=MappingProxyType(
+                {k: MappingProxyType(v) for k, v in offsets.items()}
+            ),
+            struct_sizes=MappingProxyType(sizes),
+        )
+
+    @staticmethod
+    def _isf(prev_offset: int) -> dict[str, Any]:
+        return {
+            "user_types": {
+                "list_head": {
+                    "kind": "struct",
+                    "size": 16,
+                    "fields": {
+                        "next": {"offset": 0, "type": {"kind": "base"}},
+                        "prev": {"offset": prev_offset, "type": {"kind": "base"}},
+                    },
+                }
+            }
+        }
+
+    def _run(
+        self, prev_offset: int, *, metadata: dict[str, Any] | None = None
+    ) -> PipelineResult:
+        result = PipelineResult(kernel_version=RELEASE)
+        result.vmcoreinfo = self._facts(
+            {"list_head": {"next": 0, "prev": 8}}, {"list_head": 16}
+        )
+        result.metadata.update(metadata or {})
+        Pipeline._record_validation(
+            result, self._isf(prev_offset), check_schema=False
+        )
+        return result
+
+    def test_an_agreeing_profile_records_satisfaction_and_no_warning(self) -> None:
+        result = self._run(8)
+
+        block = result.metadata[VMCOREINFO_LAYOUT_KEY]
+        assert block["status"] == "satisfied"
+        assert block["checked"] == 3
+        assert not [w for w in result.warnings if "Vmcoreinfo layout" in w]
+
+    def test_a_contradiction_is_recorded_and_warned(self) -> None:
+        result = self._run(16)
+
+        block = result.metadata[VMCOREINFO_LAYOUT_KEY]
+        assert block["status"] == "violated"
+        assert block["contradicted"] == 1
+        warnings = [w for w in result.warnings if "Vmcoreinfo layout" in w]
+        assert len(warnings) == 1
+        assert "list_head.prev" in warnings[0]
+
+    def test_a_contradiction_does_not_withdraw_the_profile(self) -> None:
+        """The whole policy, stated as a difference rather than an absolute.
+
+        The stub ISF here is not a loadable profile and never was, so
+        asserting `document_valid` outright would pass or fail for reasons
+        that have nothing to do with this check. What must hold is that the
+        contradicting run and the agreeing run reach *identical* verdicts: the
+        check lowers confidence in a profile and contributes nothing to
+        whether one is emitted.
+        """
+        agreeing = self._run(8)
+        contradicting = self._run(16)
+
+        assert contradicting.metadata[VMCOREINFO_LAYOUT_KEY]["contradicted"] == 1
+        assert agreeing.loadability is not None
+        assert contradicting.loadability is not None
+        assert (
+            contradicting.loadability.document_valid
+            == agreeing.loadability.document_valid
+        )
+        assert contradicting.loadability.loadable == agreeing.loadability.loadable
+        assert contradicting.errors == agreeing.errors
+
+    def test_no_note_means_no_record(self) -> None:
+        result = PipelineResult(kernel_version=RELEASE)
+        Pipeline._record_validation(result, self._isf(8), check_schema=False)
+
+        assert VMCOREINFO_LAYOUT_KEY not in result.metadata
+
+    def test_a_note_built_profile_is_not_compared_with_its_own_source(self) -> None:
+        """The circularity guard.
+
+        A profile whose types came *from* the note agrees with the note by
+        construction, and a metric that reported that as agreement would be
+        measuring a document against itself. Inert today because that leg
+        never assigns `result.vmcoreinfo`, which is precisely why it is pinned
+        before someone makes it reachable.
+        """
+        result = self._run(8, metadata={VMCOREINFO_TYPES_PROVENANCE_KEY: {}})
+
+        assert VMCOREINFO_LAYOUT_KEY not in result.metadata
+
+
+class TestDonorBranchWiring:
+    """The no-BTF branch consults the note too, not only the BTF branch.
+
+    `_merge_vmcoreinfo` was called from the BTF branch and from WS8 only, and
+    `VMCoreinfoScanner` is instantiated nowhere else, so a donor run finished
+    with `result.vmcoreinfo` at None. Two things followed. The layout
+    cross-check above had nothing to compare, and `_try_vmcoreinfo_types`' first
+    gate -- `note_declares_task_layout(result.scan_results)` -- was
+    unconditionally False, because no vmcoreinfo candidate had ever been put
+    into `scan_results` on this branch. That leg was dead for a structural
+    reason rather than an evidential one.
+
+    All four donor/no-BTF corpus images do carry a real, acceptable note
+    (13 ``SYMBOL()``, 24-27 ``OFFSET()``, 8 ``SIZE()``, 11-12 ``NUMBER()``
+    each, zero rejections), so the harness's ``fired: false`` was measuring the
+    plumbing rather than the dumps.
+    """
+
+    @patch("pakunoda.pipeline.no_btf_fallback")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_it_runs_after_the_carves_and_before_the_types_leg(
+        self,
+        mock_dump: MagicMock,
+        mock_banner_scanner: MagicMock,
+        mock_dtb_scanner: MagicMock,
+        mock_btf_scanner: MagicMock,
+        mock_no_btf_fallback: MagicMock,
+    ) -> None:
+        """Both halves of the placement are the claim, not just "it is called".
+
+        Before the types leg, because that leg reads the candidates this merge
+        puts into `scan_results` and can otherwise never open. After
+        `_merge_ksymtab`, not before it as the BTF branch does, even though the
+        earlier slot would hand the carve `_usable_note_image_delta`: a wrong
+        delta on a leg with no oracle emits correctly-named, uniformly-wrong
+        symbols and exits 0, so giving the carve a delta here is a separate,
+        measured change.
+        """
+        mock_dump.return_value = mock_dump_context()
+        mock_banner_scanner.return_value.scan.return_value = [banner_result()]
+        mock_dtb_scanner.return_value.can_run.return_value = False
+        mock_btf_scanner.return_value.scan.return_value = []
+        mock_no_btf_fallback.return_value = {"base_types": {}, "user_types": {}}
+
+        calls: list[str] = []
+        with (
+            patch.object(
+                Pipeline, "_merge_ksymtab",
+                side_effect=lambda *a, **k: calls.append("ksymtab"),
+            ),
+            patch.object(
+                Pipeline, "_merge_tracepoints",
+                side_effect=lambda *a, **k: calls.append("tracepoints"),
+            ),
+            patch.object(
+                Pipeline, "_merge_vmcoreinfo",
+                side_effect=lambda *a, **k: calls.append("vmcoreinfo"),
+            ),
+            patch.object(
+                Pipeline, "_try_vmcoreinfo_types",
+                side_effect=lambda *a, **k: calls.append("vmcoreinfo_types"),
+                return_value=False,
+            ),
+        ):
+            Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert calls == [
+            "ksymtab", "tracepoints", "vmcoreinfo", "vmcoreinfo_types",
+        ]
+
+    def test_the_note_it_records_is_what_the_layout_check_reads(
+        self, dump: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`result.vmcoreinfo` is the whole input to `_report_vmcoreinfo_layout`.
+
+        The counterpart of `test_no_note_means_no_record` above, which is the
+        state every donor run was in until this merge started running here: the
+        check declined for want of an operand, so a donor profile's agreement
+        with the kernel's own ``OFFSET()``/``SIZE()`` lines went unmeasured.
+        Corpus-wide the four donor images offer 134 checkable facts, and
+        measured they contradict none of them -- a number that cannot be
+        reported at all while `result.vmcoreinfo` stays None.
+        """
+        _patch_scan(
+            monkeypatch,
+            [_note(
+                offsets={"list_head": {"next": 0, "prev": 8}},
+                sizes={"list_head": 16},
+            )],
+            [],
+        )
+
+        result = _merge(dump, {"_stext": 0xFFFF800008010000})
+        assert result.vmcoreinfo is not None
+
+        # The same agreeing profile `TestLayoutCrossCheck` uses, so the two
+        # suites cannot drift on what "agrees" means.
+        Pipeline._record_validation(
+            result, TestLayoutCrossCheck._isf(8), check_schema=False
+        )
+
+        assert result.metadata[VMCOREINFO_LAYOUT_KEY]["checked"] == 3
+        assert result.metadata[VMCOREINFO_LAYOUT_KEY]["status"] == "satisfied"
