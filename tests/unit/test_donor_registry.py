@@ -23,8 +23,10 @@ one that ``full`` grows.
 
 The third is repetition.  Registering a donor is a harvest-time act an
 operator may reasonably run twice -- after a failed conversion, or from a
-script -- so dedup by ``filename`` is what keeps the manifest a function of
-the donors rather than of the number of invocations.  Idempotence is asserted
+script -- so dedup by ``isf_path`` + banner + release is what keeps the
+manifest a function of the donors rather than of the number of invocations.
+It is deliberately *not* by ``filename``: the live manifest holds 268
+duplicate filenames, so that key drops real donors.  Idempotence is asserted
 at the `append_donor` level and again end to end through a real file, because
 the second one also exercises the round trip through `write_manifest` and
 `load_manifest` that a second run actually takes.
@@ -47,8 +49,10 @@ from pakunoda.donor_registry import (
     DonorRegistryError,
     append_donor,
     build_donor_row,
+    conflicting_row,
     empty_manifest,
     load_manifest,
+    release_from_system_map_name,
     write_manifest,
 )
 from pakunoda.profile_selector import distro_from_banner
@@ -436,6 +440,183 @@ class TestBuildingADonorRow:
             )
 
 
+class TestTheDonorSOwnRelease:
+    """``System.map-<release>`` is the donor's only statement of identity.
+
+    Every other input `build_donor_row` receives is read off the memory image
+    -- the banner is carved from it, the release is read from that banner, the
+    distro label from it a third time -- so this filename is the one channel
+    that can *disagree*, and therefore the only one that can catch a
+    ``module.dwarf`` from a different build. The contents cannot substitute:
+    `recovery.system_map` parses address/type/name and nothing that names a
+    kernel build.
+    """
+
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            # All three are real: the 4.19 i386 Volatility 2 profile zip, the
+            # CentOS 7 tree and the Debian lenny tree.
+            ("System.map-4.19.0-12-686", "4.19.0-12-686"),
+            ("System.map-3.10.0-1062.el7.x86_64", "3.10.0-1062.el7.x86_64"),
+            ("System.map-2.6.26-2-686", "2.6.26-2-686"),
+            # The whole release token, flavour included: a donor selected on
+            # the X.Y.Z prefix alone is a different kernel, and `-686` versus
+            # `-686-pae` is the PAE mix-up the identity check exists to stop.
+            ("System.map-6.1.0-50-686-pae", "6.1.0-50-686-pae"),
+        ],
+    )
+    def test_a_packaged_map_name_yields_its_release(
+        self, name: str, expected: str
+    ) -> None:
+        assert release_from_system_map_name(Path("/boot") / name) == expected
+
+    def test_only_the_basename_is_read(self, tmp_path: Path) -> None:
+        """A directory that happens to name another release must not leak in."""
+        path = tmp_path / "Debian_5.10.0-8-686" / "System.map-2.6.26-2-686"
+
+        assert release_from_system_map_name(path) == "2.6.26-2-686"
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "System.map",  # what the command's own worked example produced
+            "System.map-old",  # prefixed, but the tail is not a release
+            "System.map-",
+            "system.map-2.6.26-2-686",  # not how any packager spells it
+            "map-2.6.26-2-686",
+            "module.dwarf",
+        ],
+    )
+    def test_a_name_that_is_not_the_packaged_form_yields_none(self, name: str) -> None:
+        """``None`` is *unverified*, never *agreed*.
+
+        Degrading here rather than raising is deliberate: an operator who
+        unzipped the map to a bare ``System.map`` has done nothing wrong, and
+        refusing a legitimate registration over a filename would be a worse
+        failure than the one being guarded. The caller warns instead.
+        """
+        assert release_from_system_map_name(Path(name)) is None
+
+
+class TestTheDonorReleaseCheck:
+    """The only check that compares the donor against the image.
+
+    Without it `build_donor_row`'s ``kernel_version not in banner`` compares
+    the banner to itself whenever the release was defaulted from that same
+    banner -- which is the documented workflow -- so nothing at all verified
+    that the ``module.dwarf`` described the kernel in the dump.
+    """
+
+    def test_an_agreeing_release_is_accepted(self, tmp_path: Path) -> None:
+        row = build_donor_row(
+            banner=BANNER,
+            kernel_version=KERNEL_VERSION,
+            arch="i386",
+            isf_path=_isf_file(tmp_path / "isf"),
+            donor_release=KERNEL_VERSION,
+        )
+
+        assert row["kernel_version"] == KERNEL_VERSION
+
+    def test_a_donor_from_another_build_is_refused(self, tmp_path: Path) -> None:
+        """The defect this argument exists for, in its cheapest form.
+
+        Both releases have to appear in the message: an operator holding two
+        profile zips cannot act on "mismatch".
+        """
+        with pytest.raises(DonorRegistryError) as excinfo:
+            build_donor_row(
+                banner=BANNER,
+                kernel_version=KERNEL_VERSION,
+                arch="i386",
+                isf_path=_isf_file(tmp_path / "isf"),
+                donor_release="2.6.26-2-amd64",
+            )
+
+        message = str(excinfo.value)
+        assert "2.6.26-2-amd64" in message
+        assert KERNEL_VERSION in message
+        assert "--banner" in message  # the honest cross-build registration
+
+    def test_a_flavour_only_difference_is_still_a_different_build(
+        self, tmp_path: Path
+    ) -> None:
+        """``-686`` versus ``-686-pae`` is the silent-wrong-answer case.
+
+        A non-PAE donor registered against a PAE image becomes a tier-0
+        exact-banner self-match, which sets ``flavour_certain`` and bypasses
+        the ``carry_donor_pkmap_count`` gate; Volatility's stacker then picks
+        ``LinuxIntel`` over ``LinuxIntelPAE`` and every address translates
+        wrongly, without a word.
+        """
+        with pytest.raises(DonorRegistryError, match="different build"):
+            build_donor_row(
+                banner=BANNER,
+                kernel_version=KERNEL_VERSION,
+                arch="i386",
+                isf_path=_isf_file(tmp_path / "isf"),
+                donor_release=KERNEL_VERSION + "-pae",
+            )
+
+    def test_omitting_it_leaves_every_other_refusal_alone(self, tmp_path: Path) -> None:
+        """The default is the pre-existing behaviour, unverified and quiet."""
+        row = build_donor_row(
+            banner=BANNER,
+            kernel_version=KERNEL_VERSION,
+            arch="i386",
+            isf_path=_isf_file(tmp_path / "isf"),
+        )
+
+        assert row["kernel_version"] == KERNEL_VERSION
+
+
+class TestSpottingAnOverwrite:
+    """Two donors resolving to one ``isf_path`` is a write nothing reports.
+
+    The ISF is written before the row is appended, so the second registration
+    replaces the first donor's bytes; the append then finds the same path and
+    a different identity. `conflicting_row` is what lets the caller refuse
+    *before* the write rather than discover it afterwards.
+    """
+
+    @staticmethod
+    def _document(profiles: list[dict[str, Any]]) -> dict[str, Any]:
+        document = empty_manifest()
+        document["profiles"] = list(profiles)
+        return document
+
+    def test_a_free_path_conflicts_with_nothing(self, tmp_path: Path) -> None:
+        row = _row(tmp_path)
+        assert conflicting_row(self._document([]), row) is None
+
+    def test_the_same_donor_is_not_a_conflict(self, tmp_path: Path) -> None:
+        """Re-registration must stay the documented no-op."""
+        row = _row(tmp_path)
+        assert conflicting_row(self._document([row]), row) is None
+
+    def test_another_build_at_the_same_path_is_returned(self, tmp_path: Path) -> None:
+        row = _row(tmp_path)
+        other = dict(row, banner=OTHER_BANNER, kernel_version=OTHER_KERNEL_VERSION)
+
+        clash = conflicting_row(self._document([other]), row)
+
+        assert clash is not None
+        assert clash["kernel_version"] == OTHER_KERNEL_VERSION
+
+    def test_harvest_rows_without_an_isf_path_are_never_a_conflict(
+        self, tmp_path: Path
+    ) -> None:
+        """8,588 of the 8,756 live rows carry ``path`` and no ``isf_path``.
+
+        Keying those on the empty string would make every one of them collide
+        with every other, and with any row whose ``isf_path`` was missing.
+        """
+        harvest = {"filename": "Debian_x.json", "kernel_version": "1.0", "path": "a/b"}
+
+        assert conflicting_row(self._document([harvest]), _row(tmp_path)) is None
+
+
 class TestAppendingADonor:
     """Appending must be idempotent, non-mutating, and blind to the samples."""
 
@@ -458,11 +639,11 @@ class TestAppendingADonor:
         assert outcome.total == 2
         assert outcome.document["profiles"][1]["filename"] == "Debian_2.6.26-2-686_i386.json"
 
-    def test_re_appending_the_same_filename_is_a_no_op(self, tmp_path: Path) -> None:
+    def test_re_appending_the_same_row_is_a_no_op(self, tmp_path: Path) -> None:
         """A second run of the registering command must not duplicate the row.
 
-        Dedup is by ``filename`` with first wins, so the reported index is the
-        pre-existing one and the row count does not move.
+        Dedup is by ``isf_path`` + banner + release with first wins, so the
+        reported index is the pre-existing one and the row count does not move.
         """
         row = _row(tmp_path)
         document = self._document([self._stub("first.json"), row])
@@ -472,14 +653,54 @@ class TestAppendingADonor:
         assert outcome.total == 2
         assert len(outcome.document["profiles"]) == 2
 
-    def test_dedup_reads_only_the_filename_not_the_whole_row(self, tmp_path: Path) -> None:
-        """First wins on ``filename`` alone -- the one field both manifests
-        are guaranteed to carry -- so a re-converted ISF does not sneak in."""
+    def test_a_row_naming_another_build_is_not_deduped_away(self, tmp_path: Path) -> None:
+        """Two donors are two rows even when they share a ``filename``.
+
+        This replaces a test that pinned the opposite -- first-wins on
+        ``filename`` alone -- which was the defect and not a measured fact.
+        Under that key the row below is reported "already registered", the
+        manifest keeps a ``9.9.9`` identity for a 2.6.26 donor, and the
+        selector then matches that donor's banner to the wrong build. The live
+        8,756-row manifest disproves the key directly: it holds 268 duplicate
+        ``filename`` values -- each a stock kernel and its ``+rt`` variant
+        filed under one name -- and zero duplicates of the triple used here.
+        """
         row = _row(tmp_path)
         stale = dict(row, banner="Linux version 9.9.9\n", kernel_version="9.9.9")
         outcome = append_donor(self._document([stale]), row)
+        assert outcome.appended is True
+        assert outcome.index == 1
+        assert outcome.document["profiles"][1]["kernel_version"] == KERNEL_VERSION
+
+    def test_the_same_donor_under_a_renamed_file_is_a_second_row(
+        self, tmp_path: Path
+    ) -> None:
+        """``isf_path`` is part of the key, so two files are two rows.
+
+        Both rows resolve and both are loadable, which is why this is an
+        append rather than a refusal; `conflicting_row` is what refuses the
+        case where the two would be *one* file.
+        """
+        first = _row(tmp_path, name="Debian_2.6.26-2-686_i386.json")
+        second = _row(tmp_path, name="Debian_2.6.26-2-686_x86_32.json")
+        outcome = append_donor(self._document([first]), second)
+        assert outcome.appended is True
+        assert outcome.total == 2
+
+    def test_a_banner_that_only_gained_a_newline_still_dedups(
+        self, tmp_path: Path
+    ) -> None:
+        """The key normalises the banner the way the selector does.
+
+        The terminating newline is real evidence and is stored verbatim, but
+        it must not make a re-registration of one donor look like two.
+        """
+        row = _row(tmp_path)
+        respelled = dict(row, banner=row["banner"].rstrip("\n") + "\n\x00")
+        outcome = append_donor(self._document([row]), respelled)
         assert outcome.appended is False
-        assert outcome.document["profiles"][0]["kernel_version"] == "9.9.9"
+        assert outcome.index == 0
+        assert outcome.total == 1
 
     def test_the_input_document_is_never_mutated(self, tmp_path: Path) -> None:
         """The caller still holds the loaded manifest and may write it.

@@ -136,8 +136,9 @@ is optional and only consulted on the no-BTF path. If you work with pre-BTF kern
 donor selection is graded and recorded in the output, and the exact steps to build a
 cache of your own. For modern kernels you can ignore it entirely.
 
-Supported architectures are x86-64 and ARM64. Dumps in raw, LiME, and ELF core formats
-are read directly.
+Supported architectures are x86-64, ARM64, and x86-32 (i386/i686). On a PAE i386
+kernel the page-table walk is declined rather than approximated, and is reported as a
+capability gap. Dumps in raw, LiME, and ELF core formats are read directly.
 
 ## Note on `--research`
 

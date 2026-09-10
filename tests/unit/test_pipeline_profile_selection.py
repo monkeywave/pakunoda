@@ -1859,7 +1859,13 @@ class TestApplyLiveKallsyms:
     def test_emitted_keys_equal_syms_keys_exactly(self) -> None:
         """A donor-only name must never reappear: re-adding it would carry
         the donor's stale address, which is the defect this replacement
-        exists to fix in the first place."""
+        exists to fix in the first place.
+
+        The claim is about *this function*, which knows neither the runtime
+        displacement nor whether the donor is this build. A later step in
+        ``_install_dump_symbols`` -- ``_carry_donor_symbols`` -- does widen
+        the key set, on evidence this one does not have: a byte-identical
+        banner and a measured slide. That is why the two live apart."""
         isf_dict: dict[str, Any] = {
             "symbols": {
                 "donor_only": {"type": {"kind": "base", "name": "int"}, "address": 0xDEAD},

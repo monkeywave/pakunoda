@@ -39,7 +39,9 @@ from pakunoda.donor_registry import (
     DonorRegistryError,
     append_donor,
     build_donor_row,
+    conflicting_row,
     load_manifest,
+    release_from_system_map_name,
     write_manifest,
 )
 from pakunoda.errors import (
@@ -67,7 +69,11 @@ from pakunoda.pipeline import (
     Vol3Loadability,
     assess_vol3_loadability,
 )
-from pakunoda.profile_selector import ISF_CACHE_DIR, PROFILE_MANIFEST_PATH
+from pakunoda.profile_selector import (
+    ISF_CACHE_DIR,
+    PROFILE_MANIFEST_PATH,
+    distro_from_banner,
+)
 from pakunoda.recovery.dwarfdump_profile import load_dwarfdump
 from pakunoda.recovery.system_map import parse_system_map_file
 from pakunoda.scanners.linux_banner_scanner import (
@@ -1462,19 +1468,62 @@ def _donor_banner(
     return found.data.decode("ascii", errors="replace")
 
 
-def _donor_isf_out(isf_out: Path | None, kernel_version: str, arch_name: str) -> Path:
+def _donor_isf_out(
+    isf_out: Path | None,
+    kernel_version: str,
+    arch_name: str,
+    distro: str | None = None,
+) -> Path:
     """Where the converted donor ISF goes.
 
     Defaults into ``ISF_CACHE_DIR`` -- the directory `profile_selector` already
     resolves a relative ``isf_path`` against -- so a donor registered with no
     ``-o`` lands beside the harvested corpus and moves with
-    ``PAKUNODA_CACHE_DIR``. The name follows the corpus convention
-    ``<Distro>_<release>_<arch>``, minus the distro, which the operator can add
-    with ``-o`` if they want it.
+    ``PAKUNODA_CACHE_DIR``.
+
+    The name follows the corpus convention ``<Distro>_<release>_<arch>``,
+    *including* the distro when the banner names one. Leaving it out was a
+    silent overwrite: ``4.19.0-12-686_x86_32.json`` is the same file for a
+    Debian donor and an Ubuntu one, so registering the second replaced the
+    first's bytes while the manifest went on describing the first. Not one of
+    the 8,756 corpus filenames begins with a digit -- every one of them leads
+    with its distro -- so this spelling is the corpus's, not a new one.
+
+    ``None`` distro -- a banner naming no distro this corpus labels -- keeps
+    the old two-part name rather than inventing a label, which is
+    `donor_registry.build_donor_row`'s answer to the same question.
     """
     if isf_out is not None:
         return isf_out
-    return ISF_CACHE_DIR / f"{kernel_version}_{arch_name}.json"
+    stem = f"{kernel_version}_{arch_name}"
+    if distro:
+        stem = f"{distro}_{stem}"
+    return ISF_CACHE_DIR / f"{stem}.json"
+
+
+def _donor_release(system_map_path: Path | None) -> str | None:
+    """The release the donor's own artifacts name, warning when they do not.
+
+    The `donor_registry.release_from_system_map_name` docstring has why this
+    is the only channel. What matters at the call site is that ``None`` means
+    *unverified*, not *agreed*: a renamed map degrades to a warning rather
+    than a refusal, because unzipping the map to a bare ``System.map`` is what
+    this command's own worked example used to produce, and refusing a
+    legitimate registration over a filename would be a worse failure than the
+    one being guarded.
+    """
+    if system_map_path is None:
+        return None  # the symbol-less warning in `_donor_type_store` covers it
+    release = release_from_system_map_name(system_map_path)
+    if release is None:
+        click.echo(
+            f"warning: {system_map_path.name!r} is not named "
+            f"System.map-<release>, so the donor's own kernel release cannot "
+            f"be read and nothing checks that this module.dwarf describes the "
+            f"kernel in the image",
+            err=True,
+        )
+    return release
 
 
 def _donor_type_store(
@@ -1573,8 +1622,8 @@ def _donor_type_store(
               help="Distro label; read from the banner when omitted")
 @click.option("-o", "--isf-out", "isf_out",
               type=click.Path(dir_okay=False, path_type=Path), default=None,
-              help="Where to write the converted ISF "
-                   "(default: <cache>/isf_profiles/<release>_<arch>.json)")
+              help="Where to write the converted ISF (default: "
+                   "<cache>/isf_profiles/<Distro>_<release>_<arch>.json)")
 @click.option("--manifest", "manifest_path",
               type=click.Path(dir_okay=False, path_type=Path), default=None,
               help="Manifest to append to (default: the profile cache's)")
@@ -1607,7 +1656,9 @@ def register_donor(
 
     Two writes, both at the end and both atomic: the ISF, and one appended row
     in the manifest `profile_selector` reads. Re-running is a no-op -- the
-    append dedups on the ISF's filename -- so this is safe to put in a script.
+    append dedups on ``isf_path`` plus normalised banner plus release, which
+    the live manifest's 268 duplicate filenames disprove as a single field --
+    so this is safe to put in a script.
 
     **Harvest-time, never extract-time.** `pipeline` does not call any of this:
     a run that rewrote the manifest it was about to read would make its result
@@ -1630,14 +1681,25 @@ def register_donor(
     does not supply on that kernel is the data symbols, which is what the map
     is for.
 
+    **Keep the map's name.** ``System.map-<release>`` is the donor's only
+    statement of which kernel it describes -- its contents name no build, and
+    every other input here is read off the image -- so a map unzipped under
+    that name is what makes the command able to refuse a ``module.dwarf`` from
+    a different build than the dump. A renamed map is accepted with a warning
+    and the donor goes in unverified. To register a donor that genuinely
+    describes another build, give it its own identity rather than the image's:
+    ``--banner`` with that kernel's banner and ``--kernel-version``, with
+    ``--dump`` left off.
+
     Example, the 4.19 i386 donor, both halves out of the one profile zip.
     Backslash continuations are left out because a docstring eats them;
     wrap the last line in a shell as usual.
 
     \b
+        MAP=System.map-4.19.0-12-686
         unzip -p PROFILE.zip volatility/tools/linux/module.dwarf > module.dwarf
-        unzip -p PROFILE.zip boot/System.map-4.19.0-12-686 > System.map
-        pakunoda register-donor module.dwarf --arch i386 --system-map System.map --dump DUMP
+        unzip -p PROFILE.zip boot/$MAP > $MAP
+        pakunoda register-donor module.dwarf --arch i386 --system-map $MAP --dump DUMP
     """
     _setup_logging(verbose)
     manifest = manifest_path if manifest_path is not None else PROFILE_MANIFEST_PATH
@@ -1661,6 +1723,14 @@ def register_donor(
             json_output=json_output,
         )
 
+    # The donor's own identity. Every other input to the row -- banner,
+    # release, distro -- is read off the *image*, so this is the one fact that
+    # can disagree with the rest, and the one that catches a module.dwarf from
+    # a different build than the dump. Read here, before the conversion, so
+    # the renamed-map warning reaches the operator ahead of the slow part;
+    # *enforced* in `build_donor_row`, where no caller can route around it.
+    donor_release = _donor_release(system_map_path)
+
     # Every refusal the conversion can raise, and nothing that writes: see
     # `_donor_type_store`. Past this line the types are proven and only the
     # row's own validations stand between here and the two writes.
@@ -1679,19 +1749,41 @@ def register_donor(
     # orphaned profile behind. Nothing the row is built from changes when the
     # ISF appears -- `Path.resolve()` is non-strict and every other input is
     # already in hand -- so the row this returns is the row the manifest gets.
-    target = _donor_isf_out(isf_out, release, arch.name)
+    # Read once and handed to both the row and the filename, so the label the
+    # distro-scoped tiers rank on and the label in the ISF's name cannot
+    # disagree. `build_donor_row` derives the same value when handed None.
+    label = distro if distro is not None else distro_from_banner(banner)
+    target = _donor_isf_out(isf_out, release, arch.name, distro=label)
     try:
         row = build_donor_row(
             banner=banner,
             kernel_version=release,
             arch=arch_name,
             isf_path=target,
-            distro=distro,
+            distro=label,
             require_file=False,
+            donor_release=donor_release,
         )
         document = load_manifest(manifest)
     except DonorRegistryError as e:
         _fail(str(e), code=_EXIT_DONOR_REFUSED, json_output=json_output)
+
+    # Asked before the ISF is written, because the write is what destroys the
+    # evidence: two donors resolving to one path leave the second one's bytes
+    # on disk under the first one's row, and `append_donor` reports the
+    # collision as an idempotent no-op. `-o` is the way out, and the operator
+    # has to choose -- guessing a second name here would hide the collision
+    # just as thoroughly.
+    clash = conflicting_row(document, row)
+    if clash is not None:
+        _fail(
+            f"{row['isf_path']} is already registered to kernel "
+            f"{clash.get('kernel_version')!r}; writing this donor there would "
+            f"replace that profile's bytes while its manifest row went on "
+            f"describing it. Pass -o to write this donor somewhere else",
+            code=_EXIT_DONOR_REFUSED,
+            json_output=json_output,
+        )
 
     if not dry_run:
         _write_isf(store.to_isf_dict(), target, indent=2)

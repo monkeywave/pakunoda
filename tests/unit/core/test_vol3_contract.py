@@ -31,6 +31,7 @@ from pakunoda.core.vol3_contract import (
     ARCH_X86_64,
     CPU_COUNT_SENTINEL,
     DEFAULT_VOL_BUILD,
+    NET_SYMBOLS_TYPE_CLASS_GATE,
     SUPPORTED_VOL_BUILDS,
     PLUGIN_CONTRACTS,
     SYMBOL_REQUIREMENTS,
@@ -50,6 +51,8 @@ from pakunoda.core.vol3_contract import (
     derive_symbol_type_map,
     member,
     named,
+    plugin_root_type_names,
+    raising_type_class_names,
     resolve_symbol_type,
     shape,
     user_type,
@@ -576,6 +579,61 @@ class TestPluginContracts:
             key for key, c in PLUGIN_CONTRACTS.items() if c.types_checked_by_name_only
         ]
         assert flagged == ["volatility3.LinuxKernelIntermedSymbols"]
+
+    def test_the_network_gate_is_a_second_mandatory_set_type_class_site(self) -> None:
+        """``NetSymbols.apply`` raises the same way, only later.
+
+        ``symbols/linux/network.py:12-21`` is ten bare ``set_type_class``
+        calls and five ``optional_set_type_class`` ones, and `linux.sockstat`
+        runs it at ``sockstat.py:42`` and ``:614`` -- when the plugin starts,
+        not when the table loads. So a profile missing one of the ten loads,
+        answers ``pslist``, and then raises ``ValueError: Symbol type not in
+        <name> SymbolTable: <type>``. The optional five are deliberately out.
+        """
+        assert len(NET_SYMBOLS_TYPE_CLASS_GATE) == 10
+        assert "inet6_ifaddr" in NET_SYMBOLS_TYPE_CLASS_GATE
+        for skipped in ("netlink_sock", "vsock_sock", "packet_sock", "bt_sock", "xdp_sock"):
+            assert skipped not in NET_SYMBOLS_TYPE_CLASS_GATE
+
+    def test_the_raising_set_is_the_two_gates_with_the_load_gate_first(self) -> None:
+        """A prefix and a union, so a reader diffing it sees the load gate first."""
+        raising = raising_type_class_names()
+        mandatory = mandatory_type_class_names()
+        assert raising[: len(mandatory)] == mandatory
+        assert len(set(raising)) == len(raising)
+        assert set(raising) == set(mandatory) | set(NET_SYMBOLS_TYPE_CLASS_GATE)
+
+    def test_the_second_gate_adds_five_names_and_repeats_five(self) -> None:
+        """``net``/``socket``/``sock``/``inet_sock``/``unix_sock`` are in both.
+
+        ``symbols/linux/__init__.py:80-84`` binds those five at load time as
+        well, so only the other half of ``NetSymbols.apply`` is new.
+        """
+        added = set(raising_type_class_names()) - set(mandatory_type_class_names())
+        assert added == {
+            "net_device",
+            "in_device",
+            "in_ifaddr",
+            "inet6_dev",
+            "inet6_ifaddr",
+        }
+
+    def test_the_second_gate_makes_nothing_newly_mandatory_at_load(self) -> None:
+        """The load gate is untouched, so no donor that converts today is refused.
+
+        `generators.dwarfdump_isf.missing_required_types` reads
+        `mandatory_type_class_names`, and a name entering *that* set turns a
+        converting donor into a refused one. The network gate names are a
+        reason to emit a *key*, never a reason to refuse a profile.
+        """
+        for name in NET_SYMBOLS_TYPE_CLASS_GATE:
+            if name in ("net", "socket", "sock", "inet_sock", "unix_sock"):
+                continue
+            assert name not in mandatory_type_class_names()
+
+    def test_every_raising_name_is_already_an_emission_root(self) -> None:
+        """The second gate widens no closure: all ten are types a contract reads."""
+        assert set(raising_type_class_names()) <= set(plugin_root_type_names())
 
     def test_the_stacker_reads_its_task_symbols_for_their_address_only(self) -> None:
         """`automagic/linux.py` takes ``.address`` off all three and nothing more.

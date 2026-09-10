@@ -20,12 +20,20 @@ BTF the kernel embeds no type information, so there is nothing to reconstruct fr
 and pakunoda instead borrows the layout from a *donor*: another kernel's
 already-built ISF.
 
-For scale: the project's own evaluation corpus is 26 images — 25 Linux plus one
-Windows negative control. 19 were fully reconstructed from BTF and 4 needed a
-donor; 2 Linux images yielded no profile at all, and the Windows control correctly
-declined. The counts are re-derivable from `experiments/ground_truth/harness_results.json`
-(`images[].run.profile_mode`: `reconstructed` = the dump's own BTF, `selected` = a
-donor). The cache is a fallback for kernels without BTF, not a requirement.
+For scale: the project's own evaluation corpus is 30 images — 29 Linux plus one
+Windows negative control. 22 were reconstructed from the dump's own BTF and 4
+needed a donor; 3 Linux images yielded no profile at all, and the Windows control
+correctly declined. One of the 22 is not a clean success:
+`ubuntu-22.04_6.1.128-pakunoda-nokallsyms` writes its ISF and still exits 3,
+because Volatility 3 then refuses the profile — that exit-code-beside-an-artifact
+combination is tracked as roadmap R133, and it is counted above as reconstructed
+rather than folded into the 3 that produced nothing. The counts are re-derivable
+from `experiments/ground_truth/baseline_2026-09-10.json` (schema 1.5.0, 30 rows;
+`images[].run.profile_mode`: `reconstructed` = the dump's own BTF, `selected` = a
+donor, `null` = no profile written, and `negative_control` flags the Windows row).
+The older `experiments/ground_truth/harness_results.json` is the superseded 26-row
+schema-1.2.0 artifact. The cache is a fallback for kernels without BTF, not a
+requirement.
 
 You can check which path a dump takes without building anything:
 
@@ -308,30 +316,48 @@ file. So a V2 profile could never enter the cache no matter how the harvest was 
 row in the same step:
 
 ```bash
+MAP=System.map-4.19.0-12-686
+
 unzip -p Debian_4.19.0-12-686_profile.zip \
   volatility/tools/linux/module.dwarf > module.dwarf
 unzip -p Debian_4.19.0-12-686_profile.zip \
-  boot/System.map-4.19.0-12-686 > System.map
+  "boot/$MAP" > "$MAP"
 
 pakunoda register-donor module.dwarf \
   --arch i386 \
-  --system-map System.map \
+  --system-map "$MAP" \
   --dump /path/to/the/image.raw
 ```
+
+Unzip the map under its own name rather than to a bare `System.map`: the
+`System.map-<release>` filename is the only place the donor states which kernel it
+describes, so renaming it on the way out of the zip is what turns the build check
+in the fourth bullet below into a warning
+(`donor_registry.release_from_system_map_name:113`).
 
 `--arch` is required. So, in effect, is one of `--dump` and `--banner`: with neither,
 the command refuses with exit code 7, because a row with no banner cannot be matched
 to an image. The rest is optional — `--kernel-version` and `--distro` override what is
 read from the banner, and `-o` and `--manifest` override the two cache paths
-(`-o` otherwise defaults to `<cache>/isf_profiles/<release>_<arch>.json`).
+(`-o` otherwise defaults to `<cache>/isf_profiles/<Distro>_<release>_<arch>.json`,
+dropping back to `<release>_<arch>.json` only when the banner names no distro this
+corpus labels — `cli._donor_isf_out:1471`). The distro is in the name because
+leaving it out was a silent overwrite: `4.19.0-12-686_x86_32.json` is one file for
+a Debian donor and an Ubuntu one, so registering the second replaced the first's
+bytes while the manifest went on describing the first.
 
 Unlike `harvest_profiles.py`, this **appends** — it reads the manifest, dedups on
-the ISF's filename so a re-run is a no-op, writes atomically via a same-directory
-temp file, and keeps one `.bak` of the previous manifest. It also honours
+the triple of `isf_path`, normalised banner and `kernel_version` so a re-run is a
+no-op, writes atomically via a same-directory temp file, and keeps one `.bak` of
+the previous manifest. The key was the ISF's filename alone until the live
+8,756-row manifest disproved it 268 times over: the harvest files a distro's stock
+kernel and its `+rt` realtime variant under one filename, so first-wins was
+silently discarding the realtime kernel of every such pair
+(`donor_registry._row_identity:334`, used by `append_donor:396`). It also honours
 `PAKUNODA_CACHE_DIR`, which neither experiment script does; on a fresh cache
 directory it creates the manifest rather than refusing.
 
-Three things decide whether the row is usable:
+Four things decide whether the row is usable:
 
 - **Pass `--system-map`.** Without it the donor carries struct layouts and *zero*
   symbols, so the emitted profile has no `linux_banner` for
@@ -357,6 +383,21 @@ Three things decide whether the row is usable:
   permissive — a 4-byte-pointer donor gets offered to an x86_64 dump. (A declared
   but unmodelled architecture is the opposite: it fails closed.) The command always
   writes the canonical spelling (`i386` in, `x86_32` out).
+- **Keep the map named `System.map-<release>`.** That filename is the donor's only
+  identity channel. `recovery.system_map` parses address, type letter and name and
+  nothing else, so a map's *contents* name no build, and every other input this
+  command takes — banner, release, distro — describes the *image*. When the
+  filename does carry a release and it disagrees with the row's `kernel_version`,
+  the registration is refused with exit code 7 and nothing is written, on the
+  grounds that the row would otherwise become a tier-0 `exact_banner` match for a
+  kernel the donor does not describe (`donor_registry.py:310`). When the filename
+  carries no release — a map unzipped to a bare `System.map`, or named
+  `System.map-old` — the check is skipped, `cli._donor_release:1504` warns on
+  stderr, and the donor registers with its identity unverified. Renaming the map
+  therefore disables the check rather than tripping it. To register a donor that
+  genuinely describes another build, give it its own identity instead of the
+  image's: pass `--banner` with that kernel's banner and `--kernel-version`, and
+  leave `--dump` off.
 
 An appended row lands at the end of `profiles`, so it is outside
 `subsets.tiny` and `subsets.medium` until a harvest re-run redraws them. Those two

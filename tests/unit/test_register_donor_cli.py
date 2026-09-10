@@ -62,6 +62,18 @@ DWARF_4_19 = FIXTURES / "debian_4_19_i686.dwarf"
 DWARF_2_6_26 = FIXTURES / "debian_2_6_26_i386.dwarf"
 
 RELEASE_4_19 = "4.19.0-12-686"
+RELEASE_2_6_26 = "2.6.26-2-686"
+
+#: The 2.6.26 donor's banner, read out of ``victoria-v8.memdump.img``. Used
+#: only as a *second, different* donor, so the overwrite tests can tell one
+#: registration from another. It carries no terminating newline, unlike the
+#: 4.19 one -- see `tests/unit/test_i386_donor_manifest.py` on why that byte
+#: differs between the two images and why it must not matter here.
+BANNER_2_6_26 = (
+    "Linux version 2.6.26-2-686 (Debian 2.6.26-26lenny1) (dannf@debian.org) "
+    "(gcc version 4.1.3 20080704 (prerelease) (Debian 4.1.2-25)) "
+    "#1 SMP Thu Nov 25 01:53:57 UTC 2010"
+)
 
 #: A real Debian banner for the 4.19 i686 donor, kept verbatim -- terminating
 #: newline and all -- because `build_donor_row` stores it that way and the
@@ -83,9 +95,18 @@ SYSTEM_MAP_TEXT = (
 )
 
 
-def _write_system_map(tmp_path: Path, text: str = SYSTEM_MAP_TEXT) -> Path:
-    """A ``System.map`` file under *tmp_path*, returning its path."""
-    path = tmp_path / "System.map"
+def _write_system_map(
+    tmp_path: Path, text: str = SYSTEM_MAP_TEXT, name: str = "System.map"
+) -> Path:
+    """A ``System.map`` file under *tmp_path*, returning its path.
+
+    The default name is deliberately the *unqualified* one, which is what the
+    command's own worked example used to produce and what an operator who
+    unzipped the map by hand most often has. It carries no release, so these
+    tests exercise the degrade-with-a-warning path; the tests that care about
+    the identity check pass ``name`` explicitly.
+    """
+    path = tmp_path / name
     path.write_text(text, encoding="ascii")
     return path
 
@@ -242,6 +263,30 @@ class TestDonorIsfOut:
 
         assert target == ISF_CACHE_DIR / f"{RELEASE_4_19}_x86_32.json"
         assert target.parent == ISF_CACHE_DIR
+
+    def test_the_distro_is_part_of_the_default_name(self) -> None:
+        """Catches the default that silently overwrote another distro's donor.
+
+        ``4.19.0-12-686_x86_32.json`` is the same file for a Debian donor and
+        an Ubuntu one, so the second registration replaced the first's bytes
+        while the manifest went on describing the first. All 8,756 corpus rows
+        carry the distro in their filename and none of them begins with a
+        digit, so this is the corpus's own spelling.
+        """
+        target = _donor_isf_out(None, RELEASE_4_19, "x86_32", distro="Debian")
+
+        assert target == ISF_CACHE_DIR / f"Debian_{RELEASE_4_19}_x86_32.json"
+
+    def test_an_unlabelled_banner_keeps_the_two_part_name(self) -> None:
+        """No label is invented for a banner naming no corpus distro.
+
+        `donor_registry.build_donor_row` stores a null ``distro`` in that
+        case; a filename saying ``None_`` would be the same guess written
+        where a reader cannot see it is one.
+        """
+        target = _donor_isf_out(None, RELEASE_4_19, "x86_32", distro=None)
+
+        assert target == ISF_CACHE_DIR / f"{RELEASE_4_19}_x86_32.json"
 
 
 class TestDonorBanner:
@@ -420,6 +465,177 @@ class TestRegisterDonorRefusals:
         assert str(junk) in result.output
         assert not (tmp_path / "manifest.json").exists()
         assert not (tmp_path / "x.json").exists()
+
+
+class TestTheDonorIdentityCheck:
+    """The check that the ``module.dwarf`` describes the kernel in the image.
+
+    Nothing performed it before. ``--banner`` (or ``--dump``), ``--kernel-
+    version`` and ``--distro`` are all read off the *image*, so
+    `donor_registry.build_donor_row`'s ``kernel_version not in banner`` guard
+    compared the banner to itself whenever the release was defaulted -- the
+    documented workflow. Any donor registered that way became a tier-0
+    exact-banner self-match for that image, which sets ``flavour_certain`` and
+    bypasses the ``carry_donor_pkmap_count`` gate.
+
+    ``System.map-<release>`` is the only channel that carries the donor's own
+    identity: `recovery.system_map` parses address/type/name and names no
+    build, so the packager's filename is all there is.
+    """
+
+    def test_a_map_from_another_build_is_refused_before_anything_is_written(
+        self, runner: CliRunner, tmp_path: Path
+    ) -> None:
+        """The defect, end to end: a 5.10 donor against a 4.19 image.
+
+        Both writes are asserted absent. The refusal has to arrive before the
+        ISF, because the ISF write is what would leave a profile on disk for
+        the operator to register by hand on a later run.
+        """
+        system_map = _write_system_map(tmp_path, name="System.map-5.10.0-8-686")
+
+        result = runner.invoke(
+            main, _register_args(tmp_path, "--system-map", str(system_map))
+        )
+
+        assert result.exit_code == _EXIT_DONOR_REFUSED
+        assert "5.10.0-8-686" in result.output
+        assert RELEASE_4_19 in result.output
+        assert not (tmp_path / "manifest.json").exists()
+        assert not (tmp_path / "x.json").exists()
+
+    def test_a_pae_flavour_mismatch_is_refused(
+        self, runner: CliRunner, tmp_path: Path
+    ) -> None:
+        """The silent-wrong-answer case, which differs only in the flavour.
+
+        A non-PAE donor carried onto a PAE image hands Volatility's stacker
+        the donor's ``pkmap`` count, it picks ``LinuxIntel`` over
+        ``LinuxIntelPAE``, and every address translates wrongly with no
+        diagnostic anywhere.
+        """
+        system_map = _write_system_map(
+            tmp_path, name=f"System.map-{RELEASE_4_19}-pae"
+        )
+
+        result = runner.invoke(
+            main, _register_args(tmp_path, "--system-map", str(system_map))
+        )
+
+        assert result.exit_code == _EXIT_DONOR_REFUSED
+        assert "different build" in result.output
+
+    def test_a_matching_map_registers_without_a_warning(
+        self, runner: CliRunner, tmp_path: Path
+    ) -> None:
+        """The packaged name is the supported spelling and must stay quiet."""
+        system_map = _write_system_map(tmp_path, name=f"System.map-{RELEASE_4_19}")
+
+        result = runner.invoke(
+            main, _register_args(tmp_path, "--system-map", str(system_map))
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "System.map-<release>" not in result.stderr
+
+    def test_a_renamed_map_warns_and_still_registers(
+        self, runner: CliRunner, tmp_path: Path
+    ) -> None:
+        """A renamed map degrades, it does not refuse.
+
+        Unzipping the map to a bare ``System.map`` is what the command's own
+        worked example used to tell the operator to do, so hard-failing there
+        would break legitimate registrations to catch a mistake nobody made.
+        The operator is told the donor went in unverified instead.
+        """
+        system_map = _write_system_map(tmp_path)
+
+        result = runner.invoke(
+            main, _register_args(tmp_path, "--system-map", str(system_map))
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "System.map-<release>" in result.stderr
+        assert json.loads((tmp_path / "manifest.json").read_text())["profiles"]
+
+
+class TestTheSilentOverwrite:
+    """Two donors resolving to one ``isf_path``.
+
+    The ISF is written before the row is appended, so the second registration
+    replaced the first donor's bytes; ``append_donor`` then reported "already
+    registered" -- under the old ``filename``-only key -- and the manifest kept
+    the *first* donor's banner and distro for a file that no longer holds it.
+    """
+
+    def test_a_second_donor_aimed_at_one_path_is_refused(
+        self, runner: CliRunner, tmp_path: Path
+    ) -> None:
+        first = runner.invoke(
+            main,
+            _register_args(
+                tmp_path, "--system-map", str(_write_system_map(tmp_path))
+            ),
+        )
+        assert first.exit_code == 0, first.output
+        before = (tmp_path / "x.json").read_bytes()
+
+        second = runner.invoke(
+            main,
+            [
+                "register-donor",
+                str(DWARF_2_6_26),
+                "--arch", "i386",
+                "--banner", BANNER_2_6_26,
+                "--kernel-version", RELEASE_2_6_26,
+                "--manifest", str(tmp_path / "manifest.json"),
+                "-o", str(tmp_path / "x.json"),
+            ],
+        )
+
+        assert second.exit_code == _EXIT_DONOR_REFUSED
+        assert RELEASE_4_19 in second.output
+        assert "-o" in second.output
+        # The first donor's bytes and its row both still stand.
+        assert (tmp_path / "x.json").read_bytes() == before
+        document = json.loads((tmp_path / "manifest.json").read_text())
+        assert len(document["profiles"]) == 1
+        assert document["profiles"][0]["kernel_version"] == RELEASE_4_19
+
+    def test_two_donors_at_two_paths_are_two_rows(
+        self, runner: CliRunner, tmp_path: Path
+    ) -> None:
+        """The old ``filename``-only key made this depend on the basenames.
+
+        Distinct paths are the supported way to register two donors, and both
+        rows have to survive: the live manifest holds 268 duplicate
+        ``filename`` values, so a first-wins key on that field drops real
+        donors.
+        """
+        first = runner.invoke(
+            main,
+            _register_args(
+                tmp_path, "--system-map", str(_write_system_map(tmp_path))
+            ),
+        )
+        second = runner.invoke(
+            main,
+            [
+                "register-donor",
+                str(DWARF_2_6_26),
+                "--arch", "i386",
+                "--banner", BANNER_2_6_26,
+                "--kernel-version", RELEASE_2_6_26,
+                "--manifest", str(tmp_path / "manifest.json"),
+                "-o", str(tmp_path / "other" / "x.json"),
+            ],
+        )
+
+        assert first.exit_code == 0, first.output
+        assert second.exit_code == 0, second.output
+        document = json.loads((tmp_path / "manifest.json").read_text())
+        versions = [row["kernel_version"] for row in document["profiles"]]
+        assert versions == [RELEASE_4_19, RELEASE_2_6_26]
 
 
 class TestRegisterDonorHappyPath:

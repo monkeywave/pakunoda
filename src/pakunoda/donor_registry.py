@@ -37,7 +37,8 @@ not merely restated here -- each differs where it matters, most sharply in
 script raises. Unifying them needs a public ``refresh_derived_figures`` and
 would delete measured history from that script's docstrings, so it is a design
 change and not a tidy-up. Dedup is by
-``filename`` with first-wins, so a second run is a no-op; the write goes
+``isf_path`` + ``banner`` + ``kernel_version`` with first-wins, so a second run
+is a no-op; the write goes
 through a same-directory temp file and ``os.replace``, so a concurrent selector
 never observes half a manifest; and ``subsets["full"]`` is re-extended while
 ``tiny`` and ``medium`` are left alone, because those two are curated samples of
@@ -59,6 +60,7 @@ from typing import Any
 from pakunoda.arch.registry import canonical_arch_name
 from pakunoda.errors import PakunodaError
 from pakunoda.profile_selector import distro_from_banner, normalise_banner
+from pakunoda.scanners.linux_banner_scanner import kernel_release_from_banner
 
 logger = logging.getLogger(__name__)
 
@@ -68,8 +70,10 @@ __all__ = [
     "DonorRegistryError",
     "append_donor",
     "build_donor_row",
+    "conflicting_row",
     "empty_manifest",
     "load_manifest",
+    "release_from_system_map_name",
     "write_manifest",
 ]
 
@@ -94,17 +98,61 @@ DONOR_ROW_KEYS: tuple[str, ...] = (
 )
 
 
+#: How every Volatility 2 profile zip and every distro's ``/boot`` names the
+#: map. Measured on all three donors this project has: the 4.19 i386 zip holds
+#: ``boot/System.map-4.19.0-12-686``, the CentOS 7 tree holds
+#: ``System.map-3.10.0-1062.el7.x86_64`` and the Debian lenny tree holds
+#: ``System.map-2.6.26-2-686``.
+_SYSTEM_MAP_PREFIX = "System.map-"
+
+
 class DonorRegistryError(PakunodaError):
     """A manifest that cannot be read, or a row that must not be written."""
+
+
+def release_from_system_map_name(path: Path) -> str | None:
+    """The release a ``System.map-<release>`` filename names, or ``None``.
+
+    This is the donor's **own** identity, and it is the only channel there is.
+    `recovery.system_map` parses ``address / type letter / name`` and nothing
+    else: a ``System.map`` identifies no kernel build from its contents -- no
+    release string, no version symbol -- so the build it belongs to survives
+    only in what the packager called the file. Every other input
+    ``register-donor`` receives describes the *image*: the banner is carved
+    from the dump, the release is read from that banner, and the distro label
+    is read from it a third time. Without this function nothing anywhere
+    checks that the ``module.dwarf`` being registered describes the kernel the
+    operator is holding.
+
+    ``None`` is returned rather than raised for a name that is not in that
+    form. An operator who unzipped the map to ``System.map`` -- which the
+    command's own worked example used to produce -- has done nothing wrong,
+    and refusing
+    a legitimate registration because a file was renamed would be a worse
+    failure than the one this guards. The caller warns instead, and the donor
+    is registered with its identity unverified.
+
+    `scanners.kernel_release_from_banner` does the grammar rather than a second
+    copy of its regex living here: the release token is one shape and two
+    copies of it would drift. Requiring the whole tail back is what rejects a
+    name whose suffix is not a release at all -- ``System.map-old`` parses to
+    ``None`` and degrades, exactly as an unprefixed name does.
+    """
+    name = path.name
+    if not name.startswith(_SYSTEM_MAP_PREFIX):
+        return None
+    candidate = name[len(_SYSTEM_MAP_PREFIX) :]
+    release = kernel_release_from_banner("Linux version " + candidate)
+    return release if release == candidate else None
 
 
 @dataclass(frozen=True)
 class AppendOutcome:
     """What one `append_donor` call did, for the report and for tests.
 
-    ``appended`` false with no ``reason`` is the idempotent case: the row was
-    already there under the same ``filename``. A refusal raises instead, so
-    this type never has to encode one.
+    ``appended`` false with no ``reason`` is the idempotent case: the same
+    donor was already there, under `_row_identity`'s key. A refusal raises
+    instead, so this type never has to encode one.
     """
 
     #: The document to write. Identical to the input document when the row was
@@ -174,6 +222,7 @@ def build_donor_row(
     isf_path: Path,
     distro: str | None = None,
     require_file: bool = True,
+    donor_release: str | None = None,
 ) -> dict[str, Any]:
     """One manifest row for a donor ISF already written to *isf_path*.
 
@@ -187,7 +236,11 @@ def build_donor_row(
     * a *banner* that does not contain *kernel_version*, which is what catches
       a banner pasted from the neighbouring build;
     * an empty banner or kernel version, either of which drops the row at a
-      different tier for no stated reason.
+      different tier for no stated reason;
+    * a *donor_release* -- the release the donor's own artifacts name, see
+      `release_from_system_map_name` -- that is not *kernel_version*, which is
+      the only check here that compares the donor against the image rather
+      than the image against itself.
 
     ``arch`` is stored canonically -- ``i386`` in, ``x86_32`` out -- so the
     merged manifest speaks one vocabulary. Both spellings are correct inputs
@@ -219,6 +272,17 @@ def build_donor_row(
     validation still runs, so a dry run rejects exactly what a real one
     rejects apart from the file it has not created yet. It defaults to the safe
     answer, and a caller passing False is asserting the file is about to exist.
+
+    *donor_release* defaults to ``None``, which means "no donor-side identity
+    was available" and not "it agreed": a caller holding a
+    ``System.map-<release>`` must pass what it read, and a caller that has no
+    such name gets the pre-existing behaviour. It is the only argument here
+    that does not ultimately come from the image, which is why it is the only
+    one that can catch a ``module.dwarf`` from another build. Everything else
+    on the row is derived from the banner and the banner is carved from the
+    dump, so ``kernel_version not in banner`` compares the image to itself
+    whenever the caller let the release default -- which is the documented
+    workflow. That is what this argument repairs.
     """
     if not banner.strip():
         raise DonorRegistryError(
@@ -243,6 +307,17 @@ def build_donor_row(
             f"banner does not name kernel version {kernel_version!r}; one of "
             f"the two is from a different build"
         )
+    if donor_release is not None and donor_release != kernel_version:
+        raise DonorRegistryError(
+            f"the donor's own System.map names kernel {donor_release!r}, but "
+            f"this row would claim {kernel_version!r}: the donor describes a "
+            f"different build from the image. Registering it anyway makes it "
+            f"a tier-0 exact-banner match for a kernel it does not describe. "
+            f"To register a cross-build donor honestly, give it its own "
+            f"identity instead of the image's: pass --banner with the donor "
+            f"kernel's banner and --kernel-version {donor_release!r}, and "
+            f"leave --dump off"
+        )
     return {
         "banner": banner,
         "kernel_version": kernel_version,
@@ -256,12 +331,75 @@ def build_donor_row(
     }
 
 
-def append_donor(document: dict[str, Any], row: dict[str, Any]) -> AppendOutcome:
-    """*document* with *row* appended, unless its ``filename`` is already there.
+def _row_identity(row: dict[str, Any]) -> tuple[str, str, str]:
+    """What makes two manifest rows the same donor.
 
-    Dedup is by ``filename`` -- the one field every row in both manifests is
-    guaranteed to carry -- with first wins, which is what makes a second run of
-    the registering command a no-op rather than a duplicate.
+    ``filename`` alone is not it. The live 8,756-row manifest holds **268
+    duplicate ``filename`` values**, and they are not accidents: the harvest
+    files a distro's stock kernel and its ``+rt`` realtime variant under one
+    name in two directories, so ``RockyLinux_5.14.0-362.13.1.el9_3_x86_64.json.xz``
+    is both ``5.14.0-362.13.1.el9_3.x86_64`` and
+    ``5.14.0-362.13.1.el9_3.x86_64+rt``. A first-wins key on that field
+    silently drops the second of every such pair and leaves the first row's
+    banner standing for both. The triple below has zero duplicates across all
+    8,756 rows, measured.
+
+    ``isf_path`` is absent on the 8,588 harvest rows, which carry ``path`` and
+    ``filename`` instead; those key on ``""`` and are then separated by their
+    banner and release, which is what makes the triple unique on that half of
+    the manifest too.
+
+    The banner is normalised the way `profile_selector` normalises it before
+    comparing, so a re-registration whose banner gained or lost a terminating
+    newline or a NUL still dedups against its own earlier row rather than
+    doubling it -- the newline difference `tests/unit/test_i386_donor_manifest`
+    pins between the 4.19 and 2.6.26 donors is exactly that byte.
+    """
+    return (
+        str(row.get("isf_path") or ""),
+        normalise_banner(str(row.get("banner") or "")),
+        str(row.get("kernel_version") or "").strip(),
+    )
+
+
+def conflicting_row(
+    document: dict[str, Any], row: dict[str, Any]
+) -> dict[str, Any] | None:
+    """A registered row already holding *row*'s ``isf_path`` for another build.
+
+    The manifest cannot stop a second ``module.dwarf`` from being written over
+    the first one's ISF -- that write happens on the filesystem, before any row
+    is appended -- but it can *see* that it is about to happen, because the
+    row that named the file is still there. Two donors that resolve to one
+    ``isf_path`` are the case where the append is a no-op, the file is
+    replaced, and the manifest goes on describing the donor whose bytes are
+    gone.
+
+    ``None`` when the path is free, or when the row already there is this same
+    donor: a re-registration must stay the documented no-op.
+    """
+    target = str(row.get("isf_path") or "")
+    if not target:
+        return None
+    identity = _row_identity(row)
+    return next(
+        (
+            profile
+            for profile in document.get("profiles", [])
+            if str(profile.get("isf_path") or "") == target
+            and _row_identity(profile) != identity
+        ),
+        None,
+    )
+
+
+def append_donor(document: dict[str, Any], row: dict[str, Any]) -> AppendOutcome:
+    """*document* with *row* appended, unless the same donor is already there.
+
+    Dedup is by `_row_identity` -- ``isf_path`` plus banner plus release --
+    with first wins, which is what makes a second run of the registering
+    command a no-op rather than a duplicate. It was ``filename`` alone, which
+    the live manifest disproves as a key 268 times over.
 
     The derived figures are refreshed whenever they are present, on the
     already-present path as well as the appended one: a manifest can carry a
@@ -275,7 +413,7 @@ def append_donor(document: dict[str, Any], row: dict[str, Any]) -> AppendOutcome
     profile list.
     """
     profiles: list[dict[str, Any]] = list(document["profiles"])
-    filename = str(row["filename"])
+    identity = _row_identity(row)
     # `next` rather than a comprehension: first-wins is the policy, so the
     # search must stop at the first hit rather than collect all 8,756 rows'
     # worth of matches and index into them.
@@ -283,13 +421,13 @@ def append_donor(document: dict[str, Any], row: dict[str, Any]) -> AppendOutcome
         (
             position
             for position, profile in enumerate(profiles)
-            if str(profile.get("filename")) == filename
+            if _row_identity(profile) == identity
         ),
         None,
     )
     if existing is not None:
         index, appended = existing, False
-        logger.info("%s is already registered at index %d", filename, index)
+        logger.info("%s is already registered at index %d", row["filename"], index)
     else:
         profiles.append(row)
         index, appended = len(profiles) - 1, True

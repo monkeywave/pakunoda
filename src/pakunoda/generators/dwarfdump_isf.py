@@ -89,6 +89,7 @@ from pakunoda.core.constants import (
 from pakunoda.core.vol3_contract import (
     mandatory_type_class_names,
     plugin_root_type_names,
+    raising_type_class_names,
 )
 from pakunoda.errors import GenerationError
 from pakunoda.generators.isf_generator import MAX_RESOLVE_DEPTH, ISFGenerator
@@ -123,6 +124,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "PLUGIN_ROOT_TYPES",
     "REQUIRED_TYPE_CLASSES",
+    "TOMBSTONED_IF_ABSENT",
     "DwarfTypeTable",
     "build_dwarfdump_type_store",
     "generate_dwarfdump_isf",
@@ -189,6 +191,34 @@ REQUIRED_TYPE_CLASSES: tuple[str, ...] = mandatory_type_class_names()
 #: when a contract gains a type, and keeps it from quietly becoming "every
 #: type the donor has".
 PLUGIN_ROOT_TYPES: tuple[str, ...] = plugin_root_type_names()
+
+#: The roots that get a size-0 tombstone when the donor defines no such
+#: aggregate, rather than being left out of the profile altogether.
+#:
+#: `REQUIRED_TYPE_CLASSES` is not enough, and the gap was measured. Volatility
+#: has a *second* mandatory ``set_type_class`` gate that runs when a plugin
+#: starts instead of when the table loads -- ``NetSymbols.apply``, ten names,
+#: `core.vol3_contract.NET_SYMBOLS_TYPE_CLASS_GATE` -- and the CentOS 7 3.10
+#: donor carries nine of the ten. The tenth, ``inet6_ifaddr``, was declared as
+#: an *optional* root, so `_TypeTableBuilder._declare_root` emitted no key at
+#: all for it, and ``linux.sockstat`` against Volatility 2.28.2 died with
+#: ``ValueError: Symbol type not in symbol_table_name1 SymbolTable:
+#: inet6_ifaddr`` -- on a profile that loads and lists processes correctly.
+#:
+#: It is also not the whole root set, which is the other half of the measured
+#: answer. Thirty-five of the 101 roots are absent from that donor, and
+#: tombstoning the other thirty-four would be a regression rather than a fix:
+#: Volatility reads ``has_type`` as a *dispatch* signal (``ftrace_ops``,
+#: ``ftrace_mod_map``, ``gate_desc``, ``printk_ringbuffer`` and the rest --
+#: `core.vol3_contract.raising_type_class_names` lists the call sites), so a
+#: tombstone there says "this kernel has one" and sends the plugin into a
+#: branch that dereferences an empty struct. And a tombstone claims a *name*,
+#: which `ISFGenerator`'s deduplication lets it win from a typedef alias --
+#: the ``kernel_cap_t`` regression `_TypeTableBuilder.build` records.
+#:
+#: So: a key wherever absence *raises*, and nothing wherever absence is an
+#: answer Volatility asks for.
+TOMBSTONED_IF_ABSENT: tuple[str, ...] = raising_type_class_names()
 
 #: `BTFKind.VOID`, which `BTFTypeTable` requires at index 0 and which
 #: `ISFGenerator._make_type_descriptor` renders as ``{"kind": "base", "name":
@@ -281,7 +311,7 @@ class _TypeTableBuilder:
     def build(
         self,
         roots: Sequence[str],
-        must_exist: Sequence[str] = REQUIRED_TYPE_CLASSES,
+        must_exist: Sequence[str] = TOMBSTONED_IF_ABSENT,
     ) -> list[BTFType]:
         """Every `BTFType` needed to define *roots* and resolve their members.
 
@@ -293,9 +323,11 @@ class _TypeTableBuilder:
 
         *must_exist* is the subset of *roots* that has to end up as a key even
         when the donor defines no such aggregate, so it gets a tombstone; it
-        defaults to the load gate, which is exactly the set Volatility refuses
-        to construct a symbol table without.  Every other root is declared
-        only if the donor really has it.
+        defaults to `TOMBSTONED_IF_ABSENT`, which is every name a *mandatory*
+        ``set_type_class`` binds -- the load gate plus ``NetSymbols.apply``'s
+        ten, the second gate, which raises when a network plugin starts rather
+        than when the table is built.  Every other root is declared only if the
+        donor really has it.
 
         That distinction is not tidiness, it is a measured defect.  A
         tombstone claims a *name*, and `ISFGenerator`'s deduplication prefers
@@ -307,13 +339,58 @@ class _TypeTableBuilder:
         this widening added are all ``optional_set_type_class`` names, and
         Volatility skips those silently when absent, so a tombstone buys them
         nothing and can cost them their real definition.
+
+        The closure the roots produce is then given one pointer hop of relief
+        -- `_define_tombstones_the_donor_describes` -- because a tombstone is
+        for a type this leg *cannot* describe, not for one it merely did not
+        walk to.
         """
         wanted_even_if_absent = frozenset(must_exist)
         for ref in self._profile.base_types.values():
             self._type_id(ref, _Mode.VALUE)
         for name in roots:
             self._declare_root(name, tombstone=name in wanted_even_if_absent)
+        self._define_tombstones_the_donor_describes()
         return self._types
+
+    def _define_tombstones_the_donor_describes(self) -> None:
+        """Give the closure's boundary its real layout where the donor has one.
+
+        `_emit_aggregate`'s pointee rule is what bounds the closure, and it
+        has to stay -- the transitive closure of a kernel struct through its
+        pointers is the whole kernel. But it over-fires. A size-0 entry is
+        Volatility's spelling for "this kernel has no such type", and emitting
+        one for a struct the donor describes completely is not a bound, it is
+        a wrong answer that looks right: ``StructType`` reports the type as
+        present with no members, so a plugin that reaches a field gets
+        ``AttributeError: StructType has no attribute: ...`` instead of a
+        clean "unsupported for this kernel".
+
+        Measured on the CentOS 7 3.10 donor: 113 of the aggregates the pointer
+        bound tombstoned are defined there with a non-zero size, ``struct
+        kernel_param`` among them at 32 bytes and 5 members. It is reached
+        only through ``module.kp``, so it shipped size-0 and ``linux.lsmod``
+        died with ``AttributeError: StructType has no attribute:
+        ...kernel_param.name`` on a profile whose ``struct module`` was
+        otherwise complete.
+
+        One pass, over a snapshot of the tombstones the root walk produced,
+        which is what keeps this a *move* of the bound rather than a removal
+        of it: the promoted definitions reach further pointees, and those get
+        tombstones that this pass does not revisit. The closure is therefore
+        the roots' by-value closure plus exactly one pointer hop expanded by
+        value. Iterating to a fixed point would emit every aggregate the donor
+        reaches, which is the "every type the donor has" outcome the module
+        docstring rules out.
+
+        A name the donor does not define is left alone -- ``audit_context`` is
+        an opaque pointer on every donor in the corpus and stays a tombstone,
+        which is the honest answer for it.
+        """
+        for name in tuple(self._fwd_ids):
+            ref = self._profile.aggregates.get(name)
+            if ref is not None:
+                self._type_id(ref, _Mode.VALUE)
 
     def _declare_root(self, name: str, *, tombstone: bool = True) -> None:
         """Give *name* a full definition, or a tombstone if the donor lacks it.

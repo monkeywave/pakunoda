@@ -29,13 +29,23 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from pakunoda.arch.x86_32 import X86_32Arch
+from pakunoda.core.deshift import KALLSYMS_KASLR_SHIFT_KEY
 from pakunoda.donor_data_symbols import (
+    _CARRY_NAME_LIMIT,
     DERIVABLE_DATA_SYMBOLS,
+    CarriedSymbols,
+    Derivation,
     SelfReference,
+    _elide,
+    capped,
     carry_donor_pkmap_count,
+    carry_donor_symbols,
     derive_donor_data_symbols,
 )
-from pakunoda.generators.isf_generator import is_plausible_pkmap_count
+from pakunoda.generators.isf_generator import (
+    PKMAP_COUNT_SYMBOL,
+    is_plausible_pkmap_count,
+)
 from pakunoda.profile_selector import (
     FLAVOUR_CERTAIN_TIERS,
     SELECTION_TIER_CLOSEST_VERSION,
@@ -559,6 +569,40 @@ class TestProfileSelectorWiring:
         assert isf["symbols"] == {}
         assert result.metadata == {}
 
+    def test_the_derivation_is_returned_so_the_slide_is_not_remeasured(self) -> None:
+        """`_carry_donor_symbols` gates on this displacement. Re-deriving it
+        would run every self-referential witness read against the dump a
+        second time for a number already in hand."""
+        import pakunoda.profile_selector as ps
+
+        isf: dict[str, Any] = {"user_types": _donor_types(), "symbols": {}}
+        monkey = ps._banner_phys
+        ps._banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
+        try:
+            derivation = ps._derive_donor_data_symbols(
+                _dump(), X86_32Arch(), self._result(), isf, _donor_symbols()
+            )
+        finally:
+            ps._banner_phys = monkey  # type: ignore[assignment]
+
+        assert isinstance(derivation, Derivation)
+        assert derivation.slide == SLIDE_419
+
+    def test_a_derivation_is_returned_even_when_nothing_is_published(self) -> None:
+        """The metadata stays silent on a run with nothing to say; the value
+        object is still handed back, because the caller gates on it."""
+        import pakunoda.profile_selector as ps
+
+        result = self._result()
+        isf: dict[str, Any] = {"user_types": _donor_types(), "symbols": {}}
+        derivation = ps._derive_donor_data_symbols(
+            _dump(), None, result, isf, _donor_symbols()
+        )
+
+        assert isinstance(derivation, Derivation)
+        assert derivation.slide is None
+        assert result.metadata == {}
+
 
 #: A 64-bit donor's link addresses, in the shape every x86_64 and AArch64
 #: kernel carries them: the banner and one witness object above it, far enough
@@ -960,6 +1004,496 @@ class TestCarryingTheDonorsPkmapCount:
         assert isf["symbols"]["pkmap_count"]["type"]["count"] == PKMAP_COUNT_419
 
 
+# --- the donor's remaining symbols: carried once the build is proven --------
+
+
+#: A stand-in for the 39,331 donor-only names the 4.19 i386 pairing drops
+#: today: enough of them that a report naming each one is the wrong report.
+_MANY = 5000
+
+
+def _remaining_donor(**overrides: Any) -> dict[str, Any]:
+    """A donor ``symbols`` block of ordinary, un-witnessed names."""
+    donor: dict[str, Any] = {
+        "jiffies_64": {"address": 0xC1B0_0000, "type": dict(_VOID)},
+        "__kstrtab_kmalloc": {"address": 0xC1C0_1234, "type": dict(_VOID)},
+        "modules": {
+            "address": 0xC18B_0000,
+            "type": {"kind": "struct", "name": "list_head"},
+        },
+    }
+    donor.update(overrides)
+    return donor
+
+
+class TestCarryingTheDonorsRemainingSymbols:
+    """R128: the donor's whole table, under a build-identity proof.
+
+    Everything in `DERIVABLE_DATA_SYMBOLS` is proven one symbol at a time,
+    against a value the dump itself holds. There is no such witness for the
+    other tens of thousands of names, so the proof here is per-*build*: the
+    donor's banner compares equal to the dump's -- decoded and trimmed, which
+    is what `profile_selector.normalise_banner` compares -- and the
+    displacement between the two frames has been measured. Given both, a
+    donor's link address is derived rather than stale -- the module
+    docstring's own argument, applied to the rest of the table.
+    """
+
+    def test_a_donor_only_name_is_carried_at_the_donors_link_address(self) -> None:
+        """Volatility adds the slide itself; a shifted address is added twice."""
+        isf: dict[str, Any] = {"symbols": {}}
+
+        report = carry_donor_symbols(
+            isf, _remaining_donor(), identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert report.carried == 3
+        assert report.refusal is None
+        assert isf["symbols"]["jiffies_64"]["address"] == 0xC1B0_0000
+        assert isf["symbols"]["modules"]["address"] == 0xC18B_0000
+
+    def test_a_live_answer_is_never_overwritten(self) -> None:
+        """Gap-fill: a symbol read from the running kernel beats a donor's."""
+        live = {"address": 0xC5B0_0000, "type": dict(_VOID)}
+        isf: dict[str, Any] = {"symbols": {"jiffies_64": live}}
+
+        report = carry_donor_symbols(
+            isf, _remaining_donor(), identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"]["jiffies_64"] is live
+        assert report.carried == 2
+        assert report.already_live == 1
+
+    def test_an_unproven_build_identity_carries_nothing_and_names_that_half(
+        self,
+    ) -> None:
+        """A respin keeps the release token and relinks every address, so only
+        a banner comparison settles this."""
+        isf: dict[str, Any] = {"symbols": {}}
+
+        report = carry_donor_symbols(
+            isf, _remaining_donor(), identity_certain=False, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"] == {}
+        assert report.carried == 0
+        assert report.refusal is not None
+        assert "compare equal" in report.refusal
+        assert "displacement" not in report.refusal
+
+    def test_an_unmeasured_displacement_carries_nothing_and_names_that_half(
+        self,
+    ) -> None:
+        isf: dict[str, Any] = {"symbols": {}}
+
+        report = carry_donor_symbols(
+            isf, _remaining_donor(), identity_certain=True, frame_corrected=True, slide=None
+        )
+
+        assert isf["symbols"] == {}
+        assert report.refusal is not None
+        assert "displacement" in report.refusal
+        assert "compare equal" not in report.refusal
+
+    def test_both_halves_are_named_when_both_failed(self) -> None:
+        """Two findings with two different fixes; reporting one wastes a run."""
+        report = carry_donor_symbols(
+            {"symbols": {}},
+            _remaining_donor(),
+            identity_certain=False,
+            frame_corrected=True,
+            slide=None,
+        )
+
+        assert report.refusal is not None
+        assert "compare equal" in report.refusal
+        assert "displacement" in report.refusal
+        assert report.summary() == report.refusal
+
+    def test_a_zero_slide_opens_the_gate(self) -> None:
+        """``0`` is a measurement -- a kernel at its link address -- and not
+        the absence of one; ``victoria-v8`` runs at exactly that."""
+        isf: dict[str, Any] = {"symbols": {}}
+
+        report = carry_donor_symbols(
+            isf, _remaining_donor(), identity_certain=True, frame_corrected=True, slide=0
+        )
+
+        assert report.refusal is None
+        assert report.carried == 3
+
+    def test_a_boolean_address_is_refused_and_counted(self) -> None:
+        """``bool`` subclasses ``int``, so ``"address": true`` would link at 1."""
+        isf: dict[str, Any] = {"symbols": {}}
+
+        report = carry_donor_symbols(
+            isf,
+            {"jiffies_64": {"address": True, "type": dict(_VOID)}},
+            identity_certain=True,
+            frame_corrected=True,
+            slide=SLIDE_419,
+        )
+
+        assert isf["symbols"] == {}
+        assert report.carried == 0
+        assert report.rejected == {"no usable address": 1}
+
+    @pytest.mark.parametrize("entry", ["not a dict", 42, None, []])
+    def test_an_entry_that_is_not_a_mapping_is_skipped_and_counted(
+        self, entry: object
+    ) -> None:
+        """This leg exists to survive imperfect donors, so no raise."""
+        isf: dict[str, Any] = {"symbols": {}}
+
+        report = carry_donor_symbols(
+            isf, {"jiffies_64": entry}, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"] == {}
+        assert report.rejected == {"not a mapping": 1}
+
+    def test_the_donors_own_constant_data_is_not_propagated(self) -> None:
+        """Those bytes are the *donor kernel's*, and Volatility matches on them."""
+        isf: dict[str, Any] = {"symbols": {}}
+        donor = {
+            "some_string": {
+                "address": 0xC167_F160,
+                "type": dict(_VOID),
+                "constant_data": "TGludXggdmVyc2lvbg==",
+            }
+        }
+
+        carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert "constant_data" not in isf["symbols"]["some_string"]
+
+    def test_only_schema_admitted_keys_are_emitted(self) -> None:
+        """``element_symbol`` sets ``additionalProperties: false``, so one
+        unmodelled key fails the *whole* document at `isf_validator`."""
+        isf: dict[str, Any] = {"symbols": {}}
+        donor = {
+            "jiffies_64": {
+                "address": 0xC1B0_0000,
+                "type": dict(_VOID),
+                "linkage_name": "jiffies_64",
+                "dwarf_offset": 4321,
+                "section": ".data",
+            }
+        }
+
+        carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert set(isf["symbols"]["jiffies_64"]) == {
+            "address",
+            "type",
+            "linkage_name",
+        }
+
+    def test_a_void_typed_donor_entry_is_carried(self) -> None:
+        """A known address with an unknown type is what dwarf2json emits for
+        most names, and is strictly more than nothing."""
+        isf: dict[str, Any] = {"symbols": {}}
+
+        carry_donor_symbols(
+            isf,
+            {"jiffies_64": {"address": 0xC1B0_0000, "type": dict(_VOID)}},
+            identity_certain=True,
+            frame_corrected=True,
+            slide=SLIDE_419,
+        )
+
+        assert isf["symbols"]["jiffies_64"]["type"] == _VOID
+
+    def test_an_entry_with_no_type_at_all_is_carried(self) -> None:
+        """The schema requires only ``address``."""
+        isf: dict[str, Any] = {"symbols": {}}
+
+        carry_donor_symbols(
+            isf,
+            {"jiffies_64": {"address": 0xC1B0_0000}},
+            identity_certain=True,
+            frame_corrected=True,
+            slide=SLIDE_419,
+        )
+
+        assert isf["symbols"]["jiffies_64"] == {"address": 0xC1B0_0000}
+
+    def test_the_descriptor_is_aliased_rather_than_deep_copied(self) -> None:
+        """`load_profile_isf` is uncached and parses a fresh dict per run, so
+        there is no shared donor object to corrupt -- and deep-copying tens of
+        thousands of descriptors would cost more than the rest of the step."""
+        donor = _remaining_donor()
+        isf: dict[str, Any] = {"symbols": {}}
+
+        carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"]["modules"]["type"] is donor["modules"]["type"]
+
+    def test_pkmap_count_is_left_to_its_own_carrier(self) -> None:
+        """dwarf2json types it ``void`` on both i386 donors, and Volatility's
+        32-bit stacker reads ``.type.count`` off it before any plugin runs.
+        `carry_donor_pkmap_count` refuses exactly that entry; carrying it back
+        here would put the crash the refusal avoided straight back in."""
+        isf: dict[str, Any] = {"symbols": {}}
+        donor = {PKMAP_COUNT_SYMBOL: {"address": PKMAP_419, "type": dict(_VOID)}}
+        refusals: list[str] = []
+
+        assert (
+            carry_donor_pkmap_count(
+                isf, donor, flavour_certain=True, refusals=refusals
+            )
+            is None
+        )
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert PKMAP_COUNT_SYMBOL not in isf["symbols"]
+        assert report.carried == 0
+        assert report.rejected == {}
+
+    def test_a_disagreeing_address_is_counted_and_never_applied(self) -> None:
+        """The donor's ``System.map`` has 964 duplicated names and the emitted
+        profile already resolves one -- ``event_function`` -- the wrong way.
+        Gap-fill cannot change that either way, so it is counted and left:
+        tracked as roadmap R135, not decided here."""
+        live = {"address": 0xC117_C750, "type": dict(_VOID)}
+        isf: dict[str, Any] = {"symbols": {"event_function": live}}
+        donor = {"event_function": {"address": 0xC18A_F1A0, "type": dict(_VOID)}}
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"]["event_function"] is live
+        assert report.conflicts == 1
+        assert report.carried == 0
+        assert report.conflict_examples == ("event_function",)
+        assert report.conflict_summary() is not None
+
+    def test_an_agreeing_address_is_no_conflict(self) -> None:
+        live = {"address": 0xC1B0_0000, "type": dict(_VOID)}
+        isf: dict[str, Any] = {"symbols": {"jiffies_64": live}}
+
+        report = carry_donor_symbols(
+            isf,
+            {"jiffies_64": {"address": 0xC1B0_0000}},
+            identity_certain=True,
+            frame_corrected=True,
+            slide=SLIDE_419,
+        )
+
+        assert report.conflicts == 0
+        assert report.conflict_summary() is None
+
+    @pytest.mark.parametrize(
+        "live",
+        ["not a dict", {"type": dict(_VOID)}, {"address": True}],
+    )
+    def test_an_unusable_pair_is_not_called_a_conflict(self, live: object) -> None:
+        """Two addresses have to be readable before they can disagree."""
+        isf: dict[str, Any] = {"symbols": {"jiffies_64": live}}
+
+        report = carry_donor_symbols(
+            isf,
+            {"jiffies_64": {"address": 0xC1B0_0000}},
+            identity_certain=True,
+            frame_corrected=True,
+            slide=SLIDE_419,
+        )
+
+        assert report.conflicts == 0
+
+    def test_a_donor_with_no_symbols_carries_nothing_and_does_not_raise(self) -> None:
+        isf: dict[str, Any] = {"symbols": {}}
+
+        report = carry_donor_symbols(
+            isf, {}, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"] == {}
+        assert report.carried == 0
+        assert report.refusal is None
+        assert report.summary() == "no donor-only symbol remained to carry"
+
+    def test_it_creates_the_symbols_block_when_there_is_none(self) -> None:
+        isf: dict[str, Any] = {}
+
+        carry_donor_symbols(
+            isf, _remaining_donor(), identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"]["jiffies_64"]["address"] == 0xC1B0_0000
+
+    def test_the_summary_reports_counts_rather_than_every_name(self) -> None:
+        """39,331 names is not a report. The count is, and the sample is
+        capped at the same limit `isf_validator` caps its dangle list at."""
+        donor = {f"sym_{index}": {"address": index + 1} for index in range(_MANY)}
+        isf: dict[str, Any] = {"symbols": {}}
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert report.carried == _MANY
+        assert len(report.examples) == 10
+        assert str(_MANY) in report.summary()
+        assert "sym_4999" not in report.summary()
+        assert len(report.summary()) < 400
+
+    def test_a_summary_with_no_measured_displacement_returns_a_string(self) -> None:
+        """`Derivation.summary`'s trap: ``f"{None:#x}"`` raises at the point of
+        *reporting* a result, and mypy cannot see it inside a format spec."""
+        assert "unmeasured" in CarriedSymbols(carried=3, slide=None).summary()
+
+    def test_the_report_cannot_be_mutated_after_the_fact(self) -> None:
+        report = CarriedSymbols(carried=1)
+        with pytest.raises(AttributeError):
+            report.carried = 2  # type: ignore[misc]
+
+
+class TestElidingALongNameList:
+    """One cap, spelled once, for the warning, the log and the record."""
+
+    def test_a_short_list_is_spelled_in_full(self) -> None:
+        assert _elide(("a", "b")) == "a, b"
+
+    def test_a_long_list_is_cut_and_marked(self) -> None:
+        elided = _elide(tuple(f"s{index}" for index in range(50)))
+        assert elided.endswith(", ...")
+        assert elided.count(",") == 10
+
+    def test_an_empty_list_says_so_rather_than_printing_nothing(self) -> None:
+        assert _elide(()) == "none"
+
+
+class TestCarryingTheDonorsSymbolsIsWiredIn:
+    """`profile_selector._carry_donor_symbols`, the seam that files the outcome."""
+
+    @staticmethod
+    def _result(kallsyms_slide: int | None = SLIDE_419) -> Any:
+        class _R:
+            def __init__(self) -> None:
+                self.warnings: list[str] = []
+                # The de-shift's own measurement, which is the third part of
+                # the carry's gate: it is the evidence that the live kallsyms
+                # symbols were moved into the link frame rather than left in
+                # the runtime one. Present by default because every test in
+                # this class is about one of the other two parts;
+                # `TestTheLiveFrameMustBeCorrectedFirst` is where it is absent.
+                self.metadata: dict[str, Any] = (
+                    {} if kallsyms_slide is None
+                    else {KALLSYMS_KASLR_SHIFT_KEY: kallsyms_slide}
+                )
+
+        return _R()
+
+    def _carry(self, result: Any, tier: str, slide: int | None) -> dict[str, Any]:
+        import pakunoda.profile_selector as ps
+
+        isf: dict[str, Any] = {"symbols": {}}
+        ps._carry_donor_symbols(
+            result, isf, _remaining_donor(), tier, Derivation(slide=slide)
+        )
+        return isf["symbols"]
+
+    def test_only_the_exact_banner_tier_opens_the_gate(self) -> None:
+        """`FLAVOUR_CERTAIN_TIERS` also admits ``exact_release``, which never
+        looks at the banner. That settles PAE, a layout fact spelled into the
+        release token; it does not settle addresses, which a security respin
+        relinks under an unchanged token."""
+        assert self._carry(self._result(), SELECTION_TIER_EXACT_BANNER, SLIDE_419)
+        assert not self._carry(
+            self._result(), SELECTION_TIER_EXACT_RELEASE, SLIDE_419
+        )
+        assert not self._carry(
+            self._result(), SELECTION_TIER_NEAREST_BUILD, SLIDE_419
+        )
+        assert not self._carry(self._result(), SELECTION_TIER_UNKNOWN, SLIDE_419)
+
+    def test_the_outcome_is_recorded_when_symbols_are_carried(self) -> None:
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        result = self._result()
+        self._carry(result, SELECTION_TIER_EXACT_BANNER, SLIDE_419)
+        record = result.metadata[DONOR_CARRIED_SYMBOLS_KEY]
+
+        assert record["carried"] == 3
+        assert record["refusal"] is None
+        assert record["slide"] == SLIDE_419
+        assert record["selection_tier"] == SELECTION_TIER_EXACT_BANNER
+
+    def test_the_outcome_is_recorded_when_the_gate_declines(self) -> None:
+        """After the run, "matched too loosely to trust" is indistinguishable
+        from "the donor stated none" unless it was written down."""
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        result = self._result()
+        self._carry(result, SELECTION_TIER_NEAREST_BUILD, SLIDE_419)
+        record = result.metadata[DONOR_CARRIED_SYMBOLS_KEY]
+
+        assert record["carried"] == 0
+        assert record["refusal"] is not None
+        assert record["selection_tier"] == SELECTION_TIER_NEAREST_BUILD
+
+    def test_a_refusal_reaches_the_runs_warnings(self) -> None:
+        result = self._result()
+        self._carry(result, SELECTION_TIER_NEAREST_BUILD, SLIDE_419)
+
+        assert any("Donor symbols refused" in w for w in result.warnings)
+
+    def test_an_adoption_reaches_the_runs_warnings(self) -> None:
+        result = self._result()
+        self._carry(result, SELECTION_TIER_EXACT_BANNER, SLIDE_419)
+
+        assert any("Donor symbols carried" in w for w in result.warnings)
+
+    def test_a_bulk_carry_adds_at_most_three_warnings(self) -> None:
+        """Not one per name: the population is the donor's whole table."""
+        import pakunoda.profile_selector as ps
+
+        result = self._result()
+        donor = {f"sym_{index}": {"address": index + 1} for index in range(_MANY)}
+        donor["clash"] = {"address": 0xDEAD}
+        isf: dict[str, Any] = {"symbols": {"clash": {"address": 0xBEEF}}}
+
+        ps._carry_donor_symbols(
+            result, isf, donor, SELECTION_TIER_EXACT_BANNER, Derivation(slide=SLIDE_419)
+        )
+
+        assert len(result.warnings) <= 3
+        assert any("disagree" in w for w in result.warnings)
+
+    def test_the_address_conflicts_are_filed_separately_from_the_carried(
+        self,
+    ) -> None:
+        """Folding them into the carried count would read as a fix; nothing
+        was changed on their account. R135, not R128."""
+        import pakunoda.profile_selector as ps
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        result = self._result()
+        isf: dict[str, Any] = {"symbols": {"event_function": {"address": 0xC117_C750}}}
+        donor = {"event_function": {"address": 0xC18A_F1A0}}
+
+        ps._carry_donor_symbols(
+            result, isf, donor, SELECTION_TIER_EXACT_BANNER, Derivation(slide=SLIDE_419)
+        )
+        record = result.metadata[DONOR_CARRIED_SYMBOLS_KEY]
+
+        assert record["address_conflicts"] == 1
+        assert record["carried"] == 0
+        assert record["address_conflict_examples"] == ["event_function"]
+        assert isf["symbols"]["event_function"]["address"] == 0xC117_C750
+
+
 class TestWhichTiersEstablishABuildFlavour:
     """The policy half, kept where the tiers themselves are defined."""
 
@@ -1002,3 +1536,1166 @@ class TestTheDonorsStatedType:
         ``AttributeError`` on a non-mapping entry, and passed a string or list
         onward as a descriptor -- on the leg built to survive bad donors."""
         assert _donor_stated_type(donor, "init_task") is None
+
+
+class TestCappingASampleList:
+    """`capped`, the one spelling of the cap both ends of the report share."""
+
+    def test_a_short_list_survives_whole(self) -> None:
+        assert capped(("a", "b")) == ["a", "b"]
+
+    def test_a_long_list_is_cut_to_the_limit(self) -> None:
+        assert len(capped(f"s{index}" for index in range(50))) == 10
+
+    def test_it_returns_a_list_a_json_record_can_hold(self) -> None:
+        """The metadata record is serialised; a tuple is not JSON."""
+        assert isinstance(capped(("a",)), list)
+
+
+class TestWithholdingATypeTheProfileCannotResolve:
+    """A1: a carried address is worth more than a dangling struct reference.
+
+    A donor may type a symbol against a struct the emitted profile does not
+    define. `generators.isf_validator._is_authored` calls such a symbol *ours*
+    whenever its descriptor is byte-identical to the curated spelling,
+    regardless of profile mode, so the carried entry is reported as an ERROR
+    with ``is_valid=False`` rather than as an inherited warning -- the
+    misattribution that once produced 14 errors on the CentOS leg. Volatility
+    itself loads the reference fine and raises inside the plugin that reads it.
+    `profile_selector._curated_type_for_donor` already decided this question
+    the same way: void is the honest answer, a dangling reference is not.
+    """
+
+    @staticmethod
+    def _profile() -> dict[str, Any]:
+        """A profile that defines ``list_head`` and no ``pid_namespace``."""
+        return {
+            "base_types": {"void": {"kind": "base", "size": 0}},
+            "user_types": {"list_head": {"kind": "struct", "size": 8, "fields": {}}},
+            "enums": {},
+            "symbols": {},
+        }
+
+    def test_an_unresolvable_type_is_dropped_and_the_address_kept(self) -> None:
+        isf = self._profile()
+        donor = {
+            "init_pid_ns": {
+                "address": 0xC18C_0000,
+                "type": {"kind": "struct", "name": "pid_namespace"},
+            }
+        }
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"]["init_pid_ns"] == {"address": 0xC18C_0000}
+        assert report.carried == 1
+        assert report.types_withheld == 1
+        assert report.withheld_examples == ("init_pid_ns",)
+
+    def test_a_resolvable_type_travels_with_its_address(self) -> None:
+        isf = self._profile()
+        donor = {
+            "modules": {
+                "address": 0xC18B_0000,
+                "type": {"kind": "struct", "name": "list_head"},
+            }
+        }
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"]["modules"]["type"] == {
+            "kind": "struct",
+            "name": "list_head",
+        }
+        assert report.types_withheld == 0
+
+    def test_a_nested_unresolvable_target_is_found_through_the_wrapper(self) -> None:
+        """The grammar walks ``pointer``/``array``/``bitfield`` to one target,
+        so a pointer to an undefined struct dangles exactly as the bare struct
+        does."""
+        isf = self._profile()
+        donor = {
+            "wrapped": {
+                "address": 0xC18C_1000,
+                "type": {
+                    "kind": "pointer",
+                    "subtype": {"kind": "struct", "name": "pid_namespace"},
+                },
+            }
+        }
+
+        carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"]["wrapped"] == {"address": 0xC18C_1000}
+
+    def test_void_always_resolves_so_a_void_entry_keeps_its_type(self) -> None:
+        """`known_symbols` hands out void as its universal fallback, so a
+        profile that stopped declaring it would strip every untyped symbol."""
+        isf = self._profile()
+
+        report = carry_donor_symbols(
+            isf,
+            {"jiffies_64": {"address": 0xC1B0_0000, "type": dict(_VOID)}},
+            identity_certain=True,
+            frame_corrected=True,
+            slide=SLIDE_419,
+        )
+
+        assert isf["symbols"]["jiffies_64"]["type"] == _VOID
+        assert report.types_withheld == 0
+
+    def test_the_withheld_count_reaches_the_summary(self) -> None:
+        isf = self._profile()
+        donor = {
+            f"sym_{index}": {
+                "address": 0xC180_0000 + index,
+                "type": {"kind": "struct", "name": "pid_namespace"},
+            }
+            for index in range(3)
+        }
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert "3 carried untyped" in report.summary()
+
+    def test_the_withheld_sample_is_capped(self) -> None:
+        isf = self._profile()
+        donor = {
+            f"sym_{index}": {
+                "address": 0xC180_0000 + index,
+                "type": {"kind": "struct", "name": "pid_namespace"},
+            }
+            for index in range(50)
+        }
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert report.types_withheld == 50
+        assert len(report.withheld_examples) == 10
+
+    def test_a_caller_that_supplied_no_profile_withholds_nothing(self) -> None:
+        """``None`` sections mean *unjudgeable*, not *empty*. A symbol block
+        with no ``base_types``, no ``user_types`` and no ``enums`` around it
+        would otherwise strip the type off every non-void name in the donor's
+        table at once, which is a mass type-strip and not this fix."""
+        isf: dict[str, Any] = {"symbols": {}}
+        donor = {
+            "modules": {
+                "address": 0xC18B_0000,
+                "type": {"kind": "struct", "name": "list_head"},
+            }
+        }
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"]["modules"]["type"] == {
+            "kind": "struct",
+            "name": "list_head",
+        }
+        assert report.types_withheld == 0
+
+
+class TestTheRefusalPathKeepsWhatItMeasured:
+    """A2: a closed identity half must not erase a measured displacement."""
+
+    def test_a_refusal_records_the_slide_that_was_measured(self) -> None:
+        """``slide`` defaulting to ``None`` here erases the exact distinction
+        `_carry_refusal` exists to preserve: a run that measured the
+        displacement and failed only on identity reads afterwards as one that
+        measured nothing."""
+        report = carry_donor_symbols(
+            {"symbols": {}},
+            _remaining_donor(),
+            identity_certain=False,
+            frame_corrected=True,
+            slide=SLIDE_419,
+        )
+
+        assert report.refusal is not None
+        assert report.slide == SLIDE_419
+
+    def test_a_zero_slide_survives_a_refusal_as_a_measurement(self) -> None:
+        """``victoria-v8`` runs at exactly ``0``; that is a reading, not a gap."""
+        report = carry_donor_symbols(
+            {"symbols": {}},
+            _remaining_donor(),
+            identity_certain=False,
+            frame_corrected=True,
+            slide=0,
+        )
+
+        assert report.slide == 0
+
+    def test_an_unmeasured_displacement_still_records_none(self) -> None:
+        report = carry_donor_symbols(
+            {"symbols": {}},
+            _remaining_donor(),
+            identity_certain=True,
+            frame_corrected=True,
+            slide=None,
+        )
+
+        assert report.slide is None
+
+    def test_the_measured_slide_reaches_the_record_through_a_refusal(self) -> None:
+        """A8's other half: the wrapper must write it, not drop it."""
+        import pakunoda.profile_selector as ps
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result()
+        ps._carry_donor_symbols(
+            result,
+            {"symbols": {}},
+            _remaining_donor(),
+            SELECTION_TIER_NEAREST_BUILD,
+            Derivation(slide=SLIDE_419),
+        )
+
+        assert result.metadata[DONOR_CARRIED_SYMBOLS_KEY]["slide"] == SLIDE_419
+
+
+class TestADonorThatStatedNothingIsNotARefusal:
+    """A3: the best-effort leg calls this on every run, donor table or not."""
+
+    def test_an_empty_donor_table_refuses_nothing(self) -> None:
+        """``0 donor-stated symbol(s) not carried`` is noise, not a finding.
+        `_derive_donor_data_symbols`' convention: silent when it adopts
+        nothing *and* has nothing to refuse."""
+        report = carry_donor_symbols(
+            {"symbols": {}}, {}, identity_certain=False, frame_corrected=True, slide=None
+        )
+
+        assert report.refusal is None
+        assert report.carried == 0
+
+    def test_a_stated_table_behind_a_closed_gate_still_refuses(self) -> None:
+        """The suppression is about an empty table, not about the gate."""
+        report = carry_donor_symbols(
+            {"symbols": {}},
+            _remaining_donor(),
+            identity_certain=False,
+            frame_corrected=True,
+            slide=None,
+        )
+
+        assert report.refusal is not None
+
+    def test_the_best_effort_leg_emits_no_warning_on_an_empty_donor(self) -> None:
+        """`_install_dump_symbols`' second call site hardcodes
+        ``closest_version``, so ``identity_certain`` is always false there."""
+        import pakunoda.profile_selector as ps
+
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result()
+        ps._carry_donor_symbols(
+            result, {"symbols": {}}, {}, SELECTION_TIER_CLOSEST_VERSION, Derivation()
+        )
+
+        assert result.warnings == []
+
+    def test_the_outcome_is_still_recorded_so_the_two_gates_stay_legible(
+        self,
+    ) -> None:
+        """``refusal: None`` alone would read as "the gate opened"; the tier
+        and the slide in the same record say which half was closed."""
+        import pakunoda.profile_selector as ps
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result()
+        ps._carry_donor_symbols(
+            result, {"symbols": {}}, {}, SELECTION_TIER_CLOSEST_VERSION, Derivation()
+        )
+        record = result.metadata[DONOR_CARRIED_SYMBOLS_KEY]
+
+        assert record["carried"] == 0
+        assert record["refusal"] is None
+        assert record["selection_tier"] == SELECTION_TIER_CLOSEST_VERSION
+        assert record["slide"] is None
+
+
+class TestTheSampleCapsHoldAtTheRecord:
+    """A4/C4: the cap has to survive the trip into ``PipelineResult.metadata``."""
+
+    def test_the_conflict_sample_is_capped_at_construction(self) -> None:
+        live = {
+            f"dup_{index}": {"address": 0xC100_0000 + index} for index in range(25)
+        }
+        donor = {
+            f"dup_{index}": {"address": 0xC200_0000 + index} for index in range(25)
+        }
+
+        report = carry_donor_symbols(
+            {"symbols": live}, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert report.conflicts == 25
+        assert len(report.conflict_examples) == 10
+
+    def test_the_record_re_caps_rather_than_trusting_the_value_object(
+        self,
+    ) -> None:
+        """A `CarriedSymbols` is a public value object any caller can build,
+        and the cap at construction is one lost slice away from putting all
+        39,331 names in the JSON."""
+        import pakunoda.profile_selector as ps
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        many = tuple(f"name_{index}" for index in range(25))
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result()
+        monkey = ps.carry_donor_symbols
+        ps.carry_donor_symbols = lambda *_a, **_k: CarriedSymbols(  # type: ignore[assignment]
+            carried=25,
+            examples=many,
+            conflicts=25,
+            conflict_examples=many,
+            types_withheld=25,
+            withheld_examples=many,
+            slide=SLIDE_419,
+        )
+        try:
+            ps._carry_donor_symbols(
+                result,
+                {"symbols": {}},
+                _remaining_donor(),
+                SELECTION_TIER_EXACT_BANNER,
+                Derivation(slide=SLIDE_419),
+            )
+        finally:
+            ps.carry_donor_symbols = monkey  # type: ignore[assignment]
+        record = result.metadata[DONOR_CARRIED_SYMBOLS_KEY]
+
+        assert len(record["address_conflict_examples"]) == 10
+        assert len(record["examples"]) == 10
+        assert len(record["types_withheld_examples"]) == 10
+
+    def test_the_withheld_sample_reaches_the_record(self) -> None:
+        import pakunoda.profile_selector as ps
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result()
+        isf: dict[str, Any] = {
+            "base_types": {"void": {"kind": "base", "size": 0}},
+            "user_types": {"list_head": {"kind": "struct", "size": 8, "fields": {}}},
+            "enums": {},
+            "symbols": {},
+        }
+        donor = {
+            "init_pid_ns": {
+                "address": 0xC18C_0000,
+                "type": {"kind": "struct", "name": "pid_namespace"},
+            }
+        }
+
+        ps._carry_donor_symbols(
+            result, isf, donor, SELECTION_TIER_EXACT_BANNER, Derivation(slide=SLIDE_419)
+        )
+        record = result.metadata[DONOR_CARRIED_SYMBOLS_KEY]
+
+        assert record["types_withheld"] == 1
+        assert record["types_withheld_examples"] == ["init_pid_ns"]
+
+
+class TestASummaryThatCarriedAndRejectedNamesBoth:
+    """C3: the rejected clause was unreachable -- every case had ``carried==0``."""
+
+    def test_both_clauses_appear_on_one_line(self) -> None:
+        isf: dict[str, Any] = {"symbols": {}}
+        donor: dict[str, Any] = {
+            "jiffies_64": {"address": 0xC1B0_0000},
+            "not_a_mapping": "not a dict",
+            "boolean_address": {"address": True},
+        }
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+        line = report.summary()
+
+        assert report.carried == 1
+        assert "1 donor symbol(s) carried" in line
+        assert "rejected " in line
+        assert "1 not a mapping" in line
+        assert "1 no usable address" in line
+
+
+class TestADonorSideEntryThatCannotDisagree:
+    """C5: `_states_another_address`' donor half, which nothing exercised.
+
+    `test_an_unusable_pair_is_not_called_a_conflict` parametrizes the *live*
+    side only, so dropping the donor-side ``isinstance`` check survived: a
+    non-mapping donor entry for a name the live table answers reaches
+    ``donor.get`` and raises ``AttributeError`` on the leg built to survive
+    imperfect donors.
+    """
+
+    @pytest.mark.parametrize(
+        "donor_entry",
+        ["not a dict", 42, None, [], {"type": {"kind": "base", "name": "void"}}],
+    )
+    def test_a_malformed_donor_entry_is_not_a_conflict(
+        self, donor_entry: object
+    ) -> None:
+        live = {"address": 0xC1B0_0000, "type": dict(_VOID)}
+        isf: dict[str, Any] = {"symbols": {"jiffies_64": live}}
+
+        report = carry_donor_symbols(
+            isf,
+            {"jiffies_64": donor_entry},
+            identity_certain=True,
+            frame_corrected=True,
+            slide=SLIDE_419,
+        )
+
+        assert report.conflicts == 0
+        assert report.already_live == 1
+        assert isf["symbols"]["jiffies_64"] is live
+
+    def test_a_boolean_donor_address_is_not_a_conflict(self) -> None:
+        """``bool`` subclasses ``int``, so ``True`` would compare as ``1``."""
+        isf: dict[str, Any] = {"symbols": {"jiffies_64": {"address": 1}}}
+
+        report = carry_donor_symbols(
+            isf,
+            {"jiffies_64": {"address": True}},
+            identity_certain=True,
+            frame_corrected=True,
+            slide=SLIDE_419,
+        )
+
+        assert report.conflicts == 0
+
+
+class TestTheCarryIsWiredIntoTheInstallStep:
+    """C1: R128 could be inert in the real pipeline and the suite stay green.
+
+    Every other wiring test calls `profile_selector._carry_donor_symbols`
+    directly with a displacement the test hands in. That leaves the one edge
+    the pipeline actually depends on untested -- the slide
+    `_derive_donor_data_symbols` measured reaching the carry -- and a mutant
+    replacing ``derivation.slide`` with ``None`` at the call site inside
+    `_install_dump_symbols` passed the whole suite. These tests drive
+    `_install_dump_symbols` itself, over all five of its ordered steps.
+    """
+
+    @staticmethod
+    def _result(
+        banner: bytes = BANNER, kallsyms_slide: int | None = SLIDE_419
+    ) -> Any:
+        class _R:
+            """The `PipelineResult` surface `_install_dump_symbols` touches."""
+
+            def __init__(self) -> None:
+                self.warnings: list[str] = []
+                # See `TestCarryingTheDonorsSymbolsIsWiredIn._result`: the
+                # de-shift's measurement is the carry's third gate part, and
+                # on this leg the pipeline publishes it before the fallback
+                # runs.
+                self.metadata: dict[str, Any] = (
+                    {} if kallsyms_slide is None
+                    else {KALLSYMS_KASLR_SHIFT_KEY: kallsyms_slide}
+                )
+                self.banner_bytes: bytes | None = banner
+                self.scan_results: list[Any] = []
+
+        return _R()
+
+    @staticmethod
+    def _donor_isf() -> dict[str, Any]:
+        """A whole donor profile: five witnessed names plus three ordinary ones."""
+        symbols: dict[str, Any] = dict(_donor_symbols())
+        symbols.update(_remaining_donor())
+        return {
+            "base_types": {
+                "void": {"kind": "base", "size": 0},
+                "char": {"kind": "base", "size": 1},
+            },
+            "user_types": _donor_types(),
+            "enums": {},
+            "symbols": symbols,
+        }
+
+    def _install(
+        self,
+        result: Any,
+        *,
+        tier: str = SELECTION_TIER_EXACT_BANNER,
+        syms: dict[str, int] | None = None,
+        isf: dict[str, Any] | None = None,
+        dump: _StubDump | None = None,
+    ) -> dict[str, Any]:
+        import pakunoda.profile_selector as ps
+
+        profile_isf = self._donor_isf() if isf is None else isf
+        # `_banner_phys` wants a matching banner scan result; the anchor is not
+        # what these tests are about, so it is supplied directly, as
+        # `TestProfileSelectorWiring` does.
+        monkey = ps._banner_phys
+        ps._banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
+        try:
+            ps._install_dump_symbols(
+                _dump() if dump is None else dump,  # type: ignore[arg-type]
+                X86_32Arch(),
+                result,
+                profile_isf,
+                {"printk": 0xC104_0000} if syms is None else syms,
+                {},
+                tier,
+            )
+        finally:
+            ps._banner_phys = monkey  # type: ignore[assignment]
+        return profile_isf["symbols"]
+
+    def test_the_measured_displacement_reaches_the_carry(self) -> None:
+        """The mutation that survived: ``derivation.slide`` -> ``None``. With
+        it the gate's second half closes, nothing donor-only is carried and
+        the record states no slide."""
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        result = self._result()
+        symbols = self._install(result)
+        record = result.metadata[DONOR_CARRIED_SYMBOLS_KEY]
+
+        assert record["slide"] == SLIDE_419
+        assert record["refusal"] is None
+        assert record["carried"] == 3
+        assert symbols["jiffies_64"]["address"] == 0xC1B0_0000
+
+    def test_the_live_table_still_wins_every_name_it_answers(self) -> None:
+        """Step 2 before steps 3 and 4: a running kernel's address beats a
+        donor's, and the carry is gap-fill on top of it."""
+        result = self._result()
+        symbols = self._install(result, syms={"jiffies_64": 0xC5B0_0000})
+
+        assert symbols["jiffies_64"]["address"] == 0xC5B0_0000
+
+    def test_the_five_witnessed_names_are_adopted_before_the_bulk_carry(
+        self,
+    ) -> None:
+        """Step 3 before step 4, so an individually witnessed symbol is
+        adopted by the step that proved it rather than by the bulk gap-fill."""
+        from pakunoda.profile_selector import DONOR_DATA_SYMBOLS_KEY
+
+        result = self._result()
+        symbols = self._install(result)
+        adopted = result.metadata[DONOR_DATA_SYMBOLS_KEY]["adopted"]
+
+        assert set(adopted) == set(DERIVABLE_DATA_SYMBOLS)
+        assert symbols["init_task"]["address"] == INIT_TASK_419
+
+    def test_a_closed_identity_gate_leaves_the_donor_only_names_out(self) -> None:
+        """The same run at a tier that never compared the banner."""
+        result = self._result()
+        symbols = self._install(result, tier=SELECTION_TIER_NEAREST_BUILD)
+
+        assert "jiffies_64" not in symbols
+        assert sorted(symbols) == sorted([*DERIVABLE_DATA_SYMBOLS, "printk"])
+
+    def test_a_refused_linux_banner_is_not_re_added_by_the_bulk_carry(self) -> None:
+        """C6, inverted by the R128 review: the bulk carry used to be what
+        created a ``linux_banner`` entry the *witness had just refused*, and
+        step 5 then stamped this dump's banner bytes onto the donor's address.
+        Volatility matches profiles on exactly that field, so the profile would
+        have claimed the dump's banner lives where it demonstrably does not.
+
+        The banner below is not the one the dump holds, so `_confirm_banner`
+        refuses. Step 4 must now withhold the name rather than gap-fill it."""
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        other = b"Linux version 4.19.0-13-686 (a relinked respin)\x00"
+        result = self._result(banner=other)
+        symbols = self._install(result)
+        record = result.metadata[DONOR_CARRIED_SYMBOLS_KEY]
+
+        assert "linux_banner" not in symbols
+        assert record["witness_refused"] == ["linux_banner"]
+        assert any("could not be verified" in w for w in result.warnings)
+
+    def test_a_derived_linux_banner_is_stamped_too(self) -> None:
+        """The ordinary path, where step 3 creates the entry and step 5 fills
+        it. Both routes into the profile must end at the dump's own bytes."""
+        import base64
+
+        result = self._result()
+        symbols = self._install(result)
+
+        assert base64.b64decode(symbols["linux_banner"]["constant_data"]) == BANNER
+
+
+class TestTheSilentDerivationStillReportsItsSlide:
+    """C2: the `CONFIG_KALLSYMS_ALL=y` path, and the only uncovered new line.
+
+    `_derive_donor_data_symbols` publishes no metadata when it adopts nothing
+    and refuses nothing -- the ordinary outcome when the live table already
+    answered all five. It still has to hand back the `Derivation` it built,
+    because `_carry_donor_symbols` gates on the displacement measured there.
+    Returning a fresh `Derivation()` on that path survived the whole suite and
+    would silently close the carry's gate on every such kernel.
+    """
+
+    def test_a_derivation_that_publishes_nothing_still_carries_its_slide(
+        self,
+    ) -> None:
+        import pakunoda.profile_selector as ps
+
+        result = TestProfileSelectorWiring._result()
+        live = {
+            name: {"address": 0xC500_0000 + index * 0x1000, "type": dict(_VOID)}
+            for index, name in enumerate(DERIVABLE_DATA_SYMBOLS)
+        }
+        isf: dict[str, Any] = {"user_types": _donor_types(), "symbols": live}
+        monkey = ps._banner_phys
+        ps._banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
+        try:
+            derivation = ps._derive_donor_data_symbols(
+                _dump(),  # type: ignore[arg-type]
+                X86_32Arch(),
+                result,
+                isf,
+                _donor_symbols(),
+            )
+        finally:
+            ps._banner_phys = monkey  # type: ignore[assignment]
+
+        assert derivation.adopted == {}
+        assert derivation.refusals == ()
+        assert result.metadata == {}
+        assert derivation.slide == SLIDE_419
+
+    def test_the_silent_run_leaves_every_live_answer_alone(self) -> None:
+        """Gap-fill: nothing was adopted because there was no gap."""
+        import pakunoda.profile_selector as ps
+
+        live = {
+            name: {"address": 0xC500_0000 + index * 0x1000, "type": dict(_VOID)}
+            for index, name in enumerate(DERIVABLE_DATA_SYMBOLS)
+        }
+        isf: dict[str, Any] = {"user_types": _donor_types(), "symbols": dict(live)}
+        monkey = ps._banner_phys
+        ps._banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
+        try:
+            ps._derive_donor_data_symbols(
+                _dump(),  # type: ignore[arg-type]
+                X86_32Arch(),
+                TestProfileSelectorWiring._result(),
+                isf,
+                _donor_symbols(),
+            )
+        finally:
+            ps._banner_phys = monkey  # type: ignore[assignment]
+
+        assert isf["symbols"] == live
+
+
+class TestAnOpenGateWithNothingLeftToCarry:
+    """C7: the donor is proven and every name it states is already live."""
+
+    def test_the_record_is_filed_and_no_warning_is_raised(self) -> None:
+        import pakunoda.profile_selector as ps
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result()
+        donor = _remaining_donor()
+        isf: dict[str, Any] = {
+            "symbols": {name: dict(entry) for name, entry in donor.items()}
+        }
+
+        ps._carry_donor_symbols(
+            result, isf, donor, SELECTION_TIER_EXACT_BANNER, Derivation(slide=SLIDE_419)
+        )
+        record = result.metadata[DONOR_CARRIED_SYMBOLS_KEY]
+
+        assert result.warnings == []
+        assert record["carried"] == 0
+        assert record["already_live"] == 3
+        assert record["refusal"] is None
+        assert record["slide"] == SLIDE_419
+
+    def test_the_summary_says_so_rather_than_reading_as_a_refusal(self) -> None:
+        donor = _remaining_donor()
+        isf: dict[str, Any] = {
+            "symbols": {name: dict(entry) for name, entry in donor.items()}
+        }
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert report.summary() == "no donor-only symbol remained to carry"
+
+
+class TestABulkCarryReportsExactlyItsOwnLines:
+    """The lower bound `test_a_bulk_carry_adds_at_most_three_warnings` cannot
+    reach: a ``<= 3`` assertion passes just as happily on zero warnings."""
+
+    def test_a_carry_with_one_conflict_adds_exactly_two_lines(self) -> None:
+        import pakunoda.profile_selector as ps
+
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result()
+        donor: dict[str, Any] = {
+            f"sym_{index}": {"address": index + 1} for index in range(_MANY)
+        }
+        donor["clash"] = {"address": 0xDEAD}
+        isf: dict[str, Any] = {"symbols": {"clash": {"address": 0xBEEF}}}
+
+        ps._carry_donor_symbols(
+            result, isf, donor, SELECTION_TIER_EXACT_BANNER, Derivation(slide=SLIDE_419)
+        )
+
+        assert len(result.warnings) == 2
+        assert sum("Donor symbols carried" in w for w in result.warnings) == 1
+        assert sum("Donor symbol addresses disagree" in w for w in result.warnings) == 1
+
+    def test_a_carry_with_no_conflict_adds_exactly_one_line(self) -> None:
+        import pakunoda.profile_selector as ps
+
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result()
+
+        ps._carry_donor_symbols(
+            result,
+            {"symbols": {}},
+            _remaining_donor(),
+            SELECTION_TIER_EXACT_BANNER,
+            Derivation(slide=SLIDE_419),
+        )
+
+        assert len(result.warnings) == 1
+        assert result.warnings[0].startswith("Donor symbols carried: ")
+
+    def test_a_refused_carry_adds_exactly_one_line(self) -> None:
+        import pakunoda.profile_selector as ps
+
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result()
+
+        ps._carry_donor_symbols(
+            result,
+            {"symbols": {}},
+            _remaining_donor(),
+            SELECTION_TIER_NEAREST_BUILD,
+            Derivation(slide=SLIDE_419),
+        )
+
+        assert len(result.warnings) == 1
+        assert result.warnings[0].startswith("Donor symbols refused: ")
+
+
+class TestAWitnessRefusalSurvivesTheBulkCarry:
+    """The R128 review's first finding: a refusal that the next step undid.
+
+    `derive_donor_data_symbols` proves five names one at a time and writes only
+    the ones the dump confirms. `carry_donor_symbols` then gap-fills every
+    donor-stated name the profile does not already hold -- which, until the
+    ``exclude`` argument existed, included every name the witness had just
+    *refused*, at the very donor address it was refused at. Both steps reported
+    honestly and nothing tied the two lines together, so the run recorded a
+    refusal and emitted an adoption.
+
+    The scenarios below are the two that were reproduced over the project's own
+    Debian 4.19.0-12-686 fixtures at slide ``0x4000000``. They compose the two
+    steps through `profile_selector._install_dump_symbols`, which is the only
+    place the sequencing is real; every earlier test drove one step or the
+    other, which is how 136 tests, 37 killed mutants and five verification
+    agents all passed over this.
+    """
+
+    @staticmethod
+    def _install(result: Any, dump: _StubDump) -> tuple[dict[str, Any], dict[str, Any]]:
+        wired = TestTheCarryIsWiredIntoTheInstallStep()
+        symbols = wired._install(result, dump=dump)
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        return symbols, result.metadata[DONOR_CARRIED_SYMBOLS_KEY]
+
+    def test_a_refused_init_task_is_not_carried_at_the_refused_address(self) -> None:
+        """``comm`` reads ``kworker/0:1``, so the object at the derived address
+        is some other task. Carrying it anyway hands Volatility a
+        ``task_struct`` that is not the idle task."""
+        result = TestTheCarryIsWiredIntoTheInstallStep._result()
+        symbols, record = self._install(
+            result, _dump(comm=b"kworker/0:1\x00\x00\x00\x00\x00")
+        )
+
+        assert "init_task" not in symbols
+        assert record["witness_refused"] == ["init_task"]
+        assert any("init_task" in w and "not be verified" in w for w in result.warnings)
+
+    def test_a_refused_dtb_symbol_is_not_carried_at_the_refused_address(self) -> None:
+        """``init_mm.pgd`` is the kernel's own statement of where its page
+        directory is; when it does not de-shift to the donor's
+        ``swapper_pg_dir`` the derivation refuses. Volatility's 32-bit stacker
+        takes that symbol as the page directory base, so carrying it anyway
+        produces an empty ``pslist`` or a walk of unrelated memory, silently."""
+        dump = _dump()
+        dump.write(_phys(INIT_MM_419) + PGD_OFF_419, struct.pack("<I", 0xDEAD_0000))
+        result = TestTheCarryIsWiredIntoTheInstallStep._result()
+        symbols, record = self._install(result, dump)
+
+        assert "swapper_pg_dir" not in symbols
+        assert record["witness_refused"] == ["swapper_pg_dir"]
+
+    def test_the_other_four_are_still_adopted(self) -> None:
+        """One refusal withholds one name. A refusal that took the whole
+        derivation with it would be a different defect."""
+        result = TestTheCarryIsWiredIntoTheInstallStep._result()
+        symbols, _record = self._install(
+            result, _dump(comm=b"kworker/0:1\x00\x00\x00\x00\x00")
+        )
+
+        assert symbols["init_mm"]["address"] == INIT_MM_419
+        assert symbols["swapper_pg_dir"]["address"] == SWAPPER_PG_DIR_419
+
+    def test_the_withholding_is_reported_rather_than_silent(self) -> None:
+        """A decision nobody can read is the fail-open in miniature."""
+        result = TestTheCarryIsWiredIntoTheInstallStep._result()
+        self._install(result, _dump(comm=b"kworker/0:1\x00\x00\x00\x00\x00"))
+
+        carried = [w for w in result.warnings if w.startswith("Donor symbols carried")]
+        assert len(carried) == 1
+        assert "witness refused them: init_task" in carried[0]
+
+    def test_a_live_answer_is_not_withheld_by_the_exclusion(self) -> None:
+        """A derivable name the live kallsyms table answered is *not* adopted
+        either, so it lands in the same set difference the caller computes --
+        but it was never refused, and the live table's own answer is what it
+        keeps. The count has to say ``already_live``, not ``witness_refused``:
+        on a ``CONFIG_KALLSYMS_ALL=y`` kernel all five arrive that way, and
+        reporting five refusals per run would make the field worthless."""
+        result = TestTheCarryIsWiredIntoTheInstallStep._result()
+        wired = TestTheCarryIsWiredIntoTheInstallStep()
+        symbols = wired._install(result, syms={"init_task": 0xC588_9380})
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        record = result.metadata[DONOR_CARRIED_SYMBOLS_KEY]
+        assert symbols["init_task"]["address"] == 0xC588_9380
+        assert record["witness_refused"] == []
+        # The live answer for ``init_task`` plus the four the derivation
+        # adopted a step earlier: five names already in the block.
+        assert record["already_live"] == 5
+
+    def test_the_exclusion_is_by_name_and_not_by_call_order(self) -> None:
+        """`carry_donor_symbols` itself, with the set the caller computes: the
+        name is withheld because it is in ``exclude``, not because some earlier
+        step happened to run first."""
+        isf: dict[str, Any] = {"symbols": {}}
+
+        report = carry_donor_symbols(
+            isf,
+            {"init_task": {"address": INIT_TASK_419}, "jiffies_64": {"address": 1}},
+            identity_certain=True,
+            frame_corrected=True,
+            slide=SLIDE_419,
+            exclude=frozenset({"init_task"}),
+        )
+
+        assert "init_task" not in isf["symbols"]
+        assert report.witness_refused == ("init_task",)
+        assert report.carried == 1
+
+
+class TestADonorValueTheSchemaWillNotAdmit:
+    """The R128 review's second finding: `_CARRIED_KEYS` guards names, not values.
+
+    ``element_symbol`` in the 6.2.0 schema sets ``additionalProperties: false``
+    *and* types every property it admits, so a donor entry whose ``type`` is a
+    string or whose ``linkage_name`` is a number fails the whole ISF document
+    rather than its own entry. `descriptor_resolves` cannot catch it:
+    `core.isf_descriptors.descriptor_targets` returns ``()`` for a non-dict by
+    design, so an unparseable ``type`` reads back as "resolves".
+
+    These shapes are reachable rather than hypothetical -- the same module's
+    `profile_selector._donor_stated_type` already defends against ``"void"``
+    and ``["void"]``, and `TestTheDonorsStatedType` parametrises over them.
+    """
+
+    @staticmethod
+    def _profile(entry: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "base_types": {"void": {"kind": "base", "size": 0}},
+            "user_types": {},
+            "enums": {},
+            "symbols": {},
+        }, {"jiffies_64": entry}
+
+    @pytest.mark.parametrize("descriptor", ["void", ["void"], None, 7, "", 0])
+    def test_a_type_that_is_not_an_object_is_dropped(
+        self, descriptor: object
+    ) -> None:
+        isf, donor = self._profile({"address": 0xC1B0_0000, "type": descriptor})
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"]["jiffies_64"] == {"address": 0xC1B0_0000}
+        assert report.carried == 1
+        assert report.types_withheld == 1
+        assert report.withheld_examples == ("jiffies_64",)
+
+    @pytest.mark.parametrize("descriptor", ["void", ["void"], None, 7])
+    def test_the_shape_is_judged_even_with_no_profile_to_resolve_against(
+        self, descriptor: object
+    ) -> None:
+        """`_resolvable_sections` returning ``None`` means *unjudgeable* and
+        withholds nothing on resolution grounds. It cannot excuse a value the
+        schema does not admit whatever the profile declares."""
+        isf: dict[str, Any] = {"symbols": {}}
+
+        carry_donor_symbols(
+            isf,
+            {"jiffies_64": {"address": 0xC1B0_0000, "type": descriptor}},
+            identity_certain=True,
+            frame_corrected=True,
+            slide=SLIDE_419,
+        )
+
+        assert isf["symbols"]["jiffies_64"] == {"address": 0xC1B0_0000}
+
+    @pytest.mark.parametrize("linkage", [7, None, ["jiffies_64"], {"a": 1}, b"x"])
+    def test_a_linkage_name_that_is_not_a_string_is_dropped(
+        self, linkage: object
+    ) -> None:
+        isf, donor = self._profile(
+            {"address": 0xC1B0_0000, "type": dict(_VOID), "linkage_name": linkage}
+        )
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"]["jiffies_64"] == {
+            "address": 0xC1B0_0000,
+            "type": _VOID,
+        }
+        assert report.carried == 1
+        assert report.linkage_names_withheld == 1
+        assert report.types_withheld == 0
+
+    def test_a_well_formed_linkage_name_travels(self) -> None:
+        isf, donor = self._profile(
+            {"address": 0xC1B0_0000, "linkage_name": "jiffies_64"}
+        )
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"]["jiffies_64"]["linkage_name"] == "jiffies_64"
+        assert report.linkage_names_withheld == 0
+
+    def test_both_faults_in_one_entry_are_counted_apart(self) -> None:
+        """One number covering both would hide which happened, and the two have
+        different consequences: a lost ``linkage_name`` costs the name, a lost
+        ``type`` costs a plugin its field offsets."""
+        isf, donor = self._profile(
+            {"address": 0xC1B0_0000, "type": "void", "linkage_name": 7}
+        )
+
+        report = carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+
+        assert isf["symbols"]["jiffies_64"] == {"address": 0xC1B0_0000}
+        assert report.types_withheld == 1
+        assert report.linkage_names_withheld == 1
+
+    def test_the_carried_entry_raises_no_schema_error_of_its_own(self) -> None:
+        """The point of the whole guard: one bad value failed the *document*,
+        not merely its own entry. The fixture below is deliberately a minimal
+        ISF rather than a complete one, so the assertion is about errors naming
+        *this symbol* and not about the profile being otherwise complete."""
+        from pakunoda.generators.isf_validator import validate_isf
+
+        isf: dict[str, Any] = {
+            "metadata": {
+                "producer": {"name": "pakunoda", "version": "0.0.0"},
+                "format": "6.2.0",
+            },
+            "base_types": {
+                "void": {
+                    "kind": "void", "size": 0, "signed": True, "endian": "little",
+                }
+            },
+            "user_types": {},
+            "enums": {},
+            "symbols": {},
+        }
+        donor = {
+            "jiffies_64": {"address": 0xC1B0_0000, "type": "void", "linkage_name": 7}
+        }
+
+        carry_donor_symbols(
+            isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
+        )
+        report = validate_isf(isf)
+
+        assert [error for error in report.errors if "jiffies_64" in error] == []
+        assert [error for error in report.errors if "schema" in error.lower()] == []
+
+
+class TestTheTruncationMarkerIsReachableFromProduction:
+    """The R128 review's fourth finding: ``, ...`` that no real run could emit.
+
+    `_elide` appended the marker only when ``len(names) > limit``, and both
+    sample tuples reach it already cut to `_CARRY_NAME_LIMIT` at construction.
+    A run with 964 address conflicts therefore printed ten names and no
+    ellipsis -- a complete-looking list. Both tests that proved the marker
+    worked constructed states production cannot produce: one called `_elide`
+    with 50 names, the other hand-built a `CarriedSymbols` with over-long
+    tuples. The cap still lives at construction; what travels with the sample
+    now is the untruncated count, which is what decides the marker.
+    """
+
+    @staticmethod
+    def _many_conflicts(count: int) -> Any:
+        live = {
+            f"dup_{index}": {"address": 0xC100_0000 + index} for index in range(count)
+        }
+        donor = {
+            f"dup_{index}": {"address": 0xC200_0000 + index} for index in range(count)
+        }
+        return carry_donor_symbols(
+            {"symbols": live},
+            donor,
+            identity_certain=True,
+            frame_corrected=True,
+            slide=SLIDE_419,
+        )
+
+    def test_a_real_run_with_more_conflicts_than_the_limit_says_so(self) -> None:
+        summary = self._many_conflicts(25).conflict_summary()
+
+        assert summary is not None
+        assert summary.endswith(", ...)")
+
+    def test_a_real_run_within_the_limit_claims_no_more(self) -> None:
+        summary = self._many_conflicts(3).conflict_summary()
+
+        assert summary is not None
+        assert ", ..." not in summary
+
+    def test_exactly_the_limit_is_a_complete_list(self) -> None:
+        summary = self._many_conflicts(_CARRY_NAME_LIMIT).conflict_summary()
+
+        assert summary is not None
+        assert ", ..." not in summary
+
+    def test_the_marker_reaches_the_runs_warning(self) -> None:
+        import pakunoda.profile_selector as ps
+
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result()
+        live = {f"dup_{index}": {"address": 0xC100_0000 + index} for index in range(25)}
+        donor = {f"dup_{index}": {"address": 0xC200_0000 + index} for index in range(25)}
+
+        ps._carry_donor_symbols(
+            result,
+            {"symbols": live},
+            donor,
+            SELECTION_TIER_EXACT_BANNER,
+            Derivation(slide=SLIDE_419),
+        )
+
+        disagree = [w for w in result.warnings if "disagree" in w]
+        assert len(disagree) == 1
+        assert disagree[0].endswith(", ...)")
+
+    def test_a_sample_shorter_than_its_total_is_still_marked(self) -> None:
+        """`_elide` reads the total rather than the sample's length, which is
+        the whole repair."""
+        assert _elide(("a", "b"), 964).endswith(", ...")
+        assert _elide(("a", "b"), 2) == "a, b"
+
+
+class TestTheLiveFrameMustBeCorrectedFirst:
+    """The frame-mixing hazard: link addresses written beside runtime ones.
+
+    ``core.deshift`` publishes no measurement when ``arch.resolve_kimage``
+    declines, and in that same call it de-shifts the live kallsyms symbols by
+    zero -- an identity -- leaving them in the *runtime* frame. The witnesses
+    here measure a displacement without the de-shift's help, so the carry's
+    other two gate parts can both open while the live half of the table is in
+    the other frame. Volatility derives one shift from ``linux_banner`` and
+    applies it to every symbol, so one half would be displaced by the slide,
+    silently. Before R128 that cost five symbols; after it, the link-frame half
+    is the majority and includes ``modules`` and ``sys_call_table``.
+    """
+
+    @staticmethod
+    def _carry(result: Any, derivation: Derivation) -> dict[str, Any]:
+        import pakunoda.profile_selector as ps
+        from pakunoda.profile_selector import DONOR_CARRIED_SYMBOLS_KEY
+
+        isf: dict[str, Any] = {"symbols": {}}
+        ps._carry_donor_symbols(
+            result, isf, _remaining_donor(), SELECTION_TIER_EXACT_BANNER, derivation
+        )
+        return {"symbols": isf["symbols"], **result.metadata[DONOR_CARRIED_SYMBOLS_KEY]}
+
+    def test_an_unmeasured_live_frame_declines_a_non_zero_slide(self) -> None:
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result(kallsyms_slide=None)
+
+        record = self._carry(result, Derivation(slide=SLIDE_419))
+
+        assert record["symbols"] == {}
+        assert record["carried"] == 0
+        assert record["frame_corrected"] is False
+        assert record["refusal"] is not None
+        assert "runtime frame" in record["refusal"]
+
+    def test_a_zero_slide_needs_no_correction_and_is_allowed(self) -> None:
+        """``victoria-v8`` runs at its link address: the two frames coincide,
+        so an identity de-shift left the live symbols exactly where the donor's
+        addresses already are."""
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result(kallsyms_slide=None)
+
+        record = self._carry(result, Derivation(slide=0))
+
+        assert record["carried"] == 3
+        assert record["frame_corrected"] is True
+        assert record["refusal"] is None
+
+    def test_a_measured_live_frame_opens_the_gate(self) -> None:
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result(kallsyms_slide=SLIDE_419)
+
+        record = self._carry(result, Derivation(slide=SLIDE_419))
+
+        assert record["carried"] == 3
+        assert record["frame_corrected"] is True
+        assert record["refusal"] is None
+
+    def test_a_measured_zero_is_a_measurement_not_an_absence(self) -> None:
+        """`measured_kaslr_shift` returning ``0`` is a de-shift that ran and
+        found the kernel at its link address, which is evidence; ``None`` is
+        the absence of evidence. The two must not be conflated."""
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result(kallsyms_slide=0)
+
+        record = self._carry(result, Derivation(slide=SLIDE_419))
+
+        assert record["frame_corrected"] is True
+        assert record["carried"] == 3
+
+    def test_the_third_cause_is_named_apart_from_the_other_two(self) -> None:
+        """Three distinct causes, three distinct lines: an operator who repairs
+        the tier only to meet the frame has been told a third of the truth."""
+        report = carry_donor_symbols(
+            {"symbols": {}},
+            _remaining_donor(),
+            identity_certain=False,
+            frame_corrected=False,
+            slide=None,
+        )
+
+        assert report.refusal is not None
+        assert "compare equal" in report.refusal
+        assert "no runtime displacement was measured" in report.refusal
+        assert "runtime frame" in report.refusal
+        assert report.refusal.count(";") == 2

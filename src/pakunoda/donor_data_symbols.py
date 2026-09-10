@@ -44,15 +44,49 @@ virtual and physical space, so ``phys(X) = banner_phys + (X_link -
 banner_link)`` for any two symbols in it, and the KASLR slide cancels. That is
 also what makes the witnesses load-bearing rather than decorative -- anchor the
 device on the wrong copy of the banner and no self-reference resolves.
+
+**Three transfer mechanisms live here, under three different proof regimes.**
+The title above names only the first, and a reader who takes it for the whole
+module will assume every symbol it emits carries an individual witness -- which
+is precisely the fail-open misreading the gates below exist to prevent.
+
+1. *Per-symbol value witness.* `derive_donor_data_symbols` and the five names
+   in `DERIVABLE_DATA_SYMBOLS`, proven one at a time against a value the dump
+   itself holds, exactly as the bullets above describe.
+2. *Build flavour.* `carry_donor_pkmap_count` carries one declared element
+   count. Nothing in the image can confirm it, because Volatility never
+   dereferences ``pkmap_count`` -- it reads the count to pick a paging layer.
+   What is established instead is that the donor shares this kernel's
+   ``CONFIG_X86_PAE`` setting, which is a question about builds.
+3. *Build identity.* `carry_donor_symbols` carries the donor's whole remaining
+   table -- 39,331 entries on the measured 4.19 i386 pairing -- on the strength
+   of a banner that compares equal to the dump's plus a measured displacement.
+   "Compares equal" is `profile_selector.normalise_banner`'s comparison, not a
+   byte comparison: the two strings are decoded as ASCII with
+   ``errors="replace"``, stripped of NULs and stripped of surrounding
+   whitespace before they are matched. No entry has a witness of its own; the
+   claim is that one linker run emitted all of them.
+
+Only regime 1 proves a symbol. Regimes 2 and 3 prove a *pairing*, and every
+address they carry is only as good as that pairing.
+
+A name that regime 1 *refused* is not eligible for regime 3. The two run one
+after the other over the same symbol block, so a symbol whose witness failed
+would otherwise reappear a moment later as an ordinary donor-only name and be
+gap-filled at the very address the witness just declined -- which is how a
+measured refusal turns into an adoption. `carry_donor_symbols` takes the
+refused names as *exclude* and withholds them by name; see its own docstring.
 """
 
 from __future__ import annotations
 
 import copy
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from pakunoda.core.isf_descriptors import SECTION_NAMES, descriptor_resolves
 from pakunoda.core.isf_flatten import flatten_isf_fields, member_offset
 from pakunoda.core.memory_dump import read_pointer_bits
 from pakunoda.core.translate import image_displaced_phys
@@ -62,7 +96,7 @@ from pakunoda.generators.isf_generator import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.memory_dump import MemoryDump
@@ -759,4 +793,597 @@ def carry_donor_pkmap_count(
     return (
         f"the donor states count {count} and was matched closely enough to "
         f"share this kernel's CONFIG_X86_PAE setting"
+    )
+
+
+# --- the donor's remaining symbols: carried under a build-identity proof -----
+
+
+#: Names this carry never touches, whatever the donor states. ``pkmap_count``
+#: is owned by `carry_donor_pkmap_count`, which refuses a donor that types it
+#: ``void`` -- and dwarf2json types it ``void`` on both i386 donors in the
+#: corpus. Carrying that entry here would put back, unguarded, the exact
+#: descriptor Volatility's 32-bit stacker raises on: ``automagic/linux.py:79-86``
+#: reads ``get_symbol("pkmap_count").type.count`` before any plugin runs. By
+#: name rather than by call order, so reordering the two steps cannot
+#: reintroduce the crash.
+CARRY_EXCLUDED_SYMBOLS: frozenset[str] = frozenset({PKMAP_COUNT_SYMBOL})
+
+#: The only keys an ISF symbol entry may carry. ``element_symbol`` in
+#: `vendor/isf_schema_6_2_0.json` sets ``additionalProperties: false`` over
+#: ``address``/``linkage_name``/``type``/``constant_data``, so one donor entry
+#: with an unmodelled key fails the *whole* document at
+#: `generators.isf_validator`. A whitelist rather than "everything except
+#: ``constant_data``": that blacklist is safe over `_adopt_confirmed`'s five
+#: hand-checked names and is not safe over tens of thousands of unaudited
+#: ones. ``constant_data`` is excluded by construction, which is also what
+#: keeps the donor kernel's banner bytes out of this dump's profile.
+#:
+#: A whitelist of *key names* is only half the schema, though: the same
+#: ``element_symbol`` definition constrains each key's *value*, so a donor that
+#: states ``"type": "void"`` or ``"linkage_name": 7`` fails the whole document
+#: just as surely as one that states an unmodelled key. `_carried_entry` checks
+#: both values it carries; ``address`` is already checked by `_usable_address`.
+_CARRIED_KEYS: tuple[str, ...] = ("address", "type", "linkage_name")
+
+#: How many names any one report line may spell before eliding, matching
+#: `generators.isf_validator._DANGLING_WARNING_LIMIT`. Both the warnings and
+#: the metadata record are read by a person, and 39,331 names is not a record.
+#:
+#: **Who owns the cap.** `CarriedSymbols` applies it at construction, so the
+#: value object never holds more than this many names and neither report
+#: boundary can leak the whole table by forgetting to slice. The untruncated
+#: population size travels *alongside* the sample, in the plain counts
+#: (`CarriedSymbols.carried` and its siblings), and `_elide` takes that total
+#: so its truncation marker is decided by how many names there were rather
+#: than by how many survived the first cut. Without the total the marker was
+#: unreachable from production: a run with 964 address conflicts printed ten
+#: names and no ellipsis, which reads as a complete list.
+_CARRY_NAME_LIMIT = 10
+
+#: Why a donor entry was rejected, grouped rather than named. A bulk carry
+#: looks at tens of thousands of entries -- 75,209 on the 4.19 i386 donor -- so
+#: a per-name refusal list would be a report nobody can read, and the two
+#: shapes below are the only ones the carry declines on.
+_REJECTED_NOT_A_MAPPING = "not a mapping"
+_REJECTED_NO_USABLE_ADDRESS = "no usable address"
+
+
+def _usable_address(value: Any) -> int | None:
+    """*value* as a donor link address, or ``None`` when it is not one.
+
+    ``bool`` is a subclass of ``int``, so a donor stating ``"address": true``
+    would otherwise link the symbol at 1. That exclusion is the whole content
+    of this function and the reason it has a name: the bulk carry below reads
+    donor addresses at two points, and two readers of donor addresses in one
+    module disagreeing about what an address is, is how one of them ends up
+    wrong. `_donor_addresses` and `carry_donor_pkmap_count` still spell the
+    same test inline over their own single entries; this is the spelling to
+    reach for when they are next touched.
+    """
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    return value
+
+
+def capped(names: Iterable[str], limit: int = _CARRY_NAME_LIMIT) -> list[str]:
+    """*names*, at most *limit* of them, as a list a JSON record can hold.
+
+    Public, and the only place the cap is applied to a *sequence*, because the
+    cap has to hold at both ends: at construction, where `CarriedSymbols` fills
+    its sample tuples, and again at the point `profile_selector` writes them
+    into ``PipelineResult.metadata``. A cap that lives only at construction is
+    one lost slice away from putting all 39,331 conflicting names in the JSON,
+    which is the report `_CARRY_NAME_LIMIT` exists to prevent.
+    """
+    return list(names)[:limit]
+
+
+def _elide(
+    names: tuple[str, ...],
+    total: int | None = None,
+    limit: int = _CARRY_NAME_LIMIT,
+) -> str:
+    """*names*, at most *limit* of them, with ``...`` when there were more.
+
+    Spelled once because the warning line, the log line and the metadata
+    record all need the same cap, and a second spelling is how one of them
+    ends up printing the whole donor table.
+
+    *total* is how many names the population held before `CarriedSymbols`
+    capped its sample, and it is what decides the truncation marker. Passing
+    only *names* -- which then stands for its own total -- was why the marker
+    could not be reached from production: every caller hands in a sample that
+    was already cut to *limit* at construction, so ``len(names) > limit`` was
+    false however large the population had been. See `_CARRY_NAME_LIMIT`.
+    """
+    if total is None:
+        total = len(names)
+    shown = ", ".join(capped(names, limit))
+    if total > limit:
+        shown += ", ..."
+    return shown or "none"
+
+
+@dataclass(frozen=True)
+class CarriedSymbols:
+    """What a bulk carry of the donor's remaining names did, in counts.
+
+    Frozen, and a return value rather than a ``refusals`` out-parameter, for
+    `Derivation`'s reason: an out-parameter makes "who may still add a
+    refusal" a question about call order rather than about the type.
+    `carry_donor_pkmap_count` still takes one; that part of it is not the
+    precedent being followed here.
+
+    Counts rather than names throughout, with capped samples. The population
+    is the donor's whole symbol table, and one line per name is 39,331 lines
+    on the measured i386 pairing.
+    """
+
+    #: How many donor-only names were written into the profile.
+    carried: int = 0
+    #: Up to `_CARRY_NAME_LIMIT` of them, so the record is checkable.
+    examples: tuple[str, ...] = ()
+    #: How many names the live kallsyms table had already answered, and which
+    #: were therefore left alone. A gap-fill's most common outcome, and worth
+    #: a number: it is the overlap between the two tables.
+    already_live: int = 0
+    #: Of those, how many the donor states at a *different* address. Counted
+    #: and never acted on: this is R128's unfixed remainder, the duplicate-name
+    #: tie-break, and it must not be folded into `carried`.
+    conflicts: int = 0
+    #: Up to `_CARRY_NAME_LIMIT` conflicting names, so the number is followable.
+    conflict_examples: tuple[str, ...] = ()
+    #: Rejection reason to how many donor entries hit it. Never per-name.
+    rejected: Mapping[str, int] = field(default_factory=dict)
+    #: How many carried entries kept their address and lost their ``type``,
+    #: because the donor typed them against something this profile does not
+    #: define. Counted apart from `rejected`: these are not rejections, the
+    #: symbol *is* carried -- only untyped. See `_carried_entry`.
+    types_withheld: int = 0
+    #: Up to `_CARRY_NAME_LIMIT` of them, so the number is checkable.
+    withheld_examples: tuple[str, ...] = ()
+    #: How many carried entries kept their address and lost their
+    #: ``linkage_name``, because the donor stated one that is not a string.
+    #: Counted apart from `types_withheld` because it is a different fault
+    #: with a different consequence -- a bad ``linkage_name`` costs nothing but
+    #: the name, while a bad ``type`` costs a plugin its field offsets -- and
+    #: one number covering both would hide which happened.
+    linkage_names_withheld: int = 0
+    #: The donor-only names this carry withheld because `derive_donor_data_symbols`
+    #: had *refused* them, in the donor table's own order. Named in full
+    #: rather than counted-and-sampled like every other population here: it is
+    #: bounded by whatever *exclude* the caller passes, and the one production
+    #: caller passes `DERIVABLE_DATA_SYMBOLS` minus what it adopted -- at most
+    #: five names -- while a measured refusal is exactly the thing an operator
+    #: has to be able to read by name. Empty is the ordinary outcome: either
+    #: every derivable name was proven, or the live table had answered it.
+    witness_refused: tuple[str, ...] = ()
+    #: The one line explaining why nothing was carried at all, or ``None``
+    #: when the gate opened -- and also ``None`` when the gate closed over a
+    #: donor that stated no symbol at all, because there is then nothing to
+    #: refuse and a refusal line would be noise on every best-effort run. The
+    #: two cases are still distinguishable in the record, which carries all
+    #: three parts of the gate -- the selection tier, the slide and whether the
+    #: live frame was corrected -- see `profile_selector._carry_donor_symbols`.
+    #: When it is set it names *which parts* failed, because "the donor was not
+    #: matched closely enough", "no displacement could be measured" and "the
+    #: live symbols are still in the runtime frame" are different findings with
+    #: different fixes.
+    refusal: str | None = None
+    #: The displacement that proved the carried addresses, echoed back so the
+    #: summary can name it.
+    slide: int | None = None
+
+    def summary(self) -> str:
+        """One line naming what was carried and on what displacement.
+
+        ``slide`` is spelled out rather than formatted straight into the
+        string, for `Derivation.summary`'s reason: ``f"{None:#x}"`` raises
+        `TypeError` at the point of *reporting* a result, and mypy cannot see
+        it because format specs inside an f-string are not type-checked. This
+        is a public value object, so a caller can construct one with no slide
+        and a non-zero ``carried``.
+        """
+        if self.refusal is not None:
+            return self.refusal
+        if not self.carried and not self.witness_refused:
+            return "no donor-only symbol remained to carry"
+        where = (
+            "an unmeasured displacement"
+            if self.slide is None
+            else f"slide {self.slide:#x}"
+        )
+        line = (
+            f"{self.carried} donor symbol(s) carried at their link addresses, "
+            f"the donor's build identity proven and the runtime displacement "
+            f"measured at {where}; {self.already_live} left to the live table"
+        )
+        if self.rejected:
+            line += "; rejected " + ", ".join(
+                f"{count} {reason}" for reason, count in sorted(self.rejected.items())
+            )
+        if self.types_withheld:
+            line += (
+                f"; {self.types_withheld} carried untyped, the donor's type "
+                f"naming something this profile does not define"
+            )
+        if self.linkage_names_withheld:
+            line += (
+                f"; {self.linkage_names_withheld} carried without the donor's "
+                f"linkage_name, which was not a string"
+            )
+        if self.witness_refused:
+            line += (
+                f"; {len(self.witness_refused)} withheld because an individual "
+                f"witness refused them: " + ", ".join(self.witness_refused)
+            )
+        return line
+
+    def conflict_summary(self) -> str | None:
+        """The line naming how many names the two tables answer differently.
+
+        ``None`` when there are none. Reported separately from `summary`
+        because it is not an outcome of this step: nothing was changed on
+        account of it, and folding it into the carried count would read as a
+        fix.
+        """
+        if not self.conflicts:
+            return None
+        return (
+            f"{self.conflicts} name(s) are stated at one address by the live "
+            f"kallsyms table and at another by the donor; the live answer "
+            f"stands and no address was changed (e.g. "
+            f"{_elide(self.conflict_examples, self.conflicts)})"
+        )
+
+
+def _resolvable_sections(isf_dict: dict[str, Any]) -> dict[str, Any] | None:
+    """The profile's type sections, or ``None`` when it declares none at all.
+
+    ``None`` means *unjudgeable*, not *empty*. `descriptor_resolves` against a
+    profile with no ``base_types``, no ``user_types`` and no ``enums`` would
+    reject every non-void descriptor in the donor's table -- 39,331 of them --
+    and strip the type off all of them at once. That is not the narrow
+    withholding `_carried_entry` is for; it is a mass type-strip nobody asked
+    for, and it can only arise from a caller that supplied a symbol block
+    without a profile around it. Every real caller passes a whole donor ISF.
+    """
+    sections = {name: isf_dict.get(name) or {} for name in SECTION_NAMES}
+    if not any(sections.values()):
+        return None
+    return sections
+
+
+def _carried_type_holds(
+    descriptor: Any, sections: Mapping[str, Any] | None
+) -> bool:
+    """Whether a donor's ``type`` value may be written into this profile.
+
+    Two questions, and the shape one comes first because the other cannot
+    answer it. ``descriptor_resolves`` walks `core.isf_descriptors`, whose
+    ``descriptor_targets`` returns ``()`` for any non-dict *by design*, so that
+    an ISF revision adding a descriptor kind degrades to "not checked" rather
+    than to a false finding. That is right for a reference walk and wrong as a
+    validity test: it answers ``True`` for ``"void"``, ``["void"]``, ``None``
+    and ``7`` alike, none of which ``element_symbol`` admits. The shape is
+    therefore tested here rather than there -- changing the walk would break
+    the forward compatibility the emitter and the validator both rely on.
+    `profile_selector._donor_stated_type` already spells the same
+    ``isinstance(..., dict)`` test over a single donor entry.
+
+    *sections* of ``None`` means the caller supplied no profile to judge
+    resolution against, so only the shape is judged -- see
+    `_resolvable_sections`.
+    """
+    if not isinstance(descriptor, dict):
+        return False
+    return sections is None or descriptor_resolves(descriptor, sections)
+
+
+def _carried_entry(
+    entry: Mapping[str, Any], sections: Mapping[str, Any] | None
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """One donor entry cut to the schema's keys, and which of them were cut.
+
+    A donor may type a symbol against a struct this profile does not define --
+    the concrete case is an ``init_pid_ns`` typed ``struct pid_namespace``
+    carried into a profile that has no ``pid_namespace``. Writing that
+    descriptor produces a dangling reference, and one such entry is worse than
+    an untyped one for two reasons. `generators.isf_validator._is_authored`
+    classifies a symbol as *ours* whenever its descriptor is byte-identical to
+    ``KNOWN_SYMBOL_TYPES[name]``, regardless of profile mode, so a carried
+    entry that happens to match the curated spelling is reported as an ERROR
+    with ``is_valid=False`` rather than as an inherited warning -- that
+    misattribution once produced 14 errors and ``is_valid=False`` on the CentOS
+    leg. And Volatility itself loads the dangling reference fine and raises
+    inside the plugin that reads it.
+
+    So the address is carried and the type is dropped, which is
+    `profile_selector._curated_type_for_donor`'s decision for the same reason:
+    "Void is the honest answer and Volatility tolerates it -- a plugin reading
+    the symbol gets an untyped address, which is what we actually know. A
+    dangling struct reference instead loads fine and raises inside the plugin."
+    The key is omitted rather than set to void because the ISF schema requires
+    only ``address``, and an absent type and a ``void`` one mean the same thing
+    to Volatility while the absent one cannot be mistaken for an assertion.
+
+    The second reason applies to a *malformed* descriptor too, and that is the
+    other half of what is dropped here. `_CARRIED_KEYS` whitelists three of the
+    four key names ``element_symbol`` admits -- ``constant_data`` is the fourth
+    and is excluded by construction -- but that definition constrains the
+    values as well: ``type`` must be a type descriptor object and ``linkage_name`` a
+    string. A donor stating ``"type": "void"`` or a non-string
+    ``linkage_name`` therefore fails the *whole* ISF document at
+    `generators.isf_validator`, not merely its own entry -- so both are
+    dropped, the address is kept, and each is counted under its own name.
+
+    *sections* of ``None`` means the caller supplied no profile to judge
+    *resolution* against, and nothing is withheld on those grounds -- see
+    `_resolvable_sections`. The shape checks still apply: a ``type`` that is
+    not an object is inadmissible whatever the profile declares.
+
+    Returns the cut entry and the keys that were cut, rather than one boolean
+    per key: the caller counts them separately and a second boolean is how a
+    third one comes to be squeezed into the first.
+    """
+    carried = {key: entry[key] for key in _CARRIED_KEYS if key in entry}
+    withheld: list[str] = []
+    if "linkage_name" in carried and not isinstance(carried["linkage_name"], str):
+        del carried["linkage_name"]
+        withheld.append("linkage_name")
+    if "type" in carried and not _carried_type_holds(carried["type"], sections):
+        del carried["type"]
+        withheld.append("type")
+    return carried, tuple(withheld)
+
+
+def carry_donor_symbols(
+    isf_dict: dict[str, Any],
+    donor_symbols: Mapping[str, Any],
+    *,
+    identity_certain: bool,
+    frame_corrected: bool,
+    slide: int | None,
+    exclude: frozenset[str] = frozenset(),
+) -> CarriedSymbols:
+    """Carry every remaining donor-stated symbol, once identity is proven.
+
+    This is the module docstring's argument taken to its end. That text states
+    that emitting exactly the live table's keys "is right while the runtime
+    displacement is unknown", and that "the premise changes once the
+    displacement is measured -- a donor's link VA plus a verified slide is a
+    *derived* address, not a stale one". Everything above proves five such
+    addresses one at a time, each against its own value-based witness. There
+    is no witness for the other 39,331, and there cannot be one for most of
+    them: a plain ``int`` global holds whatever the kernel last put in it.
+
+    So the proof this function requires is not per-symbol but per-*build*:
+    that the donor **is** the dump's kernel -- its banner string compares equal
+    to the dump's, after both are decoded and trimmed -- and that the
+    displacement between the two frames has been measured. Given both, every
+    donor-stated link address is as derived as the five -- they were all
+    emitted by the same linker run.
+
+    **Three gates, not two, and each declines for its own reason.**
+    *identity_certain* is the build-identity half above. *slide* is the
+    measured displacement. *frame_corrected* is the caller's statement that
+    the live kallsyms symbols already in *isf_dict* were **de-shifted into the
+    link frame**, which is what makes it safe to write link addresses into the
+    same block: ``core.deshift`` runs an identity de-shift when
+    ``arch.resolve_kimage`` declines, leaving the live half in the *runtime*
+    frame, and Volatility derives one shift from ``linux_banner`` and applies
+    it to every symbol it loads. Mixing the two frames therefore displaces one
+    half of the table by the slide -- silently, and after R128 the link-frame
+    half is the majority. `_carry_refusal` names whichever halves closed.
+
+    *exclude* is the set of names this carry must not gap-fill because
+    `derive_donor_data_symbols` **refused** them: it read the dump at the
+    derived address and the value the donor's own types predict was not there.
+    Without it those names come straight back as ordinary donor-only entries
+    and are written at the very address just refused -- measured, on the 4.19
+    i386 fixtures: ``init_task`` refused because ``comm`` read
+    ``kworker/0:1``, then carried at ``0xc1889380``; ``swapper_pg_dir``
+    refused because ``init_mm.pgd`` read ``0xdead0000``, then carried at
+    ``0xc1a0f000``, which is the address Volatility's 32-bit stacker takes as
+    the page directory base. Withheld **by name**, on
+    `CARRY_EXCLUDED_SYMBOLS`' principle: a refusal that can be undone by
+    reordering two call sites is not a refusal.
+
+    **Why `SELECTION_TIER_EXACT_BANNER` and not `FLAVOUR_CERTAIN_TIERS`.**
+    `carry_donor_pkmap_count` accepts the exact-*release* tier too, and is
+    right to: it carries a *count*, a layout fact, and Debian spells the only
+    build option that decides it -- ``CONFIG_X86_PAE`` -- into the release
+    token itself. Addresses are a higher bar. A Debian security respin keeps
+    the token ``4.19.0-12-686`` and relinks the image, so every address moves
+    while the token does not. The exact-banner tier is the only one that
+    compares the build string the linker actually produced. Do not DRY the two
+    gates together: they answer different questions.
+
+    **The address is the donor's link address, unchanged**, per `DerivedSymbol`
+    -- Volatility measures the slide itself and adds it, so a profile stating
+    runtime addresses would be relocated twice. *slide* is spent proving that
+    the donor's frame and the dump's frame are related at all, not on moving
+    anything.
+
+    **Gap-fill only.** A name the live kallsyms table answered keeps that
+    answer: a symbol read out of the running kernel beats one carried from a
+    profile. That rule also keeps the donor's duplicate names out of scope.
+    The 4.19 i386 donor's ``System.map`` has 964 duplicated names, and the
+    emitted profile already resolves one of them the wrong way --
+    ``event_function`` is emitted at the ``T`` function's address while the
+    donor states the ``D`` object's. Because that name *is* in the live table,
+    the gap-fill below skips it and cannot change the outcome either way. Such
+    disagreements are counted, so the defect has a number for the first time,
+    and nothing is done about them: choosing between two donor entries of one
+    name is tracked as roadmap R135 and is deliberately not decided here.
+
+    No name-pattern filtering: a dwarf2json profile states ``__kstrtab_*`` and
+    ``__ksymtab_*`` names too, and a skip list would be a second place the
+    truth can drift out of sync with the donor. The one exclusion is
+    `CARRY_EXCLUDED_SYMBOLS`, which is not a pattern and is not about
+    plausibility -- it is a name another carrier owns.
+
+    A carried entry keeps its address and may lose its ``type``: a donor may
+    name a struct this profile does not define, and `_carried_entry` has that
+    argument. Those are counted apart from the rejections, because the symbol
+    is carried either way.
+
+    **Precondition: *donor_symbols* must not be ``isf_dict["symbols"]``
+    itself.** This iterates the former while writing into the latter, so
+    passing one object as both raises ``RuntimeError: dictionary changed size
+    during iteration`` on the first carried name. The sole call site,
+    `profile_selector._install_dump_symbols`, captures a shallow copy of the
+    donor's entries before `_apply_live_kallsyms` replaces the block -- it has
+    to, for its own reason -- so the two are already distinct objects there.
+    A shallow copy is enough: nothing here mutates an entry, and the
+    descriptors are deliberately aliased.
+
+    Refuses in one line when any part of the gate is closed -- except over a
+    donor that states no symbol at all, where there is nothing to refuse and
+    saying so on every best-effort run is noise rather than a finding. That is
+    `profile_selector._derive_donor_data_symbols`' convention: silent when it
+    adopts nothing *and* has nothing to refuse.
+    """
+    if not identity_certain or not frame_corrected or slide is None:
+        return CarriedSymbols(
+            refusal=(
+                _carry_refusal(
+                    donor_symbols, identity_certain, frame_corrected, slide
+                )
+                if donor_symbols
+                else None
+            ),
+            # The measured part of the gate survives the refusal. Letting it
+            # default to ``None`` here would erase the very distinction
+            # `_carry_refusal` is written to preserve: a run that measured the
+            # displacement and failed only the identity part would record no
+            # slide, and read afterwards as if it had measured nothing.
+            slide=slide,
+        )
+
+    symbols = isf_dict.setdefault("symbols", {})
+    sections = _resolvable_sections(isf_dict)
+    carried: list[str] = []
+    conflicting: list[str] = []
+    withheld: list[str] = []
+    refused: list[str] = []
+    already_live = 0
+    linkage_withheld = 0
+    rejected: Counter[str] = Counter()
+    for name, entry in donor_symbols.items():
+        if name in CARRY_EXCLUDED_SYMBOLS:
+            continue
+        if name in symbols:
+            already_live += 1
+            if _states_another_address(symbols[name], entry):
+                conflicting.append(name)
+            continue
+        # *After* the live-table test rather than beside `CARRY_EXCLUDED_SYMBOLS`,
+        # and only for counting: `exclude` holds every derivable name the
+        # derivation did not adopt, and on a ``CONFIG_KALLSYMS_ALL=y`` kernel
+        # that is all five *because the live table already answered them*.
+        # Testing it first would report five refusals where there were none and
+        # take five off `already_live`. Both branches skip the name, so which
+        # one wins decides only what the report says, never what is written.
+        if name in exclude:
+            refused.append(name)
+            continue
+        if not isinstance(entry, dict):
+            rejected[_REJECTED_NOT_A_MAPPING] += 1
+            continue
+        if _usable_address(entry.get("address")) is None:
+            rejected[_REJECTED_NO_USABLE_ADDRESS] += 1
+            continue
+        # The descriptor is *aliased*, not deep-copied, exactly as
+        # `profile_selector._apply_live_kallsyms` aliases the donor's type on
+        # the same leg. `load_profile_isf` is uncached and parses a fresh dict
+        # per run, so there is no shared donor object to corrupt, and deep
+        # copying tens of thousands of descriptors would cost more than the
+        # rest of this step together. `carry_donor_pkmap_count` copies because
+        # its one descriptor is read back for ``.count``; these are not.
+        #
+        # An entry with no ``type`` at all is still carried, and so is a
+        # ``void``-typed one: the schema requires only ``address``, and a known
+        # address with an unknown type is what dwarf2json emits for most names
+        # and is strictly more than the nothing this leg emits today.
+        symbols[name], cut = _carried_entry(entry, sections)
+        carried.append(name)
+        if "type" in cut:
+            withheld.append(name)
+        if "linkage_name" in cut:
+            linkage_withheld += 1
+
+    report = CarriedSymbols(
+        carried=len(carried),
+        examples=tuple(capped(carried)),
+        already_live=already_live,
+        conflicts=len(conflicting),
+        conflict_examples=tuple(capped(conflicting)),
+        rejected=rejected,
+        types_withheld=len(withheld),
+        withheld_examples=tuple(capped(withheld)),
+        linkage_names_withheld=linkage_withheld,
+        witness_refused=tuple(refused),
+        slide=slide,
+    )
+    logger.info(
+        "Donor symbols carried: %s (e.g. %s)",
+        report.summary(),
+        _elide(report.examples, report.carried),
+    )
+    return report
+
+
+def _states_another_address(live: Any, donor: Any) -> bool:
+    """Whether the donor disagrees with the live table about one name's address.
+
+    Both entries have to state a usable address before they can disagree; a
+    malformed donor entry is not a conflict, it is a donor this leg exists to
+    survive.
+    """
+    if not isinstance(live, dict) or not isinstance(donor, dict):
+        return False
+    here = _usable_address(live.get("address"))
+    there = _usable_address(donor.get("address"))
+    if here is None or there is None:
+        return False
+    return here != there
+
+
+def _carry_refusal(
+    donor_symbols: Mapping[str, Any],
+    identity_certain: bool,
+    frame_corrected: bool,
+    slide: int | None,
+) -> str:
+    """The one line saying which parts of the gate closed, and what it cost.
+
+    Every closed part is named, rather than only the first: "the donor was not
+    matched closely enough", "no displacement could be measured" and "the live
+    symbols are in the other frame" are three different findings with three
+    different fixes, and an operator who repairs one only to meet the next has
+    been told a third of the truth three times.
+    """
+    missing = []
+    if not identity_certain:
+        missing.append(
+            "the donor's banner does not compare equal to the dump's, so it "
+            "is not proven to be this build and its addresses are another "
+            "image's"
+        )
+    if slide is None:
+        missing.append(
+            "no runtime displacement was measured, so no donor address could "
+            "be related to this dump's frame"
+        )
+    if not frame_corrected:
+        missing.append(
+            "the running kernel's own displacement was never measured, so the "
+            "live symbols are still in the runtime frame while the donor's are "
+            "in the link frame -- Volatility applies one shift to both, so "
+            "mixing them would displace half the table"
+        )
+    return f"{len(donor_symbols)} donor-stated symbol(s) not carried: " + "; ".join(
+        missing
     )

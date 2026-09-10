@@ -54,7 +54,11 @@ from pakunoda.core.vol3_contract import (
     resolve_symbol_type,
 )
 from pakunoda.donor_data_symbols import (
+    DERIVABLE_DATA_SYMBOLS,
+    Derivation,
+    capped,
     carry_donor_pkmap_count,
+    carry_donor_symbols,
     derive_donor_data_symbols,
 )
 from pakunoda.errors import NotAnISFError
@@ -544,8 +548,13 @@ def _select_by_score(
 #: ``PipelineResult.metadata`` key naming the tier that produced the donor.
 PROFILE_SELECTION_TIER_KEY = "profile_selection_tier"
 
-#: T0: the donor's banner is byte-identical to the dump's, so the donor is the
+#: T0: the donor's banner compares equal to the dump's, so the donor is the
 #: dump's own build. This is the only tier that compares banners at all.
+#:
+#: "Compares equal", not "is byte-identical": `_select_exact_banner` matches
+#: `normalise_banner` output, which decodes ASCII with ``errors="replace"`` and
+#: strips NULs and surrounding whitespace off both sides first. Two builds
+#: whose banners differ only in those respects are treated as one here.
 SELECTION_TIER_EXACT_BANNER = "exact_banner"
 
 #: T1: the release tokens agree, which one token can do for dozens of package
@@ -842,7 +851,7 @@ def _derive_donor_data_symbols(
     result: Any,
     isf_dict: dict[str, Any],
     donor_symbols: Mapping[str, Any],
-) -> None:
+) -> Derivation:
     """Adopt the donor's static data symbols that the dump itself confirms.
 
     Runs after `_apply_live_kallsyms`, which is why *donor_symbols* has to be
@@ -857,10 +866,13 @@ def _derive_donor_data_symbols(
 
     Silent when the derivation adopts nothing *and* has nothing to refuse,
     which is the ordinary case on a ``CONFIG_KALLSYMS_ALL=y`` kernel: the live
-    table already carried all five, so there was no gap to fill.
+    table already carried all five, so there was no gap to fill. Silent means
+    *publishes no metadata*; the `Derivation` is returned either way, because
+    `_carry_donor_symbols` gates on the displacement it measured and
+    re-deriving would run every witness read against the dump a second time.
     """
     if arch is None:
-        return
+        return Derivation()
     derivation = derive_donor_data_symbols(
         dump,
         arch,
@@ -872,7 +884,7 @@ def _derive_donor_data_symbols(
         measured_slide=measured_kaslr_shift(result.metadata),
     )
     if not derivation.adopted and not derivation.refusals:
-        return
+        return derivation
     result.metadata[DONOR_DATA_SYMBOLS_KEY] = {
         "slide": derivation.slide,
         "adopted": {
@@ -882,9 +894,16 @@ def _derive_donor_data_symbols(
         "refusals": list(derivation.refusals),
     }
     if derivation.slide is not None:
-        # The witnesses agreed with `measured_kaslr_shift` by construction --
-        # `_agreed_slide` refuses otherwise -- so a `setdefault` here cannot
-        # hide a conflict, it only avoids restating a slide already published.
+        # ``setdefault``, so a slide the run already adopted stands and this
+        # one only fills a gap. That is *not* the same as "a conflict is
+        # impossible": `_agreed_slide` cross-checks the witnesses against the
+        # *kallsyms de-shift's* reading alone, and `pipeline._publish_kaslr_slide`
+        # runs before this fallback and may already have published a vmcoreinfo
+        # ``KERNELOFFSET`` that no witness was ever compared against. A witness
+        # slide disagreeing with such a value is swallowed here rather than
+        # reported. Left as it stands deliberately -- whether that ought to be
+        # a gate is a pre-existing question tracked separately -- so do not
+        # "fix" it by overwriting the published value.
         result.metadata.setdefault(KASLR_SHIFT_KEY, derivation.slide)
     if derivation.adopted:
         result.warnings.append(
@@ -892,6 +911,7 @@ def _derive_donor_data_symbols(
         )
     for refusal in derivation.refusals:
         result.warnings.append(f"Donor data symbol refused: {refusal}")
+    return derivation
 
 
 #: The "we know nothing about this one" marker, which ``_apply_live_kallsyms``
@@ -1236,6 +1256,13 @@ def _apply_live_kallsyms(
     The emitted key set is exactly ``syms.keys()``, never the donor's: a
     donor-only name re-added here would carry the donor's stale address,
     which is exactly the defect this live-kallsyms replacement exists to fix.
+    That remains true of *this* function and is why the two live apart: a
+    later, separately gated step -- `_carry_donor_symbols`, which runs only
+    once the runtime displacement has been measured, the live table de-shifted
+    into the link frame, and the donor's build identity proven by a banner that
+    compares equal to the dump's -- may re-add donor-only names, because by
+    then their addresses are derived rather than stale. Nothing here knows any
+    of those facts, so nothing here may act on them.
     """
     if not syms:
         return
@@ -1279,7 +1306,7 @@ def _install_dump_symbols(
     """Give a donor profile the dump's own symbol block, in the working order.
 
     Both no-BTF fallbacks -- the version-matched one and the best-effort one --
-    need exactly this sequence, and the order between the four steps is
+    need exactly this sequence, and the order between the five steps is
     load-bearing rather than incidental, so it is stated once here instead of
     at each call site:
 
@@ -1290,7 +1317,17 @@ def _install_dump_symbols(
        addresses in place of the reference vmlinux's;
     3. the donor's static data symbols are derived *after* it, because that
        step is gap-fill and must not displace anything kallsyms answered;
-    4. the banner is stamped *last*, because `stamp_banner_constant_data`
+    4. the rest of the donor's table is carried next, gated on the donor
+       being proven to *be* this build, on the displacement step 3 measured,
+       and on the live table having been de-shifted into the link frame. It
+       runs after step 3 because step 3's `Derivation` is its input twice
+       over: for the displacement, and for the set of derivable names step 3
+       *refused*, which this step must withhold rather than gap-fill at the
+       address just declined. Its relation to `pkmap_count` is not an ordering
+       matter at all -- `CARRY_EXCLUDED_SYMBOLS` excludes that name
+       unconditionally, so the two could be swapped without reintroducing the
+       stacker crash, and the sequence below is only what reads most clearly;
+    5. the banner is stamped *last*, because `stamp_banner_constant_data`
        only writes ``constant_data`` into a ``linux_banner`` entry that
        already exists, and on a ``CONFIG_KALLSYMS_ALL=n`` kernel step 3 is
        what creates it.
@@ -1315,8 +1352,13 @@ def _install_dump_symbols(
         isf_dict, syms, result,
         scope=donor_scope(profile, arch.name if arch is not None else None),
     )
-    _derive_donor_data_symbols(dump, arch, result, isf_dict, donor_symbols)
+    derivation = _derive_donor_data_symbols(
+        dump, arch, result, isf_dict, donor_symbols
+    )
     _carry_donor_pkmap_count(result, isf_dict, donor_symbols, selection_tier)
+    _carry_donor_symbols(
+        result, isf_dict, donor_symbols, selection_tier, derivation
+    )
     if result.banner_bytes and "symbols" in isf_dict:
         stamp_banner_constant_data(isf_dict, result.banner_bytes)
 
@@ -1361,6 +1403,120 @@ def _carry_donor_pkmap_count(
         result.warnings.append(f"Donor pkmap_count carried: {evidence}")
     for refusal in refusals:
         result.warnings.append(f"Donor pkmap_count refused: {refusal}")
+
+
+#: ``PipelineResult.metadata`` key recording what became of the donor's
+#: *remaining* symbols -- everything `_derive_donor_data_symbols` did not
+#: individually witness. Present whether or not anything was carried, on
+#: `DONOR_PKMAP_COUNT_KEY`'s principle: "the donor stated 75,209 names and the
+#: match was too loose to trust them" is a finding an operator needs, and is
+#: indistinguishable after the run from "the donor stated none" unless it is
+#: written down.
+DONOR_CARRIED_SYMBOLS_KEY = "donor_carried_symbols"
+
+
+def _carry_donor_symbols(
+    result: Any,
+    isf_dict: dict[str, Any],
+    donor_symbols: Mapping[str, Any],
+    selection_tier: str,
+    derivation: Derivation,
+) -> None:
+    """Gap-fill the donor's remaining names, and file what was decided.
+
+    The identity part of the gate is `SELECTION_TIER_EXACT_BANNER` alone, and
+    deliberately **not** the `FLAVOUR_CERTAIN_TIERS` that its neighbour
+    `_carry_donor_pkmap_count` passes one line above. Side by side the two
+    read as one gate spelled twice; they are two gates, because a count is a
+    layout fact a release token settles and an address is not. The argument is
+    written out once, at `carry_donor_symbols`, which is what enforces it. Do
+    not DRY the two together on the strength of how they look here.
+
+    *derivation* is `_derive_donor_data_symbols`' whole result, passed in
+    rather than re-derived: re-deriving would run every self-referential
+    witness read against the dump a second time for numbers already in hand.
+    Two things are read off it. Its ``slide`` is the measured displacement,
+    one part of the gate. Its ``adopted`` set decides *exclude*: every
+    derivable name the derivation did not adopt is withheld from the bulk
+    carry, because a name it refused was refused against a value read out of
+    this dump, and carrying it a moment later at the same donor address turns
+    that measurement into an adoption. Names in the set difference that were
+    merely already answered by the live table cost nothing -- the carry skips
+    a live name anyway -- so the difference needs no finer distinction here.
+
+    **The third part of the gate is the live frame.** ``core.deshift`` de-shifts
+    the live kallsyms symbols into the link frame, but when
+    ``arch.resolve_kimage`` declines it runs that de-shift with a shift of
+    zero, an identity, and publishes no measurement. The live half is then
+    still in the *runtime* frame while every address this step carries is in
+    the *link* frame, and Volatility derives one shift from ``linux_banner``
+    and applies it to all of them -- so one half of the emitted table would be
+    displaced by the slide, silently. `measured_kaslr_shift` returning a value
+    is the evidence that a real de-shift ran. A witness slide of exactly zero
+    is the one case that needs none: a kernel at its link address needs no
+    correction, so the two frames already coincide.
+
+    Both the refusal and the adoption reach ``result.warnings``, on
+    `_derive_donor_data_symbols`' principle -- a profile whose key set was
+    widened on the strength of a build-identity claim has to say so to the
+    operator. At most three lines, never one per name: the population is the
+    donor's whole symbol table. Zero lines when there was nothing to say at
+    all -- a closed gate over a donor that stated no symbol, which is what the
+    best-effort call site hands in on every run.
+
+    The record is filed either way, and it carries all three parts of the gate
+    -- the selection tier, the slide and whether the live frame was corrected
+    -- so an absent ``refusal`` cannot be misread as an open gate on the silent
+    run above.
+    """
+    frame_corrected = (
+        measured_kaslr_shift(result.metadata) is not None
+        or derivation.slide == 0
+    )
+    carried = carry_donor_symbols(
+        isf_dict,
+        donor_symbols,
+        identity_certain=selection_tier == SELECTION_TIER_EXACT_BANNER,
+        frame_corrected=frame_corrected,
+        slide=derivation.slide,
+        exclude=frozenset(DERIVABLE_DATA_SYMBOLS) - frozenset(derivation.adopted),
+    )
+    # Every sample list is re-capped here, not merely copied. The cap that ran
+    # at construction is one lost slice away from writing all 39,331 names into
+    # the JSON, which is exactly the report `_CARRY_NAME_LIMIT` argues against;
+    # `capped` is the one spelling both ends share.
+    result.metadata[DONOR_CARRIED_SYMBOLS_KEY] = {
+        "carried": carried.carried,
+        "examples": capped(carried.examples),
+        "already_live": carried.already_live,
+        "address_conflicts": carried.conflicts,
+        "address_conflict_examples": capped(carried.conflict_examples),
+        "rejected": dict(carried.rejected),
+        "types_withheld": carried.types_withheld,
+        "types_withheld_examples": capped(carried.withheld_examples),
+        "linkage_names_withheld": carried.linkage_names_withheld,
+        # Not capped: the ``exclude`` passed above is `DERIVABLE_DATA_SYMBOLS`
+        # minus what was adopted, so this holds at most five names, and the
+        # point of the field is that they are readable rather than counted.
+        "witness_refused": list(carried.witness_refused),
+        "refusal": carried.refusal,
+        "selection_tier": selection_tier,
+        "frame_corrected": frame_corrected,
+        "slide": carried.slide,
+    }
+    if carried.refusal is not None:
+        result.warnings.append(f"Donor symbols refused: {carried.refusal}")
+    elif carried.carried or carried.witness_refused:
+        # ``witness_refused`` earns the line on its own: a run that carried
+        # nothing but withheld a name its witness refused has made a decision,
+        # and a silent decision is the fail-open this step exists to close.
+        result.warnings.append(f"Donor symbols carried: {carried.summary()}")
+    conflicts = carried.conflict_summary()
+    if conflicts is not None:
+        # Reported, never acted on: R128 carries donor-only names and leaves
+        # the duplicate-name tie-break to R135. Kept out of the carried count
+        # so the number cannot read as a fix.
+        result.warnings.append(f"Donor symbol addresses disagree: {conflicts}")
 
 
 def _inject_live_kallsyms(

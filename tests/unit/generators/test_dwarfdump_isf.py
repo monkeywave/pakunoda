@@ -46,17 +46,20 @@ from pakunoda.core.constants import (
 )
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.vol3_contract import (
+    NET_SYMBOLS_TYPE_CLASS_GATE,
     PLUGIN_CONTRACTS,
     VOL_ARM64_FORK,
     VOL_LEGACY_CHECKOUT,
     VOL_PIP,
     VOL_STOCK_DEVELOP,
     mandatory_type_class_names,
+    raising_type_class_names,
 )
 from pakunoda.errors import GenerationError
 from pakunoda.generators.dwarfdump_isf import (
     PLUGIN_ROOT_TYPES,
     REQUIRED_TYPE_CLASSES,
+    TOMBSTONED_IF_ABSENT,
     DwarfTypeTable,
     _Mode,
     _TypeTableBuilder,
@@ -101,6 +104,19 @@ FULL_DECIMAL = (
     / "module.dwarf"
 )
 FULL_HEX_ENV = "PAKUNODA_DWARF_419"
+
+#: The CentOS 7 3.10.0-1062 donor, on which both closure defects were
+#: measured.  Same fixed-path convention as `FULL_DECIMAL`; it is a 620-
+#: aggregate x86-64 donor rather than an i386 one, so only the closure
+#: properties are asserted against it, never the i386 layout table.
+FULL_CENTOS = (
+    pathlib.Path.home()
+    / "Downloads"
+    / "temp_extract_dir 2"
+    / "temp_extract_dir"
+    / "Centos7.3.10.1062"
+    / "module.dwarf"
+)
 
 #: The gate.  Thirteen values per build, verified against raw memory.
 MEASURED: dict[str, dict[str, Any]] = {
@@ -404,6 +420,122 @@ class TestSynthesisedTombstones:
         store = build_dwarfdump_type_store(_empty_profile(), I386)
         assert missing_required_types(store) == ()
         assert _tombstones(store) >= set(REQUIRED_TYPE_CLASSES)
+
+
+class TestTheSecondTypeClassGate:
+    """Defect 1: an absent root that Volatility binds mandatorily vanished.
+
+    ``NetSymbols.apply`` is a mandatory ``set_type_class`` gate that runs when
+    a network plugin *starts* rather than when the table loads, so its names
+    were never in `REQUIRED_TYPE_CLASSES` -- and `_TypeTableBuilder.build`
+    only tombstoned that set. Every other root absent from the donor was
+    emitted as no key at all, and Volatility then died binding a name that is
+    simply not in ``user_types``.
+    """
+
+    def test_the_tombstone_set_is_both_gates_and_not_a_copy_of_either(self) -> None:
+        assert raising_type_class_names() == TOMBSTONED_IF_ABSENT
+        assert TOMBSTONED_IF_ABSENT[: len(REQUIRED_TYPE_CLASSES)] == REQUIRED_TYPE_CLASSES
+        assert set(TOMBSTONED_IF_ABSENT) > set(REQUIRED_TYPE_CLASSES)
+
+    def test_an_absent_network_gate_type_gets_a_key_rather_than_nothing(self) -> None:
+        """The measured failure: ``ValueError: ... SymbolTable: inet6_ifaddr``.
+
+        Reported against Volatility 2.28.2 on the CentOS 7 3.10 donor, which
+        carries nine of ``NetSymbols.apply``'s ten names. The tenth was
+        declared an optional root, so no key was emitted, so `linux.sockstat`
+        raised on a profile that loads and lists processes correctly.
+        """
+        store = build_dwarfdump_type_store(_empty_profile(), I386)
+        for name in NET_SYMBOLS_TYPE_CLASS_GATE:
+            assert store.user_types[name] == {"kind": "struct", "size": 0, "fields": {}}
+
+    def test_absence_stays_absence_wherever_volatility_reads_it(self) -> None:
+        """The other half of the fix, and the reason it is not the whole root set.
+
+        Volatility reads ``has_type`` as a dispatch signal: ``kmsg.py:375``
+        picks the pre-5.10 printk path on ``not has_type("printk_ringbuffer")``,
+        ``kallsyms.py:1260`` returns early on ``not has_type("ftrace_ops")``,
+        ``check_idt.py:71`` gates the IDT walk on ``gate_desc``. A tombstone
+        there answers "this kernel has one" and sends the plugin into a branch
+        that dereferences an empty struct, which is a regression rather than a
+        fix -- so an absent root outside both gates still emits no key.
+        """
+        store = build_dwarfdump_type_store(_empty_profile(), I386)
+        for dispatched_on in (
+            "ftrace_ops",
+            "ftrace_mod_map",
+            "gate_desc",
+            "printk_ringbuffer",
+            "xarray",
+        ):
+            assert dispatched_on in PLUGIN_ROOT_TYPES, dispatched_on
+            assert dispatched_on not in store.user_types, dispatched_on
+
+    def test_the_second_gate_refuses_no_donor_the_first_one_accepts(self) -> None:
+        """Nothing became mandatory: `missing_required_types` is unmoved.
+
+        The alternative fix -- adding ``inet6_ifaddr`` to ``TYPE_CLASS_GATE``
+        -- would have made it flow into `mandatory_type_class_names`, and a
+        donor that converts today would start being refused. A tombstone
+        satisfies Volatility's name binding without claiming the type is
+        required.
+        """
+        assert "inet6_ifaddr" not in REQUIRED_TYPE_CLASSES
+        store = build_dwarfdump_type_store(_empty_profile(), I386)
+        del store.user_types["inet6_ifaddr"]
+        assert missing_required_types(store) == ()
+
+
+class TestTheOneHopClosure:
+    """Defect 2: the pointer bound tombstoned types the donor fully defines.
+
+    A size-0 entry is Volatility's spelling for "this kernel has no such
+    type". Emitting one for a struct the donor describes is a wrong answer
+    that looks right: ``has_type`` says yes and the first field access raises
+    ``AttributeError: StructType has no attribute: ...``.
+    """
+
+    def test_a_pointee_the_donor_describes_gets_its_real_layout(self) -> None:
+        store = build_dwarfdump_type_store(_one_hop_profile(), I386, roots=("holder",))
+        assert store.user_types["described"]["size"] == 8
+        assert set(store.user_types["described"]["fields"]) == {"x", "down"}
+
+    def test_a_pointee_the_donor_does_not_describe_stays_a_tombstone(self) -> None:
+        """``audit_context`` is the corpus case: opaque on every donor.
+
+        The promotion is conditioned on the donor really having a definition,
+        so an opaque pointee still gets the honest size-0 answer rather than
+        an invented layout.
+        """
+        store = build_dwarfdump_type_store(_one_hop_profile(), I386, roots=("holder",))
+        assert store.user_types["opaque"] == {"kind": "struct", "size": 0, "fields": {}}
+
+    def test_the_bound_is_moved_one_hop_and_not_removed(self) -> None:
+        """One pass over the root walk's tombstones, not a fixed point.
+
+        ``deeper`` is two pointer hops from the root, so it is reached only by
+        the promoted ``described`` and is not itself promoted. Iterating would
+        emit every aggregate the donor reaches, which is the "every type the
+        donor has" outcome this leg exists to avoid.
+        """
+        profile = _one_hop_profile()
+        assert profile.aggregate("deeper") is not None
+        store = build_dwarfdump_type_store(profile, I386, roots=("holder",))
+        assert store.user_types["deeper"] == {"kind": "struct", "size": 0, "fields": {}}
+
+    def test_the_closure_still_stops_far_short_of_the_donor(self) -> None:
+        """The promotion may not turn the root set into "every aggregate"."""
+        profile = load_dwarfdump(HEX_FIXTURE)
+        store = build_dwarfdump_type_store(profile, I386)
+        assert len(store.user_types) < 4 * len(PLUGIN_ROOT_TYPES) + len(profile.aggregates)
+
+    def test_no_promoted_definition_leaves_a_dangling_reference(self) -> None:
+        """A promoted struct reaches new pointees; each still needs a key."""
+        report = dangling_type_references(
+            build_dwarfdump_type_store(_one_hop_profile(), I386, roots=("holder",)).to_isf_dict()
+        )
+        assert report.authored == {} and report.inherited == {}
 
 
 # --- Schema and reference integrity ------------------------------------------
@@ -1174,6 +1306,40 @@ def _function_pointer_profile() -> DwarfProfile:
     )
 
 
+def _one_hop_profile() -> DwarfProfile:
+    """A root pointing at a described struct, an opaque one and a deeper one.
+
+    ``holder`` is the root. ``described`` is reached only through a pointer
+    and the donor defines it, so the one-hop promotion owes it a real layout.
+    ``opaque`` is a bare ``DW_AT_declaration`` -- the ``audit_context`` case
+    -- and must stay a tombstone. ``deeper`` sits behind ``described``, two
+    hops out, and must stay a tombstone too or the bound is gone rather than
+    moved.
+    """
+    return _profile_from(
+        "<0><0><DW_TAG_compile_unit> DW_AT_name<hop.c>\n"
+        "<1><10><DW_TAG_base_type> DW_AT_name<int> DW_AT_byte_size<4>"
+        " DW_AT_encoding<DW_ATE_signed>\n"
+        "<1><20><DW_TAG_structure_type> DW_AT_name<deeper> DW_AT_byte_size<4>\n"
+        "<2><24><DW_TAG_member> DW_AT_name<y> DW_AT_type<<10>>"
+        " DW_AT_data_member_location<DW_OP_plus_uconst 0>\n"
+        "<1><30><DW_TAG_pointer_type> DW_AT_byte_size<4> DW_AT_type<<20>>\n"
+        "<1><40><DW_TAG_structure_type> DW_AT_name<described> DW_AT_byte_size<8>\n"
+        "<2><44><DW_TAG_member> DW_AT_name<x> DW_AT_type<<10>>"
+        " DW_AT_data_member_location<DW_OP_plus_uconst 0>\n"
+        "<2><48><DW_TAG_member> DW_AT_name<down> DW_AT_type<<30>>"
+        " DW_AT_data_member_location<DW_OP_plus_uconst 4>\n"
+        "<1><50><DW_TAG_structure_type> DW_AT_name<opaque> DW_AT_declaration<yes>\n"
+        "<1><60><DW_TAG_pointer_type> DW_AT_byte_size<4> DW_AT_type<<40>>\n"
+        "<1><70><DW_TAG_pointer_type> DW_AT_byte_size<4> DW_AT_type<<50>>\n"
+        "<1><80><DW_TAG_structure_type> DW_AT_name<holder> DW_AT_byte_size<8>\n"
+        "<2><84><DW_TAG_member> DW_AT_name<p> DW_AT_type<<60>>"
+        " DW_AT_data_member_location<DW_OP_plus_uconst 0>\n"
+        "<2><88><DW_TAG_member> DW_AT_name<o> DW_AT_type<<70>>"
+        " DW_AT_data_member_location<DW_OP_plus_uconst 4>\n"
+    )
+
+
 def _same_name_struct_and_union_profile() -> DwarfProfile:
     """``struct clash`` and ``union clash``, which C permits to coexist."""
     return _profile_from(
@@ -1261,6 +1427,52 @@ def test_the_full_419_donor_emits_the_measured_profile() -> None:
     if not path.exists():
         pytest.skip(f"{path} not available")
     _assert_full_donor(load_dwarfdump(path), "debian_4_19_i686")
+
+
+@pytest.mark.skipif(
+    not FULL_CENTOS.exists(),
+    reason="CentOS 7 3.10.0-1062 donor not on this machine",
+)
+def test_the_centos_donor_carries_both_measured_closure_defects_fixed() -> None:
+    """Both defects, on the donor they were measured against.
+
+    620 aggregates, 36 of the 101 emission roots absent. Before the fix: 35 of
+    those 36 produced no ``user_types`` key at all -- ``inet6_ifaddr`` among
+    them, which is what `linux.sockstat` raised on -- and 113 aggregates the
+    donor defines with a non-zero size shipped as size-0 tombstones, ``struct
+    kernel_param`` (32 bytes, 5 members, reached only through ``module.kp``)
+    among them, which is what `linux.lsmod` raised on.
+
+    The numbers are asserted rather than the counts of what changed, because a
+    count would pass on a change that fixed a different type.
+    """
+    x86_64 = get_arch("x86_64")
+    profile = load_dwarfdump(FULL_CENTOS)
+    assert len(profile.aggregates) == 620
+    store = build_dwarfdump_type_store(profile, x86_64)
+
+    # Defect 1: absent, mandatorily bound, so it gets a key rather than nothing.
+    assert profile.aggregate("inet6_ifaddr") is None
+    assert store.user_types["inet6_ifaddr"] == {"kind": "struct", "size": 0, "fields": {}}
+
+    # Defect 1's bound: absent and *not* mandatorily bound, so still no key.
+    assert profile.aggregate("ftrace_ops") is None
+    assert "ftrace_ops" not in store.user_types
+
+    # Defect 2: defined by the donor, reached only through ``module.kp``.
+    donor_kernel_param = profile.aggregate("kernel_param")
+    assert donor_kernel_param is not None
+    assert donor_kernel_param.byte_size == 32
+    assert len(donor_kernel_param.members) == 5
+    assert "kernel_param" not in PLUGIN_ROOT_TYPES
+    assert store.user_types["kernel_param"]["size"] == 32
+    assert "name" in store.user_types["kernel_param"]["fields"]
+
+    assert missing_required_types(store) == ()
+    result = validate_isf(store.to_isf_dict(), check_schema=True)
+    assert result.errors == [] and result.is_valid
+    report = dangling_type_references(store.to_isf_dict())
+    assert report.authored == {} and report.inherited == {}
 
 
 def test_the_measured_table_is_the_parsers_measured_table() -> None:

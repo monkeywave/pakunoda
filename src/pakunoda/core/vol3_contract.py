@@ -2850,3 +2850,83 @@ def plugin_root_type_names(
             rest |= set(requirement.alternatives)
     rest -= set(mandatory)
     return mandatory + tuple(sorted(rest))
+
+
+#: The types a Volatility *plugin* binds with a mandatory ``set_type_class``
+#: after the kernel symbol table has already been constructed.
+#:
+#: `TYPE_CLASS_GATE` is the *load*-time gate: ``LinuxKernelIntermedSymbols``
+#: runs it once while the table is being built, and a name it cannot bind
+#: costs the whole profile.  ``symbols/linux/network.py``'s
+#: ``NetSymbols.apply`` is a second gate of exactly the same shape -- ten
+#: ``set_type_class`` calls with no ``optional_`` prefix, so the same
+#: ``intermed.py`` ``raise ValueError(f"Symbol type not in {self.name}
+#: SymbolTable: {name}")`` -- except that it runs when `linux.sockstat` or
+#: `linux.ip` *starts* (``sockstat.py:42`` and ``:614``) rather than at load.
+#: A profile missing one of the ten therefore loads, answers ``pslist``
+#: correctly, and raises the moment a network plugin is asked for.
+#:
+#: Measured on the CentOS 7 3.10.0-1062 donor: ``inet6_ifaddr`` is the one
+#: name of the ten that donor's ``module.dwarf`` does not carry, and
+#: ``linux.sockstat`` died with ``ValueError: Symbol type not in
+#: symbol_table_name1 SymbolTable: inet6_ifaddr`` against Volatility 2.28.2.
+#:
+#: Five of the ten -- ``net``, ``socket``, ``sock``, ``inet_sock`` and
+#: ``unix_sock`` -- are already in `TYPE_CLASS_GATE`.  They are listed anyway
+#: because this constant records what *that file* binds;
+#: `raising_type_class_names` is what de-duplicates.
+#:
+#: A literal rather than a derivation because there is nothing here to derive
+#: from.  `PLUGIN_CONTRACTS` models what a plugin *reads*, and
+#: ``NetSymbols.apply`` reads nothing: it tests name presence and raises.
+#: Modelling it as a contract of its own would put a second entry under the
+#: ``types_checked_by_name_only`` flag, which `generators.isf_validator` uses
+#: to word the load-time explanation, and would report a pseudo-plugin nobody
+#: can run.  The list is identical in all four checkouts in
+#: `SUPPORTED_VOL_BUILDS`; ``grep -n '[^_]set_type_class(' \
+#: framework/symbols/linux/network.py`` regenerates it.
+NET_SYMBOLS_TYPE_CLASS_GATE: tuple[str, ...] = (
+    "net",
+    "net_device",
+    "in_device",
+    "in_ifaddr",
+    "inet6_dev",
+    "inet6_ifaddr",
+    "socket",
+    "sock",
+    "inet_sock",
+    "unix_sock",
+)
+
+
+def raising_type_class_names(
+    builds: Sequence[VolBuild] = SUPPORTED_VOL_BUILDS,
+) -> tuple[str, ...]:
+    """Every type name whose absence makes Volatility *raise* rather than skip.
+
+    The union of `mandatory_type_class_names` -- the load-time gate -- and
+    `NET_SYMBOLS_TYPE_CLASS_GATE`, the plugin-applied one, in that order so
+    the load gate stays a prefix.
+
+    This is the set an emitter owes a *key* for, and it is deliberately much
+    narrower than `plugin_root_type_names`.  Volatility reads
+    ``has_type(...)`` as a dispatch signal in at least a dozen places --
+    ``kmsg.py:375`` picks the pre-5.10 printk path on
+    ``not has_type("printk_ringbuffer")``, ``kallsyms.py:1209`` and ``:1260``
+    gate the ftrace walks on ``ftrace_mod_map``/``ftrace_mod_func`` and
+    ``ftrace_ops``, ``check_idt.py:71`` on ``gate_desc``/``gate_struct``/
+    ``idt_desc`` -- so a size-0 tombstone for a type the kernel genuinely
+    lacks is not free: it answers "yes, this kernel has one" and sends the
+    plugin down a branch that then dereferences an empty struct.  Absence is
+    information wherever Volatility asks the question that way, and the only
+    names worth spending it on are the ones where absence is not a question
+    at all but a ``ValueError``.
+
+    Args:
+        builds: Threaded through to `mandatory_type_class_names`;
+            ``NetSymbols.apply`` binds the same ten names in every checkout
+            measured, so it does not vary with the build.
+    """
+    mandatory = mandatory_type_class_names(builds)
+    already = set(mandatory)
+    return mandatory + tuple(n for n in NET_SYMBOLS_TYPE_CLASS_GATE if n not in already)
