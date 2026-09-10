@@ -8,8 +8,10 @@ the suite kept re-deriving: the minimal ISF skeleton (:func:`isf`,
 thin local wrapper in the test module when a suite needs its own defaults.
 
 It also holds the measured ARM64 address landmarks several suites pin
-independently, and :func:`image_va_floor`, the guarded way to ask an
-``ArchDefinition`` for its kernel-image floor.
+independently, :func:`image_va_floor`, the guarded way to ask an
+``ArchDefinition`` for its kernel-image floor, and
+:func:`emitted_non_exempt_addresses`, the one statement of the frame-homogeneity
+check the unit and integration suites both assert.
 """
 
 from __future__ import annotations
@@ -31,9 +33,10 @@ from pakunoda.core.constants import LIME_HEADER_SIZE, LIME_MAGIC
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.type_store import TypeStore
+from pakunoda.donor_data_symbols import FRAME_EXEMPT_SYMBOLS
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
     from pathlib import Path
 
     from pakunoda.arch.base import ArchDefinition
@@ -115,6 +118,35 @@ def isf_file(
         stamp = mtime.timestamp() if isinstance(mtime, datetime) else float(mtime)
         os.utime(path, (stamp, stamp))
     return path
+
+
+# ---------------------------------------------------------------------------
+# Emitted-symbol frame checks
+# ---------------------------------------------------------------------------
+
+
+def emitted_non_exempt_addresses(symbols: Mapping[str, Any]) -> set[int]:
+    """Every address in an emitted ISF symbol table that is not frame-exempt.
+
+    This is *the* statement of the frame-homogeneity check: a profile may hold
+    addresses in exactly one frame, and the only names allowed to sit outside
+    that rule are the ones `donor_data_symbols.FRAME_EXEMPT_SYMBOLS` names --
+    symbols Volatility reads a declared property of and never dereferences.
+
+    `FRAME_EXEMPT_SYMBOLS` is public precisely so that the unit suite and the
+    real-dump integration suite share one exemption list, and this helper is
+    public for the same reason one level up. A second copy of these four lines
+    is how the two suites come to disagree about which names are exempt, and a
+    disagreement there reads as a passing test rather than as a conflict.
+
+    Entries with no ``address`` key are skipped: a symbol table may carry
+    type-only entries, and those state no frame at all.
+    """
+    return {
+        entry["address"]
+        for name, entry in symbols.items()
+        if name not in FRAME_EXEMPT_SYMBOLS and "address" in entry
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -49,6 +49,16 @@ LINK_FRAME_WARNING = (
     "of 0 is an assumption, not a measurement"
 )
 
+#: The two frames a symbol address can be expressed in. `FRAME_LINK` is the
+#: frame the linker emitted and the frame every donor profile and every
+#: Volatility ISF is written in; `FRAME_RUNTIME` is the frame a running kernel
+#: actually loaded at, which differs from the link frame by the KASLR slide.
+#: Spelled as constants because the comparison is written in three places and a
+#: typo in a string literal fails open -- an `== "linkk"` test is simply never
+#: true, and the caller then reads "not corrected" for a table that was.
+FRAME_LINK = "link"
+FRAME_RUNTIME = "runtime"
+
 #: Where `apply_report` publishes the width the winning link base implied, and
 #: where `inferred_va_bits` reads it back. Named rather than spelled twice
 #: because the two ends must agree and nothing else would notice if they stopped
@@ -76,6 +86,44 @@ KALLSYMS_VA_BITS_KEY = "kallsyms_va_bits"
 #: ``None`` is "nothing measured a slide". Only the first licenses arithmetic
 #: on a donor's link addresses.
 KALLSYMS_KASLR_SHIFT_KEY = "kallsyms_kaslr_shift"
+
+#: Which frame the run's *live kallsyms symbols* ended up in, published as
+#: operator-facing forensic metadata: a person reading a run's record can see
+#: whether the live half was corrected without reconstructing it from a slide.
+#:
+#: **A rendering, not an input.** No production code reads this key back, and
+#: none may start: both consumers call ``live_symbol_frame(result.metadata)``,
+#: which derives the answer from `KALLSYMS_KASLR_SHIFT_KEY`. Reading the key
+#: instead would make hand-built metadata carrying only the slide key report
+#: *absent* where `live_symbol_frame` reports `FRAME_LINK`, and the donor gate
+#: would then over-refuse a run whose live half was in fact corrected.
+#:
+#: `FRAME_LINK` means the de-shift ran and `arch.resolve_kimage` answered, so
+#: `deshift_and_report` subtracted a real measurement and the table now holds
+#: link addresses. `FRAME_RUNTIME` means the de-shift ran and `resolve_kimage`
+#: declined, so `arch.deshift_symbols(symbols, 0)` was an *identity* and the
+#: table still holds the addresses the kernel was running at -- which is the
+#: 2.6.26 `victoria-v8` case, where only `_stext` is published and no candidate
+#: base explains it at 2 MiB alignment.
+#:
+#: **Absent is a third state and is not `FRAME_RUNTIME`.** It means no de-shift
+#: ran at all on this run, so there are no live symbols to be in any frame --
+#: not that there are live symbols sitting in the runtime frame. A consumer
+#: that collapses the two answers "the table is mixed" for a run whose table is
+#: entirely the donor's.
+#:
+#: **Naming trap.** `apply_report` publishes `kallsyms_base_frame` ten lines
+#: away, and it carries the same ``"link"``/``"runtime"``/``"unknown"``
+#: vocabulary for a *different* question: whether the kallsyms `relative_base`
+#: word was read out of the running kernel or inferred from a link-time
+#: constant because the stored value was 0 (see
+#: `scanners/kallsyms_scanner.py:2472` and `:2605`). That is a fact about where
+#: one word came from; this is a fact about what the whole symbol table now
+#: holds, and the two disagree routinely -- a `base_frame` of ``"runtime"`` is
+#: exactly the input a successful de-shift turns into a live frame of
+#: ``"link"``. Do not read one for the other, and do not shorten this name to
+#: anything a reader could mistake for the other.
+LIVE_SYMBOL_FRAME_KEY = "kallsyms_live_symbol_frame"
 
 #: Where the run publishes the KASLR slide it finally *adopted*, whichever
 #: source measured it: the kallsyms de-shift, an accepted vmcoreinfo note's
@@ -144,10 +192,17 @@ def base_provenance(
     correctly does nothing -- but the KASLR shift then reads as zero for a kernel
     that may well have been randomised, and that number must not be presented as
     a measurement.
+
+    The ``"link"`` token is `FRAME_LINK`, shared so that one spelling serves
+    both, but the *question* is not shared: this reports where one
+    `relative_base` word came from, while `LIVE_SYMBOL_FRAME_KEY` reports what
+    the whole de-shifted table now holds. See that key's naming-trap note.
     """
     frame = str(metadata.get("base_frame", "unknown"))
     strategy = str(metadata.get("base_strategy", "unknown"))
-    warnings = (LINK_FRAME_WARNING,) if frame == "link" and kaslr_shift == 0 else ()
+    warnings = (
+        (LINK_FRAME_WARNING,) if frame == FRAME_LINK and kaslr_shift == 0 else ()
+    )
     return frame, strategy, warnings
 
 
@@ -267,6 +322,110 @@ def measured_kaslr_shift(metadata: Mapping[str, Any]) -> int | None:
     return _published_int(metadata, KALLSYMS_KASLR_SHIFT_KEY)
 
 
+def live_symbol_frame(metadata: Mapping[str, Any]) -> str | None:
+    """Which frame this run's live kallsyms symbols are in, or None.
+
+    `FRAME_LINK` when the de-shift measured a slide -- including a measured
+    zero, which is a de-shift that ran and found the kernel at its link address
+    -- and `FRAME_RUNTIME` when it ran and `arch.resolve_kimage` declined,
+    leaving `arch.deshift_symbols(symbols, 0)` to do nothing. ``None`` when no
+    de-shift ran; see `LIVE_SYMBOL_FRAME_KEY` for why that third state must not
+    be folded into `FRAME_RUNTIME`.
+
+    **Derived from `KALLSYMS_KASLR_SHIFT_KEY`, never stored independently.** A
+    separately written key would be a second source of truth for one fact, and
+    the two would drift the moment metadata reached a consumer without passing
+    through `apply_report` -- which is not hypothetical: the suite hand-builds
+    result objects whose metadata is either ``{}`` or holds
+    `KALLSYMS_KASLR_SHIFT_KEY` alone, in
+    ``tests/unit/test_donor_data_symbols.py``'s
+    ``TestCarryingTheDonorsSymbolsIsWiredIn._result`` and
+    ``TestTheCarryIsWiredIntoTheInstallStep._result``. Named rather than cited
+    by line, because a line number in that file moves the moment a case is
+    inserted above it. Deriving keeps
+    ``live_symbol_frame(md) == FRAME_LINK`` exactly equivalent to
+    ``measured_kaslr_shift(md) is not None`` for *all* metadata rather than
+    only for the metadata `apply_report` happened to produce, so a caller may
+    switch from one to the other without changing behaviour anywhere.
+    """
+    if KALLSYMS_KASLR_SHIFT_KEY not in metadata:
+        return None
+    return FRAME_LINK if measured_kaslr_shift(metadata) is not None else FRAME_RUNTIME
+
+
+def donor_link_addresses_are_safe(frame: str | None, slide: int | None) -> bool:
+    """Whether a donor's link-frame addresses may join this run's symbol table.
+
+    Donor addresses are link addresses by construction -- dwarf2json reads them
+    out of an unrelocated vmlinux. Volatility derives **one** displacement and
+    applies it to every symbol it loads, so a table holding both frames has one
+    half displaced twice and the other half once.
+
+    That displacement is **not** read from ``linux_banner``.
+    ``automagic/linux.py``'s ``find_aslr`` subtracts the ISF's own
+    ``init_files`` address from ``init_task.files`` read out of the dump, and
+    installs the difference once as the layer's ``kernel_virtual_offset``; it
+    derives a second, physical shift as the scanned ``init_task`` minus the
+    ISF's ``init_task`` address. The ARM64 fork computes the same pair and
+    hands ``swapper_pg_dir`` plus that shift to TTBR1. ``linux_banner`` is what
+    the stacker *matches* a profile on, and what the ARM64 fork re-reads to
+    check its translation -- not where the number comes from. The correction
+    sharpens this gate rather than softening it: three of the five names it
+    protects (``init_task``, ``init_files``, ``swapper_pg_dir``) are the very
+    inputs the displacement is computed from, so a wrong-frame address there
+    mislocates the whole layer rather than one symbol.
+
+    Nothing reports that; the profile loads, `pslist` runs, and the rows are
+    wrong. On ``debian32-memdump3.raw`` the mixed half would be off by the
+    measured ``0x4000000``.
+
+    So the gate wants evidence that the live half really was corrected, and a
+    measured displacement is that evidence: `FRAME_LINK` says
+    `arch.resolve_kimage` answered and the subtraction happened. A slide of
+    exactly zero is the one case needing no evidence at all, because the two
+    frames coincide -- ``victoria-v8`` runs at its link address, so the identity
+    de-shift left its symbols exactly where the donor's already are. A ``None``
+    slide is never safe: no displacement was measured, so nothing establishes
+    what the donor's addresses would have to be corrected by.
+
+    An **absent** frame (``None``) is refused here alongside `FRAME_RUNTIME`,
+    and that is a deliberate over-refusal rather than the sharp rule: a run with
+    no live symbols has no runtime half to mix, so a widened gate would be
+    sound. This preserves today's behaviour exactly -- `profile_selector`
+    open-coded ``measured_kaslr_shift(...) is not None or slide == 0``, which
+    answers False for absent metadata too -- and widening it is opened
+    separately on the roadmap. Do not quietly widen it here.
+
+    Takes a frame string rather than a metadata mapping on purpose.
+    `donor_data_symbols` is handed a dump, an arch, an ISF dict and two numbers,
+    and must not start accepting pipeline metadata to answer this;
+    `live_symbol_frame` is the half that reads metadata, and this is the half
+    that decides.
+    """
+    return slide is not None and live_frame_corrected(frame, slide)
+
+
+def live_frame_corrected(frame: str | None, slide: int | None) -> bool:
+    """Whether the live symbols sit in the same frame as a donor's addresses.
+
+    The frame half of `donor_link_addresses_are_safe`, named apart from it
+    because the two answer different questions and one caller needs each. This
+    one asks only "are the two halves in one frame", which `FRAME_LINK` answers
+    directly and a *slide of exactly zero* answers by coincidence -- an
+    unrelocated kernel's runtime frame **is** its link frame.
+
+    `_carry_donor_symbols` needs this one rather than the fuller predicate, and
+    the distinction is not cosmetic. It reports its refusal one closed gate part
+    at a time (`donor_data_symbols._carry_refusal`), and an absent slide is
+    already a part of its own there. Folding ``slide is not None`` into the
+    frame answer would make a run whose de-shift measured a slide but whose
+    donor witnesses did not print "the running kernel's own displacement was
+    never measured" -- false, and precisely the third-of-the-truth failure that
+    refusal exists to avoid.
+    """
+    return frame == FRAME_LINK or slide == 0
+
+
 def adopted_kaslr_shift(metadata: Mapping[str, Any]) -> int | None:
     """The slide the run adopted, read back out of its metadata.
 
@@ -367,6 +526,12 @@ def apply_report(
     sink.metadata[KALLSYMS_KASLR_SHIFT_KEY] = (
         None if report.kimage_vaddr is None else report.kaslr_shift
     )
+    # Ordering is load-bearing: this reads the key written on the line above,
+    # so what lands here is a *rendering* of an already-published fact rather
+    # than a second source of truth for it. Hoisting this call above that write
+    # would publish the frame of the previous run's metadata, or of no run at
+    # all -- see `live_symbol_frame` on why the value is derived and not stored.
+    sink.metadata[LIVE_SYMBOL_FRAME_KEY] = live_symbol_frame(sink.metadata)
     sink.warnings.extend(report.warnings)
 
     if report_anomalies:

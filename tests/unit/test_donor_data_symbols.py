@@ -29,14 +29,21 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from pakunoda.arch.x86_32 import X86_32Arch
-from pakunoda.core.deshift import KALLSYMS_KASLR_SHIFT_KEY
+from pakunoda.core.deshift import (
+    FRAME_LINK,
+    FRAME_RUNTIME,
+    KALLSYMS_KASLR_SHIFT_KEY,
+)
 from pakunoda.donor_data_symbols import (
     _CARRY_NAME_LIMIT,
     DERIVABLE_DATA_SYMBOLS,
+    FRAME_EXEMPT_SYMBOLS,
     CarriedSymbols,
     Derivation,
     SelfReference,
+    _derivable_gaps,
     _elide,
+    _frame_refusal,
     capped,
     carry_donor_pkmap_count,
     carry_donor_symbols,
@@ -260,8 +267,20 @@ def _derive(
     measured_slide: int | None = None,
     banner_phys: int | None = BANNER_PHYS,
     banner_bytes: bytes | None = BANNER,
+    live_frame: str | None = FRAME_LINK,
 ) -> tuple[Any, dict[str, Any]]:
-    """Run the derivation over a donor ISF and return `(derivation, symbols)`."""
+    """Run the derivation over a donor ISF and return `(derivation, symbols)`.
+
+    *live_frame* defaults to `FRAME_LINK` because that is what
+    ``debian32-memdump3.raw`` -- the image every constant here is measured
+    from -- actually produces: `X86_32Arch.resolve_kimage` reads its
+    ``0x4000000`` and `core.deshift` subtracts it, so the live half of the
+    table is already in the link frame the donor's addresses are in.
+    `derive_donor_data_symbols` itself defaults to ``None`` and refuses,
+    deliberately, so that a forgetful *caller* declines rather than adopts; a
+    fixture inheriting that default would instead point every adoption test
+    below at the refusal path.
+    """
     isf: dict[str, Any] = {
         "user_types": _donor_types(),
         "symbols": {} if symbols is None else symbols,
@@ -275,6 +294,7 @@ def _derive(
         banner_bytes=banner_bytes,
         max_phys=1 << 32,
         measured_slide=measured_slide,
+        live_frame=live_frame,
     )
     return derivation, isf["symbols"]
 
@@ -497,30 +517,56 @@ class TestProfileSelectorWiring:
 
         return _R()
 
-    def _run(self, dump: _StubDump, result: Any) -> dict[str, Any]:
+    @classmethod
+    def _deshifted_result(cls, **metadata: Any) -> Any:
+        """A run whose kallsyms de-shift measured this image's slide.
+
+        The wrapper reads the live symbols' frame off exactly this key, and
+        `derive_donor_data_symbols` refuses to write a donor's link addresses
+        beside live runtime-frame ones. ``debian32-memdump3.raw`` publishes
+        ``0x4000000`` here, so a test about the wrapper's *filing* job has to
+        say so; a bare ``_result()`` describes a run where no de-shift happened
+        at all, which is the refusal case and is covered on its own below.
+        """
+        return cls._result(**{KALLSYMS_KASLR_SHIFT_KEY: SLIDE_419, **metadata})
+
+    def _run(
+        self,
+        dump: _StubDump,
+        result: Any,
+        symbols: dict[str, Any] | None = None,
+        donor: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         import pakunoda.profile_selector as ps
 
-        isf: dict[str, Any] = {"user_types": _donor_types(), "symbols": {}}
+        isf: dict[str, Any] = {
+            "user_types": _donor_types(),
+            "symbols": {} if symbols is None else symbols,
+        }
         # `_banner_phys` requires a matching banner scan result; the anchor
         # itself is what these tests are about, so it is supplied directly.
         monkey = ps._banner_phys
         ps._banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
         try:
             ps._derive_donor_data_symbols(
-                dump, X86_32Arch(), result, isf, _donor_symbols()
+                dump,
+                X86_32Arch(),
+                result,
+                isf,
+                _donor_symbols() if donor is None else donor,
             )
         finally:
             ps._banner_phys = monkey  # type: ignore[assignment]
         return isf["symbols"]
 
     def test_the_adopted_symbols_reach_the_isf(self) -> None:
-        symbols = self._run(_dump(), self._result())
+        symbols = self._run(_dump(), self._deshifted_result())
         assert sorted(symbols) == sorted(DERIVABLE_DATA_SYMBOLS)
 
     def test_the_outcome_is_recorded_in_metadata(self) -> None:
         from pakunoda.profile_selector import DONOR_DATA_SYMBOLS_KEY
 
-        result = self._result()
+        result = self._deshifted_result()
         self._run(_dump(), result)
         record = result.metadata[DONOR_DATA_SYMBOLS_KEY]
         assert record["slide"] == SLIDE_419
@@ -530,14 +576,14 @@ class TestProfileSelectorWiring:
     def test_the_measured_slide_becomes_the_runs_slide(self) -> None:
         from pakunoda.core.deshift import KASLR_SHIFT_KEY
 
-        result = self._result()
+        result = self._deshifted_result()
         self._run(_dump(), result)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
     def test_an_already_published_slide_is_not_overwritten(self) -> None:
         from pakunoda.core.deshift import KASLR_SHIFT_KEY
 
-        result = self._result(**{KASLR_SHIFT_KEY: SLIDE_419})
+        result = self._deshifted_result(**{KASLR_SHIFT_KEY: SLIDE_419})
         self._run(_dump(), result)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
@@ -556,7 +602,7 @@ class TestProfileSelectorWiring:
         assert any("Donor data symbol refused" in w for w in result.warnings)
 
     def test_an_adoption_becomes_a_run_warning(self) -> None:
-        result = self._result()
+        result = self._deshifted_result()
         self._run(_dump(), result)
         assert any("Donor data symbols adopted" in w for w in result.warnings)
 
@@ -2699,3 +2745,458 @@ class TestTheLiveFrameMustBeCorrectedFirst:
         assert "no runtime displacement was measured" in report.refusal
         assert "runtime frame" in report.refusal
         assert report.refusal.count(";") == 2
+
+
+class TestTheDerivationRefusesTheSameFrameMix:
+    """The producer half of the hazard `TestTheLiveFrameMustBeCorrectedFirst`
+    documents for the bulk carry.
+
+    `carry_donor_symbols` has gated on the live frame since R128;
+    `derive_donor_data_symbols` did not, and it writes the five names
+    Volatility's `LinuxStacker` actually reads. ``automagic/linux.py:173-184``
+    derives ``aslr_shift`` from ``init_task.files`` minus the ISF's
+    ``init_files`` and ``kaslr_shift`` from the scanned physical ``init_task``
+    minus the ISF's ``init_task``, installs the result once as
+    ``kernel_virtual_offset``, and adds it to every symbol. So five link
+    addresses landing beside runtime-frame live symbols do not make Volatility
+    fail: it derives one coherent shift from those five and displaces every
+    live symbol a second time, reporting the wrong addresses successfully.
+
+    The fixtures are `TestTheLiveFrameMustBeCorrectedFirst`' neighbours --
+    `_dump`, `_derive` and `_donor_symbols` -- because the two gates answer one
+    question about one table and a second set of numbers is how they drift.
+    """
+
+    def test_an_unmeasured_live_frame_withholds_all_five(self) -> None:
+        """No de-shift ran, so nothing establishes what the donor's link
+        addresses would have to be corrected by."""
+        derivation, symbols = _derive(_dump(), live_frame=None)
+
+        assert derivation.adopted == {}
+        assert symbols == {}
+
+    def test_the_isf_is_untouched_rather_than_written_and_rolled_back(
+        self,
+    ) -> None:
+        """Sited between `_measure_slide` and `_adopt_confirmed`, so the
+        refusal happens before the first write rather than after it. Compared
+        against a copy taken before the call, which is what proves it."""
+        isf: dict[str, Any] = {"user_types": _donor_types(), "symbols": {}}
+        before = dict(isf["symbols"])
+
+        derive_donor_data_symbols(
+            _dump(),  # type: ignore[arg-type]
+            X86_32Arch(),
+            isf,
+            _donor_symbols(),
+            banner_phys=BANNER_PHYS,
+            banner_bytes=BANNER,
+            max_phys=1 << 32,
+            live_frame=None,
+        )
+
+        assert isf["symbols"] == before
+
+    def test_the_measured_displacement_survives_the_refusal(self) -> None:
+        """``slide=None`` here would make `carry_donor_symbols` short-circuit
+        and `_carry_refusal` report "no runtime displacement was measured",
+        which the witnesses just disproved. `CarriedSymbols` set the
+        precedent."""
+        derivation, _ = _derive(_dump(), live_frame=None)
+
+        assert derivation.slide == SLIDE_419
+
+    def test_the_refusal_names_the_displacement_and_the_withheld_names(
+        self,
+    ) -> None:
+        derivation, _ = _derive(_dump(), live_frame=None)
+
+        (refusal,) = [r for r in derivation.refusals if "not derived" in r]
+        assert f"{SLIDE_419:#x}" in refusal
+        for name in DERIVABLE_DATA_SYMBOLS:
+            assert name in refusal
+        assert "not spent" in refusal
+
+    def test_a_zero_slide_in_the_runtime_frame_still_adopts(self) -> None:
+        """The ``victoria-v8`` shape: `resolve_kimage` reads no base out of its
+        2.6.26 ``_stext``, so the de-shift is an identity and the live symbols
+        stay in the runtime frame -- but the kernel runs at its link address,
+        so the two frames coincide and there is nothing to mix."""
+        derivation, symbols = _derive(
+            _dump(slide=0), live_frame=FRAME_RUNTIME
+        )
+
+        assert derivation.slide == 0
+        assert set(derivation.adopted) == set(DERIVABLE_DATA_SYMBOLS)
+        assert sorted(symbols) == sorted(DERIVABLE_DATA_SYMBOLS)
+
+    def test_a_corrected_live_frame_adopts_at_a_non_zero_slide(self) -> None:
+        """The ``debian32-memdump3.raw`` shape today: `X86_32Arch.resolve_kimage`
+        reads ``0x4000000``, the de-shift subtracts it, and both halves of the
+        emitted table are in the link frame."""
+        derivation, symbols = _derive(_dump(), live_frame=FRAME_LINK)
+
+        assert derivation.slide == SLIDE_419
+        assert set(derivation.adopted) == set(DERIVABLE_DATA_SYMBOLS)
+        assert sorted(symbols) == sorted(DERIVABLE_DATA_SYMBOLS)
+
+    def test_a_table_that_already_answers_all_five_stays_silent(self) -> None:
+        """The `gaps` condition, and it is load-bearing rather than decoration.
+
+        `_apply_live_kallsyms` returns early over an empty live table and
+        leaves the donor's whole symbol block standing, so all five are present,
+        `_adopt_confirmed` adopts nothing and the table is homogeneously
+        donor-link-frame. Firing the gate there would publish a warning and a
+        metadata record claiming a withholding that never happened.
+        """
+        live = {
+            name: {"address": 0xC500_0000 + index * 0x1000, "type": dict(_VOID)}
+            for index, name in enumerate(DERIVABLE_DATA_SYMBOLS)
+        }
+        derivation, symbols = _derive(
+            _dump(), symbols=dict(live), live_frame=None
+        )
+
+        assert derivation.adopted == {}
+        assert derivation.refusals == ()
+        assert derivation.slide == SLIDE_419
+        assert symbols == live
+
+
+class TestDerivableGaps:
+    """The hoisted form of `_adopt_confirmed`'s own skip."""
+
+    def test_an_empty_table_has_every_derivable_name_missing(self) -> None:
+        assert _derivable_gaps({}) == DERIVABLE_DATA_SYMBOLS
+
+    def test_a_table_answering_all_five_has_no_gap(self) -> None:
+        assert _derivable_gaps({name: {} for name in DERIVABLE_DATA_SYMBOLS}) == ()
+
+    def test_a_partial_table_reports_exactly_the_missing_names(self) -> None:
+        symbols = {"linux_banner": {}, "init_task": {}}
+        assert _derivable_gaps(symbols) == (
+            "swapper_pg_dir",
+            "init_mm",
+            "init_files",
+        )
+
+    def test_names_outside_the_derivable_set_do_not_close_a_gap(self) -> None:
+        """A live table full of function symbols answers none of the five."""
+        assert _derivable_gaps({"jiffies_64": {}}) == DERIVABLE_DATA_SYMBOLS
+
+
+class TestFrameRefusalText:
+    """One line, and it has to distinguish itself from `_carry_refusal`'s."""
+
+    def test_it_names_the_count_the_names_and_the_displacement(self) -> None:
+        refusal = _frame_refusal(SLIDE_419, ("init_task", "init_mm"))
+
+        assert "2 donor data symbol(s)" in refusal
+        assert "init_task" in refusal and "init_mm" in refusal
+        assert f"{SLIDE_419:#x}" in refusal
+
+    def test_it_says_the_displacement_was_measured_not_missing(self) -> None:
+        """`_carry_refusal`'s "no runtime displacement was measured" is a
+        different cause with a different fix; saying it here would send an
+        operator after a measurement that already succeeded."""
+        refusal = _frame_refusal(0x1000, ("init_files",))
+
+        assert "measured" in refusal
+        assert "not spent" in refusal
+        assert "no runtime displacement was measured" not in refusal
+
+    def test_it_states_the_property_rather_than_a_cause(self) -> None:
+        """The gate also fires with ``live_frame=None``, where no de-shift ran
+        at all and the live symbols are in no frame rather than in the runtime
+        one. Naming that cause would be false on half the paths, so the line
+        states only the property: the addresses are not proven to be in the
+        link frame."""
+        refusal = _frame_refusal(SLIDE_419, ("init_files",))
+
+        assert "not proven to be in the link frame" in refusal
+        assert "still in the runtime frame" not in refusal
+
+
+class TestTheProvenanceStampIsSeveredOnARefusal:
+    """Step 6: a slide nothing in the emitted profile was proved at.
+
+    ``result.metadata[KASLR_SHIFT_KEY]`` reaches the ISF producer block through
+    `pipeline._stamp_kaslr_slide`, so stamping it on the refused branch labels
+    a homogeneously runtime-frame table with a relocation a consumer subtracts
+    a second time. The number is not lost: it stays in the
+    ``donor_data_symbols`` record.
+    """
+
+    @staticmethod
+    def _run(result: Any, dump: _StubDump | None = None) -> None:
+        TestProfileSelectorWiring()._run(
+            _dump() if dump is None else dump, result
+        )
+
+    def test_the_refused_branch_publishes_no_run_slide(self) -> None:
+        from pakunoda.core.deshift import KASLR_SHIFT_KEY
+        from pakunoda.profile_selector import DONOR_DATA_SYMBOLS_KEY
+
+        result = TestProfileSelectorWiring._result()
+        self._run(result)
+
+        assert KASLR_SHIFT_KEY not in result.metadata
+        assert result.metadata[DONOR_DATA_SYMBOLS_KEY]["slide"] == SLIDE_419
+
+    def test_a_corrected_live_frame_still_publishes_it(self) -> None:
+        from pakunoda.core.deshift import KASLR_SHIFT_KEY
+
+        result = TestProfileSelectorWiring._result(
+            **{KALLSYMS_KASLR_SHIFT_KEY: SLIDE_419}
+        )
+        self._run(result)
+
+        assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
+
+    def test_a_zero_slide_in_the_runtime_frame_still_publishes_it(self) -> None:
+        """``victoria-v8``: the de-shift ran, `resolve_kimage` declined, and the
+        witnesses measured ``0``. Nothing is displaced, so the stamp is true."""
+        from pakunoda.core.deshift import KASLR_SHIFT_KEY
+
+        result = TestProfileSelectorWiring._result(
+            **{KALLSYMS_KASLR_SHIFT_KEY: None}
+        )
+        self._run(result, dump=_dump(slide=0))
+
+        assert result.metadata[KASLR_SHIFT_KEY] == 0
+
+    def test_no_gaps_and_an_uncorrected_frame_still_withholds_the_stamp(
+        self,
+    ) -> None:
+        """The one cell where the frame predicate differs from the old
+        ``derivation.slide is not None`` test it replaced.
+
+        The live table answers all five, so `gaps` is empty and the frame
+        branch is skipped; a donor that states no ``init_files`` address still
+        leaves one refusal behind, so the wrapper does not take its silent
+        early return and reaches the stamp. The old test stamped there. The new
+        one does not, and that is right: nothing was adopted, every address in
+        the emitted table is the live half's, and no de-shift corrected it --
+        so the table is homogeneously runtime-frame and holds no relocation for
+        a consumer to subtract. The number is not lost; it stays in the
+        ``donor_data_symbols`` record written just above the gate.
+        """
+        from pakunoda.core.deshift import KASLR_SHIFT_KEY
+        from pakunoda.profile_selector import DONOR_DATA_SYMBOLS_KEY
+
+        live = {
+            name: {"address": 0xC500_0000 + index * 0x1000, "type": dict(_VOID)}
+            for index, name in enumerate(DERIVABLE_DATA_SYMBOLS)
+        }
+        result = TestProfileSelectorWiring._result()
+        symbols = TestProfileSelectorWiring()._run(
+            _dump(),
+            result,
+            symbols=dict(live),
+            donor=_donor_symbols(
+                init_files={"type": {"kind": "struct", "name": "files_struct"}}
+            ),
+        )
+
+        record = result.metadata[DONOR_DATA_SYMBOLS_KEY]
+        assert record["slide"] == SLIDE_419
+        assert record["adopted"] == {}
+        assert record["refusals"] != []
+        assert symbols == live
+        assert KASLR_SHIFT_KEY not in result.metadata
+
+
+class TestFrameExemptSymbols:
+    """`pkmap_count` is a link address Volatility never dereferences."""
+
+    def test_pkmap_count_is_the_exemption(self) -> None:
+        assert FRAME_EXEMPT_SYMBOLS == frozenset({PKMAP_COUNT_SYMBOL})
+
+    def test_no_derivable_symbol_is_exempt(self) -> None:
+        """Every one of the five *is* dereferenced by the stacker, so an
+        exemption reaching them would re-open the hazard the gate closes."""
+        assert FRAME_EXEMPT_SYMBOLS.isdisjoint(DERIVABLE_DATA_SYMBOLS)
+
+
+class TestARefusalNamesOnlyTheCauseThatActuallyClosed:
+    """The corner the two predicates were split apart to keep honest.
+
+    A ``CONFIG_KALLSYMS_ALL=n`` kernel whose de-shift *did* read a base --
+    `X86_32Arch.resolve_kimage` answered, so `live_symbol_frame` is
+    `FRAME_LINK` and the live half is in the link frame -- but whose donor
+    witnesses agreed on no displacement at all. Exactly one part of the carry's
+    three-part gate is closed, and it is the *slide*, not the frame.
+
+    Had `live_frame_corrected` folded ``slide is not None`` into its answer,
+    `_carry_donor_symbols` would report both, and the frame half of that report
+    would be false: an operator reading "the live symbols are still in the
+    runtime frame" about a table whose live half was de-shifted correctly is
+    being sent to repair something that is not broken. This is the third-of-the
+    -truth failure `_carry_refusal` exists to avoid, applied to itself.
+    """
+
+    @staticmethod
+    def _record(kallsyms_slide: int | None, witness_slide: int | None) -> dict:
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result(
+            kallsyms_slide=kallsyms_slide
+        )
+        return TestTheLiveFrameMustBeCorrectedFirst._carry(
+            result, Derivation(slide=witness_slide)
+        )
+
+    def test_a_measured_deshift_leaves_the_frame_half_open(self) -> None:
+        """`FRAME_LINK` from the de-shift, ``None`` from the witnesses."""
+        record = self._record(SLIDE_419, None)
+
+        assert record["frame_corrected"] is True
+        assert record["carried"] == 0
+        assert record["refusal"] is not None
+
+    def test_the_refusal_names_the_missing_displacement(self) -> None:
+        record = self._record(SLIDE_419, None)
+
+        assert "no runtime displacement was measured" in record["refusal"]
+
+    def test_the_refusal_does_not_blame_the_frame(self) -> None:
+        """The wording `_carry_refusal` uses for the frame cause, both halves
+        of it, must be absent: nothing about this run's frames is wrong."""
+        record = self._record(SLIDE_419, None)
+
+        assert "still in the runtime frame" not in record["refusal"]
+        assert "displace half the table" not in record["refusal"]
+
+    def test_exactly_one_cause_is_reported(self) -> None:
+        """`_carry_refusal` joins its causes on ``;``, so a single cause has
+        none. A second separator here is the merged-predicate regression."""
+        record = self._record(SLIDE_419, None)
+
+        assert record["refusal"].count(";") == 0
+
+    def test_the_same_run_without_the_deshift_does_blame_the_frame(self) -> None:
+        """The control that keeps the assertions above from passing vacuously:
+        drop the de-shift's reading and both causes appear."""
+        record = self._record(None, None)
+
+        assert record["frame_corrected"] is False
+        assert "no runtime displacement was measured" in record["refusal"]
+        assert "still in the runtime frame" in record["refusal"]
+        assert record["refusal"].count(";") == 1
+
+
+class TestTheInstalledTableIsHomogeneousInOneFrame:
+    """The composition test: what `_install_dump_symbols` actually emits.
+
+    Every other frame test in this file checks a *record* -- ``frame_corrected``
+    in the metadata, or a refusal string -- and the derivation and the carry are
+    exercised in separate classes that never run together. A record says what a
+    step decided; it does not say what reached the JSON, and the two came apart
+    once already. These three cases assert on ``isf_dict["symbols"]`` itself,
+    after all five ordered steps have run.
+
+    The property is one sentence: **the emitted symbol table holds addresses in
+    exactly one frame.** Volatility derives a single displacement from
+    ``linux_banner`` and adds it to every symbol it loads, so a table holding a
+    donor's link addresses beside live runtime-frame ones has one half
+    displaced twice -- silently, with `pslist` running and the rows wrong.
+
+    `FRAME_EXEMPT_SYMBOLS` is imported rather than spelled: ``pkmap_count`` may
+    legitimately hold a donor link address in an otherwise runtime-frame table,
+    because Volatility reads its declared element count and never dereferences
+    its address. See that constant's docstring for why withholding it instead
+    is strictly worse.
+
+    The two control cases are not padding. Hardcoding ``live_frame=None`` at
+    the `profile_selector` call site dies only on the debian32 control, and
+    hardcoding ``live_frame=FRAME_LINK`` dies only on the hazard case; neither
+    mutant is caught by the hazard case and the controls together.
+    """
+
+    @staticmethod
+    def _install(kallsyms_slide: int | None, dump: _StubDump) -> dict[str, Any]:
+        """One `_install_dump_symbols` run, returning the emitted symbols.
+
+        Reuses `TestTheCarryIsWiredIntoTheInstallStep`'s fixtures rather than
+        building a parallel set: that class already drives all five steps over
+        a real donor ISF, an `X86_32Arch` and a `_StubDump`, and a second
+        harness is how the two come to disagree about what the pipeline does.
+        """
+        wired = TestTheCarryIsWiredIntoTheInstallStep
+        result = wired._result(kallsyms_slide=kallsyms_slide)
+        return wired()._install(result, dump=dump)
+
+    @staticmethod
+    def _emitted_addresses(symbols: dict[str, Any]) -> set[int]:
+        """Every address in the table that is *not* frame-exempt.
+
+        A thin alias for `tests.conftest.emitted_non_exempt_addresses`, which
+        the real-dump integration suite shares: one exemption list, one
+        spelling. A second copy here would read as a passing test on the day
+        the two disagreed.
+        """
+        from tests.conftest import emitted_non_exempt_addresses
+
+        return emitted_non_exempt_addresses(symbols)
+
+    def test_the_hazard_run_emits_no_donor_link_address_at_all(self) -> None:
+        """No de-shift measurement, a non-zero witnessed displacement.
+
+        The live half is in the runtime frame and the donor's addresses are in
+        the link frame, so nothing donor-stated may join the table. Asserted
+        over the emitted addresses rather than over a refusal record: the
+        refusal is what the step *said*, and this is what it *did*.
+        """
+        symbols = self._install(kallsyms_slide=None, dump=_dump())
+
+        donor_addresses = {
+            entry["address"]
+            for name, entry in {
+                **_donor_symbols(),
+                **_remaining_donor(),
+            }.items()
+            if name not in FRAME_EXEMPT_SYMBOLS
+        }
+        assert self._emitted_addresses(symbols).isdisjoint(donor_addresses)
+
+    def test_the_hazard_run_withholds_all_five_derivable_names(self) -> None:
+        """Stated positively, so an empty table cannot pass it by accident:
+        the five are the names the stacker dereferences."""
+        symbols = self._install(kallsyms_slide=None, dump=_dump())
+
+        for name in DERIVABLE_DATA_SYMBOLS:
+            assert name not in symbols
+        assert INIT_TASK_419 not in self._emitted_addresses(symbols)
+        assert symbols["printk"]["address"] == 0xC104_0000
+
+    def test_the_debian32_control_emits_all_five_at_the_donors_addresses(
+        self,
+    ) -> None:
+        """``debian32-memdump3.raw`` as it runs today: `resolve_kimage` reads
+        ``0x4000000``, the de-shift subtracts it, and both halves of the table
+        are in the link frame. The address is the donor's link address
+        unchanged -- Volatility measures the slide itself and adds it.
+
+        This is the case a hardcoded ``live_frame=None`` at the call site
+        fails: the five would be refused by the derivation and then withheld
+        from the bulk carry by `exclude`, leaving them out of the table
+        entirely.
+        """
+        symbols = self._install(kallsyms_slide=SLIDE_419, dump=_dump())
+
+        donor = _donor_symbols()
+        for name in DERIVABLE_DATA_SYMBOLS:
+            assert symbols[name]["address"] == donor[name]["address"]
+
+    def test_the_victoria_control_emits_all_five_at_a_zero_displacement(
+        self,
+    ) -> None:
+        """``victoria-v8``: 2.6.26 publishes only ``_stext``, `resolve_kimage`
+        declines and the de-shift is an identity -- but the kernel runs at its
+        link address, so the runtime frame *is* the link frame and there is
+        nothing to mix. Refusing here would cost the leg its five symbols for
+        no hazard at all.
+        """
+        symbols = self._install(kallsyms_slide=None, dump=_dump(slide=0))
+
+        donor = _donor_symbols()
+        for name in DERIVABLE_DATA_SYMBOLS:
+            assert symbols[name]["address"] == donor[name]["address"]

@@ -28,8 +28,11 @@ from pakunoda.core.deshift import (
     DeshiftReport,
     apply_report,
     deshift_and_report,
+    donor_link_addresses_are_safe,
     format_anomaly_warnings,
     format_drop_warnings,
+    live_frame_corrected,
+    live_symbol_frame,
     measured_kaslr_shift,
 )
 from pakunoda.core.isf_descriptors import SECTION_NAMES
@@ -861,8 +864,15 @@ def _derive_donor_data_symbols(
 
     Gap-fill only, so nothing the live table answered is touched. The work and
     the refusal rules are `donor_data_symbols.derive_donor_data_symbols`; this
-    function only supplies the run's three facts -- where the banner is, what
-    it says, and what the kallsyms de-shift measured -- and files the outcome.
+    function only supplies the run's four facts -- where the banner is, what it
+    says, what the kallsyms de-shift measured, and which frame that left the
+    live symbols in -- and files the outcome.
+
+    The fourth is the newest and is not a cross-check: a donor's addresses are
+    link addresses, and adopting them beside live symbols still in the runtime
+    frame hands Volatility one displacement to apply to two frames. See
+    `core.deshift.donor_link_addresses_are_safe`, which both this and
+    `_carry_donor_symbols` gate on so the two cannot drift apart.
 
     Silent when the derivation adopts nothing *and* has nothing to refuse,
     which is the ordinary case on a ``CONFIG_KALLSYMS_ALL=y`` kernel: the live
@@ -873,6 +883,11 @@ def _derive_donor_data_symbols(
     """
     if arch is None:
         return Derivation()
+    # One local for the two uses below. `live_symbol_frame` is pure over the
+    # same mapping, so this is readability and not safety: `_carry_donor_symbols`
+    # reads it independently a third time in the same pass and gets the same
+    # answer.
+    live_frame = live_symbol_frame(result.metadata)
     derivation = derive_donor_data_symbols(
         dump,
         arch,
@@ -882,6 +897,7 @@ def _derive_donor_data_symbols(
         banner_bytes=result.banner_bytes,
         max_phys=max_physical_address(dump),
         measured_slide=measured_kaslr_shift(result.metadata),
+        live_frame=live_frame,
     )
     if not derivation.adopted and not derivation.refusals:
         return derivation
@@ -893,7 +909,11 @@ def _derive_donor_data_symbols(
         },
         "refusals": list(derivation.refusals),
     }
-    if derivation.slide is not None:
+    if donor_link_addresses_are_safe(live_frame, derivation.slide):
+        # The same predicate the derivation adopted under, not merely ``slide
+        # is not None``: on refusal no emitted address was proved at this slide.
+        # See `core.deshift.donor_link_addresses_are_safe`.
+        #
         # ``setdefault``, so a slide the run already adopted stands and this
         # one only fills a gap. That is *not* the same as "a conflict is
         # impossible": `_agreed_slide` cross-checks the witnesses against the
@@ -1444,17 +1464,17 @@ def _carry_donor_symbols(
     merely already answered by the live table cost nothing -- the carry skips
     a live name anyway -- so the difference needs no finer distinction here.
 
-    **The third part of the gate is the live frame.** ``core.deshift`` de-shifts
-    the live kallsyms symbols into the link frame, but when
-    ``arch.resolve_kimage`` declines it runs that de-shift with a shift of
-    zero, an identity, and publishes no measurement. The live half is then
-    still in the *runtime* frame while every address this step carries is in
-    the *link* frame, and Volatility derives one shift from ``linux_banner``
-    and applies it to all of them -- so one half of the emitted table would be
-    displaced by the slide, silently. `measured_kaslr_shift` returning a value
-    is the evidence that a real de-shift ran. A witness slide of exactly zero
-    is the one case that needs none: a kernel at its link address needs no
-    correction, so the two frames already coincide.
+    **The third part of the gate is the live frame**, and it is asked by name:
+    `core.deshift.live_symbol_frame` reads which frame this run's live kallsyms
+    symbols ended up in, and `live_frame_corrected` decides whether a donor's
+    link addresses are in that same frame. The frame half alone, deliberately:
+    an absent slide is already named as its own closed part below, and folding
+    it in here would print the frame cause on a run whose de-shift did measure
+    one. Both the rule and the hazard it avoids are written out there, once,
+    because `_derive_donor_data_symbols` asks the fuller question a few lines
+    above about the five derivable names, and two open-coded spellings of one
+    gate is how the bulk carry and the derivation come to disagree about the
+    same table.
 
     Both the refusal and the adoption reach ``result.warnings``, on
     `_derive_donor_data_symbols`' principle -- a profile whose key set was
@@ -1469,9 +1489,8 @@ def _carry_donor_symbols(
     -- so an absent ``refusal`` cannot be misread as an open gate on the silent
     run above.
     """
-    frame_corrected = (
-        measured_kaslr_shift(result.metadata) is not None
-        or derivation.slide == 0
+    frame_corrected = live_frame_corrected(
+        live_symbol_frame(result.metadata), derivation.slide
     )
     carried = carry_donor_symbols(
         isf_dict,

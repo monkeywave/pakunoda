@@ -86,6 +86,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from pakunoda.core.deshift import donor_link_addresses_are_safe
 from pakunoda.core.isf_descriptors import SECTION_NAMES, descriptor_resolves
 from pakunoda.core.isf_flatten import flatten_isf_fields, member_offset
 from pakunoda.core.memory_dump import read_pointer_bits
@@ -607,6 +608,66 @@ def _adopt_confirmed(
     return adopted, tuple(refusals)
 
 
+def _derivable_gaps(symbols: Mapping[str, Any]) -> tuple[str, ...]:
+    """The `DERIVABLE_DATA_SYMBOLS` names *symbols* does not already answer.
+
+    The same skip `_adopt_confirmed` makes at its ``if name in symbols:
+    continue``, hoisted so the frame gate below can ask the prior question:
+    *is there anything here to withhold at all?* Without it the gate fires on
+    a run where the live table already carried all five -- `_apply_live_kallsyms`
+    returns early over an empty live table and leaves the donor's whole symbol
+    block standing, so the table is homogeneously donor-link-frame, nothing
+    would be adopted, and there is no frame to mix. Publishing a refusal there
+    claims a withholding that never happened and breaks
+    `profile_selector._derive_donor_data_symbols`' documented convention:
+    silent when it adopts nothing *and* has nothing to refuse.
+
+    **`_adopt_confirmed` still makes the skip itself, and the two must not
+    drift.** This is a question asked ahead of the loop, not a filter handed
+    to it: the loop's own skip is what keeps a live answer from being
+    overwritten, and deleting it on the strength of this function would make
+    that guarantee depend on the caller.
+    """
+    return tuple(name for name in DERIVABLE_DATA_SYMBOLS if name not in symbols)
+
+
+def _frame_refusal(slide: int, gaps: tuple[str, ...]) -> str:
+    """The one line saying why a measured displacement was not spent.
+
+    Modelled on `_carry_refusal`'s frame clause, which states the same hazard
+    for the bulk carry -- one displacement applied to a two-frame table moves
+    half of it twice; `core.deshift.donor_link_addresses_are_safe` carries the
+    argument. The wording differs in what it can name. `_carry_refusal` speaks
+    for tens of thousands of entries and names none of them; this speaks for at
+    most the five `DERIVABLE_DATA_SYMBOLS`, so it names them and says how many.
+
+    The displacement is spelled out because omitting it invites the wrong
+    repair. "No displacement was measured" is `_carry_refusal`'s *separate*
+    cause and has a different fix; here the witnesses did measure one, and the
+    finding is that it was deliberately not spent. The `Derivation` returned
+    alongside this line keeps that number for the same reason.
+
+    **The line states the property, never a cause.** "Not proven to be in the
+    link frame" is true in both states this gate fires in: a de-shift that ran
+    and left the live symbols in the runtime frame, and *no de-shift at all*
+    (``live_frame is None``). An earlier wording asserted the first outright,
+    which is simply false on the second -- exactly the collapse of "absent"
+    into `core.deshift.FRAME_RUNTIME` that
+    `core.deshift.LIVE_SYMBOL_FRAME_KEY` names as the trap.
+
+    Rendered through `_elide`, the module's one spelling for a name list.
+    """
+    return (
+        f"{len(gaps)} donor data symbol(s) not derived ({_elide(gaps)}): "
+        "the self-referential witnesses measured a runtime displacement of "
+        f"{slide:#x}, but this run's live kallsyms symbols are not proven to "
+        "be in the link frame -- Volatility applies one displacement to the "
+        "whole table, so a donor link address written beside them would be "
+        "displaced a second time. The displacement was measured and "
+        "deliberately not spent"
+    )
+
+
 def derive_donor_data_symbols(
     dump: MemoryDump,
     arch: ArchDefinition,
@@ -617,6 +678,7 @@ def derive_donor_data_symbols(
     banner_bytes: bytes | None,
     max_phys: int,
     measured_slide: int | None = None,
+    live_frame: str | None = None,
 ) -> Derivation:
     """Prove and adopt the donor's static data symbols into *isf_dict*.
 
@@ -638,6 +700,22 @@ def derive_donor_data_symbols(
     requirement: it is absent on exactly the ``CONFIG_KALLSYMS_ALL=n`` kernels
     this function exists for, and the self-referential witnesses measure the
     displacement without it. When it *is* present it must agree.
+
+    *live_frame* is the frame this run's live kallsyms symbols ended up in --
+    `core.deshift.FRAME_LINK`, `FRAME_RUNTIME`, or ``None`` when no de-shift
+    ran at all. Unlike *measured_slide* it is a **requirement**, not a
+    cross-check, and the two must not be read as one fact: the witnesses here
+    can measure a displacement on a kernel whose own de-shift measured
+    nothing, which is exactly the run where the live half is still in the
+    runtime frame while every address adopted below is a link address. Adopting
+    into that table hands Volatility one shift to apply to both halves and
+    displaces one of them twice, silently -- `donor_link_addresses_are_safe`
+    is the shared statement of when that is safe, and `_frame_refusal` is what
+    is reported when it is not.
+
+    The default is ``None``, which is the conservative answer rather than a
+    convenient one: a caller that forgets the parameter refuses and says so,
+    instead of adopting five addresses into a frame nobody checked.
     """
     donor_addresses = _donor_addresses(donor_symbols)
     window, no_anchor = _anchor_window(
@@ -653,6 +731,18 @@ def derive_donor_data_symbols(
     if slide is None:
         return Derivation(refusals=unmeasured)
 
+    symbols = isf_dict.setdefault("symbols", {})
+    gaps = _derivable_gaps(symbols)
+    if gaps and not donor_link_addresses_are_safe(live_frame, slide):
+        # The slide stays on the refusal: returning ``slide=None`` would make
+        # `carry_donor_symbols` short-circuit and `_carry_refusal` report "no
+        # runtime displacement was measured", which the witnesses just
+        # disproved.
+        return Derivation(
+            slide=slide,
+            refusals=(*unmeasured, _frame_refusal(slide, gaps)),
+        )
+
     adopted, unconfirmed = _adopt_confirmed(
         _Evidence(
             window=window,
@@ -663,7 +753,7 @@ def derive_donor_data_symbols(
             witnessed=witnessed,
         ),
         donor_symbols,
-        isf_dict.setdefault("symbols", {}),
+        symbols,
     )
     derivation = Derivation(
         adopted=adopted,
@@ -808,6 +898,28 @@ def carry_donor_pkmap_count(
 #: name rather than by call order, so reordering the two steps cannot
 #: reintroduce the crash.
 CARRY_EXCLUDED_SYMBOLS: frozenset[str] = frozenset({PKMAP_COUNT_SYMBOL})
+
+#: Names allowed to hold a donor **link** address in a table whose live half is
+#: in the runtime frame. The one member is ``pkmap_count``, and the exemption is
+#: a measured consequence of how Volatility uses it rather than a relaxation.
+#:
+#: Every other link address this module writes is dereferenced:
+#: ``automagic/linux.py:173-184`` subtracts the ISF's ``init_files`` and
+#: ``init_task`` addresses from values read out of the dump to derive one
+#: displacement, and adds it to every symbol. ``pkmap_count`` is read at
+#: ``:79-86`` as ``get_symbol("pkmap_count").type.count`` -- the declared
+#: element count, not one byte at the address -- so its address is never spent
+#: and a link address there is unobservable.
+#:
+#: **Do not close that gap by withholding the symbol.** An absent
+#: ``pkmap_count`` is a worse answer than an unobservable address, not a safer
+#: one. See `carry_donor_pkmap_count` for the full argument.
+#:
+#: Consumed by a homogeneity check over the emitted table, which must exempt
+#: these names or report a mixed table on every 32-bit donor run. Public for
+#: that reason. Whether the address itself ought to be corrected rather than
+#: exempted is opened separately on the roadmap; it is not decided here.
+FRAME_EXEMPT_SYMBOLS: frozenset[str] = frozenset({PKMAP_COUNT_SYMBOL})
 
 #: The only keys an ISF symbol entry may carry. ``element_symbol`` in
 #: `vendor/isf_schema_6_2_0.json` sets ``additionalProperties: false`` over
@@ -1172,10 +1284,12 @@ def carry_donor_symbols(
     link frame**, which is what makes it safe to write link addresses into the
     same block: ``core.deshift`` runs an identity de-shift when
     ``arch.resolve_kimage`` declines, leaving the live half in the *runtime*
-    frame, and Volatility derives one shift from ``linux_banner`` and applies
-    it to every symbol it loads. Mixing the two frames therefore displaces one
-    half of the table by the slide -- silently, and after R128 the link-frame
-    half is the majority. `_carry_refusal` names whichever halves closed.
+    frame, and Volatility applies its one derived displacement to every symbol
+    it loads, so mixing the two frames displaces half the table silently. See
+    `core.deshift.donor_link_addresses_are_safe` for where that displacement
+    actually comes from -- ``init_task``/``init_files``, not ``linux_banner``.
+    After R128 the link-frame half is the majority. `_carry_refusal` names
+    whichever halves closed.
 
     *exclude* is the set of names this carry must not gap-fill because
     `derive_donor_data_symbols` **refused** them: it read the dump at the
