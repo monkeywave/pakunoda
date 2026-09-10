@@ -38,10 +38,13 @@ from pakunoda.core.vol3_contract import (
     ARCH_X86_64,
     DEFAULT_VOL_BUILD,
     PLUGIN_CONTRACTS,
+    VOL_ARM64_FORK,
     VOL_LEGACY_CHECKOUT,
     VOL_PIP,
+    VOL_STOCK_DEVELOP,
     KernelRange,
     VolatilityRange,
+    VolBuild,
 )
 
 KALLSYMS = "linux.kallsyms.Kallsyms"
@@ -84,11 +87,17 @@ def _only(defects: tuple[UpstreamDefect, ...]) -> UpstreamDefect:
     return defects[0]
 
 
-def _prel32_summaries(release: tuple[int, int]) -> list[str]:
-    """The kallsyms defects that mention PREL32's own struct, at *release*."""
+def _prel32_summaries(
+    release: tuple[int, int], build: VolBuild = DEFAULT_VOL_BUILD
+) -> list[str]:
+    """The kallsyms defects that mention PREL32's own struct, at *release*.
+
+    *build* is explicit because the answer is build-scoped: the 2.10.0 arm64
+    fork predates the code these defects live in.
+    """
     return [
         d.summary
-        for d in defects_for_plugin(KALLSYMS, release, ARCH_X86_64)
+        for d in defects_for_plugin(KALLSYMS, release, ARCH_X86_64, build)
         if "_offset_to_ptr" in d.summary
     ]
 
@@ -221,6 +230,19 @@ class TestTheRecordedDefects:
         assert not _prel32_summaries((4, 18))
         assert len(_prel32_summaries((4, 19))) == 2
 
+    def test_the_prel32_window_covers_the_pinned_pip_build(self) -> None:
+        """The build ``pyproject.toml`` installs must not report itself clean.
+
+        The window opened at 2.27.1 while `DEFAULT_VOL_BUILD` sat at 2.28.2,
+        so nothing noticed. It does now: ``volatility3==2.27.0`` carries
+        ``_offset_to_ptr`` returning a plain int anchored on the struct base,
+        which is defects one and two verbatim -- read off the copy installed in
+        this repo's venv.
+        """
+        assert len(_prel32_summaries((4, 19), build=VOL_PIP)) == 2
+        assert len(_prel32_summaries((4, 19), build=VOL_STOCK_DEVELOP)) == 2
+        assert not _prel32_summaries((4, 19), build=VOL_ARM64_FORK)
+
     def test_the_pslist_entry_reproduces_on_ground_truth_without_a_mechanism(
         self,
     ) -> None:
@@ -278,8 +300,17 @@ class TestScopeFiltering:
         assert x86_only.applies_to(KALLSYMS, (6, 12), ARCH_X86_64)
 
     def test_a_build_outside_the_measured_window_is_excluded(self) -> None:
-        """2.27.0 is older than anything we measured, so we claim nothing about it."""
-        assert not defects_for_plugin(KALLSYMS, (6, 12), ARCH_X86_64, VOL_PIP)
+        """The 2.10.0 arm64 fork predates the code these defects live in.
+
+        This case used to be made with `VOL_PIP` on the premise that "2.27.0 is
+        older than anything we measured". That premise was retired by reading
+        the pinned 2.27.0 in this repo's venv and finding both PREL32 defects
+        verbatim -- see `core.upstream_defects._MEASURED_BUILDS`. `VOL_PIP` now
+        belongs on the *inside* of the window, so the exclusion mechanism is
+        exercised with a build that is genuinely outside it.
+        """
+        assert not defects_for_plugin(KALLSYMS, (6, 12), ARCH_X86_64, VOL_ARM64_FORK)
+        assert defects_for_plugin(KALLSYMS, (6, 12), ARCH_X86_64, VOL_PIP)
         assert defects_for_plugin(KALLSYMS, (6, 12), ARCH_X86_64, VOL_LEGACY_CHECKOUT)
 
     def test_a_framework_wide_defect_applies_to_every_plugin(self) -> None:

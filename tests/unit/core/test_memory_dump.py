@@ -1775,3 +1775,67 @@ class TestAnAddressNoReadableRangeCoversKeepsTheFileBoundAlone:
         chunk = dump.read_chunk(0x0, 0x1000)
         assert chunk == self.COVERED_FILL * _NarrowlyAdvertisedFormat.COVERED_END
         assert self.UNCOVERED_FILL not in chunk
+
+
+class TestReadPointerBits:
+    """`read_pointer_bits`: the arch-sized, **unmasked** pointer read.
+
+    Named here because two modules read their pointers this way --
+    `profile_probe._Probe.read_pointer_bits` and
+    `donor_data_symbols._ImageWindow.read_pointer` -- and both depend on the
+    result staying unmasked. `ArchDefinition.mask_pointer` re-applies the
+    kernel sign extension, so on AArch64 a stored zero would come back as
+    ``0xff00000000000000`` and a NULL test would never fire.
+    """
+
+    def test_an_lp64_arch_reads_eight_bytes(self) -> None:
+        from pakunoda.arch.x86_64 import X86_64Arch
+        from pakunoda.core.memory_dump import read_pointer_bits
+
+        stored = 0xFFFF_FFFF_8300_0200
+        path = _write_temp(b"\x00" * 0x1000 + struct.pack("<Q", stored))
+        try:
+            with MemoryDump(path) as dump:
+                assert read_pointer_bits(dump, X86_64Arch(), 0x1000) == stored
+        finally:
+            path.unlink()
+
+    def test_an_ilp32_arch_reads_four_bytes(self) -> None:
+        """The low half only -- an eight-byte read here would splice neighbours."""
+        from pakunoda.arch.x86_32 import X86_32Arch
+        from pakunoda.core.memory_dump import read_pointer_bits
+
+        payload = struct.pack("<I", 0xC1CE_38C4) + struct.pack("<I", 0xDEAD_BEEF)
+        path = _write_temp(b"\x00" * 0x1000 + payload)
+        try:
+            with MemoryDump(path) as dump:
+                assert read_pointer_bits(dump, X86_32Arch(), 0x1000) == 0xC1CE_38C4
+        finally:
+            path.unlink()
+
+    def test_a_stored_zero_stays_zero_on_aarch64(self) -> None:
+        """The property the helper exists to guarantee: no sign extension."""
+        from pakunoda.arch.aarch64 import AArch64Arch
+        from pakunoda.core.memory_dump import read_pointer_bits
+
+        arch = AArch64Arch()
+        path = _write_temp(b"\x00" * 0x1008)
+        try:
+            with MemoryDump(path) as dump:
+                assert read_pointer_bits(dump, arch, 0x1000) == 0
+        finally:
+            path.unlink()
+        # And the contrast that makes the guarantee load-bearing.
+        assert arch.mask_pointer(0) != 0
+
+    def test_an_unreadable_address_raises_rather_than_answering(self) -> None:
+        """Deciding an unreadable pointer is a refusal is the caller's job."""
+        from pakunoda.arch.x86_64 import X86_64Arch
+        from pakunoda.core.memory_dump import read_pointer_bits
+
+        path = _write_temp(b"\x00" * 0x100)
+        try:
+            with MemoryDump(path) as dump, pytest.raises(OutOfBoundsError):
+                read_pointer_bits(dump, X86_64Arch(), 0x9000)
+        finally:
+            path.unlink()

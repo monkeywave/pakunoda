@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import pytest
 
-from pakunoda.arch.base import Endianness
+from pakunoda.arch.base import Capability, Endianness
+from pakunoda.arch.detection import X86_32_PAE
 from pakunoda.arch.evidence import ArchSupport
 from pakunoda.arch.machine import KNOWN_UNMODELLED_MACHINES, read_machine
 from pakunoda.arch.registry import AARCH64, ARM32, ARM32BE, X86_32, X86_64, get_arch
@@ -133,13 +134,26 @@ class TestSupportLevel:
     def test_complete_architectures_report_complete(self) -> None:
         assert read_machine("x86_64").support is ArchSupport.COMPLETE
         assert read_machine("aarch64").support is ArchSupport.COMPLETE
+        # i686 joined them once x86-32 declared a measured `linear_map_va_range`
+        # and a `kernel_image_va_range`, closing its last capability gap.
+        assert read_machine("i686").support is ArchSupport.COMPLETE
 
-    def test_an_architecture_with_capability_gaps_reports_partial(self) -> None:
-        """x86_32 declares neither a paging format nor a linear-map window."""
-        reading = read_machine("i686")
-        assert reading.support is ArchSupport.PARTIAL
-        assert reading.arch is not None
-        assert reading.arch.capability_gaps()
+    def test_support_tracks_capability_gaps_in_both_directions(self) -> None:
+        """The biconditional, over machines on both sides of it.
+
+        This asserted that ``i686`` reports PARTIAL until x86-32 closed its
+        last gap. Pinning one machine to one support level made the test a
+        record of that architecture's progress rather than of the derivation,
+        so it now checks the property itself across a table carrying complete
+        and partial architectures both -- which is what stops it passing
+        vacuously whichever way an architecture moves.
+        """
+        for machine in ("x86_64", "aarch64", "i686", "armv7l", "armv7b"):
+            reading = read_machine(machine)
+            assert reading.arch is not None, machine
+            assert (reading.support is ArchSupport.PARTIAL) == bool(
+                reading.arch.capability_gaps()
+            ), machine
 
     def test_support_is_derived_from_the_arch_not_a_list(self) -> None:
         """ARM32 declares gaps today, so it must report PARTIAL."""
@@ -165,3 +179,65 @@ class TestNeverGuesses:
     def test_the_verbatim_token_is_always_preserved(self) -> None:
         """The refusal message needs the kernel's own spelling."""
         assert read_machine("riscv64").machine == "riscv64"
+
+
+class TestThePaeFactThisTokenCannotState:
+    """``uname -m`` names the CPU family and never ``CONFIG_X86_PAE``.
+
+    This rung is DECISIVE, so on a PAE i386 image whatever it binds is what
+    translates addresses. Before `MachineReading.pae` existed it could only bind
+    the non-PAE `arch.x86_32.X86_32Arch`, whose `capability_gaps` is empty,
+    so a caller that had read ``CONFIG_X86_PAE`` elsewhere had nowhere to put
+    the fact and the operator read no caveat.
+    """
+
+    def test_an_ia32_token_alone_still_binds_the_registry_singleton(self) -> None:
+        """The row this must not disturb: silence is answered as non-PAE."""
+        reading = read_machine("i686")
+        assert reading.pae is None
+        assert reading.configured_arch is X86_32
+
+    def test_a_supplied_pae_reading_selects_the_pae_instance(self) -> None:
+        reading = read_machine("i686", pae=True)
+        assert reading.pae is True
+        assert reading.configured_arch is X86_32_PAE
+
+    def test_the_token_still_names_the_singleton(self) -> None:
+        """`arch` is compared by identity across the tree, so only
+        `configured_arch` may differ -- see `detection.configured_arch_for`."""
+        assert read_machine("i686", pae=True).arch is X86_32
+
+    def test_the_configured_instance_declines_the_page_table_walk(self) -> None:
+        """The whole point of carrying the fact this far."""
+        arch = read_machine("i386", pae=True).configured_arch
+        assert arch is not None
+        assert Capability.PAGE_TABLE_WALK in arch.capability_gaps()
+
+    def test_a_positive_non_pae_reading_is_answered_as_non_pae(self) -> None:
+        """False is a statement and None is silence; both bind the singleton,
+        and the difference survives in `pae` for a reader of the record."""
+        reading = read_machine("i686", pae=False)
+        assert reading.pae is False
+        assert reading.configured_arch is X86_32
+
+    @pytest.mark.parametrize("machine", ["x86_64", "aarch64", "armv7l"])
+    def test_every_other_architecture_passes_through_untouched(
+        self, machine: str
+    ) -> None:
+        """Identity, not equality: a stray PAE reading on a non-IA-32 token
+        must not construct anything, because the word means nothing there."""
+        reading = read_machine(machine, pae=True)
+        assert reading.configured_arch is reading.arch
+
+    def test_an_unresolved_token_configures_nothing(self) -> None:
+        """A rung that named no architecture has none to configure, and
+        answering with an instance would invent one."""
+        assert read_machine("wat", pae=True).configured_arch is None
+
+    def test_a_mips_token_is_still_left_open(self) -> None:
+        """The abstention this rung is built around is unaffected by the new
+        keyword: MIPS states no byte order, so it resolves nothing."""
+        reading = read_machine("mips64", pae=True)
+        assert reading.arch is None
+        assert reading.configured_arch is None
+        assert reading.support is ArchSupport.UNKNOWN

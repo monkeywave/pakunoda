@@ -50,7 +50,11 @@ from pakunoda.arch.claims import (
     claim_from_token_index_orientation_windows,
     claim_from_utsname,
 )
-from pakunoda.arch.detection import BannerReading, read_banner_arch
+from pakunoda.arch.detection import (
+    X86_32_PAE,
+    BannerReading,
+    read_banner_arch,
+)
 from pakunoda.arch.evidence import (
     ArchClaim,
     ArchSupport,
@@ -159,7 +163,11 @@ class TestElfCoresAreRead:
         """The one corpus image this rung fires on is an ELF32 `EM_386` core."""
         claim, _ = _claim_for(tmp_path, _elf_core(machine=EM_386, is_64=False))
         assert claim.arch is X86_32
-        assert claim.support is ArchSupport.PARTIAL  # x86_32 declares gaps
+        # COMPLETE since x86-32 closed its last capability gap with a measured
+        # `linear_map_va_range` and a `kernel_image_va_range`. The property this
+        # test guards is that EM_386 reads as x86_32 at all; the support level
+        # is derived from `capability_gaps` and asserted in `test_machine`.
+        assert claim.support is ArchSupport.COMPLETE
 
     def test_the_claim_pins_the_abi_it_read(self, tmp_path: Path) -> None:
         claim, _ = _claim_for(tmp_path, _elf_core(machine=EM_X86_64))
@@ -1192,8 +1200,11 @@ class TestTheUtsnameRungAbstainsWithAReason:
         monkeypatch.setattr(
             claims,
             "read_machine",
-            lambda machine: MachineReading(
-                machine=machine, arch=None, support=ArchSupport.UNKNOWN
+            # The keyword mirrors `read_machine`'s own: this rung passes the
+            # PAE reading it was given straight through, so a double that could
+            # not accept it would only be testing itself.
+            lambda machine, *, pae=None: MachineReading(
+                machine=machine, arch=None, support=ArchSupport.UNKNOWN, pae=pae
             ),
         )
 
@@ -1777,3 +1788,117 @@ class TestTheMultiWindowRungsPublishWhatTheyRead:
         assert "orientation.windows_probed=0" in claim.evidence
         assert "orientation.window_bytes=0" in claim.evidence
         assert "orientation.hints=0/3" in claim.evidence
+
+
+#: A Debian i386 release that positively states non-PAE by naming the family
+#: and no variant. ``debian32-memdump3.raw`` in the corpus.
+_NON_PAE_686_BANNER = (
+    "Linux version 4.19.0-12-686 (debian-kernel@lists.debian.org) "
+    "(gcc version 8.3.0 (Debian 8.3.0-6)) #1 SMP Debian 4.19.152-1"
+)
+
+#: A 32-bit build that sets PAE, as `kernel_config._PAE` documents it: the
+#: option is guarded by ``depends on X86_32``, so this shape and the unset
+#: comment are the only two a real i386 config writes.
+_I386_PAE_CONFIG = """\
+CONFIG_X86_32=y
+CONFIG_X86=y
+# CONFIG_64BIT is not set
+CONFIG_X86_PAE=y
+"""
+
+
+class TestEveryRungCanCarryThePaeFact:
+    """``CONFIG_X86_PAE`` selects between two `ArchDefinition` instances.
+
+    It is the one build option that does, which is why it travels with the
+    claim rather than being re-derived downstream. Three properties are pinned
+    here. The fact reaches the claim from each rung that can read it; the
+    claim's `arch` stays the registry singleton, because `_contradicts` and
+    `ArchVerdict.agreeing` compare it by identity; and a rung that cannot see
+    the option says None rather than False, so silence is never mistaken for a
+    measurement.
+    """
+
+    def test_the_banner_rung_publishes_the_flavour_reading(self) -> None:
+        claim = claim_from_banner(CROSS_BUILT_I386_ON_AMD64_BANNER)
+        assert claim.pae is True
+        assert claim.arch is X86_32
+
+    def test_the_banner_rung_records_the_reading_in_its_evidence(self) -> None:
+        """A fact that decides which instance translates addresses has to be
+        auditable, not merely carried."""
+        claim = claim_from_banner(CROSS_BUILT_I386_ON_AMD64_BANNER)
+        assert "banner.pae=True" in claim.evidence
+
+    def test_a_non_pae_flavour_states_false_rather_than_nothing(self) -> None:
+        """False is a Debian i386 kernel positively read as non-PAE; None is a
+        banner that said nothing. `ArchVerdict.pae` ranks the two differently."""
+        claim = claim_from_banner(_NON_PAE_686_BANNER)
+        assert claim.pae is False
+        assert "banner.pae=False" in claim.evidence
+
+    @pytest.mark.parametrize(
+        "banner",
+        [
+            "Linux version 6.5.0-41-generic (x86_64-linux-gnu-gcc-12) #1 SMP",
+            "Linux version 6.8.0-106-generic (aarch64-linux-gnu-gcc-13) #1 SMP",
+        ],
+    )
+    def test_a_banner_stating_no_flavour_leaves_the_fact_open(
+        self, banner: str
+    ) -> None:
+        """And leaves the evidence exactly as it was, so no non-IA-32 row moves."""
+        claim = claim_from_banner(banner)
+        assert claim.pae is None
+        assert not any("banner.pae" in fragment for fragment in claim.evidence)
+
+    def test_the_config_rung_publishes_the_option_it_read(self) -> None:
+        """The strongest witness: this rung reads ``CONFIG_X86_PAE`` itself,
+        where the banner rung reads a distro naming convention."""
+        claim = _config_claim(_I386_PAE_CONFIG)
+        assert claim.pae is True
+        assert claim.strength is ClaimStrength.STRONG
+        assert claim.arch is X86_32
+        assert "CONFIG_X86_PAE=y" in claim.evidence
+
+    def test_the_utsname_rung_carries_what_it_is_told(self) -> None:
+        """``UTS_MACHINE`` is a CPU family and never a paging mode, so this
+        DECISIVE rung can only be *given* the fact -- and it must be able to
+        hold it, because it is the rung that wins."""
+        facts = _utsname_facts(machine="i686")
+        assert claim_from_utsname(facts).pae is None
+        assert claim_from_utsname(facts, pae=True).pae is True
+
+    def test_the_utsname_rung_still_names_the_singleton(self) -> None:
+        """The claim carries the fact beside its architecture and never *in*
+        it: `_contradicts` compares `arch` by identity, so a rung publishing
+        the PAE instance would read as disagreeing with every rung that cannot
+        see PAE."""
+        claim = claim_from_utsname(_utsname_facts(machine="i686"), pae=True)
+        assert claim.arch is X86_32
+        assert claim.arch is not X86_32_PAE
+
+    def test_a_decisive_token_binds_the_pae_instance_via_the_verdict(self) -> None:
+        """The defect this closes, end to end through the combiner.
+
+        The utsname rung wins on strength and cannot see PAE; the config rung
+        can and does not win. Only an aggregation over the claims reaches the
+        right instance, and `pipeline._discovery_wave` applies it at the one
+        point an architecture stops being evidence and starts translating.
+        """
+        verdict = resolve_architecture(
+            [_config_claim(_I386_PAE_CONFIG), claim_from_utsname(_utsname_facts(machine="i686"))]
+        )
+        assert verdict.arch is X86_32
+        assert verdict.pae is True
+
+    def test_the_two_rungs_are_not_recorded_as_disagreeing(self) -> None:
+        """A rung silent on PAE is silent because its field cannot carry the
+        fact. Publishing the PAE instance as the claim's `arch` would read as
+        dissent here and empty the winner's `agreeing` list."""
+        verdict = resolve_architecture(
+            [_config_claim(_I386_PAE_CONFIG), claim_from_utsname(_utsname_facts(machine="i686"))]
+        )
+        assert verdict.conflicts == ()
+        assert set(verdict.agreeing) == {KERNEL_CONFIG_RUNG, UTSNAME_RUNG}

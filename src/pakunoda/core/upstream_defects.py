@@ -169,11 +169,29 @@ class UpstreamDefect:
 #: Paths in this table are relative to the repository root.
 _PREL32_PATCH = "patches/vol3-kernel_symbol-prel32.patch"
 
-#: The oldest build we measured, not the release that introduced the defect.
-#: Both PREL32 defects predate 2.27.1 in the source; the window states what was
-#: run, and is open-ended above because 2.28.2 -- the newest build on this
-#: machine -- still carries them.
-_MEASURED_BUILDS = VolatilityRange(introduced=(2, 27, 1))
+#: The oldest build the PREL32 defects are *established* on, not the release
+#: that introduced them. Open-ended above because 2.28.2 -- the newest build on
+#: this machine -- still carries them.
+#:
+#: The lower bound is pip 2.27.0, and it is 2.27.0 rather than 2.27.1 on a
+#: source read of the build this repo actually installs. This window used to
+#: open at 2.27.1 with a comment saying the defects "predate 2.27.1 in the
+#: source" while declining to say so in the data -- which was harmless only
+#: while `core.vol3_contract.DEFAULT_VOL_BUILD` sat above it. Once the default
+#: moved to the pinned `VOL_PIP` (see that constant for why), a window opening
+#: at 2.27.1 reported the pinned build as carrying *no* PREL32 defect, which is
+#: false.
+#:
+#: What was read, in ``framework/symbols/linux/extensions/__init__.py`` of
+#: ``volatility3==2.27.0`` as installed in this repo's venv: ``kernel_symbol.
+#: _offset_to_ptr`` is ``return (self.vol.offset + off) & long_mask`` -- a
+#: plain ``int``, anchored on the struct base -- and ``_do_get_name`` hands
+#: that int to ``utility.pointer_to_string``. That is defect one and defect two
+#: below, verbatim. The two GROUND_TRUTH_RUN reproductions remain what they
+#: say they are: runs on 2.27.1 and 2.28.2. 2.27.0 is carried on the source
+#: read, which is the same standard the SOURCE_READ entries in this table are
+#: admitted on.
+_MEASURED_BUILDS = VolatilityRange(introduced=(2, 27, 0))
 
 #: ``CONFIG_HAVE_ARCH_PREL32_RELOCATIONS`` arrived in 4.19 and is the default on
 #: x86_64 and arm64 from that release on, so the window is a kernel window and

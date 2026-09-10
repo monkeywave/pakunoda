@@ -160,10 +160,84 @@ def test_isf_buckets_partition_ground_truth() -> None:
 
 
 def test_isf_buckets_have_no_text_floor() -> None:
-    """An ISF carries no type letters, so the System.map separator has no analogue."""
+    """An ISF with no ``_text``/``_stext`` still supports no floor.
+
+    Narrowed by the frame work: the reason is now the absence of those two
+    symbols, not the absence of type letters -- see
+    `test_isf_buckets_take_their_floor_from_the_text_symbol`.
+    """
     buckets = bucket_against_isf(_symbols(a=1), _symbols(a=1))
     assert buckets.text_floor is None
     assert buckets.exact_above_text_floor == 0
+
+
+def test_isf_buckets_take_their_floor_from_the_text_symbol() -> None:
+    """The inert column: it read 0 on all 17 paired-ISF rows for want of a floor."""
+    gt = _symbols(_text=0xC1000000, init_task=0xC1300000, VDSO32_PRELINK=0x0)
+    buckets = bucket_against_isf(
+        _symbols(_text=0xC1000000, init_task=0xC1300000, VDSO32_PRELINK=0x0), gt
+    )
+    assert buckets.text_floor == 0xC1000000
+    assert buckets.exact == 3
+    assert buckets.exact_above_text_floor == 2  # the tiny absolute constant drops out
+
+
+# ---------------------------------------------------------------------------
+# Frame-aware scoring and the build-identity gate
+# ---------------------------------------------------------------------------
+
+
+def test_a_slid_reconstruction_scores_zero_raw_and_one_in_frame(tmp_path: Path) -> None:
+    """The measured CentOS 7 and Debian 4.19 defect, in miniature.
+
+    Raw equality measures the KASLR slide, not the reconstruction; on the two
+    real images it read 0.35 % and 0.00 % against 100.00 % in frame.
+    """
+    gt = _map(tmp_path)
+    slide = 0x4000000
+    buckets = bucket_against_system_map(
+        _symbols(
+            _stext=0xC0100000 + slide,
+            sched_init=0xC0100010 + slide,
+            init_task=0xC0300000 + slide,
+            init_mm=0xC0300100 + slide,
+        ),
+        gt,
+    )
+    assert buckets.exact == 0
+    assert buckets.agreement == 0.0
+    assert buckets.exact_in_frame == 4
+    assert buckets.agreement_in_frame == 1.0
+    assert buckets.frame["delta"] == slide
+    assert buckets.oracle["usable"] is True
+
+
+def test_an_unslid_reconstruction_scores_the_same_both_ways(tmp_path: Path) -> None:
+    """No row's meaning changes for having gained the in-frame column."""
+    gt = _map(tmp_path)
+    buckets = bucket_against_system_map(
+        _symbols(_stext=0xC0100000, sched_init=0xC0100010), gt
+    )
+    assert buckets.exact == buckets.exact_in_frame == 2
+    assert buckets.agreement == buckets.agreement_in_frame == 1.0
+    assert buckets.frame["delta"] == 0
+
+
+def test_a_sibling_build_oracle_is_refused_rather_than_scored(tmp_path: Path) -> None:
+    """The victoria case: names right, addresses reconcilable by no translation."""
+    gt = _map(tmp_path)
+    buckets = bucket_against_system_map(
+        _symbols(
+            _stext=0xC0100000,
+            sched_init=0xC0100010 + 0x6C,
+            init_task=0xC0300000 + 0x3F0,
+            init_mm=0xC0300100 + 0xDC,
+            never_recovered=0xC0300200 + 0x218,
+        ),
+        gt,
+    )
+    assert buckets.oracle["usable"] is False
+    assert buckets.frame["classes"] > 1
 
 
 def test_addressless_ground_truth_symbols_stay_out_of_the_partition() -> None:
@@ -172,6 +246,44 @@ def test_addressless_ground_truth_symbols_stay_out_of_the_partition() -> None:
     buckets = bucket_against_isf({"a": {"address": 1}}, gt)
     assert (buckets.exact, buckets.shared, buckets.absent) == (1, 1, 0)
     assert buckets.ground_truth_total == 1
+
+
+def test_a_refused_oracle_withholds_the_symbol_column(tmp_path: Path) -> None:
+    """A number taken from a mismatched oracle is a statement about neither side."""
+    from ground_truth_harness import _symbol_column
+
+    gt = _map(tmp_path)
+    buckets = bucket_against_system_map(
+        _symbols(
+            _stext=0xC0100000,
+            sched_init=0xC0100010 + 0x6C,
+            init_task=0xC0300000 + 0x3F0,
+            init_mm=0xC0300100 + 0xDC,
+            never_recovered=0xC0300200 + 0x218,
+        ),
+        gt,
+    )
+    column = _symbol_column(buckets)
+    assert column["measured"] is False
+    assert "no single translation" in column["reason"]
+    # The evidence survives the refusal, so the judgement can be checked.
+    assert column["frame"]["classes"] > 1
+    assert column["oracle"]["usable"] is False
+    # And no bucket is reported as a zero.
+    assert "exact" not in column
+    assert "agreement" not in column
+
+
+def test_a_usable_oracle_keeps_every_bucket(tmp_path: Path) -> None:
+    from ground_truth_harness import _symbol_column
+
+    gt = _map(tmp_path)
+    column = _symbol_column(
+        bucket_against_system_map(_symbols(_stext=0xC0100000), gt)
+    )
+    assert column["measured"] is True
+    assert column["exact"] == 1
+    assert column["agreement_in_frame"] == 1.0
 
 
 def test_accepted_addresses_wraps_each_isf_address() -> None:
@@ -2024,3 +2136,152 @@ def test_the_rung_ladder_and_the_oracle_exclusion_name_the_same_tiers() -> None:
 
     assert adopted_pairs <= ladder_pairs
     assert ladder_pairs == adopted_pairs
+
+
+# ---------------------------------------------------------------------------
+# A refused oracle suppresses the verdict
+# ---------------------------------------------------------------------------
+
+#: Per-symbol offsets that no single translation can reconcile with `MAP_TEXT`.
+#: The same numbers `test_a_sibling_build_oracle_is_refused_rather_than_scored`
+#: uses: five shared names spread over five difference classes, which is what a
+#: sibling build of one kernel version looks like from the outside.
+_UNRELATABLE = {
+    "_stext": 0xC0100000,
+    "sched_init": 0xC0100010 + 0x6C,
+    "init_task": 0xC0300000 + 0x3F0,
+    "init_mm": 0xC0300100 + 0xDC,
+    "never_recovered": 0xC0300200 + 0x218,
+}
+
+#: The addresses `MAP_TEXT` itself states, so the oracle is usable and the
+#: positive control gets a verdict.  One name is enough: the property under
+#: test is that a verdict exists at all, not how large it is.
+_RELATABLE = {"_stext": 0xC0100000}
+
+#: `MAP_TEXT` restated as an ISF symbol table.  The paired-ISF leg needs its
+#: ground truth in that shape, and reusing the map's own addresses keeps the
+#: two legs comparing the same reconstruction against the same kernel.
+_MAP_AS_ISF = {
+    name: {"address": address}
+    for name, address in {
+        "VDSO32_PRELINK": 0x0,
+        "_stext": 0xC0100000,
+        "sched_init": 0xC0100010,
+        "init_task": 0xC0300000,
+        "init_mm": 0xC0300100,
+        "never_recovered": 0xC0300200,
+    }.items()
+}
+
+
+def _minimal_isf(symbols: dict[str, Any]) -> dict[str, Any]:
+    """The five ISF sections `compare_isfs` reads, carrying only *symbols*."""
+    return {
+        "symbols": symbols,
+        "user_types": {},
+        "base_types": {},
+        "enums": {},
+        "metadata": {},
+    }
+
+
+def _written_isf(tmp_path: Path, name: str, symbols: dict[str, Any]) -> Path:
+    """An on-disk ISF, because both branches read files before the guard."""
+    path = tmp_path / name
+    path.write_text(json.dumps(_minimal_isf(symbols)), encoding="utf-8")
+    return path
+
+
+def _scored(
+    tmp_path: Path,
+    kind: str,
+    pak_symbols: dict[str, int],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, bool] | None]:
+    """Run `_score_against_ground_truth` over one ground-truth *kind*.
+
+    The run always carries an ``isf_path`` and is never a fossil, so the two
+    earlier "nothing to score" guards are passed and the oracle's own verdict
+    is the only thing deciding the outcome.
+    """
+    from ground_truth_harness import _score_against_ground_truth
+
+    if kind == "system_map":
+        gt_path = tmp_path / "System.map-test"
+        gt_path.write_text(MAP_TEXT, encoding="utf-8")
+    else:
+        # The same six symbols `MAP_TEXT` states, as a paired dwarf2json ISF,
+        # so both legs are scored against one ground truth stated two ways.
+        gt_path = _written_isf(tmp_path, "gt.isf.json", _MAP_AS_ISF)
+    image = CorpusImage(
+        image_id=f"refusal-{kind}",
+        description="synthetic",
+        dump_path=tmp_path / "dump.raw",
+        ground_truth_kind=kind,  # type: ignore[arg-type]
+        ground_truth_path=gt_path,
+    )
+    run = CascadeRun(
+        0, 1.0, True, _written_isf(tmp_path, "pak.isf.json", _symbols(**pak_symbols)),
+        {}, "",
+    )
+    return _score_against_ground_truth(image, _symbols(**pak_symbols), run)
+
+
+def test_a_refused_system_map_oracle_suppresses_the_verdict(tmp_path: Path) -> None:
+    """A refused oracle must not produce a quotable per-symbol verdict.
+
+    The build-identity gate withholds the symbol *column* when no single
+    translation relates the two tables.  The verdict is the other half of the
+    same measurement: `symbol_verdict` grades every emitted symbol against the
+    very addresses the gate has just declared unrelatable, and those booleans
+    feed `build_rung_reports`, where they become a per-rung "this tier was
+    right" claim on the published ladder.  Letting the verdict through while
+    the column is withheld would put an unmeasurable oracle's opinion into the
+    paper under a rung's name, with the refusal recorded one column away and
+    nowhere near the number a reader would quote.  So the verdict is None.
+    """
+    symbols, _types, verdict = _scored(tmp_path, "system_map", _UNRELATABLE)
+
+    assert symbols["measured"] is False
+    assert "no single translation" in symbols["reason"]
+    assert verdict is None
+
+
+def test_a_refused_paired_isf_oracle_suppresses_the_verdict(tmp_path: Path) -> None:
+    """The same suppression on the paired-ISF leg, which scores independently.
+
+    The two ground-truth kinds reach `symbol_verdict` through different calls
+    -- ``gt.addresses_by_name`` on a ``System.map``, `accepted_addresses` on a
+    paired ISF -- so a gate installed on one says nothing about the other.  A
+    dwarf2json ISF from a sibling build is exactly the pairing that looks
+    healthy (same names, same count, plausible addresses) and is not, which is
+    why this leg is pinned separately rather than argued from the first.
+    """
+    symbols, types, verdict = _scored(tmp_path, "paired_isf", _UNRELATABLE)
+
+    assert symbols["measured"] is False
+    assert "no single translation" in symbols["reason"]
+    assert verdict is None
+    # The type column is a separate measurement and is not suppressed with it:
+    # type layout agreement does not depend on the two sides sharing a frame.
+    assert types["measured"] is True
+
+
+def test_a_usable_system_map_oracle_still_yields_a_verdict(tmp_path: Path) -> None:
+    """The positive control: suppression must be the refusal, not the default.
+
+    Without this, a gate that returned None unconditionally would pass both
+    tests above and silently blank the ladder on every row in the corpus.
+    """
+    symbols, _types, verdict = _scored(tmp_path, "system_map", _RELATABLE)
+
+    assert symbols["measured"] is True
+    assert verdict == {"_stext": True}
+
+
+def test_a_usable_paired_isf_oracle_still_yields_a_verdict(tmp_path: Path) -> None:
+    """The same positive control on the paired-ISF leg."""
+    symbols, _types, verdict = _scored(tmp_path, "paired_isf", _RELATABLE)
+
+    assert symbols["measured"] is True
+    assert verdict == {"_stext": True}

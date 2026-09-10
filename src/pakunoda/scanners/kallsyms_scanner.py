@@ -941,10 +941,18 @@ class KallsymsScanner(Scanner):
         """Link bases admissible as an *inferred* `relative_base`, best first.
 
         An architecture that models `KIMAGE_VADDR` gets the release-gated
-        subset, which is empty -- deliberately -- when the release cannot
-        decide between candidates 0x78000000 apart. Failing closed there leaves
-        the base unknown, which the caller reports, instead of resolving it by
-        declaration order and shifting the whole table by that gap.
+        subset. How wide that subset is, and what an undecidable release
+        yields, is each architecture's own call, because the cost of guessing
+        differs: `AArch64Arch` returns nothing rather than choose between
+        candidates 0x78000000 apart, so the base stays unknown -- which the
+        caller reports -- instead of being resolved by declaration order.
+        `X86_32Arch` narrows only its modern half and hands back both bases
+        otherwise, because there the fallback is the long-standing behaviour
+        rather than the defect.
+
+        Note that everything this method feeds is a *relative*-offset table, so
+        no kernel below 4.6 reaches it at all; a gate phrased over releases has
+        that floor underneath it for free.
 
         An architecture that models no candidates keeps the single generic
         guess it used before.

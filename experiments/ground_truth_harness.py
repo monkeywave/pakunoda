@@ -71,6 +71,12 @@ from _shared import (
     utc_timestamp,
 )
 from isf_agreement import compare_isfs, compare_symbols
+from oracle_frame import (
+    above_floor_predicate,
+    align_frames,
+    derive_text_floor,
+    judge_oracle,
+)
 from system_map import SystemMap, load_system_map
 
 sys.path.insert(0, str(REPO_ROOT / "src"))
@@ -117,7 +123,25 @@ from pakunoda.core.constants import (  # noqa: E402
 #: ``symbols`` field before and still does, but the per-CPU exports it always
 #: omitted now have a row of their own rather than being absent from the
 #: ladder entirely.
-SCHEMA_VERSION = "1.4.0"
+#:
+#: 1.5.0 makes the symbol column frame-aware and gates it on build identity.
+#: Every scored row gains ``exact_in_frame``, ``agreement_in_frame``, ``frame``
+#: and ``oracle``; ``exact_above_text_floor`` and ``text_floor`` become
+#: meaningful on the 17 ``paired_isf`` rows, where they previously read 0 and
+#: None because `bucket_against_isf` passed no floor.  A reader diffing a 1.4.0
+#: artifact against this one must not read either change as a cascade
+#: improvement, and must not read ``agreement`` and ``agreement_in_frame``
+#: as two opinions: the first is raw equality and is only interpretable when
+#: both sides are in one frame, which on a link-time ``System.map`` paired with
+#: a slid kernel they are not.
+#:
+#: 1.5.0 also introduces a *fourth* way for a row to carry no symbol numbers,
+#: beside the fossil, the declined run and the absent ground truth: an oracle
+#: that no single translation relates to the reconstruction is refused, and the
+#: row reports ``measured: false`` with the alignment evidence in place of
+#: buckets.  That is a statement about the ground-truth file, not about the
+#: cascade.  See `oracle_frame.judge_oracle`.
+SCHEMA_VERSION = "1.5.0"
 
 #: Where the committed artifact lands.  Versioned in the repo on purpose: T0.3
 #: and every regression run after it diff against this file, and a scratchpad
@@ -832,6 +856,20 @@ class SymbolBuckets:
     Pakunoda-minus-ground-truth offset class -- a large one means a load-base
     difference, not thousands of independent errors.  Nothing is filtered out of
     the raw counts; the extra figures are reported alongside them.
+
+    ``exact``/``agreement`` compare the two sides for raw equality and so are
+    only interpretable when both are in the same frame.  They are not on the two
+    images whose ground truth is a link-time ``System.map`` and whose kernel was
+    loaded at a slide: raw agreement reads 0.35 % on CentOS 7 and 0.00 % on
+    Debian 4.19 i686, and both are 100.00 % once the frame is established.
+    ``exact_in_frame`` and ``agreement_in_frame`` are those figures, and
+    ``frame`` is how they were arrived at -- see `oracle_frame.align_frames`.
+    The raw pair is kept beside them rather than replaced, so a reader can still
+    see that the two sides were not in one frame to begin with.
+
+    ``oracle`` is the build-identity verdict on the pairing itself.  A pairing no
+    single translation can relate is not scored at all; see
+    `oracle_frame.judge_oracle`.
     """
 
     ground_truth_total: int
@@ -847,6 +885,10 @@ class SymbolBuckets:
     text_floor: int | None
     modal_delta: int
     largest_delta_class: int
+    exact_in_frame: int
+    agreement_in_frame: float
+    frame: dict[str, Any]
+    oracle: dict[str, Any]
 
 
 def _symbol_addresses(symbols: dict[str, Any]) -> dict[str, int]:
@@ -877,8 +919,26 @@ def _bucket(
     ``compare_symbols`` for the modal delta.  That figure is reported and never
     applied: both formats are already on the link-time base, so a non-zero mode
     is a finding.
+
+    The frame is established before the buckets are read, not after.  ``exact``
+    stays the raw equality count, because that is what the partition is a
+    partition of, and ``exact_in_frame`` counts the same names once the single
+    translation `oracle_frame.align_frames` found is applied.  On a pairing
+    already in one frame the two are equal by construction, so no row's meaning
+    changes for having gained the second column.
+
+    ``exact_in_frame`` and ``agreement_in_frame`` are taken from the alignment
+    verbatim rather than recounted in the loop below.  The alignment already
+    walked this same population: a name it calls *shared* is an accepted name
+    the reconstruction carries an address for, which is exactly
+    ``exact + present_but_wrong``, and the class it sizes at the modal delta is
+    exactly the names that translate onto ground truth.  A second count here
+    would agree today and was free to drift tomorrow while both figures stayed
+    plausible -- and `score_kallsyms_leg` reads the same two properties, so the
+    two scorers now quote one number rather than two derivations of it.
     """
     pak_addresses = _symbol_addresses(pak_symbols)
+    alignment = align_frames(pak_addresses, accepted)
 
     exact_names = []
     wrong = 0
@@ -911,6 +971,10 @@ def _bucket(
         text_floor=text_floor,
         modal_delta=agreement.modal_delta,
         largest_delta_class=agreement.normalised_matches,
+        exact_in_frame=alignment.delta_names,
+        agreement_in_frame=round(alignment.delta_share, 4),
+        frame=alignment.as_dict(),
+        oracle=judge_oracle(alignment).as_dict(),
     )
 
 
@@ -942,11 +1006,24 @@ def bucket_against_isf(
     those would report them as absent from a reconstruction that was never
     given an address to recover.
 
-    ``text_floor`` stays None because an ISF carries no type letters, so the
-    coincidence separator a ``System.map`` supports has no counterpart here;
-    ``largest_delta_class`` still applies and is reported.
+    ``text_floor`` used to stay None on the grounds that an ISF carries no type
+    letters, which left ``exact_above_text_floor`` reading 0 on all 17
+    paired-ISF rows -- not "no coincidences", but "never asked".  An ISF does
+    carry ``_text`` and ``_stext``, and their address is the same boundary the
+    letters imply, so `oracle_frame.derive_text_floor` supplies the floor and
+    the column means the same thing on both ground-truth formats.  It is still
+    None, and the column still 0, for an ISF carrying neither symbol -- there
+    the file really does not support the distinction.
     """
-    return _bucket(pak_symbols, gt_symbols, accepted_addresses(gt_symbols))
+    accepted = accepted_addresses(gt_symbols)
+    floor = derive_text_floor(gt_symbols)
+    return _bucket(
+        pak_symbols,
+        gt_symbols,
+        accepted,
+        text_floor=floor,
+        above_floor=above_floor_predicate(accepted, floor),
+    )
 
 
 def accepted_addresses(gt_symbols: dict[str, Any]) -> dict[str, tuple[int, ...]]:
@@ -1496,13 +1573,13 @@ def _score_against_ground_truth(
         if wrote_no_profile:
             return withheld, types, None
         gt, frame = _aligned_system_map(image.ground_truth_path, image)
-        symbols = {
-            "measured": True,
-            **asdict(bucket_against_system_map(pak_symbols, gt)),
-            "ground_truth": _map_provenance(gt, frame),
-        }
+        buckets = bucket_against_system_map(pak_symbols, gt)
+        symbols = _symbol_column(buckets)
+        symbols["ground_truth"] = _map_provenance(gt, frame)
         if image.ground_truth_frame == "runtime":
             symbols.update(_withheld_coincidence_columns())
+        if not symbols["measured"]:
+            return symbols, types, None
         verdict = symbol_verdict(pak_symbols, gt.addresses_by_name)
         return symbols, types, verdict
 
@@ -1511,8 +1588,35 @@ def _score_against_ground_truth(
         return withheld, types, None
     gt_isf = _read_json(image.ground_truth_path) or {}
     gt_symbols = get_isf_section(gt_isf, "symbols")
-    symbols = {"measured": True, **asdict(bucket_against_isf(pak_symbols, gt_symbols))}
+    symbols = _symbol_column(bucket_against_isf(pak_symbols, gt_symbols))
+    if not symbols["measured"]:
+        return symbols, types, None
     return symbols, types, symbol_verdict(pak_symbols, accepted_addresses(gt_symbols))
+
+
+def _symbol_column(buckets: SymbolBuckets) -> dict[str, Any]:
+    """The symbol column for one row, or a refusal when the oracle is unusable.
+
+    A pairing no single translation can relate is not scored: the buckets
+    computed against it are numbers about neither side, and reporting them --
+    even beside a warning -- is how a mismatched oracle becomes a defect report
+    against the reconstruction.  The refusal carries the alignment evidence that
+    produced it, so a reader can check the judgement instead of taking it.
+
+    The unusable branch keeps ``frame`` and ``oracle`` and drops the buckets,
+    which is the same shape the fossil and declined-run branches already use:
+    ``measured: False`` plus a reason, never a column of zeroes.
+    """
+    if buckets.oracle.get("usable"):
+        return {"measured": True, **asdict(buckets)}
+    return {
+        "measured": False,
+        "reason": buckets.oracle.get("reason"),
+        "frame": buckets.frame,
+        "oracle": buckets.oracle,
+        "pakunoda_total": buckets.pakunoda_total,
+        "ground_truth_total": buckets.ground_truth_total,
+    }
 
 
 def _aligned_system_map(

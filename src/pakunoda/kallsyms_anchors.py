@@ -36,10 +36,13 @@ different amounts:
   boundary, a second table picked up from a crash kernel. It does not, on its
   own, prove the word was ``kallsyms_num_syms``. `_validate_count` says so
   again at the point of the comparison;
-* every published address must classify as
-  `core.translate.MapRegime.IMAGE`, since a kallsyms table lives in
-  ``.rodata``, inside the image. That is ``[_stext, _end)`` where kallsyms
-  named the pair, and the architecture's own image window where it did not.
+* every published address must satisfy
+  `core.translate.VirtualTranslator.in_image_window`, since a kallsyms table
+  lives in ``.rodata``, inside the image. That is ``[_stext, _end)`` where
+  kallsyms named the pair, and the architecture's own image window where it did
+  not. The test is the window predicate and not ``regime(va) is
+  MapRegime.IMAGE``: the two agree only where the linear and image windows are
+  disjoint, which on x86-32 they are not.
 
 What does confirm the location is measured elsewhere and arrives already
 applied. The scanner walks the region from the ``kallsyms_token_table`` end
@@ -72,7 +75,7 @@ from pakunoda.core.symbol_invariants import (
     symbol_span,
 )
 from pakunoda.core.symbol_merge import adopt_gap_symbols
-from pakunoda.core.translate import MapRegime, VirtualTranslator, banner_image_delta
+from pakunoda.core.translate import VirtualTranslator, banner_image_delta
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.kallsyms_scanner import ANCHOR_PHYS_KEY, DECODED_ENTRIES_KEY
 
@@ -241,10 +244,18 @@ def _anchor_virtual_addresses(
 def _outside_image(
     addresses: Mapping[str, int], translator: VirtualTranslator
 ) -> list[str]:
-    """Names whose computed address is not where a kallsyms table can be."""
+    """Names whose computed address is not where a kallsyms table can be.
+
+    Asked as ``in_image_window`` rather than as ``regime(va) is
+    MapRegime.IMAGE``, which is the same question only where the linear and
+    image windows are disjoint. On x86-32 they are not -- lowmem contains the
+    image -- so every genuine anchor classified ``LINEAR`` and this function
+    reported all of them outside, discarding a correct table. The predicate
+    tests the image window itself and is indifferent to that ordering.
+    """
     return [
         name for name, va in addresses.items()
-        if translator.regime(va) is not MapRegime.IMAGE
+        if not translator.in_image_window(va)
     ]
 
 

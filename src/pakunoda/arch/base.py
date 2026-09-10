@@ -516,7 +516,33 @@ class ArchDefinition(ABC):
 
     @property
     def default_kernel_base(self) -> int:
-        """Default kernel text virtual base (no KASLR)."""
+        """Default kernel text virtual base (no KASLR).
+
+        **The floor of `kernel_text_vaddr_range` is not this number wherever
+        that range is drawn as the whole kernel half**, and reading it as
+        though it were is a frame conflation with a measured cost. On x86-32
+        that floor is ``PAGE_OFFSET``, so ``_text - default_kernel_base`` is
+        the *physical load base* by construction and never the virtual slide:
+        the 4.19 i386 dump reported a de-shifted offset of ``0x5000000`` where
+        the true slide is ``0x4000000``, and de-shifting a profile by the
+        difference put ``linux_banner`` 16 MiB away -- physical ``0x0667f160``,
+        72 zero bytes, against the correct ``0x0567f160`` which reads ``Linux
+        version 4.19.0-12-686``. `default_stext` is the same question asked of
+        the image rather than of the address space, and `X86_32Arch` overrides
+        both for that reason.
+
+        The default is nonetheless left reading the text floor rather than
+        delegating to `default_stext`, and that is deliberate: the two differ
+        on x86_64 (``0xffffffff80000000`` against ``0xffffffff81000000``) and on
+        AArch64 (``0xffff000000000000`` against ``0xffff800080010000``), and
+        `scanners.kallsyms_scanner._inferred_base_candidates` reads this
+        property on exactly the architectures whose `kimage_vaddr_candidates`
+        is empty -- x86_64 among them. Delegating here would therefore move a
+        kallsyms base inference on x86_64, which is a change to be measured on
+        its own evidence rather than a side effect of an i386 fix. An
+        architecture whose text range is wider than its image must override,
+        as `X86_32Arch` does.
+        """
         return self.kernel_text_vaddr_range[0]
 
     def kernel_image_va_range(
@@ -772,7 +798,7 @@ class ArchDefinition(ABC):
         return None
 
     def capability_gaps(
-        self, *, va_bits: int | None = None
+        self, *, va_bits: int | None = None, pae: bool | None = None
     ) -> frozenset[Capability]:
         """Which translation questions this architecture cannot answer.
 
@@ -813,6 +839,27 @@ class ArchDefinition(ABC):
         cannot into a refusal, which is worse than either direction of the
         residual error. The gap is therefore reserved for a *width* at which no
         window can be stated at all, exactly as the other three reserve theirs.
+
+        *pae* is accepted here and deliberately unread by this default, exactly
+        as `resolve_kaslr` accepts a *kernel_version* it ignores: it exists
+        because one architecture's paging layout turns on a config fact that
+        neither *va_bits* nor a page size can carry, and only an architecture
+        that models that fact can use it. x86-32 is that architecture --
+        ``CONFIG_X86_PAE`` keeps the 32-bit virtual address and the 4 KiB
+        granule while changing the level count, the stride *and* the descriptor
+        width, so `X86_32Arch.paging_format` declines PAE and
+        `X86_32Arch.capability_gaps` overrides this to publish
+        `Capability.PAGE_TABLE_WALK` when PAE is stated. On x86_64 and AArch64
+        the word names nothing, and passing it changes nothing: this
+        implementation never reads it, so their answers are the same with the
+        argument and without it.
+
+        Without the parameter the decline would exist and be invisible, which
+        is the fail-open shape every gap here is meant to remove: a PAE i386
+        dump would emit a profile whose translation layer had silently declined
+        to walk, and the operator would read no caveat. The measured witness is
+        ``debian-12_6.1.0-50-686-pae``, whose kernel config carries
+        ``CONFIG_X86_PAE=y``.
 
         Returns identifiers rather than sentences so a caller can test for a
         *particular* gap and deduplicate across rungs. `CAPABILITY_GAP_PROSE`

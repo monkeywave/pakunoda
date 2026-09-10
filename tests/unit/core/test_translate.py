@@ -14,7 +14,7 @@ from dataclasses import replace
 
 import pytest
 
-from pakunoda.arch.registry import AARCH64, MIPS32, X86_64
+from pakunoda.arch.registry import AARCH64, MIPS32, X86_32, X86_64
 from pakunoda.core.translate import (
     X86_64_LA57_DIRECT_MAP_LO,
     X86_64_START_KERNEL_MAP,
@@ -186,6 +186,155 @@ class TestTheLA57Defect:
     def test_a_width_the_architecture_cannot_state_leaves_no_window(self) -> None:
         """39-bit x86_64 does not exist, so there is nothing to classify against."""
         assert replace(_la57(), va_bits=39).linear_map_window is None
+
+
+#: Measured addresses from `X86_32Arch`'s own docstrings, which record where the
+#: two i386 corpus images actually put things. `DEBIAN32_IMAGE_VA` is inside
+#: `debian32-memdump3.raw`'s image, which runs 0xc5000000--0xc5ba3000 after a
+#: 64 MiB KASLR slide. The two module addresses are the `modules` list head on
+#: `victoria-v8` and a `struct module` on `debian32`; both are vmalloc, and both
+#: are the addresses that would take the image delta and come back wrong if an
+#: image window admitted them.
+DEBIAN32_IMAGE_VA = 0xC500_0000
+VICTORIA_MODULE_VA = 0xD0A4_74C4
+DEBIAN32_MODULE_VA = 0xF8C5_D0C4
+
+
+def _x86_32() -> VirtualTranslator:
+    """An i386 translator with no measured window, as every i386 dump builds."""
+    return VirtualTranslator(
+        arch=X86_32,
+        image_delta=0,
+        linear_map_base=X86_32.default_linear_map_base(),
+    )
+
+
+class TestTheImageWindowPredicate:
+    """`in_image_window` asks what "is this in the kernel image?" really means.
+
+    Four call sites used to spell that question `regime(va) is
+    MapRegime.IMAGE`, which is the same question only where the linear and
+    image windows are disjoint. x86-32 is the one architecture in this tree
+    where they are not, so it is the one where the spelling was wrong.
+    """
+
+    def test_the_i386_linear_window_contains_its_image_window(self) -> None:
+        """The premise of everything below, asked of the architecture itself."""
+        linear = X86_32.linear_map_va_range()
+        image = X86_32.kernel_image_va_range()
+
+        assert linear is not None
+        assert image is not None
+        assert linear[0] <= image[0] and image[1] <= linear[1]
+
+    def test_the_64_bit_windows_stay_disjoint(self) -> None:
+        """Why the old spelling worked everywhere else, stated as the contrast."""
+        for arch in (X86_64, AARCH64):
+            linear = arch.linear_map_va_range()
+            image = arch.kernel_image_va_range()
+
+            assert linear is not None
+            assert image is not None
+            assert linear[1] < image[0] or image[1] < linear[0]
+
+    def test_regime_still_calls_an_i386_image_address_linear(self) -> None:
+        """Left alone deliberately: LINEAR is the right answer on i386.
+
+        The image genuinely lives in lowmem there, so the linear formula gives
+        the correct physical address and reordering `regime`'s tests would
+        change translation on every architecture to fix a predicate on one.
+        """
+        translator = _x86_32()
+        image = X86_32.kernel_image_va_range()
+        assert image is not None
+        low, high = image
+
+        for va in (low, (low + high) // 2, high):
+            assert translator.regime(va) is MapRegime.LINEAR
+
+    def test_the_predicate_places_those_same_addresses_in_the_image(self) -> None:
+        """The classification is right; only its use as a membership test was not."""
+        translator = _x86_32()
+        image = X86_32.kernel_image_va_range()
+        assert image is not None
+        low, high = image
+
+        for va in (low, DEBIAN32_IMAGE_VA, high):
+            assert translator.in_image_window(va)
+
+    def test_an_i386_module_address_is_outside_the_image(self) -> None:
+        """The predicate is not merely "is this a kernel address"."""
+        translator = _x86_32()
+
+        assert not translator.in_image_window(VICTORIA_MODULE_VA)
+        assert not translator.in_image_window(DEBIAN32_MODULE_VA)
+
+    def test_lowmem_below_and_above_the_image_is_outside_it(self) -> None:
+        """Both edges, since the whole window sits inside the linear one."""
+        translator = _x86_32()
+        image = X86_32.kernel_image_va_range()
+        assert image is not None
+        low, high = image
+
+        assert translator.regime(low - 0x1000) is MapRegime.LINEAR
+        assert not translator.in_image_window(low - 0x1000)
+        assert not translator.in_image_window(high + 1)
+
+    def test_a_derived_window_is_accepted(self) -> None:
+        """The design choice: no measurement is needed for the predicate to fire.
+
+        Requiring one would answer False everywhere on a translator built
+        without vmcoreinfo or kallsyms, which turns each caller's test into a
+        no-op -- fail-open for `_walk_module_ring`, whose IMAGE branch rejects.
+        """
+        translator = _x86_32()
+
+        assert not translator.image_va_measured
+        assert translator.in_image_window(DEBIAN32_IMAGE_VA)
+
+    def test_a_measured_window_overrides_the_derived_one(self) -> None:
+        """Measured still beats derived, exactly as `_image_range` orders them.
+
+        `debian32`'s real image is 11.6 MiB wide; the derived window is 192 MiB
+        and starts 80 MiB lower. An address in the derived window but outside
+        the measured one is in the image only by approximation, and a
+        translator that measured the window says so.
+        """
+        measured = replace(
+            _x86_32(), image_va_range=(0xC500_0000, 0xC5BA_2FFF),
+        )
+
+        assert measured.image_va_measured
+        assert measured.in_image_window(DEBIAN32_IMAGE_VA)
+        assert not measured.in_image_window(0xC020_0000)
+        assert _x86_32().in_image_window(0xC020_0000)
+
+    def test_an_architecture_that_states_no_window_answers_false(self) -> None:
+        """`Capability.KERNEL_IMAGE_WINDOW` absent means no membership claim.
+
+        52-bit AArch64 matches no candidate link base, so the architecture
+        declines and the predicate has nothing to test against. False rather
+        than an exception, matching `regime`'s own fall-through.
+        """
+        translator = replace(_arm64(), va_bits=52)
+
+        assert translator.derived_image_window is None
+        assert not translator.in_image_window(ARM64_INIT_TASK_VA)
+
+    def test_an_address_that_is_not_a_kernel_address_answers_false(self) -> None:
+        """So no caller has to pre-filter, as `regime` does not make them."""
+        assert not _x86_32().in_image_window(0x1000)
+        assert not _x86_64().in_image_window(0x7FFF_0000_0000)
+
+    def test_it_agrees_with_regime_where_the_windows_are_disjoint(self) -> None:
+        """The 64-bit behaviour is unchanged, which is what makes this safe."""
+        x86 = _x86_64()
+        arm = _arm64()
+
+        assert x86.in_image_window(0xFFFF_FFFF_8100_0000)
+        assert not x86.in_image_window(X86_64.default_linear_map_base() + 0x1000)
+        assert arm.in_image_window(ARM64_INIT_TASK_VA)
+        assert not arm.in_image_window(ARM64_LOWEST_MODULE_ALLOCATION)
 
 
 class TestAArch64:
@@ -1296,3 +1445,88 @@ class TestBannerImageDelta:
     def test_a_synthesized_zero_address_declines(self) -> None:
         """`compute_banner_va` leaves 0 behind when it finds no image copy."""
         assert banner_image_delta({"linux_banner": 0}, self.BANNER_PHYS) is None
+
+
+class TestImageDisplacedPhys:
+    """`image_displaced_phys`: the displacement device, and its half-open bound.
+
+    Two modules derive addresses this way -- `profile_probe` for ``init_task``
+    and `donor_data_symbols` for the donor's five static globals -- so the
+    arithmetic and the bounds rule are pinned here rather than twice over.
+    """
+
+    #: Debian 12 ``6.1.0-50-686-pae`` link addresses and a plausible anchor.
+    BANNER_VA = 0xC1A2_C180
+    BANNER_PHYS = 0x00A2_C180
+    MODULES_VA = 0xC1CE_38C4
+
+    def test_the_displacement_carries_across_two_symbols(self) -> None:
+        from pakunoda.core.translate import image_displaced_phys
+
+        assert image_displaced_phys(
+            self.BANNER_PHYS, self.BANNER_VA, self.MODULES_VA
+        ) == self.BANNER_PHYS + (self.MODULES_VA - self.BANNER_VA)
+
+    def test_the_anchor_maps_to_itself(self) -> None:
+        from pakunoda.core.translate import image_displaced_phys
+
+        assert (
+            image_displaced_phys(self.BANNER_PHYS, self.BANNER_VA, self.BANNER_VA)
+            == self.BANNER_PHYS
+        )
+
+    def test_a_negative_result_is_refused(self) -> None:
+        """Below the anchor by more than its physical address: not in the dump."""
+        from pakunoda.core.translate import image_displaced_phys
+
+        assert (
+            image_displaced_phys(
+                self.BANNER_PHYS, self.BANNER_VA, self.BANNER_VA - 0x0100_0000
+            )
+            is None
+        )
+
+    def test_max_phys_is_half_open(self) -> None:
+        """Exactly at the bound is out; one byte below is in."""
+        from pakunoda.core.translate import image_displaced_phys
+
+        expected = self.BANNER_PHYS + (self.MODULES_VA - self.BANNER_VA)
+        assert (
+            image_displaced_phys(
+                self.BANNER_PHYS, self.BANNER_VA, self.MODULES_VA,
+                max_phys=expected,
+            )
+            is None
+        )
+        assert (
+            image_displaced_phys(
+                self.BANNER_PHYS, self.BANNER_VA, self.MODULES_VA,
+                max_phys=expected + 1,
+            )
+            == expected
+        )
+
+    def test_no_bound_means_no_ceiling(self) -> None:
+        """Omitting ``max_phys`` is the unbounded spelling `banner_image_delta` uses."""
+        from pakunoda.core.translate import image_displaced_phys
+
+        far = self.BANNER_VA + (1 << 40)
+        assert image_displaced_phys(self.BANNER_PHYS, self.BANNER_VA, far) is not None
+
+    def test_the_slide_cancels(self) -> None:
+        """Two anchors from differently slid images agree on the displacement.
+
+        This is the property the device rests on: the derived *distance* is a
+        link-frame quantity, so any KASLR slide common to both symbols drops
+        out. Measured slide on ``debian-12_6.1.0-50-686-pae``: ``0x8000000``.
+        """
+        from pakunoda.core.translate import image_displaced_phys
+
+        slide = 0x0800_0000
+        unslid = image_displaced_phys(
+            self.BANNER_PHYS, self.BANNER_VA, self.MODULES_VA
+        )
+        slid = image_displaced_phys(
+            self.BANNER_PHYS, self.BANNER_VA + slide, self.MODULES_VA + slide
+        )
+        assert unslid == slid

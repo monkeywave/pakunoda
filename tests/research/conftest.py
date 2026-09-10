@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+from pakunoda.arch.registry import AARCH64, X86_64, canonical_arch_name
+
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
@@ -64,12 +66,25 @@ class DumpDescriptor:
         return self.ground_truth_path is not None and self.ground_truth_path.exists()
 
     @property
+    def canonical_architecture(self) -> str | None:
+        """Canonical name for this descriptor's architecture claim, or None.
+
+        Routed through the arch registry instead of compared against a tuple of
+        names, so every recognised spelling (``amd64``, ``i686``, ``arm64``)
+        collapses onto the name its `ArchDefinition` carries, and a claim the
+        registry does not recognise gives None rather than passing as some
+        other architecture. A new port therefore arrives as a new
+        `ArchDefinition` without any edit here.
+        """
+        return canonical_arch_name(self.architecture)
+
+    @property
     def is_x86_64(self) -> bool:
-        return self.architecture == "x86_64"
+        return self.canonical_architecture == X86_64.name
 
     @property
     def is_arm64(self) -> bool:
-        return self.architecture in ("aarch64", "arm64")
+        return self.canonical_architecture == AARCH64.name
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +145,12 @@ def _load_descriptor_from_meta(meta_path: Path) -> DumpDescriptor | None:
         vm_name=vm_name,
         distro=meta.get("distro", "unknown"),
         kernel_version=meta.get("kernel_version", ""),
-        architecture=meta.get("architecture", "x86_64"),
+        # No default architecture: guessing "x86_64" for a descriptor that
+        # never stated one made the corpus's x86_32 and arm64 images
+        # indistinguishable from a malformed .meta.json, and hid the omission
+        # from every check downstream. An empty claim resolves to no
+        # architecture, which is what the validation asserts against.
+        architecture=meta.get("architecture", ""),
         dump_format=meta.get("dump_format", "lime"),
         dump_path=dump_path,
         dump_size_bytes=meta.get("dump_size_bytes", 0),

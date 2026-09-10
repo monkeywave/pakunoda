@@ -55,6 +55,30 @@ def flatten_isf_fields(
     return dict(_reduce_fields(user_types, fields, 0, max_depth))
 
 
+def member_offset(fields: Mapping[str, Any], name: str) -> int | None:
+    """*name*'s ``offset`` within an already-flattened struct, or ``None``.
+
+    The single-member counterpart to `flatten_isf_fields`, for the callers
+    that want one offset rather than a whole layout. "No such member", "the
+    member is not a mapping" and "its ``offset`` is not an integer" all
+    collapse to ``None``, because each of them means the same thing: the
+    profile does not state where that member sits.
+
+    Deliberately *not* `_member_offset`, which is the flattener's own rebasing
+    rule and defaults a malformed offset to 0 to mirror Volatility. A caller
+    that derives an address from the answer needs the refusal instead -- see
+    ``init_task.TaskStructLayout.from_isf``, which for that same reason also
+    reads a flattened ``comm`` offset of 0 as unstated, and
+    ``donor_data_symbols``, whose every consumer compares the result against
+    an address it computed itself.
+    """
+    member = fields.get(name)
+    if not isinstance(member, Mapping) or not isinstance(member.get("offset"), int):
+        return None
+    offset: int = member["offset"]
+    return offset
+
+
 def _reduce_fields(
     user_types: Mapping[str, Any],
     fields: Mapping[str, Any],

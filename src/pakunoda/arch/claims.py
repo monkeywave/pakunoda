@@ -327,6 +327,14 @@ def claim_from_kernel_config(
         # place that says *which* half went unstated, and `abstention` is not
         # available on a claim that speaks.
         evidence=_with_note(reading.evidence, reading.note),
+        # This rung is the strongest witness to `CONFIG_X86_PAE` there is: it
+        # reads the option the kernel was built with, where the banner rung can
+        # only read a Debian flavour token and the utsname rung cannot see the
+        # fact at all. `ArchVerdict.pae` is what carries it to the bound
+        # instance even on the images where a DECISIVE rung wins the
+        # architecture. The option itself is already in `evidence`, because
+        # `kernel_config.ARCH_CONFIG_KEYS` names it.
+        pae=reading.pae,
     )
 
 
@@ -408,10 +416,18 @@ def claim_from_banner(banner: str | None) -> ArchClaim:
     # evidence rather than being dropped: `abstention` is unavailable on a claim
     # that speaks, and an unanchored reading's caveat is the most useful thing
     # it carries.
-    evidence = _with_note(
-        (f"banner.rule={reading.rule}", f"banner.anchored={reading.anchored}"),
-        reading.note,
+    fragments: tuple[str, ...] = (
+        f"banner.rule={reading.rule}",
+        f"banner.anchored={reading.anchored}",
     )
+    # Recorded only where the flavour said something, so the fragment list of
+    # every banner that states no PAE reading -- every non-IA-32 release, and
+    # every IA-32 one outside Debian's convention -- is exactly what it was.
+    # False is such a statement and is recorded: a Debian i386 kernel positively
+    # read as non-PAE is a different finding from a banner that was silent.
+    if reading.pae is not None:
+        fragments += (f"banner.pae={reading.pae}",)
+    evidence = _with_note(fragments, reading.note)
 
     if isinstance(reading.arch, _MIPS_FAMILY):
         return _mips_banner_claim(reading.arch, strength, evidence)
@@ -420,10 +436,18 @@ def claim_from_banner(banner: str | None) -> ArchClaim:
         rung=BANNER_RUNG,
         strength=strength,
         support=ArchSupport.for_arch(reading.arch),
+        # `reading.arch` and never `reading.configured_arch`: the claim's
+        # architecture is compared between rungs by identity -- `_contradicts`
+        # and `ArchVerdict.agreeing` both use ``is`` -- so publishing the PAE
+        # instance here would read as a disagreement with every rung that
+        # cannot see PAE, and would drop the winning verdict's `agreeing` list
+        # to nothing on exactly the images this fact matters for. The fact
+        # travels beside the architecture instead, in `pae`.
         arch=reading.arch,
         endianness=reading.arch.endianness,
         pointer_size=reading.arch.pointer_size,
         evidence=evidence,
+        pae=reading.pae,
     )
 
 
@@ -467,7 +491,9 @@ def _mips_banner_claim(
     )
 
 
-def claim_from_utsname(facts: UtsnameFacts | None) -> ArchClaim:
+def claim_from_utsname(
+    facts: UtsnameFacts | None, *, pae: bool | None = None
+) -> ArchClaim:
     """Read the kernel's own ``uname -m`` token as an architecture claim.
 
     DECISIVE, and `ClaimStrength.DECISIVE` names this very field to define the
@@ -516,6 +542,16 @@ def claim_from_utsname(facts: UtsnameFacts | None) -> ArchClaim:
 
     *facts* is None when the carve was never run, which is a different finding
     from a carve that ran and found nothing.
+
+    *pae* is the one fact this rung is *told* rather than reads, and carrying it
+    matters here more than anywhere else precisely because this rung is
+    DECISIVE. ``UTS_MACHINE`` is a CPU family and never a paging mode -- Debian
+    writes ``-686-pae`` in the release, not in this field -- so on a PAE i386
+    image this rung wins the architecture while knowing nothing about which of
+    the two `arch.x86_32.X86_32Arch` instances answers for it. A caller that
+    read ``CONFIG_X86_PAE`` may say so; a caller that did not leaves it None and
+    `evidence.ArchVerdict.pae` still carries a weaker rung's reading across.
+    See `machine.read_machine`, which takes it for the same reason.
     """
     if facts is None:
         return _silent(UTSNAME_RUNG, ClaimStrength.DECISIVE, _NO_UTSNAME_CARVE)
@@ -526,7 +562,7 @@ def claim_from_utsname(facts: UtsnameFacts | None) -> ArchClaim:
             facts.abstention or _NO_UTSNAME_IDENTITY,
         )
 
-    reading = read_machine(facts.machine)
+    reading = read_machine(facts.machine, pae=pae)
     # The config rung's "established nothing" test reads `reading.machine`,
     # because `KernelConfigReading.machine` is populated only for a
     # named-but-unmodelled port. `MachineReading.machine` is *always* populated
@@ -557,6 +593,7 @@ def claim_from_utsname(facts: UtsnameFacts | None) -> ArchClaim:
         pointer_size=reading.pointer_size,
         machine=reading.machine,
         evidence=_with_note(_utsname_evidence(facts, reading.machine), reading.note),
+        pae=reading.pae,
     )
 
 

@@ -24,11 +24,13 @@ from pakunoda.arch.machine import read_machine
 from pakunoda.arch.registry import canonical_arch_name
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.deshift import (
+    KASLR_SHIFT_KEY,
     DeshiftReport,
     apply_report,
     deshift_and_report,
     format_anomaly_warnings,
     format_drop_warnings,
+    measured_kaslr_shift,
 )
 from pakunoda.core.isf_descriptors import SECTION_NAMES
 from pakunoda.core.isf_io import read_isf
@@ -51,8 +53,21 @@ from pakunoda.core.vol3_contract import (
     applicable_forms,
     resolve_symbol_type,
 )
+from pakunoda.donor_data_symbols import (
+    carry_donor_pkmap_count,
+    derive_donor_data_symbols,
+)
 from pakunoda.errors import NotAnISFError
-from pakunoda.init_task import find_init_task_blind
+from pakunoda.generators.isf_generator import (
+    PKMAP_COUNT_SYMBOL,
+    pkmap_count_descriptor,
+)
+from pakunoda.init_task import (
+    COMM_TO_PID_DISTANCE_RANGE,
+    TaskStructLayout,
+    find_init_task_blind,
+    resolve_init_task_from_comm_hits,
+)
 from pakunoda.kallsyms_anchors import merge_kallsyms_anchors
 from pakunoda.profile_probe import (
     max_physical_address,
@@ -548,6 +563,30 @@ SELECTION_TIER_CLOSEST_VERSION = "closest_version"
 #: Reported rather than guessed, because every other value is a claim.
 SELECTION_TIER_UNKNOWN = "unknown"
 
+#: The tiers that establish the donor and the dump share a *build flavour*,
+#: as opposed to merely a version.
+#:
+#: Needed because one fact this leg carries from the donor is settled by a
+#: build option rather than by a version: ``LAST_PKMAP`` is ``PTRS_PER_PTE``,
+#: which is 512 with ``CONFIG_X86_PAE`` and 1024 without, and Volatility's
+#: 32-bit stacker reads it to choose between its PAE and two-level paging
+#: layers. A donor one patch level away is fine for a struct offset and wrong
+#: for this.
+#:
+#: The two top tiers qualify and the two below do not, for a reason specific
+#: to how distributions name i386 kernels: the flavour is *in the release
+#: token*. Debian ships ``4.19.0-12-686`` and ``4.19.0-12-686-pae`` as
+#: separate builds with separate tokens, so `SELECTION_TIER_EXACT_RELEASE` --
+#: which compares that token and never looks at the banner -- already settles
+#: PAE, and `SELECTION_TIER_EXACT_BANNER` settles it a fortiori by being the
+#: dump's own build. `SELECTION_TIER_NEAREST_BUILD` and
+#: `SELECTION_TIER_CLOSEST_VERSION` score proximity over the kernel line and
+#: can cross the flavour boundary, which is exactly the case that must not
+#: adopt a count.
+FLAVOUR_CERTAIN_TIERS: frozenset[str] = frozenset(
+    {SELECTION_TIER_EXACT_BANNER, SELECTION_TIER_EXACT_RELEASE}
+)
+
 #: Selection tiers in decreasing certainty, each with the selector that runs it.
 _SELECTION_TIERS: tuple[
     tuple[str, Callable[[list[_Candidate], _Target], _Candidate | None]], ...
@@ -786,6 +825,73 @@ def stamp_banner_constant_data(
         symbols["linux_banner"]["constant_data"] = base64.b64encode(
             banner_bytes
         ).decode("ascii")
+
+
+#: ``PipelineResult.metadata`` key holding what `_derive_donor_data_symbols`
+#: proved: the displacement it measured, one entry per adopted symbol naming
+#: the evidence, and every refusal. A recorded state rather than a log line,
+#: because "the donor stated these five and none could be verified" and "the
+#: donor stated none" are different findings and both have to be auditable
+#: after the run.
+DONOR_DATA_SYMBOLS_KEY = "donor_data_symbols"
+
+
+def _derive_donor_data_symbols(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    result: Any,
+    isf_dict: dict[str, Any],
+    donor_symbols: Mapping[str, Any],
+) -> None:
+    """Adopt the donor's static data symbols that the dump itself confirms.
+
+    Runs after `_apply_live_kallsyms`, which is why *donor_symbols* has to be
+    captured before it: that function replaces ``isf_dict["symbols"]``
+    wholesale with the live kallsyms table, so by the time this runs the
+    donor's own entries are gone from the dict.
+
+    Gap-fill only, so nothing the live table answered is touched. The work and
+    the refusal rules are `donor_data_symbols.derive_donor_data_symbols`; this
+    function only supplies the run's three facts -- where the banner is, what
+    it says, and what the kallsyms de-shift measured -- and files the outcome.
+
+    Silent when the derivation adopts nothing *and* has nothing to refuse,
+    which is the ordinary case on a ``CONFIG_KALLSYMS_ALL=y`` kernel: the live
+    table already carried all five, so there was no gap to fill.
+    """
+    if arch is None:
+        return
+    derivation = derive_donor_data_symbols(
+        dump,
+        arch,
+        isf_dict,
+        donor_symbols,
+        banner_phys=_banner_phys(result),
+        banner_bytes=result.banner_bytes,
+        max_phys=max_physical_address(dump),
+        measured_slide=measured_kaslr_shift(result.metadata),
+    )
+    if not derivation.adopted and not derivation.refusals:
+        return
+    result.metadata[DONOR_DATA_SYMBOLS_KEY] = {
+        "slide": derivation.slide,
+        "adopted": {
+            name: {"address": symbol.address, "evidence": symbol.evidence}
+            for name, symbol in derivation.adopted.items()
+        },
+        "refusals": list(derivation.refusals),
+    }
+    if derivation.slide is not None:
+        # The witnesses agreed with `measured_kaslr_shift` by construction --
+        # `_agreed_slide` refuses otherwise -- so a `setdefault` here cannot
+        # hide a conflict, it only avoids restating a slide already published.
+        result.metadata.setdefault(KASLR_SHIFT_KEY, derivation.slide)
+    if derivation.adopted:
+        result.warnings.append(
+            f"Donor data symbols adopted: {derivation.summary()}"
+        )
+    for refusal in derivation.refusals:
+        result.warnings.append(f"Donor data symbol refused: {refusal}")
 
 
 #: The "we know nothing about this one" marker, which ``_apply_live_kallsyms``
@@ -1033,6 +1139,65 @@ def _scan_live_kallsyms(
         result.timings["no_btf_live_kallsyms"] = time.monotonic() - t0
 
 
+def _donor_stated_type(
+    donor_symbols: Mapping[str, Any], name: str
+) -> dict[str, Any] | None:
+    """The donor's own descriptor for *name*, or ``None`` when it states none.
+
+    Two ``isinstance`` checks over what used to be
+    ``donor_symbols.get(name, {}).get("type")`` -- an expression annotated
+    ``dict[str, Any] | None`` over an unchecked chain of ``Any``. A donor
+    whose entry was not a mapping raised ``AttributeError`` on the second
+    ``.get``, and a donor whose ``type`` was a string or a list flowed onward
+    as a "descriptor" for `pkmap_count_descriptor` to call ``.get`` on. Both
+    are malformed-donor cases, and this is the leg whose entire purpose is
+    surviving imperfect donors -- so the shape is checked rather than
+    asserted, and an unusable one degrades to the curated type exactly as an
+    absent one does.
+    """
+    entry = donor_symbols.get(name)
+    if not isinstance(entry, dict):
+        return None
+    descriptor = entry.get("type")
+    return descriptor if isinstance(descriptor, dict) else None
+
+
+def _donor_leg_symbol_type(
+    name: str,
+    syms: Mapping[str, int],
+    donor_symbols: Mapping[str, Any],
+    donor_sections: dict[str, Any],
+    scope: DonorScope,
+    withheld: list[str],
+) -> dict[str, Any]:
+    """The type this leg writes for one live-kallsyms symbol.
+
+    Three sources, strongest first: `pkmap_count`'s measured element count,
+    then the donor's own dwarf2json type when it is more than void, then
+    `core.vol3_contract` scoped to the donor.
+
+    `pkmap_count` comes first and is the reason this decision is a function
+    rather than an expression. Volatility's 32-bit stacker reads
+    ``get_symbol("pkmap_count").type.count`` inside ``stack()`` to choose
+    between its PAE and two-level paging layers, and that read is uncaught: a
+    donor that types the symbol ``void`` -- which dwarf2json does, measured on
+    both i386 donors in the corpus -- raises ``AttributeError`` before any
+    plugin runs. Only an ``array`` descriptor answers ``.count`` at all, so
+    this one name is routed through `pkmap_count_descriptor`, which derives
+    ``LAST_PKMAP`` from the symbol's own span in *syms* and is the single
+    decision every emitting leg shares. The donor's ``void`` is passed as its
+    ``btf_type`` rung deliberately: that rung only fires for an *array*, so a
+    void donor type falls through to the logged ``count: 0`` tombstone rather
+    than being emitted as the crash.
+    """
+    donor_type = _donor_stated_type(donor_symbols, name)
+    if name == PKMAP_COUNT_SYMBOL:
+        return pkmap_count_descriptor(syms, btf_type=donor_type)
+    if donor_type is not None and donor_type != _VOID_TYPE:
+        return donor_type
+    return _curated_type_for_donor(name, donor_sections, scope, withheld)
+
+
 def _apply_live_kallsyms(
     isf_dict: dict[str, Any],
     syms: dict[str, int],
@@ -1080,11 +1245,8 @@ def _apply_live_kallsyms(
     withheld: list[str] = []
     new_symbols: dict[str, Any] = {}
     for name, addr in syms.items():
-        donor_type = donor_symbols.get(name, {}).get("type")
-        symbol_type = (
-            donor_type
-            if donor_type is not None and donor_type != _VOID_TYPE
-            else _curated_type_for_donor(name, donor_sections, scope, withheld)
+        symbol_type = _donor_leg_symbol_type(
+            name, syms, donor_symbols, donor_sections, scope, withheld
         )
         new_symbols[name] = {"address": addr, "type": symbol_type}
     isf_dict["symbols"] = new_symbols
@@ -1103,6 +1265,102 @@ def _apply_live_kallsyms(
         "from the curated known-symbols map)",
         len(syms),
     )
+
+
+def _install_dump_symbols(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    result: Any,
+    isf_dict: dict[str, Any],
+    syms: dict[str, int],
+    profile: dict[str, Any],
+    selection_tier: str = SELECTION_TIER_UNKNOWN,
+) -> None:
+    """Give a donor profile the dump's own symbol block, in the working order.
+
+    Both no-BTF fallbacks -- the version-matched one and the best-effort one --
+    need exactly this sequence, and the order between the four steps is
+    load-bearing rather than incidental, so it is stated once here instead of
+    at each call site:
+
+    1. the donor's own entries are captured *first*, because
+       `_apply_live_kallsyms` replaces ``isf_dict["symbols"]`` wholesale and
+       those entries are the input `_derive_donor_data_symbols` reads;
+    2. the live kallsyms table lands next, carrying the running kernel's
+       addresses in place of the reference vmlinux's;
+    3. the donor's static data symbols are derived *after* it, because that
+       step is gap-fill and must not displace anything kallsyms answered;
+    4. the banner is stamped *last*, because `stamp_banner_constant_data`
+       only writes ``constant_data`` into a ``linux_banner`` entry that
+       already exists, and on a ``CONFIG_KALLSYMS_ALL=n`` kernel step 3 is
+       what creates it.
+
+    Step 3 has a second half, run at the same point and for the same reason:
+    `pkmap_count` is a donor-only name on a ``CONFIG_KALLSYMS_ALL=n`` kernel
+    and is dropped by step 2 like any other, but Volatility's *stacker* reads
+    its declared element count to pick a paging layer. It is gap-filled
+    separately from the five address symbols because nothing in the image can
+    confirm an element count --
+    `donor_data_symbols.carry_donor_pkmap_count` has the argument.
+
+    *profile* is the donor manifest entry, needed only for the scope
+    `_apply_live_kallsyms` resolves curated types against. *selection_tier*
+    is how closely it matched, which is what decides whether its
+    `pkmap_count` may be carried; it defaults to
+    `SELECTION_TIER_UNKNOWN`, the value that carries nothing, so a caller that
+    does not know cannot accidentally assert a flavour match.
+    """
+    donor_symbols = dict(isf_dict.get("symbols") or {})
+    _apply_live_kallsyms(
+        isf_dict, syms, result,
+        scope=donor_scope(profile, arch.name if arch is not None else None),
+    )
+    _derive_donor_data_symbols(dump, arch, result, isf_dict, donor_symbols)
+    _carry_donor_pkmap_count(result, isf_dict, donor_symbols, selection_tier)
+    if result.banner_bytes and "symbols" in isf_dict:
+        stamp_banner_constant_data(isf_dict, result.banner_bytes)
+
+
+#: ``PipelineResult.metadata`` key recording what became of the donor's
+#: `pkmap_count`. Present whether or not it was carried, because "the donor
+#: stated 512 and the match was too loose to trust it" is a finding an
+#: operator needs and is indistinguishable, after the run, from "the donor
+#: never stated it" unless it is written down.
+DONOR_PKMAP_COUNT_KEY = "donor_pkmap_count"
+
+
+def _carry_donor_pkmap_count(
+    result: Any,
+    isf_dict: dict[str, Any],
+    donor_symbols: Mapping[str, Any],
+    selection_tier: str,
+) -> None:
+    """Gap-fill `pkmap_count` from the donor, and file what was decided.
+
+    The refusals reach ``result.warnings`` rather than only the log, on the
+    same principle as `_derive_donor_data_symbols`': a profile that will make
+    Volatility select the wrong paging layer on a PAE image must say so to the
+    operator, not merely fail to mention it.
+    """
+    refusals: list[str] = []
+    evidence = carry_donor_pkmap_count(
+        isf_dict,
+        donor_symbols,
+        flavour_certain=selection_tier in FLAVOUR_CERTAIN_TIERS,
+        refusals=refusals,
+    )
+    if evidence is None and not refusals:
+        return
+    result.metadata[DONOR_PKMAP_COUNT_KEY] = {
+        "carried": evidence is not None,
+        "evidence": evidence,
+        "refusals": refusals,
+        "selection_tier": selection_tier,
+    }
+    if evidence is not None:
+        result.warnings.append(f"Donor pkmap_count carried: {evidence}")
+    for refusal in refusals:
+        result.warnings.append(f"Donor pkmap_count refused: {refusal}")
 
 
 def _inject_live_kallsyms(
@@ -1460,6 +1718,73 @@ def _warn_donor_degraded(result: Any, attempt: DonorLoadAttempt) -> None:
     )
 
 
+#: ``PipelineResult.metadata`` key holding the ``init_task`` physical address
+#: the backward search produced, when a donor's ``comm`` offset later replaced
+#: it.
+#:
+#: Kept rather than overwritten silently: the two numbers differing by exactly
+#: :data:`~pakunoda.init_task.VALIDATOR_BACKWARD_SPAN` is the V-3 signature,
+#: and an operator who cannot see both cannot recognise it.
+INIT_TASK_PHYS_SEARCHED_KEY = "init_task_phys_backward_search"
+
+#: ``PipelineResult.metadata`` key naming how ``init_task_phys`` was derived --
+#: ``"donor_comm_offset"`` or ``"backward_search"``.
+INIT_TASK_PHYS_SOURCE_KEY = "init_task_phys_source"
+
+
+def _refine_init_task_with_donor(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    result: Any,
+    isf_dict: Mapping[str, Any],
+    comm_hits: list[int],
+    symbols: dict[str, int],
+    *,
+    anchor_phys: int | None,
+    current_phys: int,
+) -> int:
+    """The ``init_task`` base a selected donor's ``comm`` offset implies.
+
+    The second half of the V-3 fix; see
+    `~pakunoda.init_task.resolve_init_task_from_comm_hits` for why it runs here
+    rather than inside the scan. Returns *current_phys* unchanged whenever the
+    donor cannot improve on it -- an absent ``task_struct``, an unstated
+    ``comm`` offset, or no derived base corroborated by the bytes -- so a
+    partial or mispaired donor degrades to the search's answer rather than to
+    a failure.
+
+    Records both addresses and which one won, because their difference being
+    exactly ``VALIDATOR_BACKWARD_SPAN`` is the phantom's fingerprint and the
+    only way an operator recognises it after the fact.
+    """
+    layout = TaskStructLayout.from_isf(isf_dict)
+    typical = layout.pid_distance_is_typical
+    if typical is False:
+        logger.info(
+            "Donor task_struct has comm-to-pid distance %d, outside the "
+            "corpus range %s; using it anyway -- the range corroborates, it "
+            "does not gate", layout.pid_distance, COMM_TO_PID_DISTANCE_RANGE,
+        )
+    refined = resolve_init_task_from_comm_hits(
+        dump, arch, comm_hits, layout, symbols=symbols,
+        result=result, anchor_phys=anchor_phys,
+    )
+    if refined is None:
+        result.metadata[INIT_TASK_PHYS_SOURCE_KEY] = "backward_search"
+        return current_phys
+
+    result.metadata[INIT_TASK_PHYS_SOURCE_KEY] = "donor_comm_offset"
+    if refined != current_phys:
+        result.metadata[INIT_TASK_PHYS_SEARCHED_KEY] = current_phys
+        logger.info(
+            "No-BTF fallback: init_task refined from %#x to %#x using the "
+            "donor's comm offset %d (delta %d)",
+            current_phys, refined, layout.comm_offset, refined - current_phys,
+        )
+    result.metadata["init_task_phys"] = refined
+    return refined
+
+
 def no_btf_fallback(
     dump: MemoryDump,
     arch: ArchDefinition | None,
@@ -1536,8 +1861,16 @@ def no_btf_fallback(
     )
 
     t0 = time.monotonic()
+    # V-3: the ``comm`` string hits are kept, not just the winner. The donor
+    # that states where ``comm`` sits inside ``task_struct`` is selected below,
+    # *after* this scan -- it is chosen by the banner this same pass reads --
+    # so `_refine_init_task_with_donor` replays the subtraction against the
+    # donor's layout once one exists, using these hits instead of sweeping the
+    # dump a second time.
+    comm_hits: list[int] = []
     init_task_phys = find_init_task_blind(
         dump, arch, syms, result=result, anchor_phys=anchor_phys,
+        comm_sink=comm_hits,
     )
     if init_task_phys is None:
         logger.warning("No-BTF fallback: could not locate init_task")
@@ -1611,17 +1944,21 @@ def no_btf_fallback(
 
     result.timings["no_btf_profile_select"] = time.monotonic() - t0
 
-    _apply_live_kallsyms(
-        isf_dict, syms, result,
-        scope=donor_scope(profile, arch.name if arch is not None else None),
+    # V-3: now that a donor states `offsetof(task_struct, comm)`, the anchor
+    # can be arithmetic rather than a backward search. Done before the gate,
+    # because the gate reads ``comm`` *from this address* and a phantom one
+    # made it refuse correct donors on both i386 dumps in the corpus.
+    init_task_phys = _refine_init_task_with_donor(
+        dump, arch, result, isf_dict, comm_hits, syms,
+        anchor_phys=anchor_phys, current_phys=init_task_phys,
     )
 
-    # Stamp the dump's actual banner as constant_data so Vol3 can
-    # match this ISF to the dump via linux_banner.
-    if result.banner_bytes and "symbols" in isf_dict:
-        stamp_banner_constant_data(isf_dict, result.banner_bytes)
-
+    # Hoisted above the install because the install now needs it: the donor's
+    # `pkmap_count` may only be carried when the tier establishes a shared
+    # build flavour. Same expression, same value, read one step earlier.
     tier = matched_tiers[0] if matched_tiers else SELECTION_TIER_UNKNOWN
+    _install_dump_symbols(dump, arch, result, isf_dict, syms, profile, tier)
+
     if not _gate_selected_profile(
         dump, arch, config, result, isf_dict, profile, tier, syms, kaslr_shift,
         init_task_phys=init_task_phys,
@@ -1704,14 +2041,9 @@ def no_btf_best_effort_fallback(
 
     if syms is None:
         syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result)
-    _apply_live_kallsyms(
-        isf_dict, syms, result,
-        scope=donor_scope(closest, arch.name if arch is not None else None),
+    _install_dump_symbols(
+        dump, arch, result, isf_dict, syms, closest, SELECTION_TIER_CLOSEST_VERSION
     )
-
-    # Stamp banner
-    if result.banner_bytes and "symbols" in isf_dict:
-        stamp_banner_constant_data(isf_dict, result.banner_bytes)
 
     # A best-effort profile is by definition a near miss, so the structural
     # gate matters more here than on the version-matched path.

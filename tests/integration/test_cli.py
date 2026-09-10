@@ -27,28 +27,40 @@ import pytest
 from click.testing import CliRunner
 
 from pakunoda import __version__
-from pakunoda.arch.registry import get_arch
+from pakunoda.arch.detection import X86_32_PAE
+from pakunoda.arch.registry import X86_64, get_arch
 from pakunoda.cli import (
     _EXIT_NOT_AN_ISF,
     _EXIT_UNREADABLE_DUMP,
+    _EXIT_UNUSABLE_PROFILE,
     _echo_verbose_row,
+    _ordered_missing,
     _resolve_output_path,
     _verdict_label,
     main,
 )
+from pakunoda.generators.dwarfdump_isf import REQUIRED_TYPE_CLASSES
+from pakunoda.generators.isf_validator import (
+    MissingRequirement,
+    PluginReadiness,
+    Verdict,
+)
 from pakunoda.core.type_store import TypeStore
 from pakunoda.generators.isf_validator import PluginReadiness, Verdict
 from pakunoda.pipeline import (
+    ARCH_CAVEATS_KEY,
     BrokenGate,
     PipelineResult,
     StageProgress,
     Vol3Loadability,
+    _publish_arch_caveats,
 )
 from tests.conftest import isf, lime_header
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pakunoda.arch.base import ArchDefinition
     from pakunoda.config import PakunodaConfig
 
 
@@ -141,6 +153,59 @@ def _make_failed_result(arch_name: str | None = None) -> PipelineResult:
         warnings=["Banner not found"],
         architecture=get_arch(arch_name) if arch_name else None,
     )
+
+
+def _loadable_isf_dict() -> dict:
+    """`_minimal_isf_dict` plus everything Volatility needs to *construct*.
+
+    The minimal fixture is schema-valid and unloadable: it carries one of the
+    24 non-optional ``set_type_class`` names and none of the four symbols
+    `automagic.LinuxStacker` takes an address off. That is a real profile
+    shape -- it is what a truncated donor produces -- and until `validate`
+    consulted `pipeline.assess_vol3_loadability` it was reported as ``Valid:``
+    with exit 0.
+
+    The types arrive as size-0 tombstones because presence, not layout, is
+    what the load gate tests (``intermed.py:442-447``); the symbols carry
+    plausible i386 kernel addresses because the stacker reads only
+    ``.address``.
+    """
+    isf_dict = _minimal_isf_dict()
+    for name in REQUIRED_TYPE_CLASSES:
+        isf_dict["user_types"].setdefault(
+            name, {"kind": "struct", "size": 0, "fields": {}}
+        )
+    # The two members the stacker reads off the one `task_struct` it builds,
+    # which `_minimal_isf_dict` has no reason to carry.
+    isf_dict["user_types"]["task_struct"]["fields"].update(
+        {
+            "active_mm": {
+                "offset": 40,
+                "type": {
+                    "kind": "pointer",
+                    "subtype": {"kind": "struct", "name": "mm_struct"},
+                },
+            },
+            "files": {
+                "offset": 48,
+                "type": {
+                    "kind": "pointer",
+                    "subtype": {"kind": "struct", "name": "files_struct"},
+                },
+            },
+        }
+    )
+    for index, name in enumerate(
+        ("linux_banner", "init_task", "init_mm", "init_files", "swapper_pg_dir")
+    ):
+        isf_dict["symbols"].setdefault(
+            name,
+            {
+                "address": 0xC188_0000 + index * 0x1000,
+                "type": {"kind": "base", "name": "void"},
+            },
+        )
+    return isf_dict
 
 
 def _minimal_isf_dict() -> dict:
@@ -1271,11 +1336,83 @@ class TestValidateCommand:
 
     def test_validate_valid_isf(self, runner: CliRunner, tmp_path: Path) -> None:
         isf_file = tmp_path / "valid.isf.json"
-        isf_file.write_text(json.dumps(_minimal_isf_dict()))
+        isf_file.write_text(json.dumps(_loadable_isf_dict()))
 
         result = runner.invoke(main, ["validate", str(isf_file)])
 
         assert result.exit_code == 0
+
+    def test_validate_refuses_a_schema_valid_but_unloadable_profile(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """The fail-open this exit status closes.
+
+        `_minimal_isf_dict` satisfies the ISF schema and is missing 23 of the
+        24 names `LinuxKernelIntermedSymbols.__init__` binds non-optionally,
+        plus every symbol `automagic.LinuxStacker` reads. Volatility raises
+        before any plugin runs. ``validate`` printed ``Valid:`` and exited 0.
+        """
+        isf_file = tmp_path / "unloadable.isf.json"
+        isf_file.write_text(json.dumps(_minimal_isf_dict()))
+
+        result = runner.invoke(main, ["validate", str(isf_file)])
+
+        assert result.exit_code == _EXIT_UNUSABLE_PROFILE
+        assert "cannot load this profile" in result.output
+
+    def test_the_unloadable_verdict_ignores_strict(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """Refused at any strictness: it is not a matter of how strict to be."""
+        isf_file = tmp_path / "unloadable.isf.json"
+        isf_file.write_text(json.dumps(_minimal_isf_dict()))
+
+        for argv in (["validate", str(isf_file)], ["validate", str(isf_file), "--strict"]):
+            assert runner.invoke(main, argv).exit_code == _EXIT_UNUSABLE_PROFILE
+
+    def test_validate_json_states_loadability_separately_from_validity(
+        self, runner: CliRunner, tmp_path: Path,
+    ) -> None:
+        """Two different questions, so two keys rather than one conflated one."""
+        isf_file = tmp_path / "unloadable.isf.json"
+        isf_file.write_text(json.dumps(_minimal_isf_dict()))
+
+        result = runner.invoke(main, ["validate", str(isf_file), "--json"])
+        payload = json.loads(result.output)
+
+        assert payload["valid"] is True
+        assert payload["loadable"] is False
+        assert "module_sect_attr" in payload["unloadable_reason"] or (
+            "SymbolTable" in payload["unloadable_reason"]
+            or "set_type_class" in payload["unloadable_reason"]
+        )
+
+    def test_a_compact_row_names_the_fatal_item_before_the_optional_one(
+        self,
+    ) -> None:
+        """Which item is shown decides what the operator is told.
+
+        A row shows one item and elides the rest, and declaration order put
+        ``maple_tree`` -- an ``optional_set_type_class`` name no kernel below
+        6.1 has -- ahead of ``module_sect_attr``, which is what makes pinned
+        Volatility refuse the symbol table. The row read
+        ``maple_tree ... (+1 more)`` and the ``+1`` was the whole finding.
+        """
+        optional_item = MissingRequirement(
+            "type", "maple_tree", "no definition", optional=True
+        )
+        fatal_item = MissingRequirement(
+            "type", "module_sect_attr", "no definition", optional=False
+        )
+        report = PluginReadiness(
+            plugin="volatility3.LinuxKernelIntermedSymbols",
+            verdict=Verdict.BROKEN,
+            missing=(optional_item, fatal_item),
+        )
+
+        ordered = _ordered_missing(report)
+
+        assert ordered == [fatal_item, optional_item]
 
     def test_validate_invalid_isf_missing_metadata(
         self, runner: CliRunner, tmp_path: Path,
@@ -1331,7 +1468,7 @@ class TestValidateCommand:
         self, runner: CliRunner, tmp_path: Path,
     ) -> None:
         path = tmp_path / "valid.isf.json.xz"
-        path.write_bytes(lzma.compress(json.dumps(_minimal_isf_dict()).encode()))
+        path.write_bytes(lzma.compress(json.dumps(_loadable_isf_dict()).encode()))
 
         assert runner.invoke(main, ["validate", str(path)]).exit_code == 0
 
@@ -1949,3 +2086,168 @@ class TestQuietSilencesLogging:
             )
 
         assert basic_config.call_args.kwargs["level"] == logging.DEBUG
+
+
+class TestArchCaveatsReachTheOperator:
+    """`pipeline.ARCH_CAVEATS_KEY` had a writer and no reader.
+
+    The pipeline recorded, on every run, what the architecture it bound could
+    not do -- and `_publish_arch_caveats` cited a CLI echo that did not exist,
+    so the record reached the ``--json`` payload and no terminal. A declared
+    capability gap that reaches no operator is the same class of defect as a
+    readiness verdict that exits 0 while the profile is unloadable.
+
+    The block is built by `_publish_arch_caveats` itself rather than written
+    out by hand here, so a change to its shape fails these tests instead of
+    leaving them asserting a format the pipeline no longer writes.
+    """
+
+    @staticmethod
+    def _with_caveats(result: PipelineResult, arch: ArchDefinition) -> PipelineResult:
+        _publish_arch_caveats(result, arch)
+        return result
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_a_declared_gap_is_named_on_a_successful_run(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """The profile was written and is usable; the caveat is a standing
+        property of it, so the operator has to be told."""
+        mock_pipeline_cls.return_value.run.return_value = self._with_caveats(
+            _make_successful_result("x86_32"), X86_32_PAE
+        )
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")]
+        )
+
+        assert result.exit_code == 0
+        assert "Arch caveats:" in result.output
+        assert "no page-table walk" in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_the_line_names_the_instance_and_not_only_the_architecture(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """Both x86-32 instances are called ``x86_32``, so the name alone
+        cannot tell the operator which one translated addresses."""
+        mock_pipeline_cls.return_value.run.return_value = self._with_caveats(
+            _make_successful_result("x86_32"), X86_32_PAE
+        )
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")]
+        )
+
+        assert "pae=True" in _line_containing(result.output, "Arch caveats:")
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_an_architecture_with_no_gaps_says_nothing(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """Most runs. The key is written either way -- an absent key would mean
+        the discovery wave never ran -- but "no gaps" is not news, and a line
+        saying so would train the reader to skip the one that matters."""
+        mock_pipeline_cls.return_value.run.return_value = self._with_caveats(
+            _make_successful_result("x86_64"), X86_64
+        )
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")]
+        )
+
+        assert result.exit_code == 0
+        assert "Arch caveats:" not in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_a_run_that_recorded_nothing_says_nothing(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """A result whose metadata has no such key at all -- every existing
+        test in this file -- must be unaffected."""
+        mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
+
+        result = runner.invoke(
+            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")]
+        )
+
+        assert result.exit_code == 0
+        assert "Arch caveats:" not in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_a_failing_run_names_its_gaps_too(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+    ) -> None:
+        """Where a gap is most likely to be the cause: an architecture that
+        cannot walk page tables cannot follow the pointers the recovery legs
+        follow, and this output is the operator's only route to that fact."""
+        mock_pipeline_cls.return_value.run.return_value = self._with_caveats(
+            _make_failed_result("x86_32"), X86_32_PAE
+        )
+
+        result = runner.invoke(main, ["extract", str(dummy_dump)])
+
+        assert result.exit_code != 0
+        assert "no page-table walk" in result.output
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_the_json_payload_still_carries_the_block(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """The echo is an addition, not a move: a harness reading ``--json``
+        sees exactly what it saw before."""
+        mock_pipeline_cls.return_value.run.return_value = self._with_caveats(
+            _make_successful_result("x86_32"), X86_32_PAE
+        )
+
+        result = runner.invoke(
+            main,
+            ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json"), "--json"],
+        )
+
+        payload = json.loads(result.stdout)
+        assert payload["metadata"][ARCH_CAVEATS_KEY]["gaps"] == ["PAGE_TABLE_WALK"]
+
+    @patch("pakunoda.cli.Pipeline")
+    def test_quiet_keeps_the_caveat_off_the_terminal(
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
+        tmp_path: Path,
+    ) -> None:
+        """``--quiet`` is the operator saying they do not want prose, and this
+        line goes through the same gate as every other summary line."""
+        mock_pipeline_cls.return_value.run.return_value = self._with_caveats(
+            _make_successful_result("x86_32"), X86_32_PAE
+        )
+
+        result = runner.invoke(
+            main,
+            ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json"), "--quiet"],
+        )
+
+        assert "Arch caveats:" not in result.output

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
+from pakunoda.arch.x86_32 import X86_32Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import KALLSYMS_TOKEN_INDEX_SIZE
@@ -625,6 +626,130 @@ class TestInferredBaseCandidates:
             assert scanner._inferred_base_candidates(arch) == (
                 arch.default_kernel_base,
             )
+
+
+I386_LOW_BASE = 0xC010_0000
+I386_HIGH_BASE = 0xC100_0000
+
+
+class TestInferredBaseCandidatesOnI386:
+    """The same class of defect on x86-32, and why the gate is shaped differently.
+
+    i386 declares two link bases 0x00F00000 apart. `X86_32Arch.resolve_kimage`
+    separates them with a 2 MiB alignment test on an observed ``_text``, but
+    the scanner has no observed ``_text`` here -- it is inventing a base for a
+    table whose stored one is the un-relocated zero -- so every filter it owns
+    passes both and the first declared won. A 0xC1000000-linked kernel was
+    based 15 MiB low, on every symbol.
+
+    Unlike ARM64 the fallback is *both* bases rather than none: that is what
+    i386 did before the gate, and the corpus dates the base change only to
+    somewhere in (2.6, 4.19], so below 4.19 the release carries no information.
+    """
+
+    def test_a_modern_kernel_offers_only_the_sixteen_megabyte_base(self) -> None:
+        for version in ("4.19.0-12-686", "6.1.0-50-686-pae"):
+            scanner = KallsymsScanner(kernel_version=version)
+            assert scanner._inferred_base_candidates(X86_32Arch()) == (
+                I386_HIGH_BASE,
+            )
+
+    def test_a_modern_kernel_is_never_offered_the_one_megabyte_base(self) -> None:
+        """The 15 MiB-low reading is unreachable, not merely second."""
+        scanner = KallsymsScanner(kernel_version="4.19.0-12-686")
+        assert I386_LOW_BASE not in scanner._inferred_base_candidates(X86_32Arch())
+
+    def test_a_pre_boundary_kernel_keeps_both_candidates(self) -> None:
+        scanner = KallsymsScanner(kernel_version="3.16.0-4-686-pae")
+        assert scanner._inferred_base_candidates(X86_32Arch()) == (
+            I386_LOW_BASE,
+            I386_HIGH_BASE,
+        )
+
+    def test_an_absent_version_keeps_both_candidates(self) -> None:
+        """Where ARM64 fails closed, i386 falls back to its prior behaviour."""
+        scanner = KallsymsScanner()
+        assert scanner._inferred_base_candidates(X86_32Arch()) == (
+            I386_LOW_BASE,
+            I386_HIGH_BASE,
+        )
+
+    def test_every_offered_base_clears_the_universal_gate(self) -> None:
+        """A narrowed candidate that `_is_acceptable_base` rejects would be inert."""
+        arch = X86_32Arch()
+        for version in ("", "3.16.0-4-686-pae", "4.19.0-12-686"):
+            scanner = KallsymsScanner(kernel_version=version)
+            offered = scanner._inferred_base_candidates(arch)
+            assert offered
+            assert all(
+                KallsymsScanner._is_acceptable_base(base, arch) for base in offered
+            )
+
+
+class TestForwardTableI386LinkBase:
+    """End to end on the scanner path: a 0xC1000000 table must not read as 0xC0100000.
+
+    The table below is the shape that reaches strategy 4 -- forward layout,
+    `relative_base` stored as the literal zero of an un-relocated image -- so
+    the base is inferred rather than read, which is precisely where declaration
+    order used to decide.
+    """
+
+    NUM_SYMS = 64
+    STRIDE = 0x1000
+
+    def _dump_path(self) -> Path:
+        offsets = [i * self.STRIDE for i in range(self.NUM_SYMS)]
+        body = struct.pack(f"<{self.NUM_SYMS}i", *offsets)
+        body += struct.pack("<I", 0)  # 4-byte relative_base: i386 pointers
+        body += b"\x00" * 4096
+        return _write_temp(body)
+
+    def _read(
+        self, kernel_version: str
+    ) -> tuple[list[int], ResolvedBase] | None:
+        path = self._dump_path()
+        try:
+            with MemoryDump(path) as dump:
+                scanner = KallsymsScanner(kernel_version=kernel_version)
+                return scanner._read_forward_address_table(
+                    dump, 0, self.NUM_SYMS, X86_32Arch(),
+                )
+        finally:
+            path.unlink()
+
+    def test_a_modern_kernel_resolves_at_the_sixteen_megabyte_base(self) -> None:
+        reading = self._read("4.19.0-12-686")
+
+        assert reading is not None
+        resolved, base = reading
+        assert base.value == I386_HIGH_BASE
+        assert base.frame == "link"
+        assert resolved[0] == I386_HIGH_BASE
+        assert resolved[10] == I386_HIGH_BASE + 10 * self.STRIDE
+
+    def test_the_fifteen_megabyte_low_reading_is_gone(self) -> None:
+        """The exact defect: every symbol displaced by 0x00F00000."""
+        reading = self._read("4.19.0-12-686")
+
+        assert reading is not None
+        resolved, _ = reading
+        assert all(address >= I386_HIGH_BASE for address in resolved)
+        assert I386_HIGH_BASE - I386_LOW_BASE == 0x00F0_0000
+        assert resolved[0] != I386_HIGH_BASE - 0x00F0_0000
+
+    def test_a_pre_boundary_kernel_still_reads_the_old_base(self) -> None:
+        """Below the floor nothing is narrowed, so declaration order still applies.
+
+        Pinned as the deliberate limit of the fix rather than as a desirable
+        answer: it is the behaviour i386 had before the gate, unchanged.
+        """
+        reading = self._read("3.16.0-4-686-pae")
+
+        assert reading is not None
+        resolved, base = reading
+        assert base.value == I386_LOW_BASE
+        assert resolved[0] == I386_LOW_BASE
 
 
 class TestIsAcceptableBase:

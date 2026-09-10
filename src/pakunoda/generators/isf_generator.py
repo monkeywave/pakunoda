@@ -19,7 +19,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.constants import (
@@ -32,6 +32,7 @@ from pakunoda.core.type_store import TypeStore
 from pakunoda.core.version_utils import Release, parse_kernel_version
 from pakunoda.core.vol3_contract import (
     CPU_COUNT_SENTINEL,
+    VOID_TYPE,
     ShapeDescriptor,
     applicable_forms,
     resolve_symbol_type,
@@ -44,15 +45,31 @@ from pakunoda.parsers.btf.kinds import (
 )
 from pakunoda.parsers.btf.parser import BTFTypeTable
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
 logger = logging.getLogger(__name__)
 
 #: Re-exported from `core.isf_descriptors`, which owns it so that the emitter
 #: and `isf_validator`'s descriptor walk can share one number without the
 #: validator's existing import of this module becoming a cycle. Kept as a
 #: module attribute here because that is where every caller already reads it.
-__all__ = ["MAX_RESOLVE_DEPTH", "ISFGenerator", "required_base_types"]
+__all__ = [
+    "MAX_RESOLVE_DEPTH",
+    "ISFGenerator",
+    "PKMAP_COUNT_SYMBOL",
+    "is_plausible_pkmap_count",
+    "pkmap_count_descriptor",
+    "pkmap_element_count",
+    "required_base_types",
+]
 
-_VOID_TYPE: dict[str, str] = {"kind": "base", "name": "void"}
+#: Taken from `core.vol3_contract`, which owns it precisely so that the
+#: emitter, the donor path in `profile_selector` and `isf_validator` compare
+#: against one object rather than three spellings of it. Copied into a plain
+#: dict because `VOID_TYPE` is a read-only mapping and both uses below hand a
+#: caller a dict it may rewrite in place.
+_VOID_TYPE: dict[str, Any] = dict(VOID_TYPE)
 
 
 def _definition_rank(field_count: int, size: int) -> tuple[int, int]:
@@ -80,6 +97,189 @@ def _definition_rank(field_count: int, size: int) -> tuple[int, int]:
     the choice a function of the type table rather than of iteration luck.
     """
     return (field_count, size)
+
+
+#: Volatility's 32-bit stacker reads this symbol's *element count* -- not its
+#: address -- to choose a paging layer: `automagic/linux.py:79-86` selects
+#: `intel.LinuxIntelPAE` when ``get_symbol("pkmap_count").type.count`` is 512
+#: or 2048, and `intel.LinuxIntel` (two-level) otherwise. The read happens
+#: inside `stack()` and is uncaught, so an untyped or `void`-typed
+#: `pkmap_count` does not degrade -- it raises `AttributeError` before any
+#: plugin runs. Measured on the sanctioned x86_64 checkout: untyped raises
+#: "'NoneType' object has no attribute 'count'" (`intermed.py:670-676` leaves
+#: `type` at ``None`` when an ISF symbol carries no ``"type"`` key), void-typed
+#: raises "ObjectTemplate object has no attribute count". Only an `array`
+#: descriptor answers ``.count`` at all, so this symbol is emitted as one or
+#: not at all -- never as a base type, and never left to the void fallback.
+#:
+#: Public, and the only spelling of the name anywhere: the legs that build
+#: their own symbol dicts -- `profile_selector._donor_leg_symbol_type` and
+#: `generators.vmcoreinfo_types._emit_symbols` -- each have to recognise this
+#: one name to route it through `pkmap_count_descriptor`, and a literal at any
+#: of those call sites is how the spellings come to disagree.
+PKMAP_COUNT_SYMBOL = "pkmap_count"
+
+#: The plausible values of ``LAST_PKMAP``, which is what dimensions
+#: ``static int pkmap_count[LAST_PKMAP]`` in ``mm/highmem.c``. On x86 it is
+#: ``PTRS_PER_PTE``: 1024 on a two-level i386 kernel and 512 with
+#: CONFIG_X86_PAE. PAE is a *build* option, not an architecture -- both values
+#: occur on i386 -- so neither may be inferred from `ArchDefinition`. 2048 is
+#: carried because Volatility's branch treats it as PAE too.
+_LAST_PKMAP_VALUES = (512, 1024, 2048)
+
+#: ``sizeof(int)``: the element width of `pkmap_count` on every target this
+#: symbol exists on (highmem is 32-bit only, and `int` is 4 bytes there).
+_PKMAP_ELEMENT_SIZE = 4
+
+#: How much distance between the array's declared size and the next symbol's
+#: address the span derivation tolerates as alignment padding. Measured zero on
+#: both i386 ground truths: Debian 12 ``6.1.0-50-686-pae`` puts `high_memory`
+#: exactly 2048 bytes above `pkmap_count` -- 512 elements, which is the count
+#: its dwarf2json ISF records -- and Debian lenny ``2.6.26-2-686`` puts
+#: `last_pkmap_nr` exactly 4096 above, i.e. 1024. The slack exists only to
+#: survive a padded build, and stays far below the 2048-byte gap between
+#: adjacent candidates: that margin is what stops a wide span from being read
+#: as the *next larger* count, which would mis-select the PAE layer on a
+#: two-level kernel and translate every address wrongly.
+_PKMAP_SPAN_SLACK = 64
+
+
+def is_plausible_pkmap_count(count: object) -> bool:
+    """Whether *count* is a value ``LAST_PKMAP`` can actually take.
+
+    The predicate a caller needs before *adopting* someone else's
+    `pkmap_count` descriptor rather than deriving its own -- notably
+    `donor_data_symbols.carry_donor_pkmap_count`, which carries a donor's
+    descriptor across the live-kallsyms replacement.  Public for that reason:
+    the tuple it tests against is the same one `pkmap_element_count` measures
+    a span against, and a second list of candidates at the adopting call site
+    is how the two would come to disagree.
+
+    Rejects the ``0`` tombstone `pkmap_count_descriptor` emits when it could
+    derive nothing, which matters: adopting that tombstone would launder "we
+    do not know" into "we looked it up", and it reaches Volatility's two-level
+    paging branch either way.  Rejects a ``bool`` too, because ``True`` is
+    neither 512, 1024 nor 2048 but a caller reading JSON cannot be sure what
+    it was handed.
+    """
+    return (
+        isinstance(count, int)
+        and not isinstance(count, bool)
+        and count in _LAST_PKMAP_VALUES
+    )
+
+
+def _pkmap_count_array(count: int) -> dict[str, Any]:
+    """The `pkmap_count` descriptor for *count* elements.
+
+    A fresh dict every call, and the only place the descriptor is spelled, so
+    the invariant Volatility depends on -- kind ``array``, over a base type
+    `required_base_types` always emits -- holds for the derived count and for
+    the ``0`` tombstone alike.
+    """
+    return {
+        "kind": "array",
+        "count": count,
+        "subtype": {"kind": "base", "name": "int"},
+    }
+
+
+def pkmap_count_descriptor(
+    symbols: Mapping[str, int], *, btf_type: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """The `pkmap_count` descriptor for a profile whose symbols are *symbols*.
+
+    Module-level and public because `pkmap_count` is consumed by Volatility's
+    *stacker*, so every leg that emits a 32-bit profile has to answer for it,
+    and only some of those legs are an `ISFGenerator`: the BTF leg and the
+    dwarfdump donor leg run through this class, while
+    `profile_selector._apply_live_kallsyms` and
+    `generators.vmcoreinfo_types` build their symbol dicts themselves. One
+    function, so a second answer cannot drift from this one.
+
+    Evidence in order:
+
+    1. the symbol's own footprint in *symbols*, which is a direct measurement
+       of ``LAST_PKMAP`` on the kernel in hand (see `pkmap_element_count`);
+    2. *btf_type*, when the caller has one *and* it is an array -- a non-array
+       BTF answer is worse than useless here, because Volatility asks the
+       descriptor for ``.count``;
+    3. a ``count`` of 0 tombstone.
+
+    The tombstone is the honest end of the ladder, and both alternatives to it
+    are worse. Leaving the symbol untyped, or void, raises inside `stack()` and
+    no plugin runs at all. Omitting it makes Volatility's
+    ``"pkmap_count" in table.symbols`` test fail, which silently selects the
+    two-level layer -- right on a non-PAE kernel and wrong on a PAE one, with
+    nothing in the output saying so. A ``count`` of 0 reaches that same
+    two-level fall-through without crashing, is a value no real ``LAST_PKMAP``
+    can take (so it cannot be mistaken for a measurement), and is logged. The
+    residual risk is exactly omission's: a PAE kernel whose count could not be
+    derived still gets the two-level layer. The shape has precedent --
+    `idt_table` already emits ``count: 0`` on kernels below 5.10, for the same
+    "no number available here" reason.
+
+    A caller whose symbol table has no `pkmap_count` at all should not call
+    this: Volatility's branch is guarded on the name being present, so a
+    profile that omits it is at worst wrong about PAE, while a *synthesised*
+    entry would also have to invent an address.
+    """
+    count = pkmap_element_count(symbols)
+    if count is not None:
+        return _pkmap_count_array(count)
+
+    if btf_type is not None and btf_type.get("kind") == "array":
+        # Deep, because `ISFGenerator._make_type_descriptor` caches and hands
+        # back its own dicts: a shallow copy would leave the emitted symbol
+        # sharing a `subtype` with every other user of that BTF type.
+        return copy.deepcopy(btf_type)
+
+    logger.warning(
+        "Could not derive LAST_PKMAP for %s; emitting a count-0 array. "
+        "Volatility will select its two-level 32-bit paging layer, which is "
+        "wrong if this kernel was built with CONFIG_X86_PAE.",
+        PKMAP_COUNT_SYMBOL,
+    )
+    return _pkmap_count_array(0)
+
+
+def pkmap_element_count(symbols: Mapping[str, int]) -> int | None:
+    """``LAST_PKMAP`` as measured from `pkmap_count`'s span, or ``None``.
+
+    The distance to the next symbol bounds the array from above, and on both
+    i386 ground truths it bounds it exactly (see `_PKMAP_SPAN_SLACK`). A span
+    that matches no candidate within the padding slack returns ``None`` rather
+    than the nearest guess: the two live candidates are a factor of two apart,
+    and picking the wrong one hands Volatility the wrong paging layer, so a
+    span this function cannot account for is not evidence of anything.
+    """
+    span = _gap_to_next_symbol(symbols, PKMAP_COUNT_SYMBOL)
+    if span is None:
+        return None
+    return next(
+        (
+            count
+            for count in _LAST_PKMAP_VALUES
+            if 0 <= span - count * _PKMAP_ELEMENT_SIZE < _PKMAP_SPAN_SLACK
+        ),
+        None,
+    )
+
+
+def _gap_to_next_symbol(symbols: Mapping[str, int], name: str) -> int | None:
+    """Bytes from *name*'s address to the next distinct address, or ``None``.
+
+    ``None`` when this profile has no such symbol, and when it is the
+    highest-addressed one -- in both cases the symbol table says nothing about
+    how large the object is. Aliases at the same address are skipped rather
+    than read as a zero-length object, which is what makes the answer a span
+    and not merely a difference.
+    """
+    address = symbols.get(name)
+    if address is None:
+        return None
+    higher = [other for other in symbols.values() if other > address]
+    return min(higher) - address if higher else None
 
 
 def required_base_types(arch: ArchDefinition) -> dict[str, dict[str, Any]]:
@@ -534,6 +734,20 @@ class ISFGenerator:
             return sym_type
         return {**sym_type, "count": nr_cpus}
 
+    def _pkmap_count_type(self, sections: dict[str, Any]) -> dict[str, Any]:
+        """The `pkmap_count` descriptor for this dump, always an ``array``.
+
+        Asked only after `core.vol3_contract` has declined, so a curated entry
+        added there later still wins. The decision itself is
+        `pkmap_count_descriptor`; this method only supplies the two inputs the
+        emitter has and a bare symbol table does not -- BTF's own answer, and
+        the guarantee that whatever type it names this profile also defines.
+        """
+        return pkmap_count_descriptor(
+            self._symbols,
+            btf_type=self._resolvable_btf_type(PKMAP_COUNT_SYMBOL, sections),
+        )
+
     def _emit_symbols(self, store: TypeStore) -> None:
         """Emit symbols from kallsyms with type descriptors.
 
@@ -610,6 +824,9 @@ class ISFGenerator:
             if sym_type.get("kind") == "array" and sym_type.get("count") == CPU_COUNT_SENTINEL:
                 return self._resolve_cpu_dimensioned_array(sym_type)
             return sym_type
+
+        if name == PKMAP_COUNT_SYMBOL:
+            return self._pkmap_count_type(sections)
 
         if applicable_forms(name, release=self._release, arch=self._arch.name):
             unresolvable.append(name)

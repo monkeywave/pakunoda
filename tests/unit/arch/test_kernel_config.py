@@ -29,7 +29,8 @@ from pathlib import Path
 import pytest
 
 from pakunoda.arch import kernel_config
-from pakunoda.arch.base import Endianness
+from pakunoda.arch.base import Capability, Endianness
+from pakunoda.arch.detection import X86_32_PAE
 from pakunoda.arch.evidence import ArchSupport
 from pakunoda.arch.kernel_config import (
     ARCH_CONFIG_KEYS,
@@ -978,3 +979,100 @@ class TestThePreambleIsTheOnlyLineNamingAKernel:
         The kernel writes its own at the top, so the top one is the config's."""
         text = _MODERN_PREAMBLE + "# Linux/x86_64 1.2.3 Kernel Configuration\n"
         assert read_config_header_version(text) == "7.3.0-rc1"
+
+
+# The two IA-32 configurations, spelled the way a real build writes them:
+# ``CONFIG_X86_PAE`` is guarded by ``depends on X86_32``, so a 32-bit build
+# always writes one of the two forms and every other build omits it entirely.
+I386_PAE_CONFIG = """\
+CONFIG_X86_32=y
+CONFIG_X86=y
+# CONFIG_64BIT is not set
+CONFIG_X86_PAE=y
+"""
+
+I386_NON_PAE_CONFIG = """\
+CONFIG_X86_32=y
+CONFIG_X86=y
+# CONFIG_64BIT is not set
+# CONFIG_X86_PAE is not set
+"""
+
+
+class TestTheConfigIsTheStrongestWitnessToPae:
+    """``CONFIG_X86_PAE`` read from the build, not inferred from a name.
+
+    This is the rung that sees the option itself. Every other route to the fact
+    is an inference from a string -- the Debian flavour token ``-686-pae``,
+    which only Debian spells and which the banner rung publishes at MODERATE --
+    or is no route at all, since ``uname -m`` cannot carry it. PAE is the one
+    configuration on x86-32 that decides whether
+    `arch.x86_32.X86_32Arch.paging_format` can describe the page tables at all,
+    so a build that sets it must bind the instance that declines.
+    """
+
+    def test_a_pae_build_yields_the_pae_instance(self) -> None:
+        reading = read_kernel_config(parse_config_options(I386_PAE_CONFIG))
+        assert reading.pae is True
+        assert reading.configured_arch is X86_32_PAE
+
+    def test_the_family_tables_still_name_the_registry_singleton(self) -> None:
+        """`arch` is compared between rungs by identity, so the fact travels
+        beside it rather than in it."""
+        reading = read_kernel_config(parse_config_options(I386_PAE_CONFIG))
+        assert reading.arch is X86_32
+
+    def test_the_configured_instance_declines_the_page_table_walk(self) -> None:
+        arch = read_kernel_config(parse_config_options(I386_PAE_CONFIG)).configured_arch
+        assert arch is not None
+        assert arch.paging_format() is None
+        assert Capability.PAGE_TABLE_WALK in arch.capability_gaps()
+
+    def test_the_unset_comment_is_read_as_a_positive_non_pae_answer(self) -> None:
+        """The property this whole file rests on, applied to a second option:
+        ``# CONFIG_X86_PAE is not set`` is a statement, and a parser that kept
+        only ``=``-bearing lines would lose it."""
+        reading = read_kernel_config(parse_config_options(I386_NON_PAE_CONFIG))
+        assert reading.pae is False
+        assert reading.configured_arch is X86_32
+
+    def test_absence_is_not_read_as_either_answer(self) -> None:
+        """The third Kconfig state. Both corpus i386 images are non-PAE, so
+        None binds the same instance False does -- but it is a different
+        finding, and `arch.evidence.ArchVerdict.pae` ranks the rungs that
+        *stated* something above the ones that did not."""
+        reading = read_kernel_config(parse_config_options(I386_CONFIG))
+        assert reading.pae is None
+        assert reading.configured_arch is X86_32
+
+    @pytest.mark.parametrize(
+        "text", [X86_64_CONFIG, AARCH64_CONFIG, ARM32BE_CONFIG, MIPS32_CONFIG]
+    )
+    def test_every_other_family_is_untouched(self, text: str) -> None:
+        """``depends on X86_32`` means the symbol is invisible everywhere else,
+        so these read None and pass their architecture through by identity."""
+        reading = read_kernel_config(parse_config_options(text))
+        assert reading.pae is None
+        assert reading.configured_arch is reading.arch
+
+    def test_a_refusal_configures_nothing(self) -> None:
+        """A config naming two families at once is corruption, and a reading
+        that binds no architecture has none to configure."""
+        options = parse_config_options(I386_PAE_CONFIG + "CONFIG_ARM64=y\n")
+        reading = read_kernel_config(options)
+        assert reading.arch is None
+        assert reading.configured_arch is None
+
+    def test_the_option_reaches_the_evidence(self) -> None:
+        """It is in `ARCH_CONFIG_KEYS`, which is both what the scanner keeps out
+        of ten thousand options and what the evidence fragments are built from,
+        so the reading is auditable rather than asserted."""
+        reading = read_kernel_config(parse_config_options(I386_PAE_CONFIG))
+        assert "CONFIG_X86_PAE=y" in reading.evidence
+
+    def test_the_scanner_carries_the_option(self) -> None:
+        """The drift guard above proves the key set matches the reader; this
+        names the specific key, because the whole chain fails silently if the
+        scanner drops it -- the rung would then abstain on a build that stated
+        the answer."""
+        assert "CONFIG_X86_PAE" in ARCH_CONFIG_KEYS

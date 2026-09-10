@@ -31,6 +31,7 @@ from pakunoda.core.vol3_contract import (
     ARCH_X86_64,
     CPU_COUNT_SENTINEL,
     DEFAULT_VOL_BUILD,
+    SUPPORTED_VOL_BUILDS,
     PLUGIN_CONTRACTS,
     SYMBOL_REQUIREMENTS,
     VOL_ARM64_FORK,
@@ -43,6 +44,7 @@ from pakunoda.core.vol3_contract import (
     ShapeDescriptor,
     SymbolRequirement,
     VolatilityRange,
+    mandatory_type_class_names,
     applicable_descriptors,
     contract_symbol_names,
     derive_symbol_type_map,
@@ -519,11 +521,33 @@ class TestPluginContracts:
         assert entries(VOL_LEGACY_CHECKOUT) == [True]
         assert entries(VOL_STOCK_DEVELOP) == [True]
 
-    def test_the_default_build_is_the_x86_64_evaluation_checkout(self) -> None:
-        """We validate x86_64 against 2.28.2, so that is the default."""
-        assert DEFAULT_VOL_BUILD == VOL_STOCK_DEVELOP
+    def test_the_default_build_is_the_pinned_pip_release(self) -> None:
+        """The default grades the Volatility the project installs.
+
+        This asserted `VOL_STOCK_DEVELOP` on the argument that x86_64 is
+        validated against 2.28.2. The argument was true and the default was
+        still wrong, because `pyproject.toml` pins ``volatility3==2.27.0``: a
+        grader defaulted to a build the project does not install grades a
+        hypothetical, and it graded one -- an i386 profile missing
+        ``module_sect_attr`` came back DEGRADED while the pinned build refused
+        to construct the symbol table at all.
+        """
+        assert DEFAULT_VOL_BUILD == VOL_PIP
         gate = PLUGIN_CONTRACTS["volatility3.LinuxKernelIntermedSymbols"]
-        assert gate.types_for() == gate.types_for(VOL_STOCK_DEVELOP)
+        assert gate.types_for() == gate.types_for(VOL_PIP)
+
+    def test_the_default_build_is_the_strictest_of_the_four(self) -> None:
+        """Which is the only safe direction for a default to err in.
+
+        `VOL_PIP`'s mandatory gate is a superset of every other supported
+        build's, so a profile that grades clean under the default constructs
+        on all four. Softening a fatal error into an advisory is the failure
+        mode that is silent; hardening an advisory into a finding is not.
+        """
+        default = set(mandatory_type_class_names([DEFAULT_VOL_BUILD]))
+        for build in SUPPORTED_VOL_BUILDS:
+            assert set(mandatory_type_class_names([build])) <= default, build
+        assert default == set(mandatory_type_class_names(SUPPORTED_VOL_BUILDS))
 
     def test_no_other_contract_scopes_a_type_by_build(self) -> None:
         """The gate is the only place the builds disagree, and must stay so.

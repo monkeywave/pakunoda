@@ -23,11 +23,16 @@ from typing import Any
 import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
+from pakunoda.arch.x86_32 import X86_32Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core import vol3_contract
 from pakunoda.core.isf_descriptors import descriptor_targets
 from pakunoda.core.vol3_contract import ShapeDescriptor, resolve_symbol_type
-from pakunoda.generators.isf_generator import ISFGenerator
+from pakunoda.generators.isf_generator import (
+    ISFGenerator,
+    pkmap_count_descriptor,
+    pkmap_element_count,
+)
 from pakunoda.parsers.btf.parser import BTFParser, BTFTypeTable
 
 VOID = {"kind": "base", "name": "void"}
@@ -85,6 +90,19 @@ class _Builder:
         for index, member in enumerate(members):
             raw += struct.pack("<III", self._off(member), 1, index * 32)
         return self._append(raw)
+
+    def array_(self, elem_type: int, nelems: int, index_type: int = 1) -> int:
+        """A BTF ARRAY: ``btf_type`` followed by ``struct btf_array``."""
+        return self._append(
+            self._raw("", 3, 0, 0) + struct.pack("<III", elem_type, index_type, nelems)
+        )
+
+    def var_(self, name: str, type_id: int) -> int:
+        """A BTF VAR -- how a *symbol's* type reaches the emitter from BTF.
+
+        The trailing word is ``btf_var.linkage``; 1 is global.
+        """
+        return self._append(self._raw(name, 14, 0, type_id) + struct.pack("<I", 1))
 
     def build(self) -> BTFTypeTable:
         return BTFParser().parse(_make_btf_blob(self._types, bytes(self._strings)))
@@ -469,3 +487,251 @@ class TestKallsymsMachineryRegression:
         }
         assert _symbol_type(_table(), name) == expected
         assert _symbol_type(self._table_with_structs(), name) == expected
+
+
+# --------------------------------------------------------------------------
+# `pkmap_count`: the one symbol whose *type* Volatility's stacker consumes
+# --------------------------------------------------------------------------
+
+#: The element count Volatility reads off `pkmap_count` decides a paging layer,
+#: not a plugin's output: `automagic/linux.py:79-86` picks
+#: `intel.LinuxIntelPAE` for 512 or 2048 and `intel.LinuxIntel` (two-level)
+#: otherwise. Both arms then take the DTB from `swapper_pg_dir`, so the count is
+#: the whole of what this symbol contributes.
+_PAE_COUNTS = (512, 2048)
+
+#: What `_pkmap_count_type` emits when no evidence yields a count: an array
+#: Volatility can read `.count` off, holding a length no real ``LAST_PKMAP``
+#: takes, which reaches the two-level layer without crashing the stacker.
+_PKMAP_TOMBSTONE = {"kind": "array", "count": 0, "subtype": {"kind": "base", "name": "int"}}
+
+#: `pkmap_count`'s address in Debian 12 `6.1.0-50-686-pae`, kept because these
+#: tests are about the *distance* to the next symbol and a real base address
+#: makes the arithmetic legible against the System.map it came from.
+_PKMAP_ADDRESS = 0xC1EE_0220
+
+
+def _pkmap_type(
+    *,
+    span: int | None,
+    table: BTFTypeTable | None = None,
+    arch: Any = None,
+) -> dict[str, Any]:
+    """The `pkmap_count` descriptor a profile emits for a given symbol span.
+
+    ``span`` is the distance in bytes from `pkmap_count` to the next symbol;
+    ``None`` puts `pkmap_count` highest in the table, which is the case where
+    the span says nothing at all.
+    """
+    symbols = {"pkmap_count": _PKMAP_ADDRESS}
+    if span is not None:
+        symbols["high_memory"] = _PKMAP_ADDRESS + span
+    store = ISFGenerator(table or _table(), arch or X86_32Arch(), symbols=symbols).generate()
+    descriptor: dict[str, Any] = store.symbols["pkmap_count"]["type"]
+    return descriptor
+
+
+def _pkmap_btf(elem_count: int | None) -> BTFTypeTable:
+    """A table whose BTF VAR types `pkmap_count`.
+
+    ``None`` gives the VAR a plain ``int`` -- a BTF answer that is *correct C*
+    for a scalar and still useless here, because Volatility asks the descriptor
+    for ``.count``.
+    """
+    builder = _Builder()
+    int_id = builder.int_()
+    target = int_id if elem_count is None else builder.array_(int_id, elem_count)
+    builder.var_("pkmap_count", target)
+    return builder.build()
+
+
+class TestPkmapCountElementCount:
+    """The count is measured from this dump, never assumed from the target.
+
+    ``LAST_PKMAP`` dimensions ``static int pkmap_count[LAST_PKMAP]`` in
+    ``mm/highmem.c`` and equals ``PTRS_PER_PTE`` on x86: 1024 two-level, 512
+    with CONFIG_X86_PAE. That is a build option, so both values occur on i386
+    and neither may be derived from the architecture. The distance to the next
+    symbol is the measurement, and it is exact on both i386 ground truths.
+    """
+
+    @pytest.mark.parametrize(
+        ("span", "count", "provenance"),
+        [
+            (2048, 512, "Debian 12 6.1.0-50-686-pae: high_memory at +2048"),
+            (4096, 1024, "Debian lenny 2.6.26-2-686: last_pkmap_nr at +4096"),
+            (8192, 2048, "Volatility's other PAE count, no image in corpus"),
+        ],
+    )
+    def test_span_measures_last_pkmap(self, span: int, count: int, provenance: str) -> None:
+        """Both live counts come straight out of a measured System.map span."""
+        assert _pkmap_type(span=span) == {
+            "kind": "array",
+            "count": count,
+            "subtype": {"kind": "base", "name": "int"},
+        }, provenance
+
+    @pytest.mark.parametrize("padding", [0, 1, 32, 63])
+    def test_alignment_padding_below_the_slack_is_tolerated(self, padding: int) -> None:
+        """A build that pads the next object away does not lose the count."""
+        assert _pkmap_type(span=2048 + padding)["count"] == 512
+
+    @pytest.mark.parametrize("span", [64, 2047, 2048 + 64, 5000, 4096 * 3])
+    def test_a_span_matching_no_candidate_is_not_guessed_at(self, span: int) -> None:
+        """Snapping a wide span down to the next candidate is the one error
+        that matters: it would select the PAE layer on a two-level kernel and
+        mistranslate every address. So an unaccountable span yields the
+        tombstone instead."""
+        assert _pkmap_type(span=span)["count"] == 0
+
+    def test_the_highest_symbol_in_the_table_has_no_span(self) -> None:
+        assert _pkmap_type(span=None)["count"] == 0
+
+    def test_a_span_derived_count_beats_a_disagreeing_btf_var(self) -> None:
+        """The span is a measurement of this kernel; precedence is pinned so a
+        BTF blob carrying some other build's array cannot override it."""
+        assert _pkmap_type(span=2048, table=_pkmap_btf(1024))["count"] == 512
+
+
+class TestPkmapCountNeverCrashesTheStacker:
+    """Whatever the evidence, the descriptor answers ``.count``.
+
+    An untyped `pkmap_count` raises ``AttributeError: 'NoneType' object has no
+    attribute 'count'`` inside `stack()` (`intermed.py:670-676` leaves ``type``
+    at ``None``), and a `void`-typed one raises ``ObjectTemplate object has no
+    attribute count``. Neither is caught, so neither degrades: no plugin runs
+    at all. Only an ``array`` descriptor has a ``count``.
+    """
+
+    @pytest.mark.parametrize("span", [None, 0, 1, 2048, 4096, 5000, 1 << 20])
+    def test_every_span_yields_a_counted_array(self, span: int | None) -> None:
+        descriptor = _pkmap_type(span=span)
+        assert descriptor["kind"] == "array"
+        assert isinstance(descriptor["count"], int)
+        assert descriptor["subtype"] == {"kind": "base", "name": "int"}
+
+    def test_the_element_base_type_is_one_every_profile_defines(self) -> None:
+        """``int`` is in `required_base_types`, so the reference resolves even
+        on a profile whose BTF section recovered nothing."""
+        store = ISFGenerator(
+            _table(), X86_32Arch(), symbols={"pkmap_count": _PKMAP_ADDRESS}
+        ).generate()
+        subtype = store.symbols["pkmap_count"]["type"]["subtype"]
+        assert subtype["name"] in store.base_types
+
+    def test_a_btf_var_rescues_a_dump_whose_span_is_unusable(self) -> None:
+        """BTF is the backstop, not the primary: it only speaks when the span
+        cannot be accounted for."""
+        assert _pkmap_type(span=None, table=_pkmap_btf(512)) == {
+            "kind": "array",
+            "count": 512,
+            "subtype": {"kind": "base", "name": "int"},
+        }
+
+    def test_a_non_array_btf_var_is_refused(self) -> None:
+        """A scalar BTF answer would crash the stacker exactly like void."""
+        assert _pkmap_type(span=None, table=_pkmap_btf(None)) == _PKMAP_TOMBSTONE
+
+    def test_the_tombstone_selects_the_two_level_layer(self) -> None:
+        """The residual risk, stated as a test: an undeterminable count reads
+        as non-PAE. That is what omitting the symbol would also do, minus the
+        crash and minus the log line."""
+        assert _pkmap_type(span=None)["count"] not in _PAE_COUNTS
+
+    def test_an_undeterminable_count_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.WARNING, logger="pakunoda.generators.isf_generator"):
+            _pkmap_type(span=None)
+        assert any("LAST_PKMAP" in record.message for record in caplog.records)
+
+
+class TestPkmapCountHandlingIsNarrow:
+    """Nothing but this one name, on any architecture, changes behaviour."""
+
+    def test_another_symbol_with_the_same_span_stays_void(self) -> None:
+        """The span is only evidence about `pkmap_count`. A neighbouring
+        symbol with an identical footprint is still typed by the contract, and
+        the contract has nothing to say about `high_memory`."""
+        store = ISFGenerator(
+            _table(),
+            X86_32Arch(),
+            symbols={"pkmap_count": _PKMAP_ADDRESS, "high_memory": _PKMAP_ADDRESS + 2048},
+        ).generate()
+        assert store.symbols["high_memory"]["type"] == VOID
+
+    @pytest.mark.parametrize("arch", [X86_64Arch(), AArch64Arch()])
+    def test_a_64_bit_profile_is_untouched(self, arch: Any) -> None:
+        """`pkmap_count` is a highmem symbol and exists only on 32-bit
+        kernels, so the 64-bit legs -- both at measured parity with dwarf2json
+        -- never reach this code. Pinned by emitting the symbol set a 64-bit
+        dump actually has and asserting the profile is identical to one built
+        by a generator that cannot see `pkmap_count` at all."""
+        symbols = {"init_task": 0xFFFF_FFFF_8280_0000, "linux_banner": 0xFFFF_FFFF_8200_0000}
+        store = ISFGenerator(_table(), arch, symbols=symbols).generate()
+        assert set(store.symbols) == set(symbols)
+        emitted = [entry["type"] for entry in store.symbols.values()]
+        assert _PKMAP_TOMBSTONE not in emitted
+
+    def test_the_same_span_yields_the_same_count_on_every_arch(self) -> None:
+        """PAE is a build option, so the count may not vary with the
+        `ArchDefinition` handed to the emitter."""
+        counts = {
+            _pkmap_type(span=2048, arch=arch)["count"]
+            for arch in (X86_32Arch(), X86_64Arch(), AArch64Arch())
+        }
+        assert counts == {512}
+
+
+class TestPkmapCountDescriptorIsCallableWithoutAnEmitter:
+    """The decision is a module function because three legs need it.
+
+    Only the BTF leg and the dwarfdump donor leg run through `ISFGenerator`.
+    `profile_selector._apply_live_kallsyms` and
+    `generators.vmcoreinfo_types` assemble their own symbol dicts, and both
+    currently answer `pkmap_count` in a way Volatility's stacker cannot use --
+    void in the first case, omission in the second. These tests pin the
+    interface those legs can adopt, so the fix is one call and not a second
+    implementation.
+    """
+
+    def test_a_bare_symbol_mapping_is_enough(self) -> None:
+        symbols = {"pkmap_count": _PKMAP_ADDRESS, "high_memory": _PKMAP_ADDRESS + 2048}
+        assert pkmap_count_descriptor(symbols)["count"] == 512
+
+    def test_the_span_helper_is_usable_on_its_own(self) -> None:
+        """A caller that wants the number rather than the descriptor -- to log
+        it, or to decide something else -- does not have to build one."""
+        assert pkmap_element_count({"pkmap_count": 0, "x": 4096}) == 1024
+        assert pkmap_element_count({"pkmap_count": 0}) is None
+        assert pkmap_element_count({"x": 4096}) is None
+
+    def test_aliases_at_the_same_address_do_not_read_as_a_zero_span(self) -> None:
+        """A symbol table may carry two names for one address; the span is the
+        distance to the next *distinct* address."""
+        symbols = {
+            "pkmap_count": _PKMAP_ADDRESS,
+            "__pkmap_count_alias": _PKMAP_ADDRESS,
+            "high_memory": _PKMAP_ADDRESS + 2048,
+        }
+        assert pkmap_count_descriptor(symbols)["count"] == 512
+
+    def test_a_caller_supplied_btf_type_is_the_backstop(self) -> None:
+        btf_type = {"kind": "array", "count": 1024, "subtype": {"kind": "base", "name": "int"}}
+        assert pkmap_count_descriptor({"pkmap_count": 0}, btf_type=btf_type) == btf_type
+
+    def test_the_backstop_descriptor_is_copied_not_aliased(self) -> None:
+        """The emitted dict is handed to a caller that may rewrite it in place,
+        for the same reason `known_symbols.get_symbol_type` copies -- and
+        `ISFGenerator._make_type_descriptor` caches its dicts, so the nested
+        `subtype` needs the same protection as the outer descriptor."""
+        btf_type = {"kind": "array", "count": 1024, "subtype": {"kind": "base", "name": "int"}}
+        emitted = pkmap_count_descriptor({"pkmap_count": 0}, btf_type=btf_type)
+        emitted["count"] = 512
+        emitted["subtype"]["name"] = "long int"
+        assert btf_type == {
+            "kind": "array",
+            "count": 1024,
+            "subtype": {"kind": "base", "name": "int"},
+        }
+
+    def test_no_evidence_at_all_still_answers_with_an_array(self) -> None:
+        assert pkmap_count_descriptor({"pkmap_count": 0}) == _PKMAP_TOMBSTONE

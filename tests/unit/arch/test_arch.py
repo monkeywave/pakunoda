@@ -1281,13 +1281,23 @@ class TestImageDeltaFromPhysBase:
         assert sorted(arch.name for arch in DISTINCT_ARCHS) == self.ALL_ARCH_NAMES
 
     @pytest.mark.parametrize("name", ALL_ARCH_NAMES)
-    def test_only_x86_64_answers_a_bare_load_base(self, name: str) -> None:
-        """Every architecture but x86_64 declines rather than guesses."""
+    def test_only_the_two_x86_widths_answer_a_bare_load_base(self, name: str) -> None:
+        """Every architecture but the two x86 widths declines rather than guesses.
+
+        The two answer for different reasons, which is why both literals are
+        written out. x86_64 subtracts, because ``__START_KERNEL_map`` is fixed
+        and the load base is what moves. x86_32 has no separate text mapping at
+        all -- the image is addressed through the linear map -- so its delta is
+        ``PAGE_OFFSET`` whatever the base, measured at two load bases across one
+        non-zero KASLR shift (see `X86_32Arch.image_delta_from_phys_base`).
+        """
         arch = get_arch(name)
         assert arch is not None
         answered = arch.image_delta_from_phys_base(self.MEASURED_PHYS_BASE)
         if name == "x86_64":
             assert answered == 0xFFFF_FFFE_43C0_0000
+        elif name == "x86_32":
+            assert answered == 0xC000_0000
         else:
             assert answered is None
 

@@ -14,9 +14,6 @@ honest stand-in, and it lets a broken back-pointer be expressed directly.
 
 from __future__ import annotations
 
-import pytest
-
-from pakunoda.core.translate import MapRegime
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 from pakunoda.recovery.list_sentinels import (
@@ -72,13 +69,9 @@ def _ring(*nodes: int) -> dict[int, int]:
     return memory
 
 
-def _regime_of(va: int) -> MapRegime | None:
-    """Classify by the two ranges AArch64 actually uses for these objects."""
-    if va >= 0xFFFF_8000_0000_0000:
-        return MapRegime.IMAGE
-    if va >= 0xFFFF_0000_0000_0000:
-        return MapRegime.LINEAR
-    return None
+def _in_image(va: int) -> bool:
+    """Place a VA by the two ranges AArch64 actually uses for these objects."""
+    return va >= 0xFFFF_8000_0000_0000
 
 
 def _recover(
@@ -93,7 +86,7 @@ def _recover(
         btf_table=btf_table if btf_table is not None else _btf_table(),
         read_ptr=memory.get,
         va_to_phys=lambda va: va,
-        regime_of=_regime_of,
+        in_image=_in_image,
     )
 
 
@@ -176,16 +169,24 @@ class TestAbstention:
         assert "could not be walked" in refusal
 
 
-@pytest.mark.parametrize("regime", [MapRegime.LINEAR, MapRegime.VMALLOC])
-def test_non_image_sentinel_is_never_selected(regime: MapRegime) -> None:
-    """The discriminator is the regime, so a node outside the image cannot win."""
+def test_non_image_sentinel_is_never_selected() -> None:
+    """The discriminator is image residency, so an outside node cannot win.
+
+    Previously parametrized over ``MapRegime.LINEAR`` and
+    ``MapRegime.VMALLOC``. The recovery now asks a boolean predicate --
+    `VirtualTranslator.in_image_window` -- which has one "outside" answer
+    rather than two, so the two cases collapsed into this one. The collapse is
+    the point of the change and not a loss of coverage: on x86-32 the image
+    *is* inside the linear window, so "LINEAR" never meant "outside the image"
+    in the first place.
+    """
     memory = _ring(_INIT_NET_NODE, _SLAB_NET_A)
     found, refusal = recover_net_namespace_list(
         _INIT_NET,
         btf_table=_btf_table(),
         read_ptr=memory.get,
         va_to_phys=lambda va: va,
-        regime_of=lambda va: MapRegime.IMAGE if va == _INIT_NET_NODE else regime,
+        in_image=lambda va: va == _INIT_NET_NODE,
     )
     assert found is None
     assert "0 of them are" in refusal

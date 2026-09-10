@@ -519,6 +519,12 @@ class TestKallsymsScannerBound:
         change exists for, so it states the order too. It also pins the clip
         itself -- the first window ends at the readable range's 0x0FFF_0000,
         not at `X86_32Arch`'s declared 0x1000_0000.
+
+        The order changed when `X86_32Arch` went from two declared regions to
+        one running 1 MB to 256 MB: the vmalloc span used to be reached by the
+        second declared region and is now reached by the fallback, which emits
+        its spans ascending, so the sub-1 MB remainder precedes it. Coverage is
+        unchanged at 100 % -- only the priority within the fallback batch moved.
         """
         dump = _FakeDump(
             readable=[(0x0, 0x0FFF_0000), (0x1080_0000, 0x3F7F_E000)],
@@ -526,9 +532,9 @@ class TestKallsymsScannerBound:
         )
         spans = _searched_spans(KallsymsScanner(), dump, X86_32Arch())
         assert spans == [
-            (0x0100_0000, 0x0FFF_0000),
+            (0x0010_0000, 0x0FFF_0000),
+            (0x0, 0x0010_0000),
             (0x1080_0000, 0x3F7F_E000),
-            (0x0, 0x0100_0000),
         ]
 
     def test_a_hint_outside_physical_ranges_contributes_no_phase_1_span(

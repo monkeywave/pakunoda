@@ -18,7 +18,7 @@ from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.pagetable import PageTableWalker
 from pakunoda.core.symbol_invariants import symbol_span
-from pakunoda.core.translate import MapRegime, VirtualTranslator
+from pakunoda.core.translate import VirtualTranslator
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.init_task import InitTaskResult, btf_member_offset
 from pakunoda.parsers.btf.parser import BTFTypeTable
@@ -1257,7 +1257,7 @@ def synthesize_data_symbols(
             btf_table=btf_table,
             read_ptr=_read_ptr,
             va_to_phys=_va_to_phys,
-            regime_of=translator.regime,
+            in_image=translator.in_image_window,
         )
         if sentinel_va is not None:
             synthesized["net_namespace_list"] = _de_shift(sentinel_va)
@@ -1493,7 +1493,7 @@ def synthesize_data_symbols(
         btf_table=btf_table,
         read_ptr=_read_ptr,
         va_to_phys=walking_translator.translate,
-        regime_of=walking_translator.regime,
+        in_image=walking_translator.in_image_window,
         walk=None if walker is None else walker.walk,
         max_span=module_kset_max_span,
     )
@@ -1666,7 +1666,7 @@ def _recover_modules(
         mod_list_off, mod_name_off,
         va_to_phys=walking_translator.translate,
         va_pa_delta=va_pa_delta,
-        regime_of=walking_translator.regime,
+        in_image=walking_translator.in_image_window,
         refusal_sink=scan_causes,
     )
     if scan_causes:
@@ -2770,9 +2770,21 @@ def _scan_for_init_mm(
     """
     import struct as _struct
 
-    STEP = 8  # pointer-aligned (mm_struct may not be cache-line aligned)
     endian = arch.endianness.value
     ptr_size = arch.pointer_size
+    # Pointer-aligned, not cache-line aligned: `mm_struct` is only guaranteed
+    # to sit on a pointer boundary. Taken from the architecture rather than
+    # fixed at 8, because on ILP32 a hardcoded 8 skips every odd 4-byte slot --
+    # half the candidate positions -- and `init_mm` need not be in the half that
+    # survives. It does not fail closed there, and nothing below makes it do
+    # so: doubling the candidate positions also doubles what the nearest
+    # candidate is chosen from, and that choice ranks on distance to
+    # `init_task` alone. Where `expected_pgd_va` is None there is nothing to
+    # confirm against, so a 4-mod-8 slot that passes the filters and lands
+    # closer than the real `init_mm` is the one returned, and its pgd becomes
+    # the caller's `unconfirmed_pgd_hint`. Read this as widening what can be
+    # recovered *and* what can be got wrong, not as a guarantee of silence.
+    STEP = ptr_size
     ptr_fmt = arch.pointer_format
     i32_fmt = f"{endian}i"
 
@@ -3058,7 +3070,7 @@ def _walk_module_ring(
     va_to_phys: Any,
     mod_list_off: int,
     mod_name_off: int,
-    regime_of: Callable[[int], MapRegime | None],
+    in_image: Callable[[int], bool],
 ) -> int | None:
     """Count the modules on the ring anchored at *sentinel_va*.
 
@@ -3083,13 +3095,25 @@ def _walk_module_ring(
     applied to *sentinel_va*: `modules` itself is a static `.data` object
     and is image-resident by definition.
 
-    *regime_of* classifies rather than the architecture's window helper,
-    because the translator prefers the *measured* image range whenever
-    vmcoreinfo publishes one.  A derived window is an approximation that
-    a non-KASLR x86_64 kernel falsifies -- its `MODULES_VADDR` of
-    `0xffffffffa0000000` sits inside the derived image range, so every
-    real module address would classify as image-resident and the true
-    ring would be the one rejected.
+    *in_image* is `core.translate.VirtualTranslator.in_image_window`
+    rather than the architecture's window helper, because the translator
+    prefers the *measured* image range whenever one was published.  A
+    derived window is an approximation that a non-KASLR x86_64 kernel
+    falsifies -- its `MODULES_VADDR` of `0xffffffffa0000000` sits inside
+    the derived image range, so every real module address would classify
+    as image-resident and the true ring would be the one rejected.
+
+    It is also deliberately not ``regime_of(va) is MapRegime.IMAGE``, which
+    is what this test used to be.  That spelling reads False for an
+    image-resident address on any architecture whose linear window contains
+    its image window, and x86-32 is exactly that architecture: lowmem
+    ``[0xc0000000, 0xcffeffff]`` contains the image ``[0xc0100000,
+    0xcc0fffff]``, ``regime`` tests linear first, and so ``MapRegime.IMAGE``
+    never occurs there.  Because IMAGE is the *reject* condition here, that
+    made the test fail **open** on i386 -- a decoy ring of static
+    ``.data`` structures, the ``ftrace_events`` class this whole walk exists
+    to reject, was no longer rejected by residency.  The predicate asks the
+    image window directly and restores the rejection.
 
     A consequence worth stating: on current kernels `struct module` lives
     inside the module's own image in vmalloc space, which the caller's
@@ -3106,7 +3130,7 @@ def _walk_module_ring(
     for count in range(1, _MAX_MODULE_RING + 1):
         # Members only -- the loop returns on the sentinel before reaching
         # here, so the sentinel's own image residency never disqualifies it.
-        if regime_of(entry_va) is MapRegime.IMAGE:
+        if in_image(entry_va):
             return None
         if entry_va in seen:
             return None  # a ring that closes on itself, not on the sentinel
@@ -3140,7 +3164,7 @@ def _scan_for_modules_list(
     *,
     va_to_phys: Any,
     va_pa_delta: int,
-    regime_of: Callable[[int], MapRegime | None],
+    in_image: Callable[[int], bool],
     refusal_sink: list[str] | None = None,
 ) -> int | None:
     """Find the ``modules`` list_head by scanning .data near init_task.
@@ -3168,12 +3192,12 @@ def _scan_for_modules_list(
     ``module_alloc`` allocation in vmalloc space, which only a page-table
     walk resolves; on kernels old enough to have kmalloc'd it separately it
     lands in the linear map instead. Either way it is not in the image, which
-    is what the regime test below relies on.
+    is what the residency test below relies on.
 
     *va_pa_delta* is the kernel-image mapping offset, used only for
     the sentinel itself (which lives in ``.data``).
 
-    *regime_of* is forwarded to :func:`_walk_module_ring`, which uses it
+    *in_image* is forwarded to :func:`_walk_module_ring`, which uses it
     to reject a ring whose members are kernel-image resident.
 
     Every candidate that passes the cheap structural filters is walked,
@@ -3189,9 +3213,14 @@ def _scan_for_modules_list(
     import struct as _struct
 
     SCAN_RADIUS = 4 * 1024 * 1024
-    STEP = 8
     ptr_size = arch.pointer_size
     ptr_fmt = arch.pointer_format
+    # From the architecture, because ``static LIST_HEAD(modules)`` is
+    # pointer-aligned and nothing more. Measured on
+    # ``debian-12_6.1.0-50-686-pae``: ``modules`` links at ``0xc1ce38c4``,
+    # which is ``4 mod 8``, so a fixed stride of 8 never examines its slot and
+    # the symbol is withheld from an i386 profile that could carry it.
+    STEP = ptr_size
 
     scan_start = max(0, init_task_phys - SCAN_RADIUS)
     scan_size = 2 * SCAN_RADIUS
@@ -3261,7 +3290,7 @@ def _scan_for_modules_list(
             va_to_phys=va_to_phys,
             mod_list_off=mod_list_off,
             mod_name_off=mod_name_off,
-            regime_of=regime_of,
+            in_image=in_image,
         )
         if ring_len is None:
             continue

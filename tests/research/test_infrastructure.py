@@ -8,11 +8,51 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from pakunoda.arch.machine import KNOWN_UNMODELLED_MACHINES
+from pakunoda.arch.registry import AARCH64, X86_64, list_archs
 from tests.research.conftest import (
     DumpDescriptor,
     load_all_descriptors,
     _find_gt_isf,
 )
+
+
+def _bad_architecture_reason(desc: DumpDescriptor) -> str:
+    """Explain why a descriptor's architecture claim did not resolve.
+
+    Separates "a real Linux port this build does not model" from "not an
+    architecture at all", which are different bugs: the first is answered by
+    adding an `ArchDefinition`, the second by fixing the ``.meta.json``.
+    """
+    claim = desc.architecture
+    if claim.strip().lower() in KNOWN_UNMODELLED_MACHINES:
+        return (
+            f"{desc.vm_name}: {claim!r} is a Linux architecture pakunoda does "
+            f"not model; add an ArchDefinition and register it"
+        )
+    return (
+        f"{desc.vm_name}: {claim!r} does not name an architecture "
+        f"(registered: {', '.join(list_archs())})"
+    )
+
+
+def _descriptor(architecture: str) -> DumpDescriptor:
+    """A minimal descriptor carrying only an architecture claim."""
+    return DumpDescriptor(
+        vm_name="probe",
+        distro="ubuntu",
+        kernel_version="5.15.0",
+        architecture=architecture,
+        dump_format="lime",
+        dump_path=Path("/tmp/test.lime"),
+        dump_size_bytes=1024,
+        isf_path=None,
+        gt_isf_path=None,
+        ps_at_dump_path=None,
+        vol3_pslist_task_count=None,
+        btf_available=True,
+        ground_truth_path=None,
+    )
 
 
 class TestDumpDescriptor:
@@ -106,14 +146,16 @@ class TestLoadAllDescriptors:
         for desc in descs:
             assert desc.vm_name
             assert desc.kernel_version
-            assert desc.architecture in ("x86_64", "arm64", "aarch64")
+            assert desc.canonical_architecture is not None, (
+                _bad_architecture_reason(desc)
+            )
             assert desc.dump_path.exists()
 
     def test_x86_and_arm64_both_present(self) -> None:
         descs = load_all_descriptors()
-        archs = {d.architecture for d in descs}
-        assert "x86_64" in archs
-        assert "arm64" in archs or "aarch64" in archs
+        archs = {d.canonical_architecture for d in descs}
+        assert X86_64.name in archs
+        assert AARCH64.name in archs
 
     def test_some_have_gt_isf(self) -> None:
         descs = load_all_descriptors()
@@ -124,3 +166,37 @@ class TestLoadAllDescriptors:
         descs = load_all_descriptors()
         with_ps = [d for d in descs if d.has_ps_at_dump]
         assert len(with_ps) >= 10
+
+
+class TestArchitectureClaimValidation:
+    """The architecture check must still reject a broken descriptor."""
+
+    def test_recognised_spellings_resolve(self) -> None:
+        for spelling, canonical in (
+            ("x86_64", X86_64.name),
+            ("amd64", X86_64.name),
+            ("arm64", AARCH64.name),
+            ("aarch64", AARCH64.name),
+            ("x86_32", "x86_32"),
+            ("i386", "x86_32"),
+            ("i686", "x86_32"),
+        ):
+            assert _descriptor(spelling).canonical_architecture == canonical
+
+    def test_typo_is_rejected(self) -> None:
+        desc = _descriptor("x86_46")
+        assert desc.canonical_architecture is None
+        assert "does not name an architecture" in _bad_architecture_reason(desc)
+
+    def test_empty_is_rejected(self) -> None:
+        assert _descriptor("").canonical_architecture is None
+
+    def test_non_architecture_string_is_rejected(self) -> None:
+        assert _descriptor("lime").canonical_architecture is None
+        assert _descriptor("ubuntu-22.04").canonical_architecture is None
+
+    def test_unmodelled_port_is_rejected_but_named(self) -> None:
+        """A real port with no ArchDefinition fails with an actionable reason."""
+        desc = _descriptor("riscv64")
+        assert desc.canonical_architecture is None
+        assert "does not model" in _bad_architecture_reason(desc)

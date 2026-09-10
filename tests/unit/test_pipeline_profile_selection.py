@@ -2382,8 +2382,12 @@ class TestNoBtfFallbackKallsymsAnchor:
         def _spy(
             dump_: Any, arch_: Any, symbols: Any,
             *, result: Any = None, anchor_phys: Any = None,
+            layout: Any = None, comm_sink: Any = None,
         ) -> int:
             captured["symbols"] = symbols
+            # V-3: the leg also hands down a sink for the ``comm`` string hits,
+            # so a donor's ``comm`` offset can be applied after selection.
+            captured["comm_sink"] = comm_sink
             return 0x100_0000
 
         with (
@@ -2404,6 +2408,7 @@ class TestNoBtfFallbackKallsymsAnchor:
             no_btf_fallback(dump, arch, config, result)
 
         assert captured["symbols"] == live_syms
+        assert captured["comm_sink"] is not None
         assert captured["symbols"] is not None
 
 

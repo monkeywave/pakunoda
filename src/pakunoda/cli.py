@@ -5,6 +5,7 @@ Commands:
   probe    — Discover artifacts without generating ISF
   info     — Summarise an ISF profile or a memory dump
   validate — Validate an ISF file for Volatility 3 compatibility
+  register-donor — Convert a Volatility 2 module.dwarf into a registered donor
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 import click
 
 from pakunoda import __version__
-from pakunoda.arch.registry import list_archs
+from pakunoda.arch.registry import get_arch, list_archs
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import PAKUNODA_PROVENANCE_KEY
 from pakunoda.core.dump_viability import DumpViability, assess_dump_viability
@@ -33,19 +34,52 @@ from pakunoda.core.isf_io import (
 )
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
-from pakunoda.errors import MemoryAccessError, NotAnISFError
+from pakunoda.donor_registry import (
+    AppendOutcome,
+    DonorRegistryError,
+    append_donor,
+    build_donor_row,
+    load_manifest,
+    write_manifest,
+)
+from pakunoda.errors import (
+    GenerationError,
+    MemoryAccessError,
+    NotAnISFError,
+    ParseError,
+)
+from pakunoda.generators.dwarfdump_isf import (
+    build_dwarfdump_type_store,
+    missing_required_types,
+)
 from pakunoda.generators.isf_validator import (
+    MissingRequirement,
     PluginReadiness,
     Verdict,
     document_plugin_readiness,
     readiness_summary,
     validate_isf,
 )
-from pakunoda.pipeline import Pipeline, PipelineResult, Vol3Loadability
-from pakunoda.scanners.linux_banner_scanner import best_banner
+from pakunoda.pipeline import (
+    ARCH_CAVEATS_KEY,
+    Pipeline,
+    PipelineResult,
+    Vol3Loadability,
+    assess_vol3_loadability,
+)
+from pakunoda.profile_selector import ISF_CACHE_DIR, PROFILE_MANIFEST_PATH
+from pakunoda.recovery.dwarfdump_profile import load_dwarfdump
+from pakunoda.recovery.system_map import parse_system_map_file
+from pakunoda.scanners.linux_banner_scanner import (
+    best_banner,
+    kernel_release_from_banner,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from pakunoda.arch.base import ArchDefinition
+    from pakunoda.core.type_store import TypeStore
 
 
 #: Shared by ``extract`` and ``probe``: both run the pre-flight, so both need
@@ -89,6 +123,43 @@ def _echo_detected_arch(arch: str, result: PipelineResult) -> None:
     """
     if arch == "auto" and result.architecture:
         click.echo(f"Detected arch: {result.architecture.name}", err=True)
+
+
+def _echo_arch_caveats(result: PipelineResult, *, err: bool) -> None:
+    """Name what the architecture the run bound could not do.
+
+    The operator-facing half of `pipeline.ARCH_CAVEATS_KEY`, whose record was
+    written on every run and read by nothing: a declared capability gap that
+    reaches no operator is the same class of defect as a readiness verdict that
+    exits 0 while the profile is unloadable. `pipeline._publish_arch_caveats`
+    records the fact and formats nothing; this formats and records nothing.
+
+    Silent when there is nothing to report, which is most runs -- x86_64,
+    aarch64 and x86_32 answer every modelled question at their default width.
+    The key is written either way, because an absent key means the discovery
+    wave never ran, but "no gaps" is not news and a line saying so would train
+    the reader to skip the one that matters.
+
+    Reads the recorded block rather than ``result.architecture``, so the
+    terminal and the ``--json`` payload cannot disagree about a run's caveats,
+    and prints the block's ``detail`` -- the `repr` -- rather than its ``arch``:
+    both `arch.registry.X86_32` and the PAE instance are named ``x86_32``, and
+    on an IA-32 image which of the two translated addresses is the whole content
+    of the record.
+
+    Deliberately not routed through ``result.warnings``, for the reason
+    `pipeline._publish_arch_caveats` gives: the corpus gate diffs that list, and
+    a caveat about a capability the run never needed would rewrite rows there.
+    """
+    block = result.metadata.get(ARCH_CAVEATS_KEY)
+    if not isinstance(block, dict):
+        return
+    caveats = block.get("caveats") or []
+    if not caveats:
+        return
+    click.echo(f"  Arch caveats: {block.get('detail', block.get('arch'))}", err=err)
+    for caveat in caveats:
+        click.echo(f"    {caveat}", err=err)
 
 
 #: How many missing items a compact readiness row names before it elides the
@@ -166,9 +237,32 @@ def _echo_verbose_row(report: PluginReadiness, *, err: bool) -> None:
         click.echo(f"      (not checked) {note}", err=err)
 
 
+def _ordered_missing(report: PluginReadiness) -> list[MissingRequirement]:
+    """*report*'s missing items, the ones that are fatal first.
+
+    A compact row shows `_READINESS_ITEMS_SHOWN` of them and elides the rest,
+    so which item comes first decides what the operator is told. Declaration
+    order put ``type maple_tree: no definition`` -- an ``optional_set_type_class``
+    name absent from every kernel below 6.1, and therefore not a problem at all
+    on a 4.19 profile -- ahead of ``type module_sect_attr: no definition``,
+    which is what makes pinned Volatility refuse the whole symbol table. The
+    row read ``maple_tree ... (+1 more)`` and the ``+1`` was the only item that
+    mattered.
+
+    Stable within each group, so this reorders nothing else: it is
+    `PluginReadiness.required_missing` first, then the remainder in the order
+    the contract declares them.
+    """
+    # `required_missing` is exactly the non-optional items in declaration
+    # order, so the two groups are a stable sort on that one flag -- False
+    # before True -- and no identity bookkeeping is needed to keep a repeated
+    # item from being counted in both halves.
+    return sorted(report.missing, key=lambda item: item.optional)
+
+
 def _echo_compact_row(report: PluginReadiness, *, width: int, err: bool) -> None:
     """One actionable plugin, its verdict, and the first item it wants."""
-    named = report.missing[:_READINESS_ITEMS_SHOWN]
+    named = _ordered_missing(report)[:_READINESS_ITEMS_SHOWN]
     head = ", ".join(str(item) for item in named)
     elided = len(report.missing) - len(named)
     if elided > 0:
@@ -286,6 +380,14 @@ _EXIT_NOT_AN_ISF = 5
 #: from a `System.map` would act on the wrong one: one needs re-acquiring, the
 #: other was never a dump at all.
 _EXIT_UNREADABLE_DUMP = 6
+
+#: `register-donor` refused to register the donor it was handed. One code for
+#: every refusal -- an unrecognised ``--arch``, a banner that names another
+#: build, a ``module.dwarf`` missing a type Volatility binds unconditionally, a
+#: manifest that is not manifest-shaped -- because all four call for the same
+#: next step: fix the input and run it again. Nothing is written on this path;
+#: the two writes are the last thing the command does and are atomic.
+_EXIT_DONOR_REFUSED = 7
 
 
 def _echo_progress(stage: str, elapsed: float) -> None:
@@ -718,6 +820,9 @@ def _echo_extract_summary(
         click.echo(f"  Error: {e}", err=True)
     for w in result.warnings:
         click.echo(f"  Warning: {w}", err=True)
+    # After the warnings and before the timing: a caveat is a standing property
+    # of the profile just written, not an event during the run.
+    _echo_arch_caveats(result, err=True)
     click.echo(f"  Time: {result.timings.get('total', 0):.2f}s", err=True)
     _echo_plugin_readiness(
         result.isf_json or {},
@@ -782,6 +887,11 @@ def _echo_extraction_failure(
             click.echo(f"  Error: {e}", err=True)
         for w in result.warnings:
             click.echo(f"  Warning: {w}", err=True)
+        # A failure is where a capability gap is most likely to be the *cause*:
+        # an architecture that cannot walk page tables cannot follow the
+        # pointers the recovery legs follow, and the operator has no other way
+        # to learn that from this output.
+        _echo_arch_caveats(result, err=True)
         if result.research_leg_untried:
             _echo_research_leg_hint(err=True)
 
@@ -1262,10 +1372,20 @@ def validate(isf_path: Path, json_output: bool, strict: bool, verbose: bool) -> 
     isf = _read_isf_or_exit(isf_path, sniff(isf_path), json_output)
 
     result = validate_isf(isf)
+    # The same judgement `extract` gates its own exit status on, asked here for
+    # the same reason. Schema validity and loadability are different questions:
+    # a document can satisfy the ISF schema completely and still be refused by
+    # `LinuxKernelIntermedSymbols.__init__` before any plugin runs, and until
+    # this call existed `validate` reported that document as "Valid with
+    # warnings" and exited 0 -- the fail-open, in the one command whose entire
+    # job is answering "can Volatility use this?".
+    blocker = _blocking_verdict(assess_vol3_loadability(isf, result))
 
     if json_output:
         click.echo(json.dumps({
             "valid": result.is_valid,
+            "loadable": blocker is None,
+            "unloadable_reason": blocker.reason if blocker else "",
             "errors": result.errors,
             "warnings": result.warnings,
             "plugin_readiness": _readiness_payload(isf),
@@ -1284,11 +1404,368 @@ def validate(isf_path: Path, json_output: bool, strict: bool, verbose: bool) -> 
         # A schema-valid profile can still be unusable by half the plugin set,
         # which is precisely the case `validate` used to report as "Valid".
         _echo_plugin_readiness(isf, verbose=verbose, err=False)
+        if blocker is not None:
+            _echo_unusable_profile(blocker, isf_path)
 
     if not result.is_valid:
         sys.exit(2)
-    elif strict and result.warnings:
+    # Before `strict`, because this is not a matter of how strict the caller
+    # asked to be: a profile the pinned Volatility refuses to construct a
+    # symbol table from is unusable at any strictness. Shares `extract`'s code
+    # so a harness can test the one condition once.
+    if blocker is not None:
+        sys.exit(_EXIT_UNUSABLE_PROFILE)
+    if strict and result.warnings:
         sys.exit(1)
+
+
+def _donor_banner(
+    dump_path: Path | None, banner_text: str | None, json_output: bool
+) -> str:
+    """The banner to store on the donor row, from a dump or from the operator.
+
+    Reading it out of the image is the supported way and the reason ``--dump``
+    exists: tier T0 matches a normalised banner for *equality*, so a banner
+    that is one byte away from the image's own is worse than none -- it demotes
+    every selection for that build to a scored guess while looking correct in
+    the manifest. `best_banner` ranks candidates by the evidence that separates
+    the real ``linux_banner`` from the other copies of the same version string,
+    which on ``debian32-memdump3.raw`` is eight hits and one answer.
+
+    ``--banner`` is the escape hatch for an operator registering a donor
+    without the image in hand, and is deliberately not the default.
+    """
+    if banner_text is not None:
+        return banner_text
+    if dump_path is None:
+        _fail(
+            "register-donor needs a banner: pass --dump to read it from the "
+            "image (preferred) or --banner to state it",
+            code=_EXIT_DONOR_REFUSED,
+            json_output=json_output,
+        )
+    try:
+        with MemoryDump(dump_path) as dump:
+            found = best_banner(dump)
+    except (MemoryAccessError, OSError) as e:
+        _fail(
+            f"cannot read {dump_path}: {e}",
+            code=_EXIT_UNREADABLE_DUMP,
+            json_output=json_output,
+        )
+    if found is None or not found.data:
+        _fail(
+            f"no Linux banner in {dump_path}; pass --banner to state it",
+            code=_EXIT_DONOR_REFUSED,
+            json_output=json_output,
+        )
+    return found.data.decode("ascii", errors="replace")
+
+
+def _donor_isf_out(isf_out: Path | None, kernel_version: str, arch_name: str) -> Path:
+    """Where the converted donor ISF goes.
+
+    Defaults into ``ISF_CACHE_DIR`` -- the directory `profile_selector` already
+    resolves a relative ``isf_path`` against -- so a donor registered with no
+    ``-o`` lands beside the harvested corpus and moves with
+    ``PAKUNODA_CACHE_DIR``. The name follows the corpus convention
+    ``<Distro>_<release>_<arch>``, minus the distro, which the operator can add
+    with ``-o`` if they want it.
+    """
+    if isf_out is not None:
+        return isf_out
+    return ISF_CACHE_DIR / f"{kernel_version}_{arch_name}.json"
+
+
+def _donor_type_store(
+    module_dwarf: Path,
+    arch: ArchDefinition,
+    *,
+    system_map_path: Path | None,
+    banner: str,
+    release: str,
+    json_output: bool,
+) -> TypeStore:
+    """The donor's converted types and symbols, or a refusal that wrote nothing.
+
+    Every refusal the *conversion* can raise lives here, so `register_donor`
+    goes on to the manifest with three facts already settled: the
+    ``module.dwarf`` parsed, the ``System.map`` parsed when one was given, and
+    the type classes Volatility binds unconditionally are all present. Split
+    out for that boundary rather than for length -- reads and refusals here,
+    nothing that touches the disk. The row's own refusals are separate and
+    stay at the call site, next to the writes they guard.
+
+    *system_map_path* is optional and its absence is warned about rather than
+    refused, because the dump's own kallsyms can supply the function symbols;
+    what it cannot supply on a pre-BTF kernel is the data symbols, which is the
+    half the map is for.
+    """
+    try:
+        symbols = (
+            parse_system_map_file(system_map_path)
+            if system_map_path is not None
+            else None
+        )
+        profile = load_dwarfdump(module_dwarf)
+        store = build_dwarfdump_type_store(
+            profile,
+            arch,
+            symbols=symbols,
+            banner_bytes=banner.encode("ascii", errors="replace"),
+            kernel_release=release,
+        )
+    except (ParseError, GenerationError, OSError) as e:
+        _fail(
+            f"cannot convert {module_dwarf}: {e}",
+            code=_EXIT_DONOR_REFUSED,
+            json_output=json_output,
+        )
+
+    # Asked before anything is written, because this is the question Volatility
+    # answers with a ValueError during symbol-table construction -- before any
+    # plugin runs -- and a donor that fails it is a file that can only ever
+    # break a later run far from here.
+    absent = missing_required_types(store)
+    if absent:
+        _fail(
+            f"{module_dwarf} does not define {', '.join(absent)}, which "
+            f"Volatility 3 binds unconditionally; this donor would refuse to "
+            f"load",
+            code=_EXIT_DONOR_REFUSED,
+            json_output=json_output,
+        )
+
+    # Said out loud rather than left to the reader of a 33-line plugin report
+    # much later: a symbol-less donor is the one failure mode of this command
+    # that produces a file, registers a row, and still cannot be loaded.
+    if not symbols:
+        click.echo(
+            "warning: no --system-map, so this donor carries types but no "
+            "symbols; Volatility 3 will refuse the resulting profile unless "
+            "the dump's own metadata supplies linux_banner and init_task",
+            err=True,
+        )
+    return store
+
+
+@main.command("register-donor")
+@click.argument(
+    "module_dwarf", type=click.Path(exists=True, dir_okay=False, path_type=Path)
+)
+@click.option("--arch", "arch_name", required=True,
+              help="Architecture the donor describes; any registry spelling "
+                   "(i386, i686, x86_32, x86 all mean IA-32)")
+@click.option("--dump", "dump_path",
+              type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              default=None,
+              help="Read the banner from this memory image (preferred)")
+@click.option("--banner", "banner_text", default=None,
+              help="State the banner literally instead of reading an image")
+@click.option("--system-map", "system_map_path",
+              type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              default=None,
+              help="The System.map shipped in the same Volatility 2 profile; "
+                   "without it the donor carries types but no symbols")
+@click.option("--kernel-version", "kernel_version", default=None,
+              help="Kernel release; read from the banner when omitted")
+@click.option("--distro", default=None,
+              help="Distro label; read from the banner when omitted")
+@click.option("-o", "--isf-out", "isf_out",
+              type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Where to write the converted ISF "
+                   "(default: <cache>/isf_profiles/<release>_<arch>.json)")
+@click.option("--manifest", "manifest_path",
+              type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Manifest to append to (default: the profile cache's)")
+@click.option("--dry-run", is_flag=True,
+              help="Convert and validate, then report without writing")
+@click.option("--json", "json_output", is_flag=True, help="Machine-readable JSON output")
+@click.option("-v", "--verbose", is_flag=True, help="Verbose debug output")
+def register_donor(
+    module_dwarf: Path,
+    arch_name: str,
+    dump_path: Path | None,
+    banner_text: str | None,
+    system_map_path: Path | None,
+    kernel_version: str | None,
+    distro: str | None,
+    isf_out: Path | None,
+    manifest_path: Path | None,
+    dry_run: bool,
+    json_output: bool,
+    verbose: bool,
+) -> None:
+    """Convert a Volatility 2 module.dwarf into a registered donor profile.
+
+    The offline half of the pre-BTF leg. ``dwarf2json`` -- which built all
+    8,756 rows the profile cache holds -- reads DWARF *sections* out of an ELF
+    file, so it cannot consume a Volatility 2 ``module.dwarf``, which is
+    ``dwarfdump`` text. `generators.dwarfdump_isf` converts one; this command
+    is what makes that reachable, and what writes the manifest row without
+    which the conversion is a file nothing will ever select.
+
+    Two writes, both at the end and both atomic: the ISF, and one appended row
+    in the manifest `profile_selector` reads. Re-running is a no-op -- the
+    append dedups on the ISF's filename -- so this is safe to put in a script.
+
+    **Harvest-time, never extract-time.** `pipeline` does not call any of this:
+    a run that rewrote the manifest it was about to read would make its result
+    depend on how often it had been run. Register the donor once, then run
+    ``pakunoda extract`` as usual.
+
+    The registered row is outside ``subsets.tiny``/``medium``/``full`` until a
+    ``full`` re-extension, which this command does perform -- see
+    `donor_registry._refreshed_subsets` for why the curated two are left alone.
+
+    **Pass ``--system-map``.** A Volatility 2 Linux profile is a zip of
+    ``module.dwarf`` *and* ``boot/System.map-<release>``, and the two halves
+    answer different questions: the dwarf gives struct layouts, the map gives
+    addresses. Without the map the donor carries its types and zero symbols,
+    so the emitted profile has no ``linux_banner`` for
+    ``volatility3.automagic.LinuxStacker`` to find and no ``init_task`` for
+    ``pslist`` -- measured on the 4.19 i386 donor, where the map is the
+    difference between a profile Volatility refuses and 173 ``pslist`` rows.
+    The dump's own kallsyms supplies the function symbols either way; what it
+    does not supply on that kernel is the data symbols, which is what the map
+    is for.
+
+    Example, the 4.19 i386 donor, both halves out of the one profile zip.
+    Backslash continuations are left out because a docstring eats them;
+    wrap the last line in a shell as usual.
+
+    \b
+        unzip -p PROFILE.zip volatility/tools/linux/module.dwarf > module.dwarf
+        unzip -p PROFILE.zip boot/System.map-4.19.0-12-686 > System.map
+        pakunoda register-donor module.dwarf --arch i386 --system-map System.map --dump DUMP
+    """
+    _setup_logging(verbose)
+    manifest = manifest_path if manifest_path is not None else PROFILE_MANIFEST_PATH
+
+    arch = get_arch(arch_name)
+    if arch is None:
+        _fail(
+            f"unknown architecture {arch_name!r}; known: "
+            f"{', '.join(sorted(list_archs()))}",
+            code=_EXIT_DONOR_REFUSED,
+            json_output=json_output,
+        )
+
+    banner = _donor_banner(dump_path, banner_text, json_output)
+    release = kernel_version or kernel_release_from_banner(banner)
+    if not release:
+        _fail(
+            "cannot read a kernel release from the banner; pass "
+            "--kernel-version",
+            code=_EXIT_DONOR_REFUSED,
+            json_output=json_output,
+        )
+
+    # Every refusal the conversion can raise, and nothing that writes: see
+    # `_donor_type_store`. Past this line the types are proven and only the
+    # row's own validations stand between here and the two writes.
+    store = _donor_type_store(
+        module_dwarf,
+        arch,
+        system_map_path=system_map_path,
+        banner=banner,
+        release=release,
+        json_output=json_output,
+    )
+
+    # A pre-flight with ``require_file=False``: it runs every refusal except
+    # the file check, so a banner naming another build or an unrecognised
+    # architecture stops the command *before* it writes anything and leaves no
+    # orphaned profile behind. Nothing the row is built from changes when the
+    # ISF appears -- `Path.resolve()` is non-strict and every other input is
+    # already in hand -- so the row this returns is the row the manifest gets.
+    target = _donor_isf_out(isf_out, release, arch.name)
+    try:
+        row = build_donor_row(
+            banner=banner,
+            kernel_version=release,
+            arch=arch_name,
+            isf_path=target,
+            distro=distro,
+            require_file=False,
+        )
+        document = load_manifest(manifest)
+    except DonorRegistryError as e:
+        _fail(str(e), code=_EXIT_DONOR_REFUSED, json_output=json_output)
+
+    if not dry_run:
+        _write_isf(store.to_isf_dict(), target, indent=2)
+        # The one refusal the pre-flight deferred, asked now that the file is
+        # supposed to exist: the row that reaches the manifest still cannot
+        # dangle, and a dangling row poisons donor selection far from its
+        # cause. Spelled the way `build_donor_row` spells it, because this is
+        # that check moved rather than a second one.
+        written = target.expanduser()
+        if not written.is_file():
+            _fail(
+                f"isf_path is not a file: {written}",
+                code=_EXIT_DONOR_REFUSED,
+                json_output=json_output,
+            )
+    try:
+        outcome = append_donor(document, row)
+        # Last of all, so an interruption can leave an unregistered profile on
+        # disk -- harmless, and a re-run registers it -- but never a row
+        # pointing at nothing.
+        if not dry_run:
+            write_manifest(manifest, outcome.document)
+    except DonorRegistryError as e:
+        _fail(str(e), code=_EXIT_DONOR_REFUSED, json_output=json_output)
+
+    _echo_donor_registration(
+        row, outcome, manifest=manifest, dry_run=dry_run, json_output=json_output
+    )
+
+
+def _echo_donor_registration(
+    row: dict[str, Any],
+    outcome: AppendOutcome,
+    *,
+    manifest: Path,
+    dry_run: bool,
+    json_output: bool,
+) -> None:
+    """Report what `register_donor` wrote, or would have written.
+
+    The row goes out whole under ``--json`` because it is the thing a harness
+    has to check: every field in it is a selection input, and a caller that has
+    to re-read the manifest to see what was registered cannot tell an append
+    from a no-op.
+    """
+    if json_output:
+        click.echo(json.dumps({
+            "kind": "donor_registration",
+            "dry_run": dry_run,
+            "appended": outcome.appended,
+            "index": outcome.index,
+            "total": outcome.total,
+            "manifest": str(manifest),
+            "row": row,
+        }, indent=2))
+        return
+    if dry_run:
+        verb = "would register"
+    elif outcome.appended:
+        verb = "registered"
+    else:
+        verb = "already registered"
+    click.echo(f"{verb}: {row['filename']}")
+    click.echo(f"  arch:           {row['arch']}")
+    click.echo(f"  kernel version: {row['kernel_version']}")
+    click.echo(f"  distro:         {row['distro']}")
+    click.echo(f"  banner:         {row['banner'].strip()}")
+    click.echo(f"  isf:            {row['isf_path']}")
+    click.echo(f"  manifest:       {manifest} (row {outcome.index} of {outcome.total})")
+    if not dry_run:
+        click.echo(
+            "The row is outside subsets.tiny/medium until a harvest re-run "
+            "redraws them; subsets.full now covers it."
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised by subprocess tests

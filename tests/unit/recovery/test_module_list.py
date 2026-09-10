@@ -39,9 +39,14 @@ from pakunoda.recovery.module_list import (
     MODULE_LIST_NO_CANDIDATES_WARNING,
     MODULE_LIST_NO_TRANSLATION_WARNING,
     MODULE_LIST_RING_UNCONFIRMED_WARNING,
+    MODULE_LIST_UNKNOWN_LAYOUT_WARNING,
     PROVENANCE,
+    _confirm_ring,
     _looks_like_module_name,
     _ModuleLayout,
+    _reads_as_module,
+    _RingVerdict,
+    _scan_module_candidates,
     recover_modules_symbol,
     resolve_module_layout,
 )
@@ -61,11 +66,23 @@ def _install_layout(monkeypatch: pytest.MonkeyPatch, layout: _ModuleLayout) -> N
     table's sole entry.  Patching it here is what lets these tests prove no
     real offset is hardcoded while still driving the true public API -- the
     real table is exercised undisturbed in ``TestLayoutTable``.
+
+    The table is keyed on ``(version-range label, pointer size)``, so *layout*
+    is installed under every width these tests use and under both an
+    any-version label and the default one.  The default label is what a
+    ``version_hint=None`` run falls back to, so omitting it would make every
+    hint-less test decline for want of a layout rather than exercise the carve.
     """
     from types import MappingProxyType
 
     monkeypatch.setattr(
-        _module_list, "_MODULE_LAYOUTS", MappingProxyType({"0.0-999.0": layout}),
+        _module_list,
+        "_MODULE_LAYOUTS",
+        MappingProxyType({
+            (label, width): layout
+            for label in ("0.0-999.0", _module_list._DEFAULT_LAYOUT_LABEL)
+            for width in (4, 8)
+        }),
     )
 
 #: A layout no real kernel uses, so a literal offset in the impl fails a test.
@@ -741,19 +758,138 @@ class TestLayoutTable:
     """The versioned layout table is data, and the resolver selects from it."""
 
     def test_no_hint_gives_the_modern_default(self) -> None:
-        layout = resolve_module_layout(None)
+        layout = resolve_module_layout(None, pointer_size=8)
+        assert layout is not None
         assert layout.name_len == 56
         assert layout.state_off == 0
 
     def test_a_version_hint_in_range_resolves(self) -> None:
-        assert resolve_module_layout("6.8.0-106-generic").name_len == 56
+        layout = resolve_module_layout("6.8.0-106-generic", pointer_size=8)
+        assert layout is not None
+        assert layout.name_len == 56
 
     def test_an_unparsable_hint_falls_back_to_default(self) -> None:
-        assert resolve_module_layout("not-a-version") == resolve_module_layout(None)
+        assert resolve_module_layout(
+            "not-a-version", pointer_size=8
+        ) == resolve_module_layout(None, pointer_size=8)
 
     def test_an_out_of_range_hint_falls_back_to_default(self) -> None:
         # No table row covers a 99.x kernel, so the default answers.
-        assert resolve_module_layout("99.1") == resolve_module_layout(None)
+        assert resolve_module_layout("99.1", pointer_size=8) == resolve_module_layout(
+            None, pointer_size=8
+        )
+
+
+class TestLayoutTableIsKeyedOnPointerWidth:
+    """The width is half the key, and the half that cannot fall back.
+
+    The i386 row is not a guess: it is the ``struct module`` head region as
+    read out of two real Volatility 2 ``module.dwarf`` files twelve years
+    apart -- Debian 2.6.26 i386 and Debian 4.19 i686 -- both of which report
+    ``state`` at 0, ``list`` at 4 and ``name`` at 12, with ``name`` running
+    the 60 bytes to ``mkobj`` at 72.  Before the key carried the width, a
+    32-bit dump silently received the LP64 row and read ``name`` 12 bytes past
+    where it lives.
+    """
+
+    def test_a_32_bit_dump_gets_the_i386_row(self) -> None:
+        layout = resolve_module_layout("4.19.0-12-686", pointer_size=4)
+        assert layout == _ModuleLayout(
+            state_off=0, list_off=4, name_off=12, name_len=60
+        )
+
+    def test_a_32_bit_dump_with_no_hint_gets_the_i386_row(self) -> None:
+        assert resolve_module_layout(None, pointer_size=4) == resolve_module_layout(
+            "2.6.26-2-686", pointer_size=4
+        )
+
+    def test_the_two_widths_do_not_share_a_row(self) -> None:
+        wide = resolve_module_layout(None, pointer_size=8)
+        narrow = resolve_module_layout(None, pointer_size=4)
+        assert wide is not None and narrow is not None
+        assert wide != narrow
+        # Every member past ``state`` moves, and ``name_len`` moves the other way.
+        assert (wide.list_off, wide.name_off, wide.name_len) == (8, 24, 56)
+        assert (narrow.list_off, narrow.name_off, narrow.name_len) == (4, 12, 60)
+        assert wide.state_off == narrow.state_off == 0
+
+    @pytest.mark.parametrize("pointer_size", [2, 6, 16])
+    def test_an_unknown_width_declines_rather_than_substituting(
+        self, pointer_size: int
+    ) -> None:
+        # Unlike an unmatched version, an unmatched width has no default: the
+        # offsets differ at every member past ``state``, so another row is
+        # wrong rather than merely coarse.
+        assert resolve_module_layout(None, pointer_size=pointer_size) is None
+        assert resolve_module_layout("6.8", pointer_size=pointer_size) is None
+
+
+class TestI386RowMatchesTheDwarfGroundTruth:
+    """The 32-bit row is checked against the donor files it was read from.
+
+    Both Volatility 2 ``module.dwarf`` fixtures in the tree are ILP32 kernels
+    twelve years apart, and both are ground truth for ``struct module``.  This
+    class is the reason the row is data rather than arithmetic: it pins the
+    table to a measurement that can be re-taken, so a future edit that
+    "simplifies" the offsets into a formula fails here.
+    """
+
+    @pytest.mark.parametrize(
+        ("fixture", "expected_sizeof"),
+        [("debian_2_6_26_i386.dwarf", 576), ("debian_4_19_i686.dwarf", 512)],
+    )
+    def test_the_dwarf_reports_the_table_s_offsets(
+        self, fixture: str, expected_sizeof: int
+    ) -> None:
+        from pathlib import Path
+
+        from pakunoda.recovery.dwarfdump_profile import load_dwarfdump
+
+        profile = load_dwarfdump(
+            Path(__file__).parent.parent.parent / "fixtures" / "dwarf" / fixture
+        )
+        aggregate = profile.aggregate("module")
+        assert aggregate is not None
+        offsets = aggregate.member_offsets
+        row = resolve_module_layout(None, pointer_size=4)
+        assert row is not None
+        assert offsets["state"] == row.state_off
+        assert offsets["list"] == row.list_off
+        assert offsets["name"] == row.name_off
+        # ``name`` is a char array running to the member that follows it, so
+        # its length is measured as that gap rather than asserted separately.
+        assert offsets["mkobj"] - offsets["name"] == row.name_len
+        # Recorded to show the head region held still even though the struct
+        # as a whole did not: the two builds disagree about its total size.
+        assert aggregate.byte_size == expected_sizeof
+        assert profile.pointer_size == 4
+
+
+class TestRecoveryDeclinesOnAnUnknownWidth:
+    """No layout means no sweep, and a refusal that names the architecture."""
+
+    def test_it_refuses_before_carving_anything(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import MappingProxyType
+
+        arch = X86_64Arch()
+        monkeypatch.setattr(_module_list, "_MODULE_LAYOUTS", MappingProxyType({}))
+
+        def _forbidden(*_args: object, **_kwargs: object) -> list[object]:
+            raise AssertionError("the sweep must not run without a layout")
+
+        monkeypatch.setattr(_module_list, "_scan_module_candidates", _forbidden)
+        address, reason = _recover(_FakeDump([]), arch, _Translator())
+        assert address is None
+        assert reason == MODULE_LIST_UNKNOWN_LAYOUT_WARNING.format(arch.pointer_size)
+
+    def test_the_refusal_blames_the_width_not_the_release(self) -> None:
+        # The misattribution this replaces: the table is labelled by kernel
+        # version, so an operator reading a bad result blamed the release.
+        reason = MODULE_LIST_UNKNOWN_LAYOUT_WARNING.format(4)
+        assert "4-byte-pointer architecture" in reason
+        assert "version" not in reason and "release" not in reason
 
 
 def _two_ring_world(
@@ -807,3 +943,389 @@ class TestAmbiguity:
 
         assert found is None
         assert reason == MODULE_LIST_AMBIGUOUS_WARNING.format(2)
+
+
+# ---------------------------------------------------------------------------
+# The individual ring-walk verdicts, driven one refusal condition at a time
+# ---------------------------------------------------------------------------
+
+
+def _walk(
+    dump: _FakeDump,
+    arch: ArchDefinition,
+    head_va: int,
+    translator: _Translator,
+    layout: _ModuleLayout = _LAYOUT,
+) -> _RingVerdict:
+    """`_confirm_ring` against a dict-backed world, with no image delta.
+
+    The verdict is what these tests assert on, so they call the walk directly
+    rather than through `recover_modules_symbol`: the public entry point folds
+    every UNCONFIRMED cause into one message, which cannot tell an unreadable
+    ring node apart from a node that read fine and was rejected.  The
+    fixtures are the same ones the public-API tests use.
+    """
+    return _confirm_ring(
+        dump,  # type: ignore[arg-type]
+        arch,
+        head_va,
+        layout,
+        translator.read_ptr,
+        translator.va_to_phys,
+    )
+
+
+def _open_chain_world(
+    arch: ArchDefinition, layout: _ModuleLayout, node_count: int
+) -> tuple[_FakeDump, _Translator, int]:
+    """A ring of *node_count* modules, laid out to outrun the walk bound.
+
+    Structurally identical to `_ring_world` -- every node translates, reads as
+    a ``struct module``, and points back at its predecessor, and the last
+    node's ``next`` returns to the head -- but with the frames packed at a
+    128-byte stride so a chain longer than `_MAX_RING_ENTRIES` costs a few
+    hundred kilobytes rather than a few megabytes.  The nodes stay a megabyte
+    below the image floor, so the walk's own image-window rejection never
+    fires and the only thing that can stop it is the bound.
+    """
+    ptr_size = arch.pointer_size
+    stride = 0x80
+    head_va = _image_va(arch)
+    builder = _ImageBuilder(arch, layout)
+    translator = _Translator()
+
+    bases = [0x2000 + i * stride for i in range(node_count)]
+    list_vas = [_module_va(arch) + i * stride for i in range(node_count)]
+
+    for i, (phys, list_va) in enumerate(zip(bases, list_vas, strict=True)):
+        next_va = list_vas[i + 1] if i + 1 < node_count else head_va
+        prev_va = list_vas[i - 1] if i > 0 else head_va
+        builder.place(_Placement(
+            phys=phys, next_va=next_va, prev_va=prev_va, name=b"chain",
+        ))
+        translator.phys_of_va[list_va] = phys + layout.list_off
+        translator.ptr_at_phys[phys + layout.list_off] = next_va
+        translator.ptr_at_phys[phys + layout.list_off + ptr_size] = prev_va
+
+    builder.pad_to(0x2000 + node_count * stride)
+    head_phys = 0x100
+    translator.phys_of_va[head_va] = head_phys
+    translator.phys_of_va[head_va + ptr_size] = head_phys + ptr_size
+    translator.ptr_at_phys[head_phys] = list_vas[0]
+    translator.ptr_at_phys[head_phys + ptr_size] = list_vas[-1]
+    return builder.dump(), translator, head_va
+
+
+class TestRingVerdictsAreReachedOneConditionAtATime:
+    """Each ring-walk refusal is driven by its own condition, and only that one.
+
+    `_confirm_ring` has four ways to decline past the head: a ring node that
+    does not translate (UNTRANSLATABLE), a node whose bytes are not a
+    ``struct module``, a node whose ``list`` pointers cannot be read, and a
+    walk that never terminates within `_MAX_RING_ENTRIES`.  All but the first
+    collapse into one message at the public entry point, so a regression that
+    made any of them stop refusing would be invisible from the outside: the
+    recovery would confirm a head it had not proved.  That is the shape of the
+    defect where a decoy ``list_head`` made Volatility walk ``ftrace_events``
+    and report 1,293 modules where 46 were loaded -- a confident wrong
+    ``modules`` address is worse than a missing symbol.  Every test below
+    asserts that the *other* conditions were not the cause, so the mapping
+    from condition to verdict stays pinned rather than merely the verdict
+    count.
+    """
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_an_untranslatable_ring_node_is_untranslatable_not_unconfirmed(
+        self, arch: ArchDefinition
+    ) -> None:
+        """Condition: ``to_phys(node)`` is None for a node past the head.
+
+        The head reads fine, so the walk gets underway and then loses
+        translation on the first module -- the vmalloc-without-a-walker case
+        seen from inside the ring rather than at its head.  Nothing was
+        disproved, so this must stay UNTRANSLATABLE: were it to degrade to
+        UNCONFIRMED the caller would report "everything was read and
+        rejected", telling an operator that a better translator would not
+        help when it is the only thing that would.
+        """
+        dump, translator, head_va = _ring_world(arch, _LAYOUT, module_count=3)
+        first_list_va = _module_va(arch)
+        del translator.phys_of_va[first_list_va]  # only the node loses translation
+
+        assert translator.va_to_phys(head_va) is not None  # the head still reads
+        assert translator.va_to_phys(first_list_va) is None
+
+        assert _walk(dump, arch, head_va, translator) is _RingVerdict.UNTRANSLATABLE
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_the_node_level_refusal_reaches_the_caller_as_the_translation_warning(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The same condition, seen through the public entry point.
+
+        `recover_modules_symbol` sets ``translation_blocked`` from an
+        UNTRANSLATABLE verdict, so a ring that dies at its first *node* must
+        produce the translation refusal, not the unconfirmed one.  Losing that
+        propagation would rename a missing walker as a disproved ring.
+        """
+        _install_layout(monkeypatch, _LAYOUT)
+        dump, translator, _head_va = _ring_world(arch, _LAYOUT, module_count=3)
+        del translator.phys_of_va[_module_va(arch)]
+
+        found, refusal = _recover(dump, arch, translator)
+
+        assert found is None
+        assert refusal == MODULE_LIST_NO_TRANSLATION_WARNING.format(3)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_node_whose_bytes_are_not_a_module_is_unconfirmed(
+        self, arch: ArchDefinition
+    ) -> None:
+        """Condition: `_reads_as_module` rejects the node's frame.
+
+        The first ring node is remapped onto zeroed padding inside the dump.
+        It translates, so this is not the untranslatable case, and its
+        ``state`` even passes (LIVE == 0) -- the name gate is what rejects it.
+        A ring hop into memory that is not a ``struct module`` is precisely
+        the decoy ``list_head`` walking off into unrelated kernel data, so
+        this gate silently accepting is how a wrong head gets confirmed.
+        """
+        dump, translator, head_va = _ring_world(arch, _LAYOUT, module_count=3)
+        first_list_va = _module_va(arch)
+        padding_phys = 0x2800  # inside the dump, zeroed, between placed frames
+        translator.phys_of_va[first_list_va] = padding_phys
+
+        assert translator.va_to_phys(first_list_va) is not None  # not untranslatable
+        assert not _reads_as_module(
+            dump,  # type: ignore[arg-type]
+            arch, padding_phys - _LAYOUT.list_off, _LAYOUT,
+        )
+
+        assert _walk(dump, arch, head_va, translator) is _RingVerdict.UNCONFIRMED
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_node_whose_list_pointers_cannot_be_read_is_unconfirmed(
+        self, arch: ArchDefinition
+    ) -> None:
+        """Condition: ``read_ptr`` answers None for the node's ``list.next``.
+
+        The node translates and its frame reads as a genuine module, so
+        neither earlier refusal applies; the walk cannot continue only because
+        the pointer read itself came back empty.  Treating an unreadable hop
+        as a closed ring would confirm a head from a ring that was never
+        walked to its end.
+        """
+        dump, translator, head_va = _ring_world(arch, _LAYOUT, module_count=3)
+        first_list_phys = translator.phys_of_va[_module_va(arch)]
+        del translator.ptr_at_phys[first_list_phys]  # 'next' becomes unreadable
+
+        assert translator.va_to_phys(_module_va(arch)) is not None
+        assert _reads_as_module(
+            dump,  # type: ignore[arg-type]
+            arch, first_list_phys - _LAYOUT.list_off, _LAYOUT,
+        )
+        assert translator.read_ptr(first_list_phys) is None
+
+        assert _walk(dump, arch, head_va, translator) is _RingVerdict.UNCONFIRMED
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_ring_longer_than_the_walk_bound_is_unconfirmed(
+        self, arch: ArchDefinition
+    ) -> None:
+        """Condition: the walk exhausts `_MAX_RING_ENTRIES` without closing.
+
+        Every hop here is translatable, reads as a module, and satisfies the
+        doubly-linked check, so none of the three earlier refusals fires: the
+        chain is simply longer than the bound.  Falling out of the loop must
+        refuse, because a bound reached is a walk that never saw the head
+        again -- returning CONFIRMED there would accept any sufficiently long
+        run of module-shaped memory as the module ring.
+        """
+        node_count = _module_list._MAX_RING_ENTRIES + 5
+        dump, translator, head_va = _open_chain_world(arch, _LAYOUT, node_count)
+
+        assert node_count > _module_list._MAX_RING_ENTRIES
+
+        assert _walk(dump, arch, head_va, translator) is _RingVerdict.UNCONFIRMED
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_the_same_long_ring_confirms_once_the_bound_admits_it(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The bound, not a broken link, is what refused the chain above.
+
+        The identical world is walked with `_MAX_RING_ENTRIES` raised past the
+        chain's length and confirms, which is what makes the previous test a
+        test of the termination bound rather than of an accidentally
+        inconsistent fixture.
+        """
+        node_count = _module_list._MAX_RING_ENTRIES + 5
+        dump, translator, head_va = _open_chain_world(arch, _LAYOUT, node_count)
+        monkeypatch.setattr(_module_list, "_MAX_RING_ENTRIES", node_count + 1)
+
+        assert _walk(dump, arch, head_va, translator) is _RingVerdict.CONFIRMED
+
+
+# ---------------------------------------------------------------------------
+# The carve's candidate ceiling, and the frame-read bounds guard
+# ---------------------------------------------------------------------------
+
+#: A compact layout whose frame is 32 bytes, so a dump holding more than
+#: `_MAX_CANDIDATES` module-shaped frames is a couple of hundred kilobytes
+#: rather than a megabyte per thousand candidates.  Like the other fixture
+#: layouts it is not any real kernel's shape.
+_DENSE_LAYOUT = _ModuleLayout(state_off=0, list_off=8, name_off=24, name_len=8)
+
+#: Stride between the dense fixture's frames: exactly one frame, so every
+#: 32-byte boundary in the image is a candidate.
+_DENSE_STRIDE = 32
+
+
+def _dense_candidate_world(
+    arch: ArchDefinition, frame_count: int
+) -> tuple[_FakeDump, int]:
+    """An image of *frame_count* back-to-back valid ``struct module`` frames.
+
+    Returns the dump and the physical offset of the last frame, so a test can
+    show the sweep stopped with readable candidates still ahead of it.
+    """
+    builder = _ImageBuilder(arch, _DENSE_LAYOUT)
+    image_va = _image_va(arch)
+    last_phys = 0
+    for i in range(frame_count):
+        last_phys = i * _DENSE_STRIDE
+        builder.place(_Placement(
+            phys=last_phys, next_va=image_va, prev_va=image_va, name=b"m",
+        ))
+    return builder.dump(), last_phys
+
+
+class TestCarveStopsAtTheCandidateCeiling:
+    """The physical sweep stops once `_MAX_CANDIDATES` frames have survived.
+
+    The ceiling is not an optimisation: a dump producing thousands of
+    survivors is a dump where the three gates are matching noise, and an
+    unbounded list would let it turn the carve into a memory sink while
+    proving nothing.  The cap is read from the module rather than restated
+    here, so raising or lowering it in ``src`` moves these assertions with it.
+    """
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_no_more_than_the_cap_is_collected(self, arch: ArchDefinition) -> None:
+        """More module-shaped frames than the cap yield exactly the cap.
+
+        The image holds ``_MAX_CANDIDATES + 64`` valid frames, so the sweep
+        must break rather than run to the end of the dump.
+        """
+        cap = _module_list._MAX_CANDIDATES
+        frame_count = cap + 64
+        dump, _last_phys = _dense_candidate_world(arch, frame_count)
+
+        candidates = _scan_module_candidates(
+            dump,  # type: ignore[arg-type]
+            arch, _DENSE_LAYOUT,
+        )
+
+        assert frame_count > cap  # the fixture really does over-supply
+        assert len(candidates) == cap
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_the_sweep_stops_with_readable_candidates_still_ahead(
+        self, arch: ArchDefinition
+    ) -> None:
+        """The break truncates the sweep; it does not merely exhaust the dump.
+
+        The highest candidate returned lies strictly below the last frame in
+        the image, and that trailing frame still reads as a ``struct module``
+        -- so the sweep left findable candidates uncollected, which is what
+        distinguishes the ceiling from running out of memory to scan.
+        """
+        cap = _module_list._MAX_CANDIDATES
+        dump, last_phys = _dense_candidate_world(arch, cap + 64)
+
+        candidates = _scan_module_candidates(
+            dump,  # type: ignore[arg-type]
+            arch, _DENSE_LAYOUT,
+        )
+
+        assert len(candidates) == cap
+        assert max(c.phys for c in candidates) < last_phys
+        assert _reads_as_module(
+            dump,  # type: ignore[arg-type]
+            arch, last_phys, _DENSE_LAYOUT,
+        )
+
+
+class TestFrameReadBoundsGuard:
+    """`_reads_as_module` answers False rather than raising at a dump edge.
+
+    A ring node can translate to a physical address at or past the end of the
+    dump -- a truncated capture, a segment boundary, or a ``next`` pointer
+    into memory the image does not contain.  The guard must turn that into a
+    rejection, because an escaping `OutOfBoundsError` would abort the whole
+    recovery mid-sweep instead of declining one candidate, and a raise that
+    were ever caught and read as success would let an unreadable node pass
+    the module test.
+    """
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_frame_wholly_past_the_end_of_the_dump_is_rejected(
+        self, arch: ArchDefinition
+    ) -> None:
+        """The ``state`` read itself falls outside the dump."""
+        dump, _translator, _head_va = _ring_world(arch, _LAYOUT, module_count=3)
+        end = dump.format.physical_ranges()[0][1]
+
+        assert not _reads_as_module(
+            dump,  # type: ignore[arg-type]
+            arch, end + 0x1000, _LAYOUT,
+        )
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_frame_straddling_the_end_of_the_dump_is_rejected(
+        self, arch: ArchDefinition
+    ) -> None:
+        """``state`` reads, ``name`` overruns: a short read, not a module.
+
+        This is the half of the guard a "does the frame start inside the
+        dump?" test would miss -- the frame begins in mapped memory and ends
+        outside it, so only the ``name`` read fails.
+        """
+        dump, _translator, _head_va = _ring_world(arch, _LAYOUT, module_count=3)
+        end = dump.format.physical_ranges()[0][1]
+        straddling = end - 8  # state fits, the name field does not
+
+        assert straddling + _LAYOUT.state_off + 4 <= end
+        assert straddling + _LAYOUT.name_off + _LAYOUT.name_len > end
+
+        assert not _reads_as_module(
+            dump,  # type: ignore[arg-type]
+            arch, straddling, _LAYOUT,
+        )
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_negative_frame_offset_is_rejected(self, arch: ArchDefinition) -> None:
+        """A node whose physical address is below ``list_off`` reads as nothing.
+
+        The walk subtracts ``layout.list_off`` from the node's physical
+        address to find the frame's start, so a node mapped near physical zero
+        drives that below zero.
+        """
+        dump, _translator, _head_va = _ring_world(arch, _LAYOUT, module_count=3)
+
+        assert not _reads_as_module(
+            dump,  # type: ignore[arg-type]
+            arch, -_LAYOUT.list_off, _LAYOUT,
+        )
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_frame_inside_the_dump_still_reads_as_a_module(
+        self, arch: ArchDefinition
+    ) -> None:
+        """The control: the guard rejects edges, not every frame."""
+        dump, _translator, _head_va = _ring_world(arch, _LAYOUT, module_count=3)
+
+        assert _reads_as_module(
+            dump,  # type: ignore[arg-type]
+            arch, 0x2000, _LAYOUT,
+        )

@@ -64,7 +64,6 @@ import struct
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from pakunoda.core.translate import MapRegime
 from pakunoda.init_task import btf_member_offset
 from pakunoda.recovery._reads import containing_segment, read_ptr_at_va
 
@@ -244,7 +243,7 @@ def recover_module_kset(
     btf_table: BTFTypeTable,
     read_ptr: Callable[[int], int | None],
     va_to_phys: Callable[[int], int | None],
-    regime_of: Callable[[int], MapRegime | None],
+    in_image: Callable[[int], bool],
     walk: Callable[[int], int | None] | None,
     max_span: int | None = None,
 ) -> tuple[int | None, str]:
@@ -273,7 +272,7 @@ def recover_module_kset(
     resolve = _walk_first(walk, va_to_phys)
     candidates = _named_kset_slots(
         dump, arch, init_task_phys, image_delta, layout, read_ptr, resolve,
-        regime_of, span,
+        in_image, span,
     )
     if not candidates:
         return None, MODULE_KSET_NOT_FOUND_WARNING.format(
@@ -328,10 +327,10 @@ def _walk_first(
       for 57 bits, so ``translate`` walks first and then declines rather than
       subtracting a base drawn from the wrong layout -- the same two outcomes,
       in the same order, as the VMALLOC-without-a-formula path they used to
-      take.  Nothing downstream moved, because the slot filter tests only
-      ``is MapRegime.IMAGE``.  Read this bullet as a record of why the walk is
-      preferred, not as a description of a classification the corpus still
-      produces.
+      take.  Nothing downstream moved, because the slot filter asks only
+      whether the candidate is in the kernel image.  Read this bullet as a
+      record of why the walk is preferred, not as a description of a
+      classification the corpus still produces.
     * ``ubuntu-22.04`` (AArch64): the ring runs through ``module_kobject``s
       embedded in ``struct module``, which lives in module space -- and module
       space then sat *inside* the window, because that window began at
@@ -434,19 +433,25 @@ def _named_kset_slots(
     layout: _Layout,
     read_ptr: Callable[[int], int | None],
     va_to_phys: Callable[[int], int | None],
-    regime_of: Callable[[int], MapRegime | None],
+    in_image: Callable[[int], bool],
     span: int,
 ) -> list[_Slot]:
     """Every slot in the window whose target is a kset named "module".
 
-    The regime test is a filter on cost, not on correctness: the kset is
+    The image test is a filter on cost, not on correctness: the kset is
     ``kmalloc``ed, so a candidate pointing into the kernel image is not one
-    whatever else is true of it.  It matters because the window is mostly
-    ``.data`` and ``.bss``, which is dense in image pointers -- roughly half a
-    million of them pass the kernel-VA test on the ARM64 dumps -- and each one
-    that reaches the name check costs a page-table walk under `_walk_first`.
-    Rejecting them by arithmetic is what keeps this scan from dominating the
-    pipeline's runtime.
+    whatever else is true of it.  *in_image* is
+    `core.translate.VirtualTranslator.in_image_window` and not ``regime(va) is
+    MapRegime.IMAGE``, which answers the same question only where the linear
+    and image windows are disjoint -- on x86-32 the linear window contains the
+    image, so the old spelling filtered nothing there and the scan paid a
+    page-table walk for every image pointer it should have rejected.
+
+    The filter matters because the window is mostly ``.data`` and ``.bss``,
+    which is dense in image pointers -- roughly half a million of them pass the
+    kernel-VA test on the ARM64 dumps -- and each one that reaches the name
+    check costs a page-table walk under `_walk_first`.  Rejecting them by
+    arithmetic is what keeps this scan from dominating the pipeline's runtime.
 
     The loop is written against locals rather than attribute lookups because it
     runs 2.6 million times on a full window, and the name check is memoised on
@@ -468,7 +473,7 @@ def _named_kset_slots(
         if raw == 0:
             continue
         kset_va = mask_pointer(raw)
-        if not is_kernel_va(kset_va) or regime_of(kset_va) is MapRegime.IMAGE:
+        if not is_kernel_va(kset_va) or in_image(kset_va):
             continue
         is_named = named.get(kset_va)
         if is_named is None:

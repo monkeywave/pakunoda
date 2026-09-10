@@ -558,6 +558,73 @@ class VirtualTranslator:
         """
         return self.image_va_range is not None
 
+    def in_image_window(self, va: int) -> bool:
+        """Whether *va* lies inside the kernel image window.
+
+        This is the question several call sites ask; ``regime(va) is
+        MapRegime.IMAGE`` is not it, and the difference is invisible until the
+        windows overlap. ``regime`` names *how* an address is mapped and tests
+        the linear map first, because on AArch64 and x86_64 the linear and
+        image windows are disjoint and ordering by range is what lets one
+        implementation serve both. On x86-32 they are not disjoint: the linear
+        window ``[0xc0000000, 0xcffeffff]`` wholly *contains* the derived image
+        window ``[0xc0100000, 0xcc0fffff]``, because the i386 kernel image
+        genuinely lives inside lowmem. Every image address there is therefore
+        classified ``LINEAR`` -- correctly, and translated correctly too, since
+        the linear formula yields the right physical address -- which leaves
+        ``MapRegime.IMAGE`` unreachable on i386 and makes ``is
+        MapRegime.IMAGE`` answer False for every address in the image. The
+        classification is right; only its use as an image-membership test is
+        wrong. This predicate is that test, asked of the window directly and so
+        indifferent to which regime wins the ordering.
+
+        **A derived window is accepted here, unlike in ``translate``.** That
+        asymmetry is deliberate and it is the one design choice this method
+        makes. ``translate`` prefers a page-table walk wherever
+        ``image_va_measured`` is False because there the window selects
+        *arithmetic*: its own docstring records a derived AArch64 window, keyed
+        on a release that could not be read, sitting 1.875 GiB below the true
+        base and handing a module address the image delta -- a confidently
+        wrong physical address that nothing downstream can tell from a right
+        one. Nothing arithmetic follows this predicate. It only ever admits or
+        rejects a candidate, and both error directions end in a decline the
+        pipeline reports rather than in a plausible number: too small loses a
+        genuine anchor, too large rejects a genuine module.
+
+        Requiring a measured window would also not be the conservative choice
+        it looks like. A measurement reaches ``image_va_range`` from exactly
+        two places -- ``kallsyms_anchors._image_translator``, from live
+        ``_stext``/``_end``, and ``for_dump``, where a vmcoreinfo module region
+        anchors the base -- so on a translator built without either, a
+        measured-only predicate would answer False everywhere and silently turn
+        each caller's test into a no-op. For the one caller whose IMAGE branch
+        is a *rejection* (``data_symbols._walk_module_ring``) that no-op is
+        fail-open, which is the very failure this predicate exists to close. A
+        filter that cannot fire is worse than an approximate one.
+
+        Provenance stays separable regardless: ``image_va_measured`` still
+        answers it, and a caller that must not act on a reconstruction should
+        consult that flag rather than expect this predicate to have consulted
+        it. The known cost of accepting a derivation is that a derived window
+        can be too wide -- x86_64's spans ``0xffffffff80000000`` to
+        ``0xffffffffbfffffff`` and so contains the non-KASLR ``MODULES_VADDR``
+        of ``0xffffffffa0000000``, which is why ``_walk_module_ring``
+        documents preferring a measured range where one exists.
+
+        The window read is ``_image_range``'s -- measured ``image_va_range``
+        when something set one, else the construction-time
+        ``derived_image_window`` -- tested inclusively at both ends, the
+        convention both publish. False when the architecture states no window
+        at this width at all (``Capability.KERNEL_IMAGE_WINDOW``), matching
+        ``regime``'s refusal to name IMAGE there, and False for an address that
+        is not a kernel address, so no caller has to pre-filter.
+        """
+        masked = self.arch.mask_pointer(va)
+        if not self.arch.is_kernel_va(masked):
+            return False
+        image = self._image_range
+        return image is not None and image[0] <= masked <= image[1]
+
     def _walked_unless_proven(self, va: int, *, proven: bool) -> int | None:
         """The MMU's own answer, wherever a regime's constants are unproven.
 
@@ -729,6 +796,49 @@ def banner_image_delta(
     if not banner_va or banner_phys is None:
         return None
     return banner_va - banner_phys
+
+
+def image_displaced_phys(
+    anchor_phys: int,
+    anchor_va: int,
+    target_va: int,
+    *,
+    max_phys: int | None = None,
+) -> int | None:
+    """*target_va*'s physical address, displaced from one known pairing.
+
+    The whole static kernel image is contiguous in both virtual and physical
+    space, so for any two symbols in it the virtual distance equals the
+    physical one and any KASLR slide cancels::
+
+        phys(target) = anchor_phys + (target_va - anchor_va)
+
+    That is the *displacement device*: it needs no page-table walker and no
+    architecture VA/PA constant, only one symbol whose physical location is
+    known and whose link address the same source states.
+
+    ``max_phys`` bounds the result above, **half-open**, matching the
+    convention of ``dump.format.physical_ranges()``. It is the only part of
+    this function that discriminates on physical evidence, and it exists for
+    one specific hazard: a ``linux_banner`` copy belonging to a never-booted
+    kernel image sitting in page cache displaces the anchor by that copy's own
+    distance from the running image, which can push every derived address past
+    end-of-RAM. A plausibility test on the derived value alone cannot catch
+    that, because the anchor-to-target displacement is identical for every copy
+    of the anchor.
+
+    Returns None when the arithmetic lands below zero or at/above *max_phys*.
+    Named here, beside `banner_image_delta`, because two modules derive
+    addresses this way -- `profile_probe.resolve_init_task_phys` and
+    `donor_data_symbols` -- and a bounds rule with two homes is a bounds rule
+    that drifts.
+    """
+    phys = anchor_phys + (target_va - anchor_va)
+    if phys < 0:
+        return None
+    if max_phys is not None and phys >= max_phys:
+        return None
+    return phys
 
 
 def translate_va_to_pa(

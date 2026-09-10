@@ -63,6 +63,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.config import PakunodaConfig
@@ -77,21 +78,40 @@ logger = logging.getLogger(__name__)
 #: reader can tell a page-cache recovery apart from kallsyms or a structural one.
 PROVENANCE = "page-cache System.map"
 
-#: One grammar line: a 16-hex-digit link address, its nm-style type letter, and
-#: the symbol name. Case-sensitive on the letter and anchored on both ends, so
-#: a line embedded inside unrelated text -- rather than being one -- cannot match.
+#: One grammar line: a link address one machine word wide, its nm-style type
+#: letter, and the symbol name. Case-sensitive on the letter and anchored on
+#: both ends, so a line embedded inside unrelated text -- rather than being one
+#: -- cannot match.
 #:
-#: The 16-digit width is a 64-bit assumption: a genuine 32-bit System.map uses
-#: 8 hex digits per address and would match zero lines here. That fails safe,
-#: and it now fails *legibly*: a located region that yields no grammar line at
-#: all is refused by `SYSTEM_MAP_NO_LINES_WARNING`, which names the width,
-#: rather than falling through to `_MIN_SHARED_NAMES` and reporting the
-#: unrelated "shares 0 names with kallsyms."
+#: The width is an alternation of exactly 8 or exactly 16 digits, and the two
+#: alternatives are spelled out rather than collapsed into ``{8,16}``. That is
+#: not a stylistic choice: ``{8,16}`` would also accept the 9-to-15-digit
+#: widths no linker emits, and `nm`/`System.map` pad every address to the full
+#: word, so a 15-digit address is evidence the window is not a symbol table
+#: rather than a symbol table with an unusual address. The alternation keeps
+#: that rejection, which `TestLineGrammar` pins in both directions.
+#:
+#: Accepting 8 is what makes a 32-bit map legible at all. Until it was added
+#: this pattern was a 64-bit assumption -- a genuine i386 ``System.map`` writes
+#: 8 hex digits per address and matched zero lines -- so the whole rung was
+#: blind to every 32-bit kernel. It failed closed rather than wrong, which is
+#: why this was a missing capability and not a bad answer. Measured after the
+#: change: 28,531 lines from Debian lenny's ``System.map-2.6.26-2-686``, 76,631
+#: from ``System.map-4.19.0-12-686`` and 86,767 from CentOS 7's
+#: ``System.map-3.10.0-1062.el7.x86_64`` -- in each case exactly the file's
+#: newline count, so every line parses and none is invented.
+#:
+#: A located region that still yields no grammar line at all is refused by
+#: `SYSTEM_MAP_NO_LINES_WARNING` rather than falling through to
+#: `_MIN_SHARED_NAMES` and reporting the unrelated "shares 0 names with
+#: kallsyms."
 #:
 #: Compiled with `re.MULTILINE` so `^`/`$` anchor at line boundaries within a
 #: buffer matched directly by `finditer` -- see `_parse_window` for why that
 #: replaced a `bytes.split(b"\\n")` pre-pass.
-_LINE = re.compile(rb"^([0-9a-f]{16}) ([A-Za-z]) ([A-Za-z_0-9.]+)$", re.MULTILINE)
+_LINE = re.compile(
+    rb"^([0-9a-f]{8}|[0-9a-f]{16}) ([A-Za-z]) ([A-Za-z_0-9.]+)$", re.MULTILINE
+)
 
 #: Strings known to appear inside the map's grammar, used to locate the region
 #: by `scan_patterns` before anything is parsed. Several are given because the
@@ -121,10 +141,22 @@ _ANCHORS = (
 #: case-sensitively because case is the linkage question here: lowercase means
 #: local to the translation unit, so a lowercase duplicate is never the answer.
 #:
-#: This is deliberately not unified with the similarly-named constant in
-#: `kallsyms_scanner`, which is matched case-insensitively to ask a different
-#: question (which section a symbol lives in, not whether it is global) and
-#: whose alphabet accordingly differs. `A` is excluded here on purpose: it is
+#: Two constants in `scanners.kallsyms_scanner` are adjacent to this one, and
+#: they are adjacent in opposite ways -- an earlier version of this comment
+#: conflated them, so both are named here:
+#:
+#: * `_EMIT_SYMBOL_TYPES` (``TDBRAW``) asks a different question -- which
+#:   section a symbol lives in, not whether it is global -- and is matched
+#:   case-insensitively, so its alphabet rightly differs from this one.
+#: * `_GLOBAL_SYMBOL_TYPES` is the *same* question, the same alphabet and the
+#:   same case-sensitive rule: it is a literal duplicate of this set, not a
+#:   variant of it. It stays duplicated rather than imported because the
+#:   dependency would run `recovery` → `scanners` for one frozenset, and
+#:   because a private name is not an interface. Anything that changes the
+#:   linkage alphabet has to change both, and `TestGlobalTypeLetterSet` in the
+#:   scanner's tests is the tripwire on that side.
+#:
+#: `A` is excluded here on purpose: it is
 #: uppercase but says nothing about linkage, and on four corpus dumps it marks
 #: a per-CPU offset rather than an address comparable to anything else in
 #: `_LINE`'s grammar.
@@ -186,21 +218,25 @@ class SystemMapFacts:
 #: Recorded when no window scored well enough to look like the map's grammar.
 SYSTEM_MAP_NO_REGION_WARNING = "no System.map grammar region found in page cache"
 
-#: Recorded when a region was located but not one line of it parsed. One real
-#: cause is a genuine 32-bit map, whose 8-hex-digit addresses `_LINE` cannot
-#: match by construction -- see the note on `_LINE`. It is not the only one,
-#: and nothing here has measured which of them is commoner. An anchor is only
-#: a string: `" _stext\n"` also occurs in ordinary text that is not a map at
-#: all -- a linker warning, a build log, an ELF string table -- and such a hit
-#: locates a window on a dump holding no System.map whatsoever. Measured
-#: against this module: a dump whose only content is `"ld: warning: cannot
-#: find entry symbol _stext\n"` and neighbouring non-address text reaches
-#: exactly this refusal, with zero grammar lines and no 32-bit map anywhere.
-#: The message's parenthetical states what `_LINE` requires, which holds
-#: either way; it is not a claim about what this particular dump contained.
+#: Recorded when a region was located but not one line of it parsed. A genuine
+#: 32-bit map used to be the headline cause and no longer is: `_LINE` accepts
+#: an 8-digit address, so an i386 ``System.map`` now parses and this refusal
+#: has stopped being the answer to the commonest legitimate case. What is left
+#: is a region that is not a symbol table. An anchor is only a string:
+#: `" _stext\n"` also occurs in ordinary text -- a linker warning, a build log,
+#: an ELF string table -- and such a hit locates a window on a dump holding no
+#: System.map whatsoever. Measured against this module: a dump whose only
+#: content is `"ld: warning: cannot find entry symbol _stext\n"` and
+#: neighbouring non-address text reaches exactly this refusal, with zero
+#: grammar lines. A half-overwritten or partially-paged-out map reaches it too.
+#:
+#: The message therefore states what `_LINE` requires rather than diagnosing
+#: the dump, because the module cannot tell those causes apart: the address
+#: must be a full machine word of lowercase hex, 8 digits or 16 and nothing
+#: between, which is what a linker writes and what stray text almost never does.
 SYSTEM_MAP_NO_LINES_WARNING = (
-    "System.map region [{:#x}, {:#x}) yielded no 64-bit grammar lines "
-    "(a 32-bit map writes 8 hex digits per address, not 16)"
+    "System.map region [{:#x}, {:#x}) yielded no grammar lines "
+    "(an address must be exactly 8 or 16 lowercase hex digits)"
 )
 
 #: Recorded when the table this module validates *against* is itself smaller
@@ -229,6 +265,37 @@ SYSTEM_MAP_TOO_FEW_SHARED_WARNING = (
 SYSTEM_MAP_LOW_AGREEMENT_WARNING = (
     "System.map agrees with kallsyms on {:.1f}% of {:,} shared names (need {:.0f}%)"
 )
+
+
+def parse_system_map_file(path: Path) -> dict[str, int]:
+    """Every symbol a ``System.map`` **file** names, resolved to one address each.
+
+    The on-disk sibling of `recover_page_cache_system_map`, which carves the
+    same text out of a dump's page cache. Both go through `_parse_window` and
+    `_resolve_duplicates`, deliberately: the grammar that resists false
+    positives and the duplicate policy measured over 1,580 duplicate-name
+    groups in the corpus are properties of the *format*, not of where the bytes
+    came from, and a second parser here would be a second thing to keep right.
+
+    Read whole rather than streamed. A ``System.map`` is a few megabytes --
+    2.5 MB for the 4.19 i386 map -- and `_LINE` is compiled ``re.MULTILINE`` to
+    match a whole buffer, so chunking would mean stitching lines back together
+    across boundaries for no gain.
+
+    Returns an empty mapping for a file that holds no grammar line at all,
+    which is the answer for a file that is not a ``System.map``; the caller
+    decides whether that is worth refusing over. Names whose duplicates cannot
+    be resolved are omitted rather than guessed at.
+
+    Raises:
+        OSError: if *path* cannot be read.
+    """
+    resolved, ambiguous = _resolve_duplicates(_parse_window(path.read_bytes()))
+    logger.debug(
+        "%s: %d symbols resolved, %d names left ambiguous",
+        path, len(resolved), ambiguous,
+    )
+    return resolved
 
 
 def recover_page_cache_system_map(

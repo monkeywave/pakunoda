@@ -169,6 +169,29 @@ class LinuxBannerScanner(Scanner):
         return evidence, metadata
 
 
+def kernel_release_from_banner(banner: str | bytes) -> str | None:
+    """The release token a banner names, or None if it names none.
+
+    The same `_VERSION_RE` the scanner applies to a carved banner, reached from
+    a banner an operator typed. `_scan` can read the release out of its own
+    regex group; a caller holding only the text cannot, and duplicating the
+    pattern at that caller is how the two would drift.
+
+    Returns the whole release -- ABI number, flavour and patch variant included
+    -- because those are what distinguish one build of a kernel line from
+    another, and a donor selected on the X.Y.Z prefix alone is a different
+    kernel. See the worked examples above `_VERSION_RE`.
+
+    Accepts `bytes` as well as `str` for `distro_from_banner`'s reason: a
+    banner reaches a caller as bytes when it was carved from an image and as
+    text when it was read from a manifest or a command line.
+    """
+    text = banner.decode("ascii", errors="replace") if isinstance(banner, bytes) else banner
+    _, _, tail = text.partition("Linux version ")
+    match = _VERSION_RE.match(tail.lstrip())
+    return match.group(1) if match else None
+
+
 def best_banner(dump: MemoryDump) -> ScanResult | None:
     """The best `linux_banner` in *dump*, or None if it holds none.
 

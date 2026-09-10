@@ -49,8 +49,12 @@ from typing import Any
 
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.isf_flatten import flatten_isf_fields
-from pakunoda.core.memory_dump import MemoryDump
-from pakunoda.core.translate import X86_64_DIRECT_MAP_HI, X86_64_DIRECT_MAP_LO
+from pakunoda.core.memory_dump import MemoryDump, read_pointer_bits
+from pakunoda.core.translate import (
+    X86_64_DIRECT_MAP_HI,
+    X86_64_DIRECT_MAP_LO,
+    image_displaced_phys,
+)
 from pakunoda.generators.isf_validator import TASK_STRUCT_REQUIRED_FIELDS
 
 logger = logging.getLogger(__name__)
@@ -198,10 +202,12 @@ class _Probe:
         kernel sign extension, so on AArch64 it maps a stored 0 to
         ``0xff00000000000000``. A caller comparing against NULL wants what the
         memory holds, not what it would mean as a dereference target.
+
+        Bound method over `core.memory_dump.read_pointer_bits`, which
+        `donor_data_symbols` reads its pointers through as well -- the sizing
+        rule and the reason it stays unmasked are one thing, stated once.
         """
-        if self.arch.pointer_size == 4:
-            return self.dump.read_u32(phys, self.arch.endianness)
-        return self.dump.read_u64(phys, self.arch.endianness)
+        return read_pointer_bits(self.dump, self.arch, phys)
 
     def read_pointer(self, phys: int) -> int:
         """Read one pointer as a dereference target, canonicalized by the arch."""
@@ -233,17 +239,18 @@ def resolve_init_task_phys(
 
     Returns None when kallsyms lacks either symbol, or when the arithmetic
     lands outside the dump.
+
+    The arithmetic and the bound are `core.translate.image_displaced_phys`;
+    this function is the ``linux_banner``-to-``init_task`` pairing of it, and
+    the reason the pair is worth its own name is the paragraph above.
     """
     banner_va = symbols.get("linux_banner")
     init_task_va = symbols.get("init_task")
     if banner_va is None or init_task_va is None:
         return None
-    phys = banner_phys + (init_task_va - banner_va)
-    if phys < 0:
-        return None
-    if max_phys is not None and phys >= max_phys:
-        return None
-    return phys
+    return image_displaced_phys(
+        banner_phys, banner_va, init_task_va, max_phys=max_phys
+    )
 
 
 @dataclass(frozen=True)

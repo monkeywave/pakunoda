@@ -32,16 +32,22 @@ fabricatedly named.
 from __future__ import annotations
 
 import logging
+import os
 import struct
+from pathlib import Path as _Path
 from typing import TYPE_CHECKING
 
 import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
+from pakunoda.arch.x86_32 import X86_32Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.recovery.kernel_tables import (
+    _ABS_VERBOSE_LAYOUTS,
+    _REL_NONVERBOSE_SIZE,
+    _REL_VERBOSE_SIZE,
     BUG_TABLE_NO_BUGVERBOSE_WARNING,
     BUG_TABLE_NO_DELTA_WARNING,
     BUG_TABLE_NOT_FOUND_WARNING,
@@ -57,6 +63,10 @@ from pakunoda.recovery.kernel_tables import (
     TRACEPOINTS_PROVENANCE,
     BugTableFacts,
     TracepointFacts,
+    _AbsLayout,
+    _all_runs,
+    _identity,
+    _longest_run,
     carve_bug_table,
     carve_tracepoint_anchors,
 )
@@ -146,23 +156,39 @@ def _build_rel_verbose(
 
 
 def _build_abs_verbose(
-    entries: list[tuple[str, int, int]], delta: int
+    entries: list[tuple[str, int, int]],
+    delta: int,
+    *,
+    pointer_size: int = 8,
+    table_phys: int = _TABLE_PHYS,
 ) -> dict[int, bytes]:
-    """Lay out a 24-byte absolute-verbose ``bug_entry`` array plus its strings.
+    """Lay out an absolute-verbose ``bug_entry`` array plus its strings.
 
     The instruction and file pointers are absolute VAs (physical offset plus
     *delta*), so the table is locatable from VA ranges but its strings are only
     readable by subtracting the same delta.
+
+    *pointer_size* selects the entry shape, because this is the one layout
+    whose stride and field offsets move with the pointer width: 24 bytes with
+    ``file`` at 8, ``line`` at 16 and ``flags`` at 18 on LP64, and 12 bytes
+    with ``file`` at 4, ``line`` at 8 and ``flags`` at 10 on ILP32 -- the
+    latter needing no tail padding, since 12 is already 4-aligned.
     """
     paths = [path for path, _, _ in entries]
     blob, path_phys = _build_strings(paths)
+    fmt = "<QQHHI" if pointer_size == 8 else "<IIHH"
     table = bytearray()
     for i, (path, line, flags) in enumerate(entries):
         insn_phys = _TEXT_PHYS + i * 8
         bug_addr = insn_phys + delta
         file_va = path_phys[path] + delta
-        table += struct.pack("<QQHHI", bug_addr, file_va, line, flags, 0)
-    return {_STRINGS_PHYS: blob, _TABLE_PHYS: bytes(table)}
+        row = (
+            struct.pack(fmt, bug_addr, file_va, line, flags, 0)
+            if pointer_size == 8
+            else struct.pack(fmt, bug_addr, file_va, line, flags)
+        )
+        table += row
+    return {_STRINGS_PHYS: blob, table_phys: bytes(table)}
 
 
 def _build_rel_nonverbose(n: int) -> dict[int, bytes]:
@@ -417,6 +443,259 @@ class TestAbsoluteLayoutNeedsADelta:
 
         assert facts is None
         assert refusal == BUG_TABLE_NO_DELTA_WARNING.format(len(_ENTRIES))
+
+
+class TestAbsoluteLayoutIsKeyedOnPointerWidth:
+    """The 12-byte ILP32 ``bug_entry``, and the LP64 shape left untouched.
+
+    Measured on two real i386 images. Before the shape was keyed on the
+    pointer width, the offsets past ``bug_addr`` were the literals 8, 16 and
+    18 while the *unpackers* already came from ``arch.pointer_format`` -- so on
+    a 4-byte-pointer dump the field named ``file_va`` read four bytes at
+    ``off + 8``, which is the entry's own ``line``/``flags`` pair and a pointer
+    to nothing, and the sweep then stepped 24 bytes across a 12-byte grid. On
+    ``victoria-v8.memdump.img`` that reported the genuine 1095-entry table as
+    547 entries starting four bytes past its true start, of which zero
+    resolved to a source path; on ``debian32-memdump3.raw`` it reported a
+    4713-entry table as 2356 entries, again none resolving. With the width
+    keyed, both decode: 549 contiguous validated entries on victoria naming
+    real 2.6.26 paths, 4644 of 4713 validating on debian32.
+    """
+
+    def test_the_i386_shape_round_trips(self, tmp_path: Path) -> None:
+        arch = X86_32Arch()
+        delta = _delta_for(arch)
+        patches = _build_abs_verbose(_ENTRIES, delta, pointer_size=4)
+
+        facts, refusal = _carve(tmp_path, patches, arch, va_pa_delta=delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.layout == LAYOUT_ABS_VERBOSE
+        assert facts.entry_count == len(_ENTRIES)
+        assert set(facts.fingerprint) == _planted_fingerprint(_ENTRIES)
+        assert facts.table_start == _TABLE_PHYS
+        assert facts.address_to_file[_TEXT_PHYS + delta] == "kernel/sched/core.c"
+
+    def test_a_24_byte_table_is_not_what_i386_looks_for(
+        self, tmp_path: Path
+    ) -> None:
+        # The inverse of the defect: an LP64-shaped table must NOT be accepted
+        # as an i386 one, which pins the stride rather than only the offsets.
+        arch = X86_32Arch()
+        delta = _delta_for(arch)
+        patches = _build_abs_verbose(_ENTRIES, delta, pointer_size=8)
+
+        facts, refusal = _carve(tmp_path, patches, arch, va_pa_delta=delta)
+
+        assert facts is None
+        assert refusal == BUG_TABLE_NOT_FOUND_WARNING.format(8)
+
+    def test_the_layout_table_states_both_measured_shapes(self) -> None:
+        # Guards the arithmetic temptation: these are read off real structs,
+        # so a "derivation" that happened to agree today could drift.
+        assert _ABS_VERBOSE_LAYOUTS[8] == _AbsLayout(
+            entry_size=24, file_off=8, line_off=16, flags_off=18
+        )
+        assert _ABS_VERBOSE_LAYOUTS[4] == _AbsLayout(
+            entry_size=12, file_off=4, line_off=8, flags_off=10
+        )
+
+    def test_the_relative_sizes_are_not_width_dependent(self) -> None:
+        # A PREL32 displacement is a signed int on every machine, so neither
+        # relative layout may be parameterised. Asserted so a future width
+        # sweep does not "fix" what is not broken.
+        assert _REL_VERBOSE_SIZE == 12
+        assert _REL_NONVERBOSE_SIZE == 8
+
+    @pytest.mark.parametrize("pointer_size", [2, 6, 16])
+    def test_an_unknown_width_has_no_shape_to_guess(
+        self, pointer_size: int
+    ) -> None:
+        assert pointer_size not in _ABS_VERBOSE_LAYOUTS
+
+
+class TestAbsoluteCandidateIsChosenByContentNotLength:
+    """The accepted absolute table is the one that reads, not the longest one.
+
+    Every gate the location step can apply is delta-free and structural -- a
+    ``bug_addr`` in the image window, a canonical ``file`` pointer, small
+    ``line`` and ``flags`` -- and none can see whether ``file`` resolves to a
+    string. Keeping only the longest located run therefore let length decide a
+    question length cannot answer, and evicted a shorter real table before any
+    content was read.
+    """
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_a_shorter_validating_run_beats_a_longer_garbage_one(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        delta = _delta_for(arch)
+        patches = _build_abs_verbose(_ENTRIES, delta)
+        # A longer run whose entries pass every structural gate and whose file
+        # pointers aim at a zero-filled hole, so none reads back as a path.
+        patches[_DECOY_TABLE_PHYS] = _build_abs_decoy(
+            len(_ENTRIES) * 3, delta, arch.pointer_size
+        )
+
+        facts, refusal = _carve(tmp_path, patches, arch, va_pa_delta=delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.table_start == _TABLE_PHYS
+        assert set(facts.fingerprint) == _planted_fingerprint(_ENTRIES)
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_the_no_delta_refusal_counts_the_longest_candidate(
+        self, tmp_path: Path, arch: ArchDefinition
+    ) -> None:
+        # With no delta nothing can be validated, so the refusal reports the
+        # longest located run and says why it cannot do better.
+        delta = _delta_for(arch)
+        patches = _build_abs_verbose(_ENTRIES, delta)
+        decoy_rows = len(_ENTRIES) * 3
+        patches[_DECOY_TABLE_PHYS] = _build_abs_decoy(
+            decoy_rows, delta, arch.pointer_size
+        )
+
+        facts, refusal = _carve(tmp_path, patches, arch, va_pa_delta=None)
+
+        assert facts is None
+        assert refusal == BUG_TABLE_NO_DELTA_WARNING.format(decoy_rows)
+
+    def test_all_runs_returns_every_candidate_longest_first(self) -> None:
+        # Three runs of stride 4 at 0 (2 items), 100 (5 items) and 200 (2
+        # items). Both two-item runs are below a min_run of 3.
+        items = (
+            [0, 4]
+            + [100 + 4 * i for i in range(5)]
+            + [200, 204]
+        )
+        runs = _all_runs(items, _identity, 4, 2)
+        assert [len(run) for run in runs] == [5, 2, 2]
+        assert [run[0] for run in runs] == [100, 0, 200]
+
+        assert _all_runs(items, _identity, 4, 3) == [
+            [100 + 4 * i for i in range(5)]
+        ]
+        assert _all_runs(items, _identity, 4, 6) == []
+
+    def test_longest_run_still_answers_the_content_free_callers(self) -> None:
+        # The two relative layouts validate content as they decode, so length
+        # is a sound arbiter for them and their helper must not change.
+        items = [0, 4, 8, 100, 104]
+        assert _longest_run(items, _identity, 4, 3) == [0, 4, 8]
+        assert _longest_run(items, _identity, 4, 4) is None
+
+
+#: A second table site, far enough from `_TABLE_PHYS` that neither run can
+#: merge into the other at any stride under test.
+_DECOY_TABLE_PHYS = 0xC_0000
+
+#: A physical hole the decoy's file pointers aim at: inside the dump, so the
+#: pointer is a canonical kernel VA once the delta is applied, but zero-filled,
+#: so `_read_source_path` finds no path there.
+_DECOY_STRINGS_PHYS = 0xE_0000
+
+
+def _build_abs_decoy(rows: int, delta: int, pointer_size: int) -> bytes:
+    """An absolute-layout run that passes every structural gate and no content one.
+
+    ``bug_addr`` lands in the image window and ``file`` is a canonical kernel
+    VA, both by construction, and ``line``/``flags`` are small -- so the
+    location step accepts every row. Each ``file`` pointer aims into a
+    zero-filled hole, so no row survives `_read_source_path`. This is the shape
+    of the run that used to shadow a real table purely by being longer.
+    """
+    fmt = "<QQHHI" if pointer_size == 8 else "<IIHH"
+    table = bytearray()
+    for i in range(rows):
+        bug_addr = _TEXT_PHYS + (i % 64) * 8 + delta
+        file_va = _DECOY_STRINGS_PHYS + (i % 64) * 8 + delta
+        table += (
+            struct.pack(fmt, bug_addr, file_va, i + 1, 0, 0)
+            if pointer_size == 8
+            else struct.pack(fmt, bug_addr, file_va, i + 1, 0)
+        )
+    return bytes(table)
+
+
+# ---------------------------------------------------------------------------
+# Real-image integration for the ILP32 absolute layout: gated on
+# PAKUNODA_TEST_DUMP, skipped by default (the carve is a full-dump sweep)
+# ---------------------------------------------------------------------------
+
+#: The corpus's small i386 image, and the one this width fix was measured on.
+#: 268 MB, so the three-layout sweep runs in under a minute.
+_REAL_I386_DUMP = _Path(
+    os.path.expanduser(
+        "~/Downloads/temp_extract_dir 2/Ulysses/victoria-v8.memdump.img"
+    )
+)
+
+#: Non-PAE i386 maps the kernel image at ``PAGE_OFFSET`` == 0xC0000000 with
+#: physical 0 under it, so the image VA/PA delta is that constant. Derived from
+#: the layout rather than from the image's ``System.map``, which is a sibling
+#: build: its ``kallsyms_num_syms`` disagrees with the image's, and this
+#: image's ``__bug_table`` grid sits four bytes below the map's
+#: ``__start___bug_table``. Nothing here is validated against that map.
+_REAL_I386_IMAGE_DELTA = 0xC0000000
+
+
+@pytest.mark.skipif(
+    not os.environ.get("PAKUNODA_TEST_DUMP"),
+    reason="PAKUNODA_TEST_DUMP not set — skipping real-image __bug_table carve",
+)
+class TestRealI386ImageCarvesItsMeasuredRecord:
+    """Pin what the width fix actually recovered from a real ILP32 image.
+
+    Both numbers below were zero-or-wrong before the fix. With the LP64 shape
+    applied to this 12-byte grid the carve reported 547 entries starting at
+    physical 0x2BB9D4 -- four bytes past the table's true start at 0x2BB9D0,
+    ``floor(13140 / 24)`` rows of a phase-shifted read in which ``bug_addr``
+    actually held the file pointer -- and *none* of the 547 resolved to a
+    source path.
+    """
+
+    def test_the_carve_decodes_real_source_paths(self) -> None:
+        if not _REAL_I386_DUMP.exists():
+            pytest.skip(f"{_REAL_I386_DUMP.name} not available")
+
+        with MemoryDump(_REAL_I386_DUMP) as dump:
+            facts, reason = carve_bug_table(
+                dump, X86_32Arch(), PakunodaConfig(),
+                va_pa_delta=_REAL_I386_IMAGE_DELTA,
+            )
+
+        assert reason is None
+        assert facts is not None
+        assert facts.layout == LAYOUT_ABS_VERBOSE
+        # The longest contiguous run of entries whose ``__FILE__`` pointer
+        # reads back as a path, out of the 1095 the location step found: 1086
+        # of them resolve, and the nine that do not break the grid into
+        # sub-runs of which this is the longest.
+        assert facts.entry_count == 549
+        assert facts.table_start == 0x2BD368
+        # Every accepted entry resolved to a path, so the fingerprint is real
+        # 2.6.26 source rather than plausible-looking noise.
+        assert len(facts.fingerprint) == 455
+        paths = {path for path, _ in facts.fingerprint}
+        assert "block/as-iosched.c" in paths
+        assert all(path.endswith((".c", ".h")) for path in paths)
+
+    def test_with_no_delta_it_declines_and_counts_the_whole_grid(self) -> None:
+        # The refusal is the honest outcome and its count is now the real
+        # 1095-slot grid, not the 547 the 24-byte stride used to report.
+        if not _REAL_I386_DUMP.exists():
+            pytest.skip(f"{_REAL_I386_DUMP.name} not available")
+
+        with MemoryDump(_REAL_I386_DUMP) as dump:
+            facts, reason = carve_bug_table(
+                dump, X86_32Arch(), PakunodaConfig(), va_pa_delta=None,
+            )
+
+        assert facts is None
+        assert reason == BUG_TABLE_NO_DELTA_WARNING.format(1095)
 
 
 #: The floor of the 39-bit aarch64 kernel-image window, from `tests.conftest`'s

@@ -1469,14 +1469,34 @@ class TestTheTargetedVolatilityBuild:
             if r.plugin == "volatility3.LinuxKernelIntermedSymbols"
         )
 
-    def test_the_default_is_the_stock_develop_checkout(
+    def test_the_default_is_the_pinned_pip_release(
         self, measured_profile: dict[str, Any]
     ) -> None:
-        """Omitting the argument must not mean "every build at once"."""
-        assert DEFAULT_VOL_BUILD == VOL_STOCK_DEVELOP
+        """Omitting the argument must not mean "every build at once".
+
+        Retargeted from `VOL_STOCK_DEVELOP` to `VOL_PIP`, which is what
+        ``pyproject.toml`` installs and the strictest of the four gates. The
+        test below is the reason it matters: the two verdicts differ, and the
+        default has to be the one that does not soften a refused profile into
+        an advisory.
+        """
+        assert DEFAULT_VOL_BUILD == VOL_PIP
         assert self._gate(measured_profile) == self._gate(
-            measured_profile, build=VOL_STOCK_DEVELOP
+            measured_profile, build=VOL_PIP
         )
+
+    def test_a_profile_the_pinned_build_cannot_load_is_broken_by_default(
+        self, measured_profile: dict[str, Any]
+    ) -> None:
+        """The fail-open this default change closes, stated as a verdict.
+
+        Same absence, no ``build=`` argument. It graded DEGRADED, which reads
+        as "runs with reduced output", against a build that raises
+        ``ValueError: Symbol type not in <name> SymbolTable: module_sect_attr``
+        before any plugin starts.
+        """
+        del measured_profile["user_types"]["module_sect_attr"]
+        assert self._gate(measured_profile).verdict is Verdict.BROKEN
 
     def test_pip_2_27_0_is_fatal_where_2_28_2_is_merely_degraded(
         self, measured_profile: dict[str, Any]

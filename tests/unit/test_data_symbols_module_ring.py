@@ -22,8 +22,9 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from pakunoda.arch.registry import X86_32
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.core.translate import MapRegime
+from pakunoda.core.translate import MapRegime, VirtualTranslator
 from pakunoda.data_symbols import (
     _module_name_len,
     _MAX_MODULE_RING,
@@ -69,21 +70,21 @@ def _va_to_phys(va: int) -> int | None:
     return phys if phys >= 0 else None
 
 
-def _members_in_vmalloc(va: int) -> MapRegime:
-    """Classify every address as vmalloc, the regime a real module lives in.
+def _members_in_vmalloc(va: int) -> bool:
+    """Report every address as outside the image, where a real module lives.
 
     ``module_alloc`` never returns kernel-image memory, so this is what
-    ``regime_of`` reports for a genuine ring member.  Every case that probes a
+    ``in_image`` reports for a genuine ring member.  Every case that probes a
     *different* rejection reason passes this, because the image-residency test
     runs first in the walk and would otherwise reject the ring before the
     behaviour under test is ever reached.
     """
-    return MapRegime.VMALLOC
+    return False
 
 
-def _members_in_kernel_image(va: int) -> MapRegime:
-    """Classify every address as kernel-image, the regime of a static ring."""
-    return MapRegime.IMAGE
+def _members_in_kernel_image(va: int) -> bool:
+    """Report every address as kernel-image resident, as a static ring is."""
+    return True
 
 
 def _entry_phys(index: int) -> int:
@@ -134,7 +135,7 @@ def _walk(
     *,
     first_entry_va: int = _FIRST_ENTRY_PHYS + _DELTA,
     va_to_phys: Any = _va_to_phys,
-    regime_of: Any = _members_in_vmalloc,
+    in_image: Any = _members_in_vmalloc,
 ) -> int | None:
     """Invoke ``_walk_module_ring`` with the synthetic layout's parameters."""
     return _walk_module_ring(
@@ -144,7 +145,7 @@ def _walk(
         va_to_phys=va_to_phys,
         mod_list_off=_MOD_LIST_OFF,
         mod_name_off=_MOD_NAME_OFF,
-        regime_of=regime_of,
+        in_image=in_image,
     )
 
 
@@ -345,7 +346,7 @@ class TestWalkModuleRing:
         ])
 
         assert _walk(dump) == 5  # the ring is otherwise beyond reproach
-        assert _walk(dump, regime_of=_members_in_kernel_image) is None
+        assert _walk(dump, in_image=_members_in_kernel_image) is None
 
     def test_returns_none_for_untranslatable_entry(self) -> None:
         """An entry VA that va_to_phys cannot translate rejects the ring."""
@@ -405,7 +406,7 @@ def _build_decoy_dump(names: Sequence[bytes]) -> _StubDump:
 
 
 def _scan(
-    dump: _StubDump, *, regime_of: Any = _members_in_vmalloc,
+    dump: _StubDump, *, in_image: Any = _members_in_vmalloc,
 ) -> int | None:
     """Invoke ``_scan_for_modules_list`` over the scan-level layout."""
     return _scan_for_modules_list(
@@ -413,7 +414,7 @@ def _scan(
         _MOD_LIST_OFF, _MOD_NAME_OFF,
         va_to_phys=_va_to_phys,
         va_pa_delta=_DELTA,
-        regime_of=regime_of,
+        in_image=in_image,
     )
 
 
@@ -443,3 +444,98 @@ class TestScanForModulesListRejectsDecoy:
         dump = _build_decoy_dump([b"nf_tables", b"snd-hda-intel"])
 
         assert _scan(dump) == _SCAN_SENTINEL_PHYS + _DELTA
+
+
+# ---------------------------------------------------------------------------
+# i386: where "in the kernel image" and "regime is IMAGE" part company
+# ---------------------------------------------------------------------------
+
+#: The i386 kernel image lives *inside* lowmem, so `X86_32Arch`'s linear window
+#: `[0xc0000000, 0xcffeffff]` wholly contains its image window `[0xc0100000,
+#: 0xcc0fffff]`.  `VirtualTranslator.regime` tests linear first, so
+#: `MapRegime.IMAGE` never occurs on this architecture.  Since image residency
+#: is the *reject* condition in `_walk_module_ring`, the old
+#: `regime_of(va) is MapRegime.IMAGE` spelling failed **open** here: a decoy
+#: ring of static `.data` structures -- the `ftrace_events` class this whole
+#: walk exists to reject -- was no longer rejected by residency.
+_I386_DELTA = 0xC010_0000
+_I386_PTR_FMT = "<I"
+_I386_PTR_SIZE = 4
+_I386_NAME_LEN = _module_name_len(_I386_PTR_SIZE)
+_I386_SENTINEL_PHYS = 0x800
+_I386_FIRST_ENTRY_PHYS = 0x1000
+_I386_SENTINEL_VA = _I386_SENTINEL_PHYS + _I386_DELTA
+
+
+def _i386_translator() -> VirtualTranslator:
+    """A real i386 translator: no measured window, so the derived one answers."""
+    return VirtualTranslator(
+        arch=X86_32,
+        image_delta=_I386_DELTA,
+        linear_map_base=X86_32.default_linear_map_base(),
+    )
+
+
+def _i386_va_to_phys(va: int) -> int | None:
+    phys = va - _I386_DELTA
+    return phys if phys >= 0 else None
+
+
+def _build_i386_ring(names: Sequence[bytes]) -> _StubDump:
+    """A closed 32-bit ring whose every member sits in the kernel image."""
+    buf = bytearray(_I386_FIRST_ENTRY_PHYS + (len(names) + 1) * _ENTRY_STRIDE)
+    for index, name in enumerate(names):
+        entry_phys = _I386_FIRST_ENTRY_PHYS + index * _ENTRY_STRIDE
+        if index == len(names) - 1:
+            next_va = _I386_SENTINEL_VA
+        else:
+            next_va = entry_phys + _ENTRY_STRIDE + _I386_DELTA
+        struct.pack_into(_I386_PTR_FMT, buf, entry_phys, next_va)
+        name_at = entry_phys - _MOD_LIST_OFF + _MOD_NAME_OFF
+        buf[name_at:name_at + len(name) + 1] = name + b"\x00"
+    return _StubDump(data=bytes(buf))
+
+
+def _walk_i386(dump: _StubDump, *, in_image: Any) -> int | None:
+    return _walk_module_ring(
+        dump, X86_32, _I386_SENTINEL_VA, _I386_FIRST_ENTRY_PHYS + _I386_DELTA,
+        ptr_fmt=_I386_PTR_FMT,
+        ptr_size=_I386_PTR_SIZE,
+        va_to_phys=_i386_va_to_phys,
+        mod_list_off=_MOD_LIST_OFF,
+        mod_name_off=_MOD_NAME_OFF,
+        in_image=in_image,
+    )
+
+
+class TestI386ImageResidencyStillRejects:
+    """The one site whose behaviour the overlap actually changed."""
+
+    def test_the_decoy_members_classify_linear_not_image(self) -> None:
+        """The premise: `regime` never says IMAGE about an i386 image address."""
+        translator = _i386_translator()
+        member_va = _I386_FIRST_ENTRY_PHYS + _I386_DELTA
+
+        assert translator.regime(member_va) is MapRegime.LINEAR
+        assert translator.in_image_window(member_va)
+
+    def test_the_old_spelling_accepted_the_decoy(self) -> None:
+        """Fail-open, pinned so the regression cannot come back unnoticed.
+
+        Not a test of shipped code -- nothing calls this any more -- but of the
+        comparison that used to stand where `in_image` now does. Without it the
+        fix below reads as a refactor rather than as a behaviour change.
+        """
+        translator = _i386_translator()
+        dump = _build_i386_ring([b"ext4", b"btrfs", b"nfs"])
+
+        assert _walk_i386(
+            dump, in_image=lambda va: translator.regime(va) is MapRegime.IMAGE,
+        ) == 3
+
+    def test_the_predicate_rejects_the_decoy(self) -> None:
+        """`in_image_window` restores the rejection the regime test lost."""
+        translator = _i386_translator()
+        dump = _build_i386_ring([b"ext4", b"btrfs", b"nfs"])
+
+        assert _walk_i386(dump, in_image=translator.in_image_window) is None

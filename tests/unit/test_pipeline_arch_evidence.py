@@ -359,17 +359,32 @@ class TestTheTierMovesNothingOperatorFacing:
         assert result.timings == {}
 
     def test_a_partial_architecture_contributes_no_caveat_to_warnings(self) -> None:
-        """`x86_32` declares three capability gaps, and the verdict carries them
-        as `caveats`. They belong in the block and nowhere near `warnings`."""
+        """A gapped architecture's caveats belong in the block, never in `warnings`.
+
+        The exemplar is `arm32`, reached through an ``armv7l`` hint, and it
+        replaced ``i686`` here rather than the assertion being softened.
+        x86-32 was the partial architecture when this test was written, then
+        closed its page-table-walk gap, and has now closed its last one -- a
+        measured `linear_map_va_range` and a `kernel_image_va_range` -- so it
+        resolves COMPLETE and would leave this class's whole subject
+        untested. arm32 declares six members and models no paging, no
+        linear-map window and no link-time linear-map base.
+
+        The count is pinned at three, unlike before. It was left open while the
+        exemplar was an architecture actively growing capabilities, which is
+        the churn that made pinning it a nuisance; arm32 has had these three
+        gaps since it was declared, and an unpinned count cannot tell "caveats
+        are carried" from "one caveat leaked and two were dropped".
+        """
         result = PipelineResult()
-        banner = _banner_result(arch_hint="i686")
+        banner = _banner_result(arch_hint="armv7l")
 
         Pipeline._resolve_arch_evidence(
             _mock_dump_context(), PakunodaConfig(), [banner], result
         )
 
         block = result.metadata[ARCH_VERDICT_KEY]
-        assert block["arch"] == "x86_32"
+        assert block["arch"] == "arm32"
         assert block["support"] == "PARTIAL"
         assert len(block["caveats"]) == 3
         assert result.warnings == []

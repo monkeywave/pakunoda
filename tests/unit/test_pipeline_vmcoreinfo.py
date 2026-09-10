@@ -736,8 +736,14 @@ class TestDonorBranchWiring:
 
     All four donor/no-BTF corpus images do carry a real, acceptable note
     (13 ``SYMBOL()``, 24-27 ``OFFSET()``, 8 ``SIZE()``, 11-12 ``NUMBER()``
-    each, zero rejections), so the harness's ``fired: false`` was measuring the
-    plumbing rather than the dumps.
+    each, zero rejections). Those keys were counted rather than inspected,
+    though, and inspecting them changes the conclusion: they describe `page`,
+    `zone`, `pglist_data`, `list_head`, `vmap_area` and the printk ring, and
+    none of them is a ``task_struct`` key. So the harness's ``fired: false``
+    was evidential as well as structural -- the plumbing fix this commit made
+    was necessary but not sufficient, and no measured note can open the types
+    leg's second gate. See `TestRealNoteShapes` in
+    ``tests/unit/generators/test_vmcoreinfo_types.py``.
     """
 
     @patch("pakunoda.pipeline.no_btf_fallback")

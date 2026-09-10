@@ -32,7 +32,6 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from pakunoda.core.translate import MapRegime
 from pakunoda.init_task import btf_member_offset
 from pakunoda.recovery._reads import read_ptr_at_va
 
@@ -107,12 +106,19 @@ def recover_net_namespace_list(
     btf_table: BTFTypeTable,
     read_ptr: Callable[[int], int | None],
     va_to_phys: Callable[[int], int | None],
-    regime_of: Callable[[int], MapRegime | None],
+    in_image: Callable[[int], bool],
 ) -> tuple[int | None, str]:
     """Return the sentinel's runtime VA, or None and the reason it was refused.
 
     *init_net_va* is a runtime address, and so is the result, matching the
     other recoveries so the one caller de-shifts once.
+
+    *in_image* answers "is this address inside the kernel image?" --
+    `core.translate.VirtualTranslator.in_image_window`, not
+    ``regime(va) is MapRegime.IMAGE``. The two coincide only where the linear
+    and image windows are disjoint. On x86-32 the linear window contains the
+    image, so every genuine static node classified ``LINEAR``, the count below
+    came out zero and this recovery refused a ring it had walked correctly.
     """
     list_off = btf_member_offset(btf_table, "net", "list")
     prev_off = btf_member_offset(btf_table, "list_head", "prev")
@@ -125,7 +131,7 @@ def recover_net_namespace_list(
 
     static = [
         node for node in nodes
-        if node != start and regime_of(node) is MapRegime.IMAGE
+        if node != start and in_image(node)
     ]
     if len(static) != 1:
         return None, NET_NAMESPACE_LIST_AMBIGUOUS_WARNING.format(

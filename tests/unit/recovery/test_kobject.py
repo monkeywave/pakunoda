@@ -24,7 +24,6 @@ from dataclasses import dataclass
 import pytest
 
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.core.translate import MapRegime
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 from pakunoda.recovery.kobject import (
@@ -121,18 +120,14 @@ class _World:
         self.image_pages: set[int] = {_INIT_TASK_PHYS & _PAGE_MASK}
         self.walk_overrides: dict[int, int | None] = {}
 
-    def regime(self, va: int) -> MapRegime | None:
-        """Which mapping *va* belongs to.
+    def in_image(self, va: int) -> bool:
+        """Whether *va* is inside the kernel image.
 
         The scan rejects image-resident candidates outright, because the kset it
         is looking for is ``kmalloc``ed and so never in the kernel image. Every
         kset in these fixtures is therefore reached through the linear alias.
         """
-        if va >= _IMAGE_DELTA:
-            return MapRegime.IMAGE
-        if va >= _LINEAR_DELTA:
-            return MapRegime.LINEAR
-        return None
+        return va >= _IMAGE_DELTA
 
     def va_to_phys(self, va: int) -> int | None:
         """The walker-backed translator: both aliases resolve, nothing else does."""
@@ -293,7 +288,7 @@ def _recover(
         btf_table=btf_table if btf_table is not None else _btf_table(world.offsets),
         read_ptr=world.read_ptr,
         va_to_phys=world.va_to_phys,
-        regime_of=world.regime,
+        in_image=world.in_image,
         walk=world.walk if with_walker else None,
         max_span=max_span,
     )

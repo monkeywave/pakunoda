@@ -15,14 +15,20 @@ then walks a genuinely-shaped ``task_struct`` by member. Only ``task_struct``,
 ``list_head`` and ``cred`` therefore carry real fields; everything else the
 gate names is a tombstone that exists solely to let the table construct.
 
-The one layout this module asserts without measuring is ``list_head``: two
-pointers, 16 bytes, fixed by the C definition on every kernel and both
-supported architectures. `research.synthetic_bases` makes the same argument for
-the same struct; see its docstring for why asserting that one is sound where
-inventing any other would not be. ``task_struct.comm`` is the second such
-constant -- ``TASK_COMM_LEN`` has been 16 since before the kernels this project
-targets -- and every other ``task_struct`` member is emitted only at an offset
-the note actually published.
+``list_head`` used to be the one layout this module asserted without measuring
+-- two pointers, 16 bytes -- on the grounds that the C definition fixes it. The
+definition does fix the *shape*; it does not fix the width, and 16 bytes is
+true only of an LP64 kernel. The note settles it instead: every one of the 28
+notes measured across kernels 2.6.26 to 6.19.10 on i386, x86-64 and aarch64
+publishes both ``SIZE(list_head)`` and ``OFFSET(list_head.prev)``, and the i386
+pair reads 8 and 4 where the 64-bit pair reads 16 and 8. So this module reads
+them, and falls back to ``arch.pointer_size`` only for a note that omits them --
+see `_list_head_layout`.
+
+``task_struct.comm`` is the remaining asserted constant -- ``TASK_COMM_LEN`` has
+been 16 since before the kernels this project targets, and no note publishes it
+-- and every other ``task_struct`` member is emitted only at an offset the note
+actually published.
 """
 
 from __future__ import annotations
@@ -32,8 +38,16 @@ from typing import TYPE_CHECKING, Any
 from pakunoda.core.constants import encode_banner_constant_data
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.vmcoreinfo import LOAD_BEARING_TASK_MEMBERS
-from pakunoda.core.vol3_contract import _DTB_ANSWERS, PLUGIN_CONTRACTS
-from pakunoda.generators.isf_generator import required_base_types
+from pakunoda.core.vol3_contract import (
+    _DTB_ANSWERS,
+    TYPE_CLASS_GATE,
+    mandatory_type_class_names,
+)
+from pakunoda.generators.isf_generator import (
+    PKMAP_COUNT_SYMBOL,
+    pkmap_count_descriptor,
+    required_base_types,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -41,9 +55,13 @@ if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 
-#: ``sizeof(struct list_head)`` on any LP64 kernel: two pointers of 8 bytes.
-#: Fixed by ``include/linux/types.h``, identical on x86-64 and ARM64.
-_LIST_HEAD_SIZE = 16
+#: The number of pointers in ``struct list_head`` -- ``next`` and ``prev``.
+#: This, and not a byte count, is what ``include/linux/types.h`` actually fixes:
+#: the 16 bytes it comes to is a property of LP64, not of the definition, and an
+#: i386 kernel's ``list_head`` is 8. Used only to derive the fallback layout in
+#: `_list_head_layout` when a note publishes no ``SIZE(list_head)``; every note
+#: measured so far publishes one, so this is the safety net and not the answer.
+_LIST_HEAD_POINTERS = 2
 
 #: ``TASK_COMM_LEN`` -- the width of ``task_struct.comm``. Unchanged across
 #: every kernel this project targets, so asserting it is a measurement, not a
@@ -55,7 +73,11 @@ _TASK_COMM_LEN = 16
 #: names are read from the contract rather than restated so the two cannot
 #: drift; the optional ones are the profile's ``optional_set_type_class`` set,
 #: skipped silently when absent, so they need no stub.
-_GATE_CONTRACT = "volatility3.LinuxKernelIntermedSymbols"
+#:
+#: An alias for `core.vol3_contract.TYPE_CLASS_GATE` rather than a second copy
+#: of the key. The local name is kept because it reads better at the two use
+#: sites in this module and because it is what this module's comments cite.
+_GATE_CONTRACT = TYPE_CLASS_GATE
 
 #: The one symbol whose address the automagic layer reads as the directory-table
 #: base. Derived from the contract's ordered ``_DTB_ANSWERS`` group -- each is a
@@ -125,26 +147,64 @@ _TASK_MEMBER_TYPES: dict[str, dict[str, Any]] = {
 def _gate_type_names() -> frozenset[str]:
     """The names `LinuxKernelIntermedSymbols` requires, from the live contract.
 
-    Scoped to `core.vol3_contract.DEFAULT_VOL_BUILD` rather than taking the
-    union over every build. The union is one tombstone larger -- pip 2.27.0
-    demands ``module_sect_attr`` where 2.27.1 and later do not -- and emitting
-    it would make this path uniquely more generous than the BTF path, which
-    supplies that name only when the kernel's own types imply it. One rule for
-    both paths; a reader who needs the 2.27.0 gate changes the argument here
-    and in `generators.isf_validator.document_plugin_readiness` together.
+    `core.vol3_contract.mandatory_type_class_names`, which is the *union* over
+    `core.vol3_contract.SUPPORTED_VOL_BUILDS` and the same answer
+    `generators.dwarfdump_isf.REQUIRED_TYPE_CLASSES` is built from. The two
+    pre-BTF legs asking one function is the point: they used to answer this
+    question two different ways -- a derivation here, a hand-maintained literal
+    there -- which agreed at 23 names each until the literal went stale against
+    the pinned pip 2.27.0 and stopped agreeing with Volatility.
+
+    This was previously scoped to `core.vol3_contract.DEFAULT_VOL_BUILD` on the
+    argument that the union was one tombstone larger and that emitting it would
+    make this path more generous than the BTF path. The tombstone in question
+    was ``module_sect_attr``, and the measured cost of *not* emitting it was an
+    i386 profile the pinned Volatility refused to construct a symbol table
+    from. One surplus size-0 entry against one unloadable profile is not a
+    trade; the union is simply right for an emitter, and
+    `mandatory_type_class_names` carries the full argument.
     """
-    contract = PLUGIN_CONTRACTS[_GATE_CONTRACT]
-    return frozenset(t.name for t in contract.types_for() if not t.optional)
+    return frozenset(mandatory_type_class_names())
 
 
-def _list_head_type() -> dict[str, Any]:
-    """The synthetic ``struct list_head`` -- two self-pointers, 16 bytes."""
+def _list_head_layout(
+    facts: VMCoreinfoFacts, arch: ArchDefinition
+) -> tuple[int, int, int]:
+    """``(size, next_offset, prev_offset)`` for ``list_head``, read from the note.
+
+    The note is the authority here, not this module. ``SIZE(list_head)`` and
+    ``OFFSET(list_head.next)``/``OFFSET(list_head.prev)`` appear in all 28
+    measured notes, and they are what tells an i386 kernel's 8-byte node apart
+    from a 64-bit one's 16-byte node -- a distinction no C definition and no
+    architecture table can make on the emitting kernel's behalf, because it is
+    the emitting kernel's own build that decides it.
+
+    The three keys are adopted as a unit. Mixing a published size with a derived
+    offset, or the reverse, could describe a node that no kernel has: a
+    16-byte-wide struct with ``prev`` at 4 is not a wrong guess so much as an
+    incoherent one, and Volatility would walk it backwards into the middle of a
+    pointer. So a note missing any of the three falls back entirely to *arch*,
+    where the two pointers of `_LIST_HEAD_POINTERS` at ``arch.pointer_size``
+    each are at least self-consistent.
+    """
+    size = facts.struct_size("list_head")
+    next_offset = facts.member_offset("list_head", "next")
+    prev_offset = facts.member_offset("list_head", "prev")
+    if size is None or next_offset is None or prev_offset is None:
+        width = arch.pointer_size
+        return _LIST_HEAD_POINTERS * width, 0, width
+    return size, next_offset, prev_offset
+
+
+def _list_head_type(facts: VMCoreinfoFacts, arch: ArchDefinition) -> dict[str, Any]:
+    """The synthetic ``struct list_head`` -- two self-pointers, at measured offsets."""
+    size, next_offset, prev_offset = _list_head_layout(facts, arch)
     return {
         "kind": "struct",
-        "size": _LIST_HEAD_SIZE,
+        "size": size,
         "fields": {
-            "next": {"type": _ptr(_struct("list_head")), "offset": 0},
-            "prev": {"type": _ptr(_struct("list_head")), "offset": 8},
+            "next": {"type": _ptr(_struct("list_head")), "offset": next_offset},
+            "prev": {"type": _ptr(_struct("list_head")), "offset": prev_offset},
         },
     }
 
@@ -196,14 +256,16 @@ def _emit_symbols(
     combined: Mapping[str, int],
     banner_bytes: bytes | None,
 ) -> None:
-    """Emit the automagic-stacker globals, ``linux_banner`` and one DTB symbol.
+    """Emit the automagic-stacker globals, ``linux_banner``, a DTB symbol and
+    ``pkmap_count``.
 
     The stacker dereferences ``init_task``/``init_mm``/``init_files`` by name,
-    matches the profile to the dump on ``linux_banner`` and reads a DTB address.
-    Each is written only if *combined* carries its address, so a note with no
-    symbol overlap yields a typed-but-symbol-less profile rather than dangling
-    addresses. ``linux_banner`` gains ``constant_data`` only when the banner
-    bytes are in hand -- the layer matches on exactly that field.
+    matches the profile to the dump on ``linux_banner``, reads a DTB address,
+    and on a 32-bit target reads ``pkmap_count``'s element count to pick a
+    paging layer. Each is written only if *combined* carries its address, so a
+    note with no symbol overlap yields a typed-but-symbol-less profile rather
+    than dangling addresses. ``linux_banner`` gains ``constant_data`` only when
+    the banner bytes are in hand -- the layer matches on exactly that field.
     """
     for name, struct_name in _STACKER_SYMBOL_TYPES.items():
         if name in combined:
@@ -220,6 +282,22 @@ def _emit_symbols(
         if banner_bytes:
             entry["constant_data"] = encode_banner_constant_data(banner_bytes)
         store.symbols["linux_banner"] = entry
+
+    if PKMAP_COUNT_SYMBOL in combined:
+        # Volatility's 32-bit stacker reads this symbol's element *count* to
+        # choose between its PAE and two-level paging layers, and reads it
+        # inside ``stack()`` with no guard -- so the descriptor has to be an
+        # ``array`` or nothing at all. `pkmap_count_descriptor` derives
+        # ``LAST_PKMAP`` from the symbol's own span in *combined*; no
+        # ``btf_type`` is passed because this leg has no type table. Omitting
+        # the symbol, which is what this function did before, does not crash
+        # -- Volatility guards its branch on the name being present -- but it
+        # silently selects the two-level layer, which is wrong on a
+        # ``CONFIG_X86_PAE`` kernel and says so nowhere.
+        store.symbols[PKMAP_COUNT_SYMBOL] = {
+            "address": combined[PKMAP_COUNT_SYMBOL],
+            "type": pkmap_count_descriptor(combined),
+        }
 
     for name in _DTB_SYMBOL_PREFERENCE:
         if name in combined:
@@ -244,8 +322,9 @@ def build_vmcoreinfo_type_store(
     them there is no process walk to describe and a donor profile is the better
     answer. Otherwise returns a `TypeStore` implementing the
     ``LinuxKernelIntermedSymbols`` and ``linux.pslist`` contracts: a real
-    ``task_struct``, a synthetic ``list_head``, a ``cred`` with ``uid`` when the
-    note publishes its offset, and name-only stubs for the rest of the gate set.
+    ``task_struct``, a ``list_head`` at the width the note published for it, a
+    ``cred`` with ``uid`` when the note publishes its offset, and name-only
+    stubs for the rest of the gate set.
     The `TypeStore` is returned rather than only its ISF dict so the caller can
     record it on the pipeline result, where the profile's type and symbol counts
     are read from -- `synthesize_vmcoreinfo_isf` is the dict-only wrapper.
@@ -269,7 +348,7 @@ def build_vmcoreinfo_type_store(
     store.base_types = required_base_types(arch)
 
     store.user_types["task_struct"] = _task_struct_type(facts, task_size)
-    store.user_types["list_head"] = _list_head_type()
+    store.user_types["list_head"] = _list_head_type(facts, arch)
     # `cred` is emitted with a real ``uid`` only when the note publishes its
     # offset; otherwise it falls through to a name-only stub below rather than
     # claim a guessed offset. See `_cred_type`.

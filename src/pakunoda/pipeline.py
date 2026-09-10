@@ -14,6 +14,7 @@ Error handling follows abort/skip/degrade decision table:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import logging
 import time
@@ -33,7 +34,12 @@ if TYPE_CHECKING:
     # a scanner may use, rather than against the clock's whole surface.
     from pakunoda.core.deadline import Deadline
 
-from pakunoda.arch.base import ArchDefinition, Endianness, banner_local_regions
+from pakunoda.arch.base import (
+    ArchDefinition,
+    Endianness,
+    banner_local_regions,
+    describe_capability_gaps,
+)
 from pakunoda.arch.claims import (
     HintAccounting,
     claim_from_banner,
@@ -43,7 +49,10 @@ from pakunoda.arch.claims import (
     claim_from_token_index_orientation_windows,
     claim_from_utsname,
 )
-from pakunoda.arch.detection import detect_arch_from_banner
+from pakunoda.arch.detection import (
+    configured_arch_for,
+    detect_configured_arch_from_banner,
+)
 from pakunoda.arch.evidence import needs_escalation, resolve_architecture
 from pakunoda.arch.registry import get_arch, list_archs
 from pakunoda.config import PakunodaConfig
@@ -57,13 +66,16 @@ from pakunoda.core.constants import (
     producer_metadata,
 )
 from pakunoda.core.deshift import (
+    KASLR_SHIFT_KEY,
     DeshiftReport,
+    adopted_kaslr_shift,
     apply_report,
     base_provenance,
     deshift_and_report,
     format_anomaly_warnings,
     format_drop_warnings,
     inferred_va_bits,
+    measured_kaslr_shift,
 )
 from pakunoda.core.dump_viability import (
     DumpViability,
@@ -486,6 +498,26 @@ class PipelineResult:
 #: absent key would read as "the tier never ran".
 ARCH_VERDICT_KEY = "arch_verdict"
 
+#: ``PipelineResult.metadata`` key holding the capability gaps of the
+#: architecture the run **bound**, as ``{"arch", "detail", "gaps", "caveats"}``.
+#:
+#: `ARCH_VERDICT_KEY` already carries a ``caveats`` list, and this is not that
+#: one. Those are the gaps of the *cascade's* architecture, which the wave binds
+#: only where nothing above it answered -- so on every image whose banner spoke,
+#: the recorded caveats describe an architecture the run did not use. This key
+#: is the one an operator can act on: it names the object that translated
+#: addresses, and it is written on every discovery wave so an absent key means
+#: the wave never ran rather than "no gaps".
+#:
+#: ``gaps`` is empty for ``x86_64``, ``aarch64`` and ``x86_32`` at their default
+#: widths and non-empty for ``mips32be`` (measured), so this is a record and not
+#: a verdict: a gap here says a profile carries a caveat, never that the
+#: architecture is unusable. The configuration the key exists for is
+#: ``X86_32Arch(pae=True)``, reached through
+#: `arch.detection.detect_configured_arch_from_banner`, whose declined
+#: `X86_32Arch.paging_format` was previously unreachable from any run.
+ARCH_CAVEATS_KEY = "arch_caveats"
+
 #: ``PipelineResult.metadata`` key holding every data symbol recovered from
 #: memory content, before the merge that lets kallsyms win.
 #:
@@ -831,6 +863,17 @@ MODULES_SYMBOL_KEY = "modules_symbol"
 #: and its original producer.
 DONOR_PROVENANCE_KEY = "donor_profile"
 
+#: Key inside the `PAKUNODA_PROVENANCE_KEY` block stating the KASLR slide the
+#: run measured, as a hex string.
+#:
+#: On the donor leg the slide is what licenses every derived address in the
+#: profile -- `donor_data_symbols` proves the stacker's five data symbols
+#: against it -- so a reader of the emitted ISF has to be able to see which
+#: displacement they were proved at. Written only when a slide was actually
+#: measured: the key's absence means no source read one, which is a different
+#: statement from a measured ``0x0`` and must not be spelled the same way.
+KASLR_PROVENANCE_KEY = "kaslr_shift"
+
 
 def _banner_text(banner_bytes: bytes | None) -> str | None:
     """Decode a scanned banner into the string a reader can compare by eye."""
@@ -920,11 +963,20 @@ def stamp_selected_donor_provenance(
     provenance = _donor_provenance(result)
     donor_producer = metadata.get("producer")
     if donor_producer is not None:
-        # A copy, not the object itself: the nested record must stay the
-        # donor's block as it arrived, and the outer one is about to gain our
-        # own nested provenance.
+        # A *deep* copy, not the object itself and not a shallow one: the
+        # nested record must stay the donor's block as it arrived, and the
+        # outer one is about to gain our own nested provenance. A shallow copy
+        # shares the donor's own ``pakunoda`` sub-dict with `metadata`, which
+        # is the dict the line below then writes this very ``provenance`` into
+        # -- a cycle, and `json.dump` refuses it with "Circular reference
+        # detected". Unreachable while every donor came from dwarf2json and so
+        # carried no ``pakunoda`` key; reachable the moment a donor is itself
+        # a Pakunoda-emitted profile, which is what
+        # `generators.dwarfdump_isf` produces for the pre-BTF i386 leg.
         provenance["producer"] = (
-            dict(donor_producer) if isinstance(donor_producer, dict) else donor_producer
+            copy.deepcopy(donor_producer)
+            if isinstance(donor_producer, dict)
+            else donor_producer
         )
     if not isinstance(donor_producer, dict):
         # A donor with no usable producer block would otherwise emit an ISF
@@ -936,6 +988,21 @@ def stamp_selected_donor_provenance(
     )
     pakunoda[PROFILE_MODE_KEY] = PROFILE_MODE_SELECTED
     pakunoda[DONOR_PROVENANCE_KEY] = provenance
+    _stamp_kaslr_slide(result, pakunoda)
+
+
+def _stamp_kaslr_slide(result: PipelineResult, pakunoda: dict[str, Any]) -> None:
+    """Record the run's adopted KASLR slide in a provenance block.
+
+    Reads the run's own conclusion rather than recomputing one, so the number
+    in the profile is by construction the number the derivations were checked
+    against. Writes nothing when no source measured a slide -- see
+    `KASLR_PROVENANCE_KEY`.
+    """
+    slide = adopted_kaslr_shift(result.metadata)
+    if slide is None:
+        return
+    pakunoda[KASLR_PROVENANCE_KEY] = f"{slide:#x}"
 
 
 def stamp_reconstructed_provenance(isf: dict[str, Any]) -> None:
@@ -1862,6 +1929,42 @@ def _escalation_claims(
     ]
 
 
+def _publish_arch_caveats(result: PipelineResult, arch: ArchDefinition) -> None:
+    """Record what the architecture the run bound cannot do.
+
+    Written unconditionally, gaps or none, so the key set does not depend on the
+    answer -- the reason `_arch_verdict_block` always emits ``window_error``.
+    `cli._echo_arch_caveats` is what turns a non-empty set into operator prose;
+    nothing here formats, and nothing here appends to ``result.warnings``.
+
+    **Deliberately not a warning.** The corpus gate diffs ``warnings``, and four
+    of the six registry architectures declare a gap at their default width
+    (measured: ``mips32be`` reports three), so routing this through that list
+    would rewrite rows on prose about a capability the run never needed. The
+    fact belongs where a reader asks for it, which is the ``--json`` payload and
+    the terminal, not in a list whose contents are a regression baseline.
+
+    `ArchDefinition.capability_gaps` is asked without a width, which answers for
+    this build's default layout. That is deliberate and is the same question
+    `arch.evidence.resolve_architecture` asks: the wave runs before vmcoreinfo
+    has been read, so no measured width exists yet, and a caller that later
+    learns one must ask again. What this cannot do is claim a gap has closed --
+    it only ever reports the gaps the architecture declares as bound.
+
+    ``detail`` is the `repr`, not the name: `arch.registry.X86_32` and
+    ``X86_32Arch(pae=True)`` share the name ``x86_32``, so the name alone cannot
+    tell a reader which of the two the run used, and that distinction is the
+    whole content of this record on an IA-32 image.
+    """
+    gaps = arch.capability_gaps()
+    result.metadata[ARCH_CAVEATS_KEY] = {
+        "arch": arch.name,
+        "detail": repr(arch),
+        "gaps": sorted(gap.name for gap in gaps),
+        "caveats": list(describe_capability_gaps(gaps)),
+    }
+
+
 def _arch_verdict_block(
     verdict: ArchVerdict,
     *,
@@ -2358,6 +2461,14 @@ class Pipeline:
                 if arch is not None:
                     clock.begin("bug_table")
                     self._carve_bug_table(result, dump, arch, config)
+
+                # Publish the slide before the leg that consumes it. The
+                # de-shift measured one and `apply_report` recorded it, but
+                # nothing turned that reading into the run's own conclusion --
+                # so on `debian32-memdump3.raw` a measured 0x4000000 sat in the
+                # report while every consumer downstream had to assume zero.
+                # `donor_data_symbols` is the first consumer that must not.
+                self._publish_kaslr_slide(result)
 
                 clock.begin("donor_fallback")
                 isf_json = no_btf_fallback(
@@ -3551,7 +3662,16 @@ class Pipeline:
 
             # Detect arch from banner (only if not explicitly specified)
             if arch is None:
-                detected = detect_arch_from_banner(str(banner_text))
+                # `detect_configured_arch_from_banner`, not
+                # `detect_arch_from_banner`: the two differ on exactly one
+                # class of banner -- a Debian IA-32 ``-pae``/``-bigmem``
+                # flavour -- where this one returns the `X86_32_PAE` instance
+                # instead of the registry singleton. That instance is what
+                # makes `X86_32Arch.paging_format`'s PAE decline reachable, and
+                # therefore what makes `_publish_arch_caveats` below say so out
+                # loud. Everywhere else the two return the same object, so the
+                # 21 non-PAE corpus rows bind exactly what they bound before.
+                detected = detect_configured_arch_from_banner(str(banner_text))
                 if detected:
                     arch = detected
                     logger.info("Detected arch from banner: %s", arch.name)
@@ -3577,8 +3697,22 @@ class Pipeline:
         # does not narrow the Optional for the type checker, and an assert to
         # buy that back would be a worse trade than one inlined predicate.
         if arch is None and verdict.arch is not None:
-            arch = verdict.arch
-            logger.info("Resolved arch from the evidence cascade: %s", arch.name)
+            resolved = verdict.arch
+            # `configured_arch_for`, not `verdict.arch` alone. The cascade's
+            # claims carry the registry singleton by design -- `ArchClaim.arch`
+            # is compared between rungs by identity -- so the ``CONFIG_X86_PAE``
+            # reading travels beside it in `ArchClaim.pae` and is applied here,
+            # at the one point where an architecture stops being evidence and
+            # starts translating addresses. Without it a PAE i386 image bound
+            # from ``uname -m`` or from its own ``.config`` bound the non-PAE
+            # instance and `_publish_arch_caveats` reported a page-table walk
+            # the run was never going to perform. `resolved` is bound first so
+            # the name logged is the winner's own; both instances answer
+            # ``x86_32``, so the line reads the same either way.
+            arch = configured_arch_for(resolved, pae=verdict.pae)
+            logger.info(
+                "Resolved arch from the evidence cascade: %s", resolved.name
+            )
 
         # Default to x86_64 if nothing detected
         if arch is None:
@@ -3589,6 +3723,9 @@ class Pipeline:
                 "Specify --arch if this is wrong."
             )
 
+        # Last thing in the wave, so it speaks for the architecture the run
+        # actually bound -- whichever of the four sources above supplied it.
+        _publish_arch_caveats(result, arch)
         return arch
 
     @staticmethod
@@ -4513,6 +4650,32 @@ class Pipeline:
             return
         clock.begin("hardware_anchor")
         self._carve_hardware_anchor(dump, arch, result)
+
+    @staticmethod
+    def _publish_kaslr_slide(result: PipelineResult) -> None:
+        """Publish the slide this run holds under `KASLR_SHIFT_KEY`.
+
+        The same two rungs `_established_kaslr_slide` ladders -- the kallsyms
+        de-shift, then an *accepted* vmcoreinfo note's ``KERNELOFFSET`` -- and
+        deliberately not that function itself, because the two questions differ
+        on one value. `_established_kaslr_slide` answers by truthiness, so it
+        reads a measured zero as "this rung did not answer", which is right for
+        a cost gate deciding whether to go looking. Here zero is a *result*: a
+        kernel at its link address is a fact about the image, and reporting it
+        as "no slide known" is the reporting defect this key exists to fix. So
+        the first rung is `measured_kaslr_shift`, which distinguishes them.
+
+        ``setdefault``, so a leg that already established a slide from stronger
+        evidence keeps it. Nothing is published when neither rung measured one,
+        which leaves the run honestly without a slide rather than claiming zero.
+        """
+        slide = measured_kaslr_shift(result.metadata)
+        if slide is None:
+            note = result.vmcoreinfo
+            if note is not None and note.kernel_offset:
+                slide = note.kernel_offset
+        if slide is not None:
+            result.metadata.setdefault(KASLR_SHIFT_KEY, slide)
 
     @staticmethod
     def _established_kaslr_slide(

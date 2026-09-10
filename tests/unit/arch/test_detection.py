@@ -11,8 +11,10 @@ import pytest
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.claims import claim_from_banner
 from pakunoda.arch.detection import (
-    RELEASE_FLAVOUR_ARCHITECTURES,
     _BANNER_RULES,
+    _X86_32_PAE_FLAVOUR_SUFFIXES,
+    DEBIAN_X86_32_FLAVOURS,
+    RELEASE_FLAVOUR_ARCHITECTURES,
     _BannerFacts,
     _BannerRule,
     _first_reading,
@@ -21,6 +23,7 @@ from pakunoda.arch.detection import (
     _is_x86_32_release,
     _mentions_x86_32_token,
     _release_flavour_arch,
+    _release_flavour_pae,
     detect_android_gki,
     detect_arch_from_banner,
     detect_arch_from_dump_header,
@@ -1103,6 +1106,71 @@ class TestTheReleaseFlavourNamesEveryArchitectureAndNotOnlyIA32:
         assert reading.arch is arch
         assert reading.anchored is anchored
         assert reading.rule == rule
+
+
+class TestThePaeFlavourSuffixesArePinned:
+    """`_X86_32_PAE_FLAVOUR_SUFFIXES` stated as a set, not only exercised through it.
+
+    The constant is *derived* -- it is the suffix of every hyphenated entry of
+    `DEBIAN_X86_32_FLAVOURS` -- and until now its membership was checked only
+    indirectly, through `_release_flavour_pae` on a handful of releases. That
+    leaves the derivation itself unpinned: adding ``"686-rt"`` to the flavour
+    table, which is a plausible edit for an unrelated reason, would silently
+    enrol ``rt`` as a PAE suffix and make ``...-686-rt`` publish
+    ``CONFIG_X86_PAE=y``. So the measured content is asserted directly.
+
+    Measured content: exactly ``{"pae", "bigmem"}``, from the two hyphenated
+    flavours ``686-pae``/``486-pae`` and ``686-bigmem``.
+
+    Both members are correct on the merits, and the direction of doubt is
+    settled by consequence rather than by taste. Debian's ``686-bigmem`` is the
+    pre-rename ``686-pae``: the same PAE kernel under the name that described
+    what users wanted it for. And per `_X86_32_PAE_FLAVOUR_SUFFIXES`'s own
+    note, reading a PAE kernel as non-PAE is the dangerous error -- it hands
+    `X86_32Arch.paging_format` a two-level 10/10/12 format with 4-byte
+    descriptors for a 2/9/9/12 table of 8-byte ones -- whereas reading non-PAE
+    as PAE merely publishes a caveat. An uncertain suffix therefore belongs
+    *in* this set, which is why the set is the safe side to over-populate and
+    the unsafe side to trim.
+    """
+
+    def test_the_measured_membership(self) -> None:
+        """Exactly the two suffixes, spelled out."""
+        assert sorted(_X86_32_PAE_FLAVOUR_SUFFIXES) == ["bigmem", "pae"]
+
+    def test_it_stays_derived_from_the_flavour_table(self) -> None:
+        """Every member is some flavour's suffix, and every suffix is a member.
+
+        The equality above pins the content; this pins that the content is a
+        *consequence* of `DEBIAN_X86_32_FLAVOURS` rather than a second list
+        that happens to agree with it today.
+        """
+        suffixes = {
+            flavour.split("-", 1)[1] for flavour in DEBIAN_X86_32_FLAVOURS if "-" in flavour
+        }
+        assert suffixes == set(_X86_32_PAE_FLAVOUR_SUFFIXES)
+
+    @pytest.mark.parametrize(
+        ("release", "expected"),
+        [
+            ("4.19.0-12-686-pae", True),
+            ("3.2.0-4-686-bigmem", True),
+            ("2.6.26-2-686", False),
+            ("2.6.18-6-386", False),
+            ("5.10.0-armmp-lpae", None),
+        ],
+        ids=["pae", "bigmem", "plain-686", "plain-386", "arm-lpae"],
+    )
+    def test_the_reading_each_member_produces(
+        self, release: str, expected: bool | None
+    ) -> None:
+        """The consequence of membership, so the set is pinned at both ends.
+
+        ``5.10.0-armmp-lpae`` is the negative that matters: it ends in a
+        component *containing* ``pae`` and is an ARM kernel, so it must answer
+        None -- not-stated -- rather than being scanned for a loose token.
+        """
+        assert _release_flavour_pae(release) is expected
 
 
 class TestExcludingTheAbiComponentLeavesAGenuine686Flavour:

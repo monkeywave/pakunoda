@@ -30,12 +30,19 @@ Three ``bug_entry`` shapes are handled, selected by two kernel config options:
   ``CONFIG_DEBUG_BUGVERBOSE``; the x86-64 and modern arm64 default): 12 bytes,
   two PREL32 displacements then ``line`` and ``flags``. The primary target, and
   fully delta-free.
-- ``abs_verbose`` (``CONFIG_GENERIC_BUG_RELATIVE_POINTERS=n``): 24 bytes, two
-  absolute virtual-address pointers then ``line`` and ``flags``. The pointers
-  are canonical kernel VAs, so the table can be *located* with no delta -- but
-  the file string sits at an absolute VA that can only be *read* with a
-  virtual-to-physical delta, so with none supplied this carve reports the
-  table's existence and declines rather than guess.
+- ``abs_verbose`` (``CONFIG_GENERIC_BUG_RELATIVE_POINTERS=n``, which on x86 is
+  every 32-bit build, the relative pointers being selected only under
+  ``X86_64``): two absolute virtual-address pointers then ``line`` and
+  ``flags`` -- 24 bytes on LP64 and 12 on ILP32, the only layout here whose
+  shape moves with the pointer width, since a PREL32 displacement is a
+  ``signed int`` on every machine. The pointers are canonical kernel VAs, so
+  the table can be *located* with no delta -- but the file string sits at an
+  absolute VA that can only be *read* with a virtual-to-physical delta, so
+  with none supplied this carve reports the table's existence and declines
+  rather than guess. That deferral is also why this layout, alone of the
+  three, keeps every candidate run it locates instead of only the longest: its
+  per-entry gates are all structural, so the question of which run is real
+  cannot be settled until the delta arrives.
 - ``rel_nonverbose`` (``CONFIG_DEBUG_BUGVERBOSE=n``): 8 bytes, one PREL32
   displacement then ``flags`` -- the ``file`` and ``line`` fields are absent
   entirely. There is nothing to fingerprint, so this carve records that a table
@@ -107,13 +114,20 @@ LAYOUT_REL_VERBOSE = "rel_verbose"
 LAYOUT_ABS_VERBOSE = "abs_verbose"
 LAYOUT_REL_NONVERBOSE = "rel_nonverbose"
 
-#: Entry sizes in bytes, one per layout. The verbose relative entry is two s32
-#: displacements plus two u16 fields; the absolute entry is two 64-bit pointers
-#: plus two u16 fields padded to a pointer boundary; the non-verbose relative
-#: entry is one s32 displacement plus one u16, padded to 8.
+#: Entry sizes in bytes for the two *relative* layouts, which are the same on
+#: every architecture. A PREL32 displacement is a ``signed int`` by definition
+#: -- the "32" in the name is the field width, not the machine's -- so neither
+#: of these moves with the pointer size, and neither is parameterised. The
+#: verbose relative entry is two s32 displacements plus two u16 fields; the
+#: non-verbose relative entry is one s32 displacement plus one u16, padded to 8.
 _REL_VERBOSE_SIZE = 12
-_ABS_VERBOSE_SIZE = 24
 _REL_NONVERBOSE_SIZE = 8
+
+#: The LP64 absolute-layout entry size, kept under the name callers know it by.
+#: Unlike the two above, this one *is* width-dependent -- it is two pointers
+#: plus two u16 fields padded to a pointer boundary -- so it is one row of
+#: `_ABS_VERBOSE_LAYOUTS` rather than a constant the code reads directly.
+_ABS_VERBOSE_SIZE = 24
 
 #: Candidate entry starts are stepped by this. A ``bug_entry`` begins with a
 #: 4-byte-aligned field on every layout, so 4 is the tightest safe stride.
@@ -228,6 +242,50 @@ class _AbsSeed:
     line: int
 
 
+@dataclass(frozen=True)
+class _AbsLayout:
+    """Field offsets and stride of one absolute-layout ``bug_entry``.
+
+    ``struct bug_entry`` with ``CONFIG_GENERIC_BUG_RELATIVE_POINTERS=n`` is
+    ``unsigned long bug_addr; const char *file; unsigned short line;
+    unsigned short flags;`` -- two pointers then two u16 fields, the whole
+    padded up to the pointer alignment its leading member imposes. Every
+    offset but ``bug_addr``'s therefore moves with the pointer width, and so
+    does the stride the sweep steps by.
+    """
+
+    entry_size: int
+    file_off: int
+    line_off: int
+    flags_off: int
+
+
+#: Absolute-layout shapes, keyed on pointer size in bytes.
+#:
+#: The LP64 row is the shape this module has always read. The ILP32 row is
+#: what the same four members occupy on i386: ``file`` at 4, ``line`` at 8,
+#: ``flags`` at 10, and a 12-byte entry with no tail padding to add, because
+#: 12 is already a multiple of the 4-byte alignment.
+#:
+#: An architecture with no row here does not get a guessed one. That mattered
+#: before this table existed: the offsets were written as literals against an
+#: 8-byte pointer while the *unpackers* were already parameterised, so on
+#: i386 the field named ``file_va`` read four bytes at ``off + 8`` -- the
+#: ``line``/``flags`` pair of the entry itself, not a pointer to anything --
+#: and the sweep stepped 24 bytes across a 12-byte grid. The two errors
+#: compounded into a phase-shifted, role-swapped read of the real table that
+#: still produced a long, plausible-looking run: on
+#: ``victoria-v8.memdump.img`` the genuine 1095-entry table was reported as
+#: 547 entries (``floor(13140 / 24)``) starting four bytes past its true
+#: start, of which zero resolved to a source path.
+_ABS_VERBOSE_LAYOUTS: Mapping[int, _AbsLayout] = MappingProxyType({
+    8: _AbsLayout(
+        entry_size=_ABS_VERBOSE_SIZE, file_off=8, line_off=16, flags_off=18
+    ),
+    4: _AbsLayout(entry_size=12, file_off=4, line_off=8, flags_off=10),
+})
+
+
 def carve_bug_table(
     dump: MemoryDump,
     arch: ArchDefinition,
@@ -297,7 +355,8 @@ def carve_bug_table(
 
     absolute = _locate_absolute_verbose(dump, arch, image_window)
     if absolute is not None:
-        result = _resolve_absolute(dump, arch, absolute, va_pa_delta)
+        abs_layout, abs_runs = absolute
+        result = _resolve_absolute(dump, arch, abs_layout, abs_runs, va_pa_delta)
         if result is not None:
             return result
 
@@ -320,30 +379,49 @@ def carve_bug_table(
 def _resolve_absolute(
     dump: MemoryDump,
     arch: ArchDefinition,
-    seeds: list[_AbsSeed],
+    layout: _AbsLayout,
+    runs: list[list[_AbsSeed]],
     delta: int | None,
 ) -> tuple[BugTableFacts | None, str | None] | None:
     """Turn a located absolute table into facts, or a no-delta refusal, or None.
 
-    None means the located run did not read back as source paths even with the
-    delta -- a wrong delta or a coincidental run -- so the caller falls through
-    to the remaining layouts rather than reporting a false table.
+    *runs* is every candidate the location step found, ordered longest first.
+    Each is offered to `_read_absolute_verbose` until one reads back as source
+    paths, so the accepted table is the one whose ``__FILE__`` pointers resolve
+    and not merely the one with the most rows. A long run of coincidences no
+    longer shadows the real table.
+
+    None means *no* candidate read back as source paths even with the delta --
+    a wrong delta, or nothing but coincidental runs -- so the caller falls
+    through to the remaining layouts rather than reporting a false table.
     """
     if delta is None:
         logger.debug(
-            "__bug_table (absolute layout) located: %d entries, no delta to read",
-            len(seeds),
+            "__bug_table (absolute layout) located: %d candidate run(s), "
+            "longest %d entries, no delta to read",
+            len(runs), len(runs[0]),
         )
-        return None, BUG_TABLE_NO_DELTA_WARNING.format(len(seeds))
-    entries = _read_absolute_verbose(dump, arch, seeds, delta)
-    if entries is None:
-        return None
-    facts = _build_facts(entries, LAYOUT_ABS_VERBOSE, delta)
-    logger.debug(
-        "__bug_table carve: %d abs_verbose entries, %d files, table phys %#x",
-        facts.entry_count, len(facts.fingerprint), facts.table_start,
-    )
-    return facts, None
+        # The longest candidate's size is reported because with no delta there
+        # is no way to tell the candidates apart: the only gate that could is
+        # the one this refusal exists to say cannot run.
+        return None, BUG_TABLE_NO_DELTA_WARNING.format(len(runs[0]))
+    # One memo for every candidate, not one per candidate: the runs overlap in
+    # the string pool they aim at, so a path already probed for a rejected run
+    # is answered from the memo when the next run points at it again.
+    paths: dict[int, str | None] = {}
+    for rank, seeds in enumerate(runs):
+        entries = _read_absolute_verbose(dump, arch, seeds, delta, layout, paths)
+        if entries is None:
+            continue
+        facts = _build_facts(entries, LAYOUT_ABS_VERBOSE, delta)
+        logger.debug(
+            "__bug_table carve: %d abs_verbose entries, %d files, table phys "
+            "%#x (candidate %d of %d, %d located rows)",
+            facts.entry_count, len(facts.fingerprint), facts.table_start,
+            rank + 1, len(runs), len(seeds),
+        )
+        return facts, None
+    return None
 
 
 # ── relative verbose layout (primary, delta-free) ────────────────────────────
@@ -405,19 +483,55 @@ def _decode_relative_verbose(
 # ── absolute verbose layout (located delta-free, read with a delta) ───────────
 
 
+def _abs_verbose_layout(arch: ArchDefinition) -> _AbsLayout | None:
+    """The `_AbsLayout` for *arch*'s pointer width, or None when unknown.
+
+    None is a refusal to guess, not a lookup miss to paper over: the field
+    offsets follow from member order and the padding the leading pointer's
+    alignment forces, so reading them at another width's offsets decodes
+    fields that are not the fields named.
+    """
+    return _ABS_VERBOSE_LAYOUTS.get(arch.pointer_size)
+
+
 def _locate_absolute_verbose(
     dump: MemoryDump, arch: ArchDefinition, image_window: tuple[int, int] | None
-) -> list[_AbsSeed] | None:
-    """Longest run of absolute-layout entries whose pointers are kernel VAs.
+) -> tuple[_AbsLayout, list[list[_AbsSeed]]] | None:
+    """The shape looked for and every candidate run found, longest first.
+
+    Returns None when there is nothing to report. The layout travels back with
+    the runs because the reader needs the same shape the sweep used, and
+    re-deriving it there would be a second chance to disagree.
 
     Declines outright on a None *image_window*. ``bug_addr`` is the first thing
     every entry is tested on, so an architecture that cannot place its image
     would reject every candidate anyway; refusing here spares a sweep of the
-    whole dump on the way to the same answer.
+    whole dump on the way to the same answer. It declines the same way on a
+    pointer width with no known entry shape.
+
+    Every run of at least ``_MIN_RUN`` is returned, not just the longest one.
+    This is the difference between choosing a table because it is long and
+    choosing it because it is right, and it is load bearing: the gates
+    available here are all delta-free and structural -- a ``bug_addr`` in the
+    image window, a canonical ``file`` pointer, a small ``line`` and ``flags``
+    -- and none of them can see whether the ``file`` pointer resolves to a
+    string. Only `_read_absolute_verbose` can, and it needs the delta this
+    step does not have. Returning one run made length the arbiter of a
+    question length cannot answer, and a longer wrong run silently evicted a
+    shorter right one before any content was ever read. The caller tries these
+    in order and lets the first that reads back as source paths win, so length
+    now only decides what is *attempted* first.
     """
     if image_window is None:
         return None
-    u64 = Struct(arch.pointer_format)
+    layout = _abs_verbose_layout(arch)
+    if layout is None:
+        logger.debug(
+            "__bug_table absolute layout skipped: no bug_entry shape known "
+            "for a %d-byte-pointer architecture", arch.pointer_size,
+        )
+        return None
+    ptr = Struct(arch.pointer_format)
     u16 = Struct(arch.struct_format("H"))
     image_lo, image_hi = image_window
     # The absolute entry leads with a pointer, so the struct's alignment is the
@@ -425,32 +539,67 @@ def _locate_absolute_verbose(
     # by 4 like the s32-led relative layouts would decode a misaligned phantom
     # between every real entry and admit coincidental runs.
     seeds = _collect(
-        dump, _ABS_VERBOSE_SIZE,
+        dump, layout.entry_size,
         lambda phys, chunk, off: _decode_absolute_verbose(
-            arch, phys, chunk, off, u64, u16, image_lo, image_hi
+            arch, phys, chunk, off, ptr, u16, image_lo, image_hi, layout
         ),
         step=arch.pointer_size,
     )
-    return _longest_run(seeds, _abs_phys_of, _ABS_VERBOSE_SIZE, _MIN_RUN)
+    runs = _all_runs(seeds, _abs_phys_of, layout.entry_size, _MIN_RUN)
+    return (layout, runs) if runs else None
 
 
 def _read_absolute_verbose(
-    dump: MemoryDump, arch: ArchDefinition, seeds: list[_AbsSeed], delta: int
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    seeds: list[_AbsSeed],
+    delta: int,
+    layout: _AbsLayout,
+    paths: dict[int, str | None],
 ) -> list[_Entry] | None:
     """Read each located entry's ``__FILE__`` via *delta*; keep the longest run.
 
     Only entries whose file pointer reads back as a source path survive, so a
     wrong delta -- which turns every pointer into an unreadable offset -- yields
     no run and the carve declines rather than publish a false fingerprint.
+    This is the only content-aware gate the absolute layout has, which is why
+    the caller feeds it every located candidate rather than only the longest.
+
+    *paths* memoises `_read_source_path` across every candidate the caller
+    offers. Each ``BUG()``/``WARN()`` in one ``.c`` file names the same
+    ``__FILE__`` string, so a table of a thousand entries aims at a few dozen
+    addresses and the unmemoised ladder -- a segment lookup, two dump reads, a
+    decode and the character tests -- re-ran per entry.
+
+    *seeds* is one run as `_all_runs` builds them: ascending and spaced exactly
+    ``layout.entry_size`` apart. That is what lets the loop count contiguous
+    survivors as it goes and stop once the remaining seeds cannot carry any
+    chain to ``_MIN_RUN``, which is what `_longest_run` below demands anyway.
+    Reading on could only lengthen a chain that is already too short to matter.
     """
     entries: list[_Entry] = []
-    for seed in seeds:
+    chain = 0
+    best_chain = 0
+    for index, seed in enumerate(seeds):
         insn_phys = arch.mask_pointer(seed.bug_addr) - delta
         file_phys = arch.mask_pointer(seed.file_va) - delta
-        path = _read_source_path(dump, file_phys)
-        if path is not None:
+        if file_phys in paths:
+            path = paths[file_phys]
+        else:
+            path = _read_source_path(dump, file_phys)
+            paths[file_phys] = path
+        if path is None:
+            chain = 0
+        else:
+            contiguous = bool(entries) and (
+                entries[-1].entry_phys + layout.entry_size == seed.entry_phys
+            )
+            chain = chain + 1 if contiguous else 1
+            best_chain = max(best_chain, chain)
             entries.append(_Entry(seed.entry_phys, insn_phys, file_phys, seed.line, path))
-    return _longest_run(entries, _entry_phys_of, _ABS_VERBOSE_SIZE, _MIN_RUN)
+        if max(best_chain, chain + (len(seeds) - 1 - index)) < _MIN_RUN:
+            return None
+    return _longest_run(entries, _entry_phys_of, layout.entry_size, _MIN_RUN)
 
 
 def _decode_absolute_verbose(
@@ -458,10 +607,11 @@ def _decode_absolute_verbose(
     entry_phys: int,
     chunk: bytes,
     off: int,
-    u64: Struct,
+    ptr: Struct,
     u16: Struct,
     image_lo: int,
     image_hi: int,
+    layout: _AbsLayout,
 ) -> _AbsSeed | None:
     """Decode and validate one absolute-layout entry from its VA ranges alone.
 
@@ -471,15 +621,21 @@ def _decode_absolute_verbose(
     reads; it is not on a sweep visiting every aligned offset of the dump, where
     re-deriving it costs 1.63 us per offset on arm64 against 0.14 us for the
     comparison below.
+
+    *layout* supplies the three offsets past ``bug_addr``. They used to be
+    written here as the literals 8, 16 and 18 while *ptr* was already derived
+    from ``arch.pointer_format``, so on a 4-byte-pointer dump this function
+    read a 4-byte "pointer" from the middle of the entry and called it
+    ``file_va``.
     """
-    bug_addr = int(u64.unpack_from(chunk, off)[0])
-    file_va = int(u64.unpack_from(chunk, off + 8)[0])
+    bug_addr = int(ptr.unpack_from(chunk, off)[0])
+    file_va = int(ptr.unpack_from(chunk, off + layout.file_off)[0])
     if not image_lo <= arch.mask_pointer(bug_addr) <= image_hi:
         return None
     if not arch.is_kernel_va(file_va):
         return None
-    line = int(u16.unpack_from(chunk, off + 16)[0])
-    flags = int(u16.unpack_from(chunk, off + 18)[0])
+    line = int(u16.unpack_from(chunk, off + layout.line_off)[0])
+    flags = int(u16.unpack_from(chunk, off + layout.flags_off)[0])
     if not (1 <= line <= _MAX_LINE) or flags > _MAX_FLAGS:
         return None
     return _AbsSeed(entry_phys, bug_addr, file_va, line)
@@ -541,25 +697,30 @@ def _decode_relative_nonverbose(
 _T = TypeVar("_T")
 
 
-def _longest_run(
+def _all_runs(
     items: Sequence[_T],
     phys_of: Callable[[_T], int],
     entry_size: int,
     min_run: int,
-) -> list[_T] | None:
-    """Longest chain of items spaced exactly *entry_size* apart, or None.
+) -> list[list[_T]]:
+    """Every maximal chain of items spaced exactly *entry_size* apart.
 
     Items are keyed by their physical entry offset; a run is a maximal sequence
     ``p, p + entry_size, p + 2*entry_size, ...`` all present. Processing keys in
     ascending order and marking each walked key visited yields every maximal run
-    once. The longest run of at least *min_run* wins; a shorter best is refused.
-    This mirrors the run-length acceptance in ``ksymtab._sweep``/``_count_run``,
-    re-implemented here rather than imported across the module boundary.
+    once. Runs shorter than *min_run* are dropped, and what remains is ordered
+    longest first, ties broken by ascending start offset so the result is
+    deterministic.
+
+    Returning all of them, rather than only the best, is what lets a caller
+    that *can* validate content choose on content while still trying the most
+    promising candidate first. `_longest_run` is the degenerate case for the
+    callers that have no such check to apply.
     """
     by_phys: dict[int, _T] = {}
     for item in items:
         by_phys.setdefault(phys_of(item), item)
-    best: list[_T] = []
+    runs: list[list[_T]] = []
     visited: set[int] = set()
     for start in sorted(by_phys):
         if start in visited:
@@ -570,9 +731,59 @@ def _longest_run(
             visited.add(p)
             run.append(by_phys[p])
             p += entry_size
-        if len(run) > len(best):
-            best = run
-    return best if len(best) >= min_run else None
+        if len(run) >= min_run:
+            runs.append(run)
+    runs.sort(key=lambda run: (-len(run), phys_of(run[0])))
+    return runs
+
+
+def _longest_run(
+    items: Sequence[_T],
+    phys_of: Callable[[_T], int],
+    entry_size: int,
+    min_run: int,
+) -> list[_T] | None:
+    """Longest chain of items spaced exactly *entry_size* apart, or None.
+
+    The longest run of at least *min_run* wins, ties going to the lowest start
+    offset; a shorter best is refused. This mirrors the run-length acceptance
+    in ``ksymtab._sweep``/``_count_run``, re-implemented here rather than
+    imported across the module boundary.
+
+    Length is a sound arbiter only where the caller has no content check to
+    apply -- the two relative layouts validate each entry as they decode it,
+    so a surviving run is already known to be right. Where a content check
+    exists but cannot run until later, `_all_runs` keeps the alternatives
+    alive instead.
+
+    This is `_all_runs` with everything but the winner thrown away as it goes:
+    the same ascending walk over run heads, but only the head and length of the
+    best run are retained and only that run is materialised. Ascending starts
+    plus a strict ``>`` on length reproduce `_all_runs`'s
+    ``(-len(run), phys_of(run[0]))`` ordering exactly -- the first run seen at
+    the winning length is the one with the lowest start -- without building a
+    list per candidate or sorting them.
+    """
+    by_phys: dict[int, _T] = {}
+    for item in items:
+        by_phys.setdefault(phys_of(item), item)
+    best_start: int | None = None
+    best_len = 0
+    visited: set[int] = set()
+    for start in sorted(by_phys):
+        if start in visited:
+            continue
+        length = 0
+        p = start
+        while p in by_phys:
+            visited.add(p)
+            length += 1
+            p += entry_size
+        if length >= min_run and length > best_len:
+            best_start, best_len = start, length
+    if best_start is None:
+        return None
+    return [by_phys[best_start + i * entry_size] for i in range(best_len)]
 
 
 def _collect(

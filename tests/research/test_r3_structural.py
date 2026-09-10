@@ -18,7 +18,7 @@ from typing import Any, Generator
 
 import pytest
 
-from pakunoda.arch.registry import get_arch
+from pakunoda.arch.registry import canonical_arch_name, get_arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.research.base import ResearchContext, ResearchResult
@@ -73,10 +73,10 @@ def _smallest_dump(
     because the filter is about dump *format*, not about that one file.
     """
     candidates = descriptors
-    if arch_filter == "x86_64":
-        candidates = [d for d in descriptors if d.is_x86_64]
-    elif arch_filter in ("aarch64", "arm64"):
-        candidates = [d for d in descriptors if d.is_arm64]
+    if arch_filter is not None:
+        wanted = canonical_arch_name(arch_filter)
+        assert wanted is not None, f"Unknown architecture filter: {arch_filter}"
+        candidates = [d for d in descriptors if d.canonical_architecture == wanted]
     if exclude_raw:
         candidates = [d for d in candidates if d.dump_format != "raw"]
     if not candidates:

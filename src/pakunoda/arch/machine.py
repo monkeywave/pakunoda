@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from pakunoda.arch.detection import X86_32_ARCH_TOKENS
+from pakunoda.arch.detection import X86_32_ARCH_TOKENS, configured_arch_for
 from pakunoda.arch.evidence import ArchSupport
 from pakunoda.arch.registry import ARM32, ARM32BE, X86_32, get_arch
 
@@ -93,20 +93,57 @@ class MachineReading:
     pointer_size: int | None = None
     #: Why something is unstated, for the operator. None when nothing is.
     note: str | None = None
+    #: Whether this build sets ``CONFIG_X86_PAE``, or None where nothing said.
+    #:
+    #: **No ``uname -m`` token can state it**, which is why this is the one
+    #: field here that is never read out of *machine*: ``i686`` is the CPU
+    #: family, and Debian's ``-pae`` suffix lives in the release rather than in
+    #: ``UTS_MACHINE``. So this rung holds the fact only when a caller that
+    #: learned it elsewhere passes it to `read_machine` -- the banner flavour or,
+    #: better, ``CONFIG_X86_PAE`` itself.
+    #:
+    #: Carried anyway rather than left unrepresentable, because this rung is
+    #: DECISIVE and therefore *wins*: on a PAE i386 image whose banner is
+    #: unreadable, whatever this reading binds is what translates addresses, and
+    #: a reading with nowhere to put the fact could only bind the non-PAE
+    #: instance and publish no caveat. Where no caller supplies it,
+    #: `evidence.ArchVerdict.pae` still carries a weaker rung's reading across
+    #: to the bound instance, so silence here is not the end of the chain.
+    pae: bool | None = None
 
     @property
     def resolved(self) -> bool:
         return self.arch is not None
 
+    @property
+    def configured_arch(self) -> ArchDefinition | None:
+        """`arch`, carrying the config facts this reading was given.
 
-def _reading(machine: str, arch: ArchDefinition) -> MachineReading:
-    """A resolved reading, taking order and width from the architecture."""
+        `arch` stays whatever the token named, so the identity comparisons
+        against `arch.registry`'s singletons that this module's callers make
+        keep working; this is where a caller that is about to *bind* an
+        architecture and translate with it looks. Identical to `arch` -- the
+        same object -- wherever no PAE reading was supplied and on every
+        architecture but IA-32. See `detection.configured_arch_for`.
+        """
+        return configured_arch_for(self.arch, pae=self.pae)
+
+
+def _reading(
+    machine: str, arch: ArchDefinition, *, pae: bool | None = None
+) -> MachineReading:
+    """A resolved reading, taking order and width from the architecture.
+
+    *pae* is passed straight through: it is the one fact here the token cannot
+    supply, so it is the caller's to state and this function's only to carry.
+    """
     return MachineReading(
         machine=machine,
         arch=arch,
         support=ArchSupport.for_arch(arch),
         endianness=arch.endianness,
         pointer_size=arch.pointer_size,
+        pae=pae,
     )
 
 
@@ -132,11 +169,22 @@ def _read_mips(machine: str, pointer_size: int) -> MachineReading:
     )
 
 
-def read_machine(machine: str) -> MachineReading:
+def read_machine(machine: str, *, pae: bool | None = None) -> MachineReading:
     """Interpret one ``uname -m`` token.
 
     Never raises and never guesses: an unrecognised token yields an UNKNOWN
     reading rather than a default architecture.
+
+    *pae* is the one thing this function is *told* rather than reads, and
+    `MachineReading.pae` says why: ``UTS_MACHINE`` carries the CPU family and
+    never ``CONFIG_X86_PAE``, so an IA-32 token alone cannot decide between the
+    two `arch.x86_32.X86_32Arch` configurations. A caller that has read the
+    option -- `kernel_config.read_kernel_config` sees it directly -- or the
+    Debian flavour states it here; every other caller leaves it None and gets
+    exactly the reading this rung gave before. It is accepted on every token
+    rather than only IA-32 ones because the gate belongs where the mapping is,
+    in `detection.configured_arch_for`, and not in a second architecture test
+    here.
 
     MIPS and ARM are matched before the registry deliberately. The registry is
     a name table and cannot express either "this token names two architectures"
@@ -158,9 +206,9 @@ def read_machine(machine: str) -> MachineReading:
     if (arm := _ARM_MACHINE_RE.match(token)) is not None:
         return _reading(token, ARM32BE if arm.group(2) == "b" else ARM32)
     if token in X86_32_ARCH_TOKENS:
-        return _reading(token, X86_32)
+        return _reading(token, X86_32, pae=pae)
     if (arch := get_arch(token)) is not None:
-        return _reading(token, arch)
+        return _reading(token, arch, pae=pae)
     if token in KNOWN_UNMODELLED_MACHINES:
         return MachineReading(
             machine=token,

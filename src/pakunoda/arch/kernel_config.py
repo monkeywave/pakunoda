@@ -91,6 +91,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import Endianness
+from pakunoda.arch.detection import configured_arch_for
 from pakunoda.arch.evidence import ArchSupport
 from pakunoda.arch.registry import (
     AARCH64,
@@ -170,6 +171,29 @@ _UML = "CONFIG_UML"
 #: The 32-bit arm of the width choice, spelled positively. MIPS emits it where
 #: x86 emits only the negative form of ``CONFIG_64BIT``.
 _32BIT = "CONFIG_32BIT"
+
+#: ``CONFIG_X86_PAE``, and this rung is the **strongest witness to it there is**.
+#:
+#: Every other route to the fact is an inference from a name: the Debian
+#: flavour token ``-686-pae`` in a banner release, which only Debian and its
+#: derivatives spell and which `detection._release_flavour_pae` reads at
+#: MODERATE at best, or ``uname -m``, which cannot carry it at all. This module
+#: reads the option the kernel was *built* with. That is why the fact is read
+#: here rather than worked around: PAE is the one configuration on x86-32 that
+#: changes the shape of the answer instead of a constant inside it --
+#: `arch.x86_32.X86_32Arch.paging_format` declines outright, because PAE needs
+#: 2/9/9 index bits and ``12 + 3n = 32`` has no integer solution -- so a build
+#: that sets it must bind the instance that says so.
+#:
+#: Three-state like `_BIG_ENDIAN`, and for once the third state is unambiguous:
+#: ``arch/x86/Kconfig`` guards it with ``depends on X86_32``, so on x86_64 and
+#: on every non-x86 family the symbol is *invisible* and omitted, never written
+#: as the ``# ... is not set`` comment. Absence therefore means "this build
+#: could not select PAE" wherever the family is not IA-32, and "the blob was
+#: parsed without its unset comments" where it is; neither supports a positive
+#: reading, and both are answered as non-PAE by `configured_arch_for`, whose
+#: assumption is gated by `core.pagetable.PageTableWalker.self_test`.
+_PAE = "CONFIG_X86_PAE"
 
 #: Keys that settle the family *and* the width by themselves, tested before the
 #: family keys below. x86 has both: ``CONFIG_X86`` is set on 32- and 64-bit
@@ -263,7 +287,7 @@ _UNMODELLED: Mapping[tuple[str, int, Endianness], str] = MappingProxyType({
 #: this subset out of a config holding several thousand options, without the
 #: key list drifting between the two modules.
 ARCH_CONFIG_KEYS: frozenset[str] = frozenset(
-    {_64BIT, _32BIT, _BIG_ENDIAN, _LITTLE_ENDIAN, _UML}
+    {_64BIT, _32BIT, _BIG_ENDIAN, _LITTLE_ENDIAN, _PAE, _UML}
     | {family.key for family in _FAMILIES}
     | set(_DIRECT_KEYS)
 )
@@ -293,10 +317,28 @@ class KernelConfigReading:
     evidence: tuple[str, ...] = ()
     #: Why something is unstated, for the operator. None when nothing is.
     note: str | None = None
+    #: What this build said about ``CONFIG_X86_PAE`` -- see `_PAE` for why this
+    #: rung is the strongest witness to it, and `_read_pae` for the three
+    #: states. Set only on a resolved reading: a refusal binds no architecture,
+    #: so there is nothing for the fact to configure.
+    pae: bool | None = None
 
     @property
     def resolved(self) -> bool:
         return self.arch is not None
+
+    @property
+    def configured_arch(self) -> ArchDefinition | None:
+        """`arch`, carrying the config facts this ``.config`` stated.
+
+        `arch` stays the `arch.registry` singleton the family tables named, so
+        identity comparisons against them keep working; this is where a caller
+        about to *bind* an architecture and translate with it looks. Identical
+        to `arch` -- the same object -- on every architecture but IA-32 and on
+        every IA-32 build that does not set PAE. See
+        `detection.configured_arch_for`.
+        """
+        return configured_arch_for(self.arch, pae=self.pae)
 
 
 def parse_config_options(text: str) -> dict[str, str]:
@@ -496,6 +538,28 @@ def _endianness(options: Mapping[str, str], family: _Family) -> Endianness | Non
     return None
 
 
+def _read_pae(options: Mapping[str, str]) -> bool | None:
+    """Whether this build sets ``CONFIG_X86_PAE``, or None where nothing said.
+
+    The same three-state read `_endianness` performs on its own symbols, and
+    absence is again never read as a positive answer -- see `_PAE`.
+
+    Deliberately **not** gated on the family. The option is meaningful on
+    exactly one architecture, and the test for that lives once, in
+    `detection.configured_arch_for`, which answers with the PAE instance only
+    for an `arch.x86_32.X86_32Arch`. Repeating the test here would put a second
+    architecture conditional in a module whose whole shape is tables rather than
+    branches, and the two could then disagree. What this function owes is the
+    reading; what the option *means* is the mapping's business.
+    """
+    stated = options.get(_PAE)
+    if stated == "y":
+        return True
+    if stated == NOT_SET:
+        return False
+    return None
+
+
 def read_kernel_config(options: Mapping[str, str]) -> KernelConfigReading:
     """Interpret one parsed ``.config``.
 
@@ -583,6 +647,10 @@ def read_kernel_config(options: Mapping[str, str]) -> KernelConfigReading:
             pointer_size=size,
             family=family.name,
             evidence=evidence,
+            # The one config fact that changes the shape of the answer rather
+            # than a constant inside it, and the one this rung sees directly
+            # where every other rung can only infer it from a name.
+            pae=_read_pae(options),
         )
 
     # Subscripted rather than `.get`, because there is nothing left for a

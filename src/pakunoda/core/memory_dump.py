@@ -20,6 +20,11 @@ from typing import TYPE_CHECKING, ClassVar, Protocol
 if TYPE_CHECKING:
     from typing_extensions import Self
 
+    # Annotation-only: `read_pointer_bits` takes one, and importing it at
+    # runtime would make this module's import of `arch.base` wider than the
+    # two names it actually calls into.
+    from pakunoda.arch.base import ArchDefinition
+
 from pakunoda.arch.base import Endianness, ScanRegion
 from pakunoda.core.constants import LIME_HEADER_SIZE, LIME_MAGIC
 from pakunoda.errors import MemoryMapError, OutOfBoundsError
@@ -831,3 +836,23 @@ class MemoryDump:
                 "range or file boundary", phys_offset, size, actual_size,
             )
         return bytes(mm[file_off : file_off + actual_size])
+
+
+def read_pointer_bits(dump: MemoryDump, arch: ArchDefinition, phys: int) -> int:
+    """One pointer's stored bits at *phys*, sized and byte-ordered by *arch*.
+
+    **Unmasked**, and that is the whole reason this is a named helper rather
+    than four lines written wherever it is wanted.
+    `ArchDefinition.mask_pointer` re-applies the kernel sign extension, so a
+    stored zero comes back as a plausible-looking kernel VA -- on AArch64,
+    ``0xff00000000000000``. Every caller here compares what it read against an
+    address it computed itself, or against NULL, so the raw bits are what must
+    match. A caller that wants a dereference target masks the result.
+
+    Raises whatever `MemoryDump.read_u32`/`read_u64` raise; deciding that an
+    unreadable pointer is a refusal rather than an error is the caller's, and
+    the two callers make that call differently.
+    """
+    if arch.pointer_size == 4:
+        return dump.read_u32(phys, arch.endianness)
+    return dump.read_u64(phys, arch.endianness)

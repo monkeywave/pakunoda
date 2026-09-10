@@ -266,6 +266,7 @@ tools/
 *.lock
 .lock
 paper/
+*.dwarf
 !README_ARTIFACT.md
 
 .DS_Store

@@ -191,6 +191,22 @@ class ArchClaim:
     #: rather than a normalised score. See the module docstring.
     evidence: tuple[str, ...] = ()
     abstention: str | None = None
+    #: What this rung read about ``CONFIG_X86_PAE``, or None where it said
+    #: nothing. The one build option that selects between two `ArchDefinition`
+    #: instances rather than changing a constant inside one, which is why it
+    #: travels with the claim instead of being re-derived downstream: three of
+    #: the four rungs that bind an architecture cannot see it at all, and the
+    #: strongest witness to it -- the kernel's own ``.config`` -- is not always
+    #: the rung that wins.
+    #:
+    #: **Not an ABI field, and deliberately not a `_contradicts` key.** A rung
+    #: silent on PAE is silent because ``uname -m`` and an ELF header have
+    #: nowhere to put it, which is an availability difference and not a
+    #: disagreement; treating None as dissent would manufacture a conflict on
+    #: every PAE image the moment a second rung spoke. `ArchVerdict.pae` ranks
+    #: the rungs that *did* read it by `ClaimStrength`, exactly as the byte
+    #: order and pointer width are ranked.
+    pae: bool | None = None
 
     @property
     def speaks(self) -> bool:
@@ -309,6 +325,34 @@ class ArchVerdict:
             return self.arch.pointer_size
         return _strongest_pinned(self.speaking, lambda c: c.pointer_size)
 
+    @property
+    def pae(self) -> bool | None:
+        """``CONFIG_X86_PAE`` as the strongest rungs to read it agreed, or None.
+
+        Read off the *claims* and never off `arch`, which is the opposite of
+        `endianness` and `pointer_size` and is not an inconsistency: those two
+        are consequences of the architecture that won, while this one is a fact
+        about the build that the winning rung may have had no way to see. The
+        utsname rung is DECISIVE and reads a field that cannot carry PAE, so on
+        a PAE i386 image it wins the architecture while the config rung -- one
+        strength below it -- is the only rung that knows which of the two
+        `arch.x86_32.X86_32Arch` instances answers for it. Deriving this from
+        the winner alone would discard exactly that reading.
+
+        Ranked by `ClaimStrength` like every other cross-rung question here, so
+        a STRONG ``CONFIG_X86_PAE`` outranks a MODERATE banner flavour. A
+        disagreement between equally strong rungs yields None rather than a
+        pick -- `_strongest_pinned`'s rule, and its consequence is stated
+        rather than hidden: None binds the non-PAE instance, whose walk is
+        gated by `core.pagetable.PageTableWalker.self_test` against a mapping
+        known by other means, which a non-PAE walk of a PAE kernel cannot pass.
+
+        A `bool` travels through `_strongest_pinned` intact because that helper
+        filters on ``is not None``: False is a positive non-PAE reading and is
+        kept, not swallowed as absence.
+        """
+        return _pae(self.speaking)
+
     def warnings(self) -> list[str]:
         """Operator-facing lines: every conflict, then every declared gap."""
         return [c.detail for c in self.conflicts] + list(self.caveats)
@@ -358,6 +402,18 @@ def _strongest_pinned(
     top = max(strength for strength, _ in pinned)
     agreed = [value for strength, value in pinned if strength == top]
     return agreed[0] if all(value == agreed[0] for value in agreed) else None
+
+
+def _pae(claims: Sequence[ArchClaim]) -> bool | None:
+    """What the strongest rungs to read ``CONFIG_X86_PAE`` agreed on, or None.
+
+    One expression rather than two, because `ArchVerdict.pae` and the
+    `capability_gaps` probe in `resolve_architecture` must answer identically:
+    a verdict reporting a gap the bound instance does not have, or an instance
+    with a gap the verdict never published, is the same invisible disagreement
+    `ArchVerdict.endianness` documents at length.
+    """
+    return _strongest_pinned(claims, lambda c: c.pae)
 
 
 def _winners(claims: Sequence[ArchClaim]) -> list[ArchClaim]:
@@ -475,7 +531,13 @@ def resolve_architecture(claims: Sequence[ArchClaim]) -> ArchVerdict:
 
     winner = winners[0]
     assert winner.arch is not None  # noqa: S101 - guaranteed by `names_arch`
-    gaps = winner.arch.capability_gaps()
+    # Probed with the config reading, not bare. `capability_gaps` already
+    # accepts *pae* on every architecture -- the base class declares it and
+    # `X86_32Arch` acts on it -- so asking without it reported a clean
+    # page-table walk for a PAE i386 kernel whose `paging_format` declines,
+    # which is the fail-open `Capability` exists to remove. The reading may come
+    # from a rung other than the winner; see `ArchVerdict.pae`.
+    gaps = winner.arch.capability_gaps(pae=_pae(spoke))
     return ArchVerdict(
         arch=winner.arch,
         # Recomputed, never copied from the claim: `support` defaults to

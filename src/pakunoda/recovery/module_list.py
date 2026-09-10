@@ -121,6 +121,22 @@ MODULE_LIST_AMBIGUOUS_WARNING = (
     "heads each close a consistent module ring, where exactly one must."
 )
 
+#: Recorded when no `_MODULE_LAYOUTS` row covers the dump's pointer width.
+#:
+#: This refusal precedes the sweep: with no layout there is nothing to carve
+#: for.  It names the *architecture* as the cause, which is the point --
+#: `resolve_module_layout` used to answer every dump from the 64-bit row and
+#: an operator reading a bad result would have blamed the kernel version the
+#: table is labelled with, not the pointer width it silently assumed.
+MODULE_LIST_UNKNOWN_LAYOUT_WARNING = (
+    "'modules' was withheld, not merely absent: no 'struct module' layout is "
+    "known for a {}-byte-pointer architecture, so the offsets of 'state', "
+    "'list' and 'name' are unknown. They depend on member order and padding, "
+    "not on pointer width alone, so they cannot be derived -- and reading the "
+    "struct at another width's offsets would walk the module ring into "
+    "unrelated memory and report confident nonsense."
+)
+
 
 @dataclass(frozen=True)
 class _ModuleLayout:
@@ -131,6 +147,12 @@ class _ModuleLayout:
     The 5.18 module-code move and the 6.4 ``module_memory`` refactor both
     moved *later* members and left this head region alone -- but a future
     divergence is hedged as data in `_MODULE_LAYOUTS`, not as code here.
+
+    Every field here is width-dependent except ``state_off``, which is why
+    `_MODULE_LAYOUTS` is keyed on the pointer size as well as the release:
+    the padding before ``list``, the two pointers before ``name``, and
+    ``MODULE_NAME_LEN`` itself (``64 - sizeof(unsigned long)``) all read
+    differently on ILP32 than on LP64.
     """
 
     state_off: int
@@ -139,36 +161,92 @@ class _ModuleLayout:
     name_len: int
 
 
-#: Known layouts, keyed by an inclusive kernel-version-range label
-#: (``"<lo>-<hi>"``).  One entry today because the head region has been stable
-#: across the whole supported range on 64-bit; a kernel that moves ``state``,
-#: ``list`` or ``name`` gets a new row here, not new logic.
-_MODULE_LAYOUTS: Mapping[str, _ModuleLayout] = MappingProxyType({
-    "2.6-6.99": _ModuleLayout(state_off=0, list_off=8, name_off=24, name_len=56),
+#: Known layouts, keyed by ``(inclusive kernel-version-range label, pointer
+#: size in bytes)``.  The version half is the label ``"<lo>-<hi>"``; the width
+#: half is what makes the row an *answer* rather than a guess, because every
+#: offset past ``state`` moves with the pointer width:
+#:
+#: * ``list`` follows ``state`` (an ``int``) across the padding the following
+#:   pointer's alignment demands -- 4 bytes of it on LP64, none on ILP32.
+#: * ``name`` follows the two ``list`` pointers.
+#: * ``name_len`` is ``MODULE_NAME_LEN``, defined as
+#:   ``64 - sizeof(unsigned long)``, so it *shrinks* as the width grows.
+#:
+#: Both rows are measured, not derived.  The 64-bit row is the one this table
+#: has always carried; the 32-bit row was read out of two real Volatility 2
+#: ``module.dwarf`` files twelve years apart -- Debian 2.6.26 i386 and Debian
+#: 4.19 i686 -- via `pakunoda.recovery.dwarfdump_profile`, which report
+#: identical member offsets (0, 4, 12, and a 60-byte ``name`` ending where
+#: ``mkobj`` begins at 72) despite disagreeing about ``sizeof(struct module)``
+#: itself (576 against 512).  That the head region held still across those two
+#: builds is the same stability the 64-bit row rests on.
+#:
+#: Offsets are deliberately *not* computed from ``pointer_size``.  Arithmetic
+#: would be a guess dressed as a derivation: these values depend on member
+#: order and on the padding a compiler inserts, neither of which the pointer
+#: width determines.  A width with no row here declines (see
+#: `resolve_module_layout`), because a wrong offset walks the module ring into
+#: unrelated memory and produces confident nonsense that nothing downstream
+#: can detect.
+#:
+#: ``name_len`` is the one column that argument does not cover, since a
+#: preprocessor macro has no padding to be surprised by, and
+#: ``data_symbols._module_name_len`` does compute it as ``64 - pointer_size``
+#: on the BTF path.  It stays a literal here anyway, and the two routes stay
+#: separate on purpose.  This row is read the same way its neighbours are --
+#: ``TestI386RowMatchesTheDwarfGroundTruth`` pins it as the DWARF gap between
+#: ``name`` and ``mkobj``, not against the macro -- so the macro agreeing with
+#: the measurement is a cross-check between the BTF and no-BTF regimes rather
+#: than one of them restating the other.  Formularising it would turn that
+#: check into a tautology.
+_MODULE_LAYOUTS: Mapping[tuple[str, int], _ModuleLayout] = MappingProxyType({
+    ("2.6-6.99", 8): _ModuleLayout(state_off=0, list_off=8, name_off=24, name_len=56),
+    ("2.6-6.99", 4): _ModuleLayout(state_off=0, list_off=4, name_off=12, name_len=60),
 })
 
-#: The layout used when no version hint is given or no range matches it.
+#: The version-range label used when no version hint is given or no range
+#: matches it.  It selects only the *version* half of a layout key; the width
+#: half never has a default, because guessing it is the bug this table's
+#: two-part key exists to prevent.
 _DEFAULT_LAYOUT_LABEL = "2.6-6.99"
 
 
-def resolve_module_layout(version_hint: str | None = None) -> _ModuleLayout:
-    """The `_ModuleLayout` for *version_hint*, or the modern default.
+def resolve_module_layout(
+    version_hint: str | None = None, *, pointer_size: int
+) -> _ModuleLayout | None:
+    """The `_ModuleLayout` for *version_hint* at *pointer_size*, or None.
 
     *version_hint* is a kernel release string (``"5.15.0-173-generic"``,
     ``"6.8"``); only its leading ``major.minor`` is compared against the
-    inclusive range each `_MODULE_LAYOUTS` label declares.  An absent,
-    unparsable, or unmatched hint falls back to the default layout rather
-    than failing: the table exists to *select* among known shapes, and the
-    ring-confirmation gate downstream is what rejects a wrong one.
+    inclusive range each `_MODULE_LAYOUTS` label declares.  *pointer_size* is
+    the architecture's pointer width in bytes, and it is keyword-only and
+    required so that no caller can reach a row without saying which width it
+    means -- the LP64 row answering a 32-bit dump was exactly the defect this
+    signature forecloses.
+
+    The two halves of the key fail differently, and on purpose.  An absent,
+    unparsable, or unmatched *version* falls back to `_DEFAULT_LAYOUT_LABEL`:
+    the head region (``state``, ``list``, ``name``) has not moved across the
+    supported range, so the version is a refinement the table is prepared to
+    do without, and the ring-confirmation gate downstream is what rejects a
+    wrong choice.  An unknown *pointer_size* returns None instead, because
+    that is a different kind of ignorance: the version selects among shapes
+    that happen to agree, while the width selects among shapes that are known
+    to differ at every member past the first.  Answering it from another
+    width's row is not a coarser answer, it is a wrong one.
+
+    A None return is the caller's cue to decline via
+    `MODULE_LIST_UNKNOWN_LAYOUT_WARNING` rather than to substitute a row.
     """
     version = _parse_version(version_hint) if version_hint is not None else None
     if version is not None:
-        for label, layout in _MODULE_LAYOUTS.items():
+        for (label, width), layout in _MODULE_LAYOUTS.items():
+            if width != pointer_size:
+                continue
             bounds = _parse_range(label)
             if bounds is not None and bounds[0] <= version <= bounds[1]:
                 return layout
-    default = _MODULE_LAYOUTS.get(_DEFAULT_LAYOUT_LABEL)
-    return default if default is not None else next(iter(_MODULE_LAYOUTS.values()))
+    return _MODULE_LAYOUTS.get((_DEFAULT_LAYOUT_LABEL, pointer_size))
 
 
 def _parse_version(text: str) -> tuple[int, int] | None:
@@ -238,18 +316,26 @@ def recover_modules_symbol(
 
     *version_hint* is the captured kernel's release.  It answers two questions
     at once and both must be asked of the same release: which ``struct
-    module`` layout to read (`resolve_module_layout`), and which generation of
+    module`` layout to read (`resolve_module_layout`, whose other half of the
+    key is ``arch.pointer_size``, supplied here), and which generation of
     the kernel-image window separates the head from the modules on its ring.
     None means the release is unknown, leaving the default layout and the
     lowest of the architecture's candidate windows -- lowest rather than
     narrowest, the candidates being equally wide, and wrong in both directions
     rather than merely stricter, as `_in_image_window` sets out.
 
+    A pointer width with no layout row refuses before the sweep, with
+    `MODULE_LIST_UNKNOWN_LAYOUT_WARNING`: unlike the release, the width cannot
+    fall back on a default, because the head-region offsets differ at every
+    member past ``state``.
+
     *va_bits* is the kernel's virtual-address width, the other half of that
     same key: the release picks the link-base generation, the width picks the
     layout that generation sits in.  Only the window question consumes it --
-    the ``struct module`` layout is a source-level fact and does not move with
-    the address width.  It is load bearing on arm64, where a 39-bit build
+    the ``struct module`` layout moves with the *pointer* width, which is
+    ``arch.pointer_size`` and a different quantity: arm64 varies its address
+    width across builds while its pointers stay 8 bytes wide.  It is load
+    bearing on arm64, where a 39-bit build
     (Android GKI) puts its image at ``0xffffffc008000000`` while the 48-bit
     default window sits at ``0xffff800008000000``, so a head measured against
     the wrong width is never nominated however right the release was.  None
@@ -257,7 +343,9 @@ def recover_modules_symbol(
     every caller had before this parameter existed.
     """
     del config  # accepted for uniformity with sibling recoveries; nothing here is tunable
-    layout = resolve_module_layout(version_hint)
+    layout = resolve_module_layout(version_hint, pointer_size=arch.pointer_size)
+    if layout is None:
+        return None, MODULE_LIST_UNKNOWN_LAYOUT_WARNING.format(arch.pointer_size)
     candidates = _scan_module_candidates(dump, arch, layout)
     if not candidates:
         return None, MODULE_LIST_NO_CANDIDATES_WARNING

@@ -138,9 +138,15 @@ def _recover(
     )
 
 
-def _map_line(addr: int, letter: str, name: str) -> bytes:
-    """One well-formed ``System.map`` line, exactly as `_LINE` expects it."""
-    return f"{addr:016x} {letter} {name}\n".encode("ascii")
+def _map_line(addr: int, letter: str, name: str, width: int = 16) -> bytes:
+    """One well-formed ``System.map`` line, exactly as `_LINE` expects it.
+
+    *width* is the zero-padded hex width of the address, and `_LINE` accepts
+    exactly two values for it: 16 for an LP64 map and 8 for a 32-bit one. It
+    defaults to 16 so every fixture written before 8 was accepted keeps
+    describing the same bytes.
+    """
+    return f"{addr:0{width}x} {letter} {name}\n".encode("ascii")
 
 
 # ---------------------------------------------------------------------------
@@ -169,6 +175,39 @@ class TestLineGrammar:
     )
     def test_rejects_malformed_lines(self, raw: bytes, reason: str) -> None:
         assert _LINE.match(raw) is None, reason
+
+    def test_matches_a_well_formed_32_bit_line(self) -> None:
+        """The capability the 16-digit-only pattern did not have.
+
+        A genuine i386 ``System.map`` writes 8 hex digits per address, so the
+        old pattern matched zero lines of one and the whole rung was blind to
+        every 32-bit kernel. It failed closed rather than wrong, which is why
+        this was a missing capability and not a bad answer.
+        """
+        match = _LINE.match(b"c03d2000 D socket_file_ops")
+        assert match is not None
+        assert match.group(1) == b"c03d2000"
+        assert match.group(2) == b"D"
+        assert match.group(3) == b"socket_file_ops"
+
+    @pytest.mark.parametrize("digits", list(range(9, 16)), ids=lambda d: f"{d}-digits")
+    def test_rejects_every_width_between_the_two_machine_words(
+        self, digits: int
+    ) -> None:
+        """Why the pattern is an alternation and not the range `{8,16}`.
+
+        `{8,16}` would accept all seven of these, and the difference is not
+        cosmetic: `nm` pads every address to the full machine word, so 8 and
+        16 are the only widths a linker writes and any other width is evidence
+        the window is not a symbol table. A range would turn that evidence
+        into an accepted line, and `_resolve_duplicates` downstream has no way
+        to notice.
+        """
+        assert _LINE.match(b"f" * digits + b" d name") is None
+
+    @pytest.mark.parametrize("digits", [7, 17], ids=["7-digits", "17-digits"])
+    def test_rejects_widths_outside_both_machine_words(self, digits: int) -> None:
+        assert _LINE.match(b"f" * digits + b" d name") is None
 
     def test_a_valid_line_embedded_in_a_window_matches_via_multiline(self) -> None:
         """Why `_parse_window` no longer needs to split on `\\n` before matching.
@@ -289,6 +328,7 @@ class TestResolveDuplicates:
 def _build_system_map_dump(
     *, agree: int, disagree: int, unshared: int = 0, oracle_only: int = 0,
     ambiguous_duplicates: int = 0, segment_start: int = 0x1000_0000,
+    address_width: int = 16,
 ) -> tuple[_FakeDump, dict[str, int]]:
     """A single-segment fake dump with an anchor line plus controlled overlap.
 
@@ -305,6 +345,11 @@ def _build_system_map_dump(
     ambiguous between "the map overlaps too little" and "the oracle is too
     small to judge with"; padding separates the two so a test can aim at one.
 
+    ``address_width`` is the hex width every line is written at: 16 for an LP64
+    map, 8 for a 32-bit one. It exists so the whole validation gate can be run
+    over a genuine i386 map, which `_LINE` used to match zero lines of, and it
+    defaults to 16 so no existing caller's fixture changes.
+
     ``ambiguous_duplicates`` gives that many of the ``agree`` names a second
     line, at a different address and with a second *lowercase* type letter, so
     `_resolve_duplicates` sees no globally-linked instance and abstains. It is
@@ -313,13 +358,13 @@ def _build_system_map_dump(
     ``line_count`` and ``unique_names`` are numerically equal on every other
     fixture in this file and no assertion can tell them apart.
     """
-    lines = [_map_line(0x1000, "T", "_text")]  # anchor bait; kept out of kallsyms
+    lines = [_map_line(0x1000, "T", "_text", address_width)]  # anchor bait; kept out of kallsyms
     kallsyms: dict[str, int] = {}
     addr = 0x2000
 
     for i in range(agree):
         name = f"agree_sym_{i}"
-        lines.append(_map_line(addr, "d", name))
+        lines.append(_map_line(addr, "d", name, address_width))
         kallsyms[name] = addr
         addr += 0x40
 
@@ -330,18 +375,18 @@ def _build_system_map_dump(
     # `_parse_window` groups by name, and this keeps the fixture from
     # accidentally testing adjacency instead.
     for i in range(ambiguous_duplicates):
-        lines.append(_map_line(addr, "b", f"agree_sym_{i}"))
+        lines.append(_map_line(addr, "b", f"agree_sym_{i}", address_width))
         addr += 0x40
 
     for i in range(disagree):
         name = f"disagree_sym_{i}"
-        lines.append(_map_line(addr, "d", name))
+        lines.append(_map_line(addr, "d", name, address_width))
         kallsyms[name] = addr + 0x8  # a different address: this one disagrees
         addr += 0x40
 
     for i in range(unshared):
         name = f"unshared_sym_{i}"
-        lines.append(_map_line(addr, "d", name))
+        lines.append(_map_line(addr, "d", name, address_width))
         addr += 0x40
 
     # Deliberately never appended to `lines`: these are in kallsyms only.
@@ -578,44 +623,73 @@ class TestUnusableOracleIsNamedAsTheCause:
         )
 
 
-def _thirty_two_bit_map_dump() -> tuple[_FakeDump, int, int]:
-    """An i386 System.map: real grammar, real anchors, 8-hex-digit addresses.
+_I386_MAP_LINES = [
+    (0xC0100000, "T", "_text"),
+    (0xC0100000, "T", "_stext"),
+    (0xC03D2000, "D", "socket_file_ops"),
+    (0xC03D3000, "D", "module_kset"),
+]
+
+
+def _map_dump_at_width(width: int) -> tuple[_FakeDump, int, int]:
+    """The same four i386 lines, written at *width* hex digits per address.
 
     Returns the dump plus the region bounds `_locate_best_window` will report
-    for it, so a caller can assert on the formatted refusal without restating
-    the arithmetic. Measured: all four strings in `_ANCHORS` occur exactly
-    once in this payload, so the region is located the same way a real map's
-    would be; what none of the text can do is match `_LINE`, which requires
-    16 hex digits per address rather than 8.
+    for it, so a caller can assert on a formatted refusal without restating
+    the arithmetic. Measured: all four strings in `_ANCHORS` occur exactly once
+    in this payload at any width, so the region is located the same way a real
+    map's would be, and the address width is the only variable left.
     """
     payload = b"".join(
-        f"{addr:08x} {letter} {name}\n".encode("ascii")
-        for addr, letter, name in [
-            (0xC0100000, "T", "_text"),
-            (0xC0100000, "T", "_stext"),
-            (0xC03D2000, "D", "socket_file_ops"),
-            (0xC03D3000, "D", "module_kset"),
-        ]
+        f"{addr:0{width}x} {letter} {name}\n".encode("ascii")
+        for addr, letter, name in _I386_MAP_LINES
     )
     start = 0x1000_0000
     return _FakeDump({start: payload}), start, start + len(payload)
 
 
+def _thirty_two_bit_map_dump() -> tuple[_FakeDump, int, int]:
+    """A genuine i386 System.map: real grammar, real anchors, 8-digit addresses.
+
+    This used to be the fixture for "a located region that parses to nothing,"
+    because `_LINE` demanded 16 hex digits and so matched none of it. That was
+    the 32-bit blindness itself, not a property worth pinning, and `_LINE` now
+    accepts 8 digits -- so this fixture has changed sides: it is the input
+    `TestThirtyTwoBitMapsAreParsed` shows *does* parse. The no-grammar tests
+    moved to `_wrong_width_map_dump`.
+    """
+    return _map_dump_at_width(8)
+
+
+def _wrong_width_map_dump() -> tuple[_FakeDump, int, int]:
+    """Map-shaped text at a width no linker writes: 12 hex digits per address.
+
+    `_LINE` accepts exactly 8 or exactly 16 -- the two machine words -- and
+    nothing between, because `nm` pads every address to the full word. So a
+    12-digit address is evidence that the window is not a symbol table at all,
+    which is precisely the state `SYSTEM_MAP_NO_LINES_WARNING` reports. It
+    stands in for the real causes -- stray text that satisfies an anchor, a
+    half-paged-out map -- while keeping the fixture as close to a map as
+    possible, so the tests below isolate the grammar gate and nothing else.
+    """
+    return _map_dump_at_width(12)
+
+
 class TestRegionWithoutGrammarNamesTheWidth:
-    def test_a_32_bit_map_names_the_address_width(self) -> None:
-        """`_LINE` demands 16 hex digits, so an i386 map matches zero lines.
+    def test_an_unparseable_region_names_the_grammar_not_the_oracle(self) -> None:
+        """A located region that parses to nothing is refused for that reason.
 
         The module's own note on `_LINE` recorded that this used to fall
         through to the overlap gate and report "shares 0 names with kallsyms".
         The region is real and was located by a real anchor; what is wrong with
-        it is its address width, and that is what the refusal must say.
+        it is that none of it is grammar, and that is what the refusal must say.
 
         The oracle here is deliberately far above `_MIN_SHARED_NAMES`, so the
         oracle-size gate cannot fire and the address width is the only cause
         left standing. That isolation is the point: the sibling test below is
         the one that reads both gates at once, and it is the only one that may.
         """
-        dump, start, end = _thirty_two_bit_map_dump()
+        dump, start, end = _wrong_width_map_dump()
         oracle = {f"unrelated_sym_{i}": 0x1000 + i for i in range(_MIN_SHARED_NAMES * 2)}
 
         facts, refusal = _recover(dump, oracle)
@@ -637,12 +711,119 @@ class TestRegionWithoutGrammarNamesTheWidth:
         gates are swapped passes the entire suite -- the swap becomes
         invisible, which is exactly what happened before this test existed.
         """
-        dump, start, end = _thirty_two_bit_map_dump()
+        dump, start, end = _wrong_width_map_dump()
 
         facts, refusal = _recover(dump, {})
 
         assert facts is None
         assert refusal == SYSTEM_MAP_NO_LINES_WARNING.format(start, end)
+
+
+# ---------------------------------------------------------------------------
+# 32-bit maps: the capability the 16-digit-only pattern did not have
+# ---------------------------------------------------------------------------
+
+
+#: The three real ``System.map`` files this rung's 32-bit support was measured
+#: against, and the line count each yields. In every case the count is exactly
+#: the file's newline count, so the measurement says two things at once: every
+#: line parses, and none is invented. They live outside the repository -- the
+#: corpus ships via Zenodo, not git -- so each test skips when its file is
+#: absent rather than failing.
+_REAL_MAPS = {
+    "2.6.26-2-686/i386": (
+        pathlib.Path.home()
+        / "Downloads/temp_extract_dir 2/Ulysses/Debian5_26/boot/System.map-2.6.26-2-686",
+        28531,
+    ),
+    "3.10.0-1062.el7/x86_64": (
+        pathlib.Path.home()
+        / "Downloads/temp_extract_dir 2/temp_extract_dir/Centos7.3.10.1062/boot"
+        / "System.map-3.10.0-1062.el7.x86_64",
+        86767,
+    ),
+}
+
+
+class TestThirtyTwoBitMapsAreParsed:
+    """An i386 map is read, not merely refused legibly.
+
+    The old pattern's 16-digit width failed closed on every 32-bit kernel: the
+    region was located, no line matched, and the rung declined. These tests pin
+    the other side of that -- the same fixtures now parse, and one carries all
+    the way through the validation gate to `SystemMapFacts`.
+    """
+
+    def test_every_line_of_an_i386_map_is_grammar(self) -> None:
+        dump, _start, _end = _thirty_two_bit_map_dump()
+
+        best = _locate_best_window(dump)
+
+        assert best is not None
+        assert sorted(best.groups) == [
+            "_stext", "_text", "module_kset", "socket_file_ops",
+        ]
+        assert sum(len(v) for v in best.groups.values()) == len(_I386_MAP_LINES)
+
+    def test_an_i386_map_clears_the_validation_gate_end_to_end(self) -> None:
+        """Not just parsed: accepted, with facts the caller can adopt.
+
+        The 8-digit width is the only difference from the LP64 fixtures the
+        rest of this file accepts, so a pass here says the whole chain
+        downstream of `_LINE` -- duplicate resolution, the oracle gate, the
+        agreement gate, the counters -- is width-blind, as it should be. The
+        addresses reach `SystemMapFacts` as plain `int`, and nothing between
+        `_LINE` and the ISF asks how many digits wrote them.
+        """
+        dump, kallsyms = _build_system_map_dump(
+            agree=_MIN_SHARED_NAMES + 50, disagree=0, address_width=8,
+        )
+
+        facts, refusal = _recover(dump, kallsyms)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.shared_with_kallsyms == _MIN_SHARED_NAMES + 50
+        assert facts.agreement_rate == 1.0
+        assert facts.ambiguous_names == 0
+        # The i386 addresses survive verbatim: the first `agree` name sits at
+        # 0x2000 by construction in `_build_system_map_dump`.
+        assert facts.symbols["agree_sym_0"] == 0x2000
+
+    def test_both_widths_are_accepted_by_the_same_code_path(self) -> None:
+        """One grammar, two widths -- the counters must not tell them apart."""
+        wide, wide_oracle = _build_system_map_dump(agree=150, disagree=0)
+        narrow, narrow_oracle = _build_system_map_dump(
+            agree=150, disagree=0, address_width=8,
+        )
+
+        wide_facts, _ = _recover(wide, wide_oracle)
+        narrow_facts, _ = _recover(narrow, narrow_oracle)
+
+        assert wide_facts is not None
+        assert narrow_facts is not None
+        assert narrow_facts.line_count == wide_facts.line_count
+        assert narrow_facts.unique_names == wide_facts.unique_names
+        assert narrow_facts.symbols == wide_facts.symbols
+
+    @pytest.mark.parametrize("name", sorted(_REAL_MAPS), ids=sorted(_REAL_MAPS))
+    def test_a_real_map_parses_to_exactly_its_line_count(self, name: str) -> None:
+        """The measured claim, checked against the file rather than restated.
+
+        `_LINE` is matched against the file's own bytes -- no dump, no window,
+        no anchors -- because what is under test is the grammar, and a file is
+        the cleanest possible window. Equality with the newline count is the
+        load-bearing part: a lower number would mean lines the pattern cannot
+        read, a higher one would mean matches the file does not contain.
+        """
+        path, expected = _REAL_MAPS[name]
+        if not path.exists():
+            pytest.skip(f"{path.name} not available")
+
+        data = path.read_bytes()
+
+        assert len(_LINE.findall(data)) == expected
+        assert data.count(b"\n") == expected
 
 
 # ---------------------------------------------------------------------------

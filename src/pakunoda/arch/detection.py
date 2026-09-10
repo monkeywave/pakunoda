@@ -27,7 +27,7 @@ a corpus pass cannot warn about.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, TypeAlias
@@ -44,6 +44,7 @@ from pakunoda.arch.registry import (
     X86_32,
     X86_64,
 )
+from pakunoda.arch.x86_32 import X86_32Arch
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -68,6 +69,37 @@ _X86_32_FLAVOUR_FAMILIES: frozenset[str] = frozenset(
     flavour.split("-", 1)[0] for flavour in DEBIAN_X86_32_FLAVOURS
 )
 
+#: The variant suffixes above that mean ``CONFIG_X86_PAE=y``.
+#:
+#: Derived from `DEBIAN_X86_32_FLAVOURS` by taking the suffix of every entry
+#: that has one, rather than restated, so a flavour added there cannot acquire
+#: a non-PAE reading by omission. Today that yields ``pae`` and ``bigmem``:
+#: ``pae`` is Debian's current name and ``bigmem`` is the name the same
+#: configuration carried before wheezy renamed it, and both build with PAE and
+#: ``CONFIG_HIGHMEM64G``, which is what needs the third level. Every bare
+#: family -- ``386``, ``486``, ``586``, ``686`` -- has no suffix and so reads
+#: non-PAE, which is what both corpus non-PAE images are.
+#:
+#: Deriving rather than enumerating makes the *default for a new suffix* PAE,
+#: and that is the intended direction rather than an accident of the
+#: comprehension: a suffix Debian adds later is a variant of the base flavour,
+#: variants on this architecture have historically been memory-size variants,
+#: and the asymmetry below says which way to fail.
+#:
+#: Both directions of an error here are wrong, but only one is dangerous.
+#: Reading a PAE kernel as non-PAE hands `X86_32Arch.paging_format` a
+#: two-level 10/10/12 format with 4-byte descriptors for a 2/9/9/12 table of
+#: 8-byte ones, and `capability_gaps` then reports a clean walk. Measured on
+#: ``debian-12_6.1.0-50-686-pae``: the non-PAE walk declines on 8 of 8 symbols
+#: rather than returning a wrong address, and `PageTableWalker.self_test` is
+#: False -- so the failure is caught, but only after a profile has been emitted
+#: claiming no caveat. Reading a non-PAE kernel as PAE merely publishes a
+#: caveat and declines the walk. Where a suffix's meaning is uncertain it
+#: therefore belongs in this set.
+_X86_32_PAE_FLAVOUR_SUFFIXES: frozenset[str] = frozenset(
+    flavour.split("-", 1)[1] for flavour in DEBIAN_X86_32_FLAVOURS if "-" in flavour
+)
+
 #: Release components that name an architecture, mapped to the one they name.
 #:
 #: Debian and its derivatives generate the release from the *target* flavour, so
@@ -88,6 +120,63 @@ RELEASE_FLAVOUR_ARCHITECTURES: Mapping[str, ArchDefinition] = MappingProxyType(
         "arm64": AARCH64,
     }
 )
+
+#: The PAE-configured counterpart of `arch.registry.X86_32`.
+#:
+#: A second instance rather than a flag threaded through every call, because
+#: the mechanism that publishes a capability gap --
+#: `arch.evidence.resolve_architecture` calling
+#: `ArchDefinition.capability_gaps` -- takes no arguments, so only an instance
+#: can carry the fact that far. `X86_32Arch.__init__` documents why PAE is the
+#: one config reading that needs carrying.
+#:
+#: Deliberately **not** returned by `_release_flavour_arch` and so not by
+#: `detect_arch_from_banner`: that function's answer is compared by identity
+#: against the registry singleton in existing callers and tests, and a PAE
+#: banner naming a different object would break them while changing nothing
+#: about the architecture, which is `X86_32Arch` either way. It is reached
+#: through `BannerReading.configured_arch`, which is the reading that also
+#: knows the PAE fact.
+X86_32_PAE: ArchDefinition = X86_32Arch(pae=True)
+
+
+def configured_arch_for(
+    arch: ArchDefinition | None, *, pae: bool | None = None
+) -> ArchDefinition | None:
+    """*arch*, carrying the ``CONFIG_`` facts a rung established about it.
+
+    The one place the step from "an architecture plus a config reading" to "the
+    instance that answers for it" is written down. It lives beside `X86_32_PAE`
+    because that instance is the whole content of the mapping, and it is a
+    module-level function rather than a method on `BannerReading` because
+    **four** rungs bind an architecture and every one of them has to be able to
+    carry the fact: this module's banner reading, `machine.MachineReading`,
+    `kernel_config.KernelConfigReading`, and -- through `evidence.ArchClaim.pae`
+    -- the cascade's own verdict.
+
+    Before it existed the conditional sat inside `BannerReading.configured_arch`
+    alone, and `pipeline` was its only consumer, so the fail-open it was written
+    to close was still reachable by three routes: a PAE i386 image whose banner
+    is unreadable, one bound from ``uname -m`` (which cannot state PAE at all),
+    and one bound from ``CONFIG_X86_PAE`` itself -- the strongest witness there
+    is -- all bound the non-PAE instance and published no caveat.
+
+    *pae* is three-valued and only True changes the answer. False is a positive
+    non-PAE reading and None is silence; `X86_32Arch.__init__` answers both with
+    the non-PAE instance, which is the measured case for every i386 image in the
+    corpus, and the assumption is gated where that constructor says --
+    `core.pagetable.PageTableWalker.self_test`, which a non-PAE walk of a PAE
+    kernel cannot pass.
+
+    Returns *arch* itself -- the same object, not an equal one -- on every
+    architecture but IA-32, so x86_64 and AArch64 pass through untouched and the
+    ``is X86_64`` comparisons elsewhere in the tree keep working. None in, None
+    out: a rung that resolved no architecture has nothing to configure, and
+    answering with an instance would invent one.
+    """
+    if pae and isinstance(arch, X86_32Arch):
+        return X86_32_PAE
+    return arch
 
 # The release is the whitespace-delimited word right after "Linux version ".
 _RELEASE_RE = re.compile(r"linux version\s+(\S+)", re.IGNORECASE)
@@ -123,6 +212,27 @@ def extract_release(banner: str) -> str | None:
     """
     match = _RELEASE_RE.search(banner)
     return match.group(1) if match else None
+
+
+def _flavour_components(release: str) -> list[str]:
+    """The release's dash-delimited components from the flavour onward.
+
+    ``2.6.26-2-686`` gives ``["686"]`` and ``6.1.0-50-686-pae`` gives
+    ``["686", "pae"]``: the version is dropped, and so is a purely numeric ABI
+    counter in the second position. `_release_flavour_arch` documents at length
+    why that ABI skip exists and what it costs -- Ubuntu's ``4.4.0-686-generic``
+    is ABI 686 with flavour ``generic`` and must not read as IA-32.
+
+    Extracted because two readings are taken off this same token list --
+    `_release_flavour_arch` for the architecture and `_release_flavour_pae` for
+    ``CONFIG_X86_PAE`` -- and they have to agree about which components *are*
+    the flavour. Naming the rule once makes that structural rather than a
+    promise in a docstring; two copies of the ABI guard could come to disagree,
+    and the disagreement would be silent.
+    """
+    components = release.split("-")
+    first_candidate = 2 if len(components) > 1 and components[1].isdigit() else 1
+    return components[first_candidate:]
 
 
 def _release_flavour_arch(release: str) -> ArchDefinition | None:
@@ -162,12 +272,49 @@ def _release_flavour_arch(release: str) -> ArchDefinition | None:
     ``-arch1-1``, openSUSE's ``-default`` and the dot-delimited RPM releases all
     fall through here and are decided, or not, by the other rules.
     """
-    components = release.split("-")
-    first_candidate = 2 if len(components) > 1 and components[1].isdigit() else 1
-    for component in reversed(components[first_candidate:]):
+    for component in reversed(_flavour_components(release)):
         arch = RELEASE_FLAVOUR_ARCHITECTURES.get(component)
         if arch is not None:
             return arch
+    return None
+
+
+def _release_flavour_pae(release: str) -> bool | None:
+    """Whether a release's Debian flavour states ``CONFIG_X86_PAE``, or None.
+
+    True for ``6.1.0-50-686-pae`` and ``3.2.0-4-686-bigmem``, False for
+    ``2.6.26-2-686`` and ``4.19.0-12-686``, None for every release whose
+    flavour names no IA-32 family at all -- ``6.14.0-37-generic``,
+    ``6.1.0-28-amd64``. The three values are three different states and the
+    middle one is not the same as the last: False is a Debian i386 kernel
+    positively read as non-PAE, None is a banner that said nothing about
+    paging, and `X86_32Arch.__init__` treats them alike only because its own
+    default happens to be non-PAE.
+
+    Reads the same position `_release_flavour_arch` reads and by the same rule,
+    because it is the same token: Debian writes the flavour as a CPU family
+    plus an optional variant suffix in separate dash-delimited components, so
+    ``...-686-pae`` is the ``686`` family with PAE. Both functions take their
+    components from `_flavour_components`, so "which components are the
+    flavour" is decided in one place, and this one then walks that list
+    right-to-left exactly as that function does, answering off the first
+    component either table recognises -- so a family and
+    the suffix that follows it are read as the one flavour they are, and a
+    release with no family answers None rather than being scanned for a loose
+    ``pae`` token. ``5.10.0-armmp-lpae`` is the reason that matters: it ends in
+    a component containing ``pae`` and is an ARM kernel.
+
+    None rather than False for a non-IA-32 release, because PAE is a question
+    only this architecture answers and a caller must be able to tell "not
+    stated" from "stated non-PAE" -- an aarch64 banner has not said its kernel
+    is non-PAE, it has said nothing on the subject.
+    """
+    tail = _flavour_components(release)
+    for index, component in reversed(list(enumerate(tail))):
+        if component in _X86_32_FLAVOUR_FAMILIES:
+            return any(later in _X86_32_PAE_FLAVOUR_SUFFIXES for later in tail[index + 1 :])
+        if component in RELEASE_FLAVOUR_ARCHITECTURES:
+            return None
     return None
 
 
@@ -234,10 +381,50 @@ class BannerReading:
     #: Why this reading is not firm, or why it is empty.  None when the rule
     #: that fired settles the question by itself.
     note: str | None = None
+    #: Whether the release's Debian flavour states ``CONFIG_X86_PAE``, or None
+    #: where it said nothing -- every non-IA-32 banner, and every IA-32 one
+    #: that does not spell a Debian flavour. Read by `_release_flavour_pae`
+    #: off the same release component `_read_release_flavour` reads the
+    #: architecture from, so the two cannot disagree about which token is the
+    #: flavour.
+    #:
+    #: A field on the reading rather than a separate function's return value
+    #: because it is a fact about *this banner*, established by the same pass,
+    #: and a caller that has the reading should not have to re-derive it. It is
+    #: also the only reading here that survives the architecture being
+    #: undecidable: a banner may fail every arch rule and still name a flavour.
+    pae: bool | None = None
 
     @property
     def resolved(self) -> bool:
         return self.arch is not None
+
+    @property
+    def configured_arch(self) -> ArchDefinition | None:
+        """`arch`, carrying the config facts this same banner established.
+
+        `arch` stays whatever the rules read, which on IA-32 is the
+        `arch.registry.X86_32` singleton, so identity comparisons against the
+        registry keep working. This property is where a caller that wants the
+        architecture *as this dump configured it* looks, and today there is one
+        such fact: `pae`, which decides whether `X86_32Arch.paging_format` can
+        describe the page tables at all and therefore whether
+        `capability_gaps` publishes `Capability.PAGE_TABLE_WALK`.
+
+        Returns `arch` unchanged wherever the banner stated no PAE reading or
+        read a different architecture, so x86_64 and AArch64 pass through
+        untouched and `X86_32Arch` keeps its non-PAE instance unless the
+        flavour positively says otherwise. The single conditional is on the
+        architecture rather than dispatched through it because there is exactly
+        one architecture on which the word means anything; a second such fact
+        belongs on `ArchDefinition` rather than as a second branch here.
+
+        The conditional itself now lives in `configured_arch_for`, which this
+        property delegates to unchanged: three further rungs bind an
+        architecture and each needs the same mapping, and three copies of it
+        could come to disagree about which instance a fact selects.
+        """
+        return configured_arch_for(self.arch, pae=self.pae)
 
 
 #: Debian's package-arch token, which names the *build host* as readily as the
@@ -694,14 +881,24 @@ def read_banner_arch(banner: str) -> BannerReading:
     specificity within one kind -- which of two agreeing positional rules is
     credited with the reading, and which of two disagreeing substrings answers.
     `_BANNER_RULES`'s own ordering comment records that residue.
+
+    The PAE reading is attached afterwards rather than by any rule, because it
+    is a different question with a different answer space: the rules choose
+    *one* architecture and abstain where they disagree, while
+    ``CONFIG_X86_PAE`` is a property of the release token alone and stays
+    readable even where the architecture is undecidable. Attaching it here
+    rather than inside each rule also means all three passes and the silent
+    fallback carry it without each having to remember to.
     """
     facts = _BannerFacts.of(banner)
-    return (
+    reading = (
         _first_reading(_BANNER_RULES, facts, anchored=True)
         or _read_undecidable_x86_32(facts)
         or _first_reading(_BANNER_RULES, facts, anchored=False)
         or BannerReading(arch=None, note=_SILENT_NOTE)
     )
+    pae = _release_flavour_pae(facts.release)
+    return reading if pae is None else replace(reading, pae=pae)
 
 
 def detect_arch_from_banner(banner: str) -> ArchDefinition | None:
@@ -713,6 +910,30 @@ def detect_arch_from_banner(banner: str) -> ArchDefinition | None:
     because the two classes of answer are indistinguishable here.
     """
     return read_banner_arch(banner).arch
+
+
+def detect_configured_arch_from_banner(banner: str) -> ArchDefinition | None:
+    """`detect_arch_from_banner`, carrying the config facts the banner stated.
+
+    The same rules and the same provenance-discarding shape, reading
+    `BannerReading.configured_arch` instead of `BannerReading.arch` -- so a
+    Debian ``-pae`` flavour yields the `X86_32_PAE` instance whose
+    `X86_32Arch.paging_format` declines and whose `capability_gaps` therefore
+    publishes `arch.base.Capability.PAGE_TABLE_WALK`.
+
+    A second function rather than a change to `detect_arch_from_banner`,
+    because that one's answer is compared by identity against the registry
+    singletons by existing callers and tests; see the note on `X86_32_PAE`.
+    This is what a caller that is about to *bind* an architecture and translate
+    with it should call, and `detect_arch_from_banner` remains right for a
+    caller that only wants the architecture's identity -- the banner scanner
+    reporting a name, or the ISF validator picking base-type widths.
+
+    Identical to `detect_arch_from_banner` on every banner that states no PAE
+    reading, which is every non-IA-32 banner and every IA-32 one without a
+    Debian flavour token, and returns the very same object there.
+    """
+    return read_banner_arch(banner).configured_arch
 
 
 def detect_android_gki(banner: str) -> dict[str, str] | None:

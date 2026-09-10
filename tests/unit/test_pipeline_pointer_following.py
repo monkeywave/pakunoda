@@ -14,7 +14,6 @@ import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.core.translate import MapRegime
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
@@ -959,16 +958,16 @@ class TestScanForKernelPgd:
 # ---------------------------------------------------------------------------
 
 
-def _all_linear(va: int) -> MapRegime:
-    """Classify every VA in this section's layouts as direct-mapped.
+def _never_in_image(va: int) -> bool:
+    """Report every VA in this section's layouts as outside the image.
 
     The layouts in ``TestScanForModulesList`` put the sentinel and the module
-    structs alike behind a single direct-map delta, so LINEAR is what a real
-    translator would say about them. Those tests exercise the ``list_head``
-    checks; the image-residency rule they would otherwise trip over gets its
-    own layout in ``TestModulesScanWeighsRingsNotDistance``.
+    structs alike behind a single direct-map delta, so "not in the image" is
+    what a real translator would say about them. Those tests exercise the
+    ``list_head`` checks; the image-residency rule they would otherwise trip
+    over gets its own layout in ``TestModulesScanWeighsRingsNotDistance``.
     """
-    return MapRegime.LINEAR
+    return False
 
 
 class TestScanForModulesList:
@@ -1019,7 +1018,7 @@ class TestScanForModulesList:
             mod_list_off, mod_name_off,
             va_to_phys=va_to_phys,
             va_pa_delta=delta,
-            regime_of=_all_linear,
+            in_image=_never_in_image,
         )
         assert result == sentinel_va
 
@@ -1049,7 +1048,7 @@ class TestScanForModulesList:
             mod_list_off=16, mod_name_off=24,
             va_to_phys=va_to_phys,
             va_pa_delta=delta,
-            regime_of=_all_linear,
+            in_image=_never_in_image,
         )
         assert result is None
 
@@ -1093,7 +1092,7 @@ class TestScanForModulesList:
             mod_list_off, mod_name_off,
             va_to_phys=va_to_phys,
             va_pa_delta=delta,
-            regime_of=_all_linear,
+            in_image=_never_in_image,
         )
         assert result is None
 
@@ -1139,7 +1138,7 @@ class TestScanForModulesList:
             mod_list_off, mod_name_off,
             va_to_phys=va_to_phys,
             va_pa_delta=delta,
-            regime_of=_all_linear,
+            in_image=_never_in_image,
         )
         assert result is None
 
@@ -1153,7 +1152,7 @@ class TestScanForModulesList:
             mod_list_off=16, mod_name_off=24,
             va_to_phys=lambda va: va - 0xFFFF_8880_0000_0000,
             va_pa_delta=0xFFFF_8880_0000_0000,
-            regime_of=_all_linear,
+            in_image=_never_in_image,
         )
         assert result is None
 
@@ -1194,18 +1193,16 @@ def _modules_va_to_phys(va: int) -> int | None:
     return phys if phys >= 0 else None
 
 
-def _modules_regime_of(va: int) -> MapRegime:
-    """Classify a VA of the rival-ring layout, as `VirtualTranslator` would.
+def _modules_in_image(va: int) -> bool:
+    """Place a VA of the rival-ring layout, as `VirtualTranslator` would.
 
     The premise these tests rest on is stated here rather than borrowed from an
     architecture window, so the cases cannot be invalidated by a change to how
     a real kernel image range is modelled: anything below module space is
-    statically linked and therefore IMAGE, anything above it is a runtime
-    allocation and therefore VMALLOC.
+    statically linked and therefore image-resident, anything above it is a
+    runtime allocation and therefore not.
     """
-    if va >= _MODULES_VMALLOC_VA_BASE:
-        return MapRegime.VMALLOC
-    return MapRegime.IMAGE
+    return va < _MODULES_VMALLOC_VA_BASE
 
 
 def _image_va(phys: int) -> int:
@@ -1251,7 +1248,7 @@ def _run_modules_scan(
         _MODULES_NAME_OFF,
         va_to_phys=_modules_va_to_phys,
         va_pa_delta=_MODULES_IMAGE_DELTA,
-        regime_of=_modules_regime_of,
+        in_image=_modules_in_image,
         refusal_sink=refusal_sink,
     )
 
@@ -1328,9 +1325,9 @@ class TestModulesScanWeighsRingsNotDistance:
         """
         buf = bytearray(_MODULES_DUMP_SIZE)
         self._decoy_ring(buf)
-        assert _modules_regime_of(
+        assert _modules_in_image(
             _image_va(_MODULES_INIT_TASK_PHYS + 0x2000),
-        ) is MapRegime.IMAGE
+        )
 
         sink: list[str] = []
 
@@ -1365,7 +1362,7 @@ class TestModulesScanWeighsRingsNotDistance:
     def test_an_image_resident_sentinel_is_not_itself_disqualifying(
         self,
     ) -> None:
-        """`modules` is a static `list_head`, so the sentinel is always IMAGE.
+        """`modules` is a static `list_head`, so the sentinel is image-resident.
 
         The rule applies to ring members only. Applying it to the sentinel too
         would reject every real module list on every kernel.
@@ -1373,7 +1370,7 @@ class TestModulesScanWeighsRingsNotDistance:
         buf = bytearray(_MODULES_DUMP_SIZE)
         genuine_va = self._genuine_ring(buf)
 
-        assert _modules_regime_of(genuine_va) is MapRegime.IMAGE
+        assert _modules_in_image(genuine_va)
         assert _run_modules_scan(buf) == genuine_va
 
     def test_the_scan_runs_without_a_refusal_sink(self) -> None:

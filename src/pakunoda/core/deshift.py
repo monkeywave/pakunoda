@@ -56,6 +56,38 @@ LINK_FRAME_WARNING = (
 #: width.
 KALLSYMS_VA_BITS_KEY = "kallsyms_va_bits"
 
+#: Where `apply_report` publishes the KASLR slide the de-shift *measured*, and
+#: where every downstream consumer of "what slide does this run hold" reads it
+#: back.
+#:
+#: The value is the shift when `arch.resolve_kimage` answered and ``None`` when
+#: it did not, which is the distinction `DeshiftReport.kaslr_shift` alone cannot
+#: carry: that field is 0 both for a kernel loaded at its link address and for a
+#: symbol table no base could be read from. Before this key existed the measured
+#: slide reached `apply_report` and was dropped -- `base_frame`,
+#: `base_strategy`, `kimage_vaddr` and the inferred width were all published and
+#: the one number the de-shift exists to produce was not. On
+#: ``debian32-memdump3.raw`` that is a measured ``0x4000000``, correct in the
+#: report and absent from the run's own metadata, so a consumer asking whether
+#: the image was relocated could only answer "no".
+#:
+#: ``None`` and ``0`` therefore mean different things here and must not be
+#: collapsed: ``0`` is "measured, and this kernel sits at its link address",
+#: ``None`` is "nothing measured a slide". Only the first licenses arithmetic
+#: on a donor's link addresses.
+KALLSYMS_KASLR_SHIFT_KEY = "kallsyms_kaslr_shift"
+
+#: Where the run publishes the KASLR slide it finally *adopted*, whichever
+#: source measured it: the kallsyms de-shift, an accepted vmcoreinfo note's
+#: ``KERNELOFFSET``, or -- on a ``CONFIG_KALLSYMS_ALL=n`` kernel where the first
+#: two say nothing -- the self-referential donor witnesses in
+#: `donor_data_symbols`. Separate from `KALLSYMS_KASLR_SHIFT_KEY`, which is one
+#: source's reading and not the run's conclusion.
+#:
+#: ``None`` means no source measured one, and is not the same as ``0``. Only a
+#: non-``None`` value may be reported as this image's relocation.
+KASLR_SHIFT_KEY = "kaslr_shift"
+
 #: Cap on anomaly warnings per de-shift. An x86_64 profile carries a few hundred
 #: per-CPU symbols that are legitimately not kernel VAs, so an uncapped list
 #: buries every other warning in the run.
@@ -203,6 +235,47 @@ def deshift_and_report(
     )
 
 
+def _published_int(metadata: Mapping[str, Any], key: str) -> int | None:
+    """*key* read out of a run's metadata as an integer, or None.
+
+    The single statement of the rule every metadata accessor below shares: an
+    absent key, an explicit ``None`` and a value of some other type all mean
+    "nothing was published", and all stay distinguishable from a published
+    ``0``. Each accessor spelled that read out itself before this existed, so
+    the rule stood written three times and could have drifted in one of them.
+
+    ``isinstance(value, int)`` admits ``bool``. Nothing writes one into these
+    keys, and this deliberately preserves the behaviour of the three reads it
+    replaces rather than tightening it in passing.
+    """
+    value = metadata.get(key)
+    return value if isinstance(value, int) else None
+
+
+def measured_kaslr_shift(metadata: Mapping[str, Any]) -> int | None:
+    """The slide the de-shift measured, read back out of a run's metadata.
+
+    ``None`` when no de-shift ran, when `arch.resolve_kimage` declined, or when
+    the stored value is not an integer. A returned ``0`` is a *measurement* --
+    a kernel at its link address -- and is the one case a caller must not treat
+    as "unknown"; see `KALLSYMS_KASLR_SHIFT_KEY`.
+
+    A function rather than a bare dictionary read because two consumers need
+    the same "absent, null or malformed all mean no measurement" rule, which
+    `_published_int` now states once for every accessor here.
+    """
+    return _published_int(metadata, KALLSYMS_KASLR_SHIFT_KEY)
+
+
+def adopted_kaslr_shift(metadata: Mapping[str, Any]) -> int | None:
+    """The slide the run adopted, read back out of its metadata.
+
+    ``None`` when nothing published one; see `KASLR_SHIFT_KEY` for why that is
+    distinct from a published ``0``.
+    """
+    return _published_int(metadata, KASLR_SHIFT_KEY)
+
+
 def inferred_va_bits(metadata: Mapping[str, Any]) -> int | None:
     """The width a de-shift inferred, read back out of a pipeline's metadata.
 
@@ -226,8 +299,7 @@ def inferred_va_bits(metadata: Mapping[str, Any]) -> int | None:
     caller from this accessor to the reconciled width is therefore a
     regression, not an improvement.
     """
-    value = metadata.get(KALLSYMS_VA_BITS_KEY)
-    return value if isinstance(value, int) else None
+    return _published_int(metadata, KALLSYMS_VA_BITS_KEY)
 
 
 def _capped(messages: tuple[str, ...], noun: str, limit: int) -> tuple[str, ...]:
@@ -289,6 +361,12 @@ def apply_report(
     sink.metadata["kallsyms_base_strategy"] = report.base_strategy
     sink.metadata["kallsyms_kimage_vaddr"] = report.kimage_vaddr
     sink.metadata[KALLSYMS_VA_BITS_KEY] = report.va_bits
+    # `kimage_vaddr is None` is exactly "`resolve_kimage` declined", so it is
+    # what separates a measured zero from an unreadable one -- see
+    # `KALLSYMS_KASLR_SHIFT_KEY`.
+    sink.metadata[KALLSYMS_KASLR_SHIFT_KEY] = (
+        None if report.kimage_vaddr is None else report.kaslr_shift
+    )
     sink.warnings.extend(report.warnings)
 
     if report_anomalies:

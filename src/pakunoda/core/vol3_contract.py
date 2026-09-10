@@ -86,7 +86,7 @@ from pakunoda.core.isf_descriptors import descriptor_resolves
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, Release
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Container, Mapping
+    from collections.abc import Callable, Container, Mapping, Sequence
 
 # --------------------------------------------------------------------------
 # Scope: which kernels and which architectures an answer holds for
@@ -165,21 +165,51 @@ VOL_PIP: VolBuild = (2, 27, 0)
 VOL_LEGACY_CHECKOUT: VolBuild = (2, 27, 1)
 VOL_STOCK_DEVELOP: VolBuild = (2, 28, 2)
 
+#: Every Volatility build this project is prepared to be loaded by, oldest
+#: first. Named as a set because two questions need the *whole* set rather
+#: than one member of it: `mandatory_type_class_names`, which an emitter uses
+#: to decide what to put in a document that is written once and read on all
+#: four, and any future check that wants to report per-build.
+SUPPORTED_VOL_BUILDS: tuple[VolBuild, ...] = (
+    VOL_ARM64_FORK,
+    VOL_PIP,
+    VOL_LEGACY_CHECKOUT,
+    VOL_STOCK_DEVELOP,
+)
+
 #: The build `PLUGIN_CONTRACTS` describes unless a caller says otherwise.
 #:
-#: 2.28.2, the stock ``develop`` checkout, for three reasons. It is the build
-#: this project validates x86_64 against, and the newest of the four. It is
-#: what upstream ships today, so it is what a reader reproducing the paper
-#: gets. And it is the majority answer: its gate is identical to 2.27.1's, and
-#: sits between the other two on the one requirement that separates them -- it
-#: demands ``hlist_head``, which the 2.10.0 arm64 fork does not, and it does
-#: not demand ``module_sect_attr``, which 2.27.0 does.
+#: **pip 2.27.0** -- ``VOL_PIP`` -- on two grounds, and the second is why this
+#: changed.
 #:
-#: The honest cost is one direction of error: a user on pip 2.27.0 is told
-#: ``module_sect_attr`` is optional when their build makes it fatal.
-#: ``document_plugin_readiness(isf, build=VOL_PIP)`` is the answer for that user, and
-#: the reason this is a parameter rather than a constant.
-DEFAULT_VOL_BUILD: VolBuild = VOL_STOCK_DEVELOP
+#: It is the build the project *installs*. ``pyproject.toml`` pins
+#: ``volatility3==2.27.0``, so it is what ``import volatility3`` resolves to in
+#: this repo's venv and what a reader who installs the package gets. A grader
+#: defaulted to a build the project does not install grades a hypothetical.
+#:
+#: And it is the strictest of the four, which is the only safe direction for a
+#: default to err in. Its mandatory type-class gate is a superset of every
+#: other build's: 24 names against 23 on 2.27.1 and 2.28.2 (which demoted
+#: ``module_sect_attr`` to ``optional_set_type_class``) and 22 on the 2.10.0
+#: arm64 fork (which also omits ``hlist_head``). So a profile that grades
+#: clean here constructs on all four, and a finding raised here is a real
+#: finding on at least one build a reader may be running.
+#:
+#: This previously defaulted to `VOL_STOCK_DEVELOP` on a majority-answer
+#: argument, and that produced a measured fail-open: an i386 profile missing
+#: ``module_sect_attr`` graded ``DEGRADED`` -- because 2.28.2 asks for the name
+#: optionally -- while pinned 2.27.0 refused to construct the symbol table at
+#: all, ``ValueError: Symbol type not in i386 SymbolTable: module_sect_attr``.
+#: A default that softens a fatal error into an advisory is worse than a
+#: default that hardens an advisory into a finding, because only the first
+#: kind of mistake is silent.
+#:
+#: The honest cost is now the other direction: a reader on the 2.28.2
+#: evaluation fork may be told a name is required that their build asks for
+#: optionally. ``document_plugin_readiness(isf, build=VOL_STOCK_DEVELOP)`` is
+#: the answer for that reader, and the reason this is a parameter rather than
+#: a constant.
+DEFAULT_VOL_BUILD: VolBuild = VOL_PIP
 
 
 @dataclass(frozen=True)
@@ -1372,10 +1402,21 @@ SYMBOL_REQUIREMENTS: Mapping[str, SymbolRequirement] = MappingProxyType(
 #: this group that is not address-only: the branch tests
 #: ``get_symbol("pkmap_count").type.count in (512, 2048)``, which on a
 #: void-typed symbol raises ``AttributeError: ObjectTemplate object has no
-#: attribute count`` -- measured on all three checkouts. x86-32 PAE is outside
-#: this project's supported architectures, so the requirement is not modelled;
-#: whoever adds that architecture must add it as a type-consuming requirement
-#: and not as an address-only alternative here.
+#: attribute count`` -- measured on all three checkouts.
+#:
+#: x86-32, PAE included, *is* now a supported architecture, which retires the
+#: sentence that stood here saying it was not. The instruction that sentence
+#: carried -- model ``pkmap_count`` as a type-consuming requirement rather
+#: than as an address-only alternative in this group -- still stands and is
+#: still the right shape, and it is honoured elsewhere rather than here:
+#: `generators.isf_generator.pkmap_count_descriptor` is the single author of
+#: the ``array`` descriptor Volatility's ``.count`` read needs, and every
+#: emitting leg routes the name through it. What is *not* yet modelled is a
+#: `TypeRequirement` in this file that a readiness report could grade a
+#: profile against, so a profile that omits ``pkmap_count`` outright is still
+#: graded silently. That gap is real and belongs here; it is not an argument
+#: for putting the symbol in `_DTB_ANSWERS`, which would still be wrong for
+#: the two reasons above.
 _DTB_ANSWERS: AlternativeGroup = (
     frozenset({"init_top_pgt"}),
     frozenset({"init_level4_pgt"}),
@@ -2716,3 +2757,96 @@ def contract_symbol_names() -> frozenset[str]:
         names |= contract.all_symbol_names
     return frozenset(names)
 
+
+#: The `PLUGIN_CONTRACTS` key for Volatility's load-time type-class gate --
+#: the ``set_type_class`` calls in ``LinuxKernelIntermedSymbols.__init__``,
+#: which run during symbol-table construction and therefore before plugin
+#: selection.  Named because three modules ask about this one contract by key
+#: and a literal at each site is how the three come to disagree:
+#: `generators.dwarfdump_isf`, `generators.vmcoreinfo_types` and the tests
+#: that pin both.
+TYPE_CLASS_GATE = "volatility3.LinuxKernelIntermedSymbols"
+
+
+def mandatory_type_class_names(
+    builds: Sequence[VolBuild] = SUPPORTED_VOL_BUILDS,
+) -> tuple[str, ...]:
+    """The type names *builds* refuse to construct a symbol table without.
+
+    The **union** over *builds*, in `TYPE_CLASS_GATE`'s declaration order, and
+    the union is the point rather than an implementation detail. A profile is
+    emitted once and read by whichever Volatility the reader has, so an
+    emitter cannot pick a build; it can only pick a direction to be wrong in.
+    Emitting a name a reader's build does not ask for costs one size-0
+    tombstone. Omitting a name a reader's build does ask for costs the whole
+    profile: ``intermed.py`` raises ``ValueError: Symbol type not in <name>
+    SymbolTable: <type>`` before any plugin runs. So the union it is.
+
+    That asymmetry is not hypothetical. ``module_sect_attr`` is mandatory on
+    pip 2.27.0 and optional from 2.27.1 on, and while this set was a
+    hand-maintained 23-name literal it followed 2.28.2 and omitted the name --
+    which made every i386 donor profile load on the evaluation fork and be
+    refused outright by the pinned pip build.
+
+    Deriving it rather than restating it is what makes the next such demotion
+    or promotion a change to `PLUGIN_CONTRACTS` alone.  A requirement that is
+    mandatory in one build window and optional in another contributes here,
+    because it is mandatory *somewhere* in *builds*;
+    `PluginContract.types_for` is what applies each window.
+
+    Args:
+        builds: The Volatility builds to take the union over.  Narrow it to a
+            single build to ask what exactly that build demands -- which is
+            the question a *report* asks, and the opposite of the question an
+            *emitter* asks.
+    """
+    contract = PLUGIN_CONTRACTS[TYPE_CLASS_GATE]
+    mandatory: dict[str, None] = {}
+    for requirement in contract.types:
+        if requirement.optional:
+            continue
+        if any(requirement.asked_by(build) for build in builds):
+            mandatory[requirement.name] = None
+    return tuple(mandatory)
+
+
+
+def plugin_root_type_names(
+    builds: Sequence[VolBuild] = SUPPORTED_VOL_BUILDS,
+) -> tuple[str, ...]:
+    """Every type some plugin contract reads, mandatory or not.
+
+    `mandatory_type_class_names` answers "what refuses to load"; this answers
+    "what a plugin walks", and the two differ by the whole set of names
+    Volatility binds with ``optional_set_type_class``.  A profile satisfying
+    only the first loads and then finds nothing, which is what
+    ``linux.lsmod`` did on the i386 donor leg: ``struct module`` is bound
+    optionally, so it was not a root, so the pointer-closure bound shipped it
+    as a size-0 tombstone even though the donor defined it twice at 512 bytes.
+
+    Mandatory names come first, in `mandatory_type_class_names`' order, so a
+    caller that prints or diffs this set sees the load-time contract as a
+    prefix.  The rest follow sorted, because they come from a mapping and any
+    other order would be iteration luck.
+
+    Alternative spellings are all included rather than reduced to the
+    preferred one.  ``kernel_cap_t`` and ``kernel_cap_struct`` are one
+    requirement with two names, and which name a donor uses is a fact about
+    the donor's kernel -- 6.3 renamed it -- so a root set that named only the
+    modern spelling would leave the older donor's real definition
+    unreachable, which is the exact failure this widening exists to fix.
+    A name no donor defines costs a tombstone, which is what it already got.
+
+    *builds* is threaded through to `mandatory_type_class_names` so the
+    ordering prefix stays consistent with whatever gate the caller asked
+    about; it does not otherwise narrow the result, because a plugin's own
+    type lookups have not moved across the builds this project evaluates
+    against (see `PluginContract.types_for`).
+    """
+    mandatory = mandatory_type_class_names(builds)
+    rest: set[str] = set()
+    for contract in PLUGIN_CONTRACTS.values():
+        for requirement in contract.types:
+            rest |= set(requirement.alternatives)
+    rest -= set(mandatory)
+    return mandatory + tuple(sorted(rest))

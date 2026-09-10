@@ -7,13 +7,16 @@ calls into this module for init_task-related work.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import struct
 from collections import Counter
+from collections.abc import Callable, Mapping, MutableSequence, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, ScanRegion
+from pakunoda.core.isf_flatten import flatten_isf_fields, member_offset
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.parsers.btf.parser import BTFTypeTable
@@ -86,12 +89,38 @@ MAX_TASK_STRUCT_SIZE = 14336
 #: ``1656 - 2400 == -744``. That is the window's own start reached with
 #: ``pid_off == 0`` -- an artifact of this constant, not a fact about
 #: ``task_struct``. Change the constant and the "measurement" moves with it. What
-#: *is* a layout fact, measured across all 16 ground-truth profiles, is the
-#: ``comm``-to-``pid`` distance: **424 to 560 bytes**, so 2400 carries over 4x
-#: headroom, and the arm64 range sits inside the x86_64 range -- there is no
-#: architectural signal in the number. What matters for discrimination is that
-#: the decoys on those two dumps are 2.5 GB and 5.7 GB away.
+#: *is* a layout fact is the ``comm``-to-``pid`` distance, recorded in
+#: :data:`COMM_TO_PID_DISTANCE_RANGE`; 2400 carries over 4x headroom on the
+#: widest of it, and there is no architectural signal in the number. What
+#: matters for discrimination is that the decoys on those two dumps are 2.5 GB
+#: and 5.7 GB away.
+#:
+#: This is the *unconstrained* span, used when nothing states how big
+#: ``task_struct`` actually is. When a donor profile does state it, the span is
+#: `validator_backward_span`, which will not read a window wider than the
+#: struct it is looking for -- 2400 against a ``sizeof`` of 1052 on 2.6.26
+#: i386 is a window larger than the whole struct, and reading it is how the
+#: V-3 phantom offset was manufactured.
 VALIDATOR_BACKWARD_SPAN = 2400
+
+#: Measured ``offsetof(comm) - offsetof(pid)`` across the ground-truth corpus,
+#: as an inclusive ``(minimum, maximum)`` in bytes.
+#:
+#: **Widened from 424--560 (R79/V-3).** That range was measured on the 16
+#: 64-bit ground-truth profiles only, and both i386 kernels fall below it:
+#: **256** on Debian 4.19.0-12-686 (``comm`` 1164, ``pid`` 908) and **281** on
+#: Debian 2.6.26-2-686 (``comm`` 553, ``pid`` 272). Widened rather than
+#: parameterised per architecture: the two figures are not an arch-ism but a
+#: consequence of a smaller struct with 4-byte pointers, the 64-bit range's own
+#: arm64 and x86_64 halves already overlap completely, and a per-arch table
+#: would invent a distinction the measurements do not support while still
+#: needing a default for the next unseen port.
+#:
+#: It is a corroboration input, not a gate: `TaskStructLayout.pid_distance`
+#: reports a donor's own figure and `TaskStructLayout.pid_distance_is_typical`
+#: says whether it sits inside this range, so a layout from an unusual build
+#: is logged rather than refused.
+COMM_TO_PID_DISTANCE_RANGE = (256, 560)
 
 #: How far *below* the validated candidate ``sweep_window`` reaches.
 #:
@@ -134,6 +163,279 @@ _SWEEP_FORWARD_SPAN = 2048
 #: little over twice `MAX_TASK_STRUCT_SIZE` and is likewise inherited -- the
 #: gap between 14336 and 32768 is slack, not a derivation.
 _MAX_SWEEP_WINDOW = 32768
+
+#: Smallest backward window `validate_init_task_at` will read from ``comm``.
+#:
+#: Lifted verbatim out of that function's own literal so
+#: `validator_backward_span` can apply the same floor after the new
+#: ``sizeof``-derived clamp, rather than the two disagreeing about what "too
+#: short to hold a ``pid``" means.
+MIN_VALIDATOR_BACKWARD_SPAN = 56
+
+
+@dataclass(frozen=True)
+class TaskStructLayout:
+    """What some source outside BTF knows about ``task_struct``'s shape.
+
+    The reason this type exists is roadmap V-3. ``comm_offset`` had exactly one
+    source -- BTF -- so on a kernel with no BTF the exact subtraction in
+    `_resolve_init_task_base`'s Strategy 0 could not run, `validate_init_task_at`
+    fell back to a 2400-byte backward scan, and the address the pipeline
+    published was ``comm_phys - VALIDATOR_BACKWARD_SPAN``: a phantom that
+    *looks* like a claimed ``comm`` offset of 2400 when differenced against
+    ground truth, and that the donor gate (`profile_probe.probe_profile`) then
+    read ``comm`` from and refused the *correct* donor over.
+
+    A donor profile knows all of this. `from_isf` reads it out of a selected
+    donor's ISF ``user_types``, so on a pre-BTF kernel the ``comm`` offset is
+    still stated -- by the donor rather than by the image -- and Strategy 0
+    runs. Every field is optional because a donor may be partial, and a layout
+    that states nothing is indistinguishable from no layout at all: see
+    `is_empty`.
+
+    ``comm``, ``pid`` and ``tasks`` are byte offsets into ``task_struct``;
+    ``struct_size`` is ``sizeof(task_struct)``.
+    """
+
+    comm_offset: int | None = None
+    pid_offset: int | None = None
+    tasks_offset: int | None = None
+    struct_size: int | None = None
+
+    @property
+    def is_empty(self) -> bool:
+        """Whether this layout states nothing, and so buys nothing.
+
+        Asked of the declared fields rather than of a restated name list, so a
+        field added above cannot silently fall out of the check.
+        """
+        return all(
+            getattr(self, field.name) is None
+            for field in dataclasses.fields(self)
+        )
+
+    @property
+    def pid_distance(self) -> int | None:
+        """``offsetof(comm) - offsetof(pid)``, or None if either is unstated.
+
+        The quantity :data:`COMM_TO_PID_DISTANCE_RANGE` records, computed from
+        the layout in hand rather than from a corpus statistic -- which is what
+        made the old 424--560 figure read as evidence about a dump when it was
+        only ever evidence about the 16 profiles it came from.
+        """
+        if self.comm_offset is None or self.pid_offset is None:
+            return None
+        return self.comm_offset - self.pid_offset
+
+    @property
+    def pid_distance_is_typical(self) -> bool | None:
+        """Whether `pid_distance` sits inside the corpus range, or None.
+
+        None means the layout cannot answer, which is not the same as "no" --
+        the distinction callers must preserve, since a partial donor is not
+        an unusual one.
+        """
+        distance = self.pid_distance
+        if distance is None:
+            return None
+        low, high = COMM_TO_PID_DISTANCE_RANGE
+        return low <= distance <= high
+
+    @classmethod
+    def from_isf(cls, isf: Mapping[str, object] | None) -> TaskStructLayout:
+        """The ``task_struct`` layout a donor ISF states, as far as it does.
+
+        Reads through `flatten_isf_fields` so a donor that wraps ``task_struct``
+        members in an anonymous inner struct is handled the same way
+        `profile_probe` handles it -- one flattening rule for the whole donor
+        leg, not two that can drift.
+
+        A missing document, a missing ``task_struct``, or a malformed
+        ``offset``/``size`` each yield an *empty* layout rather than an
+        exception: an absent donor fact must degrade to the BTF-era behaviour,
+        never to a crash in a fallback leg.
+
+        A ``comm`` offset of **zero** is read as unstated. `flatten_isf_fields`
+        deliberately coerces a malformed ``offset`` to 0, "exactly as
+        Volatility does", so a damaged donor entry arrives here indistinguishable
+        from one claiming ``comm`` is the first member of ``task_struct`` -- and
+        no kernel puts it there (offset 0 is ``thread_info``, or ``state`` since
+        4.9). Accepting it would make `locate_init_task_from_comm` derive
+        ``base == comm_phys``; the corroboration probes would almost certainly
+        reject that, but "almost certainly" is not the guarantee to rest an
+        anchor on.
+        """
+        if not isinstance(isf, Mapping):
+            return cls()
+        user_types = isf.get("user_types")
+        if not isinstance(user_types, Mapping):
+            return cls()
+        struct_size = None
+        entry = user_types.get("task_struct")
+        if isinstance(entry, Mapping) and isinstance(entry.get("size"), int):
+            struct_size = entry["size"]
+
+        fields = flatten_isf_fields(user_types, "task_struct")
+        # A flattened ``comm`` offset of 0 is a coerced malformed entry, not a
+        # claim that ``comm`` is ``task_struct``'s first member -- see the
+        # docstring above -- so it is read as unstated.
+        comm_offset = member_offset(fields, "comm")
+        if comm_offset == 0:
+            comm_offset = None
+        return cls(
+            comm_offset=comm_offset,
+            pid_offset=member_offset(fields, "pid"),
+            tasks_offset=member_offset(fields, "tasks"),
+            struct_size=struct_size,
+        )
+
+
+def validator_backward_span(layout: TaskStructLayout | None) -> int | None:
+    """How far back from ``comm`` `validate_init_task_at` may read.
+
+    :data:`VALIDATOR_BACKWARD_SPAN` when nothing states a size, and the
+    **guard against the V-3 phantom** when something does: a backward window
+    wider than ``sizeof(task_struct)`` cannot be describing ``task_struct``, so
+    it is rejected in favour of the size itself. On Debian 2.6.26-2-686 i386
+    the unconstrained span is 2400 against a ``sizeof`` of **1052** -- the
+    window is more than twice the entire struct, which is precisely how a zero
+    word in an unrelated neighbour came to be reported as ``init_task.pid``.
+
+    Clamped again to ``comm_offset`` when the layout states one, because the
+    struct base is then known exactly and no byte before it is evidence.
+
+    Returns None when what is left is under
+    :data:`MIN_VALIDATOR_BACKWARD_SPAN`, i.e. too short to hold a ``pid``
+    ahead of a ``list_head`` -- the same refusal the caller already made on
+    that floor, hoisted here so one function owns the whole rule.
+    """
+    span = VALIDATOR_BACKWARD_SPAN
+    if layout is not None:
+        for bound in (layout.struct_size, layout.comm_offset):
+            if bound is not None and bound < span:
+                span = bound
+    return span if span >= MIN_VALIDATOR_BACKWARD_SPAN else None
+
+
+@dataclass(frozen=True)
+class _ArchReads:
+    """The architecture facts a raw ``task_struct`` decode in this module needs.
+
+    `locate_init_task_from_comm` and `validate_init_task_at` both pull a ``u32``
+    ``pid`` and a pointer pair out of a byte window, and both accept ``arch``
+    being None. Written out per site, the x86_64 defaults stood twice and the
+    endianness line at one of them had decayed into a tautology
+    (``">" if arch.endianness.value == ">" else "<"`` is
+    ``arch.endianness.value``). One builder now owns the whole fallback.
+    """
+
+    u32_fmt: str
+    ptr_size: int
+    ptr_fmt: str
+    is_kernel_va: Callable[[int], bool]
+
+
+def _arch_reads(arch: ArchDefinition | None) -> _ArchReads:
+    """*arch*'s read formats, or the x86_64 defaults when there is no *arch*.
+
+    The formats come from the architecture rather than from a hardcoded 8 and a
+    hand-rolled prefix: `ArchDefinition.pointer_format` already carries
+    endianness, so it is used bare, and the ``u32`` format comes from
+    `ArchDefinition.struct_format` for the same reason. On the two 64-bit
+    architectures the pipeline currently admits these are the same ``"<Q"``/
+    ``">Q"`` and the same stride as before.
+    """
+    if arch is None:
+        return _ArchReads("<I", 8, "<Q", _default_is_kernel_va)
+    return _ArchReads(
+        u32_fmt=arch.struct_format("I"),
+        ptr_size=arch.pointer_size,
+        ptr_fmt=arch.pointer_format,
+        is_kernel_va=arch.is_kernel_va,
+    )
+
+
+def locate_init_task_from_comm(
+    dump: MemoryDump,
+    comm_phys: int,
+    arch: ArchDefinition | None,
+    layout: TaskStructLayout,
+) -> int | None:
+    """The ``task_struct`` base a matched ``comm`` string implies, corroborated.
+
+    ``comm_phys - layout.comm_offset``, which is arithmetic rather than a
+    search -- the same move `_resolve_init_task_base`'s Strategy 0 makes with a
+    BTF-supplied offset, available here to the pre-BTF legs that have a donor
+    instead. Returns None when the layout does not state ``comm``, when the
+    subtraction leaves the dump, or when the bytes at the derived base
+    contradict it.
+
+    Corroboration uses whatever else the layout states, and each clause is a
+    fact about ``init_task`` specifically rather than about ``task_struct``:
+    ``pid`` is zero (it is PID 0), and ``tasks.next``/``tasks.prev`` are both
+    kernel virtual addresses (the task ring is always linked). On
+    ``victoria-v8`` that pair reduces 23 ``swapper`` string hits to exactly
+    one surviving base, and it is the ground-truth ``init_task``.
+
+    A layout stating only ``comm`` corroborates nothing and is accepted on the
+    subtraction alone -- deliberately, because the caller then disambiguates
+    across candidates and one uncorroborated candidate still beats a phantom.
+    It is *not* accepted unread, though: the base still has to be a readable
+    physical address in this dump. Returning an unvalidated one made every
+    ``swapper`` hit a candidate, page-cache copies of a never-booted kernel
+    image included, and `disambiguate_init_task_candidates` then picked among
+    them with ``min()`` and no anchor.
+    """
+    if layout.comm_offset is None:
+        return None
+    base = comm_phys - layout.comm_offset
+    if base < 0:
+        return None
+    probes = [off for off in (layout.pid_offset, layout.tasks_offset)
+              if off is not None]
+    reads = _arch_reads(arch)
+    # ``default=0``: with nothing to probe the window collapses to one
+    # ``list_head``'s worth of bytes at the base itself. That corroborates
+    # nothing -- both clauses below are skipped -- but it is what makes "we
+    # returned an address" mean "we could read that address", which is the
+    # minimum a returned base must clear even when the layout states only
+    # ``comm``. The read also bounds-checks the subtraction against the dump's
+    # physical ranges, which ``base < 0`` alone does not.
+    need = max(probes, default=0) + 2 * reads.ptr_size
+    try:
+        buf = dump.read(base, need)
+    except OutOfBoundsError:
+        logger.debug(
+            "comm-anchored init_task base %#x declined: its %d-byte "
+            "corroboration window crosses a physical range boundary",
+            base, need,
+        )
+        return None
+    if len(buf) != need:
+        return None
+    if (
+        layout.pid_offset is not None
+        and struct.unpack_from(reads.u32_fmt, buf, layout.pid_offset)[0] != 0
+    ):
+        return None
+    if layout.tasks_offset is not None:
+        nxt = struct.unpack_from(reads.ptr_fmt, buf, layout.tasks_offset)[0]
+        prv = struct.unpack_from(
+            reads.ptr_fmt, buf, layout.tasks_offset + reads.ptr_size
+        )[0]
+        if not (reads.is_kernel_va(nxt) and reads.is_kernel_va(prv)):
+            return None
+    return base
+
+
+def _default_is_kernel_va(value: int) -> bool:
+    """x86_64 4-level-paging canonical kernel range, for an absent *arch*.
+
+    The fallback both `validate_init_task_at` and `locate_init_task_from_comm`
+    used to apply inline, named so `_arch_reads` can hand the same one to both
+    instead of either site restating the literal.
+    """
+    return 0xFFFF_8000_0000_0000 <= value <= 0xFFFF_FFFF_FFFF_FFFF
 
 
 def sweep_window(
@@ -221,6 +523,8 @@ def find_init_task_blind(
     result: object | None = None,
     *,
     anchor_phys: int | None = None,
+    layout: TaskStructLayout | None = None,
+    comm_sink: MutableSequence[int] | None = None,
 ) -> int | None:
     """Find init_task via swapper/0 string scan (no BTF required).
 
@@ -240,6 +544,21 @@ def find_init_task_blind(
     ``profile_probe.resolve_init_task_phys``. Passed straight through to
     ``disambiguate_init_task_candidates``; keyword-only with a default of
     None so every existing caller keeps working unchanged.
+
+    ``layout`` (V-3) is what a donor profile states about ``task_struct``.
+    With a ``comm`` offset in it the returned address is the struct **base**,
+    computed by subtraction and corroborated in the bytes; without one it
+    remains the ``pid``-proxy the backward search has always returned. Both
+    are physical and both sit inside the window
+    ``disambiguate_init_task_candidates`` judges against, so the two kinds of
+    answer stay interchangeable to every caller.
+
+    ``comm_sink``, when given, receives every ``comm`` string hit the scan
+    made, validated or not. It exists because the no-BTF leg has to scan
+    *before* it knows which donor it will use -- donor selection needs the
+    banner this same pass locates -- so `resolve_init_task_from_comm_hits` can
+    redo the arithmetic against a layout afterwards without paying for a
+    second full-dump sweep.
     """
     patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
     # Scan the full physical address space. On systems with >4 GB RAM,
@@ -251,11 +570,60 @@ def find_init_task_blind(
     candidates: list[int] = []
     for pattern in patterns:
         offsets = dump.scan_pattern(pattern, regions, max_results=256)
+        if comm_sink is not None:
+            comm_sink.extend(offsets)
         for comm_phys in offsets:
-            task_phys = validate_init_task_at(dump, comm_phys, arch)
+            task_phys = validate_init_task_at(dump, comm_phys, arch, layout)
             if task_phys is not None and task_phys not in candidates:
                 candidates.append(task_phys)
 
+    return disambiguate_init_task_candidates(
+        candidates, symbols, arch, result, anchor_phys=anchor_phys,
+    )
+
+
+def resolve_init_task_from_comm_hits(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    comm_hits: Sequence[int],
+    layout: TaskStructLayout,
+    *,
+    symbols: dict[str, int] | None = None,
+    result: object | None = None,
+    anchor_phys: int | None = None,
+) -> int | None:
+    """Re-derive ``init_task``'s base from already-located ``comm`` hits.
+
+    The second half of the V-3 fix, and the half that exists only because of
+    an ordering constraint: the no-BTF leg must locate ``init_task`` before it
+    has selected a donor, since donor selection is driven by the banner the
+    same pass reads, yet the donor is the thing that states where ``comm``
+    sits. Rather than reorder that leg or scan the dump twice, the scan hands
+    its ``comm`` hits forward (`find_init_task_blind`'s ``comm_sink``) and this
+    function replays the arithmetic against the layout once one exists.
+
+    Every hit becomes ``comm_phys - layout.comm_offset``, corroborated in the
+    bytes, and the survivors go through the same
+    `disambiguate_init_task_candidates` the scan uses -- so a dump with the
+    host kernel plus a containerised guest is settled by one rule, not two.
+    That is the *second* time this result has been disambiguated (the scan
+    did it first), so the no-anchor "multiple candidates" warning it can raise
+    is filed once per result rather than once per call; see the comment beside
+    the ``container_host`` flag there.
+
+    Returns None when the layout does not state ``comm``, when there are no
+    hits, or when no derived base is corroborated. None means "this cannot
+    improve on what the caller has", never "the caller's answer was wrong".
+    """
+    if layout.comm_offset is None or not comm_hits:
+        return None
+    candidates: list[int] = []
+    for comm_phys in comm_hits:
+        base = locate_init_task_from_comm(dump, comm_phys, arch, layout)
+        if base is not None and base not in candidates:
+            candidates.append(base)
+    if not candidates:
+        return None
     return disambiguate_init_task_candidates(
         candidates, symbols, arch, result, anchor_phys=anchor_phys,
     )
@@ -301,7 +669,9 @@ def disambiguate_init_task_candidates(
        ``container_host=True`` + a warning is attached ONLY when no
        anchor was available at all -- that is the one case where "this
        might be some other, unrelated kernel entirely" is still an open
-       question. When an anchor exists but rule 3 could not settle on
+       question -- and only once per *result*, since the no-anchor leg
+       disambiguates the same result twice (see the comment at the
+       flag). When an anchor exists but rule 3 could not settle on
        it (no candidate inside its window, or several), the anchor
        already answers that question -- the real init_task's physical
        neighbourhood is known -- so calling the result a container
@@ -365,15 +735,27 @@ def disambiguate_init_task_candidates(
             "candidate %#x from %d candidates (container_host=True)",
             selected, len(candidates),
         )
+        # Recorded once per result, not once per call. The no-anchor leg runs
+        # this disambiguation twice over the same `result` -- once inside
+        # `find_init_task_blind`, once inside
+        # `resolve_init_task_from_comm_hits` after a donor states `comm` --
+        # and a report carrying two "Multiple init_task candidates" warnings
+        # naming two different addresses reads as two findings when it is one.
+        # The flag is the idempotency key: it is set on exactly this path and
+        # nowhere else, so its presence means this warning has already been
+        # filed against this result.
         if result is not None:
             # result is a PipelineResult; access metadata/warnings duck-typed.
-            result.metadata["container_host"] = True  # type: ignore[attr-defined]
-            result.warnings.append(  # type: ignore[attr-defined]
-                f"Multiple init_task candidates detected ({len(candidates)}); "
-                f"no kallsyms anchor available; selected lowest-physical candidate "
-                f"{selected:#x}. Result may be a containerized guest rather "
-                f"than the bootstrap host kernel."
-            )
+            metadata = result.metadata  # type: ignore[attr-defined]
+            if not metadata.get("container_host"):
+                metadata["container_host"] = True
+                result.warnings.append(  # type: ignore[attr-defined]
+                    f"Multiple init_task candidates detected "
+                    f"({len(candidates)}); no kallsyms anchor available; "
+                    f"selected lowest-physical candidate {selected:#x}. "
+                    f"Result may be a containerized guest rather than the "
+                    f"bootstrap host kernel."
+                )
     elif in_window:
         logger.warning(
             "A12: %d candidates matched the kallsyms-derived anchor %#x "
@@ -408,6 +790,7 @@ def validate_init_task_at(
     dump: MemoryDump,
     comm_phys: int,
     arch: ArchDefinition | None,
+    layout: TaskStructLayout | None = None,
 ) -> int | None:
     """Validate a swapper/0 candidate as init_task.
 
@@ -432,16 +815,38 @@ def validate_init_task_at(
     The window covers 56..2400 bytes before comm — wide enough for
     every ``task_struct`` size from kernel 3.10 (~3 KB) through 6.14
     (~14 KB) without requiring per-version offset tables.
+
+    *layout*, when given, is what a source outside BTF -- a donor profile --
+    states about ``task_struct``. Two things change, both strictly narrowing:
+    a stated ``comm`` offset makes the base arithmetic (`locate_init_task_from_comm`)
+    and is tried first, and a stated ``sizeof`` bounds the backward window
+    (`validator_backward_span`), which is the guard against reading a window
+    wider than the whole struct. The search below is unchanged and still runs
+    when the layout cannot answer, so a partial or mispaired donor degrades to
+    the pre-V-3 behaviour rather than to a refusal.
     """
+    if layout is not None and layout.comm_offset is not None:
+        base = locate_init_task_from_comm(dump, comm_phys, arch, layout)
+        if base is not None:
+            return base
+        logger.debug(
+            "comm-anchored init_task base for the string at %#x was not "
+            "corroborated; falling back to the backward search",
+            comm_phys,
+        )
+
     # The requirement is NOT "reach the struct base" -- 11 of the 16
     # ground-truth profiles have `offsetof(comm) >= 2400`, so the window does
     # not reach it there and does not need to. What the window must span is
-    # `comm` back past `pid`, measured at 424..560 bytes across those same 16
-    # profiles, so 2400 carries over 4x headroom. (An earlier comment here
-    # justified the constant by "comm offsets 1200..3200", which is the wrong
-    # quantity and would invite shrinking it toward a value that breaks.)
-    window_size = min(VALIDATOR_BACKWARD_SPAN, comm_phys)
-    if window_size < 56:  # smallest plausible task_struct prefix
+    # `comm` back past `pid`, recorded in `COMM_TO_PID_DISTANCE_RANGE`, so
+    # 2400 carries over 4x headroom on the widest of it. (An earlier comment
+    # here justified the constant by "comm offsets 1200..3200", which is the
+    # wrong quantity and would invite shrinking it toward a value that breaks.)
+    span = validator_backward_span(layout)
+    if span is None:
+        return None
+    window_size = min(span, comm_phys)
+    if window_size < MIN_VALIDATOR_BACKWARD_SPAN:  # smallest plausible prefix
         return None
     window_start = comm_phys - window_size
     # `OutOfBoundsError`, not a bare `Exception`. The window is clamped to
@@ -465,41 +870,25 @@ def validate_init_task_at(
     if len(window) != window_size:
         return None
 
-    endian = "<"
-    if arch is not None and arch.endianness.value == ">":
-        endian = ">"
-
-    # Pointer width and its struct format come from the architecture, not from
-    # a hardcoded 8. `pointer_format` already carries endianness, so it is used
-    # bare -- never concatenated onto `endian`. On the two 64-bit
-    # architectures the pipeline currently admits this is the same "<Q"/">Q"
-    # and the same stride as before.
-    ptr_size = arch.pointer_size if arch is not None else 8
-    ptr_fmt = arch.pointer_format if arch is not None else "<Q"
-
-    def is_kernel_va(value: int) -> bool:
-        if arch is not None:
-            return arch.is_kernel_va(value)
-        # Fallback: assume x86_64 4-level paging canonical kernel range.
-        return 0xFFFF_8000_0000_0000 <= value <= 0xFFFF_FFFF_FFFF_FFFF
+    reads = _arch_reads(arch)
 
     # Pass 1: collect PID=0 candidates (4-byte aligned u32 == 0).
     # Skip the tail of the window; PID must sit before any
     # following list_head and well before comm.
     #
-    # The margin is deliberately `2 * ptr_size` -- exactly today's literal 16
-    # at ptr_size == 8 -- and not the principled `4 + 2 * ptr_size` (a PID
-    # needs a whole list_head to still fit after it). The two happen to be
+    # The margin is deliberately `2 * reads.ptr_size` -- exactly today's
+    # literal 16 at a pointer size of 8 -- and not the principled
+    # `4 + 2 * ptr_size` (a PID needs a whole list_head to still fit after it). The two happen to be
     # observationally equal, because the candidates the tighter bound drops
-    # all satisfy `search_start >= window_size - 2 * ptr_size`, which makes
+    # all satisfy `search_start >= window_size - 2 * reads.ptr_size`, which makes
     # pass 2's range empty and so they could never have returned anything.
     # That equality is an argument about pass 2's stop bound, not about pass 1,
     # so it stops holding the moment pass 2 changes. Keeping the literal value
     # keeps this a refactor; tightening the reach is a separate, measured
     # change that has to re-derive the argument.
     pid_candidates: list[int] = []
-    for off in range(0, window_size - 2 * ptr_size, 4):
-        val = struct.unpack_from(f"{endian}I", window, off)[0]
+    for off in range(0, window_size - 2 * reads.ptr_size, 4):
+        val = struct.unpack_from(reads.u32_fmt, window, off)[0]
         if val == 0:
             pid_candidates.append(off)
     if not pid_candidates:
@@ -511,11 +900,17 @@ def validate_init_task_at(
     # known task_struct layout (kernel 3.x through 6.x).
     for pid_off in pid_candidates:
         # Round the first probe up to a pointer boundary.
-        search_start = ((pid_off + 4) + ptr_size - 1) & ~(ptr_size - 1)
-        for lh_off in range(search_start, window_size - 2 * ptr_size, ptr_size):
-            p1 = struct.unpack_from(ptr_fmt, window, lh_off)[0]
-            p2 = struct.unpack_from(ptr_fmt, window, lh_off + ptr_size)[0]
-            if is_kernel_va(p1) and is_kernel_va(p2):
+        search_start = (
+            ((pid_off + 4) + reads.ptr_size - 1) & ~(reads.ptr_size - 1)
+        )
+        for lh_off in range(
+            search_start, window_size - 2 * reads.ptr_size, reads.ptr_size
+        ):
+            p1 = struct.unpack_from(reads.ptr_fmt, window, lh_off)[0]
+            p2 = struct.unpack_from(
+                reads.ptr_fmt, window, lh_off + reads.ptr_size
+            )[0]
+            if reads.is_kernel_va(p1) and reads.is_kernel_va(p2):
                 # PID=0 + tasks list_head confirmed.
                 return window_start + pid_off
     return None
@@ -529,6 +924,7 @@ def synthesize_init_task_va(
     btf_table: BTFTypeTable | None = None,
     *,
     text_base: int | None = None,
+    layout: TaskStructLayout | None = None,
 ) -> InitTaskResult | None:
     """Derive init_task virtual address from self-referential list_head fields.
 
@@ -585,11 +981,23 @@ def synthesize_init_task_va(
     # order, which here is ascending address, so the decoy wins. Measured on
     # ubuntu-24.04, and it is why every kernel >= 6.7 in the corpus came out
     # exactly 0x100 low. Roadmap R25.
+    #
+    # Two sources, BTF first (V-3). BTF describes the *running* kernel and a
+    # donor only a near relative of it, so BTF wins wherever it answers and
+    # nothing about a dump carrying BTF changes. The donor's figure is what
+    # made Strategy 0 reachable at all on a pre-BTF kernel: with a single
+    # BTF-only source, a `CONFIG_DEBUG_INFO_BTF=n` kernel skipped Strategy 0
+    # *and* Strategy 1 and left the scoring heuristic deciding alone -- which
+    # on Debian 2.6.26-2-686 i386 cannot succeed even in principle, because
+    # `comm` at 553 makes every candidate base congruent to 1 mod 4 while the
+    # heuristic requires `base % 64 == 0`.
     comm_offset = (
         btf_member_offset(btf_table, "task_struct", "comm")
         if btf_table is not None
         else None
     )
+    if comm_offset is None and layout is not None:
+        comm_offset = layout.comm_offset
 
     patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
     # Deliberately not `profile_probe.max_physical_address`: that helper falls
@@ -609,7 +1017,7 @@ def synthesize_init_task_va(
     for pattern in patterns:
         offsets = dump.scan_pattern(pattern, regions, max_results=256)
         for comm_phys in offsets:
-            task_phys = validate_init_task_at(dump, comm_phys, arch)
+            task_phys = validate_init_task_at(dump, comm_phys, arch, layout)
             if task_phys is None:
                 continue
 
