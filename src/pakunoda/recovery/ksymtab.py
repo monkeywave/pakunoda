@@ -120,7 +120,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from struct import Struct
 from struct import error as struct_error
@@ -422,7 +422,16 @@ class KsymtabFacts:
     strings_end: int
     table_start: int
     va_pa_delta: int | None
-    percpu_symbols: Mapping[str, int] = _NO_PERCPU
+    # `default_factory` rather than the bare constant, which reads as the
+    # obvious spelling and is rejected outright on the two oldest Pythons this
+    # project supports. CPython 3.10 and 3.11 refuse any dataclass default
+    # whose class sets ``__hash__ = None``, and `mappingproxy` did until 3.12
+    # gave it a real hash slot -- so the bare form raises ValueError at import,
+    # taking `pipeline` and the whole CLI down with it on a declared-supported
+    # interpreter. `core.vmcoreinfo` wraps the same constant the same way for
+    # the same reason; the note beside it reasons from 3.14 alone and so reads
+    # as though the bare form were merely a style choice. It is not.
+    percpu_symbols: Mapping[str, int] = field(default_factory=lambda: _NO_PERCPU)
 
 
 #: Recorded when no ``__ksymtab_strings`` blob was found to anchor the carve.
