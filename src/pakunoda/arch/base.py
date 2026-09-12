@@ -681,6 +681,31 @@ class ArchDefinition(ABC):
         return True
 
     @property
+    def unsettled_build_flavour(self) -> str | None:
+        """What a donor matched on version proximity alone still fails to settle.
+
+        Some ports ship one kernel version as several *builds* that are not
+        interchangeable: i386 splits PAE from non-PAE, and the two have
+        different page-table geometry, so a donor from the wrong one yields no
+        Volatility paging layer or a silently wrong one. A tier that only
+        scored version distance never established which build it picked, and
+        `profile_selector._flavour_uncertain_refusal` refuses on that -- but
+        *which* ports have such a split, and what the split is called, is an
+        architectural fact and belongs here rather than in an ``arch.name ==``
+        test inside generic selection code.
+
+        Returns the clause naming the unsettled property, so the refusal and
+        the ``--allow-unvalidated-profile`` warning are one sentence written
+        once. None means "this port has no such split", which is the default
+        and the safe direction: an architecture nobody remembered to declare
+        keeps accepting scored donors exactly as it did before, where the
+        opposite default would silently refuse every near-match on every port.
+        Subclasses override only where the split has been established from the
+        kernel's own build configuration, never as a guess.
+        """
+        return None
+
+    @property
     def inapplicable_required_symbols(self) -> frozenset[str]:
         """`VOL3_REQUIRED_SYMBOLS` names that cannot exist on this architecture.
 

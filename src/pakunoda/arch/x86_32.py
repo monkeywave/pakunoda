@@ -320,6 +320,50 @@ class X86_32Arch(ArchDefinition):
         """ACPI, not FDT: x86 firmware leaves no device tree in memory."""
         return False
 
+    @property
+    def unsettled_build_flavour(self) -> str | None:
+        """PAE: the one split where a donor a patch level away is structurally wrong.
+
+        32-bit x86 ships PAE and non-PAE as separate builds with different
+        page-table geometry -- 2/9/9 against 10/10 -- and Volatility's 32-bit
+        stacker picks its paging layer from what the profile says. A donor
+        chosen for version proximity may be either, so the resulting layer is
+        absent or silently wrong rather than merely imprecise.
+
+        `profile_selector.FLAVOUR_CERTAIN_TIERS` records which tiers settle the
+        question: distributions put the flavour in the *release token*, so
+        ``exact_release`` establishes it and ``exact_banner`` does so a
+        fortiori. The two scored tiers do not, and this is the clause the
+        refusal quotes.
+
+        The structural probe does not stand in for this.
+        `profile_selector._gate_selected_profile` accepts on
+        ``verdict.accepted``, and a verdict reached with little or no evidence
+        is still an accept, so a wrong-flavour donor walks through it.
+
+        What made the declaration necessary is the shipped donor index.
+        Upstream i386 is Ubuntu-only, 1,253 rows, on kernel lines 3.13, 3.16,
+        3.19, 4.2, 4.4, 4.8, 4.10, 4.11, 4.13, 4.15, 4.18, 5.0, 5.3 and 5.4.
+        There is no Debian i386 upstream at all, no 2.6.x and no 4.19.x --
+        which between them cover every x86_32 image in the corpus: the two
+        ``victoria-v8`` captures at 2.6.26-2-686 and ``buildroot-2020.02`` at
+        4.19.91. So the index can only ever offer those three a donor from a
+        foreign kernel line.
+
+        It does not, in fact, offer them one today:
+        `profile_selector._score_candidate` returns 0.0 when neither
+        ``major.minor.patch`` nor ``major.minor`` matches and ``_select_by_score``
+        drops a zero score as falsy, so ``nearest_build`` already declines for
+        all three. Only ``closest_version``, which relaxes ``major.minor``
+        entirely, could reach one. Refusing both scored tiers keeps all three
+        declining rather than adopting a donor whose PAE setting nobody
+        established.
+        """
+        return (
+            "never establishes the i386 build flavour; PAE and non-PAE ship as "
+            "separate builds with different page-table geometry"
+        )
+
     def paging_format(
         self,
         *,

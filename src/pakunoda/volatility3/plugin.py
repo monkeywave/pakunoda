@@ -160,6 +160,25 @@ _BOOLEAN_FLAGS: tuple[_BooleanFlag, ...] = (
         ),
     ),
     _BooleanFlag(
+        name="no_donor",
+        field="skip_donor",
+        description=(
+            "Do not consider a donor profile: no index lookup, no cache probe, no "
+            "selection. The kallsyms scan still runs and still feeds structural "
+            "recovery. Use on an air-gapped host, for a run that must not depend "
+            "on the local cache, or to tell a donor's answer from a structural one."
+        ),
+    ),
+    _BooleanFlag(
+        name="offline",
+        field="offline",
+        description=(
+            "Never reach the network. Donor selection still runs against whatever "
+            "is already on disk; only fetching a profile that is missing is "
+            "refused."
+        ),
+    ),
+    _BooleanFlag(
         name="skip_viability_check",
         field="skip_viability_check",
         description=(

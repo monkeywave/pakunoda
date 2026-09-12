@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.evidence import ArchSupport
@@ -83,6 +83,14 @@ from pakunoda.profile_probe import (
 )
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 
+if TYPE_CHECKING:
+    # `donor_fetch` imports this module, so the only import of it that can
+    # live at module level is one that never runs. Every use of it below is
+    # an annotation, and `from __future__ import annotations` keeps those
+    # unevaluated; the two runtime uses take function-local imports, the
+    # same way `_selectable_profiles` reaches `donor_index`.
+    from pakunoda.donor_fetch import FetchOutcome
+
 logger = logging.getLogger(__name__)
 
 #: Environment variable naming the root of the donor profile cache.
@@ -120,10 +128,18 @@ def _cache_root() -> Path:
 
 #: Read once, at import. Setting the variable after `pakunoda` is imported has
 #: no effect; tests rebind the two constants below directly instead.
-_CACHE_ROOT = _cache_root()
+#:
+#: Public, and named without the leading underscore, because it is what other
+#: modules actually depend on. `donor_index.CACHE_INDEX_PATH` used to derive
+#: its directory as ``PROFILE_MANIFEST_PATH.parent``, which states the
+#: dependency dishonestly: the catalogue does not live next to the manifest
+#: because of anything about the manifest, it lives under the cache root
+#: because that is what it is a cache of. One resolution, named once, imported
+#: by anything that needs the root itself.
+CACHE_ROOT = _cache_root()
 
-PROFILE_MANIFEST_PATH = _CACHE_ROOT / "profile_manifest.json"
-ISF_CACHE_DIR = _CACHE_ROOT / "isf_profiles"
+PROFILE_MANIFEST_PATH = CACHE_ROOT / "profile_manifest.json"
+ISF_CACHE_DIR = CACHE_ROOT / "isf_profiles"
 
 
 # ------------------------------------------------------------------
@@ -551,6 +567,37 @@ def _select_by_score(
 #: ``PipelineResult.metadata`` key naming the tier that produced the donor.
 PROFILE_SELECTION_TIER_KEY = "profile_selection_tier"
 
+#: ``PipelineResult.metadata`` key naming where the donor row came from.
+#:
+#: `PROFILE_SOURCE_CACHE` for a row out of the operator's own profile manifest,
+#: `PROFILE_SOURCE_INDEX` for one out of the catalogue shipped in the wheel.
+#: Recorded for every selected donor, fetched or not, because it is the
+#: question a ``--json`` report cannot otherwise answer: the two sources have
+#: different provenance and only one of them can have involved the network.
+PROFILE_SOURCE_KEY = "profile_source"
+
+#: The donor row was already described by this machine's profile manifest.
+PROFILE_SOURCE_CACHE = "cache"
+
+#: The donor row came from the shipped `donor_index` catalogue.
+PROFILE_SOURCE_INDEX = "index"
+
+#: ``PipelineResult.metadata`` key holding the URL a donor was downloaded from.
+#:
+#: Written **only** when this run performed the download. Its absence is a
+#: statement in its own right -- the donor was already on disk -- so it must
+#: never be filled in from a row's derivable upstream URL.
+PROFILE_SOURCE_URL_KEY = "profile_source_url"
+
+#: ``PipelineResult.metadata`` key holding the sha256 the fetch computed from
+#: the bytes it wrote.
+#:
+#: Not a second provenance hash: `pipeline._donor_file_sha256` hashes the file
+#: as it sits on disk and that is the one the emitted ISF carries. This one
+#: exists so the two can be compared, because they can only disagree if
+#: something rewrote the cache between the fetch and the stamp.
+PROFILE_FETCHED_SHA256_KEY = "profile_fetched_sha256"
+
 #: T0: the donor's banner compares equal to the dump's, so the donor is the
 #: dump's own build. This is the only tier that compares banners at all.
 #:
@@ -674,24 +721,85 @@ def select_profile_from_manifest(
     return None
 
 
-def _compatible_candidates(dump_arch: str | None) -> list[_Candidate]:
-    """Manifest entries usable for this architecture, keys pre-derived."""
-    usable = 0
-    candidates: list[_Candidate] = []
-    for profile in _load_manifest_profiles():
-        if not profile.get("kernel_version"):
-            continue
-        usable += 1
-        if _arch_compatible(dump_arch, profile):
-            candidates.append(_to_candidate(profile))
+def _selectable_profiles(dump_arch: str | None) -> list[dict[str, Any]]:
+    """Every donor row this run may rank: the manifest, or the shipped index.
 
-    if usable and not candidates:
+    The manifest -- "which donor ISFs are on this machine?" -- is consulted
+    first and, when it answers with at least one architecture-compatible row,
+    it is the *only* thing consulted. `donor_index` answers a different
+    question, "which donor ISFs exist upstream?", and its 11,123 rows are
+    reached only when the manifest has nothing for this architecture.
+
+    **A fallback rather than a merge, for three reasons.**
+
+    Cache-wins keeps selection bit-for-bit identical on any machine whose
+    manifest already holds an arch-compatible row. The author's live manifest
+    is 8,756 rows covering x86_64 and arm64, so neither of those legs ever
+    reaches the index and neither of their results can move.
+
+    A merge would inject 9,870 further x86_64 candidates into every x86_64 run
+    and change which candidate wins a T2 scoring tie. That is a silent
+    selection change on the machine whose numbers are this project's
+    evaluation baseline, and it would arrive disguised as a packaging change.
+
+    The trigger is "no architecture-compatible candidate", not "manifest file
+    missing", because the interesting case has a perfectly good manifest: that
+    same 8,756-row manifest holds **zero** x86_32 rows, and all three x86_32
+    images in the corpus fail selection against it. A file-absent rule would
+    leave 32-bit dumps with nothing on the one machine that matters.
+
+    The import is function-local because `donor_index` imports
+    ``PROFILE_MANIFEST_PATH`` from this module -- it derives its own cache path
+    from the cache root this module resolves once, rather than resolving a
+    second, drifting one -- so a module-level import here would be a cycle.
+    """
+    # **Both conditions belong here, in one comprehension.** The architecture
+    # test decides whether the manifest answers at all, and `_compatible_candidates`
+    # afterwards drops every row that states no ``kernel_version`` -- so a
+    # manifest holding one arch-compatible row that names no version used to
+    # return early, survive nothing downstream, and suppress the index fallback
+    # entirely. The run then reported "no donor" with the 11,123-row catalogue
+    # never consulted, which is precisely the 32-bit case the fallback exists
+    # for. Splitting the two tests across two functions is what made a row that
+    # cannot be selected still count as an answer.
+    manifest = _load_manifest_profiles()
+    compatible = [
+        p for p in manifest if p.get("kernel_version") and _arch_compatible(dump_arch, p)
+    ]
+    if compatible:
+        return compatible
+
+    # Counted the way the pre-index message counted it -- rows that state a
+    # kernel version -- so the number keeps meaning "donors that could have
+    # matched had they been for this machine". Silent on an empty or missing
+    # manifest: `_load_manifest_profiles` has already said so.
+    usable = sum(1 for p in manifest if p.get("kernel_version"))
+    if usable:
         logger.warning(
             "Profile manifest has no %s profiles (%d entries, none matching); "
-            "refusing to select a profile for a different architecture",
+            "consulting the donor index shipped with pakunoda instead",
             dump_arch, usable,
         )
-    return candidates
+
+    from pakunoda.donor_index import load_index_profiles
+
+    return load_index_profiles(dump_arch)
+
+
+def _compatible_candidates(dump_arch: str | None) -> list[_Candidate]:
+    """Selectable entries usable for this architecture, keys pre-derived.
+
+    The architecture filter and the index fallback both live in
+    `_selectable_profiles`, which `select_closest_profile` shares. Filtering
+    here as well would give the tiered selector a candidate set the
+    best-effort pass could not see, which is the bug that made one function
+    out of two.
+    """
+    return [
+        _to_candidate(profile)
+        for profile in _selectable_profiles(dump_arch)
+        if profile.get("kernel_version")
+    ]
 
 
 def select_closest_profile(
@@ -709,8 +817,13 @@ def select_closest_profile(
 
     *exclude* carries the same meaning it has in `select_profile_from_manifest`:
     donors already opened and found unreadable, never donors the gate refused.
+
+    Candidates come from `_selectable_profiles`, the same seam the tiered
+    selector uses, so this pass sees the shipped donor index whenever the
+    tiered one does. Reaching past it to the manifest would leave a dump that
+    got T0--T2 candidates from the index with nothing at all here.
     """
-    profiles = [p for p in _load_manifest_profiles() if _arch_compatible(dump_arch, p)]
+    profiles = _selectable_profiles(dump_arch)
     if exclude:
         # Guarded like the tiered selector's: deriving a key per entry means
         # a path join per entry, and the first attempt never excludes anything.
@@ -1582,6 +1695,44 @@ def _banner_phys(result: Any) -> int | None:
     return int(candidates[0].offset) if len(candidates) == 1 else None
 
 
+def _flavour_uncertain_refusal(
+    arch: ArchDefinition | None, profile_name: str, tier: str
+) -> str | None:
+    """Why a donor picked at a scored tier must not be used here, or None.
+
+    Three questions, in the order that makes the third cheap. No architecture
+    is not a claim about any port, so it cannot refuse. `FLAVOUR_CERTAIN_TIERS`
+    records which tiers settle a build flavour -- ``exact_banner`` and
+    ``exact_release``, because distributions put the flavour *in the release
+    token* -- and a donor matched at one of those has nothing left to be
+    uncertain about. Only then is the architecture asked.
+
+    **Which ports have such a split is the architecture's fact to state.** This
+    used to read ``arch.name != "x86_32"`` and carry the PAE prose inline,
+    against the project's own "architecture as data, not conditional logic"
+    rule: adding a second port with a build split -- or removing i386's --
+    meant editing generic selection code.
+    `ArchDefinition.unsettled_build_flavour` is the declaration, defaulted to
+    None in `arch.base` so no other architecture changes, and overridden in
+    `arch.x86_32` beside its other declarations, where the measurement that
+    justifies it is recorded in full.
+
+    Returns the message rather than a bool so the caller files one sentence in
+    both the refusal and the override warning, and they cannot drift. The
+    architecture supplies the clause naming what the tier failed to settle;
+    the sentence around it is the same on every port.
+    """
+    if arch is None or tier in FLAVOUR_CERTAIN_TIERS:
+        return None
+    unsettled = arch.unsettled_build_flavour
+    if unsettled is None:
+        return None
+    return (
+        f"Profile '{profile_name}' was matched at tier '{tier}', which scores "
+        f"version proximity and {unsettled}"
+    )
+
+
 def _gate_selected_profile(
     dump: MemoryDump,
     arch: ArchDefinition | None,
@@ -1594,6 +1745,7 @@ def _gate_selected_profile(
     kaslr_shift: int,
     *,
     init_task_phys: int | None = None,
+    fetched: FetchOutcome | None = None,
 ) -> bool:
     """Structurally validate a donor profile against the dump, and record it.
 
@@ -1615,10 +1767,38 @@ def _gate_selected_profile(
     offset check run. Handing it down costs nothing and cannot change a verdict
     the banner delta could already reach.
 
+    ``fetched`` is the download that put this donor's file on disk, when this
+    run performed one. It travels to `_stamp_selected_donor` rather than being
+    recorded by the walk that produced it, because the keys it writes are part
+    of the same claim every other ``profile_*`` key makes -- "this is the donor
+    this run used" -- and that claim is only true once the gate has kept it.
+
+    Two things can refuse a donor here. `_flavour_uncertain_refusal` runs
+    first and is a fact about the *selection* -- an x86_32 donor whose tier
+    never settled PAE -- so it needs no dump read and is answered before the
+    probe pays for one. The probe's verdict is the second.
+
     Returns False when the profile should be refused, which lets the caller fall
     through to structural recovery rather than emit a silently wrong answer.
     """
     profile_name = profile.get("filename", "?")
+    if (refusal := _flavour_uncertain_refusal(arch, profile_name, tier)) is not None:
+        if not config.allow_unvalidated_profile:
+            result.warnings.append(
+                f"{refusal}. Profile refused — the flavour decides which paging "
+                f"layer Volatility builds, so a wrong one yields no layer or a "
+                f"silently wrong one. Re-run with --allow-unvalidated-profile "
+                f"to inspect it anyway."
+            )
+            logger.warning("%s — refusing it", refusal)
+            _record_refused_donor(result, profile, tier)
+            return False
+        result.warnings.append(
+            f"{refusal}. Accepted anyway because --allow-unvalidated-profile "
+            f"was given; the paging layer may be the wrong one."
+        )
+        logger.warning("%s (accepted under override)", refusal)
+
     verdict = probe_profile(
         dump, arch, isf_dict, _banner_phys(result), symbols, kaslr_shift,
         init_task_phys=init_task_phys,
@@ -1639,7 +1819,7 @@ def _gate_selected_profile(
                 "Profile '%s' accepted WITHOUT structural validation: %s",
                 profile_name, verdict.summary(),
             )
-        _stamp_selected_donor(result, profile, tier)
+        _stamp_selected_donor(result, profile, tier, fetched=fetched)
         return True
 
     message = (
@@ -1654,7 +1834,7 @@ def _gate_selected_profile(
             f"--allow-unvalidated-profile was given; offsets are unreliable."
         )
         logger.warning("%s (accepted under override)", message)
-        _stamp_selected_donor(result, profile, tier)
+        _stamp_selected_donor(result, profile, tier, fetched=fetched)
         return True
 
     result.warnings.append(
@@ -1686,7 +1866,13 @@ def _donor_facts(profile: dict[str, Any], tier: str) -> dict[str, Any]:
     }
 
 
-def _stamp_selected_donor(result: Any, profile: dict[str, Any], tier: str) -> None:
+def _stamp_selected_donor(
+    result: Any,
+    profile: dict[str, Any],
+    tier: str,
+    *,
+    fetched: FetchOutcome | None = None,
+) -> None:
     """Record which donor this run is using, once the gate has kept it.
 
     Written *after* the gate, never before. These keys are the run's claim that
@@ -1697,6 +1883,13 @@ def _stamp_selected_donor(result: Any, profile: dict[str, Any], tier: str) -> No
     `profile_selected`'s mere presence as "the donor rung fired"
     (`experiments/ground_truth_harness.py`), so the leak reported a refused
     donor as a successful selection.
+
+    ``fetched`` is the outcome of a download this run performed for this donor,
+    and only ever that: the walk hands one over only when it actually called a
+    fetcher, so `PROFILE_SOURCE_URL_KEY`'s absence keeps meaning "the file was
+    already there". The hash is recorded beside the URL rather than instead of
+    `pipeline._donor_file_sha256`, which hashes the file the loader read -- two
+    routes to the same bytes, kept apart so a disagreement is visible.
     """
     facts = _donor_facts(profile, tier)
     result.metadata["profile_selected"] = facts["filename"]
@@ -1708,6 +1901,30 @@ def _stamp_selected_donor(result: Any, profile: dict[str, Any], tier: str) -> No
     result.metadata["profile_arch"] = facts["arch"]
     result.metadata["profile_version"] = facts["kernel_version"]
     result.metadata[PROFILE_SELECTION_TIER_KEY] = facts["selection_tier"]
+    result.metadata[PROFILE_SOURCE_KEY] = (
+        PROFILE_SOURCE_INDEX if _is_index_row(profile) else PROFILE_SOURCE_CACHE
+    )
+    # Both keys or neither: a URL without the hash of what came back from it
+    # describes an intention rather than a transfer. `sha256` is populated
+    # exactly when `donor_fetch` wrote bytes, which is the condition that makes
+    # "this run downloaded it" true.
+    if fetched is not None and fetched.ok and fetched.url and fetched.sha256:
+        result.metadata[PROFILE_SOURCE_URL_KEY] = fetched.url
+        result.metadata[PROFILE_FETCHED_SHA256_KEY] = fetched.sha256
+
+
+def _is_index_row(profile: Mapping[str, Any]) -> bool:
+    """Whether *profile* came from the shipped catalogue rather than a manifest.
+
+    `donor_index.is_fetchable` already draws exactly this line -- a relative
+    ``isf_path`` under the upstream prefix is a shape no operator-written row
+    has -- so asking it is cheaper and truer than carrying a second provenance
+    field that could disagree with the path. The import is function-local for
+    the cycle `_selectable_profiles` documents.
+    """
+    from pakunoda.donor_index import is_fetchable
+
+    return is_fetchable(profile)
 
 
 def _record_refused_donor(result: Any, profile: dict[str, Any], tier: str) -> None:
@@ -1751,11 +1968,15 @@ MAX_DONOR_LOAD_ATTEMPTS = 5
 class DonorLoadAttempt:
     """The outcome of walking ranked donors until one's ISF file loads.
 
-    Three outcomes, and the callers have to tell them apart: a donor loaded;
-    no donor matched the kernel at all; or donors matched and not one of their
-    files could be read. The last two were a single bare ``None`` and read to
-    the operator as the same sentence, which sent them looking for a donor
-    that was in fact already sitting in their cache, corrupt.
+    Four outcomes, and the callers have to tell them apart: a donor loaded;
+    no donor matched the kernel at all; donors matched and not one of their
+    files could be read; or donors matched and their files could not be
+    downloaded. The middle two were a single bare ``None`` and read to the
+    operator as the same sentence, which sent them looking for a donor that
+    was in fact already sitting in their cache, corrupt. The last one is the
+    same mistake one step earlier: "could not be downloaded" and "downloaded
+    and corrupt" have different fixes, and collapsing them would hide the one
+    that a single ``pakunoda donor fetch`` repairs.
     """
 
     #: The donor that loaded and its ISF dict, or None when none loaded. One
@@ -1767,20 +1988,128 @@ class DonorLoadAttempt:
     #: successful one: it describes the walk, not just its failure.
     unreadable: tuple[str, ...] = ()
 
+    #: Donors that were selected and whose payload this run could not put on
+    #: disk, named in the order they were tried. Parallel to `unreadable` and
+    #: never overlapping it: a donor that failed to download was never opened.
+    unfetchable: tuple[str, ...] = ()
+
+    #: Whether at least one entry in `unfetchable` was refused because the run
+    #: is offline. One boolean rather than the refusal text, because it is the
+    #: only fetch failure whose remedy is a command the operator can be told.
+    offline_refused: bool = False
+
+    #: The download that put `loaded`'s file on disk, when this run performed
+    #: one. None when the donor was already cached -- which is what makes
+    #: `_stamp_selected_donor`'s absent-URL case mean what it says.
+    fetched: FetchOutcome | None = None
+
+    @property
+    def passed_over(self) -> tuple[str, ...]:
+        """Every donor the walk declined to use, by whichever route.
+
+        Grouped by cause rather than kept in trial order: the two causes are
+        reported separately and the combined tuple is only ever counted or
+        listed, so the interleaving carries nothing a reader could use.
+        """
+        return self.unreadable + self.unfetchable
+
     @property
     def bound_reached(self) -> bool:
         """Whether `MAX_DONOR_LOAD_ATTEMPTS` ended the walk early.
 
         Derived rather than stored. The walk re-tests its bound before every
-        selection, so reaching that many unreadable donors is the only way to
+        selection, so reaching that many declined donors is the only way to
         leave it by the bound -- and a stored flag is a second statement of
         the same fact, maintained by hand on one of four return paths.
         """
-        return len(self.unreadable) >= MAX_DONOR_LOAD_ATTEMPTS
+        return len(self.passed_over) >= MAX_DONOR_LOAD_ATTEMPTS
+
+
+def _donor_fetcher(
+    config: PakunodaConfig,
+) -> Callable[[dict[str, Any]], FetchOutcome]:
+    """The download step both no-BTF legs hand to `_load_first_loadable_donor`.
+
+    One builder rather than a closure written out at each leg, because the two
+    would drift and only one of them would keep honouring ``--offline``. That
+    flag is threaded here and nowhere else on this path: `donor_fetch` answers
+    it before it can open anything, so an air-gapped run pays a refusal rather
+    than a timeout, and the refusal names the file it wanted.
+
+    The import is function-local for the cycle `_selectable_profiles`
+    documents, and it also keeps `donor_fetch` -- and the `urllib` it pulls in
+    -- off the import path of every run that never reaches the donor leg.
+    """
+    from pakunoda.donor_fetch import fetch_donor
+
+    def fetch(row: dict[str, Any]) -> FetchOutcome:
+        return fetch_donor(row, offline=config.offline)
+
+    return fetch
+
+
+def _fetch_missing_donor(
+    profile: dict[str, Any],
+    fetch: Callable[[dict[str, Any]], FetchOutcome] | None,
+) -> FetchOutcome | None:
+    """Download *profile*'s payload, or say that no download was called for.
+
+    None means "nothing was attempted", which is the answer for three of the
+    four cases and is deliberately *not* spelled as a `FetchOutcome`: a row the
+    catalogue does not own and a file already on disk are both perfectly good
+    donors, and `fetch_donor` reports those as ``not_fetchable`` and
+    ``already_cached``. The walk treats every non-ok outcome as a reason to
+    move on, so letting those two reach it would skip donors that are fine.
+
+    Asking `donor_index.is_fetchable` here rather than relying on
+    `fetch_donor`'s own check is what makes that distinction, and testing the
+    destination here is what keeps an already-cached donor from costing a
+    function call that exists to open sockets.
+    """
+    if fetch is None:
+        return None
+
+    from pakunoda.donor_index import is_fetchable
+
+    if not is_fetchable(profile):
+        return None
+    destination = _profile_isf_path(profile)
+    if destination is not None and destination.exists():
+        return None
+    return fetch(profile)
+
+
+def _is_offline_refusal(outcome: FetchOutcome) -> bool:
+    """Whether *outcome* is the one fetch failure a single command repairs."""
+    from pakunoda.donor_fetch import FetchReason
+
+    return outcome.reason == FetchReason.OFFLINE
+
+
+def _loaded_isf(
+    profile: dict[str, Any], outcome: FetchOutcome | None
+) -> dict[str, Any] | None:
+    """The candidate's ISF document, from the fetch that produced it if there was one.
+
+    `donor_fetch._verify_and_store` parses the payload before it will let it
+    into the cache and now keeps the result, so a donor this run downloaded is
+    already parsed and re-reading the file would only decompress it again.
+
+    Only `FetchReason.OK` carries a document. ``already_cached`` and "nothing
+    was attempted" both arrive here with None and fall through to the read,
+    which is the honest answer for them: nothing in this process has looked at
+    that file, and a missing or damaged one must still be reported by
+    `load_profile_isf` exactly as before.
+    """
+    if outcome is not None and outcome.document is not None:
+        return outcome.document
+    return load_profile_isf(profile)
 
 
 def _load_first_loadable_donor(
     select: Callable[[Collection[DonorKey]], dict[str, Any] | None],
+    *,
+    fetch: Callable[[dict[str, Any]], FetchOutcome] | None = None,
 ) -> DonorLoadAttempt:
     """Ask *select* for donors until one's ISF file actually loads.
 
@@ -1799,76 +2128,137 @@ def _load_first_loadable_donor(
     would otherwise spin on one donor until the bound; returning the same key
     twice ends the walk instead, so the bound is a ceiling and not a cost.
 
-    One list of the donors tried, rather than a set of keys beside a list of
-    names: both are derived from it on demand, so they cannot drift apart, and
-    at five elements membership by scan is free.
+    *fetch*, when given, is asked to put a candidate's payload on disk before
+    it is opened -- see `_fetch_missing_donor` for the three cases where it is
+    not asked at all. A refusal is treated exactly as an unreadable file is:
+    the donor joins the exclusion set and the walk moves on, so the bound, the
+    repeat guard and the ranking all keep their existing meanings and a dead
+    mirror cannot cost more than five attempts. Defaulting to None keeps every
+    caller that predates fetching -- and every test double -- behaving as it
+    did, because "no fetcher" and "nothing to fetch" take the same path.
+
+    One list of the donors tried drives the bound and the exclusion set; the
+    two name lists beside it record *why* each was declined, which the single
+    list cannot express once there are two ways to fail. They are appended to
+    in the same place, so they cannot fall out of step with it.
+
+    A candidate this run *downloaded* is read from `FetchOutcome.document`
+    rather than off the disk. The fetch already parsed those bytes -- that
+    parse is the check that keeps an HTML error page out of the cache -- so
+    calling `load_profile_isf` here decompressed and parsed the same file a
+    second time, 521 ms on the median donor and 1,226 ms on the largest, up to
+    five times per walk. `_loaded_isf` is where that choice is made; every
+    other case still reads the file, because nothing else has seen it.
     """
     tried: list[dict[str, Any]] = []
+    unreadable: list[str] = []
+    unfetchable: list[str] = []
+    offline_refused = False
 
-    def names() -> tuple[str, ...]:
-        return tuple(_donor_display_name(p) for p in tried)
+    def attempt(
+        loaded: tuple[dict[str, Any], dict[str, Any]] | None = None,
+        fetched: FetchOutcome | None = None,
+    ) -> DonorLoadAttempt:
+        return DonorLoadAttempt(
+            loaded=loaded,
+            unreadable=tuple(unreadable),
+            unfetchable=tuple(unfetchable),
+            offline_refused=offline_refused,
+            fetched=fetched,
+        )
 
     while len(tried) < MAX_DONOR_LOAD_ATTEMPTS:
         excluded = [_donor_key(p) for p in tried]
         profile = select(excluded)
         if profile is None:
-            return DonorLoadAttempt(unreadable=names())
+            return attempt()
 
-        isf_dict = load_profile_isf(profile)
-        if isf_dict is not None:
-            if tried:
-                logger.warning(
-                    "Donor '%s' loaded after %d unreadable candidate(s): %s",
-                    _donor_display_name(profile), len(tried), ", ".join(names()),
-                )
-            return DonorLoadAttempt(loaded=(profile, isf_dict), unreadable=names())
+        outcome = _fetch_missing_donor(profile, fetch)
+        if outcome is not None and not outcome.ok:
+            offline_refused = offline_refused or _is_offline_refusal(outcome)
+            logger.warning(
+                "Donor '%s' could not be fetched (%s): %s",
+                _donor_display_name(profile), outcome.reason, outcome.detail,
+            )
+            declined = unfetchable
+        else:
+            isf_dict = _loaded_isf(profile, outcome)
+            if isf_dict is not None:
+                if tried:
+                    logger.warning(
+                        "Donor '%s' loaded after %d declined candidate(s): %s",
+                        _donor_display_name(profile), len(tried),
+                        ", ".join(unreadable + unfetchable),
+                    )
+                return attempt(loaded=(profile, isf_dict), fetched=outcome)
+            declined = unreadable
 
         if _donor_key(profile) in excluded:
             logger.warning(
-                "Donor selection returned '%s' again after it failed to load; "
+                "Donor selection returned '%s' again after it was declined; "
                 "ending the walk rather than re-opening the same file.",
                 _donor_display_name(profile),
             )
-            return DonorLoadAttempt(unreadable=names())
+            return attempt()
         tried.append(profile)
+        declined.append(_donor_display_name(profile))
 
     logger.warning(
-        "Stopped after %d unreadable donor profiles (%s); lower-ranked "
+        "Stopped after %d declined donor profiles (%s); lower-ranked "
         "candidates were not tried.",
-        MAX_DONOR_LOAD_ATTEMPTS, ", ".join(names()),
+        MAX_DONOR_LOAD_ATTEMPTS, ", ".join(unreadable + unfetchable),
     )
-    return DonorLoadAttempt(unreadable=names())
+    return attempt()
 
 
 def _warn_isf_load_failed(result: Any, attempt: DonorLoadAttempt) -> None:
-    """Record that every donor that matched had an unreadable ISF file.
+    """Record that every donor that matched was declined before it could load.
 
     Both no-BTF legs reach this the same way, so one helper keeps them from
     wording it differently. The wording's whole job is to not read like "no
     donor exists for this kernel": donors *did* match, and the fix is to the
-    cache payload rather than to the corpus. The count is part of the message
-    because "1 of 8,756 is corrupt" and "the payload directory is empty" want
-    very different next moves from the operator.
+    cache rather than to the corpus. The count is part of the message because
+    "1 of 8,756 is corrupt" and "the payload directory is empty" want very
+    different next moves from the operator.
+
+    There are now two ways to be declined and they get their own clauses,
+    because they want different next moves too: an unreadable file is damage
+    to repair, a payload that would not download is a transfer to retry, and
+    the message used to assert the first of a walk that may have done neither.
+    A run refused for being offline gets the one remedy that is a command.
 
     One warning, not two: hitting the attempt bound is a clause about the same
     event, and appending it separately made the run restate a count it had
-    just given. The count is of donors *tried*, not of donors that matched --
+    just given. The counts are of donors *tried*, not of donors that matched --
     once the bound fires those are different numbers, and only the first is
     one this function knows.
     """
-    count = len(attempt.unreadable)
-    bound = (
-        f" Stopped at the {MAX_DONOR_LOAD_ATTEMPTS}-donor attempt limit, so "
-        f"lower-ranked candidates were not tried."
-        if attempt.bound_reached
-        else ""
-    )
+    clauses: list[str] = []
+    if attempt.unreadable:
+        clauses.append(
+            f"{len(attempt.unreadable)} tried, all unreadable: "
+            f"{', '.join(attempt.unreadable)}. This is a donor cache problem, "
+            f"not a missing donor: failed to load ISF for every candidate "
+            f"opened."
+        )
+    if attempt.unfetchable:
+        clauses.append(
+            f"{len(attempt.unfetchable)} could not be downloaded: "
+            f"{', '.join(attempt.unfetchable)}."
+        )
+    if attempt.offline_refused:
+        clauses.append(
+            "Refused because this run is offline; "
+            "`pakunoda donor fetch` will put the profile in the cache."
+        )
+    if attempt.bound_reached:
+        clauses.append(
+            f"Stopped at the {MAX_DONOR_LOAD_ATTEMPTS}-donor attempt limit, so "
+            f"lower-ranked candidates were not tried."
+        )
     result.warnings.append(
-        f"No-BTF fallback: donors matched this kernel but none could be "
-        f"loaded — {count} tried, all unreadable: "
-        f"{', '.join(attempt.unreadable)}. This is a donor cache problem, not "
-        f"a missing donor: failed to load ISF for every candidate opened."
-        f"{bound}"
+        "No-BTF fallback: donors matched this kernel but none could be "
+        "loaded — " + " ".join(clauses)
     )
 
 
@@ -1882,14 +2272,40 @@ def _warn_donor_degraded(result: Any, attempt: DonorLoadAttempt) -> None:
     failing outright do leave a record. A degraded success is exactly the case
     an operator needs told about, because the offsets came from a donor the
     ranking had already passed over.
+
+    **The message names the cause it actually observed.** `passed_over` was
+    widened from "unreadable" to "unreadable or unfetchable", and the wording
+    was not: every degraded run told the operator to repair their donor cache,
+    including the ones where nothing was wrong with the cache and the better
+    donor had 404ed or been refused for being offline. The clauses below are
+    built the way `_warn_isf_load_failed` builds its own, for the same reason
+    -- a damaged file, a transfer that did not happen, and an air-gapped run
+    want three different next moves.
     """
-    if not attempt.unreadable:
+    if not attempt.passed_over:
         return
+    clauses: list[str] = []
+    if attempt.unreadable:
+        clauses.append(
+            f"{len(attempt.unreadable)} could not be read "
+            f"({', '.join(attempt.unreadable)}) -- repair the donor cache to "
+            f"get the closer match."
+        )
+    if attempt.unfetchable:
+        clauses.append(
+            f"{len(attempt.unfetchable)} could not be downloaded "
+            f"({', '.join(attempt.unfetchable)})."
+        )
+    if attempt.offline_refused:
+        clauses.append(
+            "At least one was refused because this run is offline; "
+            "`pakunoda donor fetch` will put it in the cache."
+        )
+    count = len(attempt.passed_over)
     result.warnings.append(
-        f"No-BTF fallback: {len(attempt.unreadable)} better-ranked donor"
-        f"{'' if len(attempt.unreadable) == 1 else 's'} could not be loaded "
-        f"({', '.join(attempt.unreadable)}); fell back to a lower-ranked "
-        f"donor. Repair the donor cache to get the closer match."
+        f"No-BTF fallback: {count} better-ranked donor"
+        f"{'' if count == 1 else 's'} could not be loaded; fell back to a "
+        f"lower-ranked donor. " + " ".join(clauses)
     )
 
 
@@ -2090,9 +2506,11 @@ def no_btf_fallback(
             exclude=exclude,
         )
 
-    attempt = _load_first_loadable_donor(_select_donor)
+    attempt = _load_first_loadable_donor(
+        _select_donor, fetch=_donor_fetcher(config)
+    )
     if attempt.loaded is None:
-        if attempt.unreadable:
+        if attempt.passed_over:
             # Donors matched and not one of their files could be read. The
             # best-effort leg would relax the version requirement, which
             # answers a question nobody asked: the corpus has the right
@@ -2136,7 +2554,7 @@ def no_btf_fallback(
 
     if not _gate_selected_profile(
         dump, arch, config, result, isf_dict, profile, tier, syms, kaslr_shift,
-        init_task_phys=init_task_phys,
+        init_task_phys=init_task_phys, fetched=attempt.fetched,
     ):
         return None
 
@@ -2195,10 +2613,11 @@ def no_btf_best_effort_fallback(
             dump_version,
             dump_arch=arch.name if arch is not None else None,
             exclude=exclude,
-        )
+        ),
+        fetch=_donor_fetcher(config),
     )
     if attempt.loaded is None:
-        if attempt.unreadable:
+        if attempt.passed_over:
             # A silent None here left the run's output claiming "no profile
             # found" when profiles were found and their files could not be
             # read -- a different failure with a different fix. Shared wording
@@ -2225,7 +2644,7 @@ def no_btf_best_effort_fallback(
     if not _gate_selected_profile(
         dump, arch, config, result, isf_dict, closest,
         SELECTION_TIER_CLOSEST_VERSION, syms, kaslr_shift,
-        init_task_phys=init_task_phys,
+        init_task_phys=init_task_phys, fetched=attempt.fetched,
     ):
         return None
 

@@ -65,6 +65,44 @@ class PakunodaConfig:
     # no profile at all because nothing downstream can detect it.
     allow_unvalidated_profile: bool = False
 
+    # Do not attempt the donor leg at all: no index lookup, no cache probe, no
+    # selection. Off by default because on a pre-BTF kernel the donor is the
+    # only thing that answers at all, and a run that never tried one carries
+    # strictly less evidence than a run that tried and refused -- a refusal
+    # names the near-miss build it rejected and why, where a skip names
+    # nothing.
+    #
+    # On, it serves three situations. An air-gapped acquisition host where even
+    # probing `~/.cache/pakunoda` is unwanted. A reproducibility run that must
+    # not depend on whichever profiles happen to be cached on the machine it
+    # runs on, so that the same dump yields the same answer everywhere. And
+    # bisecting a wrong answer: with the donor leg off, whatever comes out came
+    # from the structural leg below it, which separates two causes that
+    # otherwise arrive indistinguishable.
+    #
+    # It does NOT skip the kallsyms scan. That scan sits ABOVE the donor leg
+    # and its result is handed downwards through `kallsyms_sink`, so the
+    # structural recovery still receives the symbol table it needs. Skipping
+    # the donor leg removes a consumer of that scan, never the scan itself.
+    skip_donor: bool = False
+
+    # Never reach the network. The donor leg still runs and still selects from
+    # whatever is already on disk; it only declines to fetch a profile it does
+    # not already have.
+    #
+    # Off by default because the shipped index names thousands of profiles and
+    # ships none of them, so a first run on a fresh install would have nothing
+    # to load and no way to obtain it. The default that works out of the box is
+    # the one that is allowed to fetch.
+    #
+    # On, for an evidence machine with no egress, and for a reproducibility run
+    # that must not depend on what a third-party host serves on the day it
+    # runs. Named `offline` rather than `no_network` on purpose: it is a
+    # property of the whole invocation, not of one leg, and it also governs
+    # the `donor fetch` and `donor sync` subcommands, which refuse outright
+    # under it rather than degrading.
+    offline: bool = False
+
     # Run the recoveries even when kallsyms already answered, so the two
     # independent halves can be compared. Off by default because the scans cost
     # time a run that needs nothing from them should not pay. On, it is what
