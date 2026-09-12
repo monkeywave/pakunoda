@@ -52,6 +52,19 @@ class _StubResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+def _stub_arch() -> MagicMock:
+    """A bare arch stand-in that states the one declaration selection reads off it.
+
+    `profile_selector._flavour_uncertain_refusal` asks the architecture for
+    `ArchDefinition.unsettled_build_flavour` instead of testing ``arch.name``,
+    and a `MagicMock` answers an unset attribute with a truthy object -- which
+    would refuse every donor matched at a scored tier, which is every donor
+    these two tiers produce. None is the base class's default and what this
+    stub means.
+    """
+    return MagicMock(unsettled_build_flavour=None)
+
+
 def _profile(kv: str, *, banner: str | None = None, distro: str = "Test") -> dict:
     """A manifest entry, with a banner that can be made to match or differ."""
     return {
@@ -245,7 +258,7 @@ class TestBestEffortTier:
             ),
         ):
             assert no_btf_best_effort_fallback(
-                MagicMock(), MagicMock(), PakunodaConfig(), result,
+                MagicMock(), _stub_arch(), PakunodaConfig(), result,
                 "5.4.0-42-generic",
             ) is not None
         assert result.metadata[PROFILE_SELECTION_TIER_KEY] == (
@@ -270,7 +283,7 @@ class TestBestEffortTier:
             ),
         ):
             no_btf_best_effort_fallback(
-                MagicMock(), MagicMock(), PakunodaConfig(), result,
+                MagicMock(), _stub_arch(), PakunodaConfig(), result,
                 "5.4.0-42-generic",
             )
         assert result.metadata["best_effort"] is True

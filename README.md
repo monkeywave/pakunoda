@@ -17,7 +17,7 @@ impossible for an unknown or long-decommissioned host. pakunoda skips that step
 entirely: it reads the metadata the kernel embeds about itself in its own `.rodata`
 (BTF type information, the kallsyms symbol table, and the `linux_banner` string) out
 of the raw dump and reconstructs the ISF profile directly. No `vmlinux`, no debug
-packages, no matching kernel, no network access.
+packages, no matching kernel, and on that path no network access either.
 
 ## Installation
 
@@ -71,8 +71,14 @@ Other commands:
 - `pakunoda validate <isf.json>` — check an ISF file against the Volatility 3 schema.
   `--strict` also fails on warnings. Handed a memory dump it exits 5 and points at
   `pakunoda extract`.
+- `pakunoda donor` — manage the donor profiles a no-BTF run selects from. `list`
+  shows what this machine has and what the shipped index knows of, `fetch`
+  downloads the donor a given dump would select, `add` registers an ISF you already
+  have, and `sync` refreshes the index. See
+  [docs/PROFILE_CACHE.md](docs/PROFILE_CACHE.md).
 
-Both accept lzma-compressed `.json.xz` profiles as well as plain `.json`.
+`info` and `validate` both accept lzma-compressed `.json.xz` profiles as well as
+plain `.json`.
 
 Common flags: `--arch` selects the target architecture (default `auto`), `-v` enables
 verbose logging, `-q` suppresses everything but errors, and `--json` switches to
@@ -129,12 +135,18 @@ roughly 5.2 onwards. When BTF is absent — older kernels, or a custom build wit
 — pakunoda falls back to identifying the kernel by structure detection and selecting a
 donor profile whose layout matches what the dump actually contains.
 
-That donor comes from a local cache of prebuilt ISFs under `~/.cache/pakunoda/`, which
-is optional and only consulted on the no-BTF path. If you work with pre-BTF kernels
-(CentOS 7, Debian 9, older custom builds) and want to build one, see
-[docs/PROFILE_CACHE.md](docs/PROFILE_CACHE.md) — it covers what the cache buys you, how
-donor selection is graded and recorded in the output, and the exact steps to build a
-cache of your own. For modern kernels you can ignore it entirely.
+That path works out of the box and needs no setup. The wheel ships an 11,123-row
+index of every donor ISF that exists in
+[Abyss-W4tcher/volatility3-symbols](https://github.com/Abyss-W4tcher/volatility3-symbols),
+covering x86-64 and x86-32, so a run that needs a donor downloads exactly the one
+profile that matches — mean 1.9 MB — checks it against the size and hash the index
+pinned, confirms it parses as an ISF, and only then keeps it. `--offline` keeps
+selection but never reaches the network, naming the profile it would have fetched;
+`--no-donor` skips the donor leg altogether and falls through to structural
+recovery. [docs/PROFILE_CACHE.md](docs/PROFILE_CACHE.md) covers all of it: how
+donor selection is graded and recorded in the output, how to refresh or pre-populate
+the cache for an air-gapped machine, and how to register donors of your own. For
+modern 64-bit kernels you can ignore it entirely.
 
 Supported architectures are x86-64, ARM64, and x86-32 (i386/i686). On a PAE i386
 kernel the page-table walk is declined rather than approximated, and is reported as a

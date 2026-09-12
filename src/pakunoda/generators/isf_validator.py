@@ -1200,7 +1200,7 @@ def _decode_constant_data(symbol: Mapping[str, Any]) -> tuple[bytes | None, str 
     base64-decode, and a value that decodes to nothing, which is its own case
     because `base64.b64decode` discards non-alphabet characters and so turns
     a non-empty ``"!!!!"`` into no bytes at all. One function rather than two
-    because `_banner_text` wants the decoded bytes and the readiness check
+    because `banner_text` wants the decoded bytes and the readiness check
     wants the reason, and two decode paths are two chances for the warning and
     the hard gate to disagree about the same profile.
     """
@@ -1220,12 +1220,30 @@ def _decode_constant_data(symbol: Mapping[str, Any]) -> tuple[bytes | None, str 
     return raw, None
 
 
-def _banner_text(isf: Mapping[str, Any]) -> str | None:
+def banner_text(isf: Mapping[str, Any]) -> str | None:
     """The kernel banner this profile carries, decoded, or ``None``.
 
     The banner is the only place a Pakunoda ISF records the release and the
     architecture: ISF 6.2.0 closes ``metadata`` to additional keys, so there is
     nowhere else to put them.
+
+    Public because it answers the same question for `cli`, which decoded
+    ``constant_data`` a second time until the two drifted: that copy stripped
+    NUL padding from the right while this one stops at the first NUL, so a
+    value with an embedded NUL made ``info`` and ``validate`` report different
+    kernels for one file. One decode, one answer.
+
+    Three details the two callers have to agree on, carried over from that
+    copy. The text **ends at the first NUL**, so everything from it onward is
+    dropped rather than only the run of NULs at the end -- which is what an
+    embedded NUL makes visible. A byte that is not ASCII is replaced rather
+    than raising. And a value that will not decode at all is ``None`` rather
+    than ``""`` -- because "this profile names no kernel" and "this profile
+    names the empty kernel" lead to different refusals in ``donor add``.
+    `_decode_constant_data` is what supplies the third, and it rejects two
+    spellings the `cli` copy accepted -- ``constant_data`` present but empty,
+    and one that decodes to zero bytes -- both of which are fatal to
+    Volatility's identifier.
     """
     symbols = isf.get("symbols")
     symbol = symbols.get("linux_banner") if isinstance(symbols, dict) else None
@@ -1244,7 +1262,7 @@ def _profile_scope(isf: Mapping[str, Any]) -> tuple[Release | None, str | None]:
     rather than as an answer: a scoped requirement whose scope cannot be
     decided is reported as indeterminate, never as missing.
     """
-    banner = _banner_text(isf)
+    banner = banner_text(isf)
     if banner is None:
         return None, None
     match = _BANNER_RELEASE_RE.search(banner)

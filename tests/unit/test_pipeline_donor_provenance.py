@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import lzma
 from pathlib import Path
 from typing import Any
@@ -39,7 +40,9 @@ from pakunoda.pipeline import (
     stamp_selected_donor_provenance,
 )
 from pakunoda.profile_selector import (
+    PROFILE_FETCHED_SHA256_KEY,
     PROFILE_SELECTION_TIER_KEY,
+    PROFILE_SOURCE_URL_KEY,
     SELECTION_TIER_CLOSEST_VERSION,
     SELECTION_TIER_EXACT_BANNER,
     SELECTION_TIER_EXACT_RELEASE,
@@ -62,6 +65,12 @@ DONOR_BANNER = (
     b"(mockbuild@kbuilder.bsys.centos.org) #1 SMP Mon Oct 19 16:18:59 UTC 2020\n\x00"
 )
 DONOR_PRODUCER = {"name": "dwarf2json", "version": "0.8.0"}
+
+#: A payload URL shaped like the ones `donor_index.upstream_url_for` derives.
+DONOR_URL = (
+    "https://raw.githubusercontent.com/volatilityfoundation/volatility3/"
+    "master/CentOS/x86_64/" + DONOR_FILENAME
+)
 
 
 def _donor_isf() -> dict[str, Any]:
@@ -265,6 +274,62 @@ class TestDonorIdentity:
         assert _provenance(isf)["arch"] is None
 
 
+class TestProvenanceKeySet:
+    """The donor block's key set as a whole, pinned in one place.
+
+    Every other test in this module asserts one key at a time, which pins what
+    each key *means* but not that the block still has it: delete a line from
+    `pipeline._donor_provenance` and only the one test that reads that key
+    fails, while a whole reviewer-facing field can also be dropped by a
+    refactor that moves the dict and rebuilds it, and nothing here would state
+    that the block got smaller. The emitted block is the auditable record of a
+    transplant -- which donor file, hashed how, matched on what evidence,
+    downloaded from where -- so its shape is an interface to a human reader,
+    not an implementation detail.
+
+    The assertion is deliberately an *equality*, not a subset. A key added to
+    `_donor_provenance` must be added to the literal below by hand, and that is
+    the point: a new field in the provenance record is a new claim made to
+    whoever audits the run, and it should cost one deliberate line in a test
+    that spells out the whole record rather than appearing unremarked. The
+    literal is written out rather than derived from the function under test:
+    a set built from `_donor_provenance`'s own return value agrees with
+    whatever that function currently emits, including after a key is deleted,
+    and would pin nothing at all.
+
+    ``producer`` is conditional and so is asserted as the pair of cases that
+    `stamp_selected_donor_provenance` actually produces: a donor carrying its
+    own ``metadata.producer`` gets a nested copy of it, a donor carrying none
+    must leave no empty key behind (the invariant
+    `test_a_donor_without_a_producer_leaves_no_empty_nested_key` states for
+    that one key alone).
+    """
+
+    #: Exactly what `pipeline._donor_provenance` returns, spelled out.
+    ALWAYS = frozenset(
+        {
+            "filename",
+            "sha256",
+            "kernel_version",
+            "arch",
+            "matched_banner",
+            "selection_tier",
+            "source_url",
+        }
+    )
+
+    def test_the_block_carries_exactly_these_keys(self, donor_cache: Path) -> None:
+        with_producer = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), with_producer)
+
+        without_producer = _donor_isf()
+        del without_producer["metadata"]["producer"]
+        stamp_selected_donor_provenance(_selected_result(), without_producer)
+
+        assert set(_provenance(with_producer)) == self.ALWAYS | {"producer"}
+        assert set(_provenance(without_producer)) == self.ALWAYS
+
+
 class TestMatchedBanner:
     def test_matched_banner_is_the_decoded_dump_banner(
         self, donor_cache: Path
@@ -285,6 +350,59 @@ class TestMatchedBanner:
         isf = _donor_isf()
         stamp_selected_donor_provenance(result, isf)
         assert _provenance(isf)["matched_banner"] is None
+
+
+class TestFetchedFromUpstream:
+    """``source_url`` records a transfer, and its absence records the lack of one.
+
+    The provenance block carries exactly one hash, of the file as it sits on
+    disk, because that is the artefact a reviewer can re-fetch and re-hash. The
+    hash the download computed is kept in run metadata instead and used only to
+    contradict it -- see `pipeline._warn_if_fetched_hash_drifted`.
+    """
+
+    def test_a_donor_this_run_downloaded_names_where_it_came_from(
+        self, donor_cache: Path
+    ) -> None:
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(
+            _selected_result(**{PROFILE_SOURCE_URL_KEY: DONOR_URL}), isf
+        )
+        assert _provenance(isf)["source_url"] == DONOR_URL
+
+    def test_a_donor_already_on_disk_names_no_url(self, donor_cache: Path) -> None:
+        """Null is the claim "nobody downloaded this", not a missing value."""
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(_selected_result(), isf)
+        assert _provenance(isf)["source_url"] is None
+        # The artefact is still identified either way.
+        assert _provenance(isf)["sha256"] is not None
+
+    def test_a_matching_fetch_hash_says_nothing(
+        self, donor_cache: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        on_disk = hashlib.sha256(
+            (donor_cache / DONOR_FILENAME).read_bytes()
+        ).hexdigest()
+        isf = _donor_isf()
+        with caplog.at_level(logging.WARNING, logger="pakunoda.pipeline"):
+            stamp_selected_donor_provenance(
+                _selected_result(**{PROFILE_FETCHED_SHA256_KEY: on_disk}), isf
+            )
+        assert "hash changed" not in caplog.text
+
+    def test_a_disagreeing_fetch_hash_is_reported(
+        self, donor_cache: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Only one thing makes them differ: the cache was rewritten mid-run."""
+        isf = _donor_isf()
+        with caplog.at_level(logging.WARNING, logger="pakunoda.pipeline"):
+            stamp_selected_donor_provenance(
+                _selected_result(**{PROFILE_FETCHED_SHA256_KEY: "00" * 32}), isf
+            )
+        assert "hash changed" in caplog.text
+        # The recorded hash stays the file's own, not the download's.
+        assert _provenance(isf)["sha256"] != "00" * 32
 
 
 class TestSelectionTier:

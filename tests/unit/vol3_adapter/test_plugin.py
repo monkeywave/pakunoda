@@ -406,6 +406,8 @@ _EXPECTED_REQUIREMENTS = {
     "research",
     "no_btf",
     "allow_unvalidated_profile",
+    "no_donor",
+    "offline",
     "skip_viability_check",
 }
 

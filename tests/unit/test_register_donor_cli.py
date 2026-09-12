@@ -18,7 +18,7 @@ message names the cause; an exit 7 with an unhelpful message is a regression
 even though the code is right.
 
 Cache hygiene, stated because it is easy to get wrong: `profile_selector`
-resolves ``PAKUNODA_CACHE_DIR`` **once at import time** into ``_CACHE_ROOT``,
+resolves ``PAKUNODA_CACHE_DIR`` **once at import time** into ``CACHE_ROOT``,
 ``PROFILE_MANIFEST_PATH`` and ``ISF_CACHE_DIR``, so setting that environment
 variable inside a test does nothing at all -- the module has already been
 imported by the time any test body runs. The only reliable isolation is

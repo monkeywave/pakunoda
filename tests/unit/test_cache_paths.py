@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import pytest
 
+import pakunoda.donor_index as _di
 import pakunoda.profile_selector as _ps
 
 
@@ -103,14 +104,45 @@ class TestCacheRootBlankValues:
 
 
 class TestConstantsStayPatchable:
-    """The property the 28 `patch.object` sites elsewhere depend on."""
+    """The property the 28 `patch.object` sites elsewhere depend on.
 
-    @pytest.mark.parametrize("name", ["PROFILE_MANIFEST_PATH", "ISF_CACHE_DIR"])
-    def test_constant_is_a_module_level_path(self, name: str) -> None:
-        value = getattr(_ps, name)
+    It is no longer only those sites. `tests/conftest.py`'s autouse
+    `bundled_donor_index_disabled` rebinds `donor_index.BUNDLED_INDEX_PATH`
+    and `donor_index.CACHE_INDEX_PATH` with `monkeypatch.setattr` for **every
+    test in the suite**, so if either of those stops being a module-level
+    `Path` -- computed inside a function, turned into a `str`, or read through
+    a property -- the fixture silently stops hiding the 11,123-row bundled
+    catalogue and roughly 22 "nothing was selected" assertions start answering
+    from upstream rows. That failure has no error of its own, which is why it
+    is pinned here.
+    """
+
+    @pytest.mark.parametrize(
+        ("module", "name"),
+        [
+            (_ps, "PROFILE_MANIFEST_PATH"),
+            (_ps, "ISF_CACHE_DIR"),
+            (_di, "BUNDLED_INDEX_PATH"),
+            (_di, "CACHE_INDEX_PATH"),
+        ],
+    )
+    def test_constant_is_a_module_level_path(self, module: object, name: str) -> None:
+        value = getattr(module, name)
 
         assert isinstance(value, Path)
         assert not callable(value)
+
+    @pytest.mark.parametrize("name", ["BUNDLED_INDEX_PATH", "CACHE_INDEX_PATH"])
+    def test_index_constant_is_rebindable_by_patch_object(
+        self, name: str, tmp_path: Path
+    ) -> None:
+        """Exactly the manoeuvre the autouse fixture performs on both."""
+        original = getattr(_di, name)
+        substitute = tmp_path / "elsewhere.json.gz"
+
+        with patch.object(_di, name, substitute):
+            assert getattr(_di, name) == substitute
+        assert getattr(_di, name) == original
 
     def test_constants_hang_off_one_shared_root(self) -> None:
         assert _ps.PROFILE_MANIFEST_PATH.parent == _ps.ISF_CACHE_DIR.parent

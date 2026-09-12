@@ -129,7 +129,9 @@ from pakunoda.kallsyms_anchors import merge_kallsyms_anchors
 from pakunoda.parsers.btf.parser import BTFDataSec, BTFParser, BTFTypeTable
 from pakunoda.profile_probe import probe_profile
 from pakunoda.profile_selector import (
+    PROFILE_FETCHED_SHA256_KEY,
     PROFILE_SELECTION_TIER_KEY,
+    PROFILE_SOURCE_URL_KEY,
     SELECTION_TIER_UNKNOWN,
     _banner_phys,
     _scan_live_kallsyms,
@@ -913,13 +915,41 @@ def _selection_tier(result: PipelineResult) -> str:
     return tier if isinstance(tier, str) and tier else SELECTION_TIER_UNKNOWN
 
 
+def _warn_if_fetched_hash_drifted(
+    result: PipelineResult, on_disk: str | None
+) -> None:
+    """Compare the fetch's hash of the bytes it wrote against the file's own.
+
+    They are two routes to one artefact: `donor_fetch` hashes the buffer it
+    writes, `_donor_file_sha256` hashes the file the loader read. After the
+    fetch's `os.replace` those are the same bytes, so a disagreement is not a
+    provenance question -- it says something rewrote the cache entry between
+    the download and this stamp, while the run was using it.
+
+    Hence a warning rather than a second recorded hash. The emitted ISF keeps
+    carrying exactly one sha256, of the file a reviewer can re-hash; a second
+    field would only invite the reader to adjudicate between them.
+    """
+    fetched = result.metadata.get(PROFILE_FETCHED_SHA256_KEY)
+    if not isinstance(fetched, str) or on_disk is None or fetched == on_disk:
+        return
+    logger.warning(
+        "Donor profile hash changed after it was fetched: downloaded %s, on "
+        "disk %s. The donor cache was rewritten during this run; the emitted "
+        "profile records the file as it is now.",
+        fetched, on_disk,
+    )
+
+
 def _donor_provenance(result: PipelineResult) -> dict[str, Any]:
     """Describe which donor profile was selected, and on what evidence."""
     filename = str(result.metadata.get("profile_selected", ""))
     isf_path = str(result.metadata.get("profile_isf_path", "") or "") or None
+    sha256 = _donor_file_sha256(filename, isf_path)
+    _warn_if_fetched_hash_drifted(result, sha256)
     return {
         "filename": filename or None,
-        "sha256": _donor_file_sha256(filename, isf_path),
+        "sha256": sha256,
         "kernel_version": result.metadata.get("profile_version"),
         # The donor's own architecture as the selector derived it (declared
         # `arch` field, else a path sniff -- see `_profile_arch`). Null when
@@ -935,6 +965,12 @@ def _donor_provenance(result: PipelineResult) -> dict[str, Any]:
         # token names dozens of package builds, and proximity scoring names a
         # build nobody claimed to be this one.
         "selection_tier": _selection_tier(result),
+        # Where this run downloaded the donor from, and null when it did not:
+        # absent means the file was already in the cache, which is a claim
+        # about how the artefact got there rather than a missing value. Only
+        # `_stamp_selected_donor` writes the key, and only for a transfer it
+        # performed, so the two readings cannot be confused.
+        "source_url": result.metadata.get(PROFILE_SOURCE_URL_KEY),
     }
 
 
@@ -1652,13 +1688,21 @@ def _symbols_absent_entirely(
     return _synthesizable_here(arch) - symbols.keys()
 
 
-def _no_btf_diagnosis(result: PipelineResult) -> str:
+def _no_btf_diagnosis(
+    result: PipelineResult, config: PakunodaConfig | None = None
+) -> str:
     """Explain an empty BTF scan from what the rest of the run actually saw.
 
     A missing BTF blob has several causes and the scan cannot tell them apart
     alone. What the other stages found can: a dump with a banner and symbols is
     a kernel built without BTF, while one where nothing at all was located is
     far more likely a capture that holds nothing this pipeline can read.
+
+    *config*, when given, adds the one cause this function cannot observe: a
+    leg the operator switched off. Under ``--no-donor`` the sentence about the
+    kernel or the capture is true but misleading -- it blames the dump for a
+    fallback that never ran. Optional rather than required because the one
+    caller has it in scope and a test double need not.
     """
     found = sorted({sr.scanner_name for sr in result.scan_results})
     observed = f"located {', '.join(found)}" if found else "located nothing"
@@ -1674,9 +1718,15 @@ def _no_btf_diagnosis(result: PipelineResult) -> str:
         else "No kernel artifact was found at all, which points at the "
         "capture rather than the kernel: verify the dump holds real memory."
     )
+    skipped = (
+        " The donor leg was disabled for this run (--no-donor), so no donor "
+        "profile was considered."
+        if config is not None and config.skip_donor
+        else ""
+    )
     return (
         f"No BTF blob found and all fallbacks failed. This run {observed}"
-        f"{content}. {hint}"
+        f"{content}. {hint}{skipped}"
     )
 
 
@@ -2470,12 +2520,39 @@ class Pipeline:
                 # `donor_data_symbols` is the first consumer that must not.
                 self._publish_kaslr_slide(result)
 
-                clock.begin("donor_fallback")
-                isf_json = no_btf_fallback(
-                    dump, arch, config, result,
-                    kallsyms_sink=ks_reports,
-                    prescanned_kallsyms=(syms, kaslr_shift),
-                )
+                # The donor leg is skippable, and the skip is recorded
+                # rather than silent. An operator who switched it off must be
+                # able to see in the `--json` report that no donor was
+                # considered, otherwise "no profile" reads as "the corpus had
+                # nothing" when it really means "nobody looked".
+                #
+                # Deliberately NOT an early return: the structural leg below
+                # is a separate answer to the same question and does not
+                # depend on anything this block sets. Its symbol table comes
+                # from the kallsyms scan further up, through `ks_reports`, and
+                # `no_btf_fallback` does not touch that sink when it is handed
+                # `prescanned_kallsyms`. Skipping the donor removes a consumer
+                # of that scan, never the scan.
+                if config.skip_donor:
+                    logger.info(
+                        "Donor profile selection skipped (--no-donor); "
+                        "falling through to structural recovery"
+                    )
+                    result.warnings.append(
+                        "Donor profile selection skipped (--no-donor): no "
+                        "donor was considered for this dump."
+                    )
+                    # Set rather than left unbound, so the shared `if` below reads the
+                    # same variable on both branches and the fall-through stays one
+                    # statement instead of a second copy under an ``else``.
+                    isf_json = None
+                else:
+                    clock.begin("donor_fallback")
+                    isf_json = no_btf_fallback(
+                        dump, arch, config, result,
+                        kallsyms_sink=ks_reports,
+                        prescanned_kallsyms=(syms, kaslr_shift),
+                    )
                 if isf_json is not None:
                     # The profile is built. Nothing from here on may be
                     # refused for time: see `_RunClock.seal`.
@@ -2529,7 +2606,7 @@ class Pipeline:
                 # placeholder that varies per frame still arrives here, and so
                 # does any BTF-less kernel the fallbacks miss for an unrelated
                 # reason. The surrounding evidence separates them, so report it.
-                result.errors.append(_no_btf_diagnosis(result))
+                result.errors.append(_no_btf_diagnosis(result, config))
                 return
 
             # Step 4: Parse BTF — try candidates in confidence order

@@ -16,9 +16,13 @@ unknown kernel, not a harvest checkout, so the entry point has to be the
 installed command. The second is the cache root. `profile_selector` resolves
 ``PAKUNODA_CACHE_DIR`` once at import and both experiment scripts hardcode
 ``~/.cache/pakunoda`` instead, so a relocated cache and a harvester-written
-manifest silently name different files. Importing `PROFILE_MANIFEST_PATH` from
-the selector -- rather than rebuilding the path -- is what makes this tool and
-its only reader agree by construction.
+manifest silently name different files. Taking every such path from the
+selector -- rather than rebuilding it -- is what makes this tool and its only
+reader agree by construction. (Where that happens is worth stating precisely,
+because this note used to claim it happened here: this module imports
+`distro_from_banner` and `normalise_banner`, and it is `cli.register_donor`
+that imports `PROFILE_MANIFEST_PATH` and defaults ``--manifest`` to it. The
+argument is unchanged; the attribution was wrong.)
 
 **Nothing here runs at extract time.** Registering a donor is a harvest-time
 act with a durable side effect on a shared cache, and the pipeline must not
@@ -528,6 +532,15 @@ def write_manifest(path: Path, document: dict[str, Any], *, backup: bool = True)
     The backup is written only when there is something to back up, so the first
     registration on a new machine does not leave an empty ``.bak`` beside a
     real manifest.
+
+    **Deliberately not `core.atomic_write.atomic_replace`.** That helper now
+    carries this rationale in full, and `donor_index.write_index` and
+    `donor_fetch._verify_and_store` -- the two that copied it from here -- go
+    through it. This one keeps its own copy because of the ``.bak`` above: the
+    manifest accumulates rows an operator can only rebuild by re-registering
+    every donor by hand, whereas both files written through the helper are
+    reproducible from their inputs. Changing how a store an operator cannot
+    regenerate is written is a change to the store, not a tidy-up.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     if backup and path.exists():

@@ -50,6 +50,10 @@ dev = [
     "mypy>=1.0",
     "ruff>=0.1",
     "hypothesis>=6.0",
+    # Only `test_donor_index_packaging.py::test_built_wheel_carries_the_shipped_data_files`
+    # needs it, and that test `importorskip`s it -- so without this line the one
+    # check that opens a real wheel silently skips.  Run it with `pytest -m "slow"`.
+    "build>=1.0",
 ]
 
 [project.scripts]

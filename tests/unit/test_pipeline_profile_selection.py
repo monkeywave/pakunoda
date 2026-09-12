@@ -344,12 +344,26 @@ class _StubResult:
 # ------------------------------------------------------------------
 
 
+def _stub_arch() -> MagicMock:
+    """A bare arch stand-in that states the one declaration selection reads off it.
+
+    `profile_selector._flavour_uncertain_refusal` asks the architecture for
+    `ArchDefinition.unsettled_build_flavour` -- i386 answers with its PAE
+    clause, every other port answers None -- instead of testing ``arch.name``.
+    A `MagicMock` answers an unset attribute with a truthy object, so a stub
+    that left it unstated would refuse every donor matched at a scored tier,
+    with the mock's repr quoted in the refusal. None is what the base class
+    defaults to and what every port here means.
+    """
+    return MagicMock(unsettled_build_flavour=None)
+
+
 class TestExtractAndDeshiftKallsyms:
     """Tests for the DRY kallsyms extraction + KASLR de-shift helper."""
 
     def test_returns_empty_when_scanner_cannot_run(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
             instance = MockKS.return_value
@@ -362,7 +376,7 @@ class TestExtractAndDeshiftKallsyms:
 
     def test_returns_empty_when_scan_yields_no_results(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
             instance = MockKS.return_value
@@ -376,7 +390,7 @@ class TestExtractAndDeshiftKallsyms:
 
     def test_returns_empty_when_metadata_has_no_symbols(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         fake_result = MagicMock()
         fake_result.metadata = {"other_key": 123}
@@ -537,7 +551,7 @@ class TestInjectLiveKallsymsTiming:
 
     def test_records_timing_on_success(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(scan_results=[])
         isf_dict: dict[str, Any] = {"symbols": {}}
@@ -563,7 +577,7 @@ class TestInjectLiveKallsymsTiming:
         precisely what made the incident in the class docstring invisible.
         """
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(scan_results=[])
         isf_dict: dict[str, Any] = {"symbols": {}}
@@ -585,7 +599,7 @@ class TestInjectLiveKallsymsTiming:
         """The inner except stays narrow: it must not swallow an error raised by
         the symbol-replacement tail, only by the kallsyms scan itself."""
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(scan_results=[])
         isf_dict: dict[str, Any] = {"symbols": {}}
@@ -691,7 +705,7 @@ class TestNoBtfFallback:
 
     def test_returns_none_when_init_task_not_found(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult()
 
@@ -703,7 +717,7 @@ class TestNoBtfFallback:
 
     def test_returns_none_when_no_kernel_version(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(kernel_version=None)
 
@@ -715,7 +729,7 @@ class TestNoBtfFallback:
 
     def test_delegates_to_best_effort_when_no_manifest_match(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(kernel_version="5.4.0-42-generic")
 
@@ -873,7 +887,7 @@ class TestNoBtfFallback:
 
     def test_returns_none_when_profile_isf_load_fails(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(kernel_version="5.4.0-42-generic")
         profile = _profile("5.4.0-42-generic")
@@ -923,7 +937,7 @@ class TestNoBtfBestEffortFallback:
 
     def test_returns_none_when_no_closest_profile(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult()
 
@@ -937,7 +951,7 @@ class TestNoBtfBestEffortFallback:
 
     def test_returns_none_when_isf_load_fails(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult()
         closest = _profile("5.4.0-40-generic")
@@ -978,7 +992,7 @@ class TestNoBtfBestEffortFallback:
             ),
         ):
             isf = no_btf_best_effort_fallback(
-                MagicMock(), MagicMock(), PakunodaConfig(), result,
+                MagicMock(), _stub_arch(), PakunodaConfig(), result,
                 "5.4.0-42-generic",
             )
 
@@ -1000,7 +1014,7 @@ class TestNoBtfBestEffortFallback:
             ),
         ):
             isf = no_btf_best_effort_fallback(
-                MagicMock(), MagicMock(), PakunodaConfig(), result,
+                MagicMock(), _stub_arch(), PakunodaConfig(), result,
                 "5.4.0-42-generic",
             )
 
@@ -1010,7 +1024,7 @@ class TestNoBtfBestEffortFallback:
 
     def test_returns_isf_with_live_kallsyms(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(
             banner_bytes=b"Linux version 5.4.0\n\x00",
@@ -1042,7 +1056,7 @@ class TestNoBtfBestEffortFallback:
 
     def test_handles_kallsyms_extraction_failure(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(scan_results=[])
         closest = _profile("5.4.0-40-generic")
@@ -1440,7 +1454,7 @@ class TestProfileGate:
             ),
             patch("pakunoda.profile_selector.probe_profile", return_value=verdict),
         ):
-            isf = no_btf_fallback(MagicMock(), MagicMock(), config, result)
+            isf = no_btf_fallback(MagicMock(), _stub_arch(), config, result)
         return isf, result
 
     def test_rejected_profile_is_not_returned(self) -> None:
@@ -1738,7 +1752,7 @@ class TestScanLiveKallsymsTiming:
 
     def test_records_timing_on_success(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(scan_results=[])
         live_syms = {"_stext": 0xFFFF_1000}
@@ -1756,7 +1770,7 @@ class TestScanLiveKallsymsTiming:
 
     def test_records_timing_on_failure(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(scan_results=[])
 
@@ -2344,7 +2358,7 @@ class TestInjectLiveKallsymsWrapperBackCompat:
 
     def test_wrapper_scans_and_applies_preferring_donor_type(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(scan_results=[])
         isf_dict: dict[str, Any] = {
@@ -2379,7 +2393,7 @@ class TestNoBtfFallbackKallsymsAnchor:
 
     def test_init_task_lookup_receives_the_scanned_symbols(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(kernel_version="5.4.0-42-generic", scan_results=[])
         live_syms = {"init_task": 0xFFFF_1000}
@@ -2425,7 +2439,7 @@ class TestBestEffortAvoidsDoubleScan:
 
     def test_does_not_rescan_when_syms_are_supplied(self) -> None:
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(scan_results=[])
         closest = _profile("5.4.0-40-generic")
@@ -2455,7 +2469,7 @@ class TestBestEffortAvoidsDoubleScan:
         """Any other caller (or a direct test) must still get a working
         scan-for-itself when it does not supply ``syms``."""
         dump = MagicMock()
-        arch = MagicMock()
+        arch = _stub_arch()
         config = PakunodaConfig()
         result = _StubResult(scan_results=[])
         closest = _profile("5.4.0-40-generic")
@@ -3069,7 +3083,7 @@ class TestTheBestEffortLegRetriesToo:
             ),
         ):
             isf = no_btf_best_effort_fallback(
-                MagicMock(), MagicMock(), PakunodaConfig(), result,
+                MagicMock(), _stub_arch(), PakunodaConfig(), result,
                 "5.4.0-42-generic",
             )
         return isf, result
