@@ -307,3 +307,4 @@ experiments/plugin_coverage_results/*/
 vol3-sweep-*
 recovered_fs.tar.gz
 experiments/ground_truth/isf_cache.snapshot*
+tests/unit/test_consolidate_dumps.py
