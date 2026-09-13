@@ -43,10 +43,15 @@ from pakunoda.arch.orientation import (
     read_btf_orientation,
     read_token_index_orientation,
 )
-from pakunoda.core.constants import BTF_HDR_MIN_SIZE, KALLSYMS_TOKEN_INDEX_SIZE
+from pakunoda.core.constants import (
+    BTF_HDR_MIN_SIZE,
+    BTF_HDR_WITH_LAYOUT_SIZE,
+    KALLSYMS_TOKEN_INDEX_SIZE,
+)
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 from tests.fixtures.generate_fixtures import (
     PROBE_FILLER,
+    builtin_layout_section,
     byteswapped_btf_header,
     make_btf_blob,
     probe_btf,
@@ -804,3 +809,57 @@ class TestCombiningWindowsSumsRatherThanConcatenates:
         assert summed.little == 2
         assert concatenated.little == 1
         assert summed.endianness is concatenated.endianness is Endianness.LITTLE
+
+
+def modern_btf_blob(*, str_gap: int = 0) -> bytes:
+    """A Linux 7.1+ container: ``| header | types | layout | strings |``.
+
+    Assembled by the shared `make_btf_blob` rather than packed here, for the
+    same reason `byteswapped_btf_header` reads its layout from a constant: a
+    header this test wrote itself could drift from the one the probe reads, and
+    the test would then fail for a reason that has nothing to do with the
+    header.
+
+    *str_gap* pushes the string section that many bytes past the end of the
+    layout section. The sections then no longer tile, which is the single
+    identity a 32-byte header states one more time than a 24-byte one. The
+    generator tiles by construction, so the gap is opened afterwards -- the
+    bytes are inserted and ``str_off`` is moved to match, leaving every other
+    field exactly as the generator wrote it.
+    """
+    types = b"\x00" * 64
+    layout = builtin_layout_section()
+    strings = b"\x00" * 32
+    blob = make_btf_blob(types, strings, layout_data=layout)
+    if str_gap == 0:
+        return blob
+    split = BTF_HDR_WITH_LAYOUT_SIZE + len(types) + len(layout)
+    gapped = blob[:split] + b"\x00" * str_gap + blob[split:]
+    return with_field(gapped, _STR_OFF_OFFSET, len(types) + len(layout) + str_gap)
+
+
+class TestAModernBtfHeaderIsReadTheSameWay:
+    """Linux 7.1 added a third section, and the probe must still discriminate.
+
+    The 7.2 vmlinux BTF is the blob this cascade will actually meet on a modern
+    image, so the byte-order claim has to hold for a 32-byte header as firmly as
+    it does for the historical 24-byte one -- and it has to hold for the same
+    reason, the sections tiling, rather than because the extra pair is ignored.
+    """
+
+    def test_the_modern_header_is_self_consistent_in_its_own_order(self) -> None:
+        assert is_self_consistent_btf_header(modern_btf_blob(), 0, Endianness.LITTLE)
+
+    def test_the_modern_header_is_not_self_consistent_in_the_other_order(self) -> None:
+        assert not is_self_consistent_btf_header(modern_btf_blob(), 0, Endianness.BIG)
+
+    def test_a_gap_between_the_layout_and_the_strings_is_rejected(self) -> None:
+        """The clause the third section adds, isolated.
+
+        Every other field is untouched and the blob is still a whole number of
+        u32s long, so only the tiling identity separates this from the accepted
+        blob above.
+        """
+        assert not is_self_consistent_btf_header(
+            modern_btf_blob(str_gap=4), 0, Endianness.LITTLE
+        )

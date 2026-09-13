@@ -27,42 +27,41 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.scanners import btf_scanner as btf_scanner_mod
 from pakunoda.scanners.btf_scanner import BTFScanner, _has_kernel_sized_btf
+from tests.fixtures.generate_fixtures import builtin_layout_section, make_btf_blob
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from pakunoda.arch.base import ScanRegion
 
 
-def _make_btf_blob(type_len: int, fingerprints: tuple[bytes, ...]) -> bytes:
+def _make_btf_blob(
+    type_len: int, fingerprints: tuple[bytes, ...], *, layout: bool = False
+) -> bytes:
     """Build a minimum-viable BTF blob that passes the 4-stage validator.
 
     The BTF parser itself is not exercised here — we only need bytes that
     satisfy BTFScanner's header, string section, and fingerprint checks.
+
+    ``layout=True`` emits the Linux 7.1+ container instead: a 32-byte header
+    and a kind-layout section between the types and the strings.
+
+    The header itself comes from the shared `make_btf_blob` rather than being
+    packed here, so a container change has one place to land and this file
+    cannot drift into testing a header shape no generator produces.
     """
-    header_size = BTF_HDR_MIN_SIZE  # 24
     str_section = b"\x00" + b"\x00".join(fingerprints) + b"\x00"
     # Pad string section to a stable minimum (validator samples up to 4 KB).
     if len(str_section) < 128:
         str_section = str_section + b"\x00" * (128 - len(str_section))
-    str_len = len(str_section)
     # type section is opaque to the scanner (only the parser inspects it).
     type_section = b"\x00" * type_len
 
-    # Header layout: <HBB I I I I I
-    # magic, version, flags, hdr_len, type_off, type_len, str_off, str_len
-    header = struct.pack(
-        "<HBBIIIII",
-        BTF_MAGIC,
-        BTF_VERSION,
-        0,  # flags
-        header_size,
-        0,  # type_off
-        type_len,
-        type_len,  # str_off = type_off + type_len
-        str_len,
+    return make_btf_blob(
+        type_section,
+        str_section,
+        layout_data=builtin_layout_section() if layout else None,
     )
-    return header + type_section + str_section
 
 
 #: Four bytes that match the BTF magic but fail stage-2 header validation.
@@ -571,3 +570,145 @@ class TestBlindScanCapPlacement:
             ), f"Full-dump fallback ran: {scanned_descriptions}"
         finally:
             path.unlink()
+
+
+#: Byte offsets of the two u32s the corruption cases below move. ``str_off`` is
+#: the fourth u32 after the 8-byte prefix; ``layout_off`` is the first u32 the
+#: 7.1 header added, so it begins exactly where the legacy header ended.
+_STR_OFF_OFFSET = 16
+_LAYOUT_OFF_OFFSET = BTF_HDR_MIN_SIZE
+
+
+def _with_u32_at(blob: bytes, offset: int, value: int) -> bytes:
+    """*blob* with the little-endian u32 at *offset* replaced by *value*."""
+    return blob[:offset] + struct.pack("<I", value) + blob[offset + 4 :]
+
+
+def _u32_at(blob: bytes, offset: int) -> int:
+    return int(struct.unpack_from("<I", blob, offset)[0])
+
+
+def _scan_planted(blob: bytes, offset: int = 0x1000) -> list[ScanResult]:
+    """Scan a dump holding nothing but *blob* at *offset*."""
+    buf = bytearray(b"\x00" * (offset + len(blob) + 4096))
+    buf[offset : offset + len(blob)] = blob
+
+    path = _write_dump(bytes(buf))
+    try:
+        with MemoryDump(path) as dump:
+            return BTFScanner().scan(dump, None, PakunodaConfig())
+    finally:
+        path.unlink()
+
+
+class TestModernContainerIsScanned:
+    """Linux 7.1 grew the header to 32 bytes; 7.2 fills in the layout section.
+
+    The scanner's section check is the gate that decides whether a vmlinux BTF
+    from such a kernel is seen at all, so it needs both halves proved: the
+    modern container is accepted, and it is accepted because the sections still
+    tile rather than because the check was loosened.
+    """
+
+    _OFFSET = 0x1000
+
+    def _modern_blob(self, fingerprints: tuple[bytes, ...]) -> bytes:
+        return _make_btf_blob(
+            type_len=KERNEL_BTF_MIN_TOTAL_SIZE,
+            fingerprints=fingerprints,
+            layout=True,
+        )
+
+    def test_a_modern_blob_is_found_and_reports_its_layout_section(
+        self, kernel_fingerprints: tuple[bytes, ...]
+    ) -> None:
+        blob = self._modern_blob(kernel_fingerprints)
+
+        results = _scan_planted(blob, self._OFFSET)
+
+        hits = [r for r in results if r.offset == self._OFFSET]
+        assert len(hits) == 1, (
+            f"Expected the 32-byte-header BTF at {self._OFFSET:#x} to be "
+            f"found. Got offsets: {[hex(r.offset) for r in results]}"
+        )
+        hit = hits[0]
+        assert "header_valid" in hit.evidence
+        assert "layout_section" in hit.evidence
+        assert hit.metadata["layout_len"] == len(builtin_layout_section())
+        assert hit.metadata["total_size"] == len(blob)
+
+    @pytest.mark.parametrize(
+        ("name", "offset", "corrupt"),
+        [
+            # A gap opens between the layout section and the strings.
+            ("str_off_shifted", _STR_OFF_OFFSET, lambda v: v + 4),
+            # A gap opens between the types and the layout section.
+            ("layout_off_shifted", _LAYOUT_OFF_OFFSET, lambda v: v + 4),
+            # Nudged off a u32 boundary. The section check tolerates 0-3
+            # bytes of alignment padding (a trailing section after the
+            # byte-granular string section would need it), so this is caught
+            # one boundary later: the layout section then overruns into the
+            # strings, and an overlap is always fatal.
+            ("layout_off_misaligned", _LAYOUT_OFF_OFFSET, lambda v: v | 2),
+        ],
+    )
+    def test_a_corrupted_modern_header_is_still_rejected(
+        self,
+        kernel_fingerprints: tuple[bytes, ...],
+        name: str,
+        offset: int,
+        corrupt: Callable[[int], int],
+    ) -> None:
+        """Layout-awareness must not have bought acceptance with laxity.
+
+        Each case leaves the magic, the version and ``hdr_len`` intact, so the
+        candidate reaches the section check and is refused there or not at all.
+        """
+        blob = self._modern_blob(kernel_fingerprints)
+        broken = _with_u32_at(blob, offset, corrupt(_u32_at(blob, offset)))
+
+        results = _scan_planted(broken, self._OFFSET)
+
+        assert results == [], f"{name} was accepted: {[hex(r.offset) for r in results]}"
+
+    def test_split_module_btf_is_rejected_by_the_string_probe(
+        self, kernel_fingerprints: tuple[bytes, ...]
+    ) -> None:
+        """This probe is now the only split-BTF test the scanner has.
+
+        The old 28-byte `type_id_off` guard was neutralised because the field
+        it read does not exist, and from Linux 7.1 that u32 is `layout_off`.
+        Everything that guard claimed to do rests here: a base BTF's string
+        section opens with the empty string so that ``name_off == 0`` reads as
+        anonymous, while split (per-module) BTF continues the base blob's
+        offsets and so does not. The kernel applies the same test in
+        ``btf_parse_str_sec``.
+        """
+        blob = bytearray(self._modern_blob(kernel_fingerprints))
+        hdr_len = _u32_at(blob, 4)
+        str_off = _u32_at(blob, _STR_OFF_OFFSET)
+        blob[hdr_len + str_off] = ord("a")  # no longer opens with NUL
+
+        results = _scan_planted(bytes(blob), self._OFFSET)
+
+        assert results == [], (
+            "split BTF was accepted; the string-section probe is the only "
+            "thing rejecting it now"
+        )
+
+    def test_a_legacy_24_byte_header_is_still_found(
+        self, kernel_fingerprints: tuple[bytes, ...]
+    ) -> None:
+        """The pre-7.1 container has to keep working unchanged."""
+        blob = _make_btf_blob(
+            type_len=KERNEL_BTF_MIN_TOTAL_SIZE, fingerprints=kernel_fingerprints
+        )
+
+        results = _scan_planted(blob, self._OFFSET)
+
+        hits = [r for r in results if r.offset == self._OFFSET]
+        assert len(hits) == 1
+        assert "header_valid" in hits[0].evidence
+        assert "layout_section" not in hits[0].evidence
+        assert hits[0].metadata["hdr_len"] == BTF_HDR_MIN_SIZE
+        assert hits[0].metadata["total_size"] == len(blob)

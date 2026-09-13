@@ -22,7 +22,13 @@ if TYPE_CHECKING:
 BTF_MAGIC: int = 0xEB9F
 BTF_VERSION: int = 1
 BTF_HDR_MIN_SIZE: int = 24
-BTF_HDR_MAX_SIZE: int = 280  # 24 + generous room for future extensions
+#: ``sizeof(struct btf_header)`` since Linux 7.1 (commit 222edc843c15), which
+#: appended ``layout_off`` and ``layout_len``.  libbpf stamps ``hdr_len`` with
+#: this unconditionally, so BTF from a 7.1-era pahole carries a 32-byte header
+#: whatever kernel it describes.  ``BTF_HDR_MIN_SIZE`` stays 24: that is still
+#: the smallest a valid header may be, not the size to expect.
+BTF_HDR_WITH_LAYOUT_SIZE: int = 32
+BTF_HDR_MAX_SIZE: int = 280  # 32 + generous room for future extensions
 
 # BTF size limits
 BTF_MIN_SIZE: int = 1024  # 1 KB - smallest plausible kernel BTF

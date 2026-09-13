@@ -72,6 +72,7 @@ from pakunoda.generators.isf_validator import (
     readiness_summary,
     validate_isf,
 )
+from pakunoda.inspect_btf import BTFFileReport, inspect_btf_blob
 from pakunoda.pipeline import (
     ARCH_CAVEATS_KEY,
     Pipeline,
@@ -1518,6 +1519,111 @@ def validate(isf_path: Path, json_output: bool, strict: bool, verbose: bool) -> 
         sys.exit(_EXIT_UNUSABLE_PROFILE)
     if strict and result.warnings:
         sys.exit(1)
+
+
+def _echo_btf_report(report: BTFFileReport, path: Path) -> None:
+    """Print the report as a human would want to read it over a paste."""
+    sec = report.sections
+    click.echo(f"{path.name}: {_format_size(report.size)}")
+    click.echo(f"  container:   {report.container}")
+    click.echo(f"  byte order:  {report.endianness.name.lower()}")
+    click.echo(f"  version:     {report.version}   flags: {report.flags:#x}")
+    if sec is None:
+        click.echo("  sections:    MALFORMED (they do not tile the payload)")
+    else:
+        click.echo(f"  types:       off={sec.type_off} len={sec.type_len:,}")
+        click.echo(f"  layout:      off={sec.layout_off} len={sec.layout_len:,}"
+                   f"{'' if sec.has_layout else '   (absent)'}")
+        click.echo(f"  strings:     off={sec.str_off} len={sec.str_len:,}")
+        for off, length in sec.extra:
+            click.echo(f"  unknown sec: off={off} len={length:,}")
+        click.echo(f"  total size:  {sec.total_size:,}"
+                   f"{'' if sec.total_size == report.size else '  (!= file size)'}")
+    if report.strings_start_with_nul:
+        click.echo("  base BTF:    yes")
+    elif not report.strings_present:
+        # Do not call a truncated file split BTF. The two look identical from
+        # the header alone, and this command exists to tell them apart.
+        click.echo("  base BTF:    unknown -- string section is past end of file")
+    else:
+        click.echo("  base BTF:    NO  -- split/module BTF")
+
+    if report.parse_error:
+        click.echo(f"  parse:       FAILED -- {report.parse_error}")
+    else:
+        click.echo(f"  parse:       OK -- {report.type_count:,} types, "
+                   f"{report.named_count:,} named, "
+                   f"{report.struct_count:,} structs/unions")
+        # The number that mattered: modern pahole sorts types by name, so
+        # every anonymous type precedes the first named one.  A first-named id
+        # in the tens of thousands is normal, not a symptom.
+        click.echo(f"  first named: id {report.first_named_id} "
+                   f"({report.first_named_name!r})")
+    for note in report.notes:
+        click.echo(f"  note:        {note}")
+
+
+@main.command("inspect-btf")
+@click.argument(
+    "btf_path", type=click.Path(exists=True, dir_okay=False, path_type=Path)
+)
+@click.option("--json", "json_output", is_flag=True)
+def inspect_btf(btf_path: Path, json_output: bool) -> None:
+    """Describe a raw .BTF blob: container version, sections, parseability.
+
+    Point it at ``/sys/kernel/btf/vmlinux`` on a live machine, or at a ``.BTF``
+    section carved out of a vmlinux.  That file is a few megabytes and holds no
+    process memory, so it is the cheap way to find out why extraction behaved
+    oddly on a kernel nobody here has an image of -- far cheaper than shipping
+    the dump.
+
+    Exit status: 0 when the blob parses, `_EXIT_UNUSABLE_PROFILE` when it does
+    not, and `_EXIT_NO_PROFILE` when the file is not BTF at all.
+    """
+    report = inspect_btf_blob(btf_path.read_bytes())
+    if report is None:
+        _fail(
+            f"{btf_path} does not start with a BTF magic",
+            _EXIT_NO_PROFILE,
+            json_output,
+        )
+
+    if json_output:
+        click.echo(json.dumps(_btf_report_payload(report, btf_path), indent=2))
+    else:
+        _echo_btf_report(report, btf_path)
+    sys.exit(0 if report.ok else _EXIT_UNUSABLE_PROFILE)
+
+
+def _btf_report_payload(report: BTFFileReport, path: Path) -> dict[str, Any]:
+    """Machine-readable form of the same facts `_echo_btf_report` prints."""
+    sec = report.sections
+    return {
+        "kind": "btf-report",
+        "path": str(path),
+        "size": report.size,
+        "container": report.container,
+        "endianness": report.endianness.name.lower(),
+        "version": report.version,
+        "flags": report.flags,
+        "hdr_len": report.hdr_len,
+        "sections": None if sec is None else {
+            "type_off": sec.type_off, "type_len": sec.type_len,
+            "str_off": sec.str_off, "str_len": sec.str_len,
+            "layout_off": sec.layout_off, "layout_len": sec.layout_len,
+            "extra": [list(pair) for pair in sec.extra],
+            "total_size": sec.total_size,
+        },
+        "base_btf": report.strings_start_with_nul,
+        "strings_present": report.strings_present,
+        "parse_error": report.parse_error,
+        "type_count": report.type_count,
+        "named_count": report.named_count,
+        "first_named_id": report.first_named_id,
+        "first_named_name": report.first_named_name,
+        "struct_count": report.struct_count,
+        "notes": report.notes,
+    }
 
 
 def _donor_banner(

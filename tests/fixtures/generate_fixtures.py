@@ -32,15 +32,21 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import Endianness
-from pakunoda.arch.orientation import BTF_HEADER_LAYOUT
+from pakunoda.arch.orientation import (
+    BTF_HEADER_LAYOUT,
+    BTF_HEADER_LAYOUT_WITH_LAYOUT,
+)
 from pakunoda.core.constants import (
     BANNER_CONSTANT_DATA_SUFFIX,
     BTF_HDR_MIN_SIZE,
+    BTF_HDR_WITH_LAYOUT_SIZE,
     BTF_MAGIC,
     BTF_VERSION,
     KALLSYMS_TOKEN_COUNT,
     KERNEL_BTF_FINGERPRINTS,
 )
+from pakunoda.parsers.btf.header import decode_btf_sections
+from pakunoda.parsers.btf.layout import BUILTIN_KIND_LAYOUTS
 from pakunoda.recovery.utsname import FIELD_LEN, FIELD_NAMES
 
 if TYPE_CHECKING:
@@ -66,11 +72,13 @@ __all__ = [
     "SyntheticDump",
     "btf_header_is_self_consistent",
     "build_synthetic_dump",
+    "builtin_layout_section",
     "byteswapped_btf_header",
     "generate_bitfield_btf",
     "generate_enum_btf",
     "generate_micro_dump",
     "generate_minimal_btf",
+    "generate_modern_btf",
     "generate_struct_btf",
     "make_btf_blob",
     "make_btf_type",
@@ -236,43 +244,103 @@ def make_btf_type(
     *,
     abi: SyntheticAbi = DEFAULT_ABI,
 ) -> bytes:
-    info = (vlen & 0xFFFF) | ((kind & 0x1F) << 24) | ((kflag & 1) << 31)
+    # Linux 7.2 widened `vlen` to 24 bits and `kind` to 7, leaving `kflag`
+    # at bit 31.  Both widenings are backward compatible, so this stays
+    # byte-identical for every caller here (kind <= 19, vlen <= 3) while
+    # letting a fixture express a container only a 7.2 kernel emits.
+    info = (vlen & 0xFFFFFF) | ((kind & 0x7F) << 24) | ((kflag & 1) << 31)
     return abi.pack("III", name_off, info, size_or_type)
 
 
-def make_btf_blob(
-    types_data: bytes, strings_data: bytes, *, abi: SyntheticAbi = DEFAULT_ABI
+def builtin_layout_section(
+    abi: SyntheticAbi = DEFAULT_ABI, *, extra: Sequence[tuple[int, int]] = ()
 ) -> bytes:
-    hdr_len = BTF_HDR_MIN_SIZE
+    """The kind-layout section a Linux 7.2 kernel would emit for this parser.
+
+    The rows come from the production `BUILTIN_KIND_LAYOUTS` rather than being
+    restated here, because a fixture that spells the sizes out again would
+    agree with a bug in that table instead of catching it.
+
+    *extra* appends ``(info_sz, elem_sz)`` rows for kinds past the last one
+    this parser knows -- the only way to synthesise a container newer than the
+    reader, which is the whole point of the section.
+    """
+    rows = [(entry.info_sz, entry.elem_sz) for entry in BUILTIN_KIND_LAYOUTS]
+    rows.extend(extra)
+    # flags is reserved upstream and always zero; it is a u16, which is why
+    # this has to go through `abi.pack` rather than a fixed byte order.
+    return b"".join(abi.pack("BBH", info_sz, elem_sz, 0) for info_sz, elem_sz in rows)
+
+
+def make_btf_blob(
+    types_data: bytes,
+    strings_data: bytes,
+    *,
+    abi: SyntheticAbi = DEFAULT_ABI,
+    layout_data: bytes | None = None,
+) -> bytes:
+    """Assemble ``| header | types | layout? | strings |``.
+
+    Passing *layout_data* produces the Linux 7.1+ container: a 32-byte header
+    whose third ``(off, len)`` pair describes a kind-layout section sitting
+    *between* the type and string sections.  The offsets follow libbpf's own
+    finalisation order -- ``layout_off = type_off + type_len`` and
+    ``str_off = layout_off + layout_len`` -- so the sections tile with no gap,
+    which is the identity every reader of this container checks.
+
+    Omitting it keeps the historical 24-byte header byte for byte, so no
+    existing fixture moves.
+    """
+    if layout_data is None:
+        hdr_len = BTF_HDR_MIN_SIZE
+        header = abi.pack(
+            "HBBI IIII", BTF_MAGIC, BTF_VERSION, 0, hdr_len,
+            0, len(types_data), len(types_data), len(strings_data),
+        )
+        return header + types_data + strings_data
+
+    layout_off = len(types_data)
+    str_off = layout_off + len(layout_data)
     header = abi.pack(
-        "HBBI IIII", BTF_MAGIC, BTF_VERSION, 0, hdr_len,
-        0, len(types_data), len(types_data), len(strings_data),
+        "HBBI IIIIII", BTF_MAGIC, BTF_VERSION, 0, BTF_HDR_WITH_LAYOUT_SIZE,
+        0, len(types_data), str_off, len(strings_data),
+        layout_off, len(layout_data),
     )
-    return header + types_data + strings_data
+    return header + types_data + layout_data + strings_data
 
 
 def btf_header_is_self_consistent(blob: bytes, endianness: Endianness) -> bool:
     """Whether *blob*'s header reads as a whole BTF header under *endianness*.
 
-    Four properties, and all four are needed. ``str_off == type_off + type_len``
-    is the one the section layout turns on, but on its own it survives a byte
-    swap whenever ``type_off`` is zero -- which it is in every real vmlinux BTF
-    -- because ``0 + x == x`` holds under any order. The magic, the version and
-    the header length are what actually break, so a byte-order claim about a
-    BTF blob has to rest on all of them together.
+    Four properties, and all four are needed. The section **tiling** is the one
+    the layout turns on, but on its own it survives a byte swap whenever
+    ``type_off`` is zero -- which it is in every real vmlinux BTF -- because
+    ``0 + x == x`` holds under any order. The magic, the version and the header
+    length are what actually break, so a byte-order claim about a BTF blob has
+    to rest on all of them together.
+
+    The tiling half is delegated to the production `decode_btf_sections` rather
+    than spelled out as ``str_off == type_off + type_len``. That spelling is
+    only correct for the 24-byte header: from Linux 7.1 a kind-layout section
+    sits between the two being compared, so a fixture asserting it directly
+    would declare every modern blob it generates malformed.
     """
     if len(blob) < BTF_HDR_MIN_SIZE:
         return False
-    magic, version, _flags, hdr_len, type_off, type_len, str_off, str_len = (
-        struct.unpack_from(f"{endianness.value}{BTF_HEADER_LAYOUT}", blob, 0)
+    magic, version, _flags, hdr_len = struct.unpack_from(
+        f"{endianness.value}HBBI", blob, 0
     )
-    return bool(
-        magic == BTF_MAGIC
-        and version == BTF_VERSION
-        and hdr_len == BTF_HDR_MIN_SIZE
-        and str_off == type_off + type_len
-        and hdr_len + str_off + str_len == len(blob)
-    )
+    if magic != BTF_MAGIC or version != BTF_VERSION:
+        return False
+    if hdr_len not in (BTF_HDR_MIN_SIZE, BTF_HDR_WITH_LAYOUT_SIZE):
+        return False
+    if len(blob) < hdr_len:
+        return False
+    sections = decode_btf_sections(blob[:hdr_len], hdr_len, endianness.value)
+    # `total_size` is the end of the last section, so this is the old
+    # ``hdr_len + str_off + str_len == len(blob)`` for a 24-byte header and the
+    # same statement one section later for a 32-byte one.
+    return sections is not None and sections.total_size == len(blob)
 
 
 def generate_minimal_btf(*, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
@@ -330,7 +398,10 @@ SYNTHETIC_BTF_MIN_SIZE = 4096
 
 
 def synthetic_btf(
-    abi: SyntheticAbi = DEFAULT_ABI, *, min_size: int = SYNTHETIC_BTF_MIN_SIZE
+    abi: SyntheticAbi = DEFAULT_ABI,
+    *,
+    min_size: int = SYNTHETIC_BTF_MIN_SIZE,
+    layout: bool = False,
 ) -> bytes:
     """A `generate_struct_btf` blob padded until `BTFScanner` will report it.
 
@@ -338,10 +409,23 @@ def synthetic_btf(
     blob earns its ``strong_kernel_fingerprint`` the way a real one does rather
     than by a threshold this module talked down. Everything after those names
     is inert filler: unreferenced strings cost a BTF parser nothing, and the
-    header `make_btf_blob` writes keeps ``str_off == type_off + type_len``
-    whatever the section lengths become.
+    header `make_btf_blob` writes keeps the sections tiling whatever the
+    section lengths become.
+
+    Passing ``layout=True`` emits the Linux 7.1+ container instead: a 32-byte
+    header and a kind-layout section between the types and the strings. The
+    padding target is the whole blob either way, so the two forms are the same
+    size to within one pad string and a test can swap one for the other.
     """
     types, strings = _struct_btf_parts(abi)
+    layout_data = builtin_layout_section(abi) if layout else None
+    # Everything that is not the string section, so the loop below pads against
+    # the real total rather than assuming a 24-byte header and no third section.
+    fixed_size = (
+        (BTF_HDR_MIN_SIZE if layout_data is None else BTF_HDR_WITH_LAYOUT_SIZE)
+        + len(types)
+        + len(layout_data or b"")
+    )
     sections = [strings, *(name + b"\x00" for name in KERNEL_BTF_FINGERPRINTS)]
     # Accumulated and joined once rather than concatenated in the loop: `bytes`
     # is immutable, so `strings += pad` reallocates and copies the whole buffer
@@ -350,11 +434,11 @@ def synthetic_btf(
     # would want it is 0.9 s per blob. The output is byte-identical because the
     # pad text is derived from the running length either way.
     filled = len(strings) + sum(len(section) for section in sections[1:])
-    while BTF_HDR_MIN_SIZE + len(types) + filled < min_size:
+    while fixed_size + filled < min_size:
         pad = f"pad_{filled:06d}".encode("ascii") + b"\x00"
         sections.append(pad)
         filled += len(pad)
-    return make_btf_blob(types, b"".join(sections), abi=abi)
+    return make_btf_blob(types, b"".join(sections), abi=abi, layout_data=layout_data)
 
 
 def generate_bitfield_btf(*, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
@@ -385,6 +469,20 @@ def generate_enum_btf(*, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
     types += abi.pack("III", 25, 0xFFFF_FFFF, 1)  # X = 0x1_FFFFFFFF
     types += abi.pack("III", 27, 0, 0)             # Y = 0
     return make_btf_blob(types, strings, abi=abi)
+
+
+def generate_modern_btf(*, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
+    """The `generate_struct_btf` type graph in a Linux 7.1+ container.
+
+    Checked in alongside the four legacy fixtures so at least one on-disk blob
+    really has a 32-byte header and a kind-layout section. A synthesised one
+    proves the same arithmetic, but only a file can catch a reader that opens
+    fixtures by path and never goes through `make_btf_blob`.
+    """
+    types, strings = _struct_btf_parts(abi)
+    return make_btf_blob(
+        types, strings, abi=abi, layout_data=builtin_layout_section(abi)
+    )
 
 
 def generate_micro_dump(btf_blob: bytes | None = None) -> bytes:
@@ -525,9 +623,23 @@ def byteswapped_btf_header(blob: bytes) -> bytes:
     manufactured from one known good in the other order. The layout comes from
     `arch.orientation.BTF_HEADER_LAYOUT` rather than being spelled here, so a
     fixture cannot drift from the header the probe reads.
+
+    Which of the two layouts applies is read out of *blob*'s own ``hdr_len``.
+    Assuming the 24-byte one silently corrupted a modern blob: it left
+    ``layout_off``/``layout_len`` little-endian while every field before them
+    was swapped, producing a header that is not a valid reading in *either*
+    order -- a fixture that fails the probe for a reason unrelated to byte
+    order, which is exactly the drift this function exists to prevent.
     """
-    fields = struct.unpack_from(f"<{BTF_HEADER_LAYOUT}", blob, 0)
-    return struct.pack(f">{BTF_HEADER_LAYOUT}", *fields) + blob[BTF_HDR_MIN_SIZE:]
+    hdr_len = struct.unpack_from("<I", blob, 4)[0]
+    layout = (
+        BTF_HEADER_LAYOUT_WITH_LAYOUT
+        if hdr_len == BTF_HDR_WITH_LAYOUT_SIZE
+        else BTF_HEADER_LAYOUT
+    )
+    header_size = struct.calcsize(f"<{layout}")
+    fields = struct.unpack_from(f"<{layout}", blob, 0)
+    return struct.pack(f">{layout}", *fields) + blob[header_size:]
 
 
 def probe_token_index(endian: str, first: int = 5, *, step: int = 4) -> bytes:
@@ -824,6 +936,7 @@ def main() -> None:
     (btf_dir / "struct.btf").write_bytes(generate_struct_btf())
     (btf_dir / "bitfield.btf").write_bytes(generate_bitfield_btf())
     (btf_dir / "enum.btf").write_bytes(generate_enum_btf())
+    (btf_dir / "modern.btf").write_bytes(generate_modern_btf())
     (dumps_dir / "micro.raw").write_bytes(generate_micro_dump())
 
     print(f"Generated fixtures in {FIXTURE_DIR}")

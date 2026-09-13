@@ -715,9 +715,10 @@ def claim_from_btf_orientation(window: bytes | None) -> ArchClaim:
 
     STRONG is the level's own definition read literally -- "a structural
     invariant only one ABI satisfies -- a BTF header that is self-consistent in
-    exactly one byte order". ``str_off == type_off + type_len`` is an equality
-    between three ``u32`` fields laid out end to end, so a header states its own
-    arithmetic twice and the two statements agree in one interpretation.
+    exactly one byte order". Its sections tile: each begins where the last
+    ended, so a header states its own arithmetic twice -- three times once a
+    kind-layout section is present -- and the statements agree in exactly one
+    interpretation.
     Measured on the 4.0 GB Ubuntu 6.5.0-41 image: **108 self-consistent headers
     little-endian against 0 big-endian**, and that count is unchanged across
     four searches whose raw magic-hit totals vary fiftyfold, so the arithmetic

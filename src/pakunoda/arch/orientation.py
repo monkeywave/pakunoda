@@ -13,12 +13,17 @@ structure whose *internal arithmetic* only works out under one interpretation.
 Two such structures exist in a Linux image, and the measurements below say they
 are nowhere near equally strong.
 
-**A BTF header is decisive.** ``str_off == type_off + type_len`` is an equality
-between three ``u32`` fields laid out end to end; byte-swapping turns three
-numbers of order 10^6 into three of order 10^14 whose sum relation survives with
-probability around 2^-32. Upstream ``Documentation/bpf/btf.rst`` endorses
-exactly this test. Measured on the 4.0 GB Ubuntu 6.5.0-41 image, and measured
-four ways because the search should not be what decides:
+**A BTF header is decisive.** Its sections *tile*: each begins where the last
+ended, so a header states its own arithmetic twice -- three times once Linux
+7.1's kind-layout section is present -- and byte-swapping turns numbers of
+order 10^6 into numbers of order 10^14 whose relation survives with probability
+around 2^-32. Stated as the single equality ``str_off == type_off + type_len``,
+this rung rejected every Linux 7.2 vmlinux BTF, because a third section had
+appeared between the two being compared; `decode_btf_sections` now derives
+the rule from however many section pairs the header declares. Upstream
+``Documentation/bpf/btf.rst`` endorses exactly this test. Measured on the
+4.0 GB Ubuntu 6.5.0-41 image, and measured four ways because the search
+should not be what decides:
 
 ===================================  ==========  ==========
 search                               little      big
@@ -105,6 +110,7 @@ from pakunoda.core.constants import (
     KALLSYMS_TOKEN_COUNT,
     KALLSYMS_TOKEN_INDEX_SIZE,
 )
+from pakunoda.parsers.btf.header import decode_btf_sections
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -141,6 +147,19 @@ _ORDER_CHARS: frozenset[str] = frozenset(order.value for order in _ORDERS)
 #: rather than spell it again -- a fixture whose layout has drifted from this
 #: one would fail the probe for a reason that has nothing to do with byte order.
 BTF_HEADER_LAYOUT = "HBBIIIII"
+
+#: The fixed prefix every BTF header opens with, whatever its total length:
+#: ``magic``, ``version``, ``flags``, ``hdr_len``. Everything after it is
+#: ``(off, len)`` pairs, whose count only ``hdr_len`` knows -- which is why the
+#: predicate below reads this much and hands the rest to `decode_btf_sections`.
+BTF_HEADER_PREFIX_LAYOUT = "HBBI"
+
+#: The same header as Linux 7.1 and later emit it: `BTF_HEADER_LAYOUT` plus the
+#: ``layout_off``/``layout_len`` pair added by commit 222edc843c15, so exactly
+#: `BTF_HDR_WITH_LAYOUT_SIZE` bytes wide. Public for the same reason as its
+#: sibling -- a fixture that byte-swaps a modern header must re-pack this
+#: layout rather than spell it again.
+BTF_HEADER_LAYOUT_WITH_LAYOUT = BTF_HEADER_LAYOUT + "II"
 
 #: Lowest and highest first-token offset a real ``token_index`` starts with, the
 #: window the last one must fall in, and the widest step between consecutive
@@ -260,7 +279,7 @@ def btf_magic_pattern(order: Endianness) -> bytes:
 
 
 def is_self_consistent_btf_header(data: bytes, pos: int, order: Endianness) -> bool:
-    """Whether the 24 bytes at *pos* are a BTF header that adds up in *order*.
+    """Whether the header at *pos* is a BTF header that adds up in *order*.
 
     Takes the enum for `btf_magic_pattern`'s reason, and with more at stake: an
     order character `struct` accepts but this module did not mean would realign
@@ -269,9 +288,16 @@ def is_self_consistent_btf_header(data: bytes, pos: int, order: Endianness) -> b
     abstention. There is no legacy caller to accommodate -- `read_btf_orientation`
     is the only one -- so the string never enters.
 
-    The load-bearing clause is ``str_off == type_off + type_len``: the sections
-    are laid out end to end, so a header states its own arithmetic twice and the
-    two statements agree in exactly one interpretation. The bounds around it are
+    The load-bearing clause is that the sections **tile**: they are laid out end
+    to end, so a header states its own arithmetic twice -- three times once a
+    kind-layout section is present -- and the statements agree in exactly one
+    interpretation. That clause is delegated to `decode_btf_sections`, which
+    derives it from however many ``(off, len)`` pairs ``hdr_len`` declares
+    instead of naming the sections. Spelling it out as
+    ``str_off == type_off + type_len`` is what made this rung, and the scanner
+    gate it mirrors, reject every Linux 7.2 vmlinux BTF: a third section had
+    appeared between the two being compared. The discrimination is unchanged
+    for a 24-byte header and strictly better for a 32-byte one. The bounds are
     the ones `btf_scanner._validate_candidate` applies, minus every stage that
     needs a dump -- this reads the header and nothing beyond it, so it cannot
     probe the string section and does not pretend to.
@@ -288,15 +314,16 @@ def is_self_consistent_btf_header(data: bytes, pos: int, order: Endianness) -> b
         return False
 
     # One unpack rather than three: `BTF_HEADER_LAYOUT` spans exactly bytes
-    # 0..23, which is `BTF_HDR_MIN_SIZE`, so the three reads this used to make
-    # were three passes over the same bounds-checked 24 bytes. Annotated rather
-    # than unpacked straight into names because `unpack_from` is typed as
-    # returning `Any`, and under mypy's strict mode that Any would propagate out
-    # through the final comparison's return.
-    header: tuple[int, int, int, int, int, int, int, int] = struct.unpack_from(
-        f"{order.value}{BTF_HEADER_LAYOUT}", data, pos
+    # Only the fixed prefix is read here; the section pairs behind it belong
+    # to `decode_btf_sections`, which re-reads them from `hdr_len` bytes rather
+    # than from a format string that would have to grow every time the
+    # container does. Annotated rather than unpacked straight into names
+    # because `unpack_from` is typed as returning `Any`, and under mypy's
+    # strict mode that Any would propagate out through the final return.
+    header: tuple[int, int, int, int] = struct.unpack_from(
+        f"{order.value}{BTF_HEADER_PREFIX_LAYOUT}", data, pos
     )
-    _magic, version, _flags, hdr_len, type_off, type_len, str_off, str_len = header
+    _magic, version, _flags, hdr_len = header
 
     if version != BTF_VERSION:
         return False
@@ -304,12 +331,19 @@ def is_self_consistent_btf_header(data: bytes, pos: int, order: Endianness) -> b
     if not (BTF_HDR_MIN_SIZE <= hdr_len <= BTF_HDR_MAX_SIZE):
         return False
 
-    if str_off != type_off + type_len:
-        return False
-    if type_len == 0 or str_len == 0:
+    # A header wider than 24 bytes carries its extra section pairs past the
+    # window unpacked above, and they participate in the tiling identity, so
+    # they have to be in hand before the arithmetic means anything.
+    if pos + hdr_len > len(data):
         return False
 
-    return hdr_len + max(type_off + type_len, str_off + str_len) <= BTF_MAX_SIZE
+    sections = decode_btf_sections(data[pos : pos + hdr_len], hdr_len, order.value)
+    if sections is None:
+        return False
+    if sections.type_len == 0 or sections.str_len == 0:
+        return False
+
+    return sections.total_size <= BTF_MAX_SIZE
 
 
 def is_valid_token_index(

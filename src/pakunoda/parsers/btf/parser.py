@@ -20,16 +20,24 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import Endianness
+from pakunoda.core.constants import BTF_HDR_MIN_SIZE, BTF_MAGIC, BTF_VERSION
 from pakunoda.errors import CorruptedDataError, TruncatedDataError
+from pakunoda.parsers.btf.header import BTFSections, decode_btf_sections
 from pakunoda.parsers.btf.kinds import (
     QUALIFIER_KINDS,
     BTFKind,
 )
+from pakunoda.parsers.btf.layout import BTFLayoutTable
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
 logger = logging.getLogger(__name__)
+
+#: Raw value -> member, because `BTFKind(value)` costs an enum construction and
+#: the type walk does it once per type.
+_KIND_BY_VALUE: dict[int, BTFKind] = {int(kind): kind for kind in BTFKind}
+
 
 MAX_RESOLVE_DEPTH = 32
 
@@ -101,6 +109,9 @@ class BTFStringTable:
 
     def __init__(self, data: bytes) -> None:
         self._data = data
+
+    def __len__(self) -> int:
+        return len(self._data)
 
     def get(self, offset: int) -> str:
         if offset < 0 or offset >= len(self._data):
@@ -174,6 +185,12 @@ class BTFTypeTable:
             return self.types[type_id]
         return self.types[0]  # void
 
+    def __iter__(self) -> Iterator[BTFType]:
+        # Explicit, because __getitem__ clamps an out-of-range id to void
+        # rather than raising IndexError: without this, Python's legacy
+        # sequence-iteration protocol would loop forever yielding void.
+        return iter(self.types)
+
     def get_by_name(self, name: str) -> list[BTFType]:
         ids = self._name_index.get(name, [])
         return [self.types[i] for i in ids]
@@ -231,23 +248,33 @@ class BTFParser:
 
     def parse(self, data: bytes) -> BTFTypeTable:
         """Parse a complete BTF blob (header + type section + string section)."""
-        if len(data) < 24:
+        if len(data) < BTF_HDR_MIN_SIZE:
             raise TruncatedDataError("BTF blob too small for header")
 
         # Parse header with unsigned hdr_len
         magic, version, flags = struct.unpack_from(f"{self._endian}HBB", data, 0)
         hdr_len = struct.unpack_from(f"{self._endian}I", data, 4)[0]
 
-        if magic != 0xEB9F:
+        if magic != BTF_MAGIC:
             raise CorruptedDataError(f"Bad BTF magic: {magic:#x}")
-        if version != 1:
+        if version != BTF_VERSION:
             raise CorruptedDataError(f"Unsupported BTF version: {version}")
 
-        type_off, type_len, str_off, str_len = struct.unpack_from(
-            f"{self._endian}IIII", data, 8
-        )
+        # Sections are addressed from the end of the header, and which pair
+        # means what is `header.decode_btf_sections`'s business, not this
+        # function's.  Asking it rather than unpacking positionally is what
+        # keeps a container that grows again from needing an edit here -- and
+        # it means the parser and the scanner judge a blob by the same rule
+        # instead of two that can disagree.
+        sections = decode_btf_sections(data[:hdr_len], hdr_len, self._endian)
+        if sections is None:
+            raise CorruptedDataError(
+                "BTF header sections do not tile the payload; this is not a "
+                "well-formed container in this byte order"
+            )
 
-        # Extract sections
+        type_off, type_len = sections.type_off, sections.type_len
+        str_off, str_len = sections.str_off, sections.str_len
         type_start = hdr_len + type_off
         str_start = hdr_len + str_off
 
@@ -256,65 +283,153 @@ class BTFParser:
         if str_start + str_len > len(data):
             raise TruncatedDataError("String section extends beyond BTF blob")
 
+        str_section = data[str_start : str_start + str_len]
+        if str_section and str_section[0] != 0:
+            # A base BTF's string section opens with the empty string, so that
+            # name_off == 0 means "anonymous".  Split (per-module) BTF
+            # continues the base blob's offsets instead, which is the only
+            # structural way to tell the two apart -- there is no header flag.
+            raise CorruptedDataError(
+                "BTF string section does not start with NUL: this is split "
+                "(per-module) BTF, which cannot be resolved without its base"
+            )
+
         type_section = data[type_start : type_start + type_len]
-        string_table = BTFStringTable(data[str_start : str_start + str_len])
+        string_table = BTFStringTable(str_section)
 
-        return self._parse_types(type_section, string_table)
+        return self._parse_types(
+            type_section, string_table, self._layouts(data, sections)
+        )
 
-    # After parsing this many types, at least this many must have names.
-    # Real vmlinux BTF has named INT types in the first ~10 entries.
-    _INTEGRITY_CHECK_AT = 50
+    def _layouts(self, data: bytes, sections: BTFSections) -> BTFLayoutTable:
+        """Decode the blob's kind-layout section, if it carries one.
+
+        Present from Linux 7.1 and emitted by default from 7.2; it is what
+        lets this parser skip a kind it has never heard of by exactly the
+        right number of bytes.  See :mod:`pakunoda.parsers.btf.layout`.
+        """
+        if not sections.has_layout:
+            return BTFLayoutTable.builtin()
+
+        hdr_len, layout_off = sections.hdr_len, sections.layout_off
+        layout_len = sections.layout_len
+        layout_start = hdr_len + layout_off
+        if layout_start + layout_len > len(data):
+            raise TruncatedDataError("Layout section extends beyond BTF blob")
+
+        layouts = BTFLayoutTable.from_section(
+            data[layout_start : layout_start + layout_len], self._endian
+        )
+        layouts.validate_against_builtin()
+        logger.debug(
+            "BTF carries a kind-layout section: %d entries", len(layouts.entries)
+        )
+        return layouts
+
+    # The named-type gate applies only to tables at least this large; a
+    # handful of types is too small a sample to judge.  This is deliberately
+    # NOT a prefix window any more: `named_count` is counted over the whole
+    # table.  Modern pahole emits name-sorted BTF (libbpf btf_check_sorted),
+    # in which every anonymous type precedes the first named one -- measured
+    # on a 7.0.0-30 vmlinux, the first named type is id 82,090 of 168,880.
+    # Sampling a prefix therefore sees zero names and rejects a healthy blob.
+    _INTEGRITY_MIN_TYPES = 50
     _INTEGRITY_MIN_NAMED = 3
 
+    #: A type section at least this large is judged even if the walk bailed
+    #: after a handful of types -- otherwise a multi-megabyte blob that
+    #: desynchronises at type 5 would escape every gate by being "too small
+    #: to judge".
+    _INTEGRITY_MIN_TYPE_BYTES = 1024
+
     def _parse_types(
-        self, type_section: bytes, strings: BTFStringTable
+        self,
+        type_section: bytes,
+        strings: BTFStringTable,
+        layouts: BTFLayoutTable,
     ) -> BTFTypeTable:
         """Parse all type entries from the type section."""
         types: list[BTFType] = [BTFType(id=0, kind=BTFKind.VOID, name="")]
         pos = 0
         type_id = 1
-        unknown_streak = 0
         named_count = 0
+        oob_names = 0
 
-        while pos + 12 <= len(type_section):
+        # Hoisted because this loop runs once per type -- ~170,000 times on a
+        # real vmlinux, times up to ~80 candidate blobs per run. None of these
+        # can change inside it.
+        section_len = len(type_section)
+        str_len = len(strings)
+        payloads = layouts.payload_table()
+        payload_width = len(payloads)
+        header_fmt = f"{self._endian}III"
+
+        while pos + 12 <= section_len:
             name_off, info, size_or_type = struct.unpack_from(
-                f"{self._endian}III", type_section, pos
+                header_fmt, type_section, pos
             )
             pos += 12
 
-            vlen = info & 0xFFFF
-            kind_val = (info >> 24) & 0x1F
+            # Linux 7.2 (f7a6b9eaff3e) widened these to bits 0-23 and 24-30.
+            # Both widenings are backward compatible: every blob ever emitted
+            # has zeros in bits 16-23 and a kind of 19 or less, so there is
+            # nothing to detect and no older format to special-case.  kflag
+            # is untouched -- kind occupies bits 24-30, kflag is bit 31.
+            vlen = info & 0xFFFFFF
+            kind_val = (info >> 24) & 0x7F
             kflag = (info >> 31) & 1
 
-            try:
-                kind = BTFKind(kind_val)
-                unknown_streak = 0
-            except ValueError:
-                unknown_streak += 1
-                if unknown_streak >= 3:
-                    raise CorruptedDataError(
-                        f"BTF parse corrupted: {unknown_streak} consecutive "
-                        f"unknown kinds at type_id {type_id}, "
-                        f"kind_val={kind_val}. "
-                        f"This blob is likely not vmlinux BTF."
-                    )
-                # Debug, not warning: scanning offers up candidates that are
-                # not vmlinux BTF, so an isolated unknown kind fires on healthy
-                # runs and is not actionable. The actionable signal is the
-                # three-consecutive-unknowns CorruptedDataError above, which
-                # rejects the candidate outright.
-                logger.debug(
-                    "Unknown BTF kind %d at type_id %d "
-                    "(vlen=%d, pos=%d), attempting heuristic skip",
-                    kind_val, type_id, vlen, pos,
+            # A valid blob never names a type past the end of its own string
+            # section; libbpf rejects such a blob outright.  Counting these is
+            # what separates an overwritten type section from a healthy one
+            # without assuming anything about type order.
+            if name_off and name_off >= str_len:
+                oob_names += 1
+
+            # How many trailing bytes this type occupies.  Known kinds are
+            # sized from the built-in table; a kind this parser has never
+            # heard of is sized from the blob's own layout section, which is
+            # exactly what that section exists for (libbpf does the same in
+            # btf_type_size_unknown).  None means nobody can size it.
+            entry = payloads[kind_val] if kind_val < payload_width else None
+            if entry is None:
+                raise CorruptedDataError(
+                    f"BTF kind {kind_val} at type_id {type_id} is unknown to "
+                    f"this parser and the blob's layout section "
+                    f"{'does not describe it' if layouts.from_blob else 'is absent'}. "
+                    f"Skipping it would desynchronise every type after it, so "
+                    f"the blob is rejected instead."
                 )
-                # Heuristic skip: vlen * 4 is the minimum BTF trailing
-                # entry size (e.g. FUNC_PROTO params are 8 bytes, but 4
-                # is a safe lower bound that avoids over-shooting).
-                skip = vlen * 4
-                pos += skip
-                types.append(BTFType(id=type_id, kind=BTFKind.VOID, name=""))
+            payload = entry[0] + vlen * entry[1]
+            if pos + payload > section_len:
+                # One bounds check for every kind, replacing the nine
+                # per-branch copies this used to carry -- including the
+                # STRUCT/UNION "members overflow" warning, whose wording is
+                # kept here because it is what users quote in bug reports.
+                # The walk stops; `_check_integrity` then refuses the blob,
+                # because a section that does not tile is not a section.
+                logger.debug(
+                    "kind %d type_id %d: %d-byte payload overflows the type "
+                    "section at %d of %d",
+                    kind_val, type_id, payload, pos, section_len,
+                )
+                break
+            end_of_type = pos + payload
+
+            kind = _KIND_BY_VALUE.get(kind_val)
+            if kind is None:
+                # A future kind, skipped precisely.  Emit a placeholder so
+                # every later type keeps its own id.
+                logger.debug(
+                    "Skipping unknown BTF kind %d at type_id %d: %d payload "
+                    "bytes, from the blob's layout section",
+                    kind_val, type_id, payload,
+                )
+                types.append(
+                    BTFType(id=type_id, kind=BTFKind.VOID, name=strings.get(name_off))
+                )
                 type_id += 1
+                pos = end_of_type
                 continue
 
             name = strings.get(name_off)
@@ -322,10 +437,7 @@ class BTFParser:
 
             # Parse kind-specific trailing data
             if kind == BTFKind.INT:
-                if pos + 4 > len(type_section):
-                    break
                 int_data = struct.unpack_from(f"{self._endian}I", type_section, pos)[0]
-                pos += 4
                 t.size = size_or_type
                 # FIX: bits is only 8 bits (0xFF), not 16 (0xFFFF)
                 t.encoding = (int_data >> 24) & 0x0F
@@ -336,19 +448,12 @@ class BTFParser:
                 t.type_id = size_or_type
 
             elif kind == BTFKind.ARRAY:
-                if pos + 12 > len(type_section):
-                    break
                 t.elem_type, t.index_type, t.nelems = struct.unpack_from(
                     f"{self._endian}III", type_section, pos
                 )
-                pos += 12
 
             elif kind in (BTFKind.STRUCT, BTFKind.UNION):
                 t.size = size_or_type
-                skip = vlen * 12
-                if pos + skip > len(type_section):
-                    logger.warning("STRUCT/UNION type_id %d: members overflow", type_id)
-                    break
                 anon_counter = 0
                 for _ in range(vlen):
                     m_name_off, m_type, m_offset = struct.unpack_from(
@@ -378,9 +483,6 @@ class BTFParser:
 
             elif kind == BTFKind.ENUM:
                 t.size = size_or_type
-                skip = vlen * 8
-                if pos + skip > len(type_section):
-                    break
                 signed = bool(kflag)
                 fmt = f"{self._endian}Ii" if signed else f"{self._endian}II"
                 for _ in range(vlen):
@@ -392,9 +494,6 @@ class BTFParser:
 
             elif kind == BTFKind.ENUM64:
                 t.size = size_or_type
-                skip = vlen * 12
-                if pos + skip > len(type_section):
-                    break
                 for _ in range(vlen):
                     e_name_off, e_val_lo, e_val_hi = struct.unpack_from(
                         f"{self._endian}III", type_section, pos
@@ -411,15 +510,11 @@ class BTFParser:
                 t.size = 0
                 t.type_id = size_or_type
 
-            elif kind in (BTFKind.TYPEDEF, BTFKind.VOLATILE, BTFKind.CONST,
-                          BTFKind.RESTRICT, BTFKind.TYPE_TAG) or kind == BTFKind.FUNC:
+            elif kind in QUALIFIER_KINDS or kind is BTFKind.FUNC:
                 t.type_id = size_or_type
 
             elif kind == BTFKind.FUNC_PROTO:
                 t.type_id = size_or_type  # return type
-                skip = vlen * 8
-                if pos + skip > len(type_section):
-                    break
                 for _ in range(vlen):
                     p_name_off, p_type = struct.unpack_from(
                         f"{self._endian}II", type_section, pos
@@ -447,9 +542,6 @@ class BTFParser:
                 # `recovery/ksymtab.py` corroborates each decoded per-CPU name
                 # against `datasec.variables` by *offset*, which rejects every
                 # entry a linkage test would and more.
-                if pos + 4 > len(type_section):
-                    break
-                pos += 4
 
             elif kind == BTFKind.DATASEC:
                 # DATASEC + VAR is the only BTF structure that carries an
@@ -464,9 +556,6 @@ class BTFParser:
                 # FUNCs), so the ~44k non-exported functions cannot be named
                 # by aligning BTF's name list to an ORC-derived address list.
                 t.size = size_or_type
-                skip = vlen * 12
-                if pos + skip > len(type_section):
-                    break
                 for _ in range(vlen):
                     v_type, v_offset, v_size = struct.unpack_from(
                         f"{self._endian}III", type_section, pos
@@ -479,27 +568,65 @@ class BTFParser:
 
             elif kind == BTFKind.DECL_TAG:
                 t.type_id = size_or_type
-                if pos + 4 > len(type_section):
-                    break
-                pos += 4  # skip component_idx
+
+            # One authoritative advance, so no branch can under- or
+            # over-read its own payload and shift every later type.
+            pos = end_of_type
 
             if name:
                 named_count += 1
             types.append(t)
             type_id += 1
 
-            # Early integrity check: real vmlinux BTF has named types
-            # (e.g. "int", "char") in the first ~10 entries.  If none
-            # are named after 50 types, the data is likely corrupt.
-            if (type_id == self._INTEGRITY_CHECK_AT + 1
-                    and named_count < self._INTEGRITY_MIN_NAMED):
-                raise CorruptedDataError(
-                    f"BTF data integrity check failed: only "
-                    f"{named_count} named types in the first "
-                    f"{self._INTEGRITY_CHECK_AT} entries "
-                    f"(expected >= {self._INTEGRITY_MIN_NAMED}). "
-                    f"Type section data may be overwritten."
-                )
-
+        self._check_integrity(pos, type_section, types, named_count, oob_names)
         logger.info("Parsed %d BTF types", len(types) - 1)
         return BTFTypeTable(types)
+
+    def _check_integrity(
+        self,
+        pos: int,
+        type_section: bytes,
+        types: list[BTFType],
+        named_count: int,
+        oob_names: int,
+    ) -> None:
+        """Reject an overwritten or truncated type section.
+
+        Every gate here is ordering-free on purpose.  The check this replaced
+        sampled the first 50 types and demanded three names, which silently
+        stopped working when pahole began emitting name-sorted BTF.
+        """
+        n_types = len(types) - 1  # types[0] is the synthetic void
+
+        # Judge a blob only when there is enough of it to judge.  Small
+        # hostile fixtures keep the documented entry-by-entry degradation
+        # (see TestDataSecMalformed); the second clause stops a large blob
+        # from escaping by desynchronising early.
+        if (n_types < self._INTEGRITY_MIN_TYPES
+                and len(type_section) < self._INTEGRITY_MIN_TYPE_BYTES):
+            return
+
+        # libbpf's btf_parse_type_sec applies exactly this rule: a type
+        # section is a tight packing of variable-length records, so walking
+        # it with correct per-kind sizes must land on the end precisely.
+        if pos != len(type_section):
+            raise CorruptedDataError(
+                f"BTF type section is malformed: the type walk consumed "
+                f"{pos} of {len(type_section)} bytes after {n_types} types. "
+                f"A well-formed section is consumed exactly."
+            )
+
+        if oob_names:
+            raise CorruptedDataError(
+                f"BTF data integrity check failed: {oob_names} of {n_types} "
+                f"types name a string beyond the end of the string section. "
+                f"Type section data may be overwritten."
+            )
+
+        if named_count < self._INTEGRITY_MIN_NAMED:
+            raise CorruptedDataError(
+                f"BTF data integrity check failed: only {named_count} named "
+                f"types out of {n_types} (expected >= "
+                f"{self._INTEGRITY_MIN_NAMED}). "
+                f"Type section data may be overwritten."
+            )

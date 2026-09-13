@@ -10,43 +10,30 @@ from pakunoda.arch.base import Endianness
 from pakunoda.errors import CorruptedDataError, TruncatedDataError
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import (
+    MAX_RESOLVE_DEPTH,
     BTFParser,
     BTFStringTable,
     BTFType,
     BTFTypeTable,
-    MAX_RESOLVE_DEPTH,
 )
+from tests.fixtures.generate_fixtures import make_btf_blob, make_btf_type
 
 
 def _make_btf_blob(
     types_data: bytes,
     strings_data: bytes = b"\x00int\x00",
 ) -> bytes:
-    """Build a minimal BTF blob from type and string sections."""
-    hdr_len = 24
-    type_off = 0
-    type_len = len(types_data)
-    str_off = type_len
-    str_len = len(strings_data)
+    """Build a minimal BTF blob from type and string sections.
 
-    header = struct.pack(
-        "<HBBI IIII",
-        0xEB9F,    # magic
-        1,         # version
-        0,         # flags
-        hdr_len,   # hdr_len
-        type_off,  # type_off
-        type_len,  # type_len
-        str_off,   # str_off
-        str_len,   # str_len
-    )
-    return header + types_data + strings_data
+    A thin wrapper over the shared builder, kept only for the default string
+    section every test here relies on.
+    """
+    return make_btf_blob(types_data, strings_data)
 
 
 def _make_btf_type(name_off: int, kind: int, vlen: int, size_or_type: int, kflag: int = 0) -> bytes:
     """Build a 12-byte btf_type entry."""
-    info = (vlen & 0xFFFF) | ((kind & 0x1F) << 24) | ((kflag & 1) << 31)
-    return struct.pack("<III", name_off, info, size_or_type)
+    return make_btf_type(name_off, kind, vlen, size_or_type, kflag)
 
 
 class TestBTFParser:
@@ -243,40 +230,28 @@ class TestBTFParser:
 class TestBTFParserCorruptionDetection:
     """Tests for unknown kind handling and data integrity checks."""
 
-    def test_consecutive_unknown_kinds_raises(self) -> None:
-        """Three consecutive unknown kinds should raise CorruptedDataError."""
+    def test_unknown_kind_without_a_layout_section_raises(self) -> None:
+        """An unsizeable kind is refused rather than guessed past.
 
-        # Build 3 types with unknown kind 25 (no trailing data since
-        # vlen=0 and the heuristic skip is vlen*4 = 0)
-        type_data = b""
-        for _ in range(3):
-            type_data += _make_btf_type(0, 25, 0, 0)
-
-        blob = _make_btf_blob(type_data, b"\x00")
-        parser = BTFParser()
-        with pytest.raises(CorruptedDataError, match="consecutive unknown kinds"):
-            parser.parse(blob)
-
-    def test_single_unknown_kind_skipped(self) -> None:
-        """One unknown kind (with vlen=0) followed by a valid INT should
-        parse the INT correctly."""
-        strings = b"\x00myint\x00"
-        # Unknown kind 25, vlen=0, no trailing data
+        The parser used to skip ``vlen * 4`` bytes and tolerate two such
+        types before giving up.  That guess is wrong for any kind with a
+        fixed payload or an element size other than 4, and being wrong
+        desynchronises every type after it -- so a blob that cannot be
+        measured is now rejected on the first occurrence.  The blob's own
+        layout section is what makes a future kind sizeable; see
+        ``test_btf_layout.py``.
+        """
         type_data = _make_btf_type(0, 25, 0, 0)
-        # Valid INT (kind=1), name_off=1 -> "myint"
-        int_enc = (0x01 << 24) | 32
-        type_data += _make_btf_type(1, 1, 0, 4)
-        type_data += struct.pack("<I", int_enc)
 
-        blob = _make_btf_blob(type_data, strings)
-        parser = BTFParser()
-        table = parser.parse(blob)
-        # type_id 1 = VOID (skipped unknown kind)
-        assert table[1].kind == BTFKind.VOID
-        assert table[1].name == ""
-        # type_id 2 = INT with name "myint"
-        assert table[2].kind == BTFKind.INT
-        assert table[2].name == "myint"
+        with pytest.raises(CorruptedDataError, match="unknown to this parser"):
+            BTFParser().parse(_make_btf_blob(type_data, b"\x00"))
+
+    def test_unknown_kind_names_itself_in_the_error(self) -> None:
+        """The message must say which kind to add, since that is the fix."""
+        type_data = _make_btf_type(0, 25, 0, 0)
+
+        with pytest.raises(CorruptedDataError, match="kind 25"):
+            BTFParser().parse(_make_btf_blob(type_data, b"\x00"))
 
     def test_integrity_check_all_unnamed_raises(self) -> None:
         """A blob with 50+ types but none named triggers the integrity
@@ -308,6 +283,121 @@ class TestBTFParserCorruptionDetection:
         parser = BTFParser()
         table = parser.parse(blob)
         assert len(table) == 51  # void + 50 types
+
+
+class TestNameSortedBTF:
+    """Modern pahole emits name-sorted BTF, so every anonymous type is first.
+
+    libbpf detects the ordering (``btf_check_sorted``) and binary-searches by
+    name.  Measured on an Ubuntu 26.04 / 7.0.0-30 vmlinux: 82,089 unnamed
+    types precede the first named one, which is id 82,090 of 168,880.  A gate
+    that samples a *prefix* of the type table therefore sees zero names and
+    rejects a perfectly healthy blob -- which is exactly what shipped.
+    """
+
+    def test_unnamed_block_before_the_named_block_parses(self) -> None:
+        strings = b"\x00a\x00b\x00c\x00d\x00"
+        type_data = b"".join(_make_btf_type(0, 2, 0, 0) for _ in range(80))
+        for off in (1, 3, 5, 7):
+            type_data += _make_btf_type(off, 2, 0, 0)
+
+        table = BTFParser().parse(_make_btf_blob(type_data, strings))
+
+        assert len(table) == 85  # void + 80 unnamed + 4 named
+        assert table[1].name == ""
+        assert table[81].name == "a"
+
+    def test_named_count_spans_the_whole_table(self) -> None:
+        """The three names may sit anywhere -- here, the very last entries."""
+        strings = b"\x00a\x00b\x00c\x00"
+        type_data = b"".join(_make_btf_type(0, 2, 0, 0) for _ in range(200))
+        for off in (1, 3, 5):
+            type_data += _make_btf_type(off, 2, 0, 0)
+
+        table = BTFParser().parse(_make_btf_blob(type_data, strings))
+
+        assert len(table) == 204
+
+
+class TestTypeSectionExactConsumption:
+    """A type section is a tight packing, so the walk must land on its end.
+
+    This is the rule libbpf applies in ``btf_parse_type_sec``; here it is the
+    primary integrity signal, replacing the prefix sample.
+    """
+
+    def test_trailing_bytes_reject_a_large_blob(self) -> None:
+        strings = b"\x00a\x00"
+        type_data = b"".join(_make_btf_type(1, 2, 0, 0) for _ in range(60))
+
+        with pytest.raises(CorruptedDataError, match="consumed"):
+            BTFParser().parse(_make_btf_blob(type_data + b"\x00" * 4, strings))
+
+    def test_truncated_final_payload_rejects_a_large_blob(self) -> None:
+        """An INT whose trailing encoding word is clipped breaks the packing."""
+        type_data = b"".join(_int(1) for _ in range(60))
+
+        with pytest.raises(CorruptedDataError, match="consumed"):
+            BTFParser().parse(_make_btf_blob(type_data[:-2], b"\x00a\x00"))
+
+    def test_a_large_section_cannot_escape_by_breaking_early(self) -> None:
+        """The second clause of the judging scope, and it needs its own test.
+
+        A blob that desynchronises at type 5 has fewer than
+        `_INTEGRITY_MIN_TYPES` types, so the type-count clause alone would
+        wave it through as "too small to judge". The section-size clause is
+        the only thing standing between a multi-megabyte decoy and a
+        five-type table reported as a success.
+        """
+        type_data = b"".join(_make_btf_type(1, 2, 0, 0) for _ in range(4))
+        type_data += _make_btf_type(1, BTFKind.STRUCT, 200, 8)  # claims 2400 B
+        type_data += b"\x00" * 1024                             # supplies 1024
+
+        with pytest.raises(CorruptedDataError, match="consumed"):
+            BTFParser().parse(_make_btf_blob(type_data, b"\x00a\x00"))
+
+    def test_small_hostile_blob_still_degrades_entry_by_entry(self) -> None:
+        """Below the judging threshold the documented degradation is kept.
+
+        See ``TestDataSecMalformed`` -- a handful of types is too small a
+        sample to condemn a blob over.
+        """
+        type_data = _var(1, 0) + _make_btf_type(1, BTFKind.DATASEC, 4, 64)
+        type_data += struct.pack("<III", 1, 0x10, 4)
+
+        table = BTFParser().parse(_make_btf_blob(type_data, b"\x00alpha\x00"))
+
+        assert len(table) == 2  # void + alpha; the overlong DATASEC dropped
+
+
+class TestNameOffsetCensus:
+    """A valid blob never names a type past the end of its string section."""
+
+    def test_out_of_range_names_reject_a_large_blob(self) -> None:
+        strings = b"\x00a\x00b\x00c\x00"
+        type_data = b"".join(_make_btf_type(1, 2, 0, 0) for _ in range(50))
+        type_data += b"".join(
+            _make_btf_type(0xDEADBEEF, 2, 0, 0) for _ in range(10)
+        )
+
+        with pytest.raises(CorruptedDataError, match="beyond the end"):
+            BTFParser().parse(_make_btf_blob(type_data, strings))
+
+
+class TestTypeTableIteration:
+    """``__getitem__`` clamps out-of-range ids, so ``__iter__`` is required."""
+
+    def test_iteration_terminates(self) -> None:
+        table = BTFTypeTable([
+            BTFType(id=0, kind=BTFKind.VOID, name=""),
+            BTFType(id=1, kind=BTFKind.INT, name="int"),
+        ])
+
+        # Without an explicit __iter__, Python's legacy sequence protocol
+        # would call __getitem__(2), __getitem__(3), ... forever, because an
+        # out-of-range id yields void instead of raising IndexError.
+        assert [t.name for t in table] == ["", "int"]
+        assert len(list(table)) == len(table)
 
 
 # ────────────────────────────────────────────────────────────────────

@@ -17,6 +17,7 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import (
     BTF_HDR_MAX_SIZE,
     BTF_HDR_MIN_SIZE,
+    BTF_HDR_WITH_LAYOUT_SIZE,
     BTF_MAGIC,
     BTF_VERSION,
     KERNEL_BTF_FINGERPRINTS,
@@ -25,6 +26,7 @@ from pakunoda.core.constants import (
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.errors import OutOfBoundsError
+from pakunoda.parsers.btf.header import decode_btf_sections
 from pakunoda.scanners.base import (
     Scanner,
     has_min_metadata_value,
@@ -393,6 +395,15 @@ class BTFScanner(Scanner):
         hdr_len = struct.unpack_from(f"{endian}I", header_data, 4)[0]
 
         if version != BTF_VERSION:
+            # Not silent: a version bump would mean an incompatible container,
+            # and an operator staring at "no BTF found" deserves to know that
+            # is why rather than guessing.
+            if version > BTF_VERSION:
+                logger.warning(
+                    "BTF at %#x declares version %d; this parser implements "
+                    "version %d and will not guess at a newer container",
+                    offset, version, BTF_VERSION,
+                )
             return None
         if flags != 0:
             logger.debug("BTF at %#x: non-zero flags %#x (future format?)", offset, flags)
@@ -400,16 +411,27 @@ class BTFScanner(Scanner):
         if hdr_len < BTF_HDR_MIN_SIZE or hdr_len > BTF_HDR_MAX_SIZE:
             return None
 
-        # Parse remaining header fields
-        type_off, type_len, str_off, str_len = struct.unpack_from(
-            f"{endian}IIII", header_data, 8
-        )
+        # Re-read the whole header: from Linux 7.1 it is 32 bytes, and the
+        # trailing pairs carry the kind-layout section this parser needs.
+        if hdr_len > BTF_HDR_MIN_SIZE:
+            try:
+                header_data = dump.read(offset, hdr_len)
+            # A header we cannot read whole is a header we cannot validate.
+            except (OutOfBoundsError, OSError, struct.error):
+                return None
 
-        # Mutual consistency: str_off should equal type_off + type_len
-        if str_off != type_off + type_len:
+        # Section consistency.  Generic over however many (off, len) pairs the
+        # header declares, so a container that grows again does not need this
+        # check rewritten -- the hard-coded version of it is what rejected
+        # every 7.2 vmlinux BTF.  See parsers.btf.header.
+        sections = decode_btf_sections(header_data, hdr_len, endian)
+        if sections is None:
             return None
 
-        total_size = hdr_len + max(type_off + type_len, str_off + str_len)
+        type_off, type_len = sections.type_off, sections.type_len
+        str_off, str_len = sections.str_off, sections.str_len
+
+        total_size = sections.total_size
         if total_size < config.min_btf_size_bytes or total_size > config.max_btf_size_bytes:
             return None
 
@@ -417,11 +439,31 @@ class BTFScanner(Scanner):
             return None
 
         evidence.append("header_valid")
+        if sections.has_layout:
+            evidence.append("layout_section")
+        if sections.extra:
+            logger.debug(
+                "BTF at %#x declares %d section(s) beyond types/strings/layout",
+                offset, len(sections.extra),
+            )
 
-        # Check for split BTF (module BTF) — skip it
-        if hdr_len >= 28:
+        # Neutralised, deliberately kept.  This block once read a u32 at
+        # header offset 24 and called it `type_id_off`, treating a non-zero
+        # value as a split-BTF marker.  No such field has ever existed in
+        # `struct btf_header`, and from Linux 7.1 that u32 is `layout_off` --
+        # non-zero exactly when the blob is the vmlinux BTF we are hunting, so
+        # the block rejected the one candidate that mattered.
+        #
+        # The guard now admits only a 28-byte header, which no producer emits:
+        # the container has been 24 bytes since 2018 and 32 since Linux 7.1.
+        # It is not *unreachable* -- `hdr_len` comes from the image, and 28
+        # passes the range gate above -- so a corrupt candidate can still land
+        # here and be rejected on a field that means nothing. That costs one
+        # junk candidate and is the price of keeping the block.  Split BTF is
+        # really detected by the string-section probe below.
+        if BTF_HDR_MIN_SIZE + 4 <= hdr_len < BTF_HDR_WITH_LAYOUT_SIZE:
             try:
-                extra = dump.read(offset + 24, 4)
+                extra = dump.read(offset + BTF_HDR_MIN_SIZE, 4)
                 type_id_off = struct.unpack_from(f"{endian}I", extra, 0)[0]
                 if type_id_off != 0:
                     logger.debug("BTF at %#x: split BTF (module), skipping", offset)
@@ -442,6 +484,16 @@ class BTFScanner(Scanner):
             return None
 
         if len(str_sample) == 0 or str_sample[0] != 0:
+            # A base BTF's string section opens with the empty string, so that
+            # name_off == 0 reads as "anonymous".  Split (per-module) BTF
+            # continues the base blob's offsets and so does not, which is the
+            # authoritative test -- the same one the kernel applies in
+            # btf_parse_str_sec.  There is no header field that marks a blob
+            # as split.
+            logger.debug(
+                "BTF at %#x: string section does not open with NUL "
+                "(split/module BTF, or not a string section)", offset,
+            )
             return None
 
         # Check printable ASCII ratio
@@ -490,6 +542,9 @@ class BTFScanner(Scanner):
             "type_len": type_len,
             "str_off": str_off,
             "str_len": str_len,
+            "layout_off": sections.layout_off,
+            "layout_len": sections.layout_len,
+            "extra_sections": sections.extra,
             "total_size": total_size,
             "fingerprints_found": fingerprints_found,
         }
