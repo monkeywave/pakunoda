@@ -696,11 +696,14 @@ class TestCorpusHasNoAuthoredDangles:
     def test_the_corpus_is_not_empty(self, corpus_reports: dict) -> None:
         """Otherwise every assertion below is vacuously true.
 
-        20, not 21: `_ORPHANED_GROUND_TRUTH` removes one file that the `.gt.`
+        24, not 25: `_ORPHANED_GROUND_TRUTH` removes one file that the `.gt.`
         filter used to let through. The bound is the exact size of the set,
-        which is what makes a silently shrinking corpus a failure here.
+        which is what makes a silently shrinking corpus a failure here. It was
+        20 until the SONiC and the two Cumulus appliance profiles joined the corpus,
+        and 23 until the Arista EOS vEOS-lab profile joined on 2026-09-13;
+        growing it is meant to fail here once, deliberately.
         """
-        assert len(corpus_reports) == 20
+        assert len(corpus_reports) == 24
 
     def test_the_ground_truth_profiles_are_out_of_scope(self) -> None:
         """The exclusion is real and it is the `.gt.` one.
@@ -720,16 +723,25 @@ class TestCorpusHasNoAuthoredDangles:
         """States the reason for `_ORPHANED_GROUND_TRUTH` as an assertion.
 
         A profile Pakunoda emitted was emitted from a dump. The orphan has no
-        `.lime` in `acquired/` under either naming convention, and every
-        surviving profile has one -- so the exclusion tracks a real property
-        of the corpus and not a name somebody disliked. If the missing dump is
-        ever acquired, this fails and the exclusion should be dropped.
+        dump in `acquired/` under any naming convention, and every surviving
+        profile has one -- so the exclusion tracks a real property of the
+        corpus and not a name somebody disliked. If the missing dump is ever
+        acquired, this fails and the exclusion should be dropped.
+
+        The suffixes are the three `consolidate_dumps.ACQUIRED_DUMP_GLOBS`
+        recognises, not `.lime` alone: the corpus holds ELF cores as well, and
+        matching only LiME reported a dump that is sitting right there as
+        missing.
         """
-        limes = {p.name for p in ACQUIRED.glob("*.lime")}
+        suffixes = (".lime", ".raw", ".elf")
+        dumps = {path.name for suffix in suffixes for path in ACQUIRED.glob(f"*{suffix}")}
 
         def has_dump(profile_name: str) -> bool:
             stem = profile_name[: -len(".isf.json")]
-            return f"{stem}.lime" in limes or f"{stem}_lime.lime" in limes
+            return any(
+                f"{stem}{suffix}" in dumps or f"{stem}_lime{suffix}" in dumps
+                for suffix in suffixes
+            )
 
         assert [p.name for p in _emitted_profiles() if not has_dump(p.name)] == []
         assert not any(has_dump(name) for name in _ORPHANED_GROUND_TRUTH)

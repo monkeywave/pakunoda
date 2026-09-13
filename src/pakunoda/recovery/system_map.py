@@ -113,6 +113,29 @@ _LINE = re.compile(
     rb"^([0-9a-f]{8}|[0-9a-f]{16}) ([A-Za-z]) ([A-Za-z_0-9.]+)$", re.MULTILINE
 )
 
+#: The granularity at which a page cache can splice unrelated file offsets
+#: together, and therefore the width a grammar line must fit inside to be
+#: believed. Deliberately the *smallest* page any supported port uses rather
+#: than the running kernel's actual page size: assuming a page smaller than
+#: the real one only discards more lines than strictly necessary, while
+#: assuming a larger one silently readmits the splices this guards against.
+#: Not read from `ArchDefinition` for that reason -- a wrong answer there
+#: fails open.
+_PAGE_CACHE_GRANULARITY = 4096
+
+
+def _spans_page_boundary(start: int, end: int) -> bool:
+    """Whether a line occupying physical ``[start, end]`` leaves one page.
+
+    *end* is the position of the line's terminating newline, not of its last
+    matched byte, because `_LINE` anchors on `$` and that newline is evidence
+    like any other: a name truncated exactly at a page edge whose next page
+    happens to begin with a newline matches the grammar perfectly and is still
+    half a symbol. Measured on the Arista EOS corpus dump, including the
+    terminator is what takes the surviving bad names from three to zero.
+    """
+    return start // _PAGE_CACHE_GRANULARITY != end // _PAGE_CACHE_GRANULARITY
+
 #: Strings known to appear inside the map's grammar, used to locate the region
 #: by `scan_patterns` before anything is parsed. Several are given because the
 #: first one found is not necessarily usable -- see `_locate_best_window`.
@@ -431,7 +454,7 @@ def _locate_best_window(dump: MemoryDump) -> _WindowMatch | None:
             continue
         win_start, win_end = window
         window_bytes = dump.read(win_start, win_end - win_start)
-        names = _scan_window_names(window_bytes)
+        names = _scan_window_names(window_bytes, win_start)
         if len(names) > best_unique_count:
             best_unique_count = len(names)
             best_bounds = (win_start, win_end)
@@ -440,7 +463,7 @@ def _locate_best_window(dump: MemoryDump) -> _WindowMatch | None:
     if best_bounds is None:
         return None
     win_start, win_end = best_bounds
-    groups = _parse_window(best_window_bytes)
+    groups = _parse_window(best_window_bytes, win_start)
     return _WindowMatch(start=win_start, end=win_end, groups=groups)
 
 
@@ -468,7 +491,7 @@ def _read_window(dump: MemoryDump, center: int) -> tuple[int, int] | None:
     return max(start, center - _REGION_RADIUS), min(end, center + _REGION_RADIUS)
 
 
-def _scan_window_names(window: bytes) -> set[str]:
+def _scan_window_names(window: bytes, window_start: int | None = None) -> set[str]:
     """Cheap score for a candidate window: the set of names `_LINE` matches.
 
     This exists only to rank candidates in `_locate_best_window` without
@@ -477,10 +500,29 @@ def _scan_window_names(window: bytes) -> set[str]:
     `_LINE` and therefore the same grammar and the same false-positive
     resistance; it just throws away everything but the name.
     """
-    return {match.group(3).decode("ascii") for match in _LINE.finditer(window)}
+    return {
+        match.group(3).decode("ascii")
+        for match in _LINE.finditer(window)
+        if not _straddles(match, window_start)
+    }
 
 
-def _parse_window(window: bytes) -> dict[str, list[tuple[int, str]]]:
+def _straddles(match: re.Match[bytes], window_start: int | None) -> bool:
+    """Whether *match* crosses a page boundary of the window's physical placement.
+
+    ``window_start is None`` means the buffer came from a file rather than
+    from physical memory, where the bytes really are contiguous and there is
+    no boundary to cross -- `parse_system_map_file` reads a whole map that
+    way and must not lose a line per page to this check.
+    """
+    if window_start is None:
+        return False
+    return _spans_page_boundary(window_start + match.start(), window_start + match.end())
+
+
+def _parse_window(
+    window: bytes, window_start: int | None = None
+) -> dict[str, list[tuple[int, str]]]:
     """Match every `_LINE` grammar line in *window*, grouped by name.
 
     `_LINE` is compiled with `re.MULTILINE` and matched directly against
@@ -493,11 +535,20 @@ def _parse_window(window: bytes) -> dict[str, list[tuple[int, str]]]:
     boundary the split used to carve out by hand.
     """
     groups: dict[str, list[tuple[int, str]]] = {}
+    straddling = 0
     for match in _LINE.finditer(window):
+        if _straddles(match, window_start):
+            straddling += 1
+            continue
         address = int(match.group(1), 16)
         letter = match.group(2).decode("ascii")
         name = match.group(3).decode("ascii")
         groups.setdefault(name, []).append((address, letter))
+    if straddling:
+        logger.info(
+            "System.map: dropped %d grammar line(s) spanning a page boundary",
+            straddling,
+        )
     return groups
 
 

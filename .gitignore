@@ -308,3 +308,7 @@ vol3-sweep-*
 recovered_fs.tar.gz
 experiments/ground_truth/isf_cache.snapshot*
 tests/unit/test_consolidate_dumps.py
+# The corpus consolidator lives at the repo root because every path it derives
+# hangs off its own location, but it names private absolute paths (ownCloud
+# case studies, ~/Downloads), so it stays out of the repo like its test.
+/consolidate_dumps.py

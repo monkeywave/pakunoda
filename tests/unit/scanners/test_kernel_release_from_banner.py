@@ -51,6 +51,20 @@ REAL_BANNERS = [
         "Linux version 6.10.11+bpo-amd64 (debian-kernel@lists.debian.org) #1 SMP",
         "6.10.11+bpo-amd64",
     ),
+    (
+        # Arista EOS continues the release with a fourth dotted component
+        # instead of a dash. Stopping at the third does not just shorten the
+        # token, it yields "5.10.165" -- a real but *different* upstream
+        # kernel -- so every consumer that compares releases rejects the
+        # correct answer. Measured on the vEOS-lab 4.36.1F corpus dump: three
+        # valid vmcoreinfo notes were refused for "describing"
+        # 5.10.165.Ar-48367454.4361F while the running kernel was believed to
+        # be 5.10.165.
+        "Linux version 5.10.165.Ar-48367454.4361F "
+        "(arastra@dhcp-225-177-8.sjc.aristanetworks.com) (gcc (GCC) 11.3.1) "
+        "#1 SMP PREEMPT Tue Jun 9 08:11:29 PDT 2026",
+        "5.10.165.Ar-48367454.4361F",
+    ),
 ]
 
 
@@ -108,3 +122,35 @@ class TestWhatItDeclines:
         the release -- that string carries one on every Debian banner."""
         banner = "Linux version 4.19.0-12-686 (gcc version 8.3.0 (Debian 8.3.0-6)) #1"
         assert kernel_release_from_banner(banner) == "4.19.0-12-686"
+
+
+class TestAVendorDottedReleaseIsNotTruncated:
+    """A fourth dotted component must not be mistaken for the end of the release.
+
+    This is the one case where truncation is actively dangerous rather than
+    merely lossy: `5.10.165.Ar-…` truncated to `5.10.165` is still a
+    well-formed release string that names a real kernel, so nothing downstream
+    can tell the answer is wrong -- it simply matches the wrong thing.
+    """
+
+    def test_the_dotted_suffix_survives(self) -> None:
+        assert kernel_release_from_banner(
+            "Linux version 5.10.165.Ar-48367454.4361F (arastra@x) (gcc)"
+        ) == "5.10.165.Ar-48367454.4361F"
+
+    def test_it_is_not_the_bare_upstream_release(self) -> None:
+        """Guards the specific silent-wrong-answer this fixes."""
+        assert kernel_release_from_banner(
+            "Linux version 5.10.165.Ar-48367454.4361F (arastra@x) (gcc)"
+        ) != "5.10.165"
+
+    def test_a_plain_three_component_release_still_ends_at_the_third(self) -> None:
+        """Widening the separator class must not swallow the following text."""
+        assert kernel_release_from_banner(
+            "Linux version 4.19.91 (root@buildroot) (gcc version 8.4.0) #1 SMP"
+        ) == "4.19.91"
+
+    def test_a_release_followed_by_a_sentence_stops_at_whitespace(self) -> None:
+        assert kernel_release_from_banner(
+            "Linux version 6.12.94 (openwrt@builder) #0 SMP Fri"
+        ) == "6.12.94"

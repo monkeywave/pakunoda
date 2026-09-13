@@ -39,6 +39,7 @@ from pakunoda.recovery.system_map import (
     _MAX_ANCHOR_HITS,
     _MIN_AGREEMENT,
     _MIN_SHARED_NAMES,
+    _PAGE_CACHE_GRANULARITY,
     SYSTEM_MAP_LOW_AGREEMENT_WARNING,
     SYSTEM_MAP_NO_LINES_WARNING,
     SYSTEM_MAP_NO_ORACLE_WARNING,
@@ -47,7 +48,9 @@ from pakunoda.recovery.system_map import (
     SystemMapFacts,
     _anchor_hits,
     _locate_best_window,
+    _parse_window,
     _resolve_duplicates,
+    _scan_window_names,
     recover_page_cache_system_map,
 )
 
@@ -147,6 +150,26 @@ def _map_line(addr: int, letter: str, name: str, width: int = 16) -> bytes:
     describing the same bytes.
     """
     return f"{addr:0{width}x} {letter} {name}\n".encode("ascii")
+
+
+def _page_safe(payload: bytes) -> bytes:
+    """Re-lay *payload* so no grammar line straddles a page boundary.
+
+    A page-cache window can splice unrelated file offsets at a page edge, so
+    `_parse_window` discards any line that is not wholly inside one page --
+    which on a flat `b"".join(lines)` fixture silently drops roughly one line
+    per 4096 bytes and moves every pinned counter. That rule has its own
+    tests in `TestPageBoundarySplices`; the fixtures here are about duplicate
+    resolution and the validation gate, so they pad each page out with a
+    non-grammar filler line instead of depending on where the seams land.
+    """
+    out = bytearray()
+    for line in payload.splitlines(keepends=True):
+        room = _PAGE_CACHE_GRANULARITY - (len(out) % _PAGE_CACHE_GRANULARITY)
+        if len(line) > room:
+            out += b"#" * (room - 1) + b"\n"
+        out += line
+    return bytes(out)
 
 
 # ---------------------------------------------------------------------------
@@ -394,7 +417,7 @@ def _build_system_map_dump(
         kallsyms[f"oracle_only_sym_{i}"] = addr
         addr += 0x40
 
-    dump = _FakeDump({segment_start: b"".join(lines)})
+    dump = _FakeDump({segment_start: _page_safe(b"".join(lines))})
     return dump, kallsyms
 
 
@@ -1084,3 +1107,90 @@ def test_real_arm64_corpus_dump_matches_measured_values() -> None:
 
     assert result.isf_json is not None
     assert len(result.isf_json["symbols"]) == 80226
+
+
+class TestPageBoundarySplices:
+    """A page cache splices unrelated file offsets at page boundaries.
+
+    `_read_window` hands `_LINE` a contiguous slice of *physical* memory, but
+    the pages under it are page-cache pages: physically adjacent, and under no
+    obligation to hold adjacent parts of the file. A line straddling that seam
+    is half of one symbol followed by half of another, and it satisfies the
+    grammar perfectly -- the address is a real address and the name is a real
+    name, just not each other's.
+
+    Measured on the Arista EOS 4.36.1F corpus dump, this produced 39 symbols
+    that exist in neither the running kernel's `/proc/kallsyms` nor its own
+    `/boot/System.map`: `nlm_sysctl_table` arrived as `nlm_sy` + `__key.0`,
+    `rcu_scheduler_fully_active` as `rcu_schedule` + `ripv6_bpf_stub`. Every
+    one of them began within the last few bytes of a 4096-byte page.
+    """
+
+    PAGE = _PAGE_CACHE_GRANULARITY
+
+    def _spliced_window(self) -> tuple[bytes, str, str]:
+        """A page whose final line is cut mid-name, followed by an alien page."""
+        tail = b"ffffffff83025468 b nlm_sysctl_table\n"
+        # Truncate the name so the page ends mid-symbol, exactly as a cache
+        # boundary does, then start the next page inside an unrelated line.
+        cut = tail[: tail.index(b"nlm_sy") + len(b"nlm_sy")]
+        filler = b"ffffffff81000000 T _stext\n"
+        head = filler * ((self.PAGE - len(cut)) // len(filler))
+        pad = b"#" * (self.PAGE - len(head) - len(cut) - 1) + b"\n"
+        page_a = head + pad + cut
+        assert len(page_a) == self.PAGE
+        page_b = b"__key.0\nffffffff830212a4 b __key.1\n"
+        page_b += b"." * (self.PAGE - len(page_b))
+        return page_a + page_b, "nlm_sy__key.0", "nlm_sysctl_table"
+
+    def test_a_spliced_line_is_dropped_when_the_window_is_physical(self) -> None:
+        window, spliced, real = self._spliced_window()
+        groups = _parse_window(window, window_start=0)
+        assert spliced not in groups
+        assert real not in groups
+
+    def test_the_same_splice_is_matched_without_the_physical_placement(self) -> None:
+        """Proves the fixture really does produce the bad name."""
+        window, spliced, _ = self._spliced_window()
+        assert spliced in _parse_window(window)
+
+    def test_lines_wholly_inside_one_page_survive(self) -> None:
+        window, _, _ = self._spliced_window()
+        groups = _parse_window(window, window_start=0)
+        assert "_stext" in groups
+        assert groups["_stext"][0] == (0xFFFFFFFF81000000, "T")
+
+    def test_a_name_truncated_at_the_page_edge_is_dropped(self) -> None:
+        """The terminating newline counts as evidence, not just the match bytes.
+
+        `udplite6_proc_init` arrived as `udpl` on the corpus dump: the name was
+        cut at the page edge and the next page happened to begin with a
+        newline, so `$` matched and the line looked whole. Anchoring on
+        `match.end()` rather than the last matched byte is what catches it.
+        """
+        line = b"ffffffff82ef7cf7 T udpl"
+        page_a = b"x" * (self.PAGE - len(line) - 1) + b"\n" + line
+        assert len(page_a) == self.PAGE
+        window = page_a + b"\nffffffff82eee93f t i2c_init\n"
+        assert "udpl" in _parse_window(window)
+        assert "udpl" not in _parse_window(window, window_start=0)
+
+    def test_a_file_buffer_keeps_every_line(self) -> None:
+        """`parse_system_map_file` reads real bytes; it must not lose a line per page."""
+        line = b"ffffffff81000000 T _stext\n"
+        buffer = line * ((3 * self.PAGE) // len(line))
+        assert _parse_window(buffer)["_stext"]
+        # window_start=None is the file case: no boundary exists to cross.
+        assert len(_parse_window(buffer, window_start=None)["_stext"]) == \
+            len(_parse_window(buffer)["_stext"])
+
+    def test_scoring_and_parsing_apply_the_same_rule(self) -> None:
+        """Otherwise a window is ranked on lines the parse will then discard."""
+        window, spliced, _ = self._spliced_window()
+        assert spliced in _scan_window_names(window)
+        assert spliced not in _scan_window_names(window, window_start=0)
+        assert _scan_window_names(window, 0) == set(_parse_window(window, 0))
+
+    def test_the_granularity_is_the_smallest_supported_page(self) -> None:
+        """Assuming a larger page than the kernel uses fails open, so 4096 is the floor."""
+        assert _PAGE_CACHE_GRANULARITY == 4096

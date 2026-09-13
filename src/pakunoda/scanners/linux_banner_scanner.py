@@ -28,14 +28,22 @@ _BANNER_RE = re.compile(_BANNER_PATTERN)
 # Captures the whole release token, not just the X.Y.Z prefix: the ABI/build
 # number and the patch variant are what distinguish one build of a kernel line
 # from another, and the fallback profile selector cannot pick the right donor
-# profile without them. The separator class is "[-+]" rather than "-" because
-# Debian backports banners read "6.10.11+bpo-amd64".
+# profile without them. The separator class is "[-+.]" rather than "-":
+# Debian backports banners read "6.10.11+bpo-amd64", and a vendor is free to
+# continue the release with a fourth dotted component instead of a dash.
+# Arista EOS does exactly that, and stopping at the third component there
+# does not merely shorten the token -- it yields "5.10.165", which names a
+# different (upstream) kernel, and every consumer that compares a release
+# then rejects the right answer. Measured before widening: across the 38
+# banners in the corpus admitting "." changes exactly one of them, and takes
+# release extraction from 37/38 to 38/38 agreeing with the recorded release.
 #
 #     "4.15.0-212-generic (buildd@...)"   -> "4.15.0-212-generic"
 #     "4.19.0-27-cloud-amd64 (deb...)"    -> "4.19.0-27-cloud-amd64"
 #     "3.10.0-1160.el7.x86_64 (mock...)"  -> "3.10.0-1160.el7.x86_64"
 #     "6.10.11+bpo-amd64 (deb...)"        -> "6.10.11+bpo-amd64"
-_VERSION_RE = re.compile(r"^(\d+\.\d+\.\d+(?:[-+][\w.+~-]+)?)")
+#     "5.10.165.Ar-48367454.4361F (ara)"  -> "5.10.165.Ar-48367454.4361F"
+_VERSION_RE = re.compile(r"^(\d+\.\d+\.\d+(?:[-+.][\w.+~-]+)?)")
 
 
 class LinuxBannerScanner(Scanner):
