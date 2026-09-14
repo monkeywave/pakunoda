@@ -36,7 +36,10 @@ from pakunoda.pipeline import (
     PipelineResult,
     _hardware_anchor_text_base,
 )
-from pakunoda.recovery.hardware_anchors import AnchorResult
+from pakunoda.recovery.hardware_anchors import (
+    HARDWARE_ANCHOR_SYMBOLS,
+    AnchorResult,
+)
 from tests.conftest import banner_result as _banner_result
 from tests.conftest import btf_result as _btf_result
 from tests.conftest import mock_dump_context as _mock_dump_context
@@ -160,9 +163,19 @@ class TestCarveWhenNoSlideEstablished:
 
 class TestCarveSkippedWhenSlideEstablished:
     def test_established_kallsyms_slide_skips_the_full_dump_scan(self) -> None:
-        """A slide from kallsyms makes the anchor redundant: the scan is skipped."""
+        """A slide from kallsyms makes the anchor redundant: the scan is skipped.
+
+        The symbol table names `idt_table` because a real kallsyms table does.
+        Without it the slide gate stands aside -- deliberately, since nothing
+        sharper than the sweep produces that symbol -- and this test would be
+        asserting the wrong thing about a dump that cannot happen.
+        """
         result, carve = _run_no_btf(
-            carve_return=_x86_anchor(), kallsyms_shift=_X86_SLIDE
+            carve_return=_x86_anchor(),
+            kallsyms_shift=_X86_SLIDE,
+            kallsyms_symbols={
+                name: 0xFFFF_FFFF_8100_0000 for name in HARDWARE_ANCHOR_SYMBOLS
+            },
         )
 
         carve.assert_not_called()
@@ -410,7 +423,26 @@ class TestCostGate:
         assert TestCostGate._gate(satisfied, 0).call_count == 0
 
     def test_an_established_slide_closes_the_first_gate(self) -> None:
-        assert TestCostGate._gate({}, _X86_SLIDE).call_count == 0
+        """A sharper slide makes the sweep's own slide redundant.
+
+        Stated over a table that already names `idt_table`, because the slide
+        gate has an exception for exactly that symbol -- see the test below --
+        and asserting it over an empty table would pass for the wrong reason
+        if the exception ever swallowed the rule.
+        """
+        named = {name: 0xFFFF_FFFF_8100_0000 for name in HARDWARE_ANCHOR_SYMBOLS}
+        assert TestCostGate._gate(named, _X86_SLIDE).call_count == 0
+
+    def test_a_missing_anchor_table_reopens_the_slide_gate(self) -> None:
+        """The sweep has two products and only one of them is the slide.
+
+        `idt_table` is a symbol no sharper rung produces: kallsyms names it,
+        vmcoreinfo does not. So a run whose slide came from vmcoreinfo's
+        `KERNELOFFSET` while kallsyms found nothing used to skip the one thing
+        that could still recover it, and `linux.check_idt` was unreachable by
+        construction rather than by any property of the dump.
+        """
+        TestCostGate._gate({}, _X86_SLIDE).assert_called_once()
 
     def test_an_already_carved_anchor_is_not_carved_twice(self) -> None:
         """The gate consults the anchor it holds, so a second call is a no-op."""

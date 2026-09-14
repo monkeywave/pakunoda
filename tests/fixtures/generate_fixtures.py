@@ -948,3 +948,303 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# ---------------------------------------------------------------------------
+# Whole kallsyms containers
+# ---------------------------------------------------------------------------
+#
+# Both shapes the address array can take come out of one builder on purpose.
+# The suites that need them are about telling the two apart, and a pair of
+# independently written builders is exactly how a "these are disjoint" test
+# comes to pass because the fixtures disagree rather than because the readers
+# do.
+
+#: `_text`'s link VA in a generated container, and the value
+#: `X86_64Arch.link_text_bases` answers -- the frame a self-relative table has
+#: to be anchored in, since it stores no absolute reference of its own.
+SYNTHETIC_LINK_TEXT_BASE = 0xFFFF_FFFF_8100_0000
+
+#: Notional physical address of `_text`. Only the *difference* from the tables'
+#: own offsets matters: a kernel image is one linear map, so fixing this fixes
+#: ``va - pa`` for every byte of the container and makes the physical-offset
+#: cross-check the reader applies meaningful rather than vacuous.
+SYNTHETIC_TEXT_PHYS = 0x1000
+
+#: The `kallsyms_*` names a generated container seeds at the addresses its own
+#: tables land at, so `_self_relative_phys_agrees`' cross-check is exercised
+#: rather than passing vacuously. Ordered to match the offsets they are zipped
+#: against below. It must stay a subset of what
+#: `KallsymsScanner._read_address_table_after_index` puts in `anchors_phys`: the
+#: gate only fires on names present in *both*, so a name dropped from either
+#: side silently turns a rejection test into a no-op.
+SELF_DESCRIBING_KALLSYMS_SYMBOLS = (
+    "kallsyms_num_syms",
+    "kallsyms_names",
+    "kallsyms_token_table",
+    "kallsyms_token_index",
+)
+
+#: Bytes between consecutive synthetic symbols. Large enough that the span of a
+#: default-sized container clears the self-relative reader's `_MIN_IMAGE_SPAN`
+#: (1 MiB) -- below that a table is too compact to be describing a kernel.
+_SYNTHETIC_SYMBOL_STRIDE = 0x100
+
+
+@dataclass(frozen=True)
+class KallsymsContainer:
+    """One generated container: its bytes, and where everything in it landed.
+
+    Offsets are relative to the start of `data`, so a test that writes the blob
+    at physical *P* adds *P* to each. `symbols` is the ground truth the decode
+    has to reproduce, in the link frame.
+    """
+
+    data: bytes
+    num_syms_phys: int
+    names_phys: int
+    markers_phys: int
+    token_table_phys: int
+    token_index_phys: int
+    offsets_phys: int
+    tokens: list[str]
+    symbols: dict[str, int]
+    #: `kallsyms_relative_base`'s offset, or None on the self-relative layout,
+    #: which has no such word. The field is the fixture's statement of which
+    #: container it built.
+    relative_base_phys: int | None
+
+
+def _single_char_tokens() -> list[str]:
+    """256 one-character tokens, so a token byte *is* its character.
+
+    Makes `kallsyms_names` readable as plain text in a hex dump and removes the
+    compression table from everything these fixtures are actually testing.
+    """
+    return [chr(i) if 32 <= i <= 126 else "z" for i in range(256)]
+
+
+def _kallsyms_names_blob(names: Sequence[str]) -> bytes:
+    """`kallsyms_names`: each entry one length byte then its token bytes."""
+    blob = bytearray()
+    for text in names:
+        encoded = text.encode("ascii")
+        if len(encoded) > 0x7F:
+            raise ValueError(f"name {text!r} needs the big-symbol encoding")
+        blob.append(len(encoded))
+        blob.extend(encoded)
+    return bytes(blob)
+
+
+def _kallsyms_markers(names: Sequence[str]) -> list[int]:
+    """Byte offset into `kallsyms_names` of every 256th entry."""
+    markers: list[int] = []
+    offset = 0
+    for index, text in enumerate(names):
+        if index % 256 == 0:
+            markers.append(offset)
+        offset += 1 + len(text.encode("ascii"))
+    return markers
+
+
+def _seqs_of_names(num_syms: int) -> bytes:
+    """`kallsyms_seqs_of_names`: a permutation, three **big-endian** bytes each.
+
+    Big-endian regardless of the kernel's own order: `get_symbol_seq` in
+    kernel/kallsyms.c builds each value with ``seq = (seq << 8) | byte``, so
+    the encoding is fixed by that loop. A little-endian fixture here would let
+    a reader that guessed wrong pass.
+
+    The permutation is a rotation rather than the identity, because the
+    identity is also what a reader would produce by accident from an index
+    counter and would not distinguish a real read from a fabricated one.
+    """
+    blob = bytearray()
+    for index in range(num_syms):
+        value = (index * 7 + 1) % num_syms
+        blob.extend(value.to_bytes(3, "big"))
+    return bytes(blob)
+
+
+def _synthetic_token_tables(endian: str) -> tuple[list[str], bytes, bytes]:
+    """The token list, `kallsyms_token_table` and `kallsyms_token_index`.
+
+    Independent of which address-array shape is being built, so it is settled
+    before the branch rather than inside it.
+    """
+    tokens = _single_char_tokens()
+    encoded = [tok.encode("ascii") for tok in tokens]
+    token_table = b"".join(tok + b"\x00" for tok in encoded)
+    index_values: list[int] = []
+    cursor = 0
+    for tok in encoded:
+        index_values.append(cursor)
+        cursor += len(tok) + 1
+    token_index = struct.pack(f"{endian}{KALLSYMS_TOKEN_COUNT}H", *index_values)
+    return tokens, token_table, token_index
+
+
+def _synthetic_layout(
+    container_phys: int,
+    names_blob_len: int,
+    num_syms: int,
+    token_table_len: int,
+    token_index_len: int,
+) -> tuple[int, int, int, int, int, int, int]:
+    """Where each table lands, given the sizes of the ones before it.
+
+    Depends on the names blob's *length* only, never on its contents, which is
+    what lets the caller settle the name multiset first and then permute it into
+    address order without any offset moving.
+    """
+    num_syms_phys = container_phys
+    names_phys = num_syms_phys + 4
+    markers_phys = (names_phys + names_blob_len + 3) & ~3
+    marker_count = (num_syms + 255) // 256
+    token_table_phys = markers_phys + 4 * marker_count
+    token_index_phys = token_table_phys + token_table_len
+    offsets_phys = token_index_phys + token_index_len
+    return (
+        num_syms_phys, names_phys, markers_phys, marker_count,
+        token_table_phys, token_index_phys, offsets_phys,
+    )
+
+
+def _synthetic_symbol_entries(
+    seeded_at: Mapping[str, int],
+    va_minus_pa: int,
+    placeholders: Sequence[str],
+) -> list[tuple[int, str]]:
+    """`(address, name)` for every symbol, in the address order kallsyms uses."""
+    entries: list[tuple[int, str]] = [
+        (SYNTHETIC_LINK_TEXT_BASE, "T_text"),
+        (SYNTHETIC_LINK_TEXT_BASE, "T_stext"),
+    ]
+    entries += [
+        (phys + va_minus_pa, "R" + name) for name, phys in seeded_at.items()
+    ]
+    entries += [
+        (SYNTHETIC_LINK_TEXT_BASE + (index + 1) * _SYNTHETIC_SYMBOL_STRIDE, text)
+        for index, text in enumerate(placeholders)
+    ]
+    entries.sort(key=lambda entry: entry[0])
+    return entries
+
+
+def synthetic_kallsyms_container(
+    *,
+    num_syms: int = 12_000,
+    self_relative: bool = False,
+    container_phys: int = 0x2000,
+    abi: SyntheticAbi = DEFAULT_ABI,
+) -> KallsymsContainer:
+    """Build one kallsyms container, in either address-array shape.
+
+    ``self_relative=False`` is the layout the kernel gained in 6.4: the offsets
+    are distances from a `kallsyms_relative_base` word stored after them.
+    ``self_relative=True`` is Linux 7.0's: each entry is the distance from its
+    own slot, and there is no base word anywhere.
+
+    Everything else is shared, which is the point -- the two differ in exactly
+    the bytes the readers have to tell apart, so a test that passes for one and
+    fails for the other is testing the readers rather than the builder.
+
+    `_text` and `_stext` open the table so a self-relative decode has its link
+    anchor, and four ``kallsyms_*`` names are seeded at the addresses their own
+    tables land at, so the reader's physical cross-check is exercised instead
+    of passing vacuously. *container_phys* is where the caller will write
+    `data`; every returned offset is absolute in that frame. Its default is
+    deliberately small: the *backward* address reader looks ``4 * num_syms``
+    bytes below `kallsyms_num_syms`, and leaving a large run of filler there
+    gives it something to adopt as a pre-4.6 `kallsyms_addresses` array -- which
+    would let a container the forward readers correctly refused come back
+    through a third path and make a rejection test pass for the wrong reason.
+
+    The name list is permuted into address order rather than patched in place,
+    because `kallsyms_names`' length is invariant under permutation and the
+    section offsets below are computed from it. Substituting a longer name into
+    a shorter slot would move every table after it.
+    """
+    if num_syms < 512:
+        raise ValueError("a container below 512 symbols cannot fill two markers")
+    endian = abi.endianness.value
+    tokens, token_table, token_index = _synthetic_token_tables(endian)
+
+    placeholders = [
+        f"tsym_{index:06d}"
+        for index in range(num_syms - 2 - len(SELF_DESCRIBING_KALLSYMS_SYMBOLS))
+    ]
+    unordered = (
+        ["T_text", "T_stext"]
+        + ["R" + name for name in SELF_DESCRIBING_KALLSYMS_SYMBOLS]
+        + placeholders
+    )
+    blob_len = len(_kallsyms_names_blob(unordered))
+
+    (
+        num_syms_phys, names_phys, markers_phys, marker_count,
+        token_table_phys, token_index_phys, offsets_phys,
+    ) = _synthetic_layout(
+        container_phys, blob_len, num_syms, len(token_table), len(token_index)
+    )
+
+    # One linear map for the whole image fixes ``va - pa`` everywhere in it.
+    va_minus_pa = SYNTHETIC_LINK_TEXT_BASE - SYNTHETIC_TEXT_PHYS
+    seeded_at = dict(zip(
+        SELF_DESCRIBING_KALLSYMS_SYMBOLS,
+        (num_syms_phys, names_phys, token_table_phys, token_index_phys),
+        strict=True,
+    ))
+    entries = _synthetic_symbol_entries(seeded_at, va_minus_pa, placeholders)
+    addresses = [address for address, _ in entries]
+    names = [text for _, text in entries]
+
+    names_blob = _kallsyms_names_blob(names)
+    assert len(names_blob) == blob_len
+    markers = _kallsyms_markers(names)
+    assert len(markers) == marker_count
+
+    if self_relative:
+        offsets = [
+            addresses[index] - (offsets_phys + va_minus_pa + 4 * index)
+            for index in range(num_syms)
+        ]
+    else:
+        offsets = [
+            address - SYNTHETIC_LINK_TEXT_BASE for address in addresses
+        ]
+
+    body = bytearray()
+    body += struct.pack(f"{endian}I", num_syms)
+    body += names_blob
+    body += b"\x00" * (markers_phys - num_syms_phys - len(body))
+    body += struct.pack(f"{endian}{marker_count}I", *markers)
+    body += token_table
+    body += token_index
+    assert len(body) == offsets_phys - num_syms_phys
+    body += struct.pack(f"{endian}{num_syms}i", *offsets)
+    if self_relative:
+        relative_base_phys = None
+        body += _seqs_of_names(num_syms)
+    else:
+        body += b"\x00" * ((-len(body)) % abi.pointer_size)
+        relative_base_phys = num_syms_phys + len(body)
+        pointer = "Q" if abi.pointer_size == 8 else "I"
+        body += struct.pack(f"{endian}{pointer}", SYNTHETIC_LINK_TEXT_BASE)
+
+    return KallsymsContainer(
+        data=bytes(body),
+        num_syms_phys=num_syms_phys,
+        names_phys=names_phys,
+        markers_phys=markers_phys,
+        token_table_phys=token_table_phys,
+        token_index_phys=token_index_phys,
+        offsets_phys=offsets_phys,
+        tokens=tokens,
+        symbols={
+            text[1:]: address
+            for address, text in entries
+            if text.startswith(("T", "R"))
+        },
+        relative_base_phys=relative_base_phys,
+    )

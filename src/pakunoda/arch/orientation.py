@@ -98,6 +98,7 @@ from __future__ import annotations
 import re
 import struct
 from dataclasses import dataclass
+from functools import cache
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import Endianness
@@ -186,6 +187,76 @@ _FIRST_TOKEN_CLASS = (
     b"[" + bytes((_FIRST_TOKEN_MIN,)) + b"-" + bytes((_FIRST_TOKEN_MAX,)) + b"]"
 )
 
+
+#: How many ``u16`` entries past ``values[0]`` a sweep pattern may constrain.
+#: Entry *k* is bounded above by ``k * _TOKEN_STEP_MAX``, so entry 5 tops out at
+#: 240 and entry 6 at 288 -- the first that can exceed a byte, at which point
+#: the entry's high byte is no longer pinned to zero and a class over the low
+#: byte alone would reject real tables. The depth is therefore a fact about the
+#: predicate, not a tuning knob.
+_MAX_SWEEP_ENTRIES = 5
+
+
+def _entry_class(index: int) -> bytes:
+    """Regex class for ``values[index]``'s low byte, from the step bounds.
+
+    ``values[0] == 0`` and every step lies in ``1..TOKEN_STEP_MAX``, so entry
+    *index* lies in ``index .. index * _TOKEN_STEP_MAX``.
+
+    Both boundaries are escaped rather than spliced raw. `_FIRST_TOKEN_CLASS`
+    can splice because its whole range is control bytes, but this upper bound
+    moves with `_TOKEN_STEP_MAX`: at a step of 31 entry 3 would land on 93,
+    which is ``]`` and would close the class early. Escaping makes the helper
+    survive a bound change instead of silently mis-parsing after one.
+    """
+    if index == 1:
+        # Entry 1 has its own, tighter published bound -- `_FIRST_TOKEN_MAX` is
+        # 31 where the step rule alone would allow 48 -- and
+        # `_CANDIDATE_PATTERNS` is built from the same class, so keeping the
+        # special case here is what lets the two patterns share one source.
+        return _FIRST_TOKEN_CLASS
+    low = index
+    high = min(index * _TOKEN_STEP_MAX, 0xFF)
+    return b"[" + re.escape(bytes((low,))) + b"-" + re.escape(bytes((high,))) + b"]"
+
+
+@cache
+def token_index_sweep_pattern(endian: str) -> re.Pattern[bytes] | None:
+    """One pattern matching every position that could open a ``token_index``.
+
+    The deep sibling of `_CANDIDATE_PATTERNS`, for a caller sweeping a whole
+    memory image rather than a window: there, two constrained entries still
+    leave millions of hits in zero-filled and tabular memory, and each one costs
+    a token-table reconstruction and a decode attempt. Constraining five entries
+    instead costs the same single pass and rejects almost all of them.
+
+    Built from `_FIRST_TOKEN_MIN`, `_FIRST_TOKEN_MAX` and `_TOKEN_STEP_MAX`, so
+    it cannot admit less than `is_valid_token_index` does -- which is the whole
+    point of it living beside the predicate. It is a *prefilter*: every position
+    it yields must still be handed to `is_valid_token_index`.
+
+    The depth is `_MAX_SWEEP_ENTRIES` and is deliberately not a parameter: it
+    is a fact about the predicate, not a tuning knob, and a caller free to
+    choose it would be choosing how much of `is_valid_token_index` to apply.
+
+    Returns None for a byte order this module has no pattern for, matching
+    `_token_index_candidates`' contract that the failure mode is silence.
+
+    Only the two zero bytes of ``values[0]`` are consumed; everything else is a
+    lookahead, so `finditer` still offers every position an overlapping literal
+    search would. See `_CANDIDATE_PATTERNS` for why that argument has to be made
+    per order, and why the two orders stay two passes.
+    """
+    if endian not in _ORDER_CHARS:
+        return None
+    classes = [_entry_class(index) for index in range(1, _MAX_SWEEP_ENTRIES + 1)]
+    if endian == Endianness.LITTLE.value:
+        tail = b"".join(entry + b"\x00" for entry in classes)
+    else:
+        tail = b"".join(b"\x00" + entry for entry in classes)
+    return re.compile(b"\x00\x00(?=" + tail + b")")
+
+
 #: One pattern per order, replacing the 31-per-order literal sweep the first
 #: version ran. ``values[0] == 0`` fixes the first two bytes and
 #: ``1 <= values[1] <= _FIRST_TOKEN_MAX`` the next two, and expressing the
@@ -214,9 +285,18 @@ _FIRST_TOKEN_CLASS = (
 #: cheaper and wrong: a big-endian match at an odd offset consumes the bytes a
 #: little-endian match at the next even offset needs, and the Debian i386 image
 #: loses 142,530 of its 200,327 little-endian candidates that way.
+#:
+#: Built from `token_index_sweep_pattern` at depth 1 rather than spelled out, so
+#: the window probe and the whole-image sweep cannot drift apart: they are the
+#: same construction asked for different depths.
 _CANDIDATE_PATTERNS: dict[str, re.Pattern[bytes]] = {
-    Endianness.LITTLE.value: re.compile(b"\x00\x00(?=" + _FIRST_TOKEN_CLASS + b"\x00)"),
-    Endianness.BIG.value: re.compile(b"\x00\x00(?=\x00" + _FIRST_TOKEN_CLASS + b")"),
+    order.value: re.compile(
+        b"\x00\x00(?=" + (
+            _entry_class(1) + b"\x00" if order is Endianness.LITTLE
+            else b"\x00" + _entry_class(1)
+        ) + b")"
+    )
+    for order in (Endianness.LITTLE, Endianness.BIG)
 }
 
 

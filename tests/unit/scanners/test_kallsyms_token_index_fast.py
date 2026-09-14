@@ -14,6 +14,7 @@ this file stays self-contained.
 
 from __future__ import annotations
 
+import re
 import struct
 import tempfile
 from pathlib import Path
@@ -170,10 +171,13 @@ class _ShortReadDump:
         self._short_by = short_by
         self.read_calls: list[tuple[int, int]] = []
 
-    def scan_pattern(
-        self, pattern: bytes, regions: list[ScanRegion], max_results: int = 512
+    def scan_regex(
+        self,
+        pattern: re.Pattern[bytes],
+        regions: list[ScanRegion],
+        max_results: int = 512,
     ) -> list[int]:
-        return [self._hit_offset] if pattern == self._pattern else []
+        return [self._hit_offset] if pattern.search(self._pattern) else []
 
     def read(self, phys_offset: int, size: int) -> bytes:
         self.read_calls.append((phys_offset, size))
@@ -184,7 +188,7 @@ class TestSearchTokenIndexFastShortRead:
     """A short (truncated) read for a candidate must be skipped, not crash."""
 
     def test_short_read_is_treated_as_a_miss(self) -> None:
-        pattern = b"\x00\x00" + struct.pack("<H", 1)
+        pattern = _pack_token_index(_linear_values(step=2))[:12]
         dump = _ShortReadDump(hit_offset=0x1000, pattern=pattern, short_by=1)
         scanner = KallsymsScanner()
         result = scanner._search_token_index_fast(
@@ -214,10 +218,13 @@ class _SecondReadFailsDump:
         self._idx_bytes = idx_bytes
         self.read_calls: list[tuple[int, int]] = []
 
-    def scan_pattern(
-        self, pattern: bytes, regions: list[ScanRegion], max_results: int = 512
+    def scan_regex(
+        self,
+        pattern: re.Pattern[bytes],
+        regions: list[ScanRegion],
+        max_results: int = 512,
     ) -> list[int]:
-        return [self._hit_offset] if pattern == self._pattern else []
+        return [self._hit_offset] if pattern.search(self._pattern) else []
 
     def read(self, phys_offset: int, size: int) -> bytes:
         self.read_calls.append((phys_offset, size))
@@ -233,7 +240,7 @@ class TestSearchTokenIndexFastBackwardReadFailure:
     def test_backward_read_failure_is_treated_as_a_miss(self) -> None:
         values = _linear_values(step=2)
         idx_bytes = _pack_token_index(values)
-        pattern = b"\x00\x00" + struct.pack("<H", 2)
+        pattern = idx_bytes[:12]
         dump = _SecondReadFailsDump(
             hit_offset=0x2000, pattern=pattern, idx_bytes=idx_bytes
         )
@@ -543,6 +550,7 @@ class TestSearchTokenIndexFastSuccess:
                     config_arg: PakunodaConfig,
                     *,
                     token_index_phys: int | None = None,
+                    deadline: object | None = None,
                 ) -> DecodedTable:
                     calls.append(
                         (dump_arg, phys_offset_arg, tokens_arg, token_index_phys)

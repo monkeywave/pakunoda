@@ -195,6 +195,17 @@ class X86_64Arch(ArchDefinition):
         """
         return 0xFFFF_FFFF_8100_0000
 
+    def link_text_bases(self, kernel_version: str | None = None) -> tuple[int, ...]:
+        """`_text` links at `__START_KERNEL_map + CONFIG_PHYSICAL_START`.
+
+        x86_64 declares no `kimage_vaddr_candidates`, so the base class default
+        would answer an empty tuple here and fail every caller closed. The one
+        base is not ambiguous, it is simply not modelled as a candidate list --
+        and `_text` and `_stext` are the same address on this architecture, so
+        either anchor symbol resolves here.
+        """
+        return (self.default_stext,)
+
     @property
     def has_absolute_percpu(self) -> bool:
         return True

@@ -487,7 +487,7 @@ def _run_slow_path(start: int, end: int, dump: _StubDump) -> list[int]:
 
     scanner._search_token_index_fast = lambda *_a, **_kw: None  # type: ignore[method-assign]
     scanner._find_token_table_in_chunk = (  # type: ignore[method-assign]
-        lambda data, base_offset, *_a: scanned.append(base_offset)
+        lambda data, base_offset, *_a, **_kw: scanned.append(base_offset)
     )
 
     result = scanner._search_region(

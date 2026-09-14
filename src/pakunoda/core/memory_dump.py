@@ -784,8 +784,45 @@ class MemoryDump:
         across every region combined -- the same semantics `scan_pattern`
         documents, just for many patterns instead of one.
         """
+        return self._scan_compiled(
+            re.compile(b"|".join(re.escape(p) for p in patterns)),
+            regions, max_results,
+        )
+
+    def scan_regex(
+        self,
+        pattern: re.Pattern[bytes],
+        regions: Sequence[ScanRegion],
+        max_results: int = 1024,
+    ) -> list[int]:
+        """`scan_patterns` for a caller whose question is a shape, not a literal.
+
+        `scan_patterns` escapes its inputs, which is right when the patterns
+        are byte strings the caller already knows. A caller whose candidates
+        form a *range* per position -- `kallsyms_token_index`, whose first
+        entries are bounded rather than fixed -- would have to enumerate the
+        cross product to express that as literals, so it expresses it as one
+        character-class pattern instead and scans once.
+
+        Same semantics as `scan_patterns` in every other respect: physical
+        addresses, clipped to `readable_ranges()`, honouring `region.alignment`,
+        with *max_results* a global cap across all regions.
+
+        `finditer` does not return overlapping matches, so a pattern whose
+        leading bytes can also appear inside it can in principle step over a
+        real hit; a caller that cares must either make its pattern
+        self-anchoring or wrap the tail in a lookahead.
+        """
+        return self._scan_compiled(pattern, regions, max_results)
+
+    def _scan_compiled(
+        self,
+        compiled: re.Pattern[bytes],
+        regions: Sequence[ScanRegion],
+        max_results: int,
+    ) -> list[int]:
+        """One `finditer` descent per (region, readable range) pair."""
         mm = self._ensure_open()
-        combined = re.compile(b"|".join(re.escape(p) for p in patterns))
         results: list[int] = []
 
         # Resolved once for the whole scan, for `scan_pattern`'s reason.
@@ -804,7 +841,7 @@ class MemoryDump:
                 if file_start_off is None or file_end_off is None:
                     continue
 
-                for match in combined.finditer(mm, file_start_off, file_end_off + 1):
+                for match in compiled.finditer(mm, file_start_off, file_end_off + 1):
                     phys_addr = fmt.file_offset_to_physical(match.start())
                     if region.alignment > 1 and phys_addr % region.alignment != 0:
                         continue

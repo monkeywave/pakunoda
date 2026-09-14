@@ -26,7 +26,7 @@ from pakunoda.core.constants import (
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.scanners import btf_scanner as btf_scanner_mod
-from pakunoda.scanners.btf_scanner import BTFScanner, _has_kernel_sized_btf
+from pakunoda.scanners.btf_scanner import BTFScanner, has_kernel_sized_btf
 from tests.fixtures.generate_fixtures import builtin_layout_section, make_btf_blob
 
 if TYPE_CHECKING:
@@ -100,7 +100,7 @@ def kernel_fingerprints() -> tuple[bytes, ...]:
 
 class TestHasKernelSizedBtf:
     def test_empty_list_returns_false(self) -> None:
-        assert _has_kernel_sized_btf([]) is False
+        assert has_kernel_sized_btf([]) is False
 
     def test_tiny_only_returns_false(self) -> None:
         tiny = ScanResult(
@@ -112,7 +112,7 @@ class TestHasKernelSizedBtf:
             data=None,
             metadata={"total_size": KERNEL_BTF_MIN_TOTAL_SIZE - 1},
         )
-        assert _has_kernel_sized_btf([tiny]) is False
+        assert has_kernel_sized_btf([tiny]) is False
 
     def test_kernel_sized_returns_true(self) -> None:
         big = ScanResult(
@@ -124,7 +124,7 @@ class TestHasKernelSizedBtf:
             data=None,
             metadata={"total_size": KERNEL_BTF_MIN_TOTAL_SIZE},
         )
-        assert _has_kernel_sized_btf([big]) is True
+        assert has_kernel_sized_btf([big]) is True
 
     def test_mixed_tiny_and_big_returns_true(self) -> None:
         tiny = ScanResult(
@@ -136,7 +136,7 @@ class TestHasKernelSizedBtf:
             artifact_type="btf", data=None,
             metadata={"total_size": KERNEL_BTF_MIN_TOTAL_SIZE * 4},
         )
-        assert _has_kernel_sized_btf([tiny, big]) is True
+        assert has_kernel_sized_btf([tiny, big]) is True
 
 
 class TestBannerRadiusFallback:
@@ -189,7 +189,7 @@ class TestBannerRadiusFallback:
             )
             # The kernel-sized candidate should pass the gate.
             big_results = [r for r in results if r.offset == big_offset]
-            assert _has_kernel_sized_btf(big_results)
+            assert has_kernel_sized_btf(big_results)
         finally:
             path.unlink()
 
@@ -222,7 +222,7 @@ class TestBannerRadiusFallback:
                 scanner = BTFScanner(banner_phys_hints=[0])
                 config = PakunodaConfig()
                 results = scanner.scan(dump, None, config)
-            assert _has_kernel_sized_btf(results)
+            assert has_kernel_sized_btf(results)
             # Exactly one kernel-sized candidate expected (no duplicates from
             # a redundant full-scan pass).
             big_hits = [r for r in results if r.offset == big_offset]
@@ -233,7 +233,7 @@ class TestBannerRadiusFallback:
 
 class TestNarrowedRegionKernelSizeGate:
     """Stage 0 (research-narrowed regions, Mode A) must gate its early
-    return on _has_kernel_sized_btf exactly like stage 1's banner-radius
+    return on has_kernel_sized_btf exactly like stage 1's banner-radius
     loop does -- a tiny program BTF passing validation inside a narrowed
     region is not a hit, and returning on it would suppress the wider
     stages that exist to find the real vmlinux BTF.
@@ -253,7 +253,7 @@ class TestNarrowedRegionKernelSizeGate:
         is not itself a kernel-sized hit. A blob below the validator's floor
         (e.g. type_len=512, 664 bytes) is rejected outright and never
         becomes a candidate at all -- with `results` empty, `if results:`
-        and `if _has_kernel_sized_btf(results):` behave identically, making
+        and `if has_kernel_sized_btf(results):` behave identically, making
         the test inert. Reverting the guard back to `if results:` makes
         this test fail: stage 0 would return immediately with only the
         tiny-but-valid candidate, never reaching the blind full-dump scan
@@ -327,7 +327,7 @@ class TestNarrowedRegionKernelSizeGate:
                 scanner = BTFScanner(narrowed_scan_regions=[(nr_start, nr_end)])
                 results = scanner.scan(dump, None, PakunodaConfig())
 
-            assert _has_kernel_sized_btf(results)
+            assert has_kernel_sized_btf(results)
             assert all(
                 d.startswith("research-narrowed") for d in scanned_descriptions
             ), f"Wider stages ran: {scanned_descriptions}"
@@ -450,7 +450,7 @@ class TestBlindScanCapPlacement:
                 f"{junk_count} preceding junk magic matches. "
                 f"Got offsets: {[hex(r.offset) for r in results]}"
             )
-            assert _has_kernel_sized_btf(results)
+            assert has_kernel_sized_btf(results)
         finally:
             path.unlink()
 
@@ -564,7 +564,7 @@ class TestBlindScanCapPlacement:
                 scanner = BTFScanner(banner_phys_hints=[0])
                 results = scanner.scan(dump, None, PakunodaConfig())
 
-            assert _has_kernel_sized_btf(results)
+            assert has_kernel_sized_btf(results)
             assert all(
                 d.startswith("banner-adjacent") for d in scanned_descriptions
             ), f"Full-dump fallback ran: {scanned_descriptions}"

@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 # typically live in .rodata within single-digit MB of each other on x86_64.
 # The scanner widens the radius progressively; the full-dump fallback only
 # triggers when no kernel-sized BTF is found at any radius (see
-# _has_kernel_sized_btf).  Hoisted to module level so tests can patch it.
+# has_kernel_sized_btf).  Hoisted to module level so tests can patch it.
 _BANNER_RADII: list[int] = [
     4 * 1024 * 1024,    # 4 MB — covers typical .rodata span
     32 * 1024 * 1024,   # 32 MB — generous .rodata + padding
@@ -72,7 +72,7 @@ _BLIND_SCAN_MATCH_CEILING: int = 100_000
 _WINDOWED_SCAN_CAP: int = 256
 
 
-def _has_kernel_sized_btf(results: list[ScanResult]) -> bool:
+def has_kernel_sized_btf(results: list[ScanResult]) -> bool:
     """Return True if any result looks like a vmlinux BTF, not a program BTF."""
     return has_min_metadata_value(results, "total_size", KERNEL_BTF_MIN_TOTAL_SIZE)
 
@@ -225,14 +225,14 @@ class BTFScanner(Scanner):
                 )
             # Only stop here when a kernel-sized BTF was found. A tiny
             # program BTF (eBPF prog) passing validation is not a hit -- the
-            # same reason stage 1 gates on _has_kernel_sized_btf instead of
+            # same reason stage 1 gates on has_kernel_sized_btf instead of
             # `if results`: `if results` returns on the first candidate a
             # narrowed region produces, and a narrowed region has no reason
             # to contain the vmlinux BTF rather than some program's. Falling
             # through costs nothing extra -- results and seen are already
             # threaded into the stages below, so what was found here is kept,
             # not re-validated.
-            if _has_kernel_sized_btf(results):
+            if has_kernel_sized_btf(results):
                 logger.info(
                     "Found kernel-sized BTF among %d candidates in "
                     "research-narrowed regions",
@@ -264,12 +264,12 @@ class BTFScanner(Scanner):
                 # program BTFs (eBPF progs) passing validation must not be
                 # treated as a hit — on ARM64 the banner can be >128 MB from
                 # the real vmlinux BTF, so we need the wider radii / full scan.
-                if _has_kernel_sized_btf(results):
+                if has_kernel_sized_btf(results):
                     break
 
         # Full-dump scan when the banner-radius search did not find a
         # kernel-sized BTF (the real vmlinux BTF is outside every radius).
-        if not _has_kernel_sized_btf(results):
+        if not has_kernel_sized_btf(results):
             # The cap belongs on validated candidates, not on raw magic matches.
             #
             # `scan_pattern` returns the moment it has `max_results` hits, in
@@ -394,20 +394,13 @@ class BTFScanner(Scanner):
         magic, version, flags = struct.unpack_from(f"{endian}HBB", header_data, 0)
         hdr_len = struct.unpack_from(f"{endian}I", header_data, 4)[0]
 
-        if version != BTF_VERSION:
-            # Not silent: a version bump would mean an incompatible container,
-            # and an operator staring at "no BTF found" deserves to know that
-            # is why rather than guessing.
-            if version > BTF_VERSION:
-                logger.warning(
-                    "BTF at %#x declares version %d; this parser implements "
-                    "version %d and will not guess at a newer container",
-                    offset, version, BTF_VERSION,
-                )
-            return None
-        if flags != 0:
-            logger.debug("BTF at %#x: non-zero flags %#x (future format?)", offset, flags)
-
+        # The version gate is deliberately *below* the structural checks, not
+        # here where the field is read. The magic this scanner sweeps for is
+        # two bytes, so most hits are ordinary data in which the third byte is
+        # an arbitrary number -- and warning on each one buried a real run in
+        # about 250 lines announcing versions 8, 110, 200 and 255 for bytes
+        # that were never BTF. A candidate has to survive `hdr_len`, section
+        # tiling and the size bounds before its version byte means anything.
         if hdr_len < BTF_HDR_MIN_SIZE or hdr_len > BTF_HDR_MAX_SIZE:
             return None
 
@@ -436,6 +429,25 @@ class BTFScanner(Scanner):
             return None
 
         if type_len == 0 or str_len == 0:
+            return None
+
+        # Now the header fields are worth reporting: whatever this is, it has a
+        # header whose declared sections tile a payload of plausible size, so a
+        # version this parser does not implement is the interesting kind of
+        # news rather than a coincidence in unrelated bytes. Both field checks
+        # live here rather than one here and one at the read, so there is a
+        # single rule about when a header field may be believed.
+        if flags != 0:
+            logger.debug(
+                "BTF at %#x: non-zero flags %#x (future format?)", offset, flags
+            )
+        if version > BTF_VERSION:
+            logger.warning(
+                "BTF at %#x declares version %d; this parser implements "
+                "version %d and will not guess at a newer container",
+                offset, version, BTF_VERSION,
+            )
+        if version != BTF_VERSION:
             return None
 
         evidence.append("header_valid")

@@ -132,16 +132,17 @@ def zero_dump(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def token_index_prefix_dump(tmp_path: Path) -> Path:
-    """A raw image with three 4-byte-aligned ``token_index`` prefixes.
+    """A raw image with three 4-byte-aligned ``token_index`` openings.
 
-    ``_search_token_index_fast`` sweeps for ``\\x00\\x00`` followed by a u16 in
-    1..15, so an all-zero image yields no candidates at all and its per-
-    candidate loop never runs. These three make it run three times; each is
-    rejected by `_is_valid_token_index_fast` afterwards, which is irrelevant to
-    a checkpoint taken at the top of the loop body.
+    ``_search_token_index_fast`` sweeps with `token_index_sweep_pattern`, which
+    constrains the first five entries, so an all-zero image yields no
+    candidates at all and its per-candidate loop never runs. These three make
+    it run three times; each is rejected by `_is_valid_token_index_fast`
+    afterwards, which is irrelevant to a checkpoint taken at the top of the
+    loop body.
     """
     data = bytearray(b"\x00" * 4096)
-    prefix = b"\x00\x00" + struct.pack("<H", 2)
+    prefix = struct.pack("<6H", 0, 2, 4, 6, 8, 10)
     for offset in (0x100, 0x200, 0x300):
         data[offset:offset + len(prefix)] = prefix
     path = tmp_path / "token_index_prefix.raw"
@@ -335,7 +336,7 @@ class TestTheDeadlineReachesTheInnerLoops:
         """Through `_scan` -> `_scan_for_table` -> `_search_region` -> slow.
 
         A zero dump reaches no candidate table, so `_scan` takes its
-        single-pass path and these are 16 windows and 15 prefixes seen once.
+        single-pass path and these are 16 windows and one sweep seen once.
         The two-call-site mutation trap this test used to carry moved to
         `test_kallsyms_second_pass_also_forwards_the_deadline`, which forces
         the second pass rather than relying on a dump that no longer triggers
@@ -345,7 +346,7 @@ class TestTheDeadlineReachesTheInnerLoops:
         with MemoryDump(zero_dump) as dump:
             KallsymsScanner().scan(dump, ARCH, CONFIG, deadline)
         assert deadline.calls.count("kallsyms slow-path chunk scan") == 16
-        assert deadline.calls.count("kallsyms token-index prefix sweep") == 15
+        assert deadline.calls.count("kallsyms token-index sweep") == 1
         assert deadline.calls[0] == "scanner kallsyms startup"
 
     def test_kallsyms_second_pass_also_forwards_the_deadline(
@@ -380,7 +381,7 @@ class TestTheDeadlineReachesTheInnerLoops:
         with MemoryDump(zero_dump) as dump:
             KallsymsScanner().scan(dump, ARCH, CONFIG, deadline)
         assert deadline.calls.count("kallsyms slow-path chunk scan") == 32
-        assert deadline.calls.count("kallsyms token-index prefix sweep") == 30
+        assert deadline.calls.count("kallsyms token-index sweep") == 2
 
     def test_a_hinted_kallsyms_scan_reaches_the_phase_1_checkpoints(
         self, zero_dump: Path, small_windows: None
@@ -388,8 +389,8 @@ class TestTheDeadlineReachesTheInnerLoops:
         """Phase 1 runs only with hints, so an unhinted scan cannot pin it.
 
         Three radii around one hint, over one readable range, through
-        ``_search_region(fast_only=True)``: 3 x 15 prefix sweeps, plus phase
-        2's 15, in the one pass a zero dump now takes. Without a hint
+        ``_search_region(fast_only=True)``: three sweeps, plus phase 2's one,
+        in the one pass a zero dump now takes. Without a hint
         `all_hints` is empty and the phase 1 loop body never executes at all
         -- which is why dropping its ``deadline=`` survived until this test
         existed.
@@ -399,7 +400,7 @@ class TestTheDeadlineReachesTheInnerLoops:
             KallsymsScanner(banner_phys_hints=[0x4000]).scan(
                 dump, ARCH, CONFIG, deadline
             )
-        assert deadline.calls.count("kallsyms token-index prefix sweep") == 60
+        assert deadline.calls.count("kallsyms token-index sweep") == 4
 
     def test_btf_scan_reaches_the_sweep_checkpoint(
         self, btf_magic_dump: Path
@@ -595,35 +596,37 @@ class TestBTFCollectCandidatesDeadline:
 
 
 class TestKallsymsFastPathDeadline:
-    """The prefix sweeps and the candidate loop in `_search_token_index_fast`."""
+    """The region sweep and the candidate loop in `_search_token_index_fast`."""
 
-    def test_each_prefix_sweep_is_a_checkpoint(self, zero_dump: Path) -> None:
-        """Fifteen prefixes, fifteen sweeps of the region, fifteen checkpoints.
+    def test_the_region_sweep_is_a_checkpoint(self, zero_dump: Path) -> None:
+        """One sweep of the region, one checkpoint before it.
 
-        Checking once before the loop would leave fourteen whole-image sweeps
-        running past the limit on the blind fallback tier.
+        The sweep used to be fifteen `scan_pattern` descents, one per value of
+        ``values[1]``, and each needed its own checkpoint so a blind whole-image
+        tier could not run fourteen more of them past the limit.
+        `token_index_sweep_pattern` makes it a single descent, so one
+        checkpoint is the whole of that bound rather than a sample of it.
         """
         deadline = _CountingDeadline()
         with MemoryDump(zero_dump) as dump:
             KallsymsScanner()._search_token_index_fast(
                 dump, 0, 65536, ARCH, CONFIG, deadline=deadline
             )
-        assert deadline.calls.count("kallsyms token-index prefix sweep") == 15
+        assert deadline.calls.count("kallsyms token-index sweep") == 1
 
-    def test_an_expired_deadline_stops_part_way_through_the_prefixes(
+    def test_an_expired_deadline_stops_before_the_sweep(
         self, zero_dump: Path
     ) -> None:
-        deadline = _CountingDeadline(refuse_after=5)
+        deadline = _CountingDeadline(refuse_after=0)
         with MemoryDump(zero_dump) as dump:
             with pytest.raises(ScanTimeoutError):
                 KallsymsScanner()._search_token_index_fast(
                     dump, 0, 65536, ARCH, CONFIG, deadline=deadline
                 )
-        # The full list, not ``len(calls) == 6``: after a refusal that equality
-        # is entailed by `_CountingDeadline`'s own arithmetic and says nothing
-        # about the scanner. This spelling also pins that no *other* checkpoint
-        # ran first -- the prefix loop is reached before any candidate is.
-        assert deadline.calls == ["kallsyms token-index prefix sweep"] * 6
+        # The full list, not ``len(calls) == 1``: this spelling also pins that
+        # the refusal came from the sweep checkpoint and not from some later
+        # one reached first.
+        assert deadline.calls == ["kallsyms token-index sweep"]
 
     def test_each_surviving_candidate_is_a_checkpoint(
         self, token_index_prefix_dump: Path
@@ -641,12 +644,14 @@ class TestKallsymsFastPathDeadline:
     def test_the_deadline_fires_between_candidates(
         self, token_index_prefix_dump: Path
     ) -> None:
-        """Fifteen prefix sweeps, then the first candidate: the sixteenth refuses."""
-        deadline = _CountingDeadline(refuse_after=15)
+        """One sweep, then the first candidate: the second check refuses."""
+        deadline = _CountingDeadline(refuse_after=1)
         with MemoryDump(token_index_prefix_dump) as dump:
             with pytest.raises(ScanTimeoutError):
                 KallsymsScanner()._search_token_index_fast(
                     dump, 0, 4096, ARCH, CONFIG, deadline=deadline
                 )
-        assert deadline.calls[-1] == "kallsyms token-index candidate validation"
-        assert len(deadline.calls) == 16
+        assert deadline.calls == [
+            "kallsyms token-index sweep",
+            "kallsyms token-index candidate validation",
+        ]

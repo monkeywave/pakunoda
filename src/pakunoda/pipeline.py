@@ -140,6 +140,7 @@ from pakunoda.profile_selector import (
     resolve_profile_isf_path,
 )
 from pakunoda.recovery.hardware_anchors import (
+    HARDWARE_ANCHOR_SYMBOLS,
     AnchorResult,
     carve_hardware_anchors,
 )
@@ -177,7 +178,7 @@ from pakunoda.recovery.system_map import (
 )
 from pakunoda.recovery.utsname import carve_utsname
 from pakunoda.research.base import ResearchContext, ResearchResult
-from pakunoda.scanners.btf_scanner import BTFScanner
+from pakunoda.scanners.btf_scanner import BTFScanner, has_kernel_sized_btf
 from pakunoda.scanners.dtb_scanner import DTBScanner
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 from pakunoda.scanners.kernel_config_scanner import KernelConfigScanner
@@ -2630,12 +2631,23 @@ class Pipeline:
                     )
                     parsed_candidates.append((btf_result, table, n_named))
                 except ParseError as e:
-                    logger.warning(
-                        "BTF at %#x parse failed: %s", btf_result.offset, e
+                    # A candidate too small to be a kernel's own BTF is a false
+                    # positive of a two-byte magic sweep, not a corrupted
+                    # container, and reporting each one as an ISF warning
+                    # buried the real output: a 2.1 GB Ubuntu 26.04 capture
+                    # produced 22 of these for blobs spaced 0x100 apart, while
+                    # the vmlinux BTF beside them parsed perfectly. Kernel-sized
+                    # candidates still warn loudly -- there, a failed parse is
+                    # the news the operator needs.
+                    kernel_sized = has_kernel_sized_btf([btf_result])
+                    logger.log(
+                        logging.WARNING if kernel_sized else logging.DEBUG,
+                        "BTF at %#x parse failed: %s", btf_result.offset, e,
                     )
-                    result.warnings.append(
-                        f"BTF at {btf_result.offset:#x} corrupted: {e}"
-                    )
+                    if kernel_sized:
+                        result.warnings.append(
+                            f"BTF at {btf_result.offset:#x} corrupted: {e}"
+                        )
             result.timings["btf_parse"] = time.monotonic() - t0
 
             if parsed_candidates:
@@ -2732,7 +2744,17 @@ class Pipeline:
             # so banner hints alone miss kallsyms. The vmlinux BTF blob
             # is unambiguous and co-located with kallsyms in .rodata, so
             # it's a much stronger anchor.
-            btf_phys_hints = [sr.offset for sr in btf_results]
+            #
+            # Kernel-sized blobs lead -- a small program BTF is a real BTF blob
+            # and a useless kallsyms anchor -- and `btf_results` is already
+            # confidence-sorted, so within each group the strongest candidate
+            # comes first. The *bound* is applied by `KallsymsScanner`, which is
+            # the one place every hint source converges; see its `__init__`.
+            btf_phys_hints = [
+                sr.offset for sr in sorted(
+                    btf_results, key=lambda scan: not has_kernel_sized_btf([scan])
+                )
+            ]
             symbols: dict[str, int] = {}
             # What kind of address each symbol carries, accumulated alongside
             # `symbols` by the producers that know something the default does
@@ -4713,17 +4735,34 @@ class Pipeline:
         all and the R25 plausibility guard failing open on every candidate.
         On a dump with BTF *and* kallsyms the second gate is already closed, so
         the happy path pays nothing.
+
+        The slide gate has one exception, and it exists because the sweep has
+        two products rather than one. Its slide is the coarser duplicate the
+        paragraph above describes, but the table it carves -- ``idt_table`` on
+        x86-64 -- is a *symbol*, and no sharper rung produces it: kallsyms
+        names it, vmcoreinfo does not. So a run whose slide came from
+        vmcoreinfo's ``KERNELOFFSET`` while kallsyms found nothing used to skip
+        the one thing that could still recover it, and `linux.check_idt` was
+        unreachable by construction. When a `HARDWARE_ANCHOR_SYMBOLS` name is
+        itself among the unsatisfied ones, the sweep is therefore still worth
+        its cost and the slide gate stands aside. It cannot re-open on the
+        happy path: a kallsyms table names ``idt_table``, so the exception
+        tests false exactly where the slide gate used to do the work.
         """
         from pakunoda.core.constants import unsatisfied_required_symbols
 
         if result.hardware_anchor is not None:
             return
-        established = self._established_kaslr_slide(kaslr_shift, result.vmcoreinfo)
-        if established is not None:
-            return
-        if not unsatisfied_required_symbols(
+        unsatisfied = unsatisfied_required_symbols(
             symbols, arch=arch, kernel_version=result.kernel_version
-        ):
+        )
+        if not unsatisfied:
+            return
+        needs_slide = (
+            self._established_kaslr_slide(kaslr_shift, result.vmcoreinfo) is None
+        )
+        needs_table = bool(HARDWARE_ANCHOR_SYMBOLS & set(unsatisfied))
+        if not (needs_slide or needs_table):
             return
         clock.begin("hardware_anchor")
         self._carve_hardware_anchor(dump, arch, result)

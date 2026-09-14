@@ -649,6 +649,24 @@ PAGE_SIZE_64K: int = 65536
 MAX_BANNER_HINTS_PER_VERSION: int = 4
 
 
+#: BTF blob locations `KallsymsScanner` will anchor on.
+#:
+#: Every validated BTF candidate used to be forwarded -- up to
+#: `max_scan_results_per_scanner`, i.e. 1024 -- and the graduated-radius search
+#: is `len(_HINT_RADII) * len(hints)` region sweeps, so the hint count
+#: multiplies straight into runtime. On a 2.1 GB Ubuntu 26.04 capture that was
+#: the difference between anchoring on the handful of blobs that could be
+#: vmlinux and sweeping around every eBPF program in the image.
+#:
+#: Applied by `KallsymsScanner.__init__`, deliberately **not** beside
+#: `MAX_BANNER_HINTS_PER_VERSION` at the pipeline: three call sites build a BTF
+#: hint list and only one of them would have been covered there. The two
+#: constants are also not the same shape -- the banner bound is per kernel
+#: version and this one is global -- so applying them alike would be wrong even
+#: where it was reachable.
+MAX_BTF_HINTS: int = 4
+
+
 #: The exact byte suffix Volatility expects to find after the banner text.
 #:
 #: The kernel's `linux_banner` is a NUL-terminated string whose last character

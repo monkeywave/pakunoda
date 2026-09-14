@@ -192,8 +192,9 @@ class TestBTFCorruptionRecovery:
     )
     def test_btf_parse_error_caught_pipeline_continues(self) -> None:
         """When BTFParser.parse raises ParseError, pipeline catches it
-        and records a warning. With a second valid candidate, pipeline
-        succeeds using the fallback.
+        without surfacing a warning for a candidate too small to be a kernel's
+        own BTF. With a second valid candidate, the pipeline succeeds using the
+        fallback.
 
         This tests the error path at pipeline.py line ~239-245 where
         ParseError is caught per-candidate.
@@ -228,11 +229,18 @@ class TestBTFCorruptionRecovery:
         # Pipeline should succeed using the second candidate
         assert result.success
         assert result.isf_json is not None
-        # A warning about the first candidate should be recorded
-        assert any(
-            "corrupted" in w.lower() or "simulated" in w.lower()
-            for w in result.warnings
-        ), f"Expected corruption warning, got: {result.warnings}"
+        # ...and *quietly*. These blobs are a few hundred bytes, far below
+        # `KERNEL_BTF_MIN_TOTAL_SIZE`, so a failed parse of one is a false
+        # positive of a two-byte magic sweep rather than a corrupted kernel
+        # container, and surfacing it as an ISF warning is what buried the real
+        # output on a 2.1 GB Ubuntu 26.04 capture: 22 such lines beside a
+        # vmlinux BTF that had parsed perfectly. The loud path is still pinned,
+        # on a kernel-sized candidate, by
+        # `test_pipeline_orchestrator.TestExecuteWiring.test_btf_parse_failure_records_warning`.
+        assert not [
+            w for w in result.warnings
+            if "corrupted" in w.lower() or "simulated" in w.lower()
+        ], f"an incidental candidate should not warn, got: {result.warnings}"
 
 
 # ===================================================================

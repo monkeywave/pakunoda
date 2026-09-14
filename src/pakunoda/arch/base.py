@@ -930,6 +930,30 @@ class ArchDefinition(ABC):
         """
         return self.kimage_vaddr_candidates
 
+    def link_text_bases(self, kernel_version: str | None = None) -> tuple[int, ...]:
+        """Link-time virtual addresses of `_text`, best first; () when unmodelled.
+
+        Answers the one question a self-relative `kallsyms_offsets` array has to
+        ask. Such a table (Linux 7.0) stores every entry as its distance from
+        its own slot, so it fixes the addresses relative to each other and
+        carries no absolute reference at all -- the only frame it can be read in
+        is the one its link fixes, and that needs `_text`'s link VA.
+
+        Deliberately neither `kimage_vaddr_candidates` verbatim nor
+        `default_kernel_base`. The latter is the trap: `default_kernel_base` is
+        the *text floor*, which on x86_64 sits 16 MiB below `_text`
+        (``0xffffffff80000000`` against ``0xffffffff81000000``), and
+        `scanners.kallsyms_scanner._inferred_base_candidates` reads it on
+        exactly the architectures with no candidates. Anchoring a self-relative
+        table there would move every symbol in the profile down by that gap,
+        and no test over the address bits would notice.
+
+        An empty tuple means the architecture has no opinion, and the caller
+        must fail closed -- the same contract `select_kimage_vaddr_candidates`
+        states for an undecidable release.
+        """
+        return self.select_kimage_vaddr_candidates(kernel_version or "")
+
     def resolve_kaslr(
         self, symbols: Mapping[str, int], *, kernel_version: str | None = None
     ) -> tuple[int, int] | None:

@@ -28,16 +28,20 @@ import logging
 import re as _re
 import struct
 from itertools import pairwise
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
-from pakunoda.arch.orientation import is_valid_token_index
+from pakunoda.arch.orientation import (
+    is_valid_token_index,
+    token_index_sweep_pattern,
+)
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import (
     KALLSYMS_TOKEN_COUNT,
     KALLSYMS_TOKEN_INDEX_SIZE,
+    MAX_BTF_HINTS,
     VOL3_REQUIRED_SYMBOLS,
 )
 from pakunoda.core.memory_dump import MemoryDump
@@ -87,7 +91,11 @@ BaseFrame = Literal["runtime", "link"]
 class ResolvedBase:
     """How a kallsyms address table's base was obtained, and in which frame.
 
-    `value` is None for absolute address tables, which carry no separate base.
+    `value` is None for absolute address tables, which carry no separate base,
+    and for the self-relative layout Linux 7.0 introduced, which has no
+    `kallsyms_relative_base` word at all -- there `offsets_va` carries the
+    frame instead. Publishing a number under the name of a word that does not
+    exist is the same misreport `relative_base_phys is None` already refuses.
 
     The three physical fields say *where the table this base belongs to lives*.
     A reader that resolved a base necessarily located the array it bases, so
@@ -109,6 +117,12 @@ class ResolvedBase:
     #: base-relative layout the kernel gained in 4.6, `_ADDRESSES_SYMBOL` for
     #: the absolute one it had before. The two never coexist.
     table_symbol: str | None = None
+    #: Virtual address of `kallsyms_offsets` itself, on the self-relative
+    #: layout only. That layout stores each entry as its distance from its own
+    #: slot, so this is the one number the whole table is expressed against --
+    #: the structural counterpart of `value` on a base-relative table, but a
+    #: property of the array rather than a word the kernel stored.
+    offsets_va: int | None = None
 
 
 @dataclass(frozen=True)
@@ -202,7 +216,19 @@ class DecodedTable:
 #: decode. Caching the whole result is what lets a cache hit report its own base
 #: -- the earlier attribute-based version returned before the reset that cleared
 #: it, so a hit carried whatever the previous table had left behind.
-_DecodeCache = dict[int, "DecodedTable | None"]
+#: Memo for `_try_decode_symbols`, keyed by `(token_table_phys,
+#: allow_inferred_base)`.
+#:
+#: The value is the whole `DecodedTable`, not just its symbols, so a memo hit
+#: reports the base its own decode resolved rather than inheriting whichever one
+#: the first caller happened to get.
+#:
+#: The flag is part of the key rather than a reason to throw the memo away:
+#: `_scan` makes two passes that differ only in whether a base may be invented,
+#: and clearing between them made the second pass redo every decode the first
+#: had already refused -- on a dump with no kallsyms at all, an entire second
+#: blind sweep to reproduce a known negative.
+_DecodeCache = dict[tuple[int, bool], "DecodedTable | None"]
 
 
 # Known kernel symbol names for validation.
@@ -269,6 +295,62 @@ _MARKERS_WINDOW = 262_144
 _MARKERS_WINDOW_WIDE = 2_097_152
 _MIN_NUM_SYMS_SCAN = 10_000    # min symbols for forward scan validation
 _MAX_RELATIVE_OFFSET = 0x1000_0000  # 256 MB
+
+#: Width of one `kallsyms_seqs_of_names` entry. The array is `3 * num_syms`
+#: bytes of *big-endian* 24-bit indices regardless of the kernel's own byte
+#: order -- `get_symbol_seq` in kernel/kallsyms.c builds each value with
+#: `seq = (seq << 8) | byte` over three bytes, so the encoding is fixed by that
+#: loop and not by the architecture.
+_SEQS_OF_NAMES_ELEM = 3
+
+#: Entries of `kallsyms_seqs_of_names` read for the cheap accept/reject gate.
+#: A base-relative container has a pointer-sized kernel VA where this array
+#: would start, whose leading three bytes read 0xFFFFFF -- larger than any real
+#: `num_syms` -- so the wrong container is rejected on the very first entry and
+#: this sample only ever bounds the cost of confirming a right one.
+_SEQS_SAMPLE = 4096
+
+#: Offset added to a candidate link base before asking `resolve_kimage` what
+#: slide it implies, so the answer can be inverted into "the VA this symbol has
+#: at zero slide". A probe *at* the base itself would read as shift 0 for
+#: `_text` but as a negative shift for `_stext` on an architecture where the
+#: two differ (AArch64 separates them by `_TEXT_OFFSET`, 64 KiB), and every
+#: `resolve_kaslr` rejects a negative shift. 16 MiB clears that gap and is a
+#: multiple of every `kaslr_alignment` this project models (2 MiB on x86,
+#: 64 KiB on AArch64), so it perturbs the reading by exactly itself.
+_ZERO_SHIFT_PROBE = 0x100_0000
+
+#: Plausible span between the lowest and highest address a kernel image's
+#: kallsyms table names. Below the floor the candidate is too small to be a
+#: kernel; above the ceiling the offsets are not describing one image.
+_MIN_IMAGE_SPAN = 1 << 20
+_MAX_IMAGE_SPAN = 1 << 30
+
+#: Anchor symbols for a self-relative table, best first. `_text` is preferred
+#: because it is the link base on every architecture, while `_stext` is offset
+#: from it by `_TEXT_OFFSET` on AArch64 (64 KiB) and by 0x10e8 on 2.6.26 i386.
+#: On x86_64 the two are the same address, so either resolves.
+_SELF_RELATIVE_ANCHOR_NAMES = ("_text", "_stext")
+
+#: kallsyms type letters for a text symbol, upper and lower case. Spelled as a
+#: set beside `_EMIT_SYMBOL_TYPES` and `_GLOBAL_SYMBOL_TYPES` rather than as
+#: membership in the string `"Tt"`, which also accepts the empty string.
+_TEXT_SYMBOL_TYPES = frozenset("Tt")
+
+#: Byte offsets from `kallsyms_num_syms` at which `kallsyms_names` can begin.
+#: The count is a u32, and the linker script `.balign 8`s the names on some
+#: builds and not on others -- Linux 7.0 x86_64 puts them immediately at +4.
+#: Ordered widest-first only so a tie in `_choose_names_start`'s fallback keeps
+#: the historical answer; when markers exist the choice is exact and the order
+#: does not matter.
+_NAMES_START_CANDIDATES = (8, 4)
+
+#: Cap on raw `token_index` sweep matches kept per region. It bounds a
+#: prefilter, not an answer: every hit is still put to `is_valid_token_index`,
+#: which rejects all but a few dozen. Sized above the worst whole-image count
+#: measured (46,365, on the Windows negative control) so the cap cannot
+#: silently truncate a sweep the way the old per-prefix 512 did.
+_TOKEN_INDEX_SWEEP_CAP = 1 << 17
 #: Entries inspected when deciding whether an offsets array uses the
 #: ABSOLUTE_PERCPU signed encoding. One negative entry is proof, and
 #: `ALL=n` tables are negative from index 0, so a head window suffices.
@@ -360,6 +442,17 @@ def _kernel_va_min(arch: ArchDefinition) -> int:
 def _all_ones(pointer_size: int) -> int:
     """Return the all-ones value for the given pointer size (implausible VA)."""
     return (1 << (pointer_size * 8)) - 1
+
+
+def _align_up(value: int, to: int) -> int:
+    """Round *value* up to the next multiple of *to*.
+
+    The kallsyms readers ask this of five different offsets -- where
+    `kallsyms_relative_base` sits after the offsets array, where the array
+    itself starts -- and each spelled the arithmetic out. One name is cheaper
+    to read than `((v + n - 1) // n) * n` and cannot be got subtly wrong.
+    """
+    return ((value + to - 1) // to) * to
 
 
 # Symbol type chars for global/exported symbols only
@@ -508,8 +601,17 @@ class KallsymsScanner(Scanner):
         btf_phys_hints: Sequence[int] | None = None,
         kernel_version: str | None = None,
     ) -> None:
-        self._banner_hints = banner_phys_hints or []
-        self._btf_hints = btf_phys_hints or []
+        self._banner_hints = list(banner_phys_hints or [])
+        #: BTF anchors, bounded here rather than at the caller. Every hint
+        #: multiplies the graduated-radius search by `len(_HINT_RADII)`, and a
+        #: dump with many loaded eBPF programs yields a validated candidate per
+        #: program -- up to `max_scan_results_per_scanner`, i.e. 1024. Capping
+        #: at the producer was tried first and is the wrong layer: three call
+        #: sites build this list (`pipeline`'s BTF branch, its WS8 leg, and
+        #: `profile_selector`) and only one of them would have been covered.
+        #: The order is the caller's; `_scan_for_table` re-sorts by address
+        #: anyway, so what survives here is the *selection*, never a priority.
+        self._btf_hints = list(btf_phys_hints or [])[:MAX_BTF_HINTS]
         #: Kernel release from the banner, used to choose between link bases
         #: that no test over the address bits can separate. Empty when the
         #: banner carried no version -- the banner scanner writes "" rather
@@ -600,10 +702,10 @@ class KallsymsScanner(Scanner):
         # and gets invoked repeatedly for the same token_table_phys when
         # multiple banner/BTF hints resolve into the same .rodata region.
         # Memoising by token_table_phys cuts the ARM64 scan from ~50 s to
-        # under 15 s without changing semantics. Declared in `__init__`;
-        # cleared here so the two passes of `_scan`, which differ in whether a
-        # base may be inferred, do not reuse each other's decodes.
-        self._decoded_symbols_cache = {}
+        # under 15 s without changing semantics. Declared in `__init__` and
+        # deliberately *not* cleared here: `_allow_inferred_base` is part of
+        # the key, so the two passes of `_scan` stay semantically distinct
+        # while the work they genuinely share is paid once.
         self._decode_attempts = 0
 
         # --- Phase 1: graduated-radius search around hints ---
@@ -810,7 +912,7 @@ class KallsymsScanner(Scanner):
                 continue
 
             result = self._find_token_table_in_chunk(
-                data, offset, arch, config, dump
+                data, offset, arch, config, dump, deadline=deadline
             )
             if result is not None:
                 return result
@@ -830,43 +932,44 @@ class KallsymsScanner(Scanner):
         reconstruct token_table backward.
 
         The token_index is u16[256] = 512 bytes with a very distinctive
-        signature: first u16 is 0, values are monotonically non-decreasing,
-        last value is 300-2000, max step between consecutive values <= 20.
-        We scan for distinctive 4-byte prefixes at 4-byte alignment
-        (C-speed via mmap.find), then validate each candidate.
+        signature, stated once in `arch.orientation.is_valid_token_index` and
+        never restated here: first u16 is 0, every step is bounded, and the
+        last value falls in a narrow range. The sweep below is a prefilter
+        derived from that same predicate; every hit it yields is still put to
+        the predicate itself.
 
-        The token_index starts with u16 values[0]=0 and values[1]=len(token0)+1.
-        On little-endian: bytes are [0x00, 0x00, N, 0x00] where N in 1..15.
-        We scan for each possible 4-byte prefix to avoid drowning in
-        generic \\x00\\x00 matches from zeroed memory.
+        The token_index starts with u16 values[0]=0 and every later entry a
+        bounded step above the one before, so `token_index_sweep_pattern` can
+        express the opening of the array as one pattern and this becomes a
+        single descent per region.
         """
         endian = arch.endianness.value
 
-        # Scan for specific 4-byte token_index prefixes at 4-byte alignment.
-        # token_index starts with u16 values[0]=0 and values[1]=N where
-        # N = len(first_token) + 1, typically 2-6.  Using full 4-byte
-        # prefixes instead of just \x00\x00 dramatically reduces false
-        # hits (by ~65536x), keeping us well under max_results even in
-        # large regions.
+        # One sweep, not fifteen. The previous version issued one
+        # `scan_pattern` call per value of `values[1]` in 1..15, each a full
+        # descent of the region capped at 512 hits -- so on the blind tier the
+        # region was read fifteen times, and the cap kept the lowest-addressed
+        # 512 matches of each pass rather than the most promising ones.
+        #
+        # `token_index_sweep_pattern` constrains five entries instead of one
+        # and is built from `is_valid_token_index`'s own bounds, so it cannot
+        # admit less than the predicate does. Measured over whole images:
+        # 7,758 raw hits on ubuntu-26.04 x86_64 (16 valid), 2,106 on
+        # ubuntu-24.04 arm64 (17 valid) and 46,365 on the Windows negative
+        # control (42 valid) -- against the 10.6 million matches the bare
+        # two-byte-plus-one-entry prefixes were choosing among.
+        pattern = token_index_sweep_pattern(endian)
+        if pattern is None:
+            return None
         region = ScanRegion(
             start=start, end=end, alignment=4,
             description="token-index-first scan",
         )
-        raw_hits: list[int] = []
-        for val1 in range(1, 16):
-            # Fifteen separate sweeps of the region, one per prefix. Checking
-            # per prefix rather than only before the loop is what keeps the
-            # residual at one `scan_pattern` call instead of fifteen: on the
-            # blind Phase 2 tier each sweep covers the whole image.
-            if deadline is not None:
-                deadline.check("kallsyms token-index prefix sweep")
-            if endian == "<":
-                prefix = b"\x00\x00" + struct.pack("<H", val1)
-            else:
-                prefix = b"\x00\x00" + struct.pack(">H", val1)
-            hits = dump.scan_pattern(prefix, [region], max_results=512)
-            raw_hits.extend(hits)
-        raw_hits.sort()
+        if deadline is not None:
+            deadline.check("kallsyms token-index sweep")
+        raw_hits = dump.scan_regex(
+            pattern, [region], max_results=_TOKEN_INDEX_SWEEP_CAP
+        )
 
         for phys_offset in raw_hits:
             # Per candidate rather than per prefix: `_try_decode_symbols` below
@@ -927,6 +1030,7 @@ class KallsymsScanner(Scanner):
                 dump, token_table_phys,
                 tokens, arch, config,
                 token_index_phys=token_index_phys,
+                deadline=deadline,
             )
 
             if decoded and decoded.symbols:
@@ -1019,6 +1123,12 @@ class KallsymsScanner(Scanner):
                 # is a measurement ("runtime") or an artefact of having
                 # started from a link-time constant ("link").
                 "relative_base": base.value if base is not None else None,
+                # None on every container that stores a `kallsyms_relative_base`;
+                # on the self-relative layout, which stores none, this is the
+                # number the whole table is expressed against. Publishing it is
+                # what keeps `relative_base: None` from reading as "the base is
+                # unknown" rather than "there is no such word in this kernel".
+                "kallsyms_offsets_va": base.offsets_va if base is not None else None,
                 "base_strategy": base.strategy if base is not None else "unknown",
                 "base_frame": base.frame if base is not None else "unknown",
                 # The release the candidate gate actually saw. The pipeline can
@@ -1144,6 +1254,7 @@ class KallsymsScanner(Scanner):
         arch: ArchDefinition,
         config: PakunodaConfig,
         dump: MemoryDump,
+        deadline: Deadline | None = None,
     ) -> ScanResult | None:
         """Look for a valid token table within a data chunk.
 
@@ -1229,6 +1340,7 @@ class KallsymsScanner(Scanner):
                     dump, phys_offset,
                     tokens, arch, config,
                     token_index_phys=token_index_phys,
+                    deadline=deadline,
                 )
 
                 if decoded and decoded.symbols:
@@ -1828,6 +1940,147 @@ class KallsymsScanner(Scanner):
             decoded_entries=decoded_entries,
         )
 
+    @dataclass(frozen=True)
+    class _NamesReading:
+        """Where `kallsyms_names` begins, and what decoding from there gave."""
+
+        start: int
+        decoded: list[tuple[str, str]]
+        resume_pos: int
+        known: int
+        vol3: int
+
+    @staticmethod
+    def _recognisability(decoded: Sequence[tuple[str, str]]) -> tuple[int, int]:
+        """How many decoded names this project recognises, by the two lists.
+
+        Both decode paths score a candidate this way, and both used to spell
+        the two comprehensions out. `VOL3_REQUIRED_SYMBOLS` is a *tuple*, so
+        membership in it is a linear scan over 39 entries per name; the
+        frozenset beside it exists for exactly this loop.
+        """
+        known = sum(1 for _, name in decoded if name in _KNOWN_KERNEL_SYMBOLS)
+        vol3 = sum(1 for _, name in decoded if name in _VOL3_REQUIRED_SET)
+        return known, vol3
+
+    def _first_block_bytes(
+        self,
+        dump: MemoryDump,
+        token_table_phys: int,
+        markers: MarkersReading,
+        endian: str,
+    ) -> int | None:
+        """``markers[1]``: the kernel's own byte offset of symbol 256.
+
+        Two entries are read rather than one so the array's opening zero is
+        confirmed at the same time -- a window that does not start at zero is
+        not `kallsyms_markers`, and its second entry means nothing.
+        """
+        if markers.count < 2:
+            return None
+        markers_phys = self._markers_phys(token_table_phys, markers)
+        if markers_phys is None:
+            return None
+        entries = self._read_marker_entries(
+            dump, markers_phys, 2, markers.elem_size, endian
+        )
+        if entries is None or entries[0] != 0 or entries[1] <= 0:
+            return None
+        return entries[1]
+
+    @staticmethod
+    def _relative_base_slot_plausible(
+        data: bytes, num_syms_offset: int, arch: ArchDefinition, endian: str
+    ) -> bool:
+        """Could the word below `kallsyms_num_syms` be a `relative_base`?
+
+        On `CONFIG_KALLSYMS_BASE_RELATIVE` (4.6+) that slot holds the base and
+        must be a kernel VA. Zero counts: on AArch64 the slot is a RELA
+        relocation, so an image that never booted carries the literal 0 the
+        linker emitted, and treating that as implausible would demote
+        un-relocated copies before the readers can classify them.
+
+        The test is `is_kernel_va` -- the full kernel VA range, spanning every
+        kernel mapping -- and deliberately not the narrower kernel *text* floor.
+        This only asks whether the slot plausibly holds a kernel virtual address
+        at all; `_is_acceptable_base` and `_mostly_in_kernel` downstream judge
+        the table itself. Measured (defect A28) on the Pixel 7 Android 16 /
+        kernel 6.1 image, whose `kallsyms_relative_base` is 0xffffffe027a00000:
+        under the x86_64 arch -- what the cascade defaults to when it cannot
+        identify the target -- the text floor 0xffffffff80000000 rejected every
+        one of the 101,664 candidates, so `_read_address_table` was never
+        reached once and the scanner reported "kallsyms not found" rather than a
+        rejected table.
+
+        It **orders** candidates and no longer vetoes them. Linux 7.0 removed
+        `kallsyms_relative_base` entirely, so on that kernel the slot holds the
+        tail of `linux_banner` and a veto here rejected the one true candidate
+        on every dump of it.
+        """
+        if num_syms_offset < arch.pointer_size:
+            return True
+        fmt = f"{endian}Q" if arch.pointer_size == 8 else f"{endian}I"
+        value = struct.unpack_from(fmt, data, num_syms_offset - arch.pointer_size)[0]
+        return value == 0 or arch.is_kernel_va(value)
+
+    def _choose_names_start(
+        self,
+        data: bytes,
+        candidates: Sequence[int],
+        *,
+        first_block: int | None,
+        tokens: list[str],
+        num_syms: int,
+    ) -> _NamesReading | None:
+        """Decide where `kallsyms_names` begins, and decode a prefix from there.
+
+        `kallsyms_names` is `.balign 8` from `kallsyms_num_syms` in some builds
+        and immediately adjacent in others -- Linux 7.0 x86_64 among the latter
+        -- so both `+8` and `+4` have to be tried. What may not be done is
+        take the first that decodes *anything*: starting one length byte inside
+        the real names decodes a single enormous garbage "symbol" rather than
+        nothing, and a first-non-empty rule therefore accepted the wrong start
+        and never reached the right one. Measured on 7.0.0-30-generic,
+        `+8` yielded 1 name with 0 known kernel symbols while `+4` yielded the
+        table.
+
+        When `kallsyms_markers` was found the question is settled *exactly*
+        rather than scored: ``markers[1]`` is the kernel's own byte offset of
+        symbol 256, and `_names_span` measures that same distance by walking
+        the names. The two share no read, so they agree only when the start is
+        right. Recognisability is the fallback for a decode that has no markers
+        to appeal to.
+        """
+        scored: list[tuple[tuple[int, int, int], KallsymsScanner._NamesReading]] = []
+        for start in candidates:
+            if first_block is not None and self._names_span(
+                data, start, _MARKER_BLOCK
+            ) == first_block:
+                reading = self._decode_from(data, start, tokens, num_syms)
+                if reading is not None:
+                    return reading
+            reading = self._decode_from(data, start, tokens, num_syms)
+            if reading is None:
+                continue
+            scored.append(
+                ((reading.known, reading.vol3, len(reading.decoded)), reading)
+            )
+        if not scored:
+            return None
+        return max(scored, key=lambda entry: entry[0])[1]
+
+    def _decode_from(
+        self, data: bytes, start: int, tokens: list[str], num_syms: int
+    ) -> _NamesReading | None:
+        """Expand up to 1000 names from *start*, scored, or None if none came."""
+        decoded, resume_pos = self._decode_first_n_symbols(
+            data, start, tokens, min(1000, num_syms)
+        )
+        if not decoded:
+            return None
+        known, vol3 = self._recognisability(decoded)
+        return self._NamesReading(start, decoded, resume_pos, known, vol3)
+
     def _try_decode_symbols(
         self,
         dump: MemoryDump,
@@ -1836,6 +2089,7 @@ class KallsymsScanner(Scanner):
         arch: ArchDefinition,
         config: PakunodaConfig,
         token_index_phys: int = 0,
+        deadline: Deadline | None = None,
     ) -> DecodedTable | None:
         """Walk backward from token_table to find and decode symbols.
 
@@ -1856,8 +2110,9 @@ class KallsymsScanner(Scanner):
         self._decode_attempts += 1
 
         cache = self._decoded_symbols_cache
-        if token_table_phys in cache:
-            return cache[token_table_phys]
+        cache_key = (token_table_phys, self._allow_inferred_base)
+        if cache_key in cache:
+            return cache[cache_key]
 
         endian = arch.endianness.value
 
@@ -1866,6 +2121,11 @@ class KallsymsScanner(Scanner):
             dump, token_table_phys, endian, arch.pointer_size
         )
         markers_estimated_num_syms = markers.count * 256 if markers.count > 0 else 0
+        # Read once for the whole decode: both `names_start` decisions below
+        # appeal to it, and it is two marker elements.
+        first_block = self._first_block_bytes(
+            dump, token_table_phys, markers, endian
+        )
         # The array's offset is deliberately *not* derived here. It is derived
         # per accepted decode by `_validated_markers_phys`, which needs that
         # decode's `num_syms` and `kallsyms_names` offset to check the array it
@@ -1882,6 +2142,12 @@ class KallsymsScanner(Scanner):
                 dump, token_table_phys, markers, endian
             )
             for num_syms, num_syms_phys in candidates:
+                # Each iteration reads up to 16 MB and expands up to 1000
+                # symbol names in Python, and `_scan`'s only global bound is
+                # `scan_timeout_seconds`. Without a checkpoint here that bound
+                # cannot reach this loop at all.
+                if deadline is not None:
+                    deadline.check("kallsyms direct num_syms candidate")
                 logger.debug(
                     "Trying direct num_syms candidate: %d at %#x",
                     num_syms, num_syms_phys,
@@ -1897,34 +2163,20 @@ class KallsymsScanner(Scanner):
                 if len(small_data) < 8:
                     continue
 
-                # kallsyms_names is .balign 8-aligned in the linker script,
-                # so 4 bytes of zero padding typically follow the u32
-                # kallsyms_num_syms before names begin (observed on
-                # Ubuntu 6.8 aarch64).  Try both names_start = 4 and 8
-                # to cover distros that drop the alignment directive.
-                decoded = None
-                resume_pos = 0
-                # `names_start` survives the loop and is what
-                # `_assemble_anchors` publishes as `kallsyms_names`, so the
-                # value that decoded is the value reported.
-                for names_start in (8, 4):
-                    decoded, resume_pos = self._decode_first_n_symbols(
-                        small_data, names_start, tokens, min(1000, num_syms)
-                    )
-                    if decoded:
-                        break
-                if not decoded:
+                # Where `kallsyms_names` begins is decided once, by
+                # `_choose_names_start`, which both decode paths share; see its
+                # docstring for why it cannot be the first start that decodes
+                # anything.
+                names_reading = self._choose_names_start(
+                    small_data, _NAMES_START_CANDIDATES,
+                    first_block=first_block, tokens=tokens, num_syms=num_syms,
+                )
+                if names_reading is None:
                     continue
-
-                known_found = sum(
-                    1 for _, name in decoded
-                    if name in _KNOWN_KERNEL_SYMBOLS
-                )
-                vol3_found = sum(
-                    1 for _, name in decoded
-                    if name in VOL3_REQUIRED_SYMBOLS
-                )
-                if known_found < 2 and vol3_found < 1:
+                names_start = names_reading.start
+                decoded = names_reading.decoded
+                resume_pos = names_reading.resume_pos
+                if names_reading.known < 2 and names_reading.vol3 < 1:
                     continue
 
                 logger.info(
@@ -1936,15 +2188,17 @@ class KallsymsScanner(Scanner):
                 )
                 all_decoded = decoded + remaining
 
-                # Try forward address table (kernel 6.4+)
-                reading = None
-                if token_index_phys > 0:
-                    reading = self._read_forward_address_table(
-                        dump,
-                        token_index_phys + KALLSYMS_TOKEN_INDEX_SIZE,
-                        num_syms, arch,
-                        markers_estimated_num_syms=markers_estimated_num_syms,
-                    )
+                # Try whichever array follows token_index (kernel 6.4+)
+                reading = self._read_address_table_after_index(
+                    dump,
+                    token_index_phys=token_index_phys,
+                    num_syms=num_syms, arch=arch,
+                    markers_estimated_num_syms=markers_estimated_num_syms,
+                    all_decoded=all_decoded,
+                    num_syms_phys=num_syms_phys,
+                    names_phys=num_syms_phys + names_start,
+                    token_table_phys=token_table_phys,
+                )
 
                 # Fallback: backward address table
                 if reading is None:
@@ -2061,6 +2315,21 @@ class KallsymsScanner(Scanner):
             if not candidate_offsets:
                 continue
 
+            # Ordered by the `kallsyms_relative_base` pre-filter rather than
+            # gated on it. The pre-filter asks whether the pointer-sized word
+            # below `kallsyms_num_syms` could be a base -- which is decisive on
+            # every container that *has* one, and meaningless on Linux 7.0's,
+            # which does not: there those bytes are the tail of `linux_banner`,
+            # so a hard `continue` rejected the one true candidate on every
+            # dump of that kernel. Candidates that pass still go first and still
+            # win, so no dump that decodes today decodes differently; the rest
+            # are merely no longer unreachable.
+            candidate_offsets.sort(
+                key=lambda candidate: not self._relative_base_slot_plausible(
+                    backward_data, candidate[0], arch, endian
+                )
+            )
+
             if range_idx > 0:
                 logger.info(
                     "Marker-constrained search failed, retrying with "
@@ -2070,52 +2339,31 @@ class KallsymsScanner(Scanner):
                 )
 
             for try_offset, num_syms in candidate_offsets:
+                # The unconstrained range admits every u32 in an 8 MB window
+                # that falls between `kallsyms_num_syms_min` and `_max` --
+                # tens of thousands on a real dump -- and each survivor expands
+                # up to 1000 names. This is the loop the timeout most needs to
+                # be able to interrupt.
+                if deadline is not None:
+                    deadline.check("kallsyms backward num_syms candidate")
 
-                # Pre-filter (fast): on kernels with CONFIG_KALLSYMS_BASE_RELATIVE
-                # (4.6+), relative_base sits 8 bytes before num_syms and must be
-                # a kernel VA.  Zero is accepted too: on AArch64 the slot is a
-                # RELA relocation, so an image that never booted still has the
-                # literal 0 the linker emitted, and rejecting it here would skip
-                # un-relocated copies before the readers can classify them.
-                #
-                # The test is `is_kernel_va` -- the full kernel VA range,
-                # spanning every kernel mapping -- and deliberately not the
-                # narrower kernel *text* floor.  This gate only asks whether the
-                # slot plausibly holds a kernel virtual address at all;
-                # `_is_acceptable_base` and `_mostly_in_kernel` downstream are
-                # the gates that judge the table itself.  Measured (defect A28)
-                # on the Pixel 7 Android 16 / kernel 6.1 image, whose
-                # `kallsyms_relative_base` is 0xffffffe027a00000: under the
-                # x86_64 arch (which is what the cascade defaults to when it
-                # cannot identify the target) the text floor 0xffffffff80000000
-                # rejected every one of the 101664 candidates, so
-                # `_read_address_table` was never reached even once and the
-                # scanner reported "kallsyms not found" rather than a rejected
-                # table.
-                if try_offset >= arch.pointer_size:
-                    rb_fmt = f"{endian}Q" if arch.pointer_size == 8 else f"{endian}I"
-                    pre_val = struct.unpack_from(rb_fmt, backward_data, try_offset - arch.pointer_size)[0]
-                    if pre_val != 0 and not arch.is_kernel_va(pre_val):
-                        continue
-
-                # Names start after num_syms, aligned to pointer size.
-                names_start = try_offset + arch.pointer_size
-                names_start = ((names_start + arch.pointer_size - 1) // arch.pointer_size) * arch.pointer_size
-                if names_start >= len(backward_data):
+                # The same question the fast path asks, asked the same way.
+                # This branch used to hard-code `align(try_offset + 8, 8)`,
+                # which on a 64-bit target is unconditionally +8 -- so on a
+                # Linux 7.0 kernel, whose names begin at +4, the backward route
+                # could not decode the table at all even once the address
+                # reader understood the container.
+                names_reading = self._choose_names_start(
+                    backward_data,
+                    [try_offset + step for step in _NAMES_START_CANDIDATES],
+                    first_block=first_block, tokens=tokens, num_syms=num_syms,
+                )
+                if names_reading is None:
                     continue
-
-                decoded, resume_pos = self._decode_first_n_symbols(
-                    backward_data, names_start, tokens, min(1000, num_syms)
-                )
-                if not decoded:
-                    continue
-
-                known_found = sum(
-                    1 for _, name in decoded if name in _KNOWN_KERNEL_SYMBOLS
-                )
-                vol3_found = sum(
-                    1 for _, name in decoded if name in VOL3_REQUIRED_SYMBOLS
-                )
+                names_start = names_reading.start
+                decoded = names_reading.decoded
+                resume_pos = names_reading.resume_pos
+                known_found, vol3_found = names_reading.known, names_reading.vol3
 
                 # Unconstrained retry requires stricter validation (>= 3 known).
                 min_known = 2 if range_idx == 0 else 3
@@ -2134,13 +2382,16 @@ class KallsymsScanner(Scanner):
                         continue
 
                     # Try new layout first (kernel 6.4+)
-                    reading = None
-                    if token_index_phys > 0:
-                        reading = self._read_forward_address_table(
-                            dump, token_index_phys + KALLSYMS_TOKEN_INDEX_SIZE,
-                            num_syms, arch,
-                            markers_estimated_num_syms=markers_estimated_num_syms,
-                        )
+                    reading = self._read_address_table_after_index(
+                        dump,
+                        token_index_phys=token_index_phys,
+                        num_syms=num_syms, arch=arch,
+                        markers_estimated_num_syms=markers_estimated_num_syms,
+                        all_decoded=all_decoded,
+                        num_syms_phys=backward_phys + try_offset,
+                        names_phys=backward_phys + names_start,
+                        token_table_phys=token_table_phys,
+                    )
 
                     # Fall back to old layout: addresses BEFORE num_syms
                     if reading is None:
@@ -2234,10 +2485,10 @@ class KallsymsScanner(Scanner):
                             decoded_entries=len(all_decoded),
                         ),
                     )
-                    cache[token_table_phys] = decoded_table
+                    cache[cache_key] = decoded_table
                     return decoded_table
 
-        cache[token_table_phys] = None
+        cache[cache_key] = None
         return None
 
     def _read_address_table(
@@ -2289,11 +2540,8 @@ class KallsymsScanner(Scanner):
         # 64-bit kernel, the offsets occupy num_syms*4 bytes + 4 padding
         # bytes before relative_base.
         rb_offset = num_syms_offset - pointer_size
-        offsets_byte_size = num_syms * 4
         # Round up to pointer-size alignment (matches kernel's ALGN directive)
-        offsets_byte_size = (
-            (offsets_byte_size + pointer_size - 1) // pointer_size
-        ) * pointer_size
+        offsets_byte_size = _align_up(num_syms * 4, pointer_size)
         rel_table_start = rb_offset - offsets_byte_size
         if rel_table_start >= 0 and rb_offset + pointer_size <= len(data):
             candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
@@ -2422,6 +2670,55 @@ class KallsymsScanner(Scanner):
 
         return None
 
+    def _read_address_table_after_index(
+        self,
+        dump: MemoryDump,
+        *,
+        token_index_phys: int,
+        num_syms: int,
+        arch: ArchDefinition,
+        markers_estimated_num_syms: int,
+        all_decoded: Sequence[tuple[str, str]],
+        num_syms_phys: int,
+        names_phys: int,
+        token_table_phys: int,
+    ) -> tuple[list[int], ResolvedBase] | None:
+        """Read whichever address array follows `kallsyms_token_index`.
+
+        Two containers put one there, and they are tried in the order that
+        keeps the older one's behaviour untouched: the base-relative array the
+        kernel gained in 6.4, which stores a `kallsyms_relative_base` after the
+        offsets, and then the self-relative array of 7.0, which stores no base
+        at all. The second reader is reached only once the first has declined,
+        so no kernel that decodes today can start decoding differently.
+        """
+        if token_index_phys <= 0:
+            return None
+        offsets_phys = token_index_phys + KALLSYMS_TOKEN_INDEX_SIZE
+        reading = self._read_forward_address_table(
+            dump, offsets_phys, num_syms, arch,
+            markers_estimated_num_syms=markers_estimated_num_syms,
+        )
+        if reading is not None:
+            return reading
+        # The offsets this decode has already measured, named the way kallsyms
+        # names them -- free, because locating them is what got the decode this
+        # far. `TableAnchors` owns that name-to-offset mapping and is the same
+        # object `_assemble_anchors` publishes, so the cross-check below and
+        # the published metadata cannot drift apart. `kallsyms_markers` is left
+        # out deliberately: confirming its offset costs a second read
+        # (`_validated_markers_phys`) and these four already over-determine the
+        # check they feed.
+        anchors_phys = TableAnchors(
+            num_syms=num_syms_phys,
+            names=names_phys,
+            token_table=token_table_phys,
+            token_index=token_index_phys,
+        ).as_symbol_offsets()
+        return self._read_self_relative_address_table(
+            dump, offsets_phys, num_syms, all_decoded, arch, anchors_phys,
+        )
+
     def _read_forward_address_table(
         self,
         dump: MemoryDump,
@@ -2489,9 +2786,7 @@ class KallsymsScanner(Scanner):
             ):
                 rb_offset = candidate_n * 4
                 # Align to pointer size
-                rb_offset = (
-                    (rb_offset + pointer_size - 1) // pointer_size
-                ) * pointer_size
+                rb_offset = _align_up(rb_offset, pointer_size)
                 if rb_offset + pointer_size > len(data):
                     continue
                 candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
@@ -2514,9 +2809,7 @@ class KallsymsScanner(Scanner):
         # --- Strategy 2: Direct lookup using backward-walk num_syms ---
         if relative_base is None and num_syms > 0:
             rb_offset = num_syms * 4
-            rb_offset = (
-                (rb_offset + pointer_size - 1) // pointer_size
-            ) * pointer_size
+            rb_offset = _align_up(rb_offset, pointer_size)
             if rb_offset + pointer_size <= len(data):
                 candidate_rb = struct.unpack_from(rb_fmt, data, rb_offset)[0]
                 if self._is_acceptable_base(candidate_rb, arch):
@@ -2598,9 +2891,9 @@ class KallsymsScanner(Scanner):
                             relative_base = kimage
                             # The word is there, holding the literal 0 the
                             # linker emitted; only its value was inferred.
-                            relative_base_offset = (
-                                (num_syms * 4 + pointer_size - 1) // pointer_size
-                            ) * pointer_size
+                            relative_base_offset = _align_up(
+                                num_syms * 4, pointer_size
+                            )
                             base_strategy = "forward_inferred_kimage_vaddr"
                             base_frame = "link"
                             actual_num_syms = num_syms
@@ -2669,6 +2962,344 @@ class KallsymsScanner(Scanner):
             ),
             table_symbol=_OFFSETS_SYMBOL,
         )
+
+    def _read_self_relative_address_table(
+        self,
+        dump: MemoryDump,
+        offsets_phys: int,
+        num_syms: int,
+        all_decoded: Sequence[tuple[str, str]],
+        arch: ArchDefinition,
+        anchors_phys: Mapping[str, int],
+    ) -> tuple[list[int], ResolvedBase] | None:
+        """Read the self-relative `kallsyms_offsets` array Linux 7.0 introduced.
+
+        The array stores each entry as the distance from *its own slot* to the
+        symbol, so ``addr(i) = &kallsyms_offsets[i] + kallsyms_offsets[i]`` and
+        `kallsyms_relative_base` is gone. That makes the table position
+        independent, which is presumably the point -- and it also means the
+        table fixes every address only *relative to itself*. There is no
+        absolute reference anywhere in it.
+
+        So the frame has to come from outside, and the only reference available
+        to a scanner is a link-time constant: `arch.link_text_bases`. The
+        addresses this reader returns are therefore in the **link** frame, which
+        is the frame Volatility wants, and `frame="link"` says so.
+
+        The honest cost is that a self-relative table cannot yield a *runtime*
+        frame, so the KASLR shift becomes unmeasurable from kallsyms alone --
+        `deshift` will read zero, and `LINK_FRAME_WARNING` is the only thing
+        separating that from a kernel genuinely loaded at its link address.
+        `forward_inferred_kimage_vaddr` already carries that weakness for the
+        un-relocated-copy case; here it is the normal case. Recovering the slide
+        on such a kernel needs vmcoreinfo `KERNELOFFSET` or a page-table walk.
+
+        *anchors_phys* maps kallsyms symbol name to the physical offset this
+        decode already measured for it, which buys a free consistency gate; see
+        `_self_relative_phys_agrees`.
+        """
+        rel = self._self_relative_offsets(dump, offsets_phys, num_syms, arch)
+        if rel is None:
+            return None
+
+        if not self._self_relative_phys_agrees(
+            rel, all_decoded, offsets_phys, anchors_phys
+        ):
+            return None
+
+        anchored = self._anchor_self_relative_frame(rel, all_decoded, arch)
+        if anchored is None:
+            return None
+        offsets_va, strategy = anchored
+
+        all_ones = _all_ones(arch.pointer_size)
+        resolved = [(offsets_va + r) & all_ones for r in rel]
+        if not self._mostly_in_kernel(resolved, _kernel_va_min(arch)):
+            logger.debug(
+                "Self-relative table rejected: mid-array sample left the "
+                "kernel VA range (offsets_va=%#x)", offsets_va,
+            )
+            return None
+
+        logger.info(
+            "Self-relative kallsyms table: %d symbols, kallsyms_offsets at "
+            "%#x (link frame), %s", num_syms, offsets_va, strategy,
+        )
+        return resolved, ResolvedBase(
+            None, strategy, "link",
+            table_phys=offsets_phys,
+            relative_base_phys=None,
+            table_symbol=_OFFSETS_SYMBOL,
+            offsets_va=offsets_va,
+        )
+
+    def _self_relative_offsets(
+        self,
+        dump: MemoryDump,
+        offsets_phys: int,
+        num_syms: int,
+        arch: ArchDefinition,
+    ) -> list[int] | None:
+        """Return `rel[j] = 4*j + offsets[j]`, or None if this is not that array.
+
+        `rel` is the frame-free half of the decode: it is what every address
+        shares regardless of where the table turns out to live, so every gate
+        that does not need the frame is applied here, before one is chosen.
+        """
+        if num_syms < _MIN_KERNEL_NUM_SYMBOLS:
+            return None
+
+        endian = arch.endianness.value
+        pointer_size = arch.pointer_size
+        table_bytes = num_syms * 4
+        seqs_bytes = num_syms * _SEQS_OF_NAMES_ELEM
+        try:
+            data = dump.read(offsets_phys, table_bytes + seqs_bytes)
+        except (OutOfBoundsError, OSError, struct.error):
+            return None
+        if len(data) < table_bytes + seqs_bytes:
+            return None
+
+        # A self-relative container has no `kallsyms_relative_base`. Asserting
+        # its *absence* is what makes the two layouts provably disjoint rather
+        # than merely tried in an order: if an acceptable base sits where the
+        # base-relative layout keeps one, that layout's reader owns this table.
+        rb_offset = _align_up(table_bytes, pointer_size)
+        if rb_offset + pointer_size <= len(data):
+            rb_fmt = f"{endian}Q" if pointer_size == 8 else f"{endian}I"
+            if self._is_acceptable_base(
+                struct.unpack_from(rb_fmt, data, rb_offset)[0], arch
+            ):
+                return None
+
+        # `kallsyms_seqs_of_names`, sampled. Every entry is an index into the
+        # symbol table, and the layout this reader has to be told apart from
+        # keeps a pointer-sized kernel VA here, whose leading three bytes read
+        # 0xFFFFFF -- larger than any real `num_syms` -- so the wrong container
+        # dies on the first entry rather than after a sample.
+        if not self._seqs_entries_in_range(data, table_bytes, min(num_syms, _SEQS_SAMPLE), num_syms):
+            return None
+
+        offsets = struct.unpack_from(f"{endian}{num_syms}i", data, 0)
+        rel = [4 * j + off for j, off in enumerate(offsets)]
+
+        # kallsyms is address-sorted, so this is exact rather than statistical.
+        # It is also the cheapest statement of what makes this array
+        # self-relative: a base-relative array is sorted in its raw values,
+        # while this one is sorted only after the slot distance is added.
+        if any(earlier > later for earlier, later in pairwise(rel)):
+            return None
+        span = rel[-1] - rel[0]
+        if not _MIN_IMAGE_SPAN <= span <= _MAX_IMAGE_SPAN:
+            return None
+
+        # The exhaustive check runs last, after the two gates that are cheaper
+        # *and* equally decisive have had their say. `kallsyms_seqs_of_names`
+        # is a sort order over the names, so it is a bijection onto
+        # `range(num_syms)`; that is the strongest statement available about
+        # this container, and it is also the most expensive, so only a
+        # candidate that has survived everything else pays for it.
+        if not self._seqs_is_a_permutation(data, table_bytes, num_syms):
+            return None
+        return rel
+
+    @staticmethod
+    def _seqs_entry(data: bytes, start: int, index: int) -> int:
+        """One `kallsyms_seqs_of_names` entry: three **big-endian** bytes.
+
+        Big-endian whatever the kernel's own byte order is. `get_symbol_seq` in
+        kernel/kallsyms.c builds each value with ``seq = (seq << 8) | byte``
+        over three bytes, so the encoding is fixed by that loop and not by the
+        architecture -- which is why it is spelled once here rather than at
+        each of the two places that read the array.
+        """
+        off = start + index * _SEQS_OF_NAMES_ELEM
+        return int.from_bytes(data[off:off + _SEQS_OF_NAMES_ELEM], "big")
+
+    @classmethod
+    def _seqs_entries_in_range(
+        cls, data: bytes, start: int, count: int, num_syms: int
+    ) -> bool:
+        """Whether the first *count* entries could index this symbol table."""
+        return all(
+            cls._seqs_entry(data, start, index) < num_syms
+            for index in range(count)
+        )
+
+    @classmethod
+    def _seqs_is_a_permutation(
+        cls, data: bytes, start: int, num_syms: int
+    ) -> bool:
+        """Whether the whole array is a bijection onto ``range(num_syms)``."""
+        seen = bytearray(num_syms)
+        for index in range(num_syms):
+            value = cls._seqs_entry(data, start, index)
+            if value >= num_syms or seen[value]:
+                return False
+            seen[value] = 1
+        return True
+
+    def _anchor_self_relative_frame(
+        self,
+        rel: Sequence[int],
+        all_decoded: Sequence[tuple[str, str]],
+        arch: ArchDefinition,
+    ) -> tuple[int, str] | None:
+        """Place a frame-free `rel` array in the link frame, or decline.
+
+        Deliberately does *not* use `_inferred_base_candidates`. That reads
+        `arch.default_kernel_base` on every architecture with no modelled
+        candidates -- x86_64 among them -- and `default_kernel_base` is the text
+        *floor*, 16 MiB below `_text` there. Anchoring on it would shift every
+        symbol in the profile by that gap, and `_mostly_in_kernel` would not
+        notice, because 16 MiB is far inside its only test. `link_text_bases`
+        exists to answer this question and nothing else.
+        """
+        anchor = self._self_relative_anchor_index(all_decoded)
+        if anchor is None:
+            logger.debug(
+                "Self-relative table carries neither %s; no link anchor",
+                " nor ".join(_SELF_RELATIVE_ANCHOR_NAMES),
+            )
+            return None
+        index, name = anchor
+        if index >= len(rel):
+            return None
+
+        candidates = arch.link_text_bases(self._kernel_version)
+        if not candidates:
+            logger.info(
+                "Self-relative table found but %s models no link text base "
+                "for kernel version %r — declining rather than guessing",
+                type(arch).__name__, self._kernel_version,
+            )
+            return None
+
+        for link_base in candidates:
+            offsets_va = self._offsets_va_for_link_base(
+                name, link_base, rel, index, arch
+            )
+            if offsets_va is not None:
+                strategy = f"forward_self_relative_link_{name.lstrip('_')}"
+                return offsets_va, strategy
+        return None
+
+    def _offsets_va_for_link_base(
+        self,
+        name: str,
+        link_base: int,
+        rel: Sequence[int],
+        index: int,
+        arch: ArchDefinition,
+    ) -> int | None:
+        """Place `rel` so that *name* sits at *link_base* unslid, or decline.
+
+        Four things have to hold, and the first is the one that is easy to
+        assume instead of checking: `deshift` re-reads these same symbols, so a
+        frame that does not read back as *zero* slide would be published as a
+        measurement nobody made.
+        """
+        link_va = self._zero_shift_va(name, link_base, arch)
+        if link_va is None:
+            return None
+        reading = arch.resolve_kimage(
+            {name: link_va}, kernel_version=self._kernel_version
+        )
+        if reading is None or reading.kaslr_shift != 0:
+            return None
+        if reading.kimage_vaddr != link_base:
+            return None
+        if not arch.is_kernel_image_va(
+            link_va, kernel_version=self._kernel_version
+        ):
+            return None
+        offsets_va = link_va - rel[index]
+        low, high = arch.kernel_text_vaddr_range
+        if not low <= offsets_va + rel[0] or offsets_va + rel[-1] > high:
+            return None
+        return offsets_va
+
+    @staticmethod
+    def _self_relative_anchor_index(
+        all_decoded: Sequence[tuple[str, str]]
+    ) -> tuple[int, str] | None:
+        """Lowest index of the best available anchor symbol, with its name.
+
+        One pass over the table rather than one per candidate name: on a real
+        kernel `all_decoded` is a quarter of a million entries, and the decline
+        path -- a table naming neither -- would otherwise walk all of it twice
+        before answering None.
+        """
+        found: dict[str, int] = {}
+        for index, (sym_type, sym_name) in enumerate(all_decoded):
+            if (
+                sym_name in _SELF_RELATIVE_ANCHOR_NAMES
+                and sym_type in _TEXT_SYMBOL_TYPES
+                and sym_name not in found
+            ):
+                found[sym_name] = index
+        for wanted in _SELF_RELATIVE_ANCHOR_NAMES:
+            if wanted in found:
+                return found[wanted], wanted
+        return None
+
+    def _zero_shift_va(
+        self, name: str, link_base: int, arch: ArchDefinition
+    ) -> int | None:
+        """The VA *name* holds when the kernel sits at *link_base* unslid.
+
+        Every `resolve_kimage` is affine in its input, so one probe inverts it
+        exactly and this reader never has to restate an architecture's own
+        relationship between `_text`, `_stext` and its link base.
+        """
+        probe = link_base + _ZERO_SHIFT_PROBE
+        reading = arch.resolve_kimage(
+            {name: probe}, kernel_version=self._kernel_version
+        )
+        if reading is None or reading.kimage_vaddr != link_base:
+            return None
+        return probe - reading.kaslr_shift
+
+    def _self_relative_phys_agrees(
+        self,
+        rel: Sequence[int],
+        all_decoded: Sequence[tuple[str, str]],
+        offsets_phys: int,
+        anchors_phys: Mapping[str, int],
+    ) -> bool:
+        """Cross-check `rel` against physical offsets this decode already knows.
+
+        Within the kernel image the virtual and physical maps differ by one
+        constant, so for any symbol X in the table
+        ``rel[idx(X)] == phys(X) - phys(kallsyms_offsets)``. Both sides are
+        frame-free, which is exactly why this cannot *choose* a frame -- the
+        virtual slide and the physical load address are drawn independently on
+        both x86 and arm64. What it does catch is a table whose names and
+        offsets have been paired wrongly, which is the failure a wrong start
+        alignment produces and which no bounds test would see.
+
+        The rule is that every anchor present must agree -- *every* one, which
+        is why this walks `all_decoded` rather than building a name-keyed dict
+        first: a name appearing twice would collapse to one arbitrary index and
+        silently weaken the gate. A table naming none of them passes:
+        `_KNOWN_KERNEL_SYMBOLS` already records that the `kallsyms_*` family
+        can be excluded from the table it describes, so requiring a hit would
+        refuse healthy tables.
+        """
+        for index, (_, name) in enumerate(all_decoded):
+            if index >= len(rel):
+                break
+            expected_phys = anchors_phys.get(name)
+            if expected_phys is None:
+                continue
+            expected = expected_phys - offsets_phys
+            if rel[index] != expected:
+                logger.debug(
+                    "Self-relative table rejected: %s sits at rel %+d but its "
+                    "physical offset implies %+d", name, rel[index], expected,
+                )
+                return False
+        return True
 
     def _resolve_offsets(
         self,

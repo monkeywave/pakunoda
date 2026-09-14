@@ -36,7 +36,11 @@ import pytest
 
 from pakunoda import __version__, donor_index
 from pakunoda.config import PakunodaConfig
-from pakunoda.core.constants import LIME_HEADER_SIZE, LIME_MAGIC
+from pakunoda.core.constants import (
+    KERNEL_BTF_MIN_TOTAL_SIZE,
+    LIME_HEADER_SIZE,
+    LIME_MAGIC,
+)
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.type_store import TypeStore
@@ -436,8 +440,20 @@ def banner_result(
     )
 
 
-def btf_result(offset: int = 0x100_0000, confidence: float = 0.85) -> ScanResult:
-    """Create a minimal BTF ScanResult with some fake data."""
+def btf_result(
+    offset: int = 0x100_0000,
+    confidence: float = 0.85,
+    total_size: int = KERNEL_BTF_MIN_TOTAL_SIZE,
+) -> ScanResult:
+    """Create a minimal BTF ScanResult with some fake data.
+
+    `total_size` defaults to kernel-sized because `BTFScanner` publishes it on
+    every candidate it validates and the pipeline reads it to tell the vmlinux
+    blob from an eBPF program's. A helper that left it absent made every
+    candidate read as sub-kernel-sized, which is the one property the
+    pipeline's own hint-capping and warning-suppression turn on. Pass a smaller
+    value to build a candidate that should be treated as incidental.
+    """
     return ScanResult(
         offset=offset,
         scanner_name="btf",
@@ -445,7 +461,7 @@ def btf_result(offset: int = 0x100_0000, confidence: float = 0.85) -> ScanResult
         evidence=("magic_match", "header_valid"),
         artifact_type="btf",
         data=b"\x9f\xeb" + b"\x00" * 100,
-        metadata={},
+        metadata={"total_size": total_size},
     )
 
 
