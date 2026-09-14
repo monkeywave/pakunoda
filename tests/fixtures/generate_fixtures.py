@@ -1248,3 +1248,47 @@ def synthetic_kallsyms_container(
         },
         relative_base_phys=relative_base_phys,
     )
+
+
+#: Filler for the bytes before a container written by
+#: `write_kallsyms_container_dump`. Deliberately not zero: a zero run reads as a
+#: flat, non-descending array of offsets, and the *backward* address reader will
+#: happily adopt it as `kallsyms_addresses` -- so a zero-padded fixture lets a
+#: table the forward readers correctly refused come back through a third path
+#: and makes every rejection test pass vacuously. This pattern is constant (so
+#: not ascending), negative as an ``i32``, and below every kernel VA floor as a
+#: pointer.
+KALLSYMS_DUMP_PREFIX_FILLER = b"\xde\xad\xbe\xef"
+
+
+#: Filler after the container. `_read_forward_address_table` reads
+#: ``4 * num_syms`` bytes plus a margin, sized from the *markers* estimate --
+#: which rounds up to the next whole block -- so it asks for more bytes than
+#: the container holds. `MemoryDump.read` refuses a short read rather than
+#: truncating it, so a file ending at the container makes the reader decline
+#: for a reason that has nothing to do with the layout under test. Real dumps
+#: do not end at kallsyms either.
+KALLSYMS_DUMP_TRAILER_BYTES = 64 * 1024
+
+
+def write_kallsyms_container_dump(
+    tmp_path: Path, container: KallsymsContainer
+) -> Path:
+    """Place *container* at its own `num_syms_phys`, between non-zero filler.
+
+    Lives beside `synthetic_kallsyms_container` because it is the other half
+    of that builder: the blob is only a dump once it sits at the physical
+    address its own anchors claim, with the filler above explaining why the
+    padding cannot be zeroes. Two scanner suites place these containers, so
+    neither owns it.
+    """
+    def _filler(size: int) -> bytes:
+        repeats = size // len(KALLSYMS_DUMP_PREFIX_FILLER) + 1
+        return (KALLSYMS_DUMP_PREFIX_FILLER * repeats)[:size]
+
+    body = bytearray(_filler(container.num_syms_phys))
+    body += container.data
+    body += _filler(KALLSYMS_DUMP_TRAILER_BYTES)
+    path = tmp_path / "container.raw"
+    path.write_bytes(bytes(body))
+    return path

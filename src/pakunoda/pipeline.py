@@ -66,11 +66,14 @@ from pakunoda.core.constants import (
     producer_metadata,
 )
 from pakunoda.core.deshift import (
+    KALLSYMS_CONTAINER_KEY,
     KASLR_SHIFT_KEY,
     DeshiftReport,
     adopted_kaslr_shift,
     apply_report,
+    base_frame_is_link,
     base_provenance,
+    container_from_metadata,
     deshift_and_report,
     format_anomaly_warnings,
     format_drop_warnings,
@@ -180,7 +183,7 @@ from pakunoda.recovery.utsname import carve_utsname
 from pakunoda.research.base import ResearchContext, ResearchResult
 from pakunoda.scanners.btf_scanner import BTFScanner, has_kernel_sized_btf
 from pakunoda.scanners.dtb_scanner import DTBScanner
-from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
+from pakunoda.scanners.kallsyms_scanner import ANCHOR_PHYS_KEY, KallsymsScanner
 from pakunoda.scanners.kernel_config_scanner import KernelConfigScanner
 from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
 from pakunoda.scanners.vmcoreinfo_scanner import VMCoreinfoScanner
@@ -1396,6 +1399,29 @@ def _apply_symbol_aliases(
     return {target: resolved[target] for target in adopted}
 
 
+def _unaliased_symbols(
+    symbols: Mapping[str, int], aliases: Mapping[str, str]
+) -> dict[str, int]:
+    """*symbols* with every name `_apply_symbol_aliases` derived removed.
+
+    The one statement of the filter both vmcoreinfo selections apply -- step
+    5.4a's early read and `_merge_vmcoreinfo`'s own -- so the two are provably
+    the same set rather than two comprehensions that happen to read alike. The
+    early note and the merged note must be the same note, and that is only
+    guaranteed while the symbol maps handed to `select_vmcoreinfo` are equal.
+
+    See the long comment at `_merge_vmcoreinfo`'s call for *why* the derived
+    names are withheld: `select_vmcoreinfo` documents that parameter as
+    observations from kallsyms, and an alias is a restatement of another entry
+    in the same table rather than an independent observation.
+    """
+    return {
+        name: address
+        for name, address in symbols.items()
+        if name not in aliases
+    }
+
+
 def _physical_pointer_reader(
     dump: MemoryDump, arch: ArchDefinition
 ) -> Callable[[int], int | None]:
@@ -1489,6 +1515,143 @@ def _ksymtab_va_pa_delta(result: PipelineResult) -> int | None:
     without deciding what the answer means.
     """
     return result.ksymtab.va_pa_delta if result.ksymtab is not None else None
+
+
+#: How many symbols a vmcoreinfo note must share with kallsyms before its
+#: stated ``KERNELOFFSET`` may be promoted onto a link-frame report.
+#:
+#: One is not enough, and not merely for comfort: `_resolve_kernel_offset`
+#: derives the note's offset *from* the shared names, so with a single shared
+#: symbol the displacement it reports is a restatement of that one symbol's
+#: value and the agreement check cannot fail. Two is the smallest set in which
+#: the two deltas can disagree, which is the smallest set in which agreeing
+#: means anything.
+_MIN_PROMOTION_OVERLAP = 2
+
+
+def _kallsyms_implied_slide(
+    arch: ArchDefinition,
+    note: VMCoreinfoFacts,
+    kallsyms_metadata: Mapping[str, Any],
+) -> int | None:
+    """The slide the kallsyms table's own frame implies, or None.
+
+    The second corroboration of a note's ``KERNELOFFSET``, independent of the
+    first. `VMCoreinfoFacts.cross_validated` compares *symbol values* the note
+    and kallsyms both publish; this derives *where the kallsyms table
+    physically sits* against where the note says the kernel image was loaded,
+    and the two share no input beyond the note itself.
+
+    The identity is::
+
+        slide == published_image_delta(arch, note) - (offsets_va - table_phys)
+
+    Read right to left. ``offsets_va - table_phys`` is the image ``VA - PA``
+    delta the kallsyms decode itself implies: ``offsets_va`` is the virtual
+    address the self-relative container is expressed against and
+    ``table_phys`` is where that same array was found in the dump, so their
+    difference is the delta of the frame the symbols are *in*. The note's
+    `published_image_delta` is the delta of the frame the kernel actually ran
+    in. The two frames differ by exactly the KASLR slide, so their difference
+    is the slide -- which is the number the note states.
+
+    Architecture-generic by construction: `published_image_delta` asks
+    `ArchDefinition.image_delta_from_vmcoreinfo`, so x86_64's
+    ``__START_KERNEL_map - phys_base`` and aarch64's ``kimage_voffset`` both
+    arrive here as one number and no branch distinguishes them.
+
+    ``None`` is *abstention*, not disagreement: the architecture published no
+    delta, or the scan published no ``kallsyms_offsets_va`` / table offset, so
+    the check had no inputs and says nothing. Every one of the older link-frame
+    strategies is in exactly that position -- an inferred ``kimage_vaddr``
+    publishes no ``kallsyms_offsets_va`` at all -- which is why a caller must
+    not read abstention as a veto.
+
+    The number rather than a bare "do they agree" verdict, so a refusal can
+    name it. A caller wanting the comparison writes ``implied is not None and
+    implied != note.kernel_offset``, which is the veto; ``implied is None`` is
+    the abstention.
+    """
+    image_delta = published_image_delta(arch, note)
+    if image_delta is None:
+        return None
+    offsets_va = kallsyms_metadata.get("kallsyms_offsets_va")
+    if not isinstance(offsets_va, int):
+        return None
+    # `dict` rather than `Mapping`: `collections.abc` is a TYPE_CHECKING-only
+    # import in this module, and `resolve_kallsyms_anchors` tests the same
+    # value the same way.
+    anchors = kallsyms_metadata.get(ANCHOR_PHYS_KEY)
+    if not isinstance(anchors, dict):
+        return None
+    # A *physical* address: `ANCHOR_PHYS_KEY` records where each kallsyms
+    # table was found in the dump, not where it is mapped.
+    table_phys = anchors.get("kallsyms_offsets")
+    if not isinstance(table_phys, int):
+        return None
+    return image_delta - (offsets_va - table_phys)
+
+
+def _link_frame_slide(
+    arch: ArchDefinition,
+    note: VMCoreinfoFacts | None,
+    kallsyms_metadata: Mapping[str, Any],
+    result: PipelineResult,
+) -> int | None:
+    """The slide a link-frame kallsyms decode may adopt from the note, or None.
+
+    A self-relative kallsyms container is decoded against the architecture's
+    link text base, so the table it yields is already in the link frame and the
+    de-shift measures a slide of exactly zero -- truthfully, because it has
+    nothing to measure against. The dump still states the real slide, in the
+    kernel's own vmcoreinfo note, and this is the gate deciding whether that
+    stated number is trustworthy enough to become the run's answer.
+
+    Every gate is its own early return rather than one conjunction, so dropping
+    one shows up in the return value and not only in a log line -- the shape
+    `_usable_note_image_delta` above establishes, for the same reason.
+
+    Cross-validation is required rather than preferred. The whole reason this
+    function exists is that the table carries no measurement of its own, so
+    there is nothing here to catch a wrong note; publishing an unconfirmed line
+    of text under a key whose documentation says *measured* would replace an
+    honest `LINK_FRAME_WARNING` with a confident and possibly wrong number,
+    which is strictly worse than the warning it removes.
+    """
+    if note is None:
+        return None
+    if not note.kernel_offset:
+        # A stated zero is a KASLR-disabled kernel: the link frame *is* the
+        # runtime frame, there is no slide to adopt, and `LINK_FRAME_WARNING`
+        # is then the honest report rather than a gap to be filled.
+        return None
+    if not note.cross_validated or note.compared_symbols < _MIN_PROMOTION_OVERLAP:
+        result.warnings.append(
+            "Vmcoreinfo KERNELOFFSET not adopted for the link-frame symbol "
+            f"table: the note shares {note.compared_symbols} symbol(s) with "
+            f"kallsyms, below the {_MIN_PROMOTION_OVERLAP} needed to confirm "
+            "its KASLR frame."
+        )
+        return None
+    if note.kernel_offset < 0 or note.kernel_offset % arch.kaslr_alignment:
+        result.warnings.append(
+            "Vmcoreinfo KERNELOFFSET not adopted for the link-frame symbol "
+            f"table: {note.kernel_offset:#x} is not a non-negative multiple of "
+            f"this architecture's KASLR alignment {arch.kaslr_alignment:#x}."
+        )
+        return None
+    implied = _kallsyms_implied_slide(arch, note, kallsyms_metadata)
+    # Only a *disagreeing* number refuses. `None` is abstention -- the check
+    # had no inputs -- and vetoing on it would block every older link-frame
+    # strategy, none of which publishes `kallsyms_offsets_va`.
+    if implied is not None and implied != note.kernel_offset:
+        result.warnings.append(
+            "Vmcoreinfo KERNELOFFSET not adopted for the link-frame symbol "
+            f"table: the note states {note.kernel_offset:#x} but the kallsyms "
+            f"table's own image delta implies {implied:#x}."
+        )
+        return None
+    return note.kernel_offset
 
 
 def _usable_note_image_delta(
@@ -2388,13 +2551,59 @@ class Pipeline:
                 # cost -- it removes the second scan the two legs used to run
                 # back to back, which also re-printed every de-shift warning.
                 ks_reports: list[DeshiftReport] = []
+                # The vmcoreinfo scan's candidates; see `_merge_vmcoreinfo`'s
+                # `candidates` parameter for the contract.
+                no_btf_vmcoreinfo_candidates: list[ScanResult] | None = None
+
+                def _note_slide_for_link_frame(
+                    live_symbols: Mapping[str, int],
+                    kallsyms_metadata: Mapping[str, Any],
+                ) -> int | None:
+                    """The slide a link-frame decode may adopt from the note.
+
+                    The no-BTF half of step 5.4a, and a thin adapter over
+                    `_early_note_slide`, which owns the step and its safety
+                    argument. `_scan_live_kallsyms` owns the de-shift on this
+                    branch, so the note has to be read from inside it -- hence
+                    a callback rather than a block of straight-line code, and
+                    hence the `nonlocal` store, which is the only thing this
+                    adapter does that the helper does not.
+                    `profile_selector` calls this only when the winning scan
+                    reports `FRAME_LINK`, and only ever to read one number off
+                    the note.
+
+                    Inert in exactly the way the BTF branch's block is: it
+                    selects but does not publish, so `result.vmcoreinfo` is
+                    still None when `_merge_ksymtab` runs below and the carve
+                    cannot reach `_usable_note_image_delta`. That ordering is
+                    load-bearing -- see the long comment at the merge -- and
+                    this step preserves it rather than quietly repairing it.
+                    """
+                    nonlocal no_btf_vmcoreinfo_candidates
+                    if arch is None:
+                        return None
+                    (
+                        no_btf_vmcoreinfo_candidates, slide,
+                    ) = Pipeline._early_note_slide(
+                        result, dump, arch, config, clock,
+                        # No aliases to withhold here: this branch applies
+                        # `_apply_symbol_aliases` nowhere before the de-shift,
+                        # so the table is the scan's own and every name in it
+                        # is an independent observation -- which is exactly the
+                        # premise the withholding on the BTF branch protects.
+                        symbols=live_symbols,
+                        kallsyms_metadata=kallsyms_metadata,
+                    )
+                    return slide
+
                 # Named for what an operator sees, not for which leg reached
                 # it: the BTF leg's Step 5 boundary is called "kallsyms" too,
                 # and the two legs are mutually exclusive, so one name cannot
                 # appear twice in a run.
                 clock.begin("kallsyms")
                 syms, kaslr_shift = _scan_live_kallsyms(
-                    dump, arch, config, result, report_sink=ks_reports
+                    dump, arch, config, result, report_sink=ks_reports,
+                    link_frame_slide=_note_slide_for_link_frame,
                 )
 
                 # Ladder C: profile-free KASLR from a CPU-mandated table (the
@@ -2487,9 +2696,31 @@ class Pipeline:
                     # detected release, as `result.kernel_version` does here,
                     # and it is accepted.
                     clock.begin("vmcoreinfo")
-                    self._merge_vmcoreinfo(
-                        result, dump, arch, config, syms, deadline=clock,
-                    )
+                    if no_btf_vmcoreinfo_candidates is None:
+                        # Owned here rather than left to `_merge_vmcoreinfo`,
+                        # which would otherwise scan for itself. The WS8 leg
+                        # below merges the note a second time -- into its own
+                        # symbol table, which is a different dict and really
+                        # does need filling -- and without a list to hand it,
+                        # that merge pays a second whole-dump `OSRELEASE=`
+                        # sweep (13.3-15.2 s cold on the 8.5 GB images) and
+                        # then overwrites `result.timings["vmcoreinfo"]` with
+                        # it, so the duplicate does not even show up in the
+                        # run's own record. Splitting the scan out restores the
+                        # "once per run" property both docstrings claim.
+                        no_btf_vmcoreinfo_candidates = self._scan_vmcoreinfo(
+                            result, dump, arch, config, clock
+                        )
+                    if no_btf_vmcoreinfo_candidates is not None:
+                        # The merge stays exactly where it is -- after
+                        # `_merge_ksymtab`, for the reason spelt out above --
+                        # and the closure cannot have moved it: nothing before
+                        # this line assigns `result.vmcoreinfo`. Skipping it on
+                        # a None is what the merge's own early return did.
+                        self._merge_vmcoreinfo(
+                            result, dump, arch, config, syms, deadline=clock,
+                            candidates=no_btf_vmcoreinfo_candidates,
+                        )
 
                 # Tier 1: exact metadata beats a near match. When the dump
                 # carries a cross-validated vmcoreinfo note with task_struct
@@ -2597,6 +2828,10 @@ class Pipeline:
                 clock.begin("ws8_structural_recovery")
                 if self._try_ws8_recovery(
                     dump, arch, config, result, kallsyms_sink=ks_reports,
+                    # Already swept, just above. WS8 merges the note again into
+                    # its own table; handing the list across is what keeps the
+                    # sweep to one per run.
+                    vmcoreinfo_candidates=no_btf_vmcoreinfo_candidates,
                 ):
                     return
                 # State what was observed, not a cause nothing measured.
@@ -2772,6 +3007,11 @@ class Pipeline:
             # dump whose kallsyms scan finds nothing or raises must still reach
             # all three with a defined value.
             aliased: dict[str, str] = {}
+            # The vmcoreinfo scan's candidates; see `_merge_vmcoreinfo`'s
+            # `candidates` parameter for the contract. Initialised out here for
+            # the same reason `aliased` is: a dump whose kallsyms scan finds
+            # nothing or raises must still reach the merge with a defined value.
+            vmcoreinfo_candidates: list[ScanResult] | None = None
             kaslr_shift = 0
             kallsyms_results: list[ScanResult] = []
             t0 = time.monotonic()
@@ -2866,8 +3106,29 @@ class Pipeline:
                             # symbols, so reporting at both points would emit
                             # every anomaly twice.
                             if arch is not None:
+                                # Step 5.4a: read the note early, but only
+                                # to ask it one question. `_early_note_slide`
+                                # owns the step and the whole safety argument
+                                # for pulling the sweep forward; this branch
+                                # and its no-BTF twin are its two callers.
+                                note_slide: int | None = None
+                                if base_frame_is_link(best.metadata):
+                                    (
+                                        vmcoreinfo_candidates, note_slide,
+                                    ) = self._early_note_slide(
+                                        result, dump, arch, config, clock,
+                                        # Byte-identical to the filter 5.4b
+                                        # applies, because it is that filter;
+                                        # see `_unaliased_symbols` and property
+                                        # (b) of the helper.
+                                        symbols=_unaliased_symbols(
+                                            symbols, aliased
+                                        ),
+                                        kallsyms_metadata=best.metadata,
+                                    )
                                 report = deshift_and_report(
-                                    symbols, arch, best.metadata
+                                    symbols, arch, best.metadata,
+                                    link_frame_slide=note_slide,
                                 )
                                 apply_report(result, report)
                                 symbols = report.symbols
@@ -2923,6 +3184,9 @@ class Pipeline:
                 self._merge_vmcoreinfo(
                     result, dump, arch, config, symbols, aliases=aliased,
                     deadline=clock,
+                    # Step 5.4a's candidates when it ran, None otherwise; see
+                    # `_merge_vmcoreinfo`'s `candidates` parameter.
+                    candidates=vmcoreinfo_candidates,
                 )
 
                 # Step 5.4b': adopt the note's slide when kallsyms had none.
@@ -3939,6 +4203,144 @@ class Pipeline:
         return verdict
 
     @staticmethod
+    def _scan_vmcoreinfo(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        deadline: Deadline | None = None,
+    ) -> list[ScanResult] | None:
+        """Run the vmcoreinfo scan and return its candidates, or None.
+
+        The scan half of `_merge_vmcoreinfo`, lifted out unchanged so a caller
+        that needs to *look* at the note before the merge -- to read the slide
+        a link-frame kallsyms decode could not measure -- does not have to run
+        the scan a second time to do it. The scan is a whole-dump sweep and
+        `result.timings["vmcoreinfo"]` is a single number, so two runs would
+        cost twice and report once.
+
+        Returns None when the scanner declines to run or the scan failed, which
+        are the two cases `_merge_vmcoreinfo` returns early on. Deliberately
+        inert otherwise: it neither extends `result.scan_results` nor selects a
+        note, because a caller may run it, read one fact off the candidates and
+        still leave the publishing and the selection to the merge.
+        """
+        t0 = time.monotonic()
+        try:
+            scanner = VMCoreinfoScanner()
+            if not scanner.can_run(dump, arch):
+                return None
+            return scanner.scan(dump, arch, config, deadline)
+        except ScanTimeoutError:
+            # As in the kallsyms leg: a deadline is not a scan failure, and
+            # `ScanTimeoutError` is a `ScanError`, so without this arm the arm
+            # below would record it as one and let the run continue.
+            raise
+        except PakunodaError as exc:
+            result.warnings.append(f"Vmcoreinfo scan failed: {exc}")
+            logger.warning("Vmcoreinfo scan failed: %s", exc)
+            return None
+        finally:
+            # Once per run, and non-overlapping with every other key -- but on
+            # a link-frame decode this sweep runs from inside
+            # `profile_selector._scan_live_kallsyms`, so its cost is also
+            # inside that function's `no_btf_live_kallsyms` figure. See the
+            # note at that timer: the two keys deliberately do not sum to
+            # wall-clock there.
+            result.timings["vmcoreinfo"] = time.monotonic() - t0
+
+    @staticmethod
+    def _early_note_slide(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        clock: _RunClock,
+        *,
+        symbols: Mapping[str, int],
+        kallsyms_metadata: Mapping[str, Any],
+    ) -> tuple[list[ScanResult], int | None]:
+        """Step 5.4a: read the note early, but only to ask it one question.
+
+        Returns the candidates the sweep produced -- for the caller to hand to
+        the merge, so the sweep is not paid twice -- and the slide a link-frame
+        kallsyms decode may adopt, which is None whenever `_link_frame_slide`
+        refuses or there is no note.
+
+        A self-relative kallsyms container -- the Linux 7.0 shape -- is decoded
+        against the architecture's link text base, so the table is already in
+        the link frame and the de-shift measures a slide of exactly zero. That
+        is truthful and useless: the kernel had moved, and the only thing in
+        the dump that says by how much is the kernel's own vmcoreinfo note. The
+        note is merged at step 5.4b, which is *after* the de-shift, so the
+        number arrives one step too late to be used. Hence this: the scan is
+        pulled forward, the note is selected, and the slide is offered to the
+        de-shift.
+
+        Both branches of `_execute` need exactly this, and the no-BTF one needs
+        it from inside `_scan_live_kallsyms`, which owns the de-shift there --
+        hence one helper with a callback adapter rather than two copies of the
+        same four steps.
+
+        Four properties make pulling the scan forward safe, and each is the
+        reason one obvious hazard is not one:
+
+        (a) Selection only. Nothing here assigns `result.vmcoreinfo`, extends
+            `result.scan_results` or surfaces a rejection -- `_scan_vmcoreinfo`
+            is inert by construction and the selection's output is dropped on
+            the floor except for the one slide. So no consumer downstream can
+            reach a note this step has not merged; `result.vmcoreinfo` stays
+            None until 5.4b publishes it, exactly as before.
+
+        (b) The two selections see the same symbols. `deshift_symbols` is the
+            identity on a link-frame table -- that is what `FRAME_LINK`
+            *means*, and the promotion branch in `deshift_and_report` copies
+            the table through unchanged rather than round-tripping it -- so the
+            map handed to `select_vmcoreinfo` here and the one handed to it at
+            5.4b are equal. Same candidates, same symbols, same release: the
+            two selections accept the same note, and the slide this step
+            believed is the slide the run publishes. `_unaliased_symbols` is
+            what makes the withholding on the BTF branch provably the same
+            filter the merge applies rather than a second spelling of it.
+
+        (c) The release is stable across the window. `select_vmcoreinfo`
+            matches OSRELEASE against `result.kernel_version`, which
+            `_discovery_wave` set long before this and which only
+            `_revalidate_banner_proximity` may replace -- and that runs several
+            hundred lines below 5.4b. Both selections therefore judge against
+            one release.
+
+        (d) Cost-neutral. The scan is a whole-dump sweep, and it still happens
+            exactly once per run: the candidates are returned to the caller,
+            which hands them on under `_merge_vmcoreinfo`'s `candidates`
+            contract. It happens earlier, and only on a link-frame decode --
+            every runtime-frame run skips this step entirely and pays precisely
+            what it paid before.
+
+        The rejections are deliberately discarded. 5.4b appends them to
+        `result.warnings`, and surfacing them here as well would print every
+        `Vmcoreinfo rejected:` line twice for one scan.
+        """
+        # A second boundary under the same name as 5.4b's. `_RunClock.begin` is
+        # stateless in the stage name -- it checks the deadline and forwards the
+        # name to `StageProgress`, which is a bare callback -- so a repeated
+        # name costs one extra heartbeat line and nothing else. That is the
+        # honest report: the sweep really does happen here, and the merge at
+        # 5.4b really is a second stage worth refusing past a deadline.
+        clock.begin("vmcoreinfo")
+        # `or []` rather than leaving None: a scan that ran and failed has
+        # already warned once, and handing None to 5.4b would make it sweep the
+        # whole dump a second time and warn again.
+        candidates = Pipeline._scan_vmcoreinfo(result, dump, arch, config, clock) or []
+        note, _rejections = select_vmcoreinfo(
+            candidates,
+            arch=arch,
+            kernel_release=result.kernel_version or "",
+            kallsyms_symbols=symbols,
+        )
+        return candidates, _link_frame_slide(arch, note, kallsyms_metadata, result)
+
+    @staticmethod
     def _merge_vmcoreinfo(
         result: PipelineResult,
         dump: MemoryDump,
@@ -3948,6 +4350,7 @@ class Pipeline:
         *,
         aliases: Mapping[str, str] = MappingProxyType({}),
         deadline: Deadline | None = None,
+        candidates: Sequence[ScanResult] | None = None,
     ) -> None:
         """Find, validate and merge the kernel's own vmcoreinfo note.
 
@@ -3985,24 +4388,33 @@ class Pipeline:
         was already true for symbols. `node_online_map` is the same symbol
         roadmap R31's rejected first fix lost: the scan being skipped is the
         one supplying what the skipper needs. Roadmap R34.
+
+        *candidates* is the scan's output when the caller has already run
+        `_scan_vmcoreinfo` itself -- and it is then, by construction, the very
+        list that caller selected a note out of, so the note this merge accepts
+        and the note that supplied the caller its slide are the same note read
+        from the same bytes. Left None the merge runs the scan itself, which is
+        what every caller that needs nothing before the merge does.
+
+        This is the one statement of that contract; the four call sites point
+        here rather than restate it.
+
+        Handing the list across is what keeps the dump-wide ``OSRELEASE=``
+        sweep -- 13.3-15.2 s cold on the 8.5 GB images -- and its single
+        `result.timings["vmcoreinfo"]` entry to once per run. That is an
+        invariant every call site has to maintain, not one this method can
+        enforce: `_execute` calls this twice on a ``--research`` no-BTF run
+        whose donor attempt fails, once for the run's shared table and again
+        from `_ws8_symbol_table` for WS8's own, and the second call is passed
+        the first call's list precisely so the sweep is not repeated and the
+        timing not overwritten. A future third caller must do the same.
         """
-        t0 = time.monotonic()
-        try:
-            scanner = VMCoreinfoScanner()
-            if not scanner.can_run(dump, arch):
+        if candidates is None:
+            candidates = Pipeline._scan_vmcoreinfo(
+                result, dump, arch, config, deadline
+            )
+            if candidates is None:
                 return
-            candidates = scanner.scan(dump, arch, config, deadline)
-        except ScanTimeoutError:
-            # As in the kallsyms leg: a deadline is not a scan failure, and
-            # `ScanTimeoutError` is a `ScanError`, so without this arm the arm
-            # below would record it as one and let the run continue.
-            raise
-        except PakunodaError as exc:
-            result.warnings.append(f"Vmcoreinfo scan failed: {exc}")
-            logger.warning("Vmcoreinfo scan failed: %s", exc)
-            return
-        finally:
-            result.timings["vmcoreinfo"] = time.monotonic() - t0
 
         result.scan_results.extend(candidates)
         facts, rejections = select_vmcoreinfo(
@@ -4028,11 +4440,7 @@ class Pipeline:
             # Withholding one name cannot cost cross-validation:
             # `cross_validated` is `compared > 0`, and a vmcoreinfo note shares
             # many symbols with kallsyms.
-            kallsyms_symbols={
-                name: address
-                for name, address in symbols.items()
-                if name not in aliases
-            },
+            kallsyms_symbols=_unaliased_symbols(symbols, aliases),
         )
         # Surfaced rather than logged away: a note that is plainly present in
         # the dump and still unused is the kind of thing a reader will ask
@@ -4876,6 +5284,14 @@ class Pipeline:
         )
         result.metadata["kallsyms_base_frame"] = frame
         result.metadata["kallsyms_base_strategy"] = strategy
+        # Mirrored from the scan under the scanner's own key, exactly as
+        # `apply_report` does it, so the two seams cannot answer the container
+        # question differently. Deliberately unrenamed: this key is *not* an
+        # instance of the `kallsyms_base_frame` naming trap the line above it
+        # belongs to -- see `core.deshift.KALLSYMS_CONTAINER_KEY`.
+        result.metadata[KALLSYMS_CONTAINER_KEY] = container_from_metadata(
+            kallsyms_result.metadata
+        )
         result.warnings.extend(warnings)
 
     # ------------------------------------------------------------------
@@ -5254,8 +5670,15 @@ class Pipeline:
         result: PipelineResult,
         *,
         kallsyms_sink: list[DeshiftReport] | None = None,
+        vmcoreinfo_candidates: Sequence[ScanResult] | None = None,
     ) -> bool:
         """Attempt WS8 structural recovery; return True if successful.
+
+        *vmcoreinfo_candidates* is the no-BTF branch's already-swept candidate
+        list, threaded through so `_ws8_symbol_table`'s merge does not repeat
+        the dump-wide `OSRELEASE=` sweep that branch has already paid for.
+        None on the corrupt-BTF entry point, which sits upstream of every
+        vmcoreinfo scan and so has nothing to hand over.
 
         *kallsyms_sink* is the same sink `no_btf_fallback` fills, and its three
         states are what the two WS8 entry points need to say. `None` means
@@ -5276,7 +5699,8 @@ class Pipeline:
             result.research_leg_untried = True
             return False
         isf_json = self._ws8_structural_recovery(
-            dump, arch, config, result, kallsyms_sink=kallsyms_sink
+            dump, arch, config, result, kallsyms_sink=kallsyms_sink,
+            vmcoreinfo_candidates=vmcoreinfo_candidates,
         )
         if isf_json is not None:
             # Structural recovery borrows no donor: it is a reconstruction.
@@ -5315,6 +5739,20 @@ class Pipeline:
         `profile_selector._scan_live_kallsyms`, and for the same reason: this is
         a last-resort leg, and a scanner that raises must degrade it to "no
         symbols" rather than abort the run that was already the fallback.
+
+        **It lacks the sibling's `except ScanTimeoutError: raise` arm, and is
+        safe today only by accident of its arguments.** Nothing inside this
+        `try` carries a deadline: the call below passes no `link_frame_slide`,
+        and `extract_and_deshift_kallsyms` takes no deadline of its own, so no
+        `ScanTimeoutError` can reach the broad arm to be mis-reported as a scan
+        failure. The moment anyone threads a `link_frame_slide` source (or any
+        other clock-carrying argument) through here, this becomes exactly the
+        bug just fixed in `profile_selector._scan_live_kallsyms` -- a timeout
+        swallowed into "no symbols" with `timed_out` False -- and needs that
+        function's `except ScanTimeoutError: raise` arm ahead of the broad one.
+        The rule is stated once in `errors.py` beside `ScanTimeoutError`: any
+        new broad handler placed around a scan the clock is passed to needs the
+        same arm.
         """
         t0 = time.monotonic()
         try:
@@ -5383,6 +5821,8 @@ class Pipeline:
         config: PakunodaConfig,
         result: PipelineResult,
         kallsyms_sink: list[DeshiftReport] | None,
+        *,
+        vmcoreinfo_candidates: Sequence[ScanResult] | None = None,
     ) -> dict[str, int]:
         """The symbol table WS8 emits, post-processed the way any other one is.
 
@@ -5453,7 +5893,10 @@ class Pipeline:
         symbols = dict(kallsyms.symbols)
         aliased = _apply_symbol_aliases(symbols, arch)
         self._merge_vmcoreinfo(
-            result, dump, arch, config, symbols, aliases=aliased
+            result, dump, arch, config, symbols, aliases=aliased,
+            # See `_merge_vmcoreinfo`'s `candidates` parameter. None on the
+            # corrupt-BTF entry point, which has nothing swept yet.
+            candidates=vmcoreinfo_candidates,
         )
         # Second pass, for the reason `_execute` runs one: the note can supply
         # `init_top_pgt` where kallsyms had none, and nothing but this aliasing
@@ -5476,6 +5919,7 @@ class Pipeline:
         result: PipelineResult,
         *,
         kallsyms_sink: list[DeshiftReport] | None = None,
+        vmcoreinfo_candidates: Sequence[ScanResult] | None = None,
     ) -> dict[str, Any] | None:
         """Reconstruct types structurally when both BTF and profile fail.
 
@@ -5536,7 +5980,8 @@ class Pipeline:
             return None
 
         symbols = self._ws8_symbol_table(
-            dump, arch, config, result, kallsyms_sink
+            dump, arch, config, result, kallsyms_sink,
+            vmcoreinfo_candidates=vmcoreinfo_candidates,
         )
 
         generator = ISFGenerator(

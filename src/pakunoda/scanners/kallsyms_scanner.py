@@ -20,6 +20,58 @@ Fixes from prototype:
 - ULEB128 name lengths for kernel 6.1+
 - Uses join() not string concatenation (O(n) not O(n^2))
 - Passes arch endianness to token_index validation
+
+Container shapes, and which kernel release introduced each
+---------------------------------------------------------
+
+The layout diagram above describes the *backward* container only, and the
+"Addresses are BEFORE num_syms, not after token_index" line above is true of
+that one alone -- 6.4 moved the array to the far side of `kallsyms_token_index`
+and the diagram has not been redrawn. `ContainerShape` is the authoritative
+list; this table records where each shape came from and how that edge is known.
+Every "measured" row is a corpus dump this scanner decoded, reporting the named
+`base_strategy`.
+
+===========================  ==========  ============================================
+container                    introduced  evidence
+===========================  ==========  ============================================
+backward_absolute_u64        pre-4.6     measured: centos7 3.10.0-1160 ->
+                                         `backward_absolute_u64`
+backward_absolute_u32        pre-4.6     32-bit form of the same shape
+backward_base_relative       4.6         measured: ubuntu 5.15.0-173 ->
+                                         `backward_stored_relative_base`; the release
+                                         that added CONFIG_KALLSYMS_BASE_RELATIVE
+forward_base_relative        6.4         measured: ubuntu 6.8.0-106 (aarch64),
+                                         arch 6.19.11, opensuse tumbleweed 6.19.12,
+                                         all -> `forward_markers_num_syms`
+forward_self_relative        7.0         measured: ubuntu 7.0.0-30 ->
+                                         `forward_self_relative_link_text`; cited
+                                         below
+===========================  ==========  ============================================
+
+The 7.0 edge is the only one pinned to a patch rather than inferred from a
+corpus gap. Ard Biesheuvel, "kallsyms: Get rid of kallsyms relative base"
+(posted 2026-01-16, Reviewed-by Kees Cook, applied to kbuild-next as patch 2/2
+of "Simplify kallsyms offset table generation"), makes `kallsyms_sym_address`
+return `offset_to_ptr(kallsyms_offsets + idx)` and has `scripts/kallsyms.c` emit
+`.long _text - . + (%d)`, so the stored value is `sym_addr - &offsets[i]`. It
+deletes `kallsyms_relative_base` from `kallsyms_internal.h`, `vmcore_info.c` and
+the generation scripts, and removes `record_relative_base()`. Corpus evidence
+brackets it from below: 6.19.12 is still base-relative, and nothing in the
+corpus sits between 6.19.12 and 7.0.0.
+
+Two consequences of that patch are worth stating because neither is visible
+from the 7.0 x86_64 image:
+
+* `CONFIG_KALLSYMS_BASE_RELATIVE` no longer exists, so "base-relative" is not a
+  config a modern kernel can turn off -- it is simply the shape 6.4 through 6.19
+  used.
+* For `!CONFIG_64BIT && !CONFIG_RELOCATABLE` the same patch keeps a bare
+  absolute u32 in an array still *named* `kallsyms_offsets`. That is a sixth
+  shape and **nothing here reads it**: the element encoding matches the pre-4.6
+  32-bit container, but the position does not -- `_read_address_table` looks
+  backward, at `num_syms_offset - abs32_table_size`, while 7.0 keeps the array
+  forward. See roadmap R160; there is no such image in the corpus.
 """
 
 from __future__ import annotations
@@ -29,7 +81,7 @@ import re as _re
 import struct
 from itertools import pairwise
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
@@ -44,7 +96,8 @@ from pakunoda.core.constants import (
     MAX_BTF_HINTS,
     VOL3_REQUIRED_SYMBOLS,
 )
-from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.deshift import CONTAINER_UNKNOWN, KALLSYMS_CONTAINER_KEY
+from pakunoda.core.memory_dump import MemoryDump, read_pointer_bits
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.symbol_invariants import is_plausible_relative_base
 from pakunoda.errors import OutOfBoundsError
@@ -86,6 +139,53 @@ _ADDRESSES_SYMBOL = "kallsyms_addresses"
 #: a KASLR shift be measured, and reporting one for the other is a lie.
 BaseFrame = Literal["runtime", "link"]
 
+#: Which physical shape the symbol-address array had -- how many words it
+#: stored, how wide they were, whether a `kallsyms_relative_base` word existed
+#: at all, and which side of `kallsyms_num_syms` the array sat on.
+#:
+#: This is *orthogonal* to `ResolvedBase.strategy`, and the two must not be
+#: derived from each other. The strategy says how a *base* was obtained; the
+#: container says what *shape* the array had. The clearest case is
+#: `forward_inferred_kimage_vaddr`: that strategy invents a base for a container
+#: that unambiguously HAS a `kallsyms_relative_base` word -- one holding the
+#: linker's literal zero -- so its container is `forward_base_relative` even
+#: though nothing was read out of that word. A strategy-to-container lookup
+#: would have to encode that exception, and would encode it in a table nobody
+#: remembers to update when a seventh strategy arrives. Every reader therefore
+#: states its own container explicitly at construction.
+#:
+#: Spelled as a `Literal` plus named constants rather than an `Enum`, for the
+#: reason written down at `core/deshift.py:52-60`: these strings are published
+#: verbatim into `ScanResult.metadata` and JSON-serialised, so an enum would
+#: only have to be unwrapped again at every boundary, while a bare string
+#: literal typo fails open -- an `== "forward_base_relatve"` test is simply
+#: never true and the caller silently reads the wrong shape.
+ContainerShape = Literal[
+    "forward_base_relative",    # 6.4+: offsets after token_index, base after them
+    "forward_self_relative",    # 7.0:  offsets after token_index, no base at all
+    "backward_base_relative",   # 4.6+: offsets before num_syms, base before it
+    "backward_absolute_u64",    # pre-4.6, 64-bit: whole VAs, no base
+    "backward_absolute_u32",    # 32-bit: whole VAs, no base
+]
+
+CONTAINER_FORWARD_BASE_RELATIVE: ContainerShape = "forward_base_relative"
+CONTAINER_FORWARD_SELF_RELATIVE: ContainerShape = "forward_self_relative"
+CONTAINER_BACKWARD_BASE_RELATIVE: ContainerShape = "backward_base_relative"
+CONTAINER_BACKWARD_ABSOLUTE_U64: ContainerShape = "backward_absolute_u64"
+CONTAINER_BACKWARD_ABSOLUTE_U32: ContainerShape = "backward_absolute_u32"
+
+# `CONTAINER_UNKNOWN` -- the *absence* of a container, deliberately not a sixth
+# `ContainerShape` member -- and `KALLSYMS_CONTAINER_KEY`, the
+# `ScanResult.metadata` key holding one of the shapes above, are imported at the
+# top of this module from `core.deshift` rather than defined here beside
+# `ContainerShape`.
+#
+# They moved there when the de-shift started carrying the container through into
+# the run's own metadata, because `core` imports only `core`, `arch` and
+# `errors` -- never `scanners` -- so the producer cannot be the home of a name
+# `core.deshift` needs. Still one spelling shared by producer and consumers,
+# like `ANCHOR_PHYS_KEY`; only the direction of the import is reversed.
+
 
 @dataclass(frozen=True)
 class ResolvedBase:
@@ -123,6 +223,21 @@ class ResolvedBase:
     #: the structural counterpart of `value` on a base-relative table, but a
     #: property of the array rather than a word the kernel stored.
     offsets_va: int | None = None
+    #: Which physical shape the array this base belongs to had. Undefaulted, so
+    #: a newly written reader cannot ship without answering the question --
+    #: there is no shape that is right often enough to be a default, and a
+    #: wrong default would be published as fact. Keyword-only, so it can be
+    #: undefaulted while sitting after the defaulted fields above, which keeps
+    #: every existing three-positional `ResolvedBase(value, strategy, frame)`
+    #: construction and every test compiling unchanged.
+    container: ContainerShape = field(kw_only=True)
+
+
+#: What every address-table reader returns: the decoded address array together
+#: with the `ResolvedBase` it was read against. The five reader signatures below
+#: spelled this tuple out one by one, and so did three test modules, which is
+#: nine copies of one shape.
+AddressTableReading = tuple[list[int], ResolvedBase]
 
 
 @dataclass(frozen=True)
@@ -186,6 +301,95 @@ class TableAnchors:
             located[self.address_table[0]] = self.address_table[1]
         located["kallsyms_relative_base"] = self.relative_base
         return {name: phys for name, phys in located.items() if phys is not None}
+
+
+#: What the dispatcher concluded about the container that follows
+#: `kallsyms_token_index`, before either reader has been asked to read it.
+#:
+#: Deliberately NOT a `ContainerShape`, and not derivable from one: two of the
+#: three members name a container, and the third names the *absence of a
+#: decision*. That third state is not a gap waiting to be closed -- it is the
+#: state `forward_scan_fallback` and `forward_inferred_kimage_vaddr` exist to
+#: serve. Strategy 3 looks for a base somewhere other than the slot the
+#: classifier reads, and strategy 4 fires precisely when that slot holds the
+#: linker's literal zero, which `_is_acceptable_base` rejects. A two-way
+#: verdict would make both unreachable, so `undecided` is what keeps the
+#: dispatch honest about recognising only two containers by sight.
+#:
+#: Spelled as a `Literal` plus named constants rather than an `Enum`, for the
+#: reason given at `BaseFrame` and `ContainerShape` above.
+ForwardVerdict = Literal["base_relative", "self_relative", "undecided"]
+
+FORWARD_BASE_RELATIVE: ForwardVerdict = "base_relative"
+FORWARD_SELF_RELATIVE: ForwardVerdict = "self_relative"
+FORWARD_UNDECIDED: ForwardVerdict = "undecided"
+
+
+@dataclass(frozen=True)
+class ForwardTableContext:
+    """Everything either forward-container reader needs, in one object.
+
+    The two readers took different arguments -- one wanted
+    `markers_estimated_num_syms`, the other `all_decoded` and `anchors_phys`
+    -- and that is the stated reason this refactor was deferred once: the
+    dispatcher could only *try* them in an order, because it had nothing it
+    could hand to both. Each reader ignores the fields the other needs, and
+    that is the point. A common argument is what lets the dispatcher choose
+    between them on evidence rather than discover the answer by watching the
+    first one decline.
+
+    The last three fields are the classifier's findings rather than the
+    caller's inputs. `verdict` says which container was recognised, or that
+    none was. `self_relative_offsets` carries the decode a `self_relative`
+    verdict already paid for, so the array is read once rather than twice.
+    `base_word` is the evidence behind the verdict; its own note below says
+    why no reader consumes it.
+    """
+
+    dump: MemoryDump
+    offsets_phys: int
+    num_syms: int
+    arch: ArchDefinition
+    markers_estimated_num_syms: int
+    all_decoded: Sequence[tuple[str, str]]
+    anchors_phys: Mapping[str, int]
+    verdict: ForwardVerdict
+    #: The word at ``align(num_syms * 4, pointer_size)`` -- where the 6.4
+    #: layout keeps `kallsyms_relative_base` -- or None when it could not be
+    #: read. This is the classifier's *evidence*, kept so a verdict can be
+    #: audited, and it is an input to neither reader: the dispatcher branches
+    #: on `verdict`, `_read_self_relative_address_table` wants
+    #: `self_relative_offsets`, and `_read_forward_address_table`'s strategy 2
+    #: re-reads the same word out of its own 8 MiB-capped buffer on purpose,
+    #: because that buffer -- not the whole dump -- is the bound that strategy
+    #: must decline against. Wiring this field in there would silently widen
+    #: it. Observability for tests, not a channel between the two.
+    base_word: int | None
+    self_relative_offsets: list[int] | None
+
+
+@dataclass(frozen=True)
+class _BackwardWindow:
+    """The pre-`num_syms` bytes a caller already holds, when it holds them.
+
+    The backward-scan path arrives at each candidate with `backward_data`
+    already mapped -- that buffer is how it found the candidate in the first
+    place -- and the fast direct-`num_syms` path arrives with nothing behind
+    `num_syms_phys` at all. That is the *only* difference between the two
+    fallback rungs, so it is the only thing
+    `_read_address_table_for_candidate` takes as a parameter; everything else
+    the two rungs did, they did identically.
+
+    Handing the scan path's buffer over rather than letting the helper re-read
+    the same bytes is deliberate: it keeps that path's I/O byte-for-byte what
+    it is today, and it keeps the reason the scan path never needed the fast
+    path's `except (OutOfBoundsError, OSError, struct.error)` wrapper -- a
+    buffer already in memory cannot raise any of them.
+    """
+
+    data: bytes
+    num_syms_offset: int
+    data_phys: int
 
 
 @dataclass(frozen=True)
@@ -1131,6 +1335,13 @@ class KallsymsScanner(Scanner):
                 "kallsyms_offsets_va": base.offsets_va if base is not None else None,
                 "base_strategy": base.strategy if base is not None else "unknown",
                 "base_frame": base.frame if base is not None else "unknown",
+                # What *shape* the address array had, as distinct from how its
+                # base was obtained. See `ContainerShape`: the two are
+                # orthogonal, so both are published rather than one being
+                # re-derived from the other downstream.
+                KALLSYMS_CONTAINER_KEY: (
+                    base.container if base is not None else CONTAINER_UNKNOWN
+                ),
                 # The release the candidate gate actually saw. The pipeline can
                 # re-select the banner after this scan, so the version reported
                 # at the end is not necessarily the one that chose the base.
@@ -2188,33 +2399,21 @@ class KallsymsScanner(Scanner):
                 )
                 all_decoded = decoded + remaining
 
-                # Try whichever array follows token_index (kernel 6.4+)
-                reading = self._read_address_table_after_index(
+                # Whichever array follows token_index (kernel 6.4+), then the
+                # pre-6.2 backward table. `backward=None`: this path holds no
+                # buffer covering the bytes below `num_syms_phys`.
+                reading = self._read_address_table_for_candidate(
                     dump,
                     token_index_phys=token_index_phys,
-                    num_syms=num_syms, arch=arch,
-                    markers_estimated_num_syms=markers_estimated_num_syms,
-                    all_decoded=all_decoded,
+                    num_syms=num_syms,
                     num_syms_phys=num_syms_phys,
                     names_phys=num_syms_phys + names_start,
                     token_table_phys=token_table_phys,
+                    markers_estimated_num_syms=markers_estimated_num_syms,
+                    all_decoded=all_decoded,
+                    arch=arch,
+                    backward=None,
                 )
-
-                # Fallback: backward address table
-                if reading is None:
-                    addr_size = num_syms * 4 + 64
-                    try:
-                        addr_start = max(0, num_syms_phys - addr_size)
-                        addr_data = dump.read(addr_start, addr_size)
-                        reading = self._read_address_table(
-                            addr_data, len(addr_data), num_syms, arch,
-                            data_phys=addr_start,
-                        )
-                    # Walking backward from num_syms_phys can leave the range
-                    # that holds the table; that just means no backward table
-                    # here, so fall through with reading still None.
-                    except (OutOfBoundsError, OSError, struct.error):
-                        pass
 
                 if reading is not None:
                     addresses, resolved_base = reading
@@ -2381,24 +2580,25 @@ class KallsymsScanner(Scanner):
                         )
                         continue
 
-                    # Try new layout first (kernel 6.4+)
-                    reading = self._read_address_table_after_index(
+                    # New layout first (kernel 6.4+), then the old one with
+                    # addresses BEFORE num_syms -- read out of the buffer this
+                    # path already holds.
+                    reading = self._read_address_table_for_candidate(
                         dump,
                         token_index_phys=token_index_phys,
-                        num_syms=num_syms, arch=arch,
-                        markers_estimated_num_syms=markers_estimated_num_syms,
-                        all_decoded=all_decoded,
+                        num_syms=num_syms,
                         num_syms_phys=backward_phys + try_offset,
                         names_phys=backward_phys + names_start,
                         token_table_phys=token_table_phys,
-                    )
-
-                    # Fall back to old layout: addresses BEFORE num_syms
-                    if reading is None:
-                        reading = self._read_address_table(
-                            backward_data, try_offset, num_syms, arch,
+                        markers_estimated_num_syms=markers_estimated_num_syms,
+                        all_decoded=all_decoded,
+                        arch=arch,
+                        backward=_BackwardWindow(
+                            data=backward_data,
+                            num_syms_offset=try_offset,
                             data_phys=backward_phys,
-                        )
+                        ),
+                    )
 
                     if reading is None:
                         logger.debug(
@@ -2491,6 +2691,68 @@ class KallsymsScanner(Scanner):
         cache[cache_key] = None
         return None
 
+    def _read_address_table_for_candidate(
+        self,
+        dump: MemoryDump,
+        *,
+        token_index_phys: int,
+        num_syms: int,
+        num_syms_phys: int,
+        names_phys: int,
+        token_table_phys: int,
+        markers_estimated_num_syms: int,
+        all_decoded: Sequence[tuple[str, str]],
+        arch: ArchDefinition,
+        backward: _BackwardWindow | None,
+    ) -> AddressTableReading | None:
+        """Resolve one candidate's addresses: forward container, then backward.
+
+        Both decode paths asked this same two-part question -- whichever array
+        follows `kallsyms_token_index` (6.4+ and 7.0 containers), and failing
+        that the pre-6.2 table that sits *before* `kallsyms_num_syms` -- and
+        both spelled it out rung by rung. `backward` is what separated them;
+        see `_BackwardWindow`.
+
+        Returns None when neither container yields a table, which both callers
+        read as "this candidate is not it".
+        """
+        reading = self._read_address_table_after_index(
+            dump,
+            token_index_phys=token_index_phys,
+            num_syms=num_syms, arch=arch,
+            markers_estimated_num_syms=markers_estimated_num_syms,
+            all_decoded=all_decoded,
+            num_syms_phys=num_syms_phys,
+            names_phys=names_phys,
+            token_table_phys=token_table_phys,
+        )
+        if reading is not None:
+            return reading
+
+        if backward is not None:
+            return self._read_address_table(
+                backward.data, backward.num_syms_offset, num_syms, arch,
+                data_phys=backward.data_phys,
+            )
+
+        # No buffer behind `num_syms_phys`, so read one. `num_syms_offset` is
+        # `len(addr_data)` and not `addr_size`: the `max(0, ...)` clamp can
+        # start the read later than asked near the front of a dump, and then
+        # the buffer is shorter than the window requested.
+        addr_size = num_syms * 4 + 64
+        try:
+            addr_start = max(0, num_syms_phys - addr_size)
+            addr_data = dump.read(addr_start, addr_size)
+            return self._read_address_table(
+                addr_data, len(addr_data), num_syms, arch,
+                data_phys=addr_start,
+            )
+        # Walking backward from num_syms_phys can leave the range
+        # that holds the table; that just means no backward table
+        # here, so fall through with reading still None.
+        except (OutOfBoundsError, OSError, struct.error):
+            return None
+
     def _read_address_table(
         self,
         data: bytes,
@@ -2499,7 +2761,7 @@ class KallsymsScanner(Scanner):
         arch: ArchDefinition,
         *,
         data_phys: int,
-    ) -> tuple[list[int], ResolvedBase] | None:
+    ) -> AddressTableReading | None:
         """Read the address table located before num_syms.
 
         Auto-detects the address format by sampling values:
@@ -2577,6 +2839,7 @@ class KallsymsScanner(Scanner):
                             table_phys=data_phys + rel_table_start,
                             relative_base_phys=data_phys + rb_offset,
                             table_symbol=_OFFSETS_SYMBOL,
+                            container=CONTAINER_BACKWARD_BASE_RELATIVE,
                         )
 
             if self._is_acceptable_base(candidate_rb, arch):
@@ -2595,6 +2858,7 @@ class KallsymsScanner(Scanner):
                             table_phys=data_phys + rel_table_start,
                             relative_base_phys=data_phys + rb_offset,
                             table_symbol=_OFFSETS_SYMBOL,
+                            container=CONTAINER_BACKWARD_BASE_RELATIVE,
                         )
 
         # Both absolute strategies below sample the same middle window of
@@ -2637,6 +2901,7 @@ class KallsymsScanner(Scanner):
                             None, "backward_absolute_u64", "runtime",
                             table_phys=data_phys + abs64_table_start,
                             table_symbol=_ADDRESSES_SYMBOL,
+                            container=CONTAINER_BACKWARD_ABSOLUTE_U64,
                         ),
                     )
 
@@ -2665,6 +2930,7 @@ class KallsymsScanner(Scanner):
                         None, "backward_absolute_u32", "runtime",
                         table_phys=data_phys + abs32_table_start,
                         table_symbol=_ADDRESSES_SYMBOL,
+                        container=CONTAINER_BACKWARD_ABSOLUTE_U32,
                     ),
                 )
 
@@ -2682,29 +2948,62 @@ class KallsymsScanner(Scanner):
         num_syms_phys: int,
         names_phys: int,
         token_table_phys: int,
-    ) -> tuple[list[int], ResolvedBase] | None:
+    ) -> AddressTableReading | None:
         """Read whichever address array follows `kallsyms_token_index`.
 
-        Two containers put one there, and they are tried in the order that
-        keeps the older one's behaviour untouched: the base-relative array the
-        kernel gained in 6.4, which stores a `kallsyms_relative_base` after the
-        offsets, and then the self-relative array of 7.0, which stores no base
-        at all. The second reader is reached only once the first has declined,
-        so no kernel that decodes today can start decoding differently.
+        Two containers put one there: the base-relative array the kernel
+        gained in 6.4, which stores a `kallsyms_relative_base` after the
+        offsets, and the self-relative array of 7.0, which stores no base at
+        all. `_classify_forward_container` says which one this is, and the
+        reader is chosen on that verdict rather than found by trying one and
+        watching it decline. A third container would then become a branch on a
+        verdict instead of a fourth ``if reading is None`` rung.
+
+        Two consequences, both deliberate. (a) A `base_relative` verdict never
+        consults the self-relative reader. That is provably a no-op rather than
+        a shortcut: the first gate inside `_self_relative_offsets` reads the
+        same word at the same offset and declines on exactly the words this
+        verdict accepts, so the call could only ever have returned None. (b) A
+        `self_relative` verdict whose reader then declines still falls through
+        to the full forward reader. So the *set* of readers consulted is
+        unchanged and no strategy became unreachable -- only precedence
+        changed.
+
+        That precedence change is the one behaviour delta: on a `self_relative`
+        verdict the self-relative reader now runs before the forward reader's
+        strategies 3 and 4. Measured evidence that this is safe:
+
+        Strategies 1 and 2 are not in the collision set at all. Strategy 2's
+        test *is* the classifier's test -- the same word, the same offset, the
+        same `_is_acceptable_base` -- so a container that reaches the
+        self-relative reader is one strategy 2 had already refused. Strategy 1
+        sweeps `candidate_n` down 256 from the markers estimate, but the
+        cross-validation at the end of that reader rejects any
+        ``|candidate_n - num_syms| > 1`` whenever ``num_syms > 0``, and both
+        production callers pass ``num_syms > 0``.
+
+        Strategy 4 is provably excluded on a genuine self-relative container.
+        Its gate needs the mid-array raw `offsets` sample strictly increasing
+        *and* every entry in ``[0, _MAX_RELATIVE_OFFSET)``, but on the
+        self-relative layout `kallsyms_offsets` sits high in `.rodata`, so the
+        middle symbol's offset is negative: the measured 7.0 container spans
+        -30,616,384 to +35,674,383.
+
+        Strategy 3 is the one that could in principle have fired first, and
+        over the whole corpus this session neither it nor strategy 4 is used by
+        a single dump. The six report `backward_stored_relative_base` (Ubuntu
+        5.15), `forward_markers_num_syms` (Ubuntu 6.8 ARM64, Arch 6.19.11,
+        Tumbleweed 6.19.12), `backward_absolute_u64` (CentOS 3.10) and
+        `forward_self_relative_link_text` (Ubuntu 7.0). The precedence change
+        therefore cannot reach any of them.
         """
         if token_index_phys <= 0:
             return None
         offsets_phys = token_index_phys + KALLSYMS_TOKEN_INDEX_SIZE
-        reading = self._read_forward_address_table(
-            dump, offsets_phys, num_syms, arch,
-            markers_estimated_num_syms=markers_estimated_num_syms,
-        )
-        if reading is not None:
-            return reading
         # The offsets this decode has already measured, named the way kallsyms
         # names them -- free, because locating them is what got the decode this
         # far. `TableAnchors` owns that name-to-offset mapping and is the same
-        # object `_assemble_anchors` publishes, so the cross-check below and
+        # object `_assemble_anchors` publishes, so the cross-check it feeds and
         # the published metadata cannot drift apart. `kallsyms_markers` is left
         # out deliberately: confirming its offset costs a second read
         # (`_validated_markers_phys`) and these four already over-determine the
@@ -2715,18 +3014,102 @@ class KallsymsScanner(Scanner):
             token_table=token_table_phys,
             token_index=token_index_phys,
         ).as_symbol_offsets()
-        return self._read_self_relative_address_table(
-            dump, offsets_phys, num_syms, all_decoded, arch, anchors_phys,
+        ctx = self._classify_forward_container(
+            ForwardTableContext(
+                dump=dump,
+                offsets_phys=offsets_phys,
+                num_syms=num_syms,
+                arch=arch,
+                markers_estimated_num_syms=markers_estimated_num_syms,
+                all_decoded=all_decoded,
+                anchors_phys=anchors_phys,
+                verdict=FORWARD_UNDECIDED,
+                base_word=None,
+                self_relative_offsets=None,
+            )
+        )
+        if ctx.verdict == FORWARD_SELF_RELATIVE:
+            reading = self._read_self_relative_address_table(ctx)
+            if reading is not None:
+                return reading
+        return self._read_forward_address_table(ctx)
+
+    def _classify_forward_container(
+        self, ctx: ForwardTableContext
+    ) -> ForwardTableContext:
+        """Say which container follows `kallsyms_token_index`, or decline to.
+
+        Three rungs, cheapest first.
+
+        One read of the word at ``align(num_syms * 4, pointer_size)`` -- where
+        the 6.4 layout keeps `kallsyms_relative_base` -- tells the two forward
+        containers apart, and an acceptable base there is `base_relative`. An
+        unreadable word is simply no evidence, not a rejection.
+
+        That one read is not a complete dispatch, which is why the third rung
+        exists. The word being unacceptable does not make the container
+        self-relative: `forward_scan_fallback` looks for a base somewhere other
+        than that slot, and `forward_inferred_kimage_vaddr` fires precisely
+        when the slot holds the linker's literal zero, which
+        `_is_acceptable_base` rejects. A verdict of `self_relative` therefore
+        has to be *earned*, by `_self_relative_offsets` returning an array.
+
+        That is what makes the verdict evidence-backed rather than a default.
+        `_self_relative_offsets` applies `num_syms >= _MIN_KERNEL_NUM_SYMBOLS`,
+        a full read of the array and the `kallsyms_seqs_of_names` that follows
+        it, its own base-absence gate, `_seqs_entries_in_range`, a
+        non-decreasing `rel`, an image-sized span, and finally an exhaustive
+        `_seqs_is_a_permutation` -- a bijection over every entry. The verdict
+        rests on that bijection, not on the absence of one word. When it
+        declines, the verdict is `undecided` and the forward reader gets the
+        container with all four of its strategies intact.
+
+        Takes the input-only context the dispatcher already holds and returns
+        it with the three finding fields filled in, so neither the seven
+        inputs nor the ten-field construction is spelled out twice.
+        """
+        dump = ctx.dump
+        offsets_phys = ctx.offsets_phys
+        num_syms = ctx.num_syms
+        arch = ctx.arch
+
+        rb_offset = _align_up(num_syms * 4, arch.pointer_size)
+        base_word: int | None
+        try:
+            # Unmasked, which is what `_is_acceptable_base` needs: it compares
+            # against a computed floor, and `mask_pointer` would re-assert the
+            # kernel sign extension over a stored zero -- the linker's literal
+            # zero that strategy 4 exists for -- making it look like a VA.
+            base_word = read_pointer_bits(dump, arch, offsets_phys + rb_offset)
+        except (OutOfBoundsError, OSError, struct.error):
+            base_word = None
+
+        verdict: ForwardVerdict
+        self_relative_offsets: list[int] | None = None
+        if base_word is not None and self._is_acceptable_base(base_word, arch):
+            verdict = FORWARD_BASE_RELATIVE
+        else:
+            # Same word, same offset, same test as the gate inside
+            # `_self_relative_offsets`; see the cross-reference there for why
+            # the duplicate is kept rather than hoisted.
+            self_relative_offsets = self._self_relative_offsets(
+                dump, offsets_phys, num_syms, arch
+            )
+            verdict = (
+                FORWARD_UNDECIDED if self_relative_offsets is None
+                else FORWARD_SELF_RELATIVE
+            )
+
+        return replace(
+            ctx,
+            verdict=verdict,
+            base_word=base_word,
+            self_relative_offsets=self_relative_offsets,
         )
 
     def _read_forward_address_table(
-        self,
-        dump: MemoryDump,
-        offsets_phys: int,
-        num_syms: int,
-        arch: ArchDefinition,
-        markers_estimated_num_syms: int = 0,
-    ) -> tuple[list[int], ResolvedBase] | None:
+        self, ctx: ForwardTableContext
+    ) -> AddressTableReading | None:
         """Read the address table located AFTER token_index (kernel 6.4+).
 
         Layout after token_index:
@@ -2747,7 +3130,19 @@ class KallsymsScanner(Scanner):
         would let a table that is subsequently rejected ship a claim that its
         base was measured at runtime when it was inferred from a link-time
         constant. That is precisely the misreport the frame exists to prevent.
+
+        Takes a `ForwardTableContext` rather than the four arguments it used
+        to, so that one object can be handed to either reader; the fields this
+        one never touches are the other reader's.
         """
+        # Unpacked into locals once, so the four strategies below read exactly
+        # as they did before the context object existed.
+        dump = ctx.dump
+        offsets_phys = ctx.offsets_phys
+        num_syms = ctx.num_syms
+        arch = ctx.arch
+        markers_estimated_num_syms = ctx.markers_estimated_num_syms
+
         endian = arch.endianness.value
         pointer_size = arch.pointer_size
         kernel_va_min = _kernel_va_min(arch)
@@ -2807,6 +3202,8 @@ class KallsymsScanner(Scanner):
                     break
 
         # --- Strategy 2: Direct lookup using backward-walk num_syms ---
+        # Reads the same word `ForwardTableContext.base_word` holds, out of
+        # `data` rather than the dump, and deliberately so; see that field.
         if relative_base is None and num_syms > 0:
             rb_offset = num_syms * 4
             rb_offset = _align_up(rb_offset, pointer_size)
@@ -2961,17 +3358,12 @@ class KallsymsScanner(Scanner):
                 else offsets_phys + relative_base_offset
             ),
             table_symbol=_OFFSETS_SYMBOL,
+            container=CONTAINER_FORWARD_BASE_RELATIVE,
         )
 
     def _read_self_relative_address_table(
-        self,
-        dump: MemoryDump,
-        offsets_phys: int,
-        num_syms: int,
-        all_decoded: Sequence[tuple[str, str]],
-        arch: ArchDefinition,
-        anchors_phys: Mapping[str, int],
-    ) -> tuple[list[int], ResolvedBase] | None:
+        self, ctx: ForwardTableContext
+    ) -> AddressTableReading | None:
         """Read the self-relative `kallsyms_offsets` array Linux 7.0 introduced.
 
         The array stores each entry as the distance from *its own slot* to the
@@ -2994,11 +3386,27 @@ class KallsymsScanner(Scanner):
         un-relocated-copy case; here it is the normal case. Recovering the slide
         on such a kernel needs vmcoreinfo `KERNELOFFSET` or a page-table walk.
 
-        *anchors_phys* maps kallsyms symbol name to the physical offset this
-        decode already measured for it, which buys a free consistency gate; see
-        `_self_relative_phys_agrees`.
+        `ctx.anchors_phys` maps kallsyms symbol name to the physical offset
+        this decode already measured for it, which buys a free consistency
+        gate; see `_self_relative_phys_agrees`.
         """
-        rel = self._self_relative_offsets(dump, offsets_phys, num_syms, arch)
+        # Unpacked into locals once, as in `_read_forward_address_table`.
+        dump = ctx.dump
+        offsets_phys = ctx.offsets_phys
+        num_syms = ctx.num_syms
+        arch = ctx.arch
+        all_decoded = ctx.all_decoded
+        anchors_phys = ctx.anchors_phys
+
+        # `_classify_forward_container` already decoded this array to reach
+        # the `self_relative` verdict and carries it here, so production reads
+        # it once. The fallback below is never taken under the dispatcher; it
+        # is kept so this reader stays independently callable and
+        # independently correct, which is what lets a test drive it with a
+        # context nobody classified.
+        rel = ctx.self_relative_offsets
+        if rel is None:
+            rel = self._self_relative_offsets(dump, offsets_phys, num_syms, arch)
         if rel is None:
             return None
 
@@ -3031,6 +3439,7 @@ class KallsymsScanner(Scanner):
             relative_base_phys=None,
             table_symbol=_OFFSETS_SYMBOL,
             offsets_va=offsets_va,
+            container=CONTAINER_FORWARD_SELF_RELATIVE,
         )
 
     def _self_relative_offsets(
@@ -3064,6 +3473,15 @@ class KallsymsScanner(Scanner):
         # its *absence* is what makes the two layouts provably disjoint rather
         # than merely tried in an order: if an acceptable base sits where the
         # base-relative layout keeps one, that layout's reader owns this table.
+        #
+        # `_classify_forward_container` reads the same word at the same offset
+        # and applies the same test, so under the dispatcher this gate is never
+        # the one that decides. It is kept anyway, and nothing is deleted: it
+        # is what makes this method independently callable and independently
+        # correct, which several tests rely on, and it is the reason a
+        # `base_relative` verdict may skip the self-relative reader outright --
+        # that reader could only ever have declined here. A test asserts the
+        # two never disagree, so the duplicate cannot drift silently.
         rb_offset = _align_up(table_bytes, pointer_size)
         if rb_offset + pointer_size <= len(data):
             rb_fmt = f"{endian}Q" if pointer_size == 8 else f"{endian}I"

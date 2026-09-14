@@ -17,6 +17,8 @@ symbol -- immediately after it where the older layout keeps its base word.
 from __future__ import annotations
 
 import struct
+from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -26,14 +28,24 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import MAX_BTF_HINTS
 from pakunoda.core.memory_dump import MemoryDump
-from pakunoda.scanners.kallsyms_scanner import KallsymsScanner, MarkersReading
+from pakunoda.scanners.kallsyms_scanner import (
+    CONTAINER_FORWARD_SELF_RELATIVE,
+    FORWARD_BASE_RELATIVE,
+    FORWARD_SELF_RELATIVE,
+    FORWARD_UNDECIDED,
+    ForwardTableContext,
+    KallsymsScanner,
+    MarkersReading,
+)
 from tests.fixtures.generate_fixtures import (
     SYNTHETIC_LINK_TEXT_BASE,
     KallsymsContainer,
     synthetic_kallsyms_container,
+    write_kallsyms_container_dump,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
     from pakunoda.arch.base import ArchDefinition
@@ -47,40 +59,6 @@ KERNEL_VERSION = "7.0.0-30-generic"
 NUM_SYMS = 13_000
 
 
-#: Filler for the bytes before the container. Deliberately not zero: a zero run
-#: reads as a flat, non-descending array of offsets, and the *backward* address
-#: reader will happily adopt it as `kallsyms_addresses` -- so a zero-padded
-#: fixture lets a table the readers under test correctly refused come back
-#: through a third path and makes every rejection test pass vacuously. This
-#: pattern is constant (so not ascending), negative as an ``i32``, and below
-#: every kernel VA floor as a pointer.
-_PREFIX_FILLER = b"\xde\xad\xbe\xef"
-
-
-#: Filler after the container. `_read_forward_address_table` reads
-#: ``4 * num_syms`` bytes plus a margin, sized from the *markers* estimate --
-#: which rounds up to the next whole block -- so it asks for more bytes than
-#: the container holds. `MemoryDump.read` refuses a short read rather than
-#: truncating it, so a file ending at the container makes the reader decline
-#: for a reason that has nothing to do with the layout under test. Real dumps
-#: do not end at kallsyms either.
-_TRAILER_BYTES = 64 * 1024
-
-
-def _write(tmp_path: Path, container: KallsymsContainer) -> Path:
-    """Place *container* at its own `num_syms_phys`, between non-zero filler."""
-    def _filler(size: int) -> bytes:
-        repeats = size // len(_PREFIX_FILLER) + 1
-        return (_PREFIX_FILLER * repeats)[:size]
-
-    body = bytearray(_filler(container.num_syms_phys))
-    body += container.data
-    body += _filler(_TRAILER_BYTES)
-    path = tmp_path / "container.raw"
-    path.write_bytes(bytes(body))
-    return path
-
-
 def _decode(
     tmp_path: Path,
     container: KallsymsContainer,
@@ -89,7 +67,7 @@ def _decode(
     kernel_version: str = KERNEL_VERSION,
 ) -> object:
     """Drive `_try_decode_symbols` over *container* and return what it decided."""
-    path = _write(tmp_path, container)
+    path = write_kallsyms_container_dump(tmp_path, container)
     with MemoryDump(path) as dump:
         scanner = KallsymsScanner(kernel_version=kernel_version)
         return scanner._try_decode_symbols(
@@ -100,6 +78,60 @@ def _decode(
             PakunodaConfig(),
             token_index_phys=container.token_index_phys,
         )
+
+
+@contextmanager
+def _classified(
+    tmp_path: Path,
+    container: KallsymsContainer,
+    *,
+    num_syms: int = NUM_SYMS,
+    arch: ArchDefinition | None = None,
+    kernel_version: str = KERNEL_VERSION,
+) -> Iterator[tuple[KallsymsScanner, ForwardTableContext]]:
+    """Classify *container*'s forward array exactly as the dispatcher does.
+
+    Yields the scanner alongside the context so a test can go on to drive a
+    reader with it; the dump has to stay open for that, which is what makes
+    this a context manager rather than a plain call.
+    """
+    path = write_kallsyms_container_dump(tmp_path, container)
+    with MemoryDump(path) as dump:
+        scanner = KallsymsScanner(kernel_version=kernel_version)
+        yield scanner, scanner._classify_forward_container(
+            ForwardTableContext(
+                dump=dump,
+                offsets_phys=container.offsets_phys,
+                num_syms=num_syms,
+                arch=arch or X86_64Arch(),
+                markers_estimated_num_syms=0,
+                all_decoded=(),
+                anchors_phys={},
+                verdict=FORWARD_UNDECIDED,
+                base_word=None,
+                self_relative_offsets=None,
+            )
+        )
+
+
+def _patched(container: KallsymsContainer, at: int, payload: bytes) -> KallsymsContainer:
+    """*container* with *payload* written into `data` at offset *at*.
+
+    The blob grows if the payload runs past its end, which is how a word can
+    be planted just *after* `kallsyms_relative_base` without the builder
+    learning a parameter for it.
+    """
+    body = bytearray(container.data)
+    if at + len(payload) > len(body):
+        body += bytes(at + len(payload) - len(body))
+    body[at : at + len(payload)] = payload
+    return replace(container, data=bytes(body))
+
+
+def _base_word_at(container: KallsymsContainer) -> int:
+    """Offset into `data` of the `kallsyms_relative_base` word."""
+    assert container.relative_base_phys is not None
+    return container.relative_base_phys - container.num_syms_phys
 
 
 class TestSelfRelativeContainerDecodes:
@@ -138,6 +170,8 @@ class TestSelfRelativeContainerDecodes:
         assert base.table_symbol == "kallsyms_offsets"
         assert base.table_phys == container.offsets_phys
         assert base.strategy.startswith("forward_self_relative_link_")
+        # The shape the array had, published beside the strategy that read it.
+        assert base.container == CONTAINER_FORWARD_SELF_RELATIVE
 
     def test_the_offsets_array_virtual_address_is_recovered(
         self, tmp_path: Path
@@ -187,7 +221,7 @@ class TestTheTwoContainersAreDisjoint:
         assert decoded.base.value == SYNTHETIC_LINK_TEXT_BASE
         assert decoded.base.relative_base_phys == container.relative_base_phys
 
-    def test_the_self_relative_reader_declines_a_base_relative_container(
+    def test_the_classifier_refuses_to_call_a_base_relative_container_self_relative(
         self, tmp_path: Path
     ) -> None:
         """The base word's *presence* is the rejection, not a failed decode.
@@ -195,21 +229,18 @@ class TestTheTwoContainersAreDisjoint:
         Without this the two layouts would merely be tried in an order, and a
         base-relative table whose forward reader happened to fail would be
         re-read as self-relative and silently mis-framed.
+
+        The assertion has moved to where the decision is now made: the verdict,
+        rather than the reader\'s return value. It is the same rejection --
+        `_classify_forward_container` reads the same word and applies the same
+        `_is_acceptable_base` -- stated one step earlier.
         """
         container = synthetic_kallsyms_container(
             num_syms=NUM_SYMS, self_relative=False
         )
-        path = _write(tmp_path, container)
-        with MemoryDump(path) as dump:
-            scanner = KallsymsScanner(kernel_version=KERNEL_VERSION)
-            assert scanner._read_self_relative_address_table(
-                dump,
-                container.offsets_phys,
-                NUM_SYMS,
-                [("T", "_text")],
-                X86_64Arch(),
-                {},
-            ) is None
+        with _classified(tmp_path, container) as (_scanner, ctx):
+            assert ctx.verdict == FORWARD_BASE_RELATIVE
+            assert ctx.self_relative_offsets is None
 
     def test_the_forward_reader_declines_a_self_relative_container(
         self, tmp_path: Path
@@ -217,12 +248,217 @@ class TestTheTwoContainersAreDisjoint:
         container = synthetic_kallsyms_container(
             num_syms=NUM_SYMS, self_relative=True
         )
-        path = _write(tmp_path, container)
+        with _classified(tmp_path, container) as (scanner, ctx):
+            assert scanner._read_forward_address_table(ctx) is None
+
+
+class TestTheReaderIsIndependentlyCallable:
+    """The reader re-reads the array when it is handed a context without one.
+
+    Under the dispatcher `self_relative_offsets` always arrives filled in --
+    `_classify_forward_container` earns a `self_relative` verdict *by*
+    decoding the array, and carries it -- so the reader's ``if rel is None``
+    re-read is never taken in production. Its comment keeps it on the grounds
+    that it lets the reader be driven with a context nobody classified, and
+    these two tests are what back that claim: the contexts below are built by
+    hand with ``self_relative_offsets=None``, and the reader has to reach the
+    same answer the dispatcher's own path would have reached.
+    """
+
+    @staticmethod
+    def _unclassified(
+        dump: MemoryDump,
+        container: KallsymsContainer,
+        *,
+        offsets: list[int] | None,
+    ) -> ForwardTableContext:
+        """A `self_relative` context assembled without the classifier.
+
+        `all_decoded` carries the one symbol the frame is chosen against, as
+        in the dispatch suite; `anchors_phys` is empty, which
+        `_self_relative_phys_agrees` passes by design -- a table naming none
+        of the anchors it knows is not evidence against that table.
+        """
+        return ForwardTableContext(
+            dump=dump,
+            offsets_phys=container.offsets_phys,
+            num_syms=NUM_SYMS,
+            arch=X86_64Arch(),
+            markers_estimated_num_syms=0,
+            all_decoded=[("T", "_text")],
+            anchors_phys={},
+            verdict=FORWARD_SELF_RELATIVE,
+            base_word=None,
+            self_relative_offsets=offsets,
+        )
+
+    def test_a_hand_built_context_without_the_decode_still_reads(
+        self, tmp_path: Path
+    ) -> None:
+        container = synthetic_kallsyms_container(
+            num_syms=NUM_SYMS, self_relative=True
+        )
+        path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
             scanner = KallsymsScanner(kernel_version=KERNEL_VERSION)
-            assert scanner._read_forward_address_table(
+
+            reading = scanner._read_self_relative_address_table(
+                self._unclassified(dump, container, offsets=None)
+            )
+
+            assert reading is not None
+            resolved, base = reading
+            assert len(resolved) == NUM_SYMS
+            assert base.frame == "link"
+            assert base.container == CONTAINER_FORWARD_SELF_RELATIVE
+            assert base.strategy == "forward_self_relative_link_text"
+            # `_text` opens the table in address order and is the anchor the
+            # frame was chosen against, so it must read back at the link base.
+            assert resolved[0] == SYNTHETIC_LINK_TEXT_BASE
+
+    def test_the_re_read_matches_the_decode_a_classifier_would_carry(
+        self, tmp_path: Path
+    ) -> None:
+        """The fallback is an optimisation's absence, not a second decode.
+
+        Asserted as equality of the whole reading rather than of the array
+        alone: the frame and the strategy are derived from `rel`, so a
+        fallback that read a subtly different array could still agree on
+        length and disagree on where the table sits.
+        """
+        container = synthetic_kallsyms_container(
+            num_syms=NUM_SYMS, self_relative=True
+        )
+        path = write_kallsyms_container_dump(tmp_path, container)
+        with MemoryDump(path) as dump:
+            scanner = KallsymsScanner(kernel_version=KERNEL_VERSION)
+            carried = scanner._self_relative_offsets(
                 dump, container.offsets_phys, NUM_SYMS, X86_64Arch()
-            ) is None
+            )
+            assert carried is not None
+
+            assert scanner._read_self_relative_address_table(
+                self._unclassified(dump, container, offsets=None)
+            ) == scanner._read_self_relative_address_table(
+                self._unclassified(dump, container, offsets=carried)
+            )
+
+
+class TestTheClassifier:
+    """`_classify_forward_container` is where the container is decided.
+
+    The dispatcher used to discover which reader owned a table by watching the
+    first one decline, which is why a third container would have arrived as a
+    fourth fall-through rung. These tests are about the verdict itself: what it
+    says, what backs it, and -- the two below that matter most -- that it still
+    says `undecided` on the inputs the forward reader\'s last two strategies
+    exist to serve.
+    """
+
+    def test_a_self_relative_container_is_recognised_and_its_decode_carried(
+        self, tmp_path: Path
+    ) -> None:
+        """The verdict is earned by a full decode, not by a missing word.
+
+        `self_relative_offsets` riding along is what keeps the array read once
+        rather than twice: the reader takes what the classifier already paid
+        for.
+        """
+        container = synthetic_kallsyms_container(
+            num_syms=NUM_SYMS, self_relative=True
+        )
+        with _classified(tmp_path, container) as (_scanner, ctx):
+            assert ctx.verdict == FORWARD_SELF_RELATIVE
+            assert ctx.self_relative_offsets is not None
+            assert len(ctx.self_relative_offsets) == NUM_SYMS
+
+    def test_a_base_relative_container_reports_the_word_it_decided_on(
+        self, tmp_path: Path
+    ) -> None:
+        """`base_word` is the evidence, so the verdict can be audited."""
+        container = synthetic_kallsyms_container(
+            num_syms=NUM_SYMS, self_relative=False
+        )
+        with _classified(tmp_path, container) as (_scanner, ctx):
+            assert ctx.verdict == FORWARD_BASE_RELATIVE
+            assert ctx.base_word == SYNTHETIC_LINK_TEXT_BASE
+
+    @pytest.mark.parametrize("self_relative", [True, False])
+    def test_the_verdict_never_disagrees_with_the_readers_own_gate(
+        self, tmp_path: Path, self_relative: bool
+    ) -> None:
+        """This equality is what licenses skipping a reader on a verdict.
+
+        A `base_relative` verdict makes the dispatcher not call the
+        self-relative reader at all, which is sound only because that reader\'s
+        own first gate -- the base-absence test inside `_self_relative_offsets`
+        -- would have declined on exactly the words the verdict accepted. The
+        gate is deliberately left duplicated at both sites; this is what
+        catches the duplicate drifting apart.
+        """
+        container = synthetic_kallsyms_container(
+            num_syms=NUM_SYMS, self_relative=self_relative
+        )
+        with _classified(tmp_path, container) as (scanner, ctx):
+            own = scanner._self_relative_offsets(
+                ctx.dump, container.offsets_phys, NUM_SYMS, X86_64Arch()
+            )
+            assert (ctx.verdict == FORWARD_SELF_RELATIVE) == (own is not None)
+
+    def test_a_zeroed_base_word_stays_undecided_and_strategy_four_still_fires(
+        self, tmp_path: Path
+    ) -> None:
+        """The test that fails if the dispatch is ever "simplified" to two ways.
+
+        `forward_inferred_kimage_vaddr` exists precisely for a container whose
+        `kallsyms_relative_base` holds the linker\'s literal zero -- a word
+        `_is_acceptable_base` rejects. A two-way verdict would have to call
+        that container self-relative, hand it to the wrong reader, and lose
+        strategy 4 entirely. `undecided` is what keeps it reachable.
+        """
+        container = synthetic_kallsyms_container(
+            num_syms=NUM_SYMS, self_relative=False
+        )
+        zeroed = _patched(container, _base_word_at(container), bytes(8))
+        with _classified(tmp_path, zeroed) as (scanner, ctx):
+            assert ctx.base_word == 0
+            assert ctx.verdict == FORWARD_UNDECIDED
+            assert ctx.self_relative_offsets is None
+
+            assert scanner._allow_inferred_base
+            reading = scanner._read_forward_address_table(ctx)
+            assert reading is not None
+            _resolved, base = reading
+            assert base.strategy == "forward_inferred_kimage_vaddr"
+            assert base.frame == "link"
+
+    def test_a_base_word_elsewhere_stays_undecided_and_strategy_three_still_fires(
+        self, tmp_path: Path
+    ) -> None:
+        """The same argument for `forward_scan_fallback`.
+
+        Strategy 3 looks for a base somewhere *other* than the slot the
+        classifier reads, so an unacceptable word in that slot cannot be taken
+        as proof of a self-relative container either. Here the real base sits
+        four bytes past the slot, which is where a miscounted `num_syms` would
+        leave it.
+        """
+        container = synthetic_kallsyms_container(
+            num_syms=NUM_SYMS, self_relative=False
+        )
+        at = _base_word_at(container)
+        moved = _patched(
+            _patched(container, at, bytes(8)),
+            at + 4,
+            struct.pack("<Q", SYNTHETIC_LINK_TEXT_BASE),
+        )
+        with _classified(tmp_path, moved) as (scanner, ctx):
+            assert ctx.verdict == FORWARD_UNDECIDED
+            reading = scanner._read_forward_address_table(ctx)
+            assert reading is not None
+            _resolved, base = reading
+            assert base.strategy == "forward_scan_fallback"
+            assert base.value == SYNTHETIC_LINK_TEXT_BASE
 
 
 class TestSeqsOfNamesIsTheIdentification:
@@ -336,7 +572,7 @@ class TestTheFrameAnchor:
         container = synthetic_kallsyms_container(
             num_syms=NUM_SYMS, self_relative=True
         )
-        path = _write(tmp_path, container)
+        path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
             scanner = KallsymsScanner(kernel_version=KERNEL_VERSION)
             honest = scanner._self_relative_offsets(
@@ -369,7 +605,7 @@ class TestTheFrameAnchor:
         container = synthetic_kallsyms_container(
             num_syms=NUM_SYMS, self_relative=True
         )
-        path = _write(tmp_path, container)
+        path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
             scanner = KallsymsScanner(kernel_version=KERNEL_VERSION)
             rel = scanner._self_relative_offsets(
@@ -419,7 +655,7 @@ class TestTheFrameFreeGates:
     def _offsets(
         tmp_path: Path, container: KallsymsContainer, *, num_syms: int = NUM_SYMS
     ) -> list[int] | None:
-        path = _write(tmp_path, container)
+        path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
             return KallsymsScanner(
                 kernel_version=KERNEL_VERSION
@@ -542,7 +778,7 @@ class TestBothDecodePathsAgreeOnWhereNamesBegin:
         stub represents: a dump whose `kallsyms_markers` is unreadable still
         has to decode from the names alone.
         """
-        path = _write(tmp_path, container)
+        path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
             scanner = KallsymsScanner(kernel_version=KERNEL_VERSION)
             scanner._count_markers = (  # type: ignore[method-assign]
@@ -595,7 +831,7 @@ class TestMarkersDecideNamesStartExactly:
         container = synthetic_kallsyms_container(
             num_syms=NUM_SYMS, self_relative=True
         )
-        path = _write(tmp_path, container)
+        path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
             scanner = KallsymsScanner(kernel_version=KERNEL_VERSION)
             markers = scanner._count_markers(
@@ -628,7 +864,7 @@ class TestMarkersDecideNamesStartExactly:
         container = synthetic_kallsyms_container(
             num_syms=NUM_SYMS, self_relative=True
         )
-        path = _write(tmp_path, container)
+        path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
             scanner = KallsymsScanner(kernel_version=KERNEL_VERSION)
             data = dump.read(

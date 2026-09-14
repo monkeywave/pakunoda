@@ -22,14 +22,18 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.kallsyms_scanner import (
-    ANCHOR_PHYS_KEY,
-    DECODED_ENTRIES_KEY,
     _EMIT_SYMBOL_TYPES,
     _GLOBAL_SYMBOL_TYPES,
     _MIN_KERNEL_NUM_SYMBOLS,
     _SLOW_PATH_CHUNK_BYTES,
     _SLOW_PATH_OVERLAP_BYTES,
     _SLOW_PATH_STEP_BYTES,
+    ANCHOR_PHYS_KEY,
+    CONTAINER_BACKWARD_ABSOLUTE_U64,
+    CONTAINER_FORWARD_BASE_RELATIVE,
+    CONTAINER_UNKNOWN,
+    DECODED_ENTRIES_KEY,
+    KALLSYMS_CONTAINER_KEY,
     DecodedTable,
     KallsymsScanner,
     MarkersReading,
@@ -38,6 +42,9 @@ from pakunoda.scanners.kallsyms_scanner import (
     _emit_decoded_symbols,
     _has_kernel_sized_kallsyms,
     _replaces_duplicate,
+)
+from tests.unit.scanners.test_kallsyms_forward_address_table import (
+    resolve_forward_at_path,
 )
 
 
@@ -707,22 +714,24 @@ class TestForwardTableI386LinkBase:
 
     def _read(
         self, kernel_version: str
-    ) -> tuple[list[int], ResolvedBase] | None:
+    ) -> tuple[list[int] | None, ResolvedBase | None]:
+        """Classify then read, via the one helper that owns that pairing."""
         path = self._dump_path()
         try:
-            with MemoryDump(path) as dump:
-                scanner = KallsymsScanner(kernel_version=kernel_version)
-                return scanner._read_forward_address_table(
-                    dump, 0, self.NUM_SYMS, X86_32Arch(),
-                )
+            return resolve_forward_at_path(
+                path,
+                num_syms=self.NUM_SYMS,
+                arch=X86_32Arch(),
+                kernel_version=kernel_version,
+            )
         finally:
             path.unlink()
 
     def test_a_modern_kernel_resolves_at_the_sixteen_megabyte_base(self) -> None:
-        reading = self._read("4.19.0-12-686")
+        resolved, base = self._read("4.19.0-12-686")
 
-        assert reading is not None
-        resolved, base = reading
+        assert resolved is not None
+        assert base is not None
         assert base.value == I386_HIGH_BASE
         assert base.frame == "link"
         assert resolved[0] == I386_HIGH_BASE
@@ -730,10 +739,9 @@ class TestForwardTableI386LinkBase:
 
     def test_the_fifteen_megabyte_low_reading_is_gone(self) -> None:
         """The exact defect: every symbol displaced by 0x00F00000."""
-        reading = self._read("4.19.0-12-686")
+        resolved, _ = self._read("4.19.0-12-686")
 
-        assert reading is not None
-        resolved, _ = reading
+        assert resolved is not None
         assert all(address >= I386_HIGH_BASE for address in resolved)
         assert I386_HIGH_BASE - I386_LOW_BASE == 0x00F0_0000
         assert resolved[0] != I386_HIGH_BASE - 0x00F0_0000
@@ -744,10 +752,10 @@ class TestForwardTableI386LinkBase:
         Pinned as the deliberate limit of the fix rather than as a desirable
         answer: it is the behaviour i386 had before the gate, unchanged.
         """
-        reading = self._read("3.16.0-4-686-pae")
+        resolved, base = self._read("3.16.0-4-686-pae")
 
-        assert reading is not None
-        resolved, base = reading
+        assert resolved is not None
+        assert base is not None
         assert base.value == I386_LOW_BASE
         assert resolved[0] == I386_LOW_BASE
 
@@ -806,16 +814,20 @@ class TestForwardTableInferredBase:
         return _write_temp(body)
 
     def _resolve(self, kernel_version: str) -> tuple[list[int] | None, object]:
+        """Classify then read, via the one helper that owns that pairing.
+
+        That helper normalises a failed read to `(None, None)`: the base now
+        rides on the return value, so a failure yields no base at all rather
+        than leaving the previous one behind on the scanner.
+        """
         path = self._dump_path()
         try:
-            with MemoryDump(path) as dump:
-                scanner = KallsymsScanner(kernel_version=kernel_version)
-                reading = scanner._read_forward_address_table(
-                    dump, 0, self.NUM_SYMS, AArch64Arch(),
-                )
-                # The base now rides on the return value. A failed read yields
-                # no base at all, rather than leaving the previous one behind.
-                return reading if reading is not None else (None, None)
+            return resolve_forward_at_path(
+                path,
+                num_syms=self.NUM_SYMS,
+                arch=AArch64Arch(),
+                kernel_version=kernel_version,
+            )
         finally:
             path.unlink()
 
@@ -1034,7 +1046,8 @@ class TestBaseProvenanceInMetadata:
     def test_metadata_carries_base_value_strategy_and_frame(self) -> None:
         scanner = KallsymsScanner(kernel_version="6.8.0-106-generic")
         base = ResolvedBase(
-            POST_6_6_BASE, "forward_inferred_kimage_vaddr", "link"
+            POST_6_6_BASE, "forward_inferred_kimage_vaddr", "link",
+            container=CONTAINER_FORWARD_BASE_RELATIVE,
         )
 
         result = scanner._build_kallsyms_result(
@@ -1044,6 +1057,14 @@ class TestBaseProvenanceInMetadata:
         assert result.metadata["relative_base"] == POST_6_6_BASE
         assert result.metadata["base_strategy"] == "forward_inferred_kimage_vaddr"
         assert result.metadata["base_frame"] == "link"
+        # The container is orthogonal to the strategy, and this is the case
+        # that proves it: `forward_inferred_kimage_vaddr` *invented* this base,
+        # yet the array it read unambiguously had a `kallsyms_relative_base`
+        # word -- one holding the linker's literal zero. A container derived
+        # from the strategy would have to special-case exactly this.
+        assert (
+            result.metadata[KALLSYMS_CONTAINER_KEY] == "forward_base_relative"
+        )
         assert result.metadata["base_kernel_version"] == "6.8.0-106-generic"
 
     def test_unknown_base_is_reported_as_unknown_not_omitted(self) -> None:
@@ -1054,6 +1075,9 @@ class TestBaseProvenanceInMetadata:
         )
         assert result.metadata["relative_base"] is None
         assert result.metadata["base_frame"] == "unknown"
+        # No base means no container was identified either -- the absence of a
+        # container, which is why `CONTAINER_UNKNOWN` is not a `ContainerShape`.
+        assert result.metadata[KALLSYMS_CONTAINER_KEY] == CONTAINER_UNKNOWN
 
     def test_metadata_carries_the_type_letters_beside_the_symbols(self) -> None:
         """The classification source the two decode paths used to discard.
@@ -1086,10 +1110,12 @@ class TestBaseProvenanceInMetadata:
         """
         scanner = KallsymsScanner()
         runtime_base = ResolvedBase(
-            POST_6_6_BASE, "forward_markers_num_syms", "runtime"
+            POST_6_6_BASE, "forward_markers_num_syms", "runtime",
+            container=CONTAINER_FORWARD_BASE_RELATIVE,
         )
         link_base = ResolvedBase(
-            PRE_6_6_BASE, "forward_inferred_kimage_vaddr", "link"
+            PRE_6_6_BASE, "forward_inferred_kimage_vaddr", "link",
+            container=CONTAINER_FORWARD_BASE_RELATIVE,
         )
 
         first = scanner._build_kallsyms_result(
@@ -1226,6 +1252,7 @@ class TestAssembleAnchors:
             0xFFFF_FFFF_8100_0000, "forward_markers_num_syms", "runtime",
             table_phys=0x9600, relative_base_phys=0xA000,
             table_symbol="kallsyms_offsets",
+            container=CONTAINER_FORWARD_BASE_RELATIVE,
         ))
         assert anchors.address_table == ("kallsyms_offsets", 0x9600)
         assert anchors.relative_base == 0xA000
@@ -1237,6 +1264,7 @@ class TestAssembleAnchors:
         anchors = self._anchors(ResolvedBase(
             None, "backward_absolute_u64", "runtime",
             table_phys=0x500, table_symbol="kallsyms_addresses",
+            container=CONTAINER_BACKWARD_ABSOLUTE_U64,
         ))
         assert anchors.address_table == ("kallsyms_addresses", 0x500)
         assert anchors.relative_base is None
@@ -1249,7 +1277,10 @@ class TestAssembleAnchors:
         being a bool, was forced to do.
         """
         anchors = self._anchors(
-            ResolvedBase(None, "backward_absolute_u64", "runtime")
+            ResolvedBase(
+                None, "backward_absolute_u64", "runtime",
+                container=CONTAINER_BACKWARD_ABSOLUTE_U64,
+            )
         )
         assert anchors.address_table is None
         offsets = anchors.as_symbol_offsets()
@@ -1261,7 +1292,10 @@ class TestAssembleAnchors:
         anchors = KallsymsScanner._assemble_anchors(
             token_table_phys=0x9000, token_index_phys=0,
             markers_phys=None, num_syms_phys=0x1000, names_phys=0x1008,
-            base=ResolvedBase(None, "backward_absolute_u64", "runtime"),
+            base=ResolvedBase(
+                None, "backward_absolute_u64", "runtime",
+                container=CONTAINER_BACKWARD_ABSOLUTE_U64,
+            ),
             decoded_entries=7,
         )
         assert anchors.token_index is None

@@ -128,7 +128,16 @@ def _run_btf_branch(
             result.scan_results.append(_vmcoreinfo_result(note_kernel_offset))
             result.vmcoreinfo = _accepted_facts(note_kernel_offset)
 
-    def _report(symbols: dict[str, int], arch: Any, metadata: Any) -> Any:
+    def _report(
+        symbols: dict[str, int],
+        arch: Any,
+        metadata: Any,
+        *,
+        link_frame_slide: int | None = None,
+    ) -> Any:
+        # `link_frame_slide` is accepted and ignored: this stub models the
+        # default de-shift, and R157's promotion branch is exercised in
+        # tests/unit/core/test_deshift.py rather than through the pipeline.
         deshifted = {
             name: address - kallsyms_shift for name, address in symbols.items()
         }

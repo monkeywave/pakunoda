@@ -49,6 +49,17 @@ LINK_FRAME_WARNING = (
     "of 0 is an assumption, not a measurement"
 )
 
+#: Appended to the base strategy when the slide this report carries was not
+#: measured by this de-shift at all. A link-frame decode measures no slide of
+#: its own -- its addresses are already the answer, so `resolve_kimage` reads
+#: zero and `LINK_FRAME_WARNING` is the honest report of that. When some other
+#: source in the same run does hold a real slide, the report can carry it, and
+#: the strategy then has to say which source supplied it: the number is no
+#: longer a property of the kallsyms container the rest of the strategy names.
+#: A suffix rather than a replacement, so the container-shaped half of the
+#: strategy that every other consumer reads stays intact and greppable.
+EXTERNAL_SLIDE_SUFFIX = "+vmcoreinfo_kerneloffset"
+
 #: The two frames a symbol address can be expressed in. `FRAME_LINK` is the
 #: frame the linker emitted and the frame every donor profile and every
 #: Volatility ISF is written in; `FRAME_RUNTIME` is the frame a running kernel
@@ -125,6 +136,33 @@ KALLSYMS_KASLR_SHIFT_KEY = "kallsyms_kaslr_shift"
 #: anything a reader could mistake for the other.
 LIVE_SYMBOL_FRAME_KEY = "kallsyms_live_symbol_frame"
 
+#: Published when no container was identified because no base was resolved at
+#: all. Deliberately NOT a member of `scanners.kallsyms_scanner.ContainerShape`:
+#: it is the *absence* of a container, not a sixth one, and typing it as one
+#: would let a reader return it as if it had matched a layout.
+#:
+#: It lives here rather than beside `ContainerShape` at its producer because
+#: `core` imports only `core`, `arch` and `errors` -- never `scanners` -- and
+#: this module is where the run's de-shift half needs the default. The scanner
+#: imports both names back from here, which is the direction the package
+#: layering already runs in.
+CONTAINER_UNKNOWN = "unknown"
+
+#: Where the kallsyms scan publishes which container shape it decoded, and where
+#: `apply_report` republishes it into the run's own metadata so a reader of a
+#: finished profile can answer "which container did this kernel use" without
+#: re-running the scan. The value is a
+#: `scanners.kallsyms_scanner.ContainerShape` or `CONTAINER_UNKNOWN`.
+#:
+#: **This key is NOT subject to the `kallsyms_base_frame` naming trap above.**
+#: That trap exists because `kallsyms_base_frame` and `LIVE_SYMBOL_FRAME_KEY`
+#: share a ``"link"``/``"runtime"`` vocabulary while answering two different
+#: questions, so they disagree routinely. Here the scanner's key and the
+#: pipeline's key ask the *same* question about the *same* decode, so the two
+#: are deliberately one string and must stay one string -- the neighbouring key
+#: is the counterexample, not the model.
+KALLSYMS_CONTAINER_KEY = "kallsyms_container"
+
 #: Where the run publishes the KASLR slide it finally *adopted*, whichever
 #: source measured it: the kallsyms de-shift, an accepted vmcoreinfo note's
 #: ``KERNELOFFSET``, or -- on a ``CONFIG_KALLSYMS_ALL=n`` kernel where the first
@@ -168,6 +206,13 @@ class DeshiftReport:
     #: comes from; it sits here only because a defaulted field cannot precede
     #: an undefaulted one, and every existing caller builds this by keyword.
     va_bits: int | None = None
+    #: Which kallsyms container shape the scan decoded, carried through so the
+    #: run's metadata can state it. Defaulted -- unlike the scanner's own
+    #: publication of the same fact, which is undefaulted on purpose because the
+    #: scanner always knows -- because every existing caller of this constructor
+    #: predates the field and a de-shift can legitimately run over metadata that
+    #: never named a container.
+    container: str = CONTAINER_UNKNOWN
 
 
 class SymbolReportSink(Protocol):
@@ -242,6 +287,8 @@ def deshift_and_report(
     symbols: Mapping[str, int],
     arch: ArchDefinition,
     kallsyms_metadata: Mapping[str, Any],
+    *,
+    link_frame_slide: int | None = None,
 ) -> DeshiftReport:
     """De-shift *symbols* and collect every fact worth reporting about it.
 
@@ -261,6 +308,31 @@ def deshift_and_report(
     Anomalies are computed but deliberately not turned into warnings here. The
     caller decides, because one of the three paths runs a strictly stronger
     check further downstream and would otherwise report every anomaly twice.
+
+    *link_frame_slide* is a slide measured somewhere else in the same run -- on
+    Linux 7.0 the kernel's own vmcoreinfo note states one -- offered for the
+    case this de-shift cannot measure a slide at all. A self-relative kallsyms
+    container is decoded against the architecture's link text base, so it
+    publishes `FRAME_LINK` and `resolve_kimage` reads exactly zero; the
+    addresses are already the answer, and the only thing missing is the number
+    saying how far the kernel had in fact moved. When the offer is taken the
+    report carries that number and the symbols are copied through **unchanged**.
+
+    **The identity is written out rather than routed through
+    `deshift_symbols(symbols, 0)`, and re-expressing the table into the runtime
+    frame first is not an option.** `reshift_va`/`deshift_va`
+    (`arch/base.py:1007-1055`) round-trip only while ``is_kernel_va(v + slide)``
+    holds, so any link-frame address near the top of the kernel window wraps on
+    the way out and comes back as low garbage -- ``__vsyscall_page`` links at
+    ``0xffffffffff600000`` and does not survive the trip. The table this branch
+    hands on is therefore the table it was given, byte for byte, and the slide
+    rides on the report beside it.
+
+    The guard is internal on purpose: the offer is taken only when the metadata
+    really says `FRAME_LINK` *and* `resolve_kimage` really read zero. A caller
+    that mis-gates its own side therefore falls through to today's behaviour --
+    a measured de-shift, or an honest `LINK_FRAME_WARNING` -- rather than
+    stamping an unrelated number onto a table that had a slide of its own.
     """
     release = _release_that_chose_the_base(kallsyms_metadata)
     reading = arch.resolve_kimage(symbols, kernel_version=release)
@@ -269,7 +341,30 @@ def deshift_and_report(
     if reading is None:
         warnings += (UNDETERMINABLE_SHIFT_WARNING,)
 
-    deshifted = arch.deshift_symbols(symbols, shift)
+    # `shift == 0` rather than `reading.kaslr_shift == 0`: the two are the same
+    # number here, since `shift` was assigned from the reading five lines up.
+    if (
+        link_frame_slide is not None
+        and link_frame_slide > 0
+        # `frame`, not a raw ``metadata["base_frame"]`` read: this is the
+        # *derived* frame from `base_provenance`, paired with `resolve_kimage`
+        # having read exactly zero. `base_frame_is_link` is the cost gate the
+        # callers use and is deliberately a different expression -- do not
+        # "unify" the two.
+        and frame == FRAME_LINK
+        and reading is not None
+        and shift == 0
+    ):
+        shift = link_frame_slide
+        # Re-derives `warnings` from scratch, so anything appended to it
+        # between the two `base_provenance` calls is discarded. Safe only
+        # because the one interleaved append is under `reading is None`, which
+        # this branch has already excluded.
+        frame, strategy, warnings = base_provenance(kallsyms_metadata, shift)
+        strategy += EXTERNAL_SLIDE_SUFFIX
+        deshifted = dict(symbols)
+    else:
+        deshifted = arch.deshift_symbols(symbols, shift)
     if shift > 0:
         logger.info("De-shifted KASLR offset: 0x%x", shift)
 
@@ -287,6 +382,7 @@ def deshift_and_report(
             deshifted, arch, classes=symbol_classes, kernel_version=release
         ),
         symbol_classes=symbol_classes,
+        container=container_from_metadata(kallsyms_metadata),
     )
 
 
@@ -305,6 +401,44 @@ def _published_int(metadata: Mapping[str, Any], key: str) -> int | None:
     """
     value = metadata.get(key)
     return value if isinstance(value, int) else None
+
+
+def container_from_metadata(metadata: Mapping[str, Any]) -> str:
+    """Which kallsyms container *metadata* names, or `CONTAINER_UNKNOWN`.
+
+    The single statement of a rule that stood written at two seams -- the
+    de-shift here and `Pipeline._report_base_frame` -- each spelling out the
+    same ``str(...get(KALLSYMS_CONTAINER_KEY, CONTAINER_UNKNOWN))``, for the
+    reason `_published_int` gives about its own three copies.
+
+    Both copies also rendered an explicitly stored ``None`` as the string
+    ``"None"``, which is neither a `ContainerShape` nor `CONTAINER_UNKNOWN` and
+    would reach a reader of the finished profile as a sixth container. Absent
+    and null now answer the same way, which is what every caller already meant.
+    """
+    container = metadata.get(KALLSYMS_CONTAINER_KEY)
+    return CONTAINER_UNKNOWN if container is None else str(container)
+
+
+def base_frame_is_link(metadata: Mapping[str, Any]) -> bool:
+    """Whether a kallsyms scan's *metadata* reports a link-frame base.
+
+    The single statement of the `link_frame_slide` cost gate, which stood
+    written at two seams -- `Pipeline._execute`'s BTF branch and
+    `extract_and_deshift_kallsyms` -- each spelling out the same
+    ``metadata.get("base_frame") == FRAME_LINK``. Both decide the identical
+    question (is it worth paying for a vmcoreinfo sweep?) off the identical raw
+    key, so they are given one name for the same reason `container_from_metadata`
+    and `_unaliased_symbols` were: two copies of one predicate can drift apart,
+    and this one carries the whole feature.
+
+    **Not** the same expression as the guard inside `deshift_and_report`, which
+    tests the ``frame`` that `base_provenance` *derived* -- a normalised value
+    with an ``"unknown"`` default, checked together with `resolve_kimage`
+    having read exactly zero. That guard is the safety property; this is a cost
+    gate over the raw scan report. Do not unify them.
+    """
+    return metadata.get("base_frame") == FRAME_LINK
 
 
 def measured_kaslr_shift(metadata: Mapping[str, Any]) -> int | None:
@@ -520,6 +654,10 @@ def apply_report(
     sink.metadata["kallsyms_base_strategy"] = report.base_strategy
     sink.metadata["kallsyms_kimage_vaddr"] = report.kimage_vaddr
     sink.metadata[KALLSYMS_VA_BITS_KEY] = report.va_bits
+    # Republished under the scanner's own key, deliberately unrenamed: see
+    # `KALLSYMS_CONTAINER_KEY` for why this one is *not* an instance of the
+    # `kallsyms_base_frame` naming trap two keys above it.
+    sink.metadata[KALLSYMS_CONTAINER_KEY] = report.container
     # `kimage_vaddr is None` is exactly "`resolve_kimage` declined", so it is
     # what separates a measured zero from an unreadable one -- see
     # `KALLSYMS_KASLR_SHIFT_KEY`.

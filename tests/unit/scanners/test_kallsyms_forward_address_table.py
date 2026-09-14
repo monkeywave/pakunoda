@@ -11,6 +11,11 @@ un-relocated image.  Each class below isolates one of those strategies, or
 one of the two final gates (cross-validation against the caller's
 `num_syms`, and the offset-resolution sanity check) that run after a
 strategy has picked a candidate.
+
+All four strategies read the same container shape: offsets after
+token_index with a `kallsyms_relative_base` word after them.  The strategy
+varies, the container does not, which is why every test below that reaches
+a base asserts `base.container == CONTAINER_FORWARD_BASE_RELATIVE`.
 """
 
 from __future__ import annotations
@@ -25,11 +30,16 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.scanners.kallsyms_scanner import (
     _MIN_NUM_SYMS_SCAN,
+    CONTAINER_FORWARD_BASE_RELATIVE,
+    FORWARD_UNDECIDED,
+    ForwardTableContext,
     KallsymsScanner,
     ResolvedBase,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pakunoda.arch.base import ArchDefinition
 
 # The two ARM64 link bases the corpus has observed, and the release window
@@ -39,7 +49,11 @@ if TYPE_CHECKING:
 PRE_6_6_BASE = 0xFFFF_8000_0800_0000
 POST_6_6_BASE = 0xFFFF_8000_8000_0000
 
-_Reading = tuple[list[int] | None, ResolvedBase | None]
+#: Deliberately **not** `kallsyms_scanner.AddressTableReading`, which the two
+#: sibling modules now import: the helpers below return the two halves
+#: separately so a test can assert that a reader declined, so each element is
+#: independently optional. Named apart so the difference is visible.
+_PartialReading = tuple[list[int] | None, ResolvedBase | None]
 
 
 def _write_temp(data: bytes) -> Path:
@@ -64,7 +78,7 @@ def _write_sparse_temp(size: int, payloads: dict[int, bytes]) -> Path:
     return Path(f.name)
 
 
-def _resolve_at_path(
+def resolve_forward_at_path(
     path: Path,
     *,
     num_syms: int,
@@ -72,20 +86,52 @@ def _resolve_at_path(
     markers_estimated_num_syms: int = 0,
     kernel_version: str = "",
     offsets_phys: int = 0,
-) -> _Reading:
+    configure_scanner: Callable[[KallsymsScanner], None] | None = None,
+) -> _PartialReading:
     """Drive `_read_forward_address_table` against an already-written dump.
+
+    Public, and named for the reader it drives, because three test modules
+    reach it: this file, and both forward-strategy classes in
+    test_kallsyms_scanner.py.
 
     Shared by `_resolve` (which writes `data` verbatim to a temp file) and
     tests that build a sparse fixture directly via `_write_sparse_temp`. The
     base rides on the return value, so a failed read is normalised to
-    `(None, None)` rather than leaving a stale base on the scanner. Mirrors
-    `TestForwardTableInferredBase._resolve` in test_kallsyms_scanner.py.
+    `(None, None)` rather than leaving a stale base on the scanner. This is
+    the one place the classify-then-read pairing is spelled out; the
+    strategy-4 test below and `TestForwardTableInferredBase._resolve` in
+    test_kallsyms_scanner.py both come through here.
+
+    The context comes from the real `_classify_forward_container` rather than
+    being hand-built, so the reader is driven with exactly what the dispatcher
+    would hand it -- including on the inputs below whose verdict is
+    `undecided`, which is the state strategies 3 and 4 exist to serve. What
+    this file tests is unchanged: the forward reader in isolation, all four
+    strategies, whatever the classifier made of the bytes.
+
+    `configure_scanner` runs against the freshly built scanner before it is
+    asked anything, which is what lets the strategy-4 test substitute its own
+    `_inferred_base_candidates` without rebuilding the pairing.
     """
     with MemoryDump(path) as dump:
         scanner = KallsymsScanner(kernel_version=kernel_version)
-        reading = scanner._read_forward_address_table(
-            dump, offsets_phys, num_syms, arch, markers_estimated_num_syms,
+        if configure_scanner is not None:
+            configure_scanner(scanner)
+        ctx = scanner._classify_forward_container(
+            ForwardTableContext(
+                dump=dump,
+                offsets_phys=offsets_phys,
+                num_syms=num_syms,
+                arch=arch,
+                markers_estimated_num_syms=markers_estimated_num_syms,
+                all_decoded=(),
+                anchors_phys={},
+                verdict=FORWARD_UNDECIDED,
+                base_word=None,
+                self_relative_offsets=None,
+            )
         )
+        reading = scanner._read_forward_address_table(ctx)
         return reading if reading is not None else (None, None)
 
 
@@ -97,11 +143,11 @@ def _resolve(
     markers_estimated_num_syms: int = 0,
     kernel_version: str = "",
     offsets_phys: int = 0,
-) -> _Reading:
+) -> _PartialReading:
     """Write *data* to a temp dump and drive `_read_forward_address_table`."""
     path = _write_temp(data)
     try:
-        return _resolve_at_path(
+        return resolve_forward_at_path(
             path,
             num_syms=num_syms,
             arch=arch,
@@ -163,7 +209,7 @@ class TestForwardTableMarkersEstimateStrategy:
         payload = struct.pack("<Q", POST_6_6_BASE)  # 8 bytes: AArch64Arch().pointer_size
         path = _write_sparse_temp(cap, {rb_offset: payload})
         try:
-            resolved, base = _resolve_at_path(
+            resolved, base = resolve_forward_at_path(
                 path,
                 num_syms=0,
                 arch=AArch64Arch(),
@@ -176,6 +222,7 @@ class TestForwardTableMarkersEstimateStrategy:
         assert base is not None
         assert base.value == POST_6_6_BASE
         assert base.strategy == "forward_markers_num_syms"
+        assert base.container == CONTAINER_FORWARD_BASE_RELATIVE
         # num_syms was 0, so read_count fell back to actual_num_syms, which
         # is candidate_n itself -- proof the loop did NOT stop at either of
         # the two out-of-bounds candidates above it.
@@ -209,6 +256,7 @@ class TestForwardTableBackwardWalkStrategy:
         assert base is not None
         assert base.value == relative_base
         assert base.strategy == "forward_backward_walk_num_syms"
+        assert base.container == CONTAINER_FORWARD_BASE_RELATIVE
         assert base.frame == "runtime"
         # addr = relative_base + (u32)offset, per _resolve_offsets' default arm.
         assert resolved[0] == relative_base
@@ -279,6 +327,7 @@ class TestForwardTableScanFallbackStrategy:
         assert base is not None
         assert base.value == POST_6_6_BASE
         assert base.strategy == "forward_scan_fallback"
+        assert base.container == CONTAINER_FORWARD_BASE_RELATIVE
         # If the byte-16 marker (candidate_num=4) had been accepted instead,
         # len(resolved) would be 4, not 10_000.
         assert len(resolved) == 10_000
@@ -375,27 +424,31 @@ class TestForwardTableInferredBaseSkipsUnacceptableCandidates:
         bad_candidate = 0xFFFF_0000_0000_0000
         good_candidate = POST_6_6_BASE
 
+        def _use_the_two_candidates(scanner: KallsymsScanner) -> None:
+            scanner._inferred_base_candidates = (  # type: ignore[method-assign]
+                lambda _arch: (bad_candidate, good_candidate)
+            )
+
         path = self._dump_path()
         try:
-            with MemoryDump(path) as dump:
-                scanner = KallsymsScanner()
-                scanner._inferred_base_candidates = (  # type: ignore[method-assign]
-                    lambda _arch: (bad_candidate, good_candidate)
-                )
-                reading = scanner._read_forward_address_table(
-                    dump, 0, self.NUM_SYMS, arch,
-                )
+            resolved, base = resolve_forward_at_path(
+                path,
+                num_syms=self.NUM_SYMS,
+                arch=arch,
+                configure_scanner=_use_the_two_candidates,
+            )
         finally:
             path.unlink()
 
-        assert reading is not None
-        resolved, base = reading
+        assert resolved is not None
+        assert base is not None
         # If the `continue` guarding a rejected `_is_acceptable_base`
         # candidate were missing (or were a `break` instead), the loop would
         # stop at bad_candidate, fail _mostly_in_kernel, and
         # the for/else branch would leave relative_base unset -> None here.
         assert base.value == good_candidate
         assert base.strategy == "forward_inferred_kimage_vaddr"
+        assert base.container == CONTAINER_FORWARD_BASE_RELATIVE
         assert base.frame == "link"
         assert resolved[0] == good_candidate
         assert resolved[10] == good_candidate + 10 * 0x1000
@@ -430,7 +483,7 @@ class TestForwardTableOffsetsExceedBuffer:
         payload = struct.pack("<32i", *range(32))
         path = _write_sparse_temp(cap, {mid_off: payload})
         try:
-            resolved, base = _resolve_at_path(
+            resolved, base = resolve_forward_at_path(
                 path,
                 num_syms=num_syms,
                 arch=arch,

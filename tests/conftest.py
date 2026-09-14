@@ -465,6 +465,20 @@ def btf_result(
     )
 
 
+#: The link-frame x86_64 table `kallsyms_result` hands back when a caller names
+#: no symbols. Real link addresses, so `X86_64Arch.resolve_kimage` reads them
+#: and answers a shift of exactly zero. Named rather than left inline because
+#: `tests/unit/test_pipeline_link_frame_promotion.py` needs to state the note's
+#: runtime-frame addresses as *these* plus a slide, and a second copy of the map
+#: there could drift away from the one the fixture actually builds.
+DEFAULT_KALLSYMS_SYMBOLS: dict[str, int] = {
+    "_stext": 0xFFFF_FFFF_8100_0000,
+    "init_task": 0xFFFF_FFFF_8200_0000,
+    "modules": 0xFFFF_FFFF_8300_0000,
+    "linux_banner": 0xFFFF_FFFF_8400_0000,
+}
+
+
 def kallsyms_result(
     offset: int = 0x200_0000,
     symbols: dict[str, int] | None = None,
@@ -480,12 +494,7 @@ def kallsyms_result(
     because that is what the kernel's own table would have supplied.
     """
     if symbols is None:
-        symbols = {
-            "_stext": 0xFFFF_FFFF_8100_0000,
-            "init_task": 0xFFFF_FFFF_8200_0000,
-            "modules": 0xFFFF_FFFF_8300_0000,
-            "linux_banner": 0xFFFF_FFFF_8400_0000,
-        }
+        symbols = dict(DEFAULT_KALLSYMS_SYMBOLS)
     metadata: dict[str, Any] = {"symbols": symbols}
     if symbol_types is not None:
         metadata["symbol_types"] = symbol_types

@@ -27,6 +27,7 @@ from pakunoda.core.deshift import (
     KASLR_SHIFT_KEY,
     DeshiftReport,
     apply_report,
+    base_frame_is_link,
     deshift_and_report,
     donor_link_addresses_are_safe,
     format_anomaly_warnings,
@@ -64,7 +65,7 @@ from pakunoda.donor_data_symbols import (
     carry_donor_symbols,
     derive_donor_data_symbols,
 )
-from pakunoda.errors import NotAnISFError
+from pakunoda.errors import NotAnISFError, ScanTimeoutError
 from pakunoda.generators.isf_generator import (
     PKMAP_COUNT_SYMBOL,
     pkmap_count_descriptor,
@@ -147,6 +148,30 @@ ISF_CACHE_DIR = CACHE_ROOT / "isf_profiles"
 # ------------------------------------------------------------------
 
 
+#: How a caller offers this module a KASLR slide it could not measure itself.
+#:
+#: A self-relative kallsyms container is decoded against the architecture's
+#: link text base, so the table arrives already in the link frame and
+#: `deshift_and_report` measures a shift of exactly zero -- truthfully, because
+#: there is nothing here to measure against. The dump still states the real
+#: slide, in the kernel's own vmcoreinfo note, and the pipeline knows how to
+#: read and corroborate it.
+#:
+#: A callback rather than a note, a `VMCoreinfoFacts` or a slide computed up
+#: front, and the indirection is the whole point: ``profile_selector`` must not
+#: learn what vmcoreinfo is. It cannot import `pipeline` -- `pipeline` imports
+#: *it* -- so a direct dependency would be a cycle, and a parameter typed as
+#: vmcoreinfo would put the note's vocabulary in a module whose job is donor
+#: selection. A plain slide will not do either: the gate that decides whether
+#: the note may be believed needs the scan's own metadata and the de-shifted
+#: symbol table, neither of which exists before the scan this module runs.
+#:
+#: Called with ``(symbols, scan_metadata)`` -- the raw table the scan decoded
+#: and the winning `ScanResult`'s metadata -- and answers the slide to adopt,
+#: or ``None`` to leave the de-shift exactly as it is today.
+LinkFrameSlideSource = Callable[[Mapping[str, int], Mapping[str, Any]], "int | None"]
+
+
 @dataclass(frozen=True)
 class KallsymsExtraction:
     """One kallsyms scan: what it recovered, and everything worth reporting.
@@ -194,6 +219,8 @@ def extract_and_deshift_kallsyms(
     banner_hints: list[int],
     btf_hints: list[int] | None = None,
     kernel_version: str = "",
+    *,
+    link_frame_slide: LinkFrameSlideSource | None = None,
 ) -> KallsymsExtraction:
     """Extract kallsyms from dump and de-shift KASLR.
 
@@ -201,6 +228,18 @@ def extract_and_deshift_kallsyms(
 
     `kernel_version` is forwarded to the scanner, where it decides between
     architecture link bases that the address bits alone cannot separate.
+
+    *link_frame_slide*, when given, is asked for a slide this de-shift cannot
+    measure -- see `LinkFrameSlideSource`. It is consulted **only** when the
+    winning scan reports `FRAME_LINK`, so a caller that supplies one pays
+    nothing on every other container shape and cannot accidentally stamp an
+    outside number onto a table that measured a slide of its own.
+    `deshift_and_report` re-checks the same condition internally, so the guard
+    here is a cost gate rather than the safety property.
+
+    Left at ``None`` -- the default, and what every existing caller passes by
+    construction -- this function is byte-for-byte what it was: the call below
+    reduces to ``deshift_and_report(syms, arch, scan_metadata)``.
     """
     ks = KallsymsScanner(
         banner_phys_hints=banner_hints,
@@ -225,7 +264,18 @@ def extract_and_deshift_kallsyms(
     if arch is None:
         return KallsymsExtraction(syms, 0, metadata=scan_metadata)
 
-    report = deshift_and_report(syms, arch, scan_metadata)
+    # Asked before the de-shift rather than after, because the answer changes
+    # what the de-shift does. The frame test is the scan's own report of which
+    # base it decoded against; `deshift_and_report` also requires that its
+    # `resolve_kimage` read exactly zero, which only it can know.
+    offered_slide = (
+        link_frame_slide(syms, scan_metadata)
+        if link_frame_slide is not None and base_frame_is_link(scan_metadata)
+        else None
+    )
+    report = deshift_and_report(
+        syms, arch, scan_metadata, link_frame_slide=offered_slide
+    )
     return KallsymsExtraction(
         report.symbols, report.kaslr_shift, report, scan_metadata
     )
@@ -1226,6 +1276,7 @@ def _scan_live_kallsyms(
     result: Any,
     *,
     report_sink: list[DeshiftReport] | None = None,
+    link_frame_slide: LinkFrameSlideSource | None = None,
 ) -> tuple[dict[str, int], int]:
     """Scan the dump for live kallsyms and de-shift KASLR.
 
@@ -1245,6 +1296,12 @@ def _scan_live_kallsyms(
     layout check over this table needs both. Nothing is appended when the scan
     finds no kallsyms, which is what lets a caller tell "scanned, found
     nothing" apart from "found a table with no anomalies".
+
+    ``link_frame_slide`` is forwarded unexamined to
+    `extract_and_deshift_kallsyms`; see `LinkFrameSlideSource` for what it is
+    and why it arrives as a callback. Defaulted to ``None`` so the three
+    callers that have no such source are unchanged by construction rather than
+    by inspection.
     """
     banner_hints = [
         sr.offset for sr in result.scan_results
@@ -1256,7 +1313,21 @@ def _scan_live_kallsyms(
             extraction = extract_and_deshift_kallsyms(
                 dump, arch, config, banner_hints,
                 kernel_version=getattr(result, "kernel_version", "") or "",
+                link_frame_slide=link_frame_slide,
             )
+        except ScanTimeoutError:
+            # A deadline is not an extraction failure, and this arm is the one
+            # place on this branch where the two became confusable. Before
+            # `link_frame_slide` existed nothing inside this `try` carried a
+            # deadline at all -- `extract_and_deshift_kallsyms` takes none --
+            # so the broad handler below could not swallow one. The callback
+            # changed that: it runs `_scan_vmcoreinfo`, which re-raises
+            # `ScanTimeoutError` precisely so a timeout stays a timeout. Caught
+            # as a failure it would return `({}, 0)` and let the run emit a
+            # symbol-less profile with `timed_out` False -- a wrong answer
+            # reported as a complete one, which is what `_RunClock` exists to
+            # prevent. Re-raised ahead of the broad arm, as `_execute` does.
+            raise
         except Exception as exc:
             logger.warning("Kallsyms extraction in profile path failed: %s", exc)
             return {}, 0
@@ -1289,6 +1360,16 @@ def _scan_live_kallsyms(
         # except stays narrow on purpose (it wraps only the extraction call)
         # so it cannot swallow an error raised by apply_report or by a caller
         # further down the chain.
+        #
+        # On a link-frame decode this figure *includes* the vmcoreinfo sweep:
+        # `link_frame_slide` runs `Pipeline._early_note_slide` from inside the
+        # extraction call above, so the 13--15 s whole-dump sweep is inside
+        # this window. That same sweep is reported once, separately and
+        # non-overlappingly, under `result.timings["vmcoreinfo"]` -- it is one
+        # sweep charged to two keys, not two sweeps. So the timing keys do not
+        # sum to wall-clock on this branch, and no number here is netted out to
+        # make them: subtracting one from the other would invent a precision
+        # neither measurement has.
         result.timings["no_btf_live_kallsyms"] = time.monotonic() - t0
 
 

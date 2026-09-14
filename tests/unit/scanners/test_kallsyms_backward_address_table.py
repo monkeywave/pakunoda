@@ -25,6 +25,9 @@ from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.scanners.kallsyms_scanner import (
     _MAX_RELATIVE_OFFSET,
+    CONTAINER_BACKWARD_ABSOLUTE_U32,
+    CONTAINER_BACKWARD_ABSOLUTE_U64,
+    CONTAINER_BACKWARD_BASE_RELATIVE,
     KallsymsScanner,
     ResolvedBase,
 )
@@ -125,6 +128,7 @@ class TestBackwardAbsoluteU64Table:
             None, "backward_absolute_u64", "runtime",
             table_phys=num_syms_offset - self.NUM_SYMS * 8,
             table_symbol="kallsyms_addresses",
+            container=CONTAINER_BACKWARD_ABSOLUTE_U64,
         )
 
 
@@ -180,6 +184,7 @@ class TestBackwardAbsoluteU32Table:
             None, "backward_absolute_u32", "runtime",
             table_phys=abs32_table_start,
             table_symbol="kallsyms_addresses",
+            container=CONTAINER_BACKWARD_ABSOLUTE_U32,
         )
 
 
@@ -290,6 +295,7 @@ class TestBackwardTableAcceptsRealisticPercpuProportion:
             None, "backward_absolute_u64", "runtime",
             table_phys=num_syms_offset - num_syms * 8,
             table_symbol="kallsyms_addresses",
+            container=CONTAINER_BACKWARD_ABSOLUTE_U64,
         )
 
 
@@ -362,6 +368,7 @@ class TestBackwardTableRebaseLoop:
             table_phys=64,
             relative_base_phys=num_syms_offset - arch.pointer_size,
             table_symbol="kallsyms_offsets",
+            container=CONTAINER_BACKWARD_BASE_RELATIVE,
         )
         # Resolved against the *first* offset (0x1000), not the base itself.
         assert resolved[0] == self.ACCEPTED_CANDIDATE + offsets[0]
