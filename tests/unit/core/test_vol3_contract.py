@@ -1222,3 +1222,99 @@ class TestKallsymsPluginContract:
         (kernel_symbol,) = [e for e in self.CONTRACT.types if e.name == "kernel_symbol"]
         spellings = {requirement.alternatives for requirement in kernel_symbol.members}
         assert spellings == {("value_offset", "value"), ("name_offset", "name")}
+
+
+def _member(type_requirement: Any, name: str) -> MemberRequirement:
+    """The one member of *type_requirement* spelled *name*."""
+    (requirement,) = [m for m in type_requirement.members if m.name == name]
+    return requirement
+
+
+def _type_in(plugin: str, name: str) -> Any:
+    """The one type requirement named *name* in *plugin*'s contract."""
+    (entry,) = [e for e in PLUGIN_CONTRACTS[plugin].types if e.name == name]
+    return entry
+
+
+class TestTaintFlagModuleMember:
+    """`taint_flag.module` exists up to 6.18 and is gone from 6.19.
+
+    `37ade54f386c` removed the field and left nothing in its place, so a 6.19
+    profile that omits it is correct rather than degraded.
+    """
+
+    TAINT_FLAG = _type_in("linux.lsmod.Lsmod", "taint_flag")
+
+    def test_module_is_required_on_the_last_kernel_that_has_it(self) -> None:
+        assert _member(self.TAINT_FLAG, "module").applies_to((6, 18), ARCH_X86_64)
+
+    def test_module_is_not_required_once_the_field_is_removed(self) -> None:
+        assert not _member(self.TAINT_FLAG, "module").applies_to((6, 19), ARCH_X86_64)
+
+    def test_the_surviving_members_carry_no_window(self) -> None:
+        """Only `module` moved; the two description pointers are unbounded."""
+        for name in ("c_true", "c_false"):
+            assert _member(self.TAINT_FLAG, name).kernel_range == ANY_RELEASE
+
+    def test_an_unknown_release_still_asks_for_module(self) -> None:
+        """Scope filtering fails open, so a release-less profile is unaffected."""
+        assert _member(self.TAINT_FLAG, "module").applies_to(None, ARCH_X86_64)
+
+
+class TestTracepointRegistrationMembers:
+    """`tracepoint.regfunc`/`unregfunc` exist up to 6.12, not from 6.13.
+
+    `a9cfb8778c43` moved both behind `tracepoint.ext`. Volatility reads
+    neither on any kernel, so the pre-6.13 half is documentation, not a gate.
+    """
+
+    TRACEPOINT = _type_in("linux.tracing.tracepoints.CheckTracepoints", "tracepoint")
+
+    @pytest.mark.parametrize("name", ["regfunc", "unregfunc"])
+    def test_required_on_the_last_kernel_that_has_them(self, name: str) -> None:
+        assert _member(self.TRACEPOINT, name).applies_to((6, 12), ARCH_X86_64)
+
+    @pytest.mark.parametrize("name", ["regfunc", "unregfunc"])
+    def test_not_required_once_they_move_into_tracepoint_ext(self, name: str) -> None:
+        assert not _member(self.TRACEPOINT, name).applies_to((6, 13), ARCH_X86_64)
+
+    def test_the_members_volatility_actually_reads_are_unbounded(self) -> None:
+        """`name`, `key` and `funcs` never moved, so no window belongs on them."""
+        for name in ("name", "key", "funcs"):
+            assert _member(self.TRACEPOINT, name).kernel_range == ANY_RELEASE
+
+    @pytest.mark.parametrize("name", ["regfunc", "unregfunc"])
+    def test_an_unknown_release_still_asks_for_them(self, name: str) -> None:
+        """Scope filtering fails open, so a release-less profile is unaffected."""
+        assert _member(self.TRACEPOINT, name).applies_to(None, ARCH_X86_64)
+
+
+class TestKallsymsRelativeBaseWindow:
+    """`kallsyms_relative_base` spans 4.15 to 7.0 and stops there.
+
+    `a081b5789255` deleted it in the 7.0 merge window, so it is absent from
+    v7.0-rc1 onwards while every 6.19.x stable still carries it.
+    """
+
+    REQUIREMENT = SYMBOL_REQUIREMENTS["kallsyms_relative_base"]
+
+    def test_required_on_the_last_base_relative_release(self) -> None:
+        assert self.REQUIREMENT.applies_to((6, 19), ARCH_X86_64)
+
+    def test_not_required_on_the_release_that_removed_it(self) -> None:
+        assert not self.REQUIREMENT.applies_to((7, 0), ARCH_X86_64)
+
+    def test_still_absent_before_the_base_relative_encoding_existed(self) -> None:
+        """The lower bound predates the change and is untouched by the upper one."""
+        assert not self.REQUIREMENT.applies_to((4, 14), ARCH_X86_64)
+        assert self.REQUIREMENT.applies_to((4, 15), ARCH_X86_64)
+
+    def test_an_unknown_release_still_asks_for_it(self) -> None:
+        """Scope filtering fails open, so a release-less profile is unaffected."""
+        assert self.REQUIREMENT.applies_to(None, ARCH_X86_64)
+
+    def test_the_absolute_table_keeps_its_own_window(self) -> None:
+        """`kallsyms_addresses` is the pre-5.10 alternative and did not move."""
+        assert SYMBOL_REQUIREMENTS["kallsyms_addresses"].kernel_range == KernelRange(
+            None, (5, 10)
+        )

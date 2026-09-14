@@ -35,7 +35,11 @@ from pakunoda.generators.vmcoreinfo_types import (
     _list_head_layout,
     synthesize_vmcoreinfo_isf,
 )
-from pakunoda.pipeline import assess_vol3_loadability, stamp_reconstructed_provenance
+from pakunoda.pipeline import (
+    PipelineResult,
+    assess_vol3_loadability,
+    stamp_reconstructed_provenance,
+)
 
 if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
@@ -116,7 +120,7 @@ class TestMinimumContract:
             _facts(), arch, symbols=_SYMBOLS, banner_bytes=b"Linux version 6.1.0"
         )
         assert isf is not None
-        stamp_reconstructed_provenance(isf)
+        stamp_reconstructed_provenance(PipelineResult(), isf)
         validation = validate_isf(isf, check_schema=True)
         assert validation.is_valid, validation.errors
         assert assess_vol3_loadability(isf, validation).loadable

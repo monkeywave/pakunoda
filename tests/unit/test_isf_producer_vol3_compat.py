@@ -83,7 +83,7 @@ def _generated_isf() -> dict[str, Any]:
 def _reconstructed_leg() -> dict[str, Any]:
     """The BTF leg: types read out of the dump's own metadata."""
     isf = _generated_isf()
-    stamp_reconstructed_provenance(isf)
+    stamp_reconstructed_provenance(PipelineResult(), isf)
     return isf
 
 

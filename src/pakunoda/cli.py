@@ -42,6 +42,7 @@ from pakunoda.core.isf_io import (
 )
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.upstream_defects import UpstreamDefect
 from pakunoda.donor_index import CollidingIndexError, DonorIndexError
 from pakunoda.donor_registry import (
     AppendOutcome,
@@ -241,6 +242,30 @@ def _verdict_label(verdict: Verdict) -> str:
     return _VERDICT_LABELS.get(verdict, verdict.value.upper())
 
 
+#: What a defect line says it is. The wording carries the whole point of
+#: `core.upstream_defects`: the item beneath a COMPLETE row is Volatility's
+#: bug, and reading it as one more thing our profile failed to supply is the
+#: confusion that registry exists to prevent.
+_DEFECT_PREFIX = "(Volatility bug, not a profile gap)"
+
+#: What a source-read entry appends. `core.upstream_defects.DefectEvidence`
+#: keeps the two evidence classes distinguishable in the table, and printing
+#: them identically here would undo that on the one surface a human reads.
+#:
+#: Worded as *not reproduced on ground truth* rather than "never executed".
+#: The admission rule `core.upstream_defects` enforces is reproduction against
+#: a dwarf2json ground-truth ISF, and two entries have since been executed
+#: against a real 7.0 image on a Pakunoda profile without meeting it -- so a
+#: tag saying they had only been read would now be false.
+_UNREPRODUCED_SUFFIX = " [not reproduced on ground truth]"
+
+
+def _defect_line(defect: UpstreamDefect) -> str:
+    """One upstream defect as a verbose row prints it, evidence class included."""
+    suffix = "" if defect.reproduced_on_ground_truth else _UNREPRODUCED_SUFFIX
+    return f"      {_DEFECT_PREFIX} {defect.summary}{suffix}"
+
+
 def _echo_verbose_row(report: PluginReadiness, *, err: bool) -> None:
     """One plugin's verdict with every item behind it spelled out.
 
@@ -255,6 +280,14 @@ def _echo_verbose_row(report: PluginReadiness, *, err: bool) -> None:
     a profile missing `fb_info.screen_base` as well still says so under the
     n/a verdict. The reason is what cannot be read off the gaps; the gaps are
     still worth reading.
+
+    The defect lines come last, after the gaps, because they answer a
+    different question: `generators.isf_validator.PluginReadiness.
+    upstream_defects` records bugs in Volatility, and a COMPLETE row can carry
+    one. They reached `--json` and nothing else, so an operator reading "33 of
+    33 complete" was told nothing about the plugins that will still fail --
+    the same defect `_echo_arch_caveats` was written for, a declared limitation
+    that reaches no operator.
     """
     click.echo(f"  {_verdict_label(report.verdict):<14} {report.plugin}", err=err)
     if report.reason:
@@ -263,6 +296,8 @@ def _echo_verbose_row(report: PluginReadiness, *, err: bool) -> None:
         click.echo(f"      {item}", err=err)
     for note in report.indeterminate:
         click.echo(f"      (not checked) {note}", err=err)
+    for defect in report.upstream_defects:
+        click.echo(_defect_line(defect), err=err)
 
 
 def _ordered_missing(report: PluginReadiness) -> list[MissingRequirement]:

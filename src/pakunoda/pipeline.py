@@ -882,6 +882,30 @@ DONOR_PROVENANCE_KEY = "donor_profile"
 #: statement from a measured ``0x0`` and must not be spelled the same way.
 KASLR_PROVENANCE_KEY = "kaslr_shift"
 
+#: Key -- in `PipelineResult.metadata` and, verbatim, inside the
+#: `PAKUNODA_PROVENANCE_KEY` block -- holding every synthetic symbol *name* the
+#: ISF emitter proved, each with the in-image evidence that licensed it.
+#:
+#: Distinct from two neighbours, and the distinctions are the point.
+#: `SYNTHESIZED_SYMBOLS_KEY` records address *recovery*: a name the kernel
+#: still carries whose address had to be re-derived from memory content.
+#: `SYMBOL_ALIASES_KEY` records the *architecture's* aliases, a static
+#: ``{target: source}`` table `ArchDefinition.required_symbol_aliases` declares
+#: ahead of any dump. This key records neither: it is a name the kernel dropped
+#: -- `tk_core` became a CPP macro in 6.17 -- re-derived from facts that only
+#: this image can supply, so no table could have predicted it and nothing was
+#: carved. Merging it into either would leave a reader unable to tell a
+#: re-derived address from a re-spelled one, or an image-proved alias from a
+#: declared one; those are three claims with three failure modes.
+#:
+#: Written only when the run proved an alias: the key's absence means none
+#: were, exactly as `KASLR_PROVENANCE_KEY`'s absence means no source measured a
+#: slide. That is the opposite of `SYMBOL_ALIASES_KEY`'s convention, which
+#: records an empty map, and deliberately so -- "this architecture aliased
+#: nothing" is a fact about a table that always exists, while an image that
+#: proves no alias has produced no record to write.
+SYNTHETIC_SYMBOL_ALIASES_KEY = "synthetic_symbol_aliases"
+
 
 def _banner_text(banner_bytes: bytes | None) -> str | None:
     """Decode a scanned banner into the string a reader can compare by eye."""
@@ -1047,7 +1071,9 @@ def _stamp_kaslr_slide(result: PipelineResult, pakunoda: dict[str, Any]) -> None
     pakunoda[KASLR_PROVENANCE_KEY] = f"{slide:#x}"
 
 
-def stamp_reconstructed_provenance(isf: dict[str, Any]) -> None:
+def stamp_reconstructed_provenance(
+    result: PipelineResult, isf: dict[str, Any]
+) -> None:
     """Mark an ISF Pakunoda built from the dump's own self-describing metadata.
 
     The counterpart of :func:`stamp_selected_donor_provenance`: without it the
@@ -1058,10 +1084,36 @@ def stamp_reconstructed_provenance(isf: dict[str, Any]) -> None:
     through `TypeStore.to_isf_dict`, so the outer producer block is already
     `producer_metadata`'s; the ``setdefault`` chain only covers a caller that
     hands in a bare dict.
+
+    Takes the whole `PipelineResult` rather than just the dict because the
+    block is a record of *this run*, not of the type table: the reconstructed
+    legs measure a KASLR slide exactly as the donor leg does -- `ubuntu2204` at
+    ``0x8800000``, `tumbleweed` at ``0x2fc00000`` -- and until this function
+    could read the run, that number reached `extract --json` and never the
+    emitted file. Roadmap R166. The donor counterpart already ends on the same
+    `_stamp_kaslr_slide` call, so the two legs now stamp one block.
     """
     producer = isf.setdefault("metadata", {}).setdefault("producer", producer_metadata())
     pakunoda = producer.setdefault(PAKUNODA_PROVENANCE_KEY, pakunoda_provenance())
     pakunoda[PROFILE_MODE_KEY] = PROFILE_MODE_RECONSTRUCTED
+    _stamp_synthetic_symbol_aliases(result, pakunoda)
+    _stamp_kaslr_slide(result, pakunoda)
+
+
+def _stamp_synthetic_symbol_aliases(
+    result: PipelineResult, pakunoda: dict[str, Any]
+) -> None:
+    """Record the run's synthetic symbol aliases in a provenance block.
+
+    Reads what the run published rather than re-proving anything, so the
+    evidence in the profile is by construction the evidence the emitter acted
+    on. Writes nothing when the run proved no alias -- see
+    `SYNTHETIC_SYMBOL_ALIASES_KEY`.
+    """
+    aliases = result.metadata.get(SYNTHETIC_SYMBOL_ALIASES_KEY)
+    if not aliases:
+        return
+    pakunoda[SYNTHETIC_SYMBOL_ALIASES_KEY] = aliases
 
 
 #: The gap-fill-only merge every tier below kallsyms uses. The body moved to
@@ -3357,10 +3409,9 @@ class Pipeline:
                 # is written -- although neither of those two reads it today;
                 # both take the `kaslr_shift` local instead.
                 #
-                # This changes no emitted ISF: the BTF branch stamps
-                # `stamp_reconstructed_provenance`, which does not call
-                # `_stamp_kaslr_slide`. Making it do so is the natural
-                # follow-up and is deliberately not done here.
+                # This also reaches the emitted ISF: the BTF branch stamps
+                # `stamp_reconstructed_provenance`, which since R166 ends on
+                # `_stamp_kaslr_slide` and so reads whatever this publishes.
                 self._publish_kaslr_slide(result)
 
                 # Step 5.4c (Ladder C on the BTF branch): the profile-free
@@ -3970,13 +4021,21 @@ class Pipeline:
             )
             type_store = generator.generate()
             clock.seal()
+            # Publish the emitter's synthetic aliases the same way every other
+            # run-level conclusion is published: into `result.metadata`, which
+            # is both what `extract --json` dumps and what
+            # `stamp_reconstructed_provenance` reads a few lines below.
+            if generator.symbol_aliases:
+                result.metadata[SYNTHETIC_SYMBOL_ALIASES_KEY] = [
+                    alias.to_metadata() for alias in generator.symbol_aliases
+                ]
             result.type_store = type_store
             result.timings["isf_generate"] = time.monotonic() - t0
 
             # Step 7: Validate
             clock.begin("isf_validate")
             isf_dict = type_store.to_isf_dict()
-            stamp_reconstructed_provenance(isf_dict)
+            stamp_reconstructed_provenance(result, isf_dict)
             self._recover_contract_config(result, dump, isf_dict, config)
             self._record_validation(result, isf_dict)
 
@@ -5724,7 +5783,7 @@ class Pipeline:
         isf = store.to_isf_dict()
 
         # Stamp before validating, so the checked dict is the emitted dict.
-        stamp_reconstructed_provenance(isf)
+        stamp_reconstructed_provenance(result, isf)
         validation = validate_isf(isf, check_schema=True)
         loadability = assess_vol3_loadability(isf, validation, arch.name)
         verdict = probe_profile(
@@ -5818,7 +5877,7 @@ class Pipeline:
 
         # 6. Validate and gate on Vol3 loadability. Stamp first, so the checked
         #    dict is the emitted dict.
-        stamp_reconstructed_provenance(isf)
+        stamp_reconstructed_provenance(result, isf)
         validation = validate_isf(isf, check_schema=True)
         loadability = assess_vol3_loadability(isf, validation, arch.name)
         if not loadability.loadable:
@@ -5938,7 +5997,7 @@ class Pipeline:
         )
         if isf_json is not None:
             # Structural recovery borrows no donor: it is a reconstruction.
-            stamp_reconstructed_provenance(isf_json)
+            stamp_reconstructed_provenance(result, isf_json)
             # Stamp first, then validate, so the dict that gets checked is
             # byte-for-byte the dict that gets emitted -- and so the dangling
             # check reads `reconstructed` and holds WS8 to authorship. This is

@@ -949,6 +949,8 @@ _V5_10: Release = (5, 10)
 _V6_4: Release = (6, 4)
 _V6_9: Release = (6, 9)
 _V6_13: Release = (6, 13)
+_V6_19: Release = (6, 19)
+_V7_0: Release = (7, 0)
 
 _X86_64_ONLY = frozenset({ARCH_X86_64})
 _AARCH64_ONLY = frozenset({ARCH_AARCH64})
@@ -1308,7 +1310,25 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     ),
     _sym("kallsyms_names", named(_array(_base("unsigned char")))),
     _sym("kallsyms_offsets", named(_array(_base("int"))), since=_V4_15),
-    _sym("kallsyms_relative_base", named(_base("long unsigned int")), since=_V4_15),
+    # `a081b5789255` "kallsyms: Get rid of kallsyms relative base" (Ard
+    # Biesheuvel) deleted the symbol in the 7.0 merge window -- it is already
+    # absent from v7.0-rc1 -- which is why 6.19.x stable is still
+    # base-relative and the bound is 7.0 rather than anything earlier.
+    #
+    # Not to be confused with the removal of `CONFIG_KALLSYMS_BASE_RELATIVE`,
+    # which happened separately and earlier (`64e166099b69`, v6.11) and made
+    # the base-relative encoding unconditional: 6.11 through 6.19 all carry
+    # this symbol.
+    #
+    # v7.0 is not uniformly self-relative either -- with `!CONFIG_64BIT &&
+    # !CONFIG_RELOCATABLE` the entries are plain absolute `u32` -- but neither
+    # 7.0 shape carries a relative base, so one `until` is right for both.
+    _sym(
+        "kallsyms_relative_base",
+        named(_base("long unsigned int")),
+        since=_V4_15,
+        until=_V7_0,
+    ),
     _sym("kallsyms_addresses", named(_array(_base("long unsigned int"))), until=_V5_10),
     # 6.2's `60443c88f3a8` added a name-sorted index so `kallsyms_lookup_name`
     # can binary-search instead of walking every entry. Each element is one
@@ -1531,8 +1551,24 @@ _MODULE_KOBJECT_TYPE = user_type("module_kobject", members=("mod", "kobj"))
 
 #: Where the kernel's own taint descriptions come from when it has them;
 #: Volatility falls back to a static table when it does not.
+#:
+#: `module` stops at 6.19. `37ade54f386c` "taint/module: remove unnecessary
+#: taint_flag.module field" (Petr Pavlu) deleted the field outright, and
+#: nothing replaced it: `module_flags_taint()` dropped its
+#: `taint_flags[i].module &&` guard in the same change, so "is this taint
+#: per-module" is now answered purely by `struct module.taints`. A profile
+#: built from a 6.19 kernel therefore cannot carry the member and must not be
+#: billed for it.
+#:
+#: Worth recording because it is a discrimination trap: the struct is 16 bytes
+#: with `desc` at offset 8 both before and after the removal -- the five bytes
+#: of padding that followed the `bool` simply became six after the two `char`s
+#: -- so neither the size nor the `desc` offset separates 6.18 from 6.19. Only
+#: the presence of a `module` member at offset 2 does.
 _TAINT_FLAG_TYPE = user_type(
-    "taint_flag", members=("c_true", "c_false", "module"), optional=True
+    "taint_flag",
+    members=("c_true", "c_false", member("module", until=_V6_19)),
+    optional=True,
 )
 
 #: The enumerator naming a module's text region in the 6.4+ ``mem[]`` array.
@@ -2446,7 +2482,30 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         symbols=("__start___tracepoints_ptrs", "__stop___tracepoints_ptrs"),
         symbol_alternatives=(_MODULE_BOUNDS_ANSWERS,),
         types=(
-            user_type("tracepoint", members=("name", "key", "funcs", "regfunc", "unregfunc")),
+            # `regfunc`/`unregfunc` stop at 6.13. `a9cfb8778c43` "tracing:
+            # Introduce tracepoint extended structure" (Mathieu Desnoyers,
+            # Oct 2024, first released in v6.13) moved both into
+            # `struct tracepoint_ext`, reached through the new
+            # `tracepoint.ext` pointer, to shrink `struct tracepoint` from 80
+            # bytes to 72 on x86-64. A 6.13+ profile has neither name at the
+            # top level and must not be billed for them.
+            #
+            # Bounded rather than deleted, by owner decision. Measured:
+            # Volatility dereferences neither member on any kernel -- `grep
+            # regfunc` over both checkouts returns zero hits in code -- so the
+            # requirement was over-specified from the start. Keeping the
+            # pre-6.13 half records what the structure actually held there
+            # without asserting a gap on the kernels that dropped it.
+            user_type(
+                "tracepoint",
+                members=(
+                    "name",
+                    "key",
+                    "funcs",
+                    member("regfunc", until=_V6_13),
+                    member("unregfunc", until=_V6_13),
+                ),
+            ),
             user_type("tracepoint_func", members=("func", "data")),
         ),
         notes="The *subtype* of __start___tracepoints_ptrs is load-bearing, not just "

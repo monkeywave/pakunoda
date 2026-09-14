@@ -21,13 +21,18 @@ against a *dwarf2json ground-truth* ISF. That is what stops the table becoming
 an excuse bucket. A failure that does not reproduce on ground truth is our bug,
 stays BROKEN in the readiness gate, and does not belong here.
 
-`DefectEvidence` names the one honest exception. Three entries below were read
-out of Volatility's source and reasoned to a conclusion, but never executed --
-two because no dump in our corpus sits in the kernel window that reaches the
-code, and one because two other entries in this very table mask it. Admitting
-them silently alongside the reproduced ones would launder an argument into a
-measurement, so they carry `DefectEvidence.SOURCE_READ` and every consumer can
-tell the two apart. `tests/unit/core/test_upstream_defects.py` enforces that
+`DefectEvidence` names the one honest exception. Several entries below were
+read out of Volatility's source and reasoned to a conclusion rather than
+reproduced against a dwarf2json ISF -- some because no dump in our corpus sits
+in the kernel window that reaches the code, one because two other entries in
+this very table mask it. "Not reproduced" means *not reproduced on ground
+truth*, which is narrower than "never executed": two of them have since been
+run against a Pakunoda profile of a real 7.0 image, one raising exactly the
+predicted exception and one proving the predicted exception does not fire on
+our own profiles at all. Each says which in its ``evidence_note``. Admitting
+them silently alongside the ground-truth reproductions would launder an
+argument into a measurement, so they carry `DefectEvidence.SOURCE_READ` and
+every consumer can tell the two apart. `tests/unit/core/test_upstream_defects.py` enforces that
 each entry names its evidence in the shape its class requires.
 """
 
@@ -67,10 +72,12 @@ class DefectEvidence(Enum):
 
     `GROUND_TRUTH_RUN` is the admission rule met in full: the failure was
     executed against a dwarf2json ISF, with no Pakunoda artefact anywhere in
-    the run. `SOURCE_READ` is strictly weaker and says so -- the defect was
-    established by reading Volatility's source, and the code path has not been
-    reached on any dump we hold. It is not a promotion path: an entry stays
-    `SOURCE_READ` until someone runs it.
+    the run. `SOURCE_READ` is strictly weaker and means exactly one thing --
+    *not reproduced on ground truth*, which is what the admission rule asks
+    for. It does not mean the code path has never been executed: two entries
+    here were reached on a real 7.0 image against a Pakunoda profile, which
+    establishes the behaviour but not the rule, so they stay `SOURCE_READ`.
+    Only a reproduction on a dwarf2json ISF promotes an entry.
     """
 
     GROUND_TRUTH_RUN = "ground-truth-run"
@@ -198,6 +205,64 @@ _MEASURED_BUILDS = VolatilityRange(introduced=(2, 27, 0))
 #: not an architecture one.
 _PREL32_KERNELS = KernelRange(introduced=(4, 19))
 
+#: Linux 7.0 made the kallsyms address table *self*-relative -- each entry is
+#: decoded as ``addr = &offsets[i] + offsets[i]`` through ``offset_to_ptr`` --
+#: and deleted ``kallsyms_relative_base`` outright (commit a081b5789255, Ard
+#: Biesheuvel, first released in v7.0). Volatility models two container shapes
+#: only, absolute and relative-to-a-base, so the window opens at the first
+#: release that carries the third one.
+_SELF_RELATIVE_KALLSYMS_KERNELS = KernelRange(introduced=(7, 0))
+
+#: Commit 37ade54f386c (Petr Pavlu, first released in v6.19) removed the
+#: ``module`` field from ``struct taint_flag``, which Volatility's taint helper
+#: reads unconditionally. Open-ended above: the field has not come back.
+_TAINT_FLAG_KERNELS = KernelRange(introduced=(6, 19))
+
+#: The taint defect is one bug reached through two plugins, so the prose is
+#: written once. Keying it per plugin rather than on `ANY_PLUGIN` is deliberate:
+#: the helper is called with ``is_module=True`` by exactly these two, and a
+#: framework-wide entry would warn about thirty plugins the bug cannot touch.
+_TAINT_FLAG_SUMMARY = (
+    "utilities/tainting.py:94 does 'if is_module and not taint_flag.module: "
+    "continue' in _module_flags_taint_post_4_10_rc1, but 6.19 removed the "
+    "module field from struct taint_flag, so on a profile that reports a real "
+    "taint_flags element count the member lookup raises AttributeError for "
+    "every module whose taints are rendered. This is UNREACHABLE on a "
+    "Pakunoda profile: we emit taint_flags as a zero-length array "
+    "(vol3_contract.py:1014-1023), _get_kernel_taint_flags_list returns the "
+    "empty list, and the falsy check at tainting.py:131 routes to "
+    "_module_flags_taint_pre_4_10_rc1, which iterates the framework's own "
+    "linux_constants.TAINT_FLAGS Python objects -- whose .module is a Python "
+    "attribute -- and never touches the kernel struct"
+)
+
+#: One bug reached two ways prints one traceback, so the fingerprint is
+#: written once beside the prose both entries already share.
+_TAINT_FLAG_SIGNATURE = r"AttributeError:.*taint_flag\.module"
+
+_TAINT_FLAG_NOTE = (
+    "not reproduced: the corpus holds no dwarf2json ground-truth ISF for a "
+    "6.19 kernel, and the admission rule is a reproduction on ground truth "
+    "rather than an argument, so this stays SOURCE_READ. What has been "
+    "measured is the negative. On a Pakunoda profile of a real "
+    "7.0.0-30-generic image, stock Volatility 2.28.2 ran linux.lsmod.Lsmod to "
+    "completion and printed a full module table with no error, because the "
+    "zero-length taint_flags array routes the call to the pre-4.10 helper. An "
+    "operator who sees this annotation on Pakunoda output should NOT conclude "
+    "the taint column is wrong -- it is not. The entry describes what happens "
+    "to a profile carrying a real element count, i.e. a dwarf2json ISF of a "
+    "6.19-or-later kernel, which is precisely the case the corpus cannot "
+    "supply. Established by reading framework/symbols/linux/utilities/"
+    "tainting.py:94 (reached unguarded from "
+    "utilities/modules.py:1702-1705 via ModuleDisplayPlugin.columns_results, "
+    "which is how linux.lsmod.Lsmod gets there without naming taints at all, "
+    "and directly from modxview.py:139 and :147) against Linux "
+    "commit 37ade54f386c (Petr Pavlu, first released in v6.19), which deleted "
+    "taint_flag.module, and against objects/__init__.py:993, where a missing "
+    "member raises 'AggregateType has no attribute'. No ISF, ours or "
+    "dwarf2json's, can supply a field the kernel no longer defines"
+)
+
 #: Every known Volatility defect, in declaration order.
 UPSTREAM_DEFECTS: tuple[UpstreamDefect, ...] = (
     UpstreamDefect(
@@ -321,6 +386,55 @@ UPSTREAM_DEFECTS: tuple[UpstreamDefect, ...] = (
         ),
     ),
     UpstreamDefect(
+        plugin="linux.kallsyms.Kallsyms",
+        summary=(
+            "kallsyms.py:352 guards the only assignment to "
+            "_kallsyms_relative_base on a truthy kas_config."
+            "relative_base_address, so on 7.0 -- where kallsyms_relative_base "
+            "no longer exists and the offsets are self-relative -- the "
+            "attribute keeps the None it is initialised to at :289 and "
+            "_get_symbol_address_by_index RAISES TypeError at :534-535, "
+            "subtracting a negative offset from None. Self-relative offsets "
+            "are range-checked to +/-2 GiB and are routinely negative, so the "
+            "raising branch is reached almost immediately; a non-negative "
+            "offset takes the :537-538 path instead and is returned as if it "
+            "were absolute, which is a wrong address rather than a crash"
+        ),
+        issue_url=None,
+        vol3_range=_MEASURED_BUILDS,
+        kernel_range=_SELF_RELATIVE_KALLSYMS_KERNELS,
+        arch_scope=ANY_ARCH,
+        # Not silent: the dominant path raises, and the traceback names the
+        # None operand, so a log can recognise it. The wrong-address path is
+        # the quiet minority case and is not what this pattern looks for.
+        signature=(
+            r"TypeError: unsupported operand type\(s\) for -: "
+            r"'NoneType' and 'int'"
+        ),
+        patch=None,
+        evidence=DefectEvidence.SOURCE_READ,
+        evidence_note=(
+            "not reproduced: the corpus holds no dwarf2json ground-truth ISF "
+            "for a 7.0 kernel, so the admission rule cannot be met and this "
+            "entry stays SOURCE_READ. The crash itself is not hypothetical -- "
+            "stock Volatility 2.28.2 raised exactly this TypeError from "
+            "_get_symbol_address_by_index when linux.kallsyms.Kallsyms was run "
+            "against a PAKUNODA profile of a real 7.0.0-30-generic image -- "
+            "but a run on our own profile is not the ground-truth "
+            "reproduction the admission rule asks for. Established by reading "
+            "framework/symbols/linux/kallsyms.py:289, where "
+            "_kallsyms_relative_base is initialised to None; :352, whose only "
+            "two container shapes are absolute and relative-to-"
+            "kallsyms_relative_base, so the assignment never runs; and "
+            ":534-535, which evaluates '_kallsyms_relative_base - 1 - "
+            "sym_addr' on that None. Read against Linux commit a081b5789255 "
+            "(Ard Biesheuvel, first released in v7.0), which made the address "
+            "table self-relative via offset_to_ptr and removed "
+            "kallsyms_relative_base. No ISF, ours or dwarf2json's, can supply "
+            "a symbol the kernel does not have"
+        ),
+    ),
+    UpstreamDefect(
         plugin="linux.pslist.PsList",
         summary=(
             "on 8 of the 20 corpus dumps linux.pslist exits 0 and emits a "
@@ -358,6 +472,30 @@ UPSTREAM_DEFECTS: tuple[UpstreamDefect, ...] = (
             "framework-wide rather than pslist's, and this entry's plugin key "
             "understates it"
         ),
+    ),
+    UpstreamDefect(
+        plugin="linux.lsmod.Lsmod",
+        summary=_TAINT_FLAG_SUMMARY,
+        issue_url=None,
+        vol3_range=_MEASURED_BUILDS,
+        kernel_range=_TAINT_FLAG_KERNELS,
+        arch_scope=ANY_ARCH,
+        signature=_TAINT_FLAG_SIGNATURE,
+        patch=None,
+        evidence=DefectEvidence.SOURCE_READ,
+        evidence_note=_TAINT_FLAG_NOTE,
+    ),
+    UpstreamDefect(
+        plugin="linux.malware.modxview.Modxview",
+        summary=_TAINT_FLAG_SUMMARY,
+        issue_url=None,
+        vol3_range=_MEASURED_BUILDS,
+        kernel_range=_TAINT_FLAG_KERNELS,
+        arch_scope=ANY_ARCH,
+        signature=_TAINT_FLAG_SIGNATURE,
+        patch=None,
+        evidence=DefectEvidence.SOURCE_READ,
+        evidence_note=_TAINT_FLAG_NOTE,
     ),
 )
 

@@ -23,17 +23,21 @@ import pytest
 
 from pakunoda import __version__
 from pakunoda.config import PakunodaConfig
-from pakunoda.generators.isf_validator import ValidationResult, validate_isf
 from pakunoda.core.constants import (
     PAKUNODA_PROVENANCE_KEY,
     VOL3_PRODUCER_NAME,
     VOL3_PRODUCER_VERSION,
 )
+from pakunoda.generators.isf_generator import SymbolAlias
+from pakunoda.generators.isf_validator import ValidationResult, validate_isf
 from pakunoda.pipeline import (
     DONOR_PROVENANCE_KEY,
     PROFILE_MODE_KEY,
     PROFILE_MODE_RECONSTRUCTED,
     PROFILE_MODE_SELECTED,
+    SYMBOL_ALIASES_KEY,
+    SYNTHESIZED_SYMBOLS_KEY,
+    SYNTHETIC_SYMBOL_ALIASES_KEY,
     Pipeline,
     PipelineResult,
     stamp_reconstructed_provenance,
@@ -497,7 +501,7 @@ class TestProfileMode:
     def test_reconstructed_path_reports_the_reconstructed_mode(self) -> None:
         isf = _donor_isf()
         isf["metadata"]["producer"] = {"name": "pakunoda", "version": __version__}
-        stamp_reconstructed_provenance(isf)
+        stamp_reconstructed_provenance(PipelineResult(), isf)
         assert _producer(isf)[PROFILE_MODE_KEY] == PROFILE_MODE_RECONSTRUCTED
 
     def test_the_two_modes_are_distinguishable(self, donor_cache: Path) -> None:
@@ -507,7 +511,7 @@ class TestProfileMode:
         selected = _donor_isf()
         stamp_selected_donor_provenance(_selected_result(), selected)
         reconstructed = _donor_isf()
-        stamp_reconstructed_provenance(reconstructed)
+        stamp_reconstructed_provenance(PipelineResult(), reconstructed)
 
         assert (
             _producer(selected)[PROFILE_MODE_KEY]
@@ -518,7 +522,7 @@ class TestProfileMode:
         """The stamp records a mode; it never rewrites the outer identity."""
         isf = _donor_isf()
         isf["metadata"]["producer"] = {"name": VOL3_PRODUCER_NAME, "version": "0.3.0"}
-        stamp_reconstructed_provenance(isf)
+        stamp_reconstructed_provenance(PipelineResult(), isf)
         assert _outer_producer(isf)["name"] == VOL3_PRODUCER_NAME
         assert _outer_producer(isf)["version"] == "0.3.0"
 
@@ -531,7 +535,7 @@ class TestProfileMode:
         caller still ends up with a profile Volatility will accept.
         """
         isf: dict[str, Any] = {"metadata": {"format": "6.2.0"}}
-        stamp_reconstructed_provenance(isf)
+        stamp_reconstructed_provenance(PipelineResult(), isf)
         assert _outer_producer(isf)["name"] == VOL3_PRODUCER_NAME
         assert _outer_producer(isf)["version"] == VOL3_PRODUCER_VERSION
         assert _producer(isf)[PROFILE_MODE_KEY] == PROFILE_MODE_RECONSTRUCTED
@@ -542,7 +546,7 @@ class TestProfileMode:
     ) -> None:
         """The selected stamp overwrites, so a re-stamp cannot leave both."""
         isf = _donor_isf()
-        stamp_reconstructed_provenance(isf)
+        stamp_reconstructed_provenance(PipelineResult(), isf)
         stamp_selected_donor_provenance(_selected_result(), isf)
         assert _producer(isf)[PROFILE_MODE_KEY] == PROFILE_MODE_SELECTED
 
@@ -566,7 +570,7 @@ class TestSchemaConformance:
 
     def test_a_stamped_reconstruction_still_passes_the_schema(self) -> None:
         isf = _donor_isf()
-        stamp_reconstructed_provenance(isf)
+        stamp_reconstructed_provenance(PipelineResult(), isf)
         errors = validate_isf(isf, check_schema=True).errors
         assert not [e for e in errors if "schema" in e.lower()]
 
@@ -664,3 +668,162 @@ class TestPipelineWiring:
         producer = _producer(result.isf_json)
         assert producer[PROFILE_MODE_KEY] == PROFILE_MODE_RECONSTRUCTED
         assert DONOR_PROVENANCE_KEY not in producer
+
+
+class TestSyntheticSymbolAliasesAreStamped:
+    """R166's second half: a synthetic *name* has to be declared, not smuggled.
+
+    `tk_core` is emitted as an alias of `timekeeper_data` on 6.17+, where the
+    kernel turned the name into a CPP macro. A profile stating an address under
+    a name the kernel no longer has must say so, and say on what grounds.
+    """
+
+    ALIAS = {
+        "alias": "tk_core",
+        "source": "timekeeper_data",
+        "address": "0xffffffff84501700",
+        "justification": "timekeeper_ids.TIMEKEEPER_CORE == 0, sizeof(tk_data) == 576",
+    }
+
+    def _stamped(self) -> dict[str, Any]:
+        isf = _donor_isf()
+        result = PipelineResult(metadata={SYNTHETIC_SYMBOL_ALIASES_KEY: [self.ALIAS]})
+        stamp_reconstructed_provenance(result, isf)
+        return isf
+
+    def test_the_record_reaches_the_pakunoda_block(self) -> None:
+        assert _producer(self._stamped())[SYNTHETIC_SYMBOL_ALIASES_KEY] == [self.ALIAS]
+
+    def test_a_run_that_proved_none_stamps_no_key(self) -> None:
+        """Absence means none were proved, never "there were none to prove"."""
+        isf = _donor_isf()
+        stamp_reconstructed_provenance(PipelineResult(), isf)
+        assert SYNTHETIC_SYMBOL_ALIASES_KEY not in _producer(isf)
+
+    def test_an_empty_list_stamps_no_key(self) -> None:
+        """The publisher only writes a non-empty list; a stray empty one is absence."""
+        isf = _donor_isf()
+        stamp_reconstructed_provenance(PipelineResult(metadata={SYNTHETIC_SYMBOL_ALIASES_KEY: []}), isf)
+        assert SYNTHETIC_SYMBOL_ALIASES_KEY not in _producer(isf)
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_the_btf_leg_publishes_no_key_when_it_proved_nothing(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """The counterpart of the test below: absence is published as absence.
+
+        The stamp already refuses an empty list, but that only holds if the
+        *publisher* never writes one. A 6.16 dump proves no alias, and its
+        `metadata` must then carry no key rather than an empty list -- which
+        would read as "the emitter considered aliases and found none applied".
+        """
+        MockDump.return_value = mock_dump_context()
+        MockBannerScanner.return_value.scan.return_value = [banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = [btf_result()]
+        MockBTFParser.return_value.parse.return_value = mock_type_table()
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [kallsyms_result()]
+        MockISFGenerator.return_value.generate.return_value = mock_type_store()
+        # An unconfigured `MagicMock` attribute is truthy *and* iterates empty,
+        # so a mocked run that leaves `symbol_aliases` alone takes the emitting
+        # branch and writes `[]` -- masking the very branch under test. Pinned
+        # here so a future reader does not drop the explicit `()` below.
+        assert MockISFGenerator.return_value.symbol_aliases
+        assert list(MockISFGenerator.return_value.symbol_aliases) == []
+        MockISFGenerator.return_value.symbol_aliases = ()
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        result = Pipeline().run(
+            Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")
+        )
+
+        assert result.isf_json is not None
+        assert SYNTHETIC_SYMBOL_ALIASES_KEY not in result.metadata
+        assert SYNTHETIC_SYMBOL_ALIASES_KEY not in _producer(result.isf_json)
+
+    def test_aliasing_is_not_filed_under_its_two_neighbours(self) -> None:
+        """Three claims: a re-derived address, a declared alias, a proved one."""
+        assert SYNTHETIC_SYMBOL_ALIASES_KEY not in (
+            SYNTHESIZED_SYMBOLS_KEY,
+            SYMBOL_ALIASES_KEY,
+        )
+        assert SYNTHESIZED_SYMBOLS_KEY not in _producer(self._stamped())
+        assert SYMBOL_ALIASES_KEY not in _producer(self._stamped())
+
+    def test_the_stamp_still_passes_the_schema(self) -> None:
+        """`metadata.producer` is the open slot; everything nests inside it."""
+        errors = validate_isf(self._stamped(), check_schema=True).errors
+        assert not [e for e in errors if "schema" in e.lower()]
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_the_btf_leg_publishes_what_the_emitter_proved(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """The emitter's record has to survive the trip to both outputs.
+
+        ``extract --json`` dumps `PipelineResult.metadata` and the stamp reads
+        the same key, so one publication feeds both.
+        """
+        MockDump.return_value = mock_dump_context()
+        MockBannerScanner.return_value.scan.return_value = [banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = [btf_result()]
+        MockBTFParser.return_value.parse.return_value = mock_type_table()
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [kallsyms_result()]
+        MockISFGenerator.return_value.generate.return_value = mock_type_store()
+        MockISFGenerator.return_value.symbol_aliases = (
+            SymbolAlias(
+                "tk_core", "timekeeper_data", "tk_data",
+                0xFFFFFFFF84501700, "because",
+            ),
+        )
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        result = Pipeline().run(
+            Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")
+        )
+
+        assert result.isf_json is not None
+        assert result.metadata[SYNTHETIC_SYMBOL_ALIASES_KEY] == [
+            {
+                "alias": "tk_core",
+                "source": "timekeeper_data",
+                "address": "0xffffffff84501700",
+                "justification": "because",
+            }
+        ]
+        assert _producer(result.isf_json)[SYNTHETIC_SYMBOL_ALIASES_KEY] == (
+            result.metadata[SYNTHETIC_SYMBOL_ALIASES_KEY]
+        )

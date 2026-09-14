@@ -33,6 +33,7 @@ from pakunoda.cli import (
     _EXIT_NOT_AN_ISF,
     _EXIT_UNREADABLE_DUMP,
     _EXIT_UNUSABLE_PROFILE,
+    _defect_line,
     _echo_verbose_row,
     _ordered_missing,
     _resolve_output_path,
@@ -46,6 +47,7 @@ from pakunoda.generators.isf_validator import (
     Verdict,
 )
 from pakunoda.core.type_store import TypeStore
+from pakunoda.core.upstream_defects import UPSTREAM_DEFECTS, DefectEvidence
 from pakunoda.generators.isf_validator import PluginReadiness, Verdict
 from pakunoda.pipeline import (
     ARCH_CAVEATS_KEY,
@@ -1594,6 +1596,59 @@ class TestPluginReadinessReporting:
         line = echo.call_args_list[0].args[0]
         assert "COMPLETE" in line
         assert "READY" not in line
+
+    def test_a_verbose_row_names_the_upstream_defects_behind_it(self) -> None:
+        """A COMPLETE row can still be a plugin that fails, and must say so.
+
+        `generators.isf_validator.PluginReadiness.upstream_defects` reached
+        ``--json`` and no human surface at all, so an operator reading "33 of
+        33 complete" was never told which of those plugins Volatility itself
+        breaks on.
+        """
+        defect = next(
+            d for d in UPSTREAM_DEFECTS if d.evidence is DefectEvidence.SOURCE_READ
+        )
+        report = PluginReadiness(
+            plugin="linux.kallsyms.Kallsyms",
+            verdict=Verdict.READY,
+            upstream_defects=(defect,),
+        )
+
+        with patch("pakunoda.cli.click.echo") as echo:
+            _echo_verbose_row(report, err=True)
+
+        rendered = [call.args[0] for call in echo.call_args_list]
+        assert len(rendered) == 2
+        assert defect.summary in rendered[1]
+
+    def test_a_defect_line_says_it_is_volatility_and_not_the_profile(self) -> None:
+        """The wording is the point: a gap line and a defect line differ."""
+        defect = next(
+            d for d in UPSTREAM_DEFECTS if d.evidence is DefectEvidence.SOURCE_READ
+        )
+
+        line = _defect_line(defect)
+
+        assert "Volatility bug" in line
+        assert "not a profile gap" in line
+        # A source-read entry must not read as a measured one.
+        assert "not reproduced" in line
+
+    def test_a_reproduced_defect_carries_no_unreproduced_marker(self) -> None:
+        reproduced = next(
+            d for d in UPSTREAM_DEFECTS if d.evidence is DefectEvidence.GROUND_TRUTH_RUN
+        )
+        assert "not reproduced" not in _defect_line(reproduced)
+        assert "Volatility bug" in _defect_line(reproduced)
+
+    def test_a_row_with_no_defect_prints_no_defect_line(self) -> None:
+        """Most plugins have none, and a line saying so would train a skip."""
+        report = PluginReadiness(plugin="linux.lsof.Lsof", verdict=Verdict.READY)
+
+        with patch("pakunoda.cli.click.echo") as echo:
+            _echo_verbose_row(report, err=True)
+
+        assert len(echo.call_args_list) == 1
 
     def test_validate_names_a_broken_plugin_and_the_item_it_wants(
         self, runner: CliRunner, tmp_path: Path,

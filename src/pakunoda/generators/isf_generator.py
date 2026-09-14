@@ -19,7 +19,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import logging
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.constants import (
@@ -57,6 +58,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "MAX_RESOLVE_DEPTH",
     "ISFGenerator",
+    "SymbolAlias",
     "PKMAP_COUNT_SYMBOL",
     "is_plausible_pkmap_count",
     "pkmap_count_descriptor",
@@ -70,6 +72,63 @@ __all__ = [
 #: dict because `VOID_TYPE` is a read-only mapping and both uses below hand a
 #: caller a dict it may rewrite in place.
 _VOID_TYPE: dict[str, Any] = dict(VOID_TYPE)
+
+
+def _is_usable_int(value: object) -> TypeGuard[int]:
+    """True for a plain non-negative integer, which `bool` is not.
+
+    ISF sections are plain JSON, so a value read back out of one can be any
+    type at all; the alias arithmetic below needs to know it has a number
+    before it multiplies with it. A `TypeGuard` rather than a plain `bool` so
+    that the three reads it guards arrive at the arithmetic typed.
+    """
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+@dataclass(frozen=True)
+class SymbolAlias:
+    """One synthetic symbol name, carried with the evidence that licensed it.
+
+    An alias is a claim that two names denote one address, and a profile that
+    states such a claim without stating its grounds cannot be audited. So the
+    emitter records `justification` -- the in-image facts the address was
+    computed from -- alongside the names, and the pipeline publishes the record
+    into the emitted profile's provenance block.
+
+    ``type_name`` is the `user_types` entry the synthetic symbol is typed
+    against. It travels on the record rather than sitting in the emitter so
+    that a second alias -- of a different type -- cannot inherit the first
+    one's, which a module constant read at emission time would silently do.
+    """
+
+    alias: str
+    source: str
+    type_name: str
+    address: int
+    justification: str
+
+    def to_metadata(self) -> dict[str, Any]:
+        """The record as it appears in `PipelineResult.metadata` and the ISF."""
+        return {
+            "alias": self.alias,
+            "source": self.source,
+            "address": f"{self.address:#x}",
+            "justification": self.justification,
+        }
+
+
+#: The alias `_emit_vol3_symbol_aliases` proves, spelled once.
+#:
+#: Linux 6.17 turned `tk_core` from a variable into a CPP macro -- commit
+#: `22c62b9a84b8` replaced ``static struct tk_data tk_core`` with
+#: ``static struct tk_data timekeeper_data[TIMEKEEPERS_MAX]`` plus
+#: ``#define tk_core (timekeeper_data[TIMEKEEPER_CORE])`` -- so the name is
+#: absent from kallsyms and from BTF by construction, not by accident.
+_TK_CORE_ALIAS = "tk_core"
+_TK_CORE_SOURCE = "timekeeper_data"
+_TK_DATA_TYPE = "tk_data"
+_TIMEKEEPER_IDS_ENUM = "timekeeper_ids"
+_TIMEKEEPER_CORE_CONSTANT = "TIMEKEEPER_CORE"
 
 
 def _definition_rank(field_count: int, size: int) -> tuple[int, int]:
@@ -407,6 +466,13 @@ class ISFGenerator:
         self._descriptor_cache: dict[int, dict[str, Any]] = {}
         self._typedef_alias_cache: dict[int, str] | None = None
         self._shape_cache: dict[tuple[str, ...], str | None] = {}
+        #: Every alias `_emit_vol3_symbol_aliases` proved on this run, in
+        #: emission order. Replaced wholesale on each `generate` call rather
+        #: than appended to, so a second call on one instance reports the run
+        #: it just did and not the union of every run. Read by the pipeline
+        #: after `generate` returns; see `SymbolAlias` for why the evidence
+        #: travels with the name.
+        self.symbol_aliases: tuple[SymbolAlias, ...] = ()
 
     def generate(self) -> TypeStore:
         """Generate a complete ISF TypeStore."""
@@ -426,8 +492,12 @@ class ISFGenerator:
         # 3. Enums
         self._emit_enums(store)
 
-        # 4. Symbols
+        # 4. Symbols. The alias pass comes after every other emitter: it
+        # reads user_types from step 2 and enums from step 3, and it has to
+        # see the symbol table this step just built to know whether the
+        # kernel already spells the alias itself.
         self._emit_symbols(store)
+        self._emit_vol3_symbol_aliases(store)
 
         # 5. Metadata
         store.metadata = {
@@ -655,6 +725,70 @@ class ISFGenerator:
         for alias, source in self._VOL3_TYPE_ALIASES.items():
             if alias not in store.user_types and source in store.user_types:
                 store.user_types[alias] = copy.deepcopy(store.user_types[source])
+
+    def _emit_vol3_symbol_aliases(self, store: TypeStore) -> None:
+        """Emit synthetic symbol names Vol3 looks up that the kernel no longer has.
+
+        This is **not** a rename table. A name-to-name map with no evidence
+        gate would let a profile assert an address it never established, which
+        is the one thing an ISF must not do; each alias here instead carries
+        its own in-image proof, and declines silently when any part of that
+        proof is missing from *this* dump. Adding a second alias therefore
+        means stating new evidence, not appending a row.
+
+        The single alias today is `tk_core`. Volatility's `_get_boottime_raw`
+        tests ``has_symbol("tk_core")`` first and raises ``Unsupported`` when
+        it is absent, so `linux.boottime.Boottime` is dead on every 6.17+
+        kernel even though the profile carries everything needed to answer.
+        The proof this emitter requires is the kernel's own: `timekeeper_data`
+        is the array the macro indexes, `tk_data` is its element type, and
+        `timekeeper_ids` is the enum whose `TIMEKEEPER_CORE` constant is the
+        index. All three are in BTF; the arithmetic is the macro's own.
+
+        The index is read from the enum rather than written as a literal for
+        two reasons. It can move -- it is an ordinary enumerator in a list the
+        kernel is free to reorder -- and the enum's *width* is already
+        config-dependent: `TIMEKEEPER_AUX_FIRST` and `TIMEKEEPER_AUX_LAST` sit
+        inside ``#ifdef CONFIG_POSIX_AUX_CLOCKS``, so `TIMEKEEPERS_MAX` is 9
+        with that option and 1 without. Nothing here may assume the enum's
+        shape.
+        """
+        proved = self._prove_tk_core_alias(store)
+        self.symbol_aliases = () if proved is None else (proved,)
+        for alias in self.symbol_aliases:
+            store.symbols[alias.alias] = {
+                "address": alias.address,
+                "type": {"kind": "struct", "name": alias.type_name},
+            }
+
+    @staticmethod
+    def _prove_tk_core_alias(store: TypeStore) -> SymbolAlias | None:
+        """Establish ``tk_core``'s address from the emitted profile, or decline.
+
+        Every read is against `store`, so the proof is made of facts the
+        emitted ISF itself states -- a reader holding only the profile can
+        redo it. A missing or unusable part of the proof answers ``None``.
+        """
+        if _TK_CORE_ALIAS in store.symbols:
+            return None
+        base = store.symbols.get(_TK_CORE_SOURCE, {}).get("address")
+        size = store.user_types.get(_TK_DATA_TYPE, {}).get("size")
+        constants = store.enums.get(_TIMEKEEPER_IDS_ENUM, {}).get("constants", {})
+        index = constants.get(_TIMEKEEPER_CORE_CONSTANT)
+        if not _is_usable_int(base) or not _is_usable_int(index):
+            return None
+        if not _is_usable_int(size) or size <= 0:
+            return None
+        return SymbolAlias(
+            alias=_TK_CORE_ALIAS,
+            source=_TK_CORE_SOURCE,
+            type_name=_TK_DATA_TYPE,
+            address=base + index * size,
+            justification=(
+                f"{_TIMEKEEPER_IDS_ENUM}.{_TIMEKEEPER_CORE_CONSTANT} == {index}, "
+                f"sizeof({_TK_DATA_TYPE}) == {size}"
+            ),
+        )
 
     def _emit_enums(self, store: TypeStore) -> None:
         """Emit enums from BTF ENUM and ENUM64 kinds."""

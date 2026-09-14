@@ -42,6 +42,7 @@ from pakunoda.pipeline import (
     PAKUNODA_PROVENANCE_KEY,
     Pipeline,
     PipelineResult,
+    stamp_reconstructed_provenance,
     stamp_selected_donor_provenance,
 )
 
@@ -469,11 +470,11 @@ class TestDonorProvenanceCarriesTheSlide:
     def test_an_uncorroborated_note_does_not_reach_the_emitted_bytes(self) -> None:
         """The one place the assumed-zero rung can change a file on disk.
 
-        `stamp_reconstructed_provenance` -- the BTF and WS8 legs -- never
-        stamps a slide, so the donor leg is the whole of the emitted-bytes
-        surface. An assumed zero behind a note this run did not corroborate has
-        to stamp ``"0x0"``, which is what the leg stamped before the rung
-        existed.
+        Both legs stamp the slide since R166, so the assumed-zero rung is
+        visible on either; this pins it on the donor leg, which is where the
+        rung was introduced. An assumed zero behind a note this run did not
+        corroborate has to stamp ``"0x0"``, which is what the leg stamped
+        before the rung existed.
         """
         isf = _donor_isf()
         result = PipelineResult(
@@ -489,3 +490,44 @@ class TestDonorProvenanceCarriesTheSlide:
         Pipeline._publish_kaslr_slide(result)
         stamp_selected_donor_provenance(result, isf)
         assert _pakunoda_block(isf)[KASLR_PROVENANCE_KEY] == "0x0"
+
+
+class TestReconstructedProvenanceCarriesTheSlide:
+    """R166: the BTF and WS8 legs measure a slide too, and used to drop it.
+
+    Both `ubuntu2204` (``0x8800000``) and `tumbleweed` (``0x2fc00000``) reach
+    `stamp_reconstructed_provenance` with a measured slide in
+    `PipelineResult.metadata`, and before this the number reached
+    ``extract --json`` and never the emitted file.
+    """
+
+    def test_a_measured_slide_is_stamped_as_hex(self) -> None:
+        isf = _donor_isf()
+        result = PipelineResult(metadata={KASLR_SHIFT_KEY: SLIDE_419})
+        stamp_reconstructed_provenance(result, isf)
+        assert _pakunoda_block(isf)[KASLR_PROVENANCE_KEY] == "0x4000000"
+
+    def test_a_measured_zero_is_stamped(self) -> None:
+        """A kernel at its link address measured zero; that is not absence."""
+        isf = _donor_isf()
+        result = PipelineResult(metadata={KASLR_SHIFT_KEY: 0})
+        stamp_reconstructed_provenance(result, isf)
+        assert _pakunoda_block(isf)[KASLR_PROVENANCE_KEY] == "0x0"
+
+    def test_no_slide_stamps_no_key(self) -> None:
+        """Absence means "no source read one" and must not read as zero."""
+        isf = _donor_isf()
+        stamp_reconstructed_provenance(PipelineResult(), isf)
+        assert KASLR_PROVENANCE_KEY not in _pakunoda_block(isf)
+
+    def test_both_legs_spell_one_slide_the_same_way(self) -> None:
+        """One key, one format -- a reader must not have to know the leg."""
+        result = PipelineResult(metadata={KASLR_SHIFT_KEY: SLIDE_419})
+        reconstructed = _donor_isf()
+        stamp_reconstructed_provenance(result, reconstructed)
+        selected = _donor_isf()
+        stamp_selected_donor_provenance(result, selected)
+        assert (
+            _pakunoda_block(reconstructed)[KASLR_PROVENANCE_KEY]
+            == _pakunoda_block(selected)[KASLR_PROVENANCE_KEY]
+        )

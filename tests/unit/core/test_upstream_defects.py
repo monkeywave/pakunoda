@@ -80,6 +80,16 @@ PROFILE_GAP_STDERR = (
 #: The unreported, unpatched defect: what the 4.11-to-5.7 BPF branch would print.
 BPF_TYPO_STDERR = "AttributeError: 'bpf_prog' object has no attribute 'get_addr_region'"
 
+#: The traceback stock 2.28.2 emits for `linux.kallsyms.Kallsyms` on a 7.0
+#: image, where the self-relative container leaves `_kallsyms_relative_base`
+#: unassigned. Verbatim from that run, trimmed to the frame that matters.
+SELF_RELATIVE_KALLSYMS_STDERR = (
+    '  File ".../volatility3/framework/symbols/linux/kallsyms.py", line 535, '
+    "in _get_symbol_address_by_index\n"
+    "    return self._kallsyms_relative_base - 1 - sym_addr\n"
+    "TypeError: unsupported operand type(s) for -: 'NoneType' and 'int'\n"
+)
+
 
 def _only(defects: tuple[UpstreamDefect, ...]) -> UpstreamDefect:
     """The single defect a filter was expected to leave, or a failed assertion."""
@@ -100,6 +110,20 @@ def _prel32_summaries(
         for d in defects_for_plugin(KALLSYMS, release, ARCH_X86_64, build)
         if "_offset_to_ptr" in d.summary
     ]
+
+
+def _self_relative_defects(release: tuple[int, int]) -> list[UpstreamDefect]:
+    """The kallsyms defects about 7.0's self-relative container, at *release*."""
+    return [
+        d
+        for d in defects_for_plugin(KALLSYMS, release, ARCH_X86_64)
+        if "self-relative" in d.summary
+    ]
+
+
+def _self_relative_summaries(release: tuple[int, int]) -> list[str]:
+    """The summaries of `_self_relative_defects`, for an emptiness assertion."""
+    return [d.summary for d in _self_relative_defects(release)]
 
 
 def _defect(**overrides: object) -> UpstreamDefect:
@@ -269,6 +293,80 @@ class TestTheRecordedDefects:
         assert "unreachable today" in defect.evidence_note
         assert defect.patch == "patches/vol3-kernel_symbol-prel32.patch"
 
+    def test_the_self_relative_kallsyms_defect_starts_at_7_0(self) -> None:
+        """7.0 is a third container shape, and Volatility models two.
+
+        Scoped to 7.0 and up because that is the first release carrying Linux
+        commit a081b5789255: below it ``kallsyms_relative_base`` still exists
+        and the relative branch is correct, so warning there would be false.
+        """
+        assert not _self_relative_summaries((6, 19))
+
+        defect = _only(tuple(_self_relative_defects((7, 0))))
+        assert defect.evidence is DefectEvidence.SOURCE_READ
+        assert "a081b5789255" in defect.evidence_note
+
+    def test_the_self_relative_kallsyms_defect_raises_rather_than_lying(
+        self,
+    ) -> None:
+        """It was once recorded as silent; the 7.0 run showed it raises.
+
+        ``_kallsyms_relative_base`` is left at its ``kallsyms.py:289`` ``None``
+        because the ``:352`` guard is falsy on 7.0, and ``:534-535`` then does
+        arithmetic on it. Pinning the traceback is what stops the "silently
+        decodes every address wrong" reading coming back: the wrong-address
+        path exists, but only for the non-negative offsets, and it is not the
+        dominant outcome.
+        """
+        defect = _only(tuple(_self_relative_defects((7, 0))))
+
+        assert defect.signature is not None
+        assert defect.matches(SELF_RELATIVE_KALLSYMS_STDERR)
+        assert "RAISES TypeError" in defect.summary
+        assert ":289" in defect.summary and ":534-535" in defect.summary
+        assert "silently" not in defect.summary
+
+    def test_the_self_relative_kallsyms_defect_is_not_reproduced(self) -> None:
+        """No 7.0 ground truth exists, so the weaker class is the honest one."""
+        defect = _only(tuple(_self_relative_defects((7, 0))))
+
+        assert defect.reproduced_on_ground_truth == ""
+        assert "no dwarf2json ground-truth ISF" in defect.evidence_note
+
+    def test_the_taint_flag_defect_covers_both_calling_plugins(self) -> None:
+        """One bug, two callers: lsmod and modxview both pass is_module=True."""
+        for plugin in ("linux.lsmod.Lsmod", "linux.malware.modxview.Modxview"):
+            defect = _only(defects_for_plugin(plugin, (6, 19), ARCH_X86_64))
+            assert "taint_flag" in defect.summary
+            assert defect.evidence is DefectEvidence.SOURCE_READ
+            assert "37ade54f386c" in defect.evidence_note
+
+    def test_the_taint_flag_defect_says_pakunoda_profiles_route_around_it(
+        self,
+    ) -> None:
+        """lsmod ran clean on 7.0, so the annotation must not imply otherwise.
+
+        We emit ``taint_flags`` as a zero-length array
+        (``vol3_contract.py:1014-1023``), Volatility's
+        ``_get_kernel_taint_flags_list`` returns ``[]``, and the falsy check
+        routes to ``_module_flags_taint_pre_4_10_rc1``, which reads the
+        framework's own ``TAINT_FLAGS`` objects. The kernel struct is never
+        touched, so an operator reading this entry against our own output
+        must not conclude the taint column is wrong.
+        """
+        for plugin in ("linux.lsmod.Lsmod", "linux.malware.modxview.Modxview"):
+            defect = _only(defects_for_plugin(plugin, (6, 19), ARCH_X86_64))
+            assert "UNREACHABLE on a Pakunoda profile" in defect.summary
+            assert "zero-length" in defect.summary
+            assert "should NOT conclude" in defect.evidence_note
+            # Still a real Volatility bug for a profile with a real count.
+            assert defect.signature is not None
+
+    def test_the_taint_flag_defect_starts_at_6_19(self) -> None:
+        """6.18 still defines ``taint_flag.module``, so nothing is wrong there."""
+        assert defects_for_plugin("linux.lsmod.Lsmod", (6, 18), ARCH_X86_64) == ()
+        assert defects_for_plugin("linux.lsmod.Lsmod", (7, 0), ARCH_X86_64)
+
     def test_the_silent_defects_declare_no_signature(self) -> None:
         """A defect that prints nothing must not pretend a log can find it."""
         silent = [d for d in UPSTREAM_DEFECTS if d.signature is None]
@@ -353,6 +451,16 @@ class TestTheMatcher:
             signature=r"TypeError: pointer_to_string takes a Pointer",
         )
         assert out_of_window.matches(PREL32_STDERR)
+
+    def test_the_taint_flag_attribute_error_is_recognised_for_both_plugins(
+        self,
+    ) -> None:
+        stderr = (
+            "AttributeError: StructType has no attribute: taint_flag.module\n"
+        )
+        assert len(match_stderr(stderr, "linux.lsmod.Lsmod")) == 1
+        assert len(match_stderr(stderr, "linux.malware.modxview.Modxview")) == 1
+        assert len(match_stderr(stderr)) == 2
 
     def test_the_bpf_typo_is_recognised_by_its_attribute_error(self) -> None:
         assert [d.patch for d in match_stderr(BPF_TYPO_STDERR, KALLSYMS)] == [None]
