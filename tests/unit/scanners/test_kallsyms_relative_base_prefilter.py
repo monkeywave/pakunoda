@@ -35,7 +35,11 @@ from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
-from pakunoda.scanners.kallsyms_scanner import KallsymsScanner, MarkersReading
+from pakunoda.scanners.kallsyms_scanner import (
+    _MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES,
+    KallsymsScanner,
+    MarkersReading,
+)
 
 NUM_SYMS = 1024
 """Above `PakunodaConfig.kallsyms_num_syms_min`, so the candidate is in range."""
@@ -237,3 +241,173 @@ class TestAnImplausibleSlotNoLongerVetoes:
         """
         seen, names_off = _names_offsets_tried(tmp_path, 7, X86_64Arch())
         assert names_off in seen
+
+
+#: One implausible candidate per 4 bytes: the value is inside
+#: ``[kallsyms_num_syms_min, _max]`` and the pointer-sized word below any
+#: occurrence of it is another copy of it, which is no kernel VA.
+_DECOY_NUM_SYMS = 4660
+
+#: One *plausible* candidate per 16 bytes: a kernel VA, then the in-range
+#: value, then a zero pad. Only the middle word is a candidate -- the VA's two
+#: halves are 0x81000000 and 0xFFFFFFFF, both far above `_max`, and 0 is below
+#: `_min` -- and the word below it is the VA, so the pre-filter accepts it.
+_PLAUSIBLE_GROUP = (
+    struct.pack("<Q", 0xFFFF_FFFF_8100_0000)
+    + struct.pack("<I", _DECOY_NUM_SYMS)
+    + struct.pack("<I", 0)
+)
+
+
+def _build_region_with_decoys(
+    tmp_path: Path, base: int, *, implausible: int = 0, plausible: int = 0
+) -> tuple[Path, int, int]:
+    """`_build_region` with a decoy block between the names and the token table.
+
+    The sweep enumerates candidates from the end of its window backwards, so a
+    block placed *after* `kallsyms_names` is walked *before* the real
+    `kallsyms_num_syms`. That is the only way to put the true candidate at a
+    chosen rank inside a partition, which is what the cap is measured against.
+
+    Nothing else moves: `kallsyms_names` still follows `kallsyms_num_syms`
+    immediately, so a candidate that is reached still decodes exactly as it
+    does without a decoy block.
+    """
+    body = bytearray(b"\x00" * 0x1000)
+    body.extend(struct.pack(f"<{NUM_SYMS}i", *[i * 0x1000 for i in range(NUM_SYMS)]))
+    body.extend(struct.pack("<Q", base))
+    num_syms_off = len(body)
+    body.extend(struct.pack("<Q", NUM_SYMS))
+    names_off = len(body)
+    body.extend(_compressed_names(NUM_SYMS))
+    # The sweep reads `backward_data` as 4-byte-aligned u32s from offset 0, and
+    # `kallsyms_names` is a byte stream of arbitrary length, so a decoy block
+    # written straight after it would be read across its own word boundaries
+    # and yield no candidates at all. Aligned to 8 so the plausible group's
+    # leading pointer is read as one word too.
+    body.extend(b"\x00" * (-len(body) % 8))
+    body.extend(struct.pack("<I", _DECOY_NUM_SYMS) * implausible)
+    body.extend(_PLAUSIBLE_GROUP * plausible)
+    token_table_phys = len(body)
+    body.extend(b"tok\x00" * 256)
+    path = tmp_path / "decoys.raw"
+    path.write_bytes(bytes(body))
+    assert names_off == num_syms_off + 8
+    return path, token_table_phys, names_off
+
+
+def _candidates_walked(
+    tmp_path: Path, base: int, *, implausible: int = 0, plausible: int = 0
+) -> tuple[list[int], int]:
+    """Every `kallsyms_names` start the sweep tried, in order, and the true one.
+
+    Recorded at `_choose_names_start` rather than at `_decode_first_n_symbols`,
+    because that is the per-candidate call the cap bounds -- one candidate, one
+    call, both `+8` and `+4` decoded inside it.
+    """
+    path, token_table_phys, names_off = _build_region_with_decoys(
+        tmp_path, base, implausible=implausible, plausible=plausible
+    )
+    scanner = KallsymsScanner()
+    scanner._count_markers = (  # type: ignore[method-assign]
+        lambda *args, **kwargs: MarkersReading(0, 0, 4)
+    )
+    truthful = scanner._choose_names_start
+    seen: list[int] = []
+
+    def recording(data: bytes, candidates: list[int], **kwargs: object) -> object:
+        seen.append(candidates[0])
+        return truthful(data, candidates, **kwargs)  # type: ignore[arg-type]
+
+    scanner._choose_names_start = recording  # type: ignore[method-assign, assignment]
+    with MemoryDump(path) as dump:
+        scanner._try_decode_symbols(
+            dump, token_table_phys, TOKENS, X86_64Arch(), PakunodaConfig()
+        )
+    # `_choose_names_start` is handed ``try_offset + _NAMES_START_CANDIDATES``,
+    # and the true candidate's names begin 8 bytes past its `num_syms`.
+    return seen, names_off
+
+
+class TestTheImplausibleTailIsBounded:
+    """R163: the cull the pre-filter lost when its veto became a ranking.
+
+    Demoting the veto was correct -- it rejected the one true candidate on
+    every Linux 7.0 dump -- but it also made every candidate in the 8 MB
+    backward window reach `_choose_names_start`, which decodes up to 1000 names
+    at both `+8` and `+4`. On the Pixel 7 image named in
+    `_relative_base_slot_plausible` that is 101,664 candidates, and both donor
+    legs used to run this scan with no deadline at all.
+
+    So the two halves are bounded differently: every plausible candidate is
+    tried, and only the implausible tail is capped. The number is measured --
+    see `_MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES`.
+    """
+
+    #: The one plausible candidate this region contains whatever the decoys
+    #: do: `kallsyms_addresses[1]` sits 8 bytes above the zero pad, so its base
+    #: slot reads the linker's literal 0, which the pre-filter accepts.
+    _PLAUSIBLE_IN_EVERY_REGION = 1
+
+    def test_the_implausible_tail_stops_at_the_cap(self, tmp_path: Path) -> None:
+        """Twice the cap's worth of decoys, and nothing decodes past it.
+
+        `base` is 7 so the true candidate is implausible too, which is the 7.0
+        shape: the slot holds the tail of `linux_banner` rather than a base.
+        Placed behind twice the cap in decoys it is never reached -- the cap is
+        a real cull, not a sort that always gets there in the end.
+        """
+        over = _MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES * 2
+        seen, names_off = _candidates_walked(tmp_path, 7, implausible=over)
+
+        assert names_off not in seen
+        assert len(seen) == (
+            _MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES + self._PLAUSIBLE_IN_EVERY_REGION
+        )
+
+    def test_a_candidate_at_the_measured_seven_zero_rank_is_still_reached(
+        self, tmp_path: Path
+    ) -> None:
+        """The measurement the cap was sized against, reproduced synthetically.
+
+        Forced through the backward sweep, the real 7.0 image -- Ubuntu 26.04
+        7.0.0-30-generic -- puts the candidate that decodes its 159,002-symbol
+        table at rank 12 of the implausible partition. Twelve decoys ahead of
+        an otherwise identical region place the true candidate at least that
+        deep, and it is still reached.
+
+        Paired with the test above, this is what "the cap does not re-break
+        7.0" means: reached at the measured rank, culled at the cap.
+        """
+        measured_seven_zero_rank = 12
+        seen, names_off = _candidates_walked(
+            tmp_path, 7, implausible=measured_seven_zero_rank
+        )
+
+        assert names_off in seen
+        assert seen.index(names_off) >= measured_seven_zero_rank
+
+    def test_the_measured_rank_leaves_an_order_of_magnitude_of_headroom(
+        self,
+    ) -> None:
+        """Why 256 and not 16. The rank is data, so the cap must not hug it."""
+        measured_seven_zero_rank = 12
+        assert measured_seven_zero_rank * 10 <= (
+            _MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES
+        )
+
+    def test_plausible_candidates_are_not_capped(self, tmp_path: Path) -> None:
+        """The correctness half, left unbounded on purpose.
+
+        A candidate whose `relative_base` slot really could hold a base is the
+        ordinary 4.6--6.x case, and there is no measured rank to cap those at.
+        More of them than the cap allows implausible ones are all still walked.
+        """
+        over = _MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES + 64
+        seen, names_off = _candidates_walked(tmp_path, 7, plausible=over)
+
+        assert len(seen) > _MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES
+        # And the plausible ones all go first, so the true candidate -- which
+        # this region makes implausible -- is reached only after every one.
+        assert names_off in seen
+        assert seen.index(names_off) >= over

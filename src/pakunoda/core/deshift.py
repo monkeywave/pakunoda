@@ -77,6 +77,23 @@ FRAME_RUNTIME = "runtime"
 #: width.
 KALLSYMS_VA_BITS_KEY = "kallsyms_va_bits"
 
+#: Where `apply_report` and `Pipeline._report_base_frame` publish the frame the
+#: kallsyms `relative_base` word came from, and where `kaslr_shift_is_assumed`
+#: reads it back. Named rather than spelled at each of the three seams for the
+#: reason `KALLSYMS_VA_BITS_KEY` gives: the ends must agree, and nothing would
+#: notice if one of them stopped agreeing.
+#:
+#: **Read the naming-trap note on `LIVE_SYMBOL_FRAME_KEY` before using this.**
+#: This key answers "where did one word come from", not "what does the whole
+#: de-shifted table now hold", and the two disagree routinely.
+#:
+#: It is also not the key `base_frame_is_link` reads. That one is the *scan's*
+#: own ``"base_frame"``, published by `KallsymsScanner` into a `ScanResult`;
+#: this is the run's republication of it under a `kallsyms_`-prefixed name.
+#: Same vocabulary, same fact, two different mappings -- a scan result and a
+#: `PipelineResult.metadata` -- so neither accessor works on the other's input.
+KALLSYMS_BASE_FRAME_KEY = "kallsyms_base_frame"
+
 #: Where `apply_report` publishes the KASLR slide the de-shift *measured*, and
 #: where every downstream consumer of "what slide does this run hold" reads it
 #: back.
@@ -456,6 +473,44 @@ def measured_kaslr_shift(metadata: Mapping[str, Any]) -> int | None:
     return _published_int(metadata, KALLSYMS_KASLR_SHIFT_KEY)
 
 
+def kaslr_shift_is_assumed(metadata: Mapping[str, Any]) -> bool:
+    """Whether the slide under `KALLSYMS_KASLR_SHIFT_KEY` is an assumption.
+
+    `KALLSYMS_KASLR_SHIFT_KEY` carries two states -- a number and ``None`` --
+    for three facts, and this is the third one. ``None`` is "`resolve_kimage`
+    declined, so nothing was read at all". A non-zero number is always a
+    measurement. A **zero** is either "the kernel sits at its link address",
+    which is a measurement, or "the addresses were already link-frame, so the
+    de-shift was a no-op by construction", which measures nothing -- and the
+    stored key cannot tell those apart on its own.
+
+    The separating fact is already published beside it: a de-shift whose base
+    came from a link-time constant reports `FRAME_LINK`, and that pairing with
+    a shift of exactly zero is the same condition `base_provenance` fires
+    `LINK_FRAME_WARNING` on. So this is *derived*, never stored, for the reason
+    `live_symbol_frame` gives about its own key: a second written key would be
+    a second source of truth for one fact, and the two would drift the moment
+    metadata reached a consumer without passing through `apply_report`.
+
+    It also means the predicate stays exactly aligned with the warning the run
+    already prints. A promoted link-frame decode -- `deshift_and_report`'s
+    `link_frame_slide` branch, which stamps a vmcoreinfo ``KERNELOFFSET`` onto a
+    table that measured nothing itself -- carries a *non-zero* shift, so
+    `base_provenance` re-derives without the warning and this answers False.
+    The number is a measurement; the note made it one. Do not widen this to
+    ``base_frame == FRAME_LINK`` alone, which would call that case assumed and
+    resurrect the very warning the promotion exists to retire.
+
+    Takes the run's metadata, not a kallsyms `ScanResult`'s -- see
+    `KALLSYMS_BASE_FRAME_KEY` on why `base_frame_is_link` is not this function
+    with a different name.
+    """
+    return (
+        metadata.get(KALLSYMS_BASE_FRAME_KEY) == FRAME_LINK
+        and measured_kaslr_shift(metadata) == 0
+    )
+
+
 def live_symbol_frame(metadata: Mapping[str, Any]) -> str | None:
     """Which frame this run's live kallsyms symbols are in, or None.
 
@@ -650,7 +705,7 @@ def apply_report(
     own. Leave it off where one runs downstream over a superset of these
     symbols, so anomalies are reported once rather than twice.
     """
-    sink.metadata["kallsyms_base_frame"] = report.base_frame
+    sink.metadata[KALLSYMS_BASE_FRAME_KEY] = report.base_frame
     sink.metadata["kallsyms_base_strategy"] = report.base_strategy
     sink.metadata["kallsyms_kimage_vaddr"] = report.kimage_vaddr
     sink.metadata[KALLSYMS_VA_BITS_KEY] = report.va_bits

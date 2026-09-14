@@ -28,21 +28,24 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import MAX_BTF_HINTS
 from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.scan_result import btf_hint
 from pakunoda.scanners.kallsyms_scanner import (
+    CONTAINER_FORWARD_BASE_RELATIVE,
     CONTAINER_FORWARD_SELF_RELATIVE,
-    FORWARD_BASE_RELATIVE,
-    FORWARD_SELF_RELATIVE,
-    FORWARD_UNDECIDED,
-    ForwardTableContext,
+    ContainerPlan,
     KallsymsScanner,
     MarkersReading,
 )
+from tests.conftest import btf_result
 from tests.fixtures.generate_fixtures import (
     SYNTHETIC_LINK_TEXT_BASE,
     KallsymsContainer,
     synthetic_kallsyms_container,
     write_kallsyms_container_dump,
 )
+
+if TYPE_CHECKING:
+    from tests.fixtures.generate_fixtures import SyntheticContainerShape
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -88,29 +91,25 @@ def _classified(
     num_syms: int = NUM_SYMS,
     arch: ArchDefinition | None = None,
     kernel_version: str = KERNEL_VERSION,
-) -> Iterator[tuple[KallsymsScanner, ForwardTableContext]]:
+) -> Iterator[tuple[KallsymsScanner, MemoryDump, ContainerPlan]]:
     """Classify *container*'s forward array exactly as the dispatcher does.
 
-    Yields the scanner alongside the context so a test can go on to drive a
-    reader with it; the dump has to stay open for that, which is what makes
-    this a context manager rather than a plain call.
+    Yields the scanner and the open dump alongside the plan, so a test can go
+    on to drive a reader with the same arguments the classifier saw; the dump
+    has to stay open for that, which is what makes this a context manager
+    rather than a plain call.
     """
     path = write_kallsyms_container_dump(tmp_path, container)
     with MemoryDump(path) as dump:
         scanner = KallsymsScanner(kernel_version=kernel_version)
-        yield scanner, scanner._classify_forward_container(
-            ForwardTableContext(
-                dump=dump,
-                offsets_phys=container.offsets_phys,
-                num_syms=num_syms,
-                arch=arch or X86_64Arch(),
-                markers_estimated_num_syms=0,
-                all_decoded=(),
-                anchors_phys={},
-                verdict=FORWARD_UNDECIDED,
-                base_word=None,
-                self_relative_offsets=None,
-            )
+        yield scanner, dump, scanner._classify_forward_container(
+            dump,
+            offsets_phys=container.offsets_phys,
+            num_syms=num_syms,
+            arch=arch or X86_64Arch(),
+            markers_estimated_num_syms=0,
+            all_decoded=(),
+            anchors_phys={},
         )
 
 
@@ -128,6 +127,30 @@ def _patched(container: KallsymsContainer, at: int, payload: bytes) -> KallsymsC
     return replace(container, data=bytes(body))
 
 
+def _forward(
+    scanner: KallsymsScanner,
+    dump: MemoryDump,
+    container: KallsymsContainer,
+    *,
+    num_syms: int = NUM_SYMS,
+    arch: ArchDefinition | None = None,
+) -> object:
+    """Drive `_read_forward_address_table` over *container*'s forward array.
+
+    The reader takes explicit parameters again rather than a context object, so
+    every test that wants to run it after a classification spells the same five
+    here; that is the one thing a plan's bound reader hides, and hiding it is
+    what a test must not do.
+    """
+    return scanner._read_forward_address_table(
+        dump,
+        offsets_phys=container.offsets_phys,
+        num_syms=num_syms,
+        arch=arch or X86_64Arch(),
+        markers_estimated_num_syms=0,
+    )
+
+
 def _base_word_at(container: KallsymsContainer) -> int:
     """Offset into `data` of the `kallsyms_relative_base` word."""
     assert container.relative_base_phys is not None
@@ -141,7 +164,7 @@ class TestSelfRelativeContainerDecodes:
         self, tmp_path: Path
     ) -> None:
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         decoded = _decode(tmp_path, container)
         assert decoded is not None
@@ -159,7 +182,7 @@ class TestSelfRelativeContainerDecodes:
         of zero.
         """
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         decoded = _decode(tmp_path, container)
         assert decoded is not None
@@ -178,7 +201,7 @@ class TestSelfRelativeContainerDecodes:
     ) -> None:
         """`offsets_va` is the one number the whole table is expressed against."""
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         decoded = _decode(tmp_path, container)
         assert decoded is not None
@@ -199,7 +222,7 @@ class TestSelfRelativeContainerDecodes:
         from a passing decode.
         """
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         decoded = _decode(tmp_path, container)
         assert decoded is not None
@@ -213,7 +236,7 @@ class TestTheTwoContainersAreDisjoint:
         self, tmp_path: Path
     ) -> None:
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=False
+            num_syms=NUM_SYMS, shape="forward_base_relative"
         )
         decoded = _decode(tmp_path, container)
         assert decoded is not None
@@ -236,74 +259,75 @@ class TestTheTwoContainersAreDisjoint:
         `_is_acceptable_base` -- stated one step earlier.
         """
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=False
+            num_syms=NUM_SYMS, shape="forward_base_relative"
         )
-        with _classified(tmp_path, container) as (_scanner, ctx):
-            assert ctx.verdict == FORWARD_BASE_RELATIVE
-            assert ctx.self_relative_offsets is None
+        with _classified(tmp_path, container) as (_scanner, _dump, plan):
+            assert plan.shape == CONTAINER_FORWARD_BASE_RELATIVE
+            # One reader, and it is the forward one: the self-relative decode
+            # was never even attempted, which is the rejection this test is
+            # about stated as the *absence* of a second reader.
+            assert len(plan.readers) == 1
 
     def test_the_forward_reader_declines_a_self_relative_container(
         self, tmp_path: Path
     ) -> None:
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
-        with _classified(tmp_path, container) as (scanner, ctx):
-            assert scanner._read_forward_address_table(ctx) is None
+        with _classified(tmp_path, container) as (scanner, dump, _plan):
+            assert _forward(scanner, dump, container) is None
 
 
 class TestTheReaderIsIndependentlyCallable:
-    """The reader re-reads the array when it is handed a context without one.
+    """The reader re-reads the array when it is called without one.
 
-    Under the dispatcher `self_relative_offsets` always arrives filled in --
-    `_classify_forward_container` earns a `self_relative` verdict *by*
-    decoding the array, and carries it -- so the reader's ``if rel is None``
-    re-read is never taken in production. Its comment keeps it on the grounds
-    that it lets the reader be driven with a context nobody classified, and
-    these two tests are what back that claim: the contexts below are built by
-    hand with ``self_relative_offsets=None``, and the reader has to reach the
-    same answer the dispatcher's own path would have reached.
+    Under the dispatcher the `offsets` argument always arrives filled in --
+    `_classify_forward_container` reaches `forward_self_relative` *by* decoding
+    the array, and binds it into the reader it selects -- so the reader's
+    ``if rel is None`` re-read is never taken in production. Its comment keeps
+    it on the grounds that it lets the reader be driven with no classification
+    at all, and these two tests are what back that claim: the calls below pass
+    ``offsets=None``, and the reader has to reach the same answer the
+    dispatcher's own path would have reached.
     """
 
     @staticmethod
     def _unclassified(
+        scanner: KallsymsScanner,
         dump: MemoryDump,
         container: KallsymsContainer,
         *,
         offsets: list[int] | None,
-    ) -> ForwardTableContext:
-        """A `self_relative` context assembled without the classifier.
+    ) -> object:
+        """Drive the reader with no classifier behind it.
 
         `all_decoded` carries the one symbol the frame is chosen against, as
         in the dispatch suite; `anchors_phys` is empty, which
         `_self_relative_phys_agrees` passes by design -- a table naming none
         of the anchors it knows is not evidence against that table.
         """
-        return ForwardTableContext(
-            dump=dump,
+        return scanner._read_self_relative_address_table(
+            dump,
             offsets_phys=container.offsets_phys,
             num_syms=NUM_SYMS,
             arch=X86_64Arch(),
-            markers_estimated_num_syms=0,
             all_decoded=[("T", "_text")],
             anchors_phys={},
-            verdict=FORWARD_SELF_RELATIVE,
-            base_word=None,
-            self_relative_offsets=offsets,
+            offsets=offsets,
         )
 
     def test_a_hand_built_context_without_the_decode_still_reads(
         self, tmp_path: Path
     ) -> None:
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
             scanner = KallsymsScanner(kernel_version=KERNEL_VERSION)
 
-            reading = scanner._read_self_relative_address_table(
-                self._unclassified(dump, container, offsets=None)
+            reading = self._unclassified(
+                scanner, dump, container, offsets=None
             )
 
             assert reading is not None
@@ -327,7 +351,7 @@ class TestTheReaderIsIndependentlyCallable:
         length and disagree on where the table sits.
         """
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
@@ -337,10 +361,10 @@ class TestTheReaderIsIndependentlyCallable:
             )
             assert carried is not None
 
-            assert scanner._read_self_relative_address_table(
-                self._unclassified(dump, container, offsets=None)
-            ) == scanner._read_self_relative_address_table(
-                self._unclassified(dump, container, offsets=carried)
+            assert self._unclassified(
+                scanner, dump, container, offsets=None
+            ) == self._unclassified(
+                scanner, dump, container, offsets=carried
             )
 
 
@@ -365,27 +389,46 @@ class TestTheClassifier:
         for.
         """
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
-        with _classified(tmp_path, container) as (_scanner, ctx):
-            assert ctx.verdict == FORWARD_SELF_RELATIVE
-            assert ctx.self_relative_offsets is not None
-            assert len(ctx.self_relative_offsets) == NUM_SYMS
+        with _classified(tmp_path, container) as (_scanner, _dump, plan):
+            assert plan.shape == CONTAINER_FORWARD_SELF_RELATIVE
+            # The decode rides into the reader it selected, as the `offsets`
+            # argument `functools.partial` bound. Reaching into `keywords` is
+            # the price of the binding being the carrier: there is no context
+            # object left to read it off, and "the array is read once" is a
+            # claim worth keeping a test on.
+            carried = plan.readers[0].keywords["offsets"]  # type: ignore[attr-defined]
+            assert carried is not None
+            assert len(carried) == NUM_SYMS
 
-    def test_a_base_relative_container_reports_the_word_it_decided_on(
+    def test_a_base_relative_container_is_decided_by_the_word_in_the_slot(
         self, tmp_path: Path
     ) -> None:
-        """`base_word` is the evidence, so the verdict can be audited."""
-        container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=False
-        )
-        with _classified(tmp_path, container) as (_scanner, ctx):
-            assert ctx.verdict == FORWARD_BASE_RELATIVE
-            assert ctx.base_word == SYNTHETIC_LINK_TEXT_BASE
+        """The evidence, read independently, so the answer can be audited.
 
-    @pytest.mark.parametrize("self_relative", [True, False])
-    def test_the_verdict_never_disagrees_with_the_readers_own_gate(
-        self, tmp_path: Path, self_relative: bool
+        The classifier used to publish the word it decided on as a field of
+        the context object it returned. `ContainerPlan` carries a shape and the
+        readers that shape selects and nothing else, so the evidence is read
+        here out of the fixture instead -- which is a stronger statement
+        anyway: the word is the one the *builder* wrote, not the one the
+        classifier says it saw.
+        """
+        container = synthetic_kallsyms_container(
+            num_syms=NUM_SYMS, shape="forward_base_relative"
+        )
+        at = _base_word_at(container)
+        assert struct.unpack_from("<Q", container.data, at)[0] == (
+            SYNTHETIC_LINK_TEXT_BASE
+        )
+        with _classified(tmp_path, container) as (_scanner, _dump, plan):
+            assert plan.shape == CONTAINER_FORWARD_BASE_RELATIVE
+
+    @pytest.mark.parametrize(
+        "shape", ["forward_self_relative", "forward_base_relative"]
+    )
+    def test_the_classification_never_disagrees_with_the_readers_own_gate(
+        self, tmp_path: Path, shape: SyntheticContainerShape
     ) -> None:
         """This equality is what licenses skipping a reader on a verdict.
 
@@ -396,14 +439,14 @@ class TestTheClassifier:
         gate is deliberately left duplicated at both sites; this is what
         catches the duplicate drifting apart.
         """
-        container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=self_relative
-        )
-        with _classified(tmp_path, container) as (scanner, ctx):
+        container = synthetic_kallsyms_container(num_syms=NUM_SYMS, shape=shape)
+        with _classified(tmp_path, container) as (scanner, dump, plan):
             own = scanner._self_relative_offsets(
-                ctx.dump, container.offsets_phys, NUM_SYMS, X86_64Arch()
+                dump, container.offsets_phys, NUM_SYMS, X86_64Arch()
             )
-            assert (ctx.verdict == FORWARD_SELF_RELATIVE) == (own is not None)
+            assert (
+                plan.shape == CONTAINER_FORWARD_SELF_RELATIVE
+            ) == (own is not None)
 
     def test_a_zeroed_base_word_stays_undecided_and_strategy_four_still_fires(
         self, tmp_path: Path
@@ -417,16 +460,15 @@ class TestTheClassifier:
         strategy 4 entirely. `undecided` is what keeps it reachable.
         """
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=False
+            num_syms=NUM_SYMS, shape="forward_base_relative"
         )
         zeroed = _patched(container, _base_word_at(container), bytes(8))
-        with _classified(tmp_path, zeroed) as (scanner, ctx):
-            assert ctx.base_word == 0
-            assert ctx.verdict == FORWARD_UNDECIDED
-            assert ctx.self_relative_offsets is None
+        assert struct.unpack_from("<Q", zeroed.data, _base_word_at(zeroed))[0] == 0
+        with _classified(tmp_path, zeroed) as (scanner, dump, plan):
+            assert plan.shape is None
 
             assert scanner._allow_inferred_base
-            reading = scanner._read_forward_address_table(ctx)
+            reading = _forward(scanner, dump, zeroed)
             assert reading is not None
             _resolved, base = reading
             assert base.strategy == "forward_inferred_kimage_vaddr"
@@ -444,7 +486,7 @@ class TestTheClassifier:
         leave it.
         """
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=False
+            num_syms=NUM_SYMS, shape="forward_base_relative"
         )
         at = _base_word_at(container)
         moved = _patched(
@@ -452,9 +494,9 @@ class TestTheClassifier:
             at + 4,
             struct.pack("<Q", SYNTHETIC_LINK_TEXT_BASE),
         )
-        with _classified(tmp_path, moved) as (scanner, ctx):
-            assert ctx.verdict == FORWARD_UNDECIDED
-            reading = scanner._read_forward_address_table(ctx)
+        with _classified(tmp_path, moved) as (scanner, dump, plan):
+            assert plan.shape is None
+            reading = _forward(scanner, dump, moved)
             assert reading is not None
             _resolved, base = reading
             assert base.strategy == "forward_scan_fallback"
@@ -468,7 +510,7 @@ class TestSeqsOfNamesIsTheIdentification:
         self, tmp_path: Path
     ) -> None:
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         body = bytearray(container.data)
         seqs_at = container.offsets_phys - container.num_syms_phys + 4 * NUM_SYMS
@@ -483,7 +525,7 @@ class TestSeqsOfNamesIsTheIdentification:
     def test_a_repeated_index_rejects_the_container(self, tmp_path: Path) -> None:
         """The array is a bijection, so a duplicate is proof it is not one."""
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         body = bytearray(container.data)
         seqs_at = container.offsets_phys - container.num_syms_phys + 4 * NUM_SYMS
@@ -505,7 +547,7 @@ class TestSeqsOfNamesIsTheIdentification:
         which is the point of asserting it rather than assuming it.
         """
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         body = bytearray(container.data)
         seqs_at = container.offsets_phys - container.num_syms_phys + 4 * NUM_SYMS
@@ -531,7 +573,7 @@ class TestTheFrameAnchor:
         while leaving every bounds test satisfied.
         """
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
 
         class _NoLinkBase(X86_64Arch):
@@ -554,7 +596,7 @@ class TestTheFrameAnchor:
         arch = AArch64Arch()
         assert arch.link_text_bases("6.5.0-generic") == ()
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         assert _decode(
             tmp_path, container, arch=arch, kernel_version="6.5.0-generic"
@@ -570,7 +612,7 @@ class TestTheFrameAnchor:
         failure a wrong start alignment produces and which no bounds test sees.
         """
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
@@ -603,7 +645,7 @@ class TestTheFrameAnchor:
         rule is "every anchor present must agree" and a table with none passes.
         """
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
@@ -667,7 +709,7 @@ class TestTheFrameFreeGates:
         self, tmp_path: Path
     ) -> None:
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         assert self._offsets(tmp_path, container, num_syms=9_999) is None
 
@@ -676,14 +718,14 @@ class TestTheFrameFreeGates:
     ) -> None:
         """A count larger than the image can hold is a wrong count, not a table."""
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         assert self._offsets(tmp_path, container, num_syms=5_000_000) is None
 
     def test_an_unsorted_array_is_refused(self, tmp_path: Path) -> None:
         """kallsyms is address-sorted, so this is exact and not statistical."""
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         body = bytearray(container.data)
         at = container.offsets_phys - container.num_syms_phys
@@ -697,7 +739,7 @@ class TestTheFrameFreeGates:
     ) -> None:
         """Every symbol at one address is sorted, in range, and not a kernel."""
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         body = bytearray(container.data)
         at = container.offsets_phys - container.num_syms_phys
@@ -797,7 +839,7 @@ class TestBothDecodePathsAgreeOnWhereNamesBegin:
         self, tmp_path: Path
     ) -> None:
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         decoded = self._decode_without_markers(tmp_path, container)
         assert decoded is not None
@@ -809,7 +851,7 @@ class TestBothDecodePathsAgreeOnWhereNamesBegin:
     ) -> None:
         """The shared chooser must not cost the older layout its decode."""
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=False
+            num_syms=NUM_SYMS, shape="forward_base_relative"
         )
         decoded = self._decode_without_markers(tmp_path, container)
         assert decoded is not None
@@ -829,7 +871,7 @@ class TestMarkersDecideNamesStartExactly:
         self, tmp_path: Path
     ) -> None:
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
@@ -862,7 +904,7 @@ class TestMarkersDecideNamesStartExactly:
         what reaches `+4`.
         """
         container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, self_relative=True
+            num_syms=NUM_SYMS, shape="forward_self_relative"
         )
         path = write_kallsyms_container_dump(tmp_path, container)
         with MemoryDump(path) as dump:
@@ -880,21 +922,158 @@ class TestMarkersDecideNamesStartExactly:
             assert reading.known >= 2
 
 
-class TestTheScannerBoundsItsOwnHints:
-    """`MAX_BTF_HINTS` is applied where every hint source converges.
+class TestTheScannerRanksAndBoundsItsOwnHints:
+    """`MAX_BTF_HINTS` is applied where every hint source converges, after a
+    kernel-sized-first rank.
 
     Three call sites build a BTF hint list -- the pipeline's BTF branch, its
     WS8 leg and `profile_selector` -- so capping at one producer would have
     left the other two able to reproduce the blowup the cap exists to stop.
+    Ranking at one producer had exactly that shape of hole (R162): only the BTF
+    branch sorted, so the other two truncated in confidence order and a dump
+    whose eBPF program BTFs outscore the vmlinux blob lost the one anchor worth
+    passing. Both halves now live here.
     """
 
     def test_a_long_btf_hint_list_is_truncated(self) -> None:
-        scanner = KallsymsScanner(btf_phys_hints=list(range(0, 1000, 8)))
+        scanner = KallsymsScanner(
+            btf_phys_hints=[
+                btf_hint(btf_result(offset=offset))
+                for offset in range(0, 1000, 8)
+            ]
+        )
         assert len(scanner._btf_hints) == MAX_BTF_HINTS
         assert scanner._btf_hints == [0, 8, 16, 24]
 
+    def test_the_four_that_survive_are_the_kernel_sized_ones(self) -> None:
+        """Not the first four, and not the four with the best confidence.
+
+        The program BTFs lead the input list *and* score higher, which is the
+        shape the 2.1 GB Ubuntu 26.04 image produces: 22 sub-kernel-sized blobs
+        around one vmlinux blob. Truncation alone would have kept none of the
+        four that matter.
+        """
+        programs = [
+            btf_hint(
+                btf_result(offset=0x1000 * index, confidence=0.95, total_size=4096)
+            )
+            for index in range(1, 23)
+        ]
+        kernels = [
+            btf_hint(
+                btf_result(offset=0x50_0000 + 0x1000 * index, confidence=0.60)
+            )
+            for index in range(4)
+        ]
+
+        scanner = KallsymsScanner(btf_phys_hints=[*programs, *kernels])
+
+        assert scanner._btf_hints == [hint.offset for hint in kernels]
+
+    def test_confidence_order_still_decides_inside_a_size_group(self) -> None:
+        """The rank is a partition, not a replacement for the caller's order.
+
+        Every producer hands this list in confidence order, and the sort is
+        stable, so among equally-sized blobs the strongest candidate still
+        leads -- and a list with no kernel-sized blob at all is truncated
+        exactly as it was before R162.
+        """
+        programs = [
+            btf_hint(btf_result(offset=0x1000 * index, total_size=4096))
+            for index in range(6)
+        ]
+
+        scanner = KallsymsScanner(btf_phys_hints=programs)
+
+        assert scanner._btf_hints == [0x0, 0x1000, 0x2000, 0x3000]
+
+    def test_a_kernel_sized_blob_at_the_end_still_leads(self) -> None:
+        """The WS8 leg's exposure, in one line: the anchor arrives last."""
+        hints = [
+            *(btf_hint(btf_result(offset=0x1000 * index, total_size=4096))
+              for index in range(1, 9)),
+            btf_hint(btf_result(offset=0xDEAD000)),
+        ]
+
+        scanner = KallsymsScanner(btf_phys_hints=hints)
+
+        assert scanner._btf_hints[0] == 0xDEAD000
+
     def test_banner_hints_are_not_capped_here(self) -> None:
-        """They carry their own per-version bound, applied at the pipeline."""
+        """They carry their own per-version bound, applied at the pipeline.
+
+        They also stay bare offsets. There is no size or shape signal that
+        separates one banner copy from another -- which is why BTF is the
+        stronger anchor in the first place -- so there is nothing to rank by
+        and nothing a `ScanResult` would add.
+        """
         hints = list(range(0, 100, 4))
         scanner = KallsymsScanner(banner_phys_hints=hints)
         assert scanner._banner_hints == hints
+
+
+class TestTheTwoOlderForwardContainersAreUnchangedByR160:
+    """R159 and R160 moved the dispatch; they must not move the answers.
+
+    The classification now returns a `ContainerPlan` and a third arm was added
+    after the self-relative one, so the two containers that *do* have corpus
+    images behind them are pinned here end to end: which shape the classifier
+    names, and what a full decode publishes. Both are stated as literals rather
+    than compared against a re-run, because a regression that changed both
+    sides equally is exactly what a self-comparison would miss.
+    """
+
+    @pytest.mark.parametrize(
+        ("shape", "container_constant"),
+        [
+            ("forward_base_relative", CONTAINER_FORWARD_BASE_RELATIVE),
+            ("forward_self_relative", CONTAINER_FORWARD_SELF_RELATIVE),
+        ],
+    )
+    def test_the_classifier_still_names_the_same_shape(
+        self,
+        tmp_path: Path,
+        shape: SyntheticContainerShape,
+        container_constant: str,
+    ) -> None:
+        container = synthetic_kallsyms_container(num_syms=NUM_SYMS, shape=shape)
+        with _classified(tmp_path, container) as (_scanner, _dump, plan):
+            assert plan.shape == container_constant
+            # The forward reader is the last entry of every forward plan, which
+            # is the fallback chain the dispatcher used to spell out as rungs.
+            assert len(plan.readers) == (1 if shape == "forward_base_relative" else 2)
+
+    def test_a_base_relative_container_still_decodes_the_way_it_did(
+        self, tmp_path: Path
+    ) -> None:
+        container = synthetic_kallsyms_container(
+            num_syms=NUM_SYMS, shape="forward_base_relative"
+        )
+        decoded = _decode(tmp_path, container)
+        assert decoded is not None
+        base = decoded.base
+        assert base.container == CONTAINER_FORWARD_BASE_RELATIVE
+        assert base.frame == "runtime"
+        assert base.value == SYNTHETIC_LINK_TEXT_BASE
+        assert base.relative_base_phys == container.relative_base_phys
+        assert base.table_symbol == "kallsyms_offsets"
+        assert "self_relative" not in base.strategy
+        for name, address in container.symbols.items():
+            assert decoded.symbols[name] == address, name
+
+    def test_a_self_relative_container_still_decodes_the_way_it_did(
+        self, tmp_path: Path
+    ) -> None:
+        container = synthetic_kallsyms_container(
+            num_syms=NUM_SYMS, shape="forward_self_relative"
+        )
+        decoded = _decode(tmp_path, container)
+        assert decoded is not None
+        base = decoded.base
+        assert base.container == CONTAINER_FORWARD_SELF_RELATIVE
+        assert base.frame == "link"
+        assert base.value is None
+        assert base.relative_base_phys is None
+        assert base.strategy == "forward_self_relative_link_text"
+        for name, address in container.symbols.items():
+            assert decoded.symbols[name] == address, name

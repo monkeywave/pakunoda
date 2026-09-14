@@ -25,10 +25,12 @@ from pakunoda.arch.x86_32 import X86_32Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import DTB_VERSION, KERNEL_BTF_FINGERPRINTS
+from pakunoda.core.scan_result import btf_hint
 from pakunoda.scanners.base import ordered_scan_regions
 from pakunoda.scanners.btf_scanner import BTFScanner
 from pakunoda.scanners.dtb_scanner import DTBScanner
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
+from tests.conftest import btf_result
 from tests.unit.scanners.test_btf_scanner import _make_btf_blob
 from tests.unit.scanners.test_kallsyms_token_index_fast import (
     _decoded_stub,
@@ -560,7 +562,9 @@ class TestKallsymsScannerBound:
         unhinted = _searched_spans(KallsymsScanner(), dump, arch)
         assert (
             _searched_spans(
-                KallsymsScanner(btf_phys_hints=[0x2000_0000]), dump, arch
+                KallsymsScanner(btf_phys_hints=[btf_hint(btf_result(offset=0x2000_0000))]),
+                dump,
+                arch,
             )
             == unhinted
         )
@@ -568,7 +572,7 @@ class TestKallsymsScannerBound:
         # ahead of the same tail, so the equality above is about this hint
         # being clipped away, not about hints being ignored wholesale.
         assert _searched_spans(
-            KallsymsScanner(btf_phys_hints=[0x0800_0000]), dump, arch
+            KallsymsScanner(btf_phys_hints=[btf_hint(btf_result(offset=0x0800_0000))]), dump, arch
         ) == [
             (0x07C0_0000, 0x0840_0000),
             (0x0700_0000, 0x0900_0000),

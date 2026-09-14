@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -85,6 +85,9 @@ from pakunoda.profile_probe import (
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 
 if TYPE_CHECKING:
+    from pakunoda.core.deadline import Deadline
+    from pakunoda.core.scan_result import BTFHint
+
     # `donor_fetch` imports this module, so the only import of it that can
     # live at module level is one that never runs. Every use of it below is
     # an annotation, and `from __future__ import annotations` keeps those
@@ -217,10 +220,11 @@ def extract_and_deshift_kallsyms(
     arch: ArchDefinition | None,
     config: PakunodaConfig,
     banner_hints: list[int],
-    btf_hints: list[int] | None = None,
+    btf_hints: Sequence[BTFHint] | None = None,
     kernel_version: str = "",
     *,
     link_frame_slide: LinkFrameSlideSource | None = None,
+    deadline: Deadline | None = None,
 ) -> KallsymsExtraction:
     """Extract kallsyms from dump and de-shift KASLR.
 
@@ -228,6 +232,15 @@ def extract_and_deshift_kallsyms(
 
     `kernel_version` is forwarded to the scanner, where it decides between
     architecture link bases that the address bits alone cannot separate.
+
+    *btf_hints* are `BTFHint`s rather than offsets, because the scanner caps
+    the list at `MAX_BTF_HINTS` and the size signal that decides *which* four
+    survive travels with each hint. Passing offsets here was how a caller
+    silently truncated in confidence order and dropped the vmlinux blob behind
+    a handful of eBPF program BTFs (R162); a hint that cannot be built without
+    its size is what stops a fourth producer reintroducing that. Build them
+    with `core.scan_result.btf_hint`. `banner_hints` stays a list of offsets --
+    there is no comparable signal to rank banner copies by.
 
     *link_frame_slide*, when given, is asked for a slide this de-shift cannot
     measure -- see `LinkFrameSlideSource`. It is consulted **only** when the
@@ -240,6 +253,22 @@ def extract_and_deshift_kallsyms(
     Left at ``None`` -- the default, and what every existing caller passes by
     construction -- this function is byte-for-byte what it was: the call below
     reduces to ``deshift_and_report(syms, arch, scan_metadata)``.
+
+    *deadline* is the run's clock, forwarded to the scan (R163). Until it
+    existed this function took no clock at all, so every ``if deadline is not
+    None`` guard inside `KallsymsScanner` was an unconditional no-op on the two
+    donor legs -- including the per-candidate check in the backward num_syms
+    sweep whose own comment calls itself the loop the timeout most needs to be
+    able to interrupt. It defaults to ``None`` because a caller that has no
+    clock must still be able to scan; the callers that do have one are
+    `pipeline`'s step 5 and its WS8 leg, and `_scan_live_kallsyms` for the
+    profile-selection legs.
+
+    A caller passing one must handle `ScanTimeoutError`, which this function
+    does not catch: a deadline is not an extraction failure, and swallowing it
+    produces a symbol-less profile reported as complete. `_scan_live_kallsyms`
+    shows the shape -- ``except ScanTimeoutError: raise`` ahead of any broad
+    arm.
     """
     ks = KallsymsScanner(
         banner_phys_hints=banner_hints,
@@ -249,7 +278,7 @@ def extract_and_deshift_kallsyms(
     if not ks.can_run(dump, arch):
         return no_kallsyms()
 
-    ks_results = ks.scan(dump, arch, config)
+    ks_results = ks.scan(dump, arch, config, deadline)
     if not ks_results:
         return no_kallsyms()
 
@@ -1277,6 +1306,7 @@ def _scan_live_kallsyms(
     *,
     report_sink: list[DeshiftReport] | None = None,
     link_frame_slide: LinkFrameSlideSource | None = None,
+    deadline: Deadline | None = None,
 ) -> tuple[dict[str, int], int]:
     """Scan the dump for live kallsyms and de-shift KASLR.
 
@@ -1302,6 +1332,12 @@ def _scan_live_kallsyms(
     and why it arrives as a callback. Defaulted to ``None`` so the three
     callers that have no such source are unchanged by construction rather than
     by inspection.
+
+    ``deadline`` is forwarded the same way, and is what bounds the scan on the
+    donor legs (R163). It is defaulted to ``None`` for the same reason, and the
+    `ScanTimeoutError` arm below is now load bearing on every caller that
+    supplies one rather than only on the one that supplies a
+    ``link_frame_slide``.
     """
     banner_hints = [
         sr.offset for sr in result.scan_results
@@ -1314,15 +1350,16 @@ def _scan_live_kallsyms(
                 dump, arch, config, banner_hints,
                 kernel_version=getattr(result, "kernel_version", "") or "",
                 link_frame_slide=link_frame_slide,
+                deadline=deadline,
             )
         except ScanTimeoutError:
             # A deadline is not an extraction failure, and this arm is the one
-            # place on this branch where the two became confusable. Before
-            # `link_frame_slide` existed nothing inside this `try` carried a
-            # deadline at all -- `extract_and_deshift_kallsyms` takes none --
-            # so the broad handler below could not swallow one. The callback
-            # changed that: it runs `_scan_vmcoreinfo`, which re-raises
-            # `ScanTimeoutError` precisely so a timeout stays a timeout. Caught
+            # place on this branch where the two became confusable. It was
+            # first needed for `link_frame_slide`, which runs
+            # `_scan_vmcoreinfo` and re-raises `ScanTimeoutError` precisely so
+            # a timeout stays a timeout. R163 widened it: the scan itself now
+            # carries the clock, so this arm protects every caller that passes
+            # a ``deadline``, not only the one that passes a callback. Caught
             # as a failure it would return `({}, 0)` and let the run emit a
             # symbol-less profile with `timed_out` False -- a wrong answer
             # reported as a complete one, which is what `_RunClock` exists to
@@ -1740,6 +1777,7 @@ def _inject_live_kallsyms(
     isf_dict: dict[str, Any],
     *,
     scope: DonorScope = UNSCOPED_DONOR,
+    deadline: Deadline | None = None,
 ) -> tuple[dict[str, int], int]:
     """Scan for live kallsyms and apply them to a donor profile in one call.
 
@@ -1749,8 +1787,16 @@ def _inject_live_kallsyms(
     scan-then-apply being available as a single callable; new code that needs
     the kallsyms table before a donor is chosen should call the two halves
     separately instead.
+
+    ``deadline`` is forwarded to the scan. It is the one leg R163 left with no
+    clock in practice: every caller of this wrapper is a test, so nothing on a
+    production path reaches `KallsymsScanner` through here unbounded. The
+    parameter exists so that a caller which *does* acquire one can pass it
+    without reaching past this wrapper.
     """
-    syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result)
+    syms, kaslr_shift = _scan_live_kallsyms(
+        dump, arch, config, result, deadline=deadline
+    )
     _apply_live_kallsyms(isf_dict, syms, result, scope=scope)
     return syms, kaslr_shift
 
@@ -2465,6 +2511,7 @@ def no_btf_fallback(
     *,
     kallsyms_sink: list[DeshiftReport] | None = None,
     prescanned_kallsyms: tuple[dict[str, int], int] | None = None,
+    deadline: Deadline | None = None,
 ) -> dict[str, Any] | None:
     """Fallback when BTF is absent: detect init_task, select profile.
 
@@ -2491,6 +2538,17 @@ def no_btf_fallback(
     time. That second scan not only cost seconds; it re-applied the same
     de-shift anomaly warnings, printing every one twice. When it is given, the
     ``kallsyms_sink`` is assumed already filled by that earlier scan.
+
+    ``deadline`` is the run's clock, and it is what makes the kallsyms scan
+    below interruptible. This is the donor leg's *only* scan on the common
+    path, and it is the long one -- measured at 256 s on a dump whose container
+    the scanner had to work out the hard way. Without a clock every checkpoint
+    inside `KallsymsScanner` is a no-op, so ``--timeout`` is silently not
+    honoured for the whole of it: the run overshoots and reports success. It is
+    forwarded rather than consulted here -- to that scan, and on to
+    ``no_btf_best_effort_fallback`` -- and nothing bounds a run whose
+    ``prescanned_kallsyms`` already holds the table, because there is then no
+    scan left to bound.
     """
     logger.info("No BTF found — attempting no-BTF fallback via profile selection")
 
@@ -2510,7 +2568,8 @@ def no_btf_fallback(
         syms, kaslr_shift = prescanned_kallsyms
     else:
         syms, kaslr_shift = _scan_live_kallsyms(
-            dump, arch, config, result, report_sink=kallsyms_sink
+            dump, arch, config, result, report_sink=kallsyms_sink,
+            deadline=deadline
         )
 
     # R69: derive a commensurable anchor -- the physical address of the
@@ -2605,6 +2664,7 @@ def no_btf_fallback(
         return no_btf_best_effort_fallback(
             dump, arch, config, result, dump_version,
             syms=syms, kaslr_shift=kaslr_shift, init_task_phys=init_task_phys,
+            deadline=deadline,
         )
 
     profile, isf_dict = attempt.loaded
@@ -2658,6 +2718,7 @@ def no_btf_best_effort_fallback(
     syms: dict[str, int] | None = None,
     kaslr_shift: int = 0,
     init_task_phys: int | None = None,
+    deadline: Deadline | None = None,
 ) -> dict[str, Any] | None:
     """Secondary no-BTF fallback: closest profile types + live kallsyms.
 
@@ -2681,6 +2742,14 @@ def no_btf_best_effort_fallback(
     located one is refused an anchor visibly rather than silently -- an
     unanchored gate accepts on no evidence, which is the failure this whole
     path exists to close.
+
+    ``deadline`` bounds the kallsyms scan this function runs when ``syms`` is
+    omitted, and only that scan. It matters precisely because this leg is
+    reached *after* the version-matched one has already spent the run's budget:
+    without a clock, `KallsymsScanner`'s checkpoints are no-ops and a
+    ``--timeout`` the run has already nearly exhausted buys nothing here. A
+    caller that passed ``syms`` in has already paid for its scan under its own
+    clock, so the parameter is then unused rather than merely unneeded.
     """
     logger.warning(
         "No exact profile match for '%s' — attempting best-effort ISF",
@@ -2715,7 +2784,9 @@ def no_btf_best_effort_fallback(
     _warn_donor_degraded(result, attempt)
 
     if syms is None:
-        syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result)
+        syms, kaslr_shift = _scan_live_kallsyms(
+            dump, arch, config, result, deadline=deadline
+        )
     _install_dump_symbols(
         dump, arch, result, isf_dict, syms, closest, SELECTION_TIER_CLOSEST_VERSION
     )

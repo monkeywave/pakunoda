@@ -42,6 +42,7 @@ from pakunoda.arch.orientation import (
     is_valid_token_index,
     read_btf_orientation,
     read_token_index_orientation,
+    token_index_sweep_pattern,
 )
 from pakunoda.core.constants import (
     BTF_HDR_MIN_SIZE,
@@ -604,6 +605,118 @@ class TestTheCandidateSweepSkipsNoPositionItsPredicateWouldAccept:
     def test_the_window_actually_exercises_the_claim(self, endian: str) -> None:
         """A sweep that agrees on an empty set proves nothing."""
         assert len(self._brute_force(self._adversarial_window(), endian)) > 10
+
+
+class TestTheSweepDepthIsDerivedFromTheStepNotHardCoded:
+    """R164: `_MAX_SWEEP_ENTRIES` must be provably the last depth that fits.
+
+    Entry *k* of a ``token_index`` is bounded above by ``k * _TOKEN_STEP_MAX``,
+    and a class built over a byte's low half only holds while that bound stays
+    under one byte -- past it, the entry's high byte is no longer pinned to
+    zero, and a literal ``\\x00`` placed after the class starts rejecting real
+    tables instead of decoys. `_MAX_SWEEP_ENTRIES` therefore has to be exactly
+    the last depth for which that still holds. This class pins the arithmetic
+    that makes it so, rather than the literal ``5`` a future widening of
+    `_TOKEN_STEP_MAX` would otherwise leave silently wrong -- which is what
+    happened once already: `_TOKEN_STEP_MAX` was widened 20 -> 48 for the
+    Ubuntu 6.8 aarch64 regression, and nothing here noticed that the widening
+    had gotten within one step of invalidating the hard-coded depth.
+    """
+
+    def test_the_depth_is_the_last_one_whose_bound_still_fits_in_one_byte(
+        self,
+    ) -> None:
+        entries = orientation._MAX_SWEEP_ENTRIES
+        step = orientation._TOKEN_STEP_MAX
+
+        assert entries * step <= 0xFF
+        assert (entries + 1) * step > 0xFF
+
+    def test_todays_step_of_48_still_yields_a_depth_of_5(self) -> None:
+        """Pins the number, not just the formula that produces it.
+
+        A correct derivation that happened to compute something other than 5
+        at today's step would still be a regression: every corpus image was
+        matched against a five-entry sweep, and this guards that fixing *how*
+        the depth is computed did not also change *what* it computes.
+        """
+        assert orientation._TOKEN_STEP_MAX == 48
+        assert orientation._MAX_SWEEP_ENTRIES == 5
+
+    @staticmethod
+    def _packed_entry(endian: str, low_byte: int) -> bytes:
+        """Two bytes for one ``token_index`` u16, high byte pinned to zero."""
+        return bytes((low_byte, 0)) if endian == Endianness.LITTLE.value else bytes((0, low_byte))
+
+    def _window(
+        self,
+        endian: str,
+        *,
+        count: int,
+        corrupt_last: bool = False,
+        trailer: bytes = b"",
+    ) -> bytes:
+        """``values[0] == 0`` followed by *count* entries at their low bound.
+
+        Entry *i* is packed as the value *i* itself, which always lies inside
+        `_entry_class(i)`'s range because that range's own low bound is *i*.
+        *corrupt_last* overwrites entry *count* with ``0``, which is below
+        every class's low bound (the lowest is 1, for entry 1) and so must
+        make the sweep reject the window at that entry.
+        """
+        entries = list(range(1, count + 1))
+        if corrupt_last:
+            entries[-1] = 0
+        body = b"".join(self._packed_entry(endian, value) for value in entries)
+        return b"\x00\x00" + body + trailer
+
+    @pytest.mark.parametrize("endian", [Endianness.LITTLE.value, Endianness.BIG.value])
+    def test_the_pattern_matches_a_window_valid_through_the_derived_depth(
+        self, endian: str
+    ) -> None:
+        pattern = token_index_sweep_pattern(endian)
+        assert pattern is not None
+
+        window = self._window(endian, count=orientation._MAX_SWEEP_ENTRIES)
+
+        assert pattern.match(window, 0) is not None
+
+    @pytest.mark.parametrize("endian", [Endianness.LITTLE.value, Endianness.BIG.value])
+    def test_the_pattern_rejects_a_window_broken_at_the_derived_depth(
+        self, endian: str
+    ) -> None:
+        """Proves the sweep actually reaches entry `_MAX_SWEEP_ENTRIES`.
+
+        A pattern that quietly constrained fewer entries than it claims to
+        would still pass every other test in this class; corrupting exactly
+        the last entry the sweep is supposed to look at, and requiring the
+        match to fail, is the one that would catch it.
+        """
+        pattern = token_index_sweep_pattern(endian)
+        assert pattern is not None
+
+        window = self._window(
+            endian, count=orientation._MAX_SWEEP_ENTRIES, corrupt_last=True
+        )
+
+        assert pattern.match(window, 0) is None
+
+    @pytest.mark.parametrize("endian", [Endianness.LITTLE.value, Endianness.BIG.value])
+    def test_the_pattern_does_not_constrain_past_the_derived_depth(
+        self, endian: str
+    ) -> None:
+        """A byte pair no real entry could ever satisfy, placed one entry past
+        `_MAX_SWEEP_ENTRIES`, must not affect the match -- otherwise the
+        pattern is constraining more entries than the depth it is built from.
+        """
+        pattern = token_index_sweep_pattern(endian)
+        assert pattern is not None
+
+        window = self._window(
+            endian, count=orientation._MAX_SWEEP_ENTRIES, trailer=b"\xff\xff"
+        )
+
+        assert pattern.match(window, 0) is not None
 
 
 class TestTheModuleCannotOpenADump:

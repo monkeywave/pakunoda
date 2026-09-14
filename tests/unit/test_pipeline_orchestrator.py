@@ -21,7 +21,7 @@ from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
 from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.deshift import DeshiftReport
-from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.scan_result import ScanResult, btf_hint
 from pakunoda.errors import (
     ArchDetectionError,
     MemoryAccessError,
@@ -1443,7 +1443,10 @@ class TestExecuteWiring:
             evidence=(),
             artifact_type="btf",
             data=None,
-            metadata={},
+            # Sized, because `BTFScanner` publishes `total_size` on every
+            # candidate it validates and `btf_hint` refuses a result without
+            # it. The subject here is `data=None`, not the hint rank.
+            metadata={"total_size": 4096},
         )
         good_btf = _btf_result(offset=0x200_0000)
         MockBTFScanner.return_value.scan.return_value = [null_btf, good_btf]
@@ -3041,7 +3044,15 @@ class TestWs8KallsymsWiring:
         """A blob that will not parse is still a blob at a known .rodata offset.
 
         On ARM64 with full physical KASLR that beats every banner copy in the
-        dump, so the offsets go in as hints even though the parse failed.
+        dump, so the blobs go in as hints even though the parse failed.
+
+        They go in as `BTFHint`s, not offsets (R162): `KallsymsScanner` caps
+        the hint list at `MAX_BTF_HINTS` and ranks kernel-sized blobs first
+        before it does, and the hint carries the size that decides the rank.
+        Handing over offsets is how this leg truncated in confidence order and
+        dropped the vmlinux blob behind a handful of eBPF program BTFs. Banner
+        hints are still offsets -- there is nothing to rank one banner copy
+        against another by.
         """
         result = PipelineResult()
         result.scan_results.extend([_banner_result(), _btf_result()])
@@ -3058,4 +3069,4 @@ class TestWs8KallsymsWiring:
 
         scan.assert_called_once()
         assert scan.call_args.args[3] == [_banner_result().offset]
-        assert scan.call_args.args[4] == [_btf_result().offset]
+        assert scan.call_args.args[4] == [btf_hint(_btf_result())]

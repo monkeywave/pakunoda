@@ -66,6 +66,7 @@ from pakunoda.core.constants import (
     producer_metadata,
 )
 from pakunoda.core.deshift import (
+    KALLSYMS_BASE_FRAME_KEY,
     KALLSYMS_CONTAINER_KEY,
     KASLR_SHIFT_KEY,
     DeshiftReport,
@@ -78,6 +79,7 @@ from pakunoda.core.deshift import (
     format_anomaly_warnings,
     format_drop_warnings,
     inferred_va_bits,
+    kaslr_shift_is_assumed,
     measured_kaslr_shift,
 )
 from pakunoda.core.dump_viability import (
@@ -85,7 +87,7 @@ from pakunoda.core.dump_viability import (
     assess_dump_viability,
 )
 from pakunoda.core.memory_dump import MemoryDump
-from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.scan_result import ScanResult, btf_hint
 from pakunoda.core.symbol_invariants import (
     AddressClass,
     exported_names_from_kallsyms,
@@ -1592,6 +1594,122 @@ def _kallsyms_implied_slide(
     return image_delta - (offsets_va - table_phys)
 
 
+#: Set on `PipelineResult.metadata` when `_link_frame_slide` has judged a
+#: truthy ``KERNELOFFSET`` and refused it.
+#:
+#: The verdict has to outlive the call because two consumers reach the same
+#: note from different places. `_link_frame_slide` decides whether the note may
+#: relocate a link-frame *symbol table*, and it holds the kallsyms scan's
+#: metadata while it decides; `Pipeline._publish_kaslr_slide` decides whether
+#: the same note may become the run's published ``kaslr_shift``, and by then
+#: that metadata is long out of scope. Without this key the second consumer
+#: could re-run only the gates that need no metadata, and a note the first
+#: consumer had refused for disagreeing with the kallsyms table's own image
+#: delta would sail through -- publishing a slide by which the run's symbols
+#: were demonstrably *not* shifted.
+#:
+#: Absence means "not judged", never "approved": a run whose kallsyms decode
+#: was in the runtime frame never calls `_link_frame_slide` at all.
+LINK_FRAME_NOTE_DECLINED_KEY = "link_frame_note_declined"
+
+#: The ``kallsyms_metadata`` a caller of `_note_slide_is_corroborated` passes
+#: when the kallsyms scan's metadata is no longer in scope -- today, only
+#: `Pipeline._note_slide_stands`.
+#:
+#: A bare ``{}`` at that call site would say nothing about *why* it is empty,
+#: and it would look identical to a caller that simply forgot to plumb the
+#: metadata through. Naming it makes the omission a deliberate, documented
+#: choice: `_kallsyms_implied_slide` reads `kallsyms_offsets_va` and
+#: `ANCHOR_PHYS_KEY` from this mapping to compute the image-delta gate, finds
+#: neither key here, and abstains (returns `None`) rather than refuses -- see
+#: its docstring and the "Only a *disagreeing* number refuses" comment in
+#: `_note_slide_is_corroborated` below. That is why passing this constant
+#: silently runs `_note_slide_is_corroborated` with two live gates instead of
+#: three: the image-delta gate never fires. `_note_slide_stands` does not lose
+#: that third gate's verdict -- it was already reached and recorded, while the
+#: metadata was still in scope, under `LINK_FRAME_NOTE_DECLINED_KEY` above.
+#: This constant only stands in for gates *added later* that would read
+#: kallsyms metadata: such a gate would abstain here exactly as the
+#: image-delta gate does, and -- unlike the image-delta gate -- would have no
+#: `LINK_FRAME_NOTE_DECLINED_KEY`-style key backstopping it, so it would be
+#: silently weaker on the `_note_slide_stands` leg. Anyone adding such a gate
+#: must also decide how `_note_slide_stands` learns its verdict.
+_NO_KALLSYMS_METADATA: Mapping[str, Any] = {}
+
+
+def _note_slide_is_corroborated(
+    arch: ArchDefinition,
+    note: VMCoreinfoFacts,
+    kallsyms_metadata: Mapping[str, Any],
+    result: PipelineResult,
+    *,
+    warn: bool,
+) -> bool:
+    """Whether the note's truthy ``KERNELOFFSET`` is confirmed by this dump.
+
+    The corroboration `_link_frame_slide` demands, factored out so that
+    `Pipeline._publish_kaslr_slide` can demand exactly the same thing rather
+    than a second spelling of it. Three gates: the note must agree with
+    kallsyms about enough shared symbols to have confirmed its own frame, the
+    offset must be a plausible KASLR displacement for this architecture, and it
+    must not contradict the slide the kallsyms table's own image delta implies.
+
+    That third gate is the one this function shares unevenly between its two
+    callers. `_link_frame_slide` holds the kallsyms scan's metadata and runs
+    all three gates for real. `Pipeline._note_slide_stands` calls this same
+    function after that metadata has gone out of scope and passes
+    `_NO_KALLSYMS_METADATA` in its place, so `_kallsyms_implied_slide` finds
+    neither key it needs and abstains -- the third gate never fires there, and
+    only the first two do the work. That is not a lost gate: the verdict the
+    third gate would have reached was already recorded, while the metadata was
+    still live, under `LINK_FRAME_NOTE_DECLINED_KEY`, and `_note_slide_stands`
+    checks that key itself before ever calling here. See
+    `_NO_KALLSYMS_METADATA`'s own docstring for the risk this leaves open: a
+    *future* gate added below that reads kallsyms metadata would abstain the
+    same way on the `_note_slide_stands` leg, but nothing would record its
+    verdict the way `LINK_FRAME_NOTE_DECLINED_KEY` records this one's.
+
+    Every gate is its own early return rather than one conjunction, so dropping
+    one shows up in the return value and not only in a log line -- the shape
+    `_usable_note_image_delta` below establishes, for the same reason.
+
+    *warn* is False for the second caller, which is judging a note the first
+    caller has usually already judged and warned about; a second copy of every
+    refusal line would say nothing new. It is not a "quiet mode" for the gates
+    themselves -- the verdict is identical either way.
+    """
+    if not note.cross_validated or note.compared_symbols < _MIN_PROMOTION_OVERLAP:
+        if warn:
+            result.warnings.append(
+                "Vmcoreinfo KERNELOFFSET not adopted for the link-frame symbol "
+                f"table: the note shares {note.compared_symbols} symbol(s) with "
+                f"kallsyms, below the {_MIN_PROMOTION_OVERLAP} needed to confirm "
+                "its KASLR frame."
+            )
+        return False
+    if note.kernel_offset < 0 or note.kernel_offset % arch.kaslr_alignment:
+        if warn:
+            result.warnings.append(
+                "Vmcoreinfo KERNELOFFSET not adopted for the link-frame symbol "
+                f"table: {note.kernel_offset:#x} is not a non-negative multiple of "
+                f"this architecture's KASLR alignment {arch.kaslr_alignment:#x}."
+            )
+        return False
+    implied = _kallsyms_implied_slide(arch, note, kallsyms_metadata)
+    # Only a *disagreeing* number refuses. `None` is abstention -- the check
+    # had no inputs -- and vetoing on it would block every older link-frame
+    # strategy, none of which publishes `kallsyms_offsets_va`.
+    if implied is not None and implied != note.kernel_offset:
+        if warn:
+            result.warnings.append(
+                "Vmcoreinfo KERNELOFFSET not adopted for the link-frame symbol "
+                f"table: the note states {note.kernel_offset:#x} but the kallsyms "
+                f"table's own image delta implies {implied:#x}."
+            )
+        return False
+    return True
+
+
 def _link_frame_slide(
     arch: ArchDefinition,
     note: VMCoreinfoFacts | None,
@@ -1607,9 +1725,14 @@ def _link_frame_slide(
     kernel's own vmcoreinfo note, and this is the gate deciding whether that
     stated number is trustworthy enough to become the run's answer.
 
-    Every gate is its own early return rather than one conjunction, so dropping
-    one shows up in the return value and not only in a log line -- the shape
-    `_usable_note_image_delta` above establishes, for the same reason.
+    The gates themselves live in `_note_slide_is_corroborated`, because
+    `Pipeline._publish_kaslr_slide` has to apply the same predicate to the
+    same note and must not drift from this one. "Same predicate" is not "same
+    number of gates that fire": this call holds the kallsyms scan's metadata,
+    so all three of `_note_slide_is_corroborated`'s gates run for real, where
+    `_publish_kaslr_slide`'s route through `Pipeline._note_slide_stands` calls
+    later, without that metadata, and gets only two -- see
+    `_NO_KALLSYMS_METADATA` for why that is safe rather than a drift.
 
     Cross-validation is required rather than preferred. The whole reason this
     function exists is that the table carries no measurement of its own, so
@@ -1617,39 +1740,24 @@ def _link_frame_slide(
     of text under a key whose documentation says *measured* would replace an
     honest `LINK_FRAME_WARNING` with a confident and possibly wrong number,
     which is strictly worse than the warning it removes.
+
+    A refusal is recorded under `LINK_FRAME_NOTE_DECLINED_KEY` rather than only
+    warned about: the reporting rung downstream cannot reconstruct the kallsyms
+    metadata this call holds, so a verdict that turned on it has to be carried
+    forward rather than recomputed.
     """
     if note is None:
         return None
     if not note.kernel_offset:
         # A stated zero is a KASLR-disabled kernel: the link frame *is* the
         # runtime frame, there is no slide to adopt, and `LINK_FRAME_WARNING`
-        # is then the honest report rather than a gap to be filled.
+        # is then the honest report rather than a gap to be filled. Not a
+        # refusal of a stated slide, so nothing is recorded: there is no slide.
         return None
-    if not note.cross_validated or note.compared_symbols < _MIN_PROMOTION_OVERLAP:
-        result.warnings.append(
-            "Vmcoreinfo KERNELOFFSET not adopted for the link-frame symbol "
-            f"table: the note shares {note.compared_symbols} symbol(s) with "
-            f"kallsyms, below the {_MIN_PROMOTION_OVERLAP} needed to confirm "
-            "its KASLR frame."
-        )
-        return None
-    if note.kernel_offset < 0 or note.kernel_offset % arch.kaslr_alignment:
-        result.warnings.append(
-            "Vmcoreinfo KERNELOFFSET not adopted for the link-frame symbol "
-            f"table: {note.kernel_offset:#x} is not a non-negative multiple of "
-            f"this architecture's KASLR alignment {arch.kaslr_alignment:#x}."
-        )
-        return None
-    implied = _kallsyms_implied_slide(arch, note, kallsyms_metadata)
-    # Only a *disagreeing* number refuses. `None` is abstention -- the check
-    # had no inputs -- and vetoing on it would block every older link-frame
-    # strategy, none of which publishes `kallsyms_offsets_va`.
-    if implied is not None and implied != note.kernel_offset:
-        result.warnings.append(
-            "Vmcoreinfo KERNELOFFSET not adopted for the link-frame symbol "
-            f"table: the note states {note.kernel_offset:#x} but the kallsyms "
-            f"table's own image delta implies {implied:#x}."
-        )
+    if not _note_slide_is_corroborated(
+        arch, note, kallsyms_metadata, result, warn=True
+    ):
+        result.metadata[LINK_FRAME_NOTE_DECLINED_KEY] = True
         return None
     return note.kernel_offset
 
@@ -2257,13 +2365,21 @@ class _RunClock:
     seconds warm and tens of seconds cold -- either way not the minutes a whole
     stage was, and still a bound on when a run gives up rather than a hard kill.
 
-    **What the bound does not cover**, and the help text is written to match:
-    the no-BTF donor leg reaches `KallsymsScanner` through
-    `profile_selector.extract_and_deshift_kallsyms`, which takes no deadline,
-    so the scan `profile_selector` itself records as having once run 256 s is
-    unbounded. Threading the clock there is the follow-up; four of that
-    function's six call sites have no clock in scope, so it is its own task
-    rather than a line in this one.
+    **The donor and structural-recovery legs are now covered too** (R163).
+    They reach `KallsymsScanner` through
+    `profile_selector.extract_and_deshift_kallsyms`, which took no deadline, so
+    every checkpoint inside the scan `profile_selector` records as having once
+    run 256 s was an unconditional no-op there. That function now takes one and
+    every production caller threads this clock into it: step 5 on the no-BTF
+    branch, `no_btf_fallback` and `no_btf_best_effort_fallback` beneath it, and
+    both WS8 entry points. The only callers left passing ``None`` are
+    `_inject_live_kallsyms` -- a back-compat wrapper with no production caller
+    -- and the tests.
+
+    **What the bound still does not cover**, and the help text is written to
+    match: the single `scan_pattern` call described above, which runs to
+    completion in C; and donor *downloads*, which are bounded by their own
+    per-request socket timeout in `donor_fetch` and never see this clock.
 
     The mechanism is a monotonic deadline and deliberately not `signal.alarm`.
     `SIGALRM` installs a process-global handler, which is unacceptable here
@@ -2604,6 +2720,11 @@ class Pipeline:
                 syms, kaslr_shift = _scan_live_kallsyms(
                     dump, arch, config, result, report_sink=ks_reports,
                     link_frame_slide=_note_slide_for_link_frame,
+                    # The clock is the run's `Deadline`. Until R163 this leg
+                    # reached `KallsymsScanner` through a function that took
+                    # none, so every checkpoint inside the scan was a no-op and
+                    # a scan measured at 256 s could not be interrupted.
+                    deadline=clock,
                 )
 
                 # Ladder C: profile-free KASLR from a CPU-mandated table (the
@@ -2784,6 +2905,7 @@ class Pipeline:
                         dump, arch, config, result,
                         kallsyms_sink=ks_reports,
                         prescanned_kallsyms=(syms, kaslr_shift),
+                        deadline=clock,
                     )
                 if isf_json is not None:
                     # The profile is built. Nothing from here on may be
@@ -2828,6 +2950,7 @@ class Pipeline:
                 clock.begin("ws8_structural_recovery")
                 if self._try_ws8_recovery(
                     dump, arch, config, result, kallsyms_sink=ks_reports,
+                    deadline=clock,
                     # Already swept, just above. WS8 merges the note again into
                     # its own table; handing the list across is what keeps the
                     # sweep to one per run.
@@ -2945,7 +3068,9 @@ class Pipeline:
                     # branch used to do. Treated the same way for the same
                     # reason; it just has to pay for the scan itself.
                     clock.begin("ws8_structural_recovery")
-                    if self._try_ws8_recovery(dump, arch, config, result):
+                    if self._try_ws8_recovery(
+                        dump, arch, config, result, deadline=clock
+                    ):
                         return
                     result.errors.append(
                         "All BTF candidates failed to parse and recovery failed"
@@ -2980,16 +3105,15 @@ class Pipeline:
             # is unambiguous and co-located with kallsyms in .rodata, so
             # it's a much stronger anchor.
             #
-            # Kernel-sized blobs lead -- a small program BTF is a real BTF blob
-            # and a useless kallsyms anchor -- and `btf_results` is already
-            # confidence-sorted, so within each group the strongest candidate
-            # comes first. The *bound* is applied by `KallsymsScanner`, which is
-            # the one place every hint source converges; see its `__init__`.
-            btf_phys_hints = [
-                sr.offset for sr in sorted(
-                    btf_results, key=lambda scan: not has_kernel_sized_btf([scan])
-                )
-            ]
+            # `BTFHint`s, not offsets: both the *rank* -- kernel-sized blobs
+            # lead, because a small program BTF is a real BTF blob and a
+            # useless kallsyms anchor -- and the *bound* are applied by
+            # `KallsymsScanner`, the one place every hint source converges. The
+            # rank used to be applied here, which left the WS8 leg and
+            # `profile_selector` truncating in confidence order (R162);
+            # `btf_results` is already confidence-sorted and the scanner's sort
+            # is stable, so that order still decides within each size group.
+            btf_phys_hints = [btf_hint(scan) for scan in btf_results]
             symbols: dict[str, int] = {}
             # What kind of address each symbol carries, accumulated alongside
             # `symbols` by the producers that know something the default does
@@ -3212,6 +3336,32 @@ class Pipeline:
                 )
                 if established_slide is not None:
                     kaslr_shift = established_slide
+
+                # Step 5.4b'': say so in the run's own metadata.
+                #
+                # The line above settles which frame this branch reasons in,
+                # and until now that conclusion lived only in a local. The
+                # de-shift published its *reading* through `apply_report` and
+                # the note published its `KERNELOFFSET`, but nothing turned
+                # either into the run's answer, so `extract --json` reported no
+                # slide for every BTF-leg dump -- including ones that measured
+                # a real one (`ubuntu2204` 0x8800000, `tumbleweed` 0x2fc00000).
+                #
+                # Placed *after* `_merge_vmcoreinfo` rather than beside the
+                # de-shift, because the second rung reads `result.vmcoreinfo`
+                # and that field is assigned by the merge: hoisting this to the
+                # `apply_report` call at step 5.4 would leave the note rung
+                # permanently starved on this branch. It runs before 5.4c and
+                # 5.4d for the same reason the no-BTF branch publishes before
+                # its donor leg -- a consumer must never read the key before it
+                # is written -- although neither of those two reads it today;
+                # both take the `kaslr_shift` local instead.
+                #
+                # This changes no emitted ISF: the BTF branch stamps
+                # `stamp_reconstructed_provenance`, which does not call
+                # `_stamp_kaslr_slide`. Making it do so is the natural
+                # follow-up and is deliberately not done here.
+                self._publish_kaslr_slide(result)
 
                 # Step 5.4c (Ladder C on the BTF branch): the profile-free
                 # hardware anchor. Placed after the note, not before it, so the
@@ -5192,14 +5342,90 @@ class Pipeline:
         ``setdefault``, so a leg that already established a slide from stronger
         evidence keeps it. Nothing is published when neither rung measured one,
         which leaves the run honestly without a slide rather than claiming zero.
+
+        **Three rungs, because a zero on the first rung has two meanings.** A
+        link-frame decode is de-shifted against a link-time constant, so
+        `resolve_kimage` reads exactly zero and `apply_report` stores that zero
+        -- a number that measured nothing, and the number `LINK_FRAME_WARNING`
+        exists to disown. Read as a measurement it answers the first rung and
+        starves the note rung one line below, on precisely the dumps whose note
+        is the only source that knows the slide. `kaslr_shift_is_assumed` is
+        that distinction, so an assumed zero steps aside for an accepted note.
+
+        It steps aside rather than disappearing: with no note behind it -- or
+        with one this run has not corroborated -- the assumed zero is still
+        what it publishes, which is what every leg did before this rung
+        existed. **No emitted profile changes.** That is unconditional, and
+        `_note_slide_is_corroborated` is what makes it so: on the donor leg the
+        only way to reach this rung through an assumed zero is for
+        `_link_frame_slide` to have refused the note, because a note it accepts
+        is folded into the de-shift and the reading then stops being zero. So
+        the branch below is reached on the donor leg only with a note that
+        fails the same gates, and the stamped value stays ``"0x0"``. The run
+        says zero and warns, in the same breath, that its zero is an
+        assumption. Reporting *nothing* there would be the sharper claim and is
+        deliberately not made here -- it would drop `KASLR_PROVENANCE_KEY` out
+        of a donor-leg ISF, which is an emitted-bytes change and belongs to
+        whoever owns that baseline.
+
+        **The two ways of reaching the note rung are gated differently, and the
+        asymmetry is deliberate.** `_link_frame_slide` refuses to put an
+        uncorroborated ``KERNELOFFSET`` into a link-frame *symbol table* -- the
+        table measures nothing of its own, so nothing downstream could catch a
+        wrong note. A reading of ``None`` means kallsyms produced no base at
+        all, the note is then the only source there is, and this rung takes any
+        truthy offset it carries, exactly as it always has. An *assumed zero*
+        is the other case, and there the symbol table is sitting in the link
+        frame right now: publishing a slide the table was not shifted by would
+        be a wrong number in a forensic artifact, one warning apart from the
+        refusal that produced it. So that path demands the corroboration
+        `_link_frame_slide` demands -- the same predicate, plus
+        `LINK_FRAME_NOTE_DECLINED_KEY` for the one gate whose inputs are out of
+        scope here -- and falls through to the assumed zero when it is absent.
         """
         slide = measured_kaslr_shift(result.metadata)
-        if slide is None:
+        assumed = kaslr_shift_is_assumed(result.metadata)
+        if slide is None or assumed:
             note = result.vmcoreinfo
-            if note is not None and note.kernel_offset:
+            if note is not None and note.kernel_offset and (
+                not assumed or Pipeline._note_slide_stands(result, note)
+            ):
                 slide = note.kernel_offset
         if slide is not None:
             result.metadata.setdefault(KASLR_SHIFT_KEY, slide)
+
+    @staticmethod
+    def _note_slide_stands(result: PipelineResult, note: VMCoreinfoFacts) -> bool:
+        """Whether this run's own gates leave the note's ``KERNELOFFSET`` standing.
+
+        Two questions, because the evidence is in two places. A refusal
+        `_link_frame_slide` already reached is authoritative and recorded under
+        `LINK_FRAME_NOTE_DECLINED_KEY` -- it saw the kallsyms scan metadata,
+        which is out of scope by the time the run publishes its conclusion, so
+        its verdict on the image-delta gate cannot be recomputed here. Absence
+        of that key is "not judged", not "approved", so the gates that *can* be
+        re-applied are re-applied, through the same predicate rather than a
+        second spelling of it; passing `_NO_KALLSYMS_METADATA` below makes
+        `_kallsyms_implied_slide` abstain for want of inputs, which is the
+        abstention that gate already documents. In plain terms:
+        `_note_slide_is_corroborated` runs three gates for `_link_frame_slide`
+        and only the first two here -- the symbol-overlap gate and the
+        KASLR-alignment gate -- with the image-delta gate's verdict supplied
+        separately, above, from `LINK_FRAME_NOTE_DECLINED_KEY`.
+
+        No architecture means no `kaslr_alignment` to test against and so no
+        corroboration -- which cannot happen past step 2 of a real run, where
+        `result.architecture` is assigned, and is the conservative answer if it
+        ever does.
+        """
+        if result.metadata.get(LINK_FRAME_NOTE_DECLINED_KEY):
+            return False
+        arch = result.architecture
+        if arch is None:
+            return False
+        return _note_slide_is_corroborated(
+            arch, note, _NO_KALLSYMS_METADATA, result, warn=False
+        )
 
     @staticmethod
     def _established_kaslr_slide(
@@ -5282,7 +5508,7 @@ class Pipeline:
         frame, strategy, warnings = base_provenance(
             kallsyms_result.metadata, kaslr_shift
         )
-        result.metadata["kallsyms_base_frame"] = frame
+        result.metadata[KALLSYMS_BASE_FRAME_KEY] = frame
         result.metadata["kallsyms_base_strategy"] = strategy
         # Mirrored from the scan under the scanner's own key, exactly as
         # `apply_report` does it, so the two seams cannot answer the container
@@ -5671,6 +5897,7 @@ class Pipeline:
         *,
         kallsyms_sink: list[DeshiftReport] | None = None,
         vmcoreinfo_candidates: Sequence[ScanResult] | None = None,
+        deadline: Deadline | None = None,
     ) -> bool:
         """Attempt WS8 structural recovery; return True if successful.
 
@@ -5690,6 +5917,12 @@ class Pipeline:
         list is the recovered table. Encoding all three in one list beats a
         report plus a "did anyone scan?" boolean, which has two meaningless
         states, and it reuses the sink this leg already threads.
+
+        *deadline* is the run's clock, and this method only passes it on. It
+        has to: the lazy scan two calls below is a full dump sweep, and the
+        corrupt-BTF entry point reaches it at step 3, before any other scan has
+        had the chance to run out of time. A `None` here is the leg's own
+        tests, never a production caller.
         """
         if arch is None:
             # No architecture, so `--research` would have declined here too.
@@ -5701,6 +5934,7 @@ class Pipeline:
         isf_json = self._ws8_structural_recovery(
             dump, arch, config, result, kallsyms_sink=kallsyms_sink,
             vmcoreinfo_candidates=vmcoreinfo_candidates,
+            deadline=deadline,
         )
         if isf_json is not None:
             # Structural recovery borrows no donor: it is a reconstruction.
@@ -5725,6 +5959,8 @@ class Pipeline:
         arch: ArchDefinition,
         config: PakunodaConfig,
         result: PipelineResult,
+        *,
+        deadline: Deadline | None = None,
     ) -> DeshiftReport | None:
         """Run, for a WS8 entry point, the kallsyms scan step 5 would have run.
 
@@ -5740,19 +5976,21 @@ class Pipeline:
         a last-resort leg, and a scanner that raises must degrade it to "no
         symbols" rather than abort the run that was already the fallback.
 
-        **It lacks the sibling's `except ScanTimeoutError: raise` arm, and is
-        safe today only by accident of its arguments.** Nothing inside this
-        `try` carries a deadline: the call below passes no `link_frame_slide`,
-        and `extract_and_deshift_kallsyms` takes no deadline of its own, so no
-        `ScanTimeoutError` can reach the broad arm to be mis-reported as a scan
-        failure. The moment anyone threads a `link_frame_slide` source (or any
-        other clock-carrying argument) through here, this becomes exactly the
-        bug just fixed in `profile_selector._scan_live_kallsyms` -- a timeout
-        swallowed into "no symbols" with `timed_out` False -- and needs that
-        function's `except ScanTimeoutError: raise` arm ahead of the broad one.
-        The rule is stated once in `errors.py` beside `ScanTimeoutError`: any
-        new broad handler placed around a scan the clock is passed to needs the
-        same arm.
+        **It now carries the sibling's `except ScanTimeoutError: raise` arm,
+        because it now carries a clock.** Until R163 nothing inside this `try`
+        did: the call below passes no `link_frame_slide`, and
+        `extract_and_deshift_kallsyms` took no deadline of its own, so no
+        `ScanTimeoutError` could reach the broad arm. *deadline* changed that,
+        so the narrow arm goes ahead of the broad one -- without it a run that
+        reached its limit would return None here, emit a symbol-less profile,
+        and report `timed_out` False: a wrong answer presented as a complete
+        one. The rule is stated once in `errors.py` beside `ScanTimeoutError`:
+        any broad handler placed around a scan the clock is passed to needs
+        this arm.
+
+        *deadline* is optional, and every production caller supplies the run's
+        clock. It stays optional for the tests that drive this leg directly,
+        and for any future caller that genuinely has no clock in scope.
         """
         t0 = time.monotonic()
         try:
@@ -5764,12 +6002,22 @@ class Pipeline:
                     sr.offset for sr in result.scan_results
                     if sr.scanner_name == "linux_banner"
                 ],
+                # `BTFHint`s, so `KallsymsScanner` ranks kernel-sized blobs
+                # ahead of program BTFs before it applies `MAX_BTF_HINTS`. This
+                # leg used to hand over bare offsets and truncate in confidence
+                # order, which on a dump whose eBPF program BTFs outscore the
+                # vmlinux blob dropped the `.rodata` anchor this argument
+                # exists to supply (R162).
                 [
-                    sr.offset for sr in result.scan_results
+                    btf_hint(sr) for sr in result.scan_results
                     if sr.scanner_name == "btf"
                 ],
                 kernel_version=result.kernel_version or "",
+                deadline=deadline,
             )
+        except ScanTimeoutError:
+            # A deadline is not a scan failure; see this method's docstring.
+            raise
         except Exception as exc:  # noqa: BLE001 - see docstring
             result.warnings.append(f"WS8 kallsyms scan failed: {exc}")
             logger.warning("WS8 kallsyms scan failed: %s", exc)
@@ -5823,6 +6071,7 @@ class Pipeline:
         kallsyms_sink: list[DeshiftReport] | None,
         *,
         vmcoreinfo_candidates: Sequence[ScanResult] | None = None,
+        deadline: Deadline | None = None,
     ) -> dict[str, int]:
         """The symbol table WS8 emits, post-processed the way any other one is.
 
@@ -5860,6 +6109,16 @@ class Pipeline:
         tiers above cannot supply, and it costs a full-dump scan on exactly the
         runs that have already spent one. Its absence costs names, never
         correctness.
+
+        *deadline* is the run's clock, and it reaches exactly one call from
+        here: `_scan_kallsyms_for_ws8`, the lazy full-dump sweep the
+        corrupt-BTF entry point cannot avoid. That is where this leg spends
+        nearly all of its time, and without a clock every checkpoint inside
+        `KallsymsScanner` is a no-op, so an unclocked call is a ``--timeout``
+        honoured everywhere except the place it was needed. The
+        `_merge_vmcoreinfo` below is deliberately *not* given it -- `_execute`
+        clocks its own merge and this one is left as it was found; changing
+        that is a behaviour change, not a docstring.
         """
         # Deliberately the last thing WS8 does, and the reason the scan is
         # deferred all the way down here rather than run in `_try_ws8_recovery`:
@@ -5878,7 +6137,9 @@ class Pipeline:
         if kallsyms_sink is None:
             kallsyms = self._ws8_kallsyms_from_scan_results(result, arch)
             if kallsyms is None:
-                kallsyms = self._scan_kallsyms_for_ws8(dump, arch, config, result)
+                kallsyms = self._scan_kallsyms_for_ws8(
+                    dump, arch, config, result, deadline=deadline
+                )
         else:
             kallsyms = kallsyms_sink[0] if kallsyms_sink else None
             if kallsyms is not None:
@@ -5905,6 +6166,26 @@ class Pipeline:
         aliased.update(_apply_symbol_aliases(symbols, arch))
         result.metadata[SYMBOL_ALIASES_KEY] = aliased
 
+        # Publish the run's conclusion, the way both other legs do. WS8's two
+        # kallsyms entry points each call `apply_report`, which records the
+        # de-shift's *reading* -- and on the corrupt-BTF entry point (called at
+        # step 3, upstream of everything) nothing downstream ever turned that
+        # reading into `KASLR_SHIFT_KEY`, so a WS8 run reported no slide even
+        # when its kallsyms had measured one.
+        #
+        # Here rather than in the two entry points above, although the gap is
+        # theirs: this is the one place all three ways of obtaining `kallsyms`
+        # converge, so one call covers them without a second copy, and it is
+        # downstream of the `_merge_vmcoreinfo` above -- which assigns
+        # `result.vmcoreinfo` and is therefore what makes the second rung
+        # answerable at all. Published from an entry point instead, the call
+        # would `setdefault` an assumed zero and lock out the note that arrives
+        # eight lines later.
+        #
+        # `setdefault` inside makes this a no-op on the no-BTF branch, which
+        # published at its own step 5 before falling through to WS8.
+        self._publish_kaslr_slide(result)
+
         return self._check_and_omit_layout_anomalies(
             result, dump, arch, symbols,
             classes=kallsyms.symbol_classes,
@@ -5920,6 +6201,7 @@ class Pipeline:
         *,
         kallsyms_sink: list[DeshiftReport] | None = None,
         vmcoreinfo_candidates: Sequence[ScanResult] | None = None,
+        deadline: Deadline | None = None,
     ) -> dict[str, Any] | None:
         """Reconstruct types structurally when both BTF and profile fail.
 
@@ -5928,6 +6210,12 @@ class Pipeline:
         uses TypeLabeler and FieldMapper to name recovered types.
 
         Returns ISF JSON dict, or None on failure.
+
+        *deadline* is the run's clock and is only passed on, to
+        `_ws8_symbol_table`. The research pipeline above it observes no clock
+        of its own, so a deadline landing inside `run_research` is noticed at
+        the next stage boundary rather than where it fell -- the kallsyms sweep
+        below is the long step this parameter exists to bound.
         """
         from pakunoda.research.research_type_table import ResearchTypeTable
         from pakunoda.research.runner import run_research
@@ -5982,6 +6270,7 @@ class Pipeline:
         symbols = self._ws8_symbol_table(
             dump, arch, config, result, kallsyms_sink,
             vmcoreinfo_candidates=vmcoreinfo_candidates,
+            deadline=deadline,
         )
 
         generator = ISFGenerator(

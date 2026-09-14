@@ -47,6 +47,9 @@ forward_base_relative        6.4         measured: ubuntu 6.8.0-106 (aarch64),
 forward_self_relative        7.0         measured: ubuntu 7.0.0-30 ->
                                          `forward_self_relative_link_text`; cited
                                          below
+forward_absolute_u32         7.0         **synthetic only -- no corpus image**; the
+                                         `!CONFIG_64BIT && !CONFIG_RELOCATABLE` arm
+                                         of the same patch, discussed below
 ===========================  ==========  ============================================
 
 The 7.0 edge is the only one pinned to a patch rather than inferred from a
@@ -68,10 +71,21 @@ from the 7.0 x86_64 image:
   used.
 * For `!CONFIG_64BIT && !CONFIG_RELOCATABLE` the same patch keeps a bare
   absolute u32 in an array still *named* `kallsyms_offsets`. That is a sixth
-  shape and **nothing here reads it**: the element encoding matches the pre-4.6
-  32-bit container, but the position does not -- `_read_address_table` looks
-  backward, at `num_syms_offset - abs32_table_size`, while 7.0 keeps the array
-  forward. See roadmap R160; there is no such image in the corpus.
+  shape, `forward_absolute_u32`, and
+  `_read_forward_absolute_u32_address_table` reads it (roadmap R160). The
+  element encoding matches the pre-4.6 32-bit container, but the position does
+  not -- `_read_address_table` looks backward, at
+  ``num_syms_offset - abs32_table_size``, while 7.0 keeps the array forward, so
+  the older reader can never reach it.
+
+  **Synthetic-only -- no corpus image.** `CONFIG_RELOCATABLE` is default-y on
+  x86 and the corpus holds no `!CONFIG_64BIT && !CONFIG_RELOCATABLE` kernel, so
+  every gate that reader applies is asserted against a synthetic fixture and the
+  reader has never seen a real dump. Say so plainly wherever it is quoted. What
+  keeps it from costing anything on the images that *do* exist is its first
+  gate, ``arch.pointer_size == 4``: on every 64-bit image the arm is skipped
+  before a byte is read, so the classification of every corpus profile is
+  byte-identical to what it was before this shape existed.
 """
 
 from __future__ import annotations
@@ -79,10 +93,11 @@ from __future__ import annotations
 import logging
 import re as _re
 import struct
+from functools import partial
 from itertools import pairwise
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Literal
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal, NoReturn, TypedDict
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
 from pakunoda.arch.orientation import (
@@ -93,12 +108,13 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import (
     KALLSYMS_TOKEN_COUNT,
     KALLSYMS_TOKEN_INDEX_SIZE,
+    KERNEL_BTF_MIN_TOTAL_SIZE,
     MAX_BTF_HINTS,
     VOL3_REQUIRED_SYMBOLS,
 )
 from pakunoda.core.deshift import CONTAINER_UNKNOWN, KALLSYMS_CONTAINER_KEY
 from pakunoda.core.memory_dump import MemoryDump, read_pointer_bits
-from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.scan_result import BTFHint, ScanResult
 from pakunoda.core.symbol_invariants import is_plausible_relative_base
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.base import (
@@ -106,7 +122,6 @@ from pakunoda.scanners.base import (
     has_min_metadata_value,
     ordered_scan_regions,
 )
-
 if TYPE_CHECKING:
     from pakunoda.core.deadline import Deadline
 
@@ -163,6 +178,7 @@ BaseFrame = Literal["runtime", "link"]
 ContainerShape = Literal[
     "forward_base_relative",    # 6.4+: offsets after token_index, base after them
     "forward_self_relative",    # 7.0:  offsets after token_index, no base at all
+    "forward_absolute_u32",     # 7.0, !64BIT && !RELOCATABLE: whole VAs, forward
     "backward_base_relative",   # 4.6+: offsets before num_syms, base before it
     "backward_absolute_u64",    # pre-4.6, 64-bit: whole VAs, no base
     "backward_absolute_u32",    # 32-bit: whole VAs, no base
@@ -170,9 +186,112 @@ ContainerShape = Literal[
 
 CONTAINER_FORWARD_BASE_RELATIVE: ContainerShape = "forward_base_relative"
 CONTAINER_FORWARD_SELF_RELATIVE: ContainerShape = "forward_self_relative"
+CONTAINER_FORWARD_ABSOLUTE_U32: ContainerShape = "forward_absolute_u32"
 CONTAINER_BACKWARD_BASE_RELATIVE: ContainerShape = "backward_base_relative"
 CONTAINER_BACKWARD_ABSOLUTE_U64: ContainerShape = "backward_absolute_u64"
 CONTAINER_BACKWARD_ABSOLUTE_U32: ContainerShape = "backward_absolute_u32"
+
+
+def _assert_never(unhandled: NoReturn) -> NoReturn:
+    """Fail *at type-check time* on a `ContainerShape` nobody handled.
+
+    `typing.assert_never` is 3.11, and this project targets 3.10 with no
+    runtime dependency beyond `click` and `jsonschema`, so `typing_extensions`
+    is not available to import it from. A parameter annotated `NoReturn` is the
+    pre-3.11 spelling of the same check and mypy treats it identically: a
+    `match` whose arms do not narrow the argument to `Never` fails the call
+    here, which is the whole point -- a seventh `ContainerShape` must not be
+    able to ship without an answer.
+
+    Raising rather than returning keeps the runtime honest for the case mypy
+    cannot see, which is a shape read back out of `ScanResult.metadata`.
+    """
+    raise AssertionError(f"unhandled container shape: {unhandled!r}")
+
+
+#: How strongly a classification was *earned*, which is a property of the
+#: classification and not of the `ContainerShape` it named. The distinction is
+#: not pedantic: it is contingent. If a later rung earned
+#: `forward_base_relative` by anchor agreement instead of by one word, the
+#: right answer here would flip while the shape stayed identical, so a `match`
+#: over shape could not express it.
+#:
+#: ``single_word`` is all a `forward_base_relative` recognition costs: a
+#: *single* pointer-sized word at ``offsets_phys + align(num_syms * 4, ptr)``
+#: passing `_is_acceptable_base` -- and on a pre-6.2 image that offset lands in
+#: arbitrary `.rodata`, which is full of kernel pointers.
+#:
+#: ``bijection`` is what a `forward_self_relative` recognition costs: an
+#: exhaustive `kallsyms_seqs_of_names` bijection onto ``range(num_syms)``.
+#: ``anchor_agreement`` is what a `forward_absolute_u32` recognition costs:
+#: `_forward_absolute_phys_agrees`, which must locate a real anchor and place
+#: `kallsyms_offsets` inside the span the table itself describes. Neither is
+#: something arbitrary `.rodata` produces.
+#:
+#: Spelled as a `Literal` for the same reason `ContainerShape` is; see there.
+ClassificationEvidence = Literal[
+    "single_word",       # forward_base_relative: one acceptable base word
+    "bijection",         # forward_self_relative: seqs_of_names is a bijection
+    "anchor_agreement",  # forward_absolute_u32: anchors imply one `va - pa`
+]
+
+EVIDENCE_SINGLE_WORD: ClassificationEvidence = "single_word"
+EVIDENCE_BIJECTION: ClassificationEvidence = "bijection"
+EVIDENCE_ANCHOR_AGREEMENT: ClassificationEvidence = "anchor_agreement"
+
+#: The evidence strengths worth a *candidate*: strong enough that when the
+#: classification's own readers all decline, handing the candidate on to the
+#: backward reader can only manufacture a false positive rather than rescue it.
+#: `_read_address_table_for_candidate` reads this set and nothing else.
+#:
+#: `EVIDENCE_SINGLE_WORD` is deliberately absent. Staking a candidate on one
+#: word would turn a cheap misclassification, which used to cost nothing
+#: because the backward reader rescued it, into a lost table -- so a
+#: `forward_base_relative` classification keeps falling through, exactly as it
+#: did before R160.
+_CONCLUSIVE_EVIDENCE: frozenset[ClassificationEvidence] = frozenset(
+    {EVIDENCE_BIJECTION, EVIDENCE_ANCHOR_AGREEMENT}
+)
+
+
+def _shape_is_forward(shape: ContainerShape) -> bool:
+    """Whether *shape* keeps its address array AFTER `kallsyms_token_index`.
+
+    The one place the six shapes are enumerated rather than compared one at a
+    time, and the reason it is a `match` with `assert_never` rather than a
+    ``shape.startswith("forward_")`` test: a seventh member added to
+    `ContainerShape` without a decision about which side of
+    `kallsyms_num_syms` it lives on fails `mypy` here, at the point where that
+    decision is load-bearing, instead of being answered by a string prefix
+    nobody chose. `assert_never` is the only thing in this repository that
+    makes a half-finished container a *type* error.
+
+    `ContainerPlan.__post_init__` is the caller. Only `_classify_forward_container`
+    ever builds a plan, so a plan naming a *backward* shape is a construction
+    error and not a container -- checking it there is what keeps this guard on
+    a path production runs, rather than one only its own tests reach.
+
+    The question it answers is about *position*: which side of
+    `kallsyms_num_syms` the address array lives on. How strongly a
+    classification was earned is a separate question with a separate answer,
+    `ClassificationEvidence`, because it is a property of the classification
+    rather than of the shape.
+    """
+    match shape:
+        case (
+            "forward_base_relative"
+            | "forward_self_relative"
+            | "forward_absolute_u32"
+        ):
+            return True
+        case (
+            "backward_base_relative"
+            | "backward_absolute_u64"
+            | "backward_absolute_u32"
+        ):
+            return False
+        case _:
+            _assert_never(shape)
 
 # `CONTAINER_UNKNOWN` -- the *absence* of a container, deliberately not a sixth
 # `ContainerShape` member -- and `KALLSYMS_CONTAINER_KEY`, the
@@ -303,69 +422,121 @@ class TableAnchors:
         return {name: phys for name, phys in located.items() if phys is not None}
 
 
-#: What the dispatcher concluded about the container that follows
-#: `kallsyms_token_index`, before either reader has been asked to read it.
-#:
-#: Deliberately NOT a `ContainerShape`, and not derivable from one: two of the
-#: three members name a container, and the third names the *absence of a
-#: decision*. That third state is not a gap waiting to be closed -- it is the
-#: state `forward_scan_fallback` and `forward_inferred_kimage_vaddr` exist to
-#: serve. Strategy 3 looks for a base somewhere other than the slot the
-#: classifier reads, and strategy 4 fires precisely when that slot holds the
-#: linker's literal zero, which `_is_acceptable_base` rejects. A two-way
-#: verdict would make both unreachable, so `undecided` is what keeps the
-#: dispatch honest about recognising only two containers by sight.
-#:
-#: Spelled as a `Literal` plus named constants rather than an `Enum`, for the
-#: reason given at `BaseFrame` and `ContainerShape` above.
-ForwardVerdict = Literal["base_relative", "self_relative", "undecided"]
+class _ContainerArgs(TypedDict):
+    """Where the container is and what shape of machine wrote it.
 
-FORWARD_BASE_RELATIVE: ForwardVerdict = "base_relative"
-FORWARD_SELF_RELATIVE: ForwardVerdict = "self_relative"
-FORWARD_UNDECIDED: ForwardVerdict = "undecided"
-
-
-@dataclass(frozen=True)
-class ForwardTableContext:
-    """Everything either forward-container reader needs, in one object.
-
-    The two readers took different arguments -- one wanted
-    `markers_estimated_num_syms`, the other `all_decoded` and `anchors_phys`
-    -- and that is the stated reason this refactor was deferred once: the
-    dispatcher could only *try* them in an order, because it had nothing it
-    could hand to both. Each reader ignores the fields the other needs, and
-    that is the point. A common argument is what lets the dispatcher choose
-    between them on evidence rather than discover the answer by watching the
-    first one decline.
-
-    The last three fields are the classifier's findings rather than the
-    caller's inputs. `verdict` says which container was recognised, or that
-    none was. `self_relative_offsets` carries the decode a `self_relative`
-    verdict already paid for, so the array is read once rather than twice.
-    `base_word` is the evidence behind the verdict; its own note below says
-    why no reader consumes it.
+    Every forward reader takes these three and takes them identically, so
+    `_classify_forward_container` binds them once rather than retyping them
+    into each arm's `functools.partial`. A `TypedDict` and not a plain `dict`
+    because `mypy` checks a `**` unpack of one against the reader's signature
+    exactly as it checks spelled-out keywords -- a plain `dict` would widen the
+    values to `object` and quietly disable that check.
     """
 
-    dump: MemoryDump
     offsets_phys: int
     num_syms: int
     arch: ArchDefinition
-    markers_estimated_num_syms: int
+
+
+class _AnchoredContainerArgs(_ContainerArgs):
+    """`_ContainerArgs` plus the offsets this decode already measured.
+
+    The two 7.0 readers cross-check their arrays against real anchors, so they
+    take the decoded names and the `kallsyms_*` offsets as well. The forward
+    reader does not; it takes `markers_estimated_num_syms` instead, which is
+    why the shared part stops at three fields.
+    """
+
     all_decoded: Sequence[tuple[str, str]]
     anchors_phys: Mapping[str, int]
-    verdict: ForwardVerdict
-    #: The word at ``align(num_syms * 4, pointer_size)`` -- where the 6.4
-    #: layout keeps `kallsyms_relative_base` -- or None when it could not be
-    #: read. This is the classifier's *evidence*, kept so a verdict can be
-    #: audited, and it is an input to neither reader: the dispatcher branches
-    #: on `verdict`, `_read_self_relative_address_table` wants
-    #: `self_relative_offsets`, and `_read_forward_address_table`'s strategy 2
-    #: re-reads the same word out of its own 8 MiB-capped buffer on purpose,
-    #: because that buffer -- not the whole dump -- is the bound that strategy
-    #: must decline against. Wiring this field in there would silently widen
-    #: it. Observability for tests, not a channel between the two.
-    base_word: int | None
-    self_relative_offsets: list[int] | None
+
+
+@dataclass(frozen=True)
+class ContainerPlan:
+    """Which container follows `kallsyms_token_index`, and how to read it.
+
+    The classifier's whole answer: the shape it recognised, and the readers
+    that recognition selects, already bound to the evidence the classifier
+    gathered. `shape` is None when nothing was recognised, which is not a gap
+    waiting to be closed -- it is the state `forward_scan_fallback` and
+    `forward_inferred_kimage_vaddr` exist to serve. Strategy 3 looks for a base
+    somewhere other than the slot the classifier reads, and strategy 4 fires
+    precisely when that slot holds the linker's literal zero, which
+    `_is_acceptable_base` rejects. Naming a shape for those would make both
+    unreachable, so `None` is what keeps the dispatch honest about recognising
+    only three containers by sight.
+
+    Carrying the *readers* rather than only the shape is what replaced the
+    `ForwardTableContext` this class supersedes. That object existed because
+    the two readers wanted different arguments and the dispatcher had nothing
+    it could hand to both -- so it took the union of ten fields, which is the
+    "no ScanContext grab-bag" shape this project's design principles forbid,
+    and which `mypy` cannot check a reader against because every reader took
+    the same type. Binding the arguments here, at the single site where the
+    evidence was gathered, gives every reader back an explicit signature while
+    still letting one caller run whichever of them the evidence chose.
+
+    `readers` is a tuple and not a single reader because the fallback chain is
+    load-bearing. Today's dispatch is not a pure choice: a self-relative
+    recognition still falls back to the forward reader, and an unrecognised
+    container goes to the forward reader because strategies 3 and 4 live
+    there. Spelling that as a tuple keeps it a *sequence chosen by the
+    evidence* rather than a growing ladder of ``if reading is None`` rungs:
+
+    ==============================  ==================  =================================
+    what the classifier found       evidence            readers
+    ==============================  ==================  =================================
+    base word acceptable            single_word         ``(forward,)``
+    self-relative bijection proved  bijection           ``(self_relative, forward)``
+    forward absolute u32 proved     anchor_agreement    ``(absolute_u32, forward)``
+    nothing decided                 None                ``(forward,)``, with `shape` None
+    ==============================  ==================  =================================
+
+    `evidence` is here, beside the shape, because what a recognition *cost* is
+    a property of this classification and not of the shape it named; see
+    `ClassificationEvidence`. Downstream reads it to decide whether a plan
+    whose readers all declined is worth the candidate.
+    """
+
+    shape: ContainerShape | None
+    #: What the rung that named `shape` had to prove. None exactly when
+    #: `shape` is None -- an unrecognised container was not earned by
+    #: anything, so it has no strength to report.
+    evidence: ClassificationEvidence | None = None
+    #: Zero-argument because each reader is already bound to its own explicit
+    #: parameters via `functools.partial`; the caller runs them without
+    #: knowing what any of them needed.
+    readers: tuple[Callable[[], AddressTableReading | None], ...] = ()
+
+    def __post_init__(self) -> None:
+        """Refuse a plan that is not a *forward* classification.
+
+        Only `_classify_forward_container` builds plans, so this is not a
+        defensive check against an imagined caller -- it is the place where
+        `_shape_is_forward`'s exhaustive `match` is load-bearing on a path
+        production runs. A seventh `ContainerShape` added without a decision
+        about which side of `kallsyms_num_syms` it lives on fails `mypy` there,
+        and reaches this constructor as an `AssertionError` for the case
+        `mypy` cannot see.
+        """
+        if self.shape is not None and not _shape_is_forward(self.shape):
+            raise ValueError(
+                f"ContainerPlan describes the forward container only, "
+                f"but was given the backward shape {self.shape!r}"
+            )
+        if (self.shape is None) != (self.evidence is None):
+            raise ValueError(
+                f"a shape and the evidence that earned it are one decision: "
+                f"got shape={self.shape!r}, evidence={self.evidence!r}"
+            )
+
+    def read(self) -> AddressTableReading | None:
+        """Run the chosen readers in order; the first to answer wins."""
+        for reader in self.readers:
+            reading = reader()
+            if reading is not None:
+                return reading
+        return None
 
 
 @dataclass(frozen=True)
@@ -598,6 +769,32 @@ _PRINTABLE_BYTE = _re.compile(rb"[\x20-\x7e]")
 # bug class that bit BTFScanner on ARM64 Ubuntu.
 _MIN_KERNEL_NUM_SYMBOLS = 10_000
 
+#: How many *implausible* `kallsyms_num_syms` candidates the backward sweep
+#: will try (R163). Candidates whose `kallsyms_relative_base` slot is plausible
+#: are **not** bounded by this and never will be -- see
+#: `_relative_base_slot_plausible` for why that pre-filter stopped being a
+#: veto, and `_scan_backward_candidates`' partition for what this number
+#: applies to.
+#:
+#: **Measured, on the real Linux 7.0 image** -- Ubuntu 26.04 7.0.0-30-generic,
+#: 2.1 GB LiME, the image `_relative_base_slot_plausible`'s demotion was made
+#: for. Its markers fast path answers before the backward sweep is ever
+#: entered, so the sweep was forced (by suppressing
+#: `_compute_num_syms_candidates`) to measure it at all. Forced, the sweep
+#: enumerates **1,513** candidates -- 183 plausible, 1,330 implausible -- and
+#: the one that decodes the table is the **13th implausible candidate**, rank
+#: 12 in that partition, reached 196 candidates into the walk. It yields the
+#: full 159,002-symbol table via `forward_self_relative_link_text`, so the
+#: whole implausible partition may not be culled away.
+#:
+#: 256 is that rank with ~20x of headroom. What it buys: the sweep's worst case
+#: stops growing with the window. The Pixel 7 Android 16 image named in
+#: `_relative_base_slot_plausible` offers 101,664 candidates, each decoding up
+#: to 1,000 names at both `+8` and `+4`, and a donor run on an image where
+#: nothing decodes walked all of them; the same run now walks at most every
+#: plausible candidate plus 256.
+_MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES = 256
+
 #: `KSYM_NAME_LEN` (include/linux/kallsyms.h): 128 before 6.1, 512 from 6.1.
 #: A `kallsyms_names` entry stores the *compressed* token count, which is at
 #: most the decoded length, so this bounds both. Anything larger is not a
@@ -802,20 +999,54 @@ class KallsymsScanner(Scanner):
     def __init__(
         self,
         banner_phys_hints: Sequence[int] | None = None,
-        btf_phys_hints: Sequence[int] | None = None,
+        btf_phys_hints: Sequence[BTFHint] | None = None,
         kernel_version: str | None = None,
     ) -> None:
+        #: Banner anchors, taken as offsets and unranked. There is no size or
+        #: shape signal that separates one banner copy from another -- which is
+        #: exactly why BTF is the stronger anchor on ARM64 -- so there is
+        #: nothing here to rank by and this parameter deliberately stays
+        #: `Sequence[int]`.
         self._banner_hints = list(banner_phys_hints or [])
-        #: BTF anchors, bounded here rather than at the caller. Every hint
-        #: multiplies the graduated-radius search by `len(_HINT_RADII)`, and a
-        #: dump with many loaded eBPF programs yields a validated candidate per
-        #: program -- up to `max_scan_results_per_scanner`, i.e. 1024. Capping
-        #: at the producer was tried first and is the wrong layer: three call
-        #: sites build this list (`pipeline`'s BTF branch, its WS8 leg, and
-        #: `profile_selector`) and only one of them would have been covered.
-        #: The order is the caller's; `_scan_for_table` re-sorts by address
-        #: anyway, so what survives here is the *selection*, never a priority.
-        self._btf_hints = list(btf_phys_hints or [])[:MAX_BTF_HINTS]
+        #: BTF anchors, ranked *and* bounded here rather than at the caller.
+        #: Every hint multiplies the graduated-radius search by
+        #: `len(_HINT_RADII)`, and a dump with many loaded eBPF programs yields
+        #: a validated candidate per program -- up to
+        #: `max_scan_results_per_scanner`, i.e. 1024. Capping at the producer
+        #: was tried first and is the wrong layer: three call sites build this
+        #: list (`pipeline`'s BTF branch, its WS8 leg, and `profile_selector`)
+        #: and only one of them would have been covered.
+        #:
+        #: The cap alone was not enough either (R162). Truncation keeps
+        #: whatever order the caller built, and only the BTF branch ranked --
+        #: so the WS8 leg kept the first four in *confidence* order, and a
+        #: small program BTF is a real BTF blob and a useless kallsyms anchor.
+        #: The 2.1 GB Ubuntu 26.04 image yields 22 sub-kernel-sized blobs, so
+        #: an ARM64 corrupt-BTF dump whose program BTFs outscore the vmlinux
+        #: blob would have lost the `.rodata` anchor that is the point of
+        #: passing BTF offsets at all. Taking hints rather than offsets is what
+        #: moves the rank here, where all three producers reach it.
+        #:
+        #: `BTFHint` is what makes the rank meaningful rather than merely
+        #: present. It carries `total_size` as a field, so a producer cannot
+        #: construct one without stating the size, and the `btf_hint` adapter
+        #: refuses a `ScanResult` that never published it. An earlier
+        #: form of this parameter took whole `ScanResult`s and read the size out
+        #: of `metadata`, a plain `dict[str, Any]`: that stopped bare offsets
+        #: type-checking but left a producer that omitted the key ranking every
+        #: entry equal, which -- `sorted` being stable -- silently restored the
+        #: pre-R162 truncation with mypy green.
+        #:
+        #: Rank-then-cap, kernel-sized first; the sort is stable, so within each
+        #: group the caller's order -- confidence, for every producer today --
+        #: is what decides. The rank never becomes a search priority:
+        #: `_scan_for_table` re-sorts the surviving hints by address.
+        self._btf_hints = [
+            hint.offset for hint in sorted(
+                btf_phys_hints or [],
+                key=lambda hint: hint.total_size < KERNEL_BTF_MIN_TOTAL_SIZE,
+            )
+        ][:MAX_BTF_HINTS]
         #: Kernel release from the banner, used to choose between link bases
         #: that no test over the address bits can separate. Empty when the
         #: banner carried no version -- the banner scanner writes "" rather
@@ -2223,10 +2454,18 @@ class KallsymsScanner(Scanner):
         reached once and the scanner reported "kallsyms not found" rather than a
         rejected table.
 
-        It **orders** candidates and no longer vetoes them. Linux 7.0 removed
-        `kallsyms_relative_base` entirely, so on that kernel the slot holds the
-        tail of `linux_banner` and a veto here rejected the one true candidate
-        on every dump of it.
+        It **partitions** candidates and no longer vetoes them. Linux 7.0
+        removed `kallsyms_relative_base` entirely, so on that kernel the slot
+        holds the tail of `linux_banner` and a veto here rejected the one true
+        candidate on every dump of it.
+
+        The two halves are bounded differently, which is what the partition
+        says and a veto could not: every candidate this accepts is tried, and
+        only the tail it rejects is capped, at
+        `_MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES`. So this answering False still
+        costs a candidate nothing until 256 others have also been rejected --
+        which on the measured 7.0 image is 244 more than the true candidate
+        needs.
         """
         if num_syms_offset < arch.pointer_size:
             return True
@@ -2514,20 +2753,42 @@ class KallsymsScanner(Scanner):
             if not candidate_offsets:
                 continue
 
-            # Ordered by the `kallsyms_relative_base` pre-filter rather than
-            # gated on it. The pre-filter asks whether the pointer-sized word
-            # below `kallsyms_num_syms` could be a base -- which is decisive on
-            # every container that *has* one, and meaningless on Linux 7.0's,
-            # which does not: there those bytes are the tail of `linux_banner`,
-            # so a hard `continue` rejected the one true candidate on every
-            # dump of that kernel. Candidates that pass still go first and still
-            # win, so no dump that decodes today decodes differently; the rest
-            # are merely no longer unreachable.
-            candidate_offsets.sort(
-                key=lambda candidate: not self._relative_base_slot_plausible(
+            # Partitioned by the `kallsyms_relative_base` pre-filter rather
+            # than gated on it. The pre-filter asks whether the pointer-sized
+            # word below `kallsyms_num_syms` could be a base -- which is
+            # decisive on every container that *has* one, and meaningless on
+            # Linux 7.0's, which does not: there those bytes are the tail of
+            # `linux_banner`, so a hard `continue` rejected the one true
+            # candidate on every dump of that kernel. Candidates that pass
+            # still go first and still win, so no dump that decodes today
+            # decodes differently; the rest are merely no longer unreachable.
+            #
+            # A partition rather than a sort, because the two halves are now
+            # bounded differently and a sort cannot say that (R163). Every
+            # plausible candidate is tried, however many there are -- that is
+            # the correctness half, untouched. Only the implausible tail is
+            # capped, at `_MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES`, whose comment
+            # carries the measurement that sets it. Within each half the order
+            # is the enumeration order above (closest to `kallsyms_token_table`
+            # first), exactly as the stable sort this replaced produced.
+            plausible: list[tuple[int, int]] = []
+            implausible: list[tuple[int, int]] = []
+            for candidate in candidate_offsets:
+                if self._relative_base_slot_plausible(
                     backward_data, candidate[0], arch, endian
+                ):
+                    plausible.append(candidate)
+                else:
+                    implausible.append(candidate)
+            if len(implausible) > _MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES:
+                logger.debug(
+                    "Backward sweep: %d candidates whose relative_base slot is "
+                    "implausible, trying the first %d",
+                    len(implausible), _MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES,
                 )
-            )
+            candidate_offsets = plausible + implausible[
+                :_MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES
+            ]
 
             if range_idx > 0:
                 logger.info(
@@ -2715,8 +2976,28 @@ class KallsymsScanner(Scanner):
 
         Returns None when neither container yields a table, which both callers
         read as "this candidate is not it".
+
+        A *positively identified* forward container that no reader could read
+        is the one case that does not fall through. The backward reader looks
+        at ``num_syms_offset - table_size``, on the other side of
+        `kallsyms_num_syms` from where a forward container keeps its array, so
+        on such a shape it is reading bytes that are not the address table --
+        and anything it returns is a false positive rather than a rescue.
+        Before R160 that combination produced no table and no word about it
+        either; the warning is the whole of the fix.
+
+        The gate reads `ContainerPlan.evidence`, not the plan's shape, and the
+        difference is what a classification cost. `forward_base_relative` is
+        recognised on a single word passing `_is_acceptable_base`, which
+        arbitrary `.rodata` supplies readily, so suppressing on it would let a
+        one-word misread destroy a candidate the backward reader would
+        previously have decoded correctly. The two 7.0 shapes are recognised by
+        a bijection and by anchor agreement respectively; those are the
+        classifications strong enough to be worth a candidate -- the membership
+        of `_CONCLUSIVE_EVIDENCE` -- and they are also the only ones that could
+        mislead the backward reader in the first place.
         """
-        reading = self._read_address_table_after_index(
+        plan = self._forward_container_plan(
             dump,
             token_index_phys=token_index_phys,
             num_syms=num_syms, arch=arch,
@@ -2726,8 +3007,19 @@ class KallsymsScanner(Scanner):
             names_phys=names_phys,
             token_table_phys=token_table_phys,
         )
+        reading = self._read_address_table_after_index(plan)
         if reading is not None:
             return reading
+
+        if plan.evidence in _CONCLUSIVE_EVIDENCE:
+            logger.warning(
+                "kallsyms container at %#x classified as %s, but every reader "
+                "for that shape declined — not falling back to the backward "
+                "table, which sits on the other side of kallsyms_num_syms and "
+                "cannot describe a forward container",
+                token_index_phys, plan.shape,
+            )
+            return None
 
         if backward is not None:
             return self._read_address_table(
@@ -2937,6 +3229,21 @@ class KallsymsScanner(Scanner):
         return None
 
     def _read_address_table_after_index(
+        self, plan: ContainerPlan
+    ) -> AddressTableReading | None:
+        """Run *plan*: the forward container's whole answer, in one call.
+
+        One line, and deliberately a named one. `_read_address_table_for_candidate`
+        asks two questions of the bytes after `kallsyms_token_index` -- *what
+        shape is this* and *what does it decode to* -- and only the first has
+        an answer worth keeping when the second comes back empty, which is why
+        the plan is built there and executed here rather than both happening
+        behind one call. This is also the seam both decode paths' tests
+        replace when they want a forward answer without a forward container.
+        """
+        return plan.read()
+
+    def _forward_container_plan(
         self,
         dump: MemoryDump,
         *,
@@ -2948,30 +3255,33 @@ class KallsymsScanner(Scanner):
         num_syms_phys: int,
         names_phys: int,
         token_table_phys: int,
-    ) -> AddressTableReading | None:
-        """Read whichever address array follows `kallsyms_token_index`.
+    ) -> ContainerPlan:
+        """Plan how to read whichever address array follows `kallsyms_token_index`.
 
-        Two containers put one there: the base-relative array the kernel
+        Three containers put one there: the base-relative array the kernel
         gained in 6.4, which stores a `kallsyms_relative_base` after the
-        offsets, and the self-relative array of 7.0, which stores no base at
-        all. `_classify_forward_container` says which one this is, and the
-        reader is chosen on that verdict rather than found by trying one and
-        watching it decline. A third container would then become a branch on a
-        verdict instead of a fourth ``if reading is None`` rung.
+        offsets; the self-relative array of 7.0, which stores no base at all;
+        and 7.0's `!CONFIG_64BIT && !CONFIG_RELOCATABLE` array of bare absolute
+        `u32` addresses. `_classify_forward_container` says which one this is,
+        and the readers are chosen on that classification rather than found by
+        trying one and watching it decline. A fourth container becomes another
+        arm there instead of another ``if reading is None`` rung.
 
-        Two consequences, both deliberate. (a) A `base_relative` verdict never
-        consults the self-relative reader. That is provably a no-op rather than
-        a shortcut: the first gate inside `_self_relative_offsets` reads the
-        same word at the same offset and declines on exactly the words this
-        verdict accepts, so the call could only ever have returned None. (b) A
-        `self_relative` verdict whose reader then declines still falls through
-        to the full forward reader. So the *set* of readers consulted is
-        unchanged and no strategy became unreachable -- only precedence
-        changed.
+        Two consequences, both deliberate. (a) A `forward_base_relative`
+        classification never consults the self-relative reader. That is
+        provably a no-op rather than a shortcut: the first gate inside
+        `_self_relative_offsets` reads the same word at the same offset and
+        declines on exactly the words that classification accepts, so the call
+        could only ever have returned None. (b) Every classification that names
+        a shape keeps the full forward reader as the second entry in its
+        `readers` tuple, so a reader that then declines still falls through to
+        it. The *set* of readers consulted is unchanged and no strategy became
+        unreachable; only precedence changed.
 
-        That precedence change is the one behaviour delta: on a `self_relative`
-        verdict the self-relative reader now runs before the forward reader's
-        strategies 3 and 4. Measured evidence that this is safe:
+        That precedence change is the one behaviour delta: on a
+        `forward_self_relative` classification the self-relative reader now
+        runs before the forward reader's strategies 3 and 4. Measured evidence
+        that this is safe:
 
         Strategies 1 and 2 are not in the collision set at all. Strategy 2's
         test *is* the classifier's test -- the same word, the same offset, the
@@ -2998,7 +3308,10 @@ class KallsymsScanner(Scanner):
         therefore cannot reach any of them.
         """
         if token_index_phys <= 0:
-            return None
+            # No container was located, so none was classified: an empty plan
+            # reads as None and, having no shape, does not suppress the
+            # backward fallback the way a recognised forward shape does.
+            return ContainerPlan(shape=None)
         offsets_phys = token_index_phys + KALLSYMS_TOKEN_INDEX_SIZE
         # The offsets this decode has already measured, named the way kallsyms
         # names them -- free, because locating them is what got the decode this
@@ -3014,65 +3327,100 @@ class KallsymsScanner(Scanner):
             token_table=token_table_phys,
             token_index=token_index_phys,
         ).as_symbol_offsets()
-        ctx = self._classify_forward_container(
-            ForwardTableContext(
-                dump=dump,
-                offsets_phys=offsets_phys,
-                num_syms=num_syms,
-                arch=arch,
-                markers_estimated_num_syms=markers_estimated_num_syms,
-                all_decoded=all_decoded,
-                anchors_phys=anchors_phys,
-                verdict=FORWARD_UNDECIDED,
-                base_word=None,
-                self_relative_offsets=None,
-            )
+        return self._classify_forward_container(
+            dump,
+            offsets_phys=offsets_phys,
+            num_syms=num_syms,
+            arch=arch,
+            markers_estimated_num_syms=markers_estimated_num_syms,
+            all_decoded=all_decoded,
+            anchors_phys=anchors_phys,
         )
-        if ctx.verdict == FORWARD_SELF_RELATIVE:
-            reading = self._read_self_relative_address_table(ctx)
-            if reading is not None:
-                return reading
-        return self._read_forward_address_table(ctx)
 
     def _classify_forward_container(
-        self, ctx: ForwardTableContext
-    ) -> ForwardTableContext:
+        self,
+        dump: MemoryDump,
+        *,
+        offsets_phys: int,
+        num_syms: int,
+        arch: ArchDefinition,
+        markers_estimated_num_syms: int,
+        all_decoded: Sequence[tuple[str, str]],
+        anchors_phys: Mapping[str, int],
+    ) -> ContainerPlan:
         """Say which container follows `kallsyms_token_index`, or decline to.
 
-        Three rungs, cheapest first.
+        Four rungs, cheapest first, and the return value is a `ContainerPlan`
+        rather than a bare shape: the evidence each rung gathers is bound into
+        the readers that rung selects, so nothing downstream has to be handed
+        a union of everything any reader might want. `ContainerPlan` says why
+        that replaced the context object this method used to take and return.
 
         One read of the word at ``align(num_syms * 4, pointer_size)`` -- where
-        the 6.4 layout keeps `kallsyms_relative_base` -- tells the two forward
-        containers apart, and an acceptable base there is `base_relative`. An
-        unreadable word is simply no evidence, not a rejection.
+        the 6.4 layout keeps `kallsyms_relative_base` -- tells the first two
+        forward containers apart, and an acceptable base there is
+        `forward_base_relative`. An unreadable word is simply no evidence, not
+        a rejection.
 
-        That one read is not a complete dispatch, which is why the third rung
-        exists. The word being unacceptable does not make the container
+        That one read is not a complete dispatch, which is why the later rungs
+        exist. The word being unacceptable does not make the container
         self-relative: `forward_scan_fallback` looks for a base somewhere other
         than that slot, and `forward_inferred_kimage_vaddr` fires precisely
         when the slot holds the linker's literal zero, which
-        `_is_acceptable_base` rejects. A verdict of `self_relative` therefore
-        has to be *earned*, by `_self_relative_offsets` returning an array.
+        `_is_acceptable_base` rejects. `forward_self_relative` therefore has to
+        be *earned*, by `_self_relative_offsets` returning an array.
 
-        That is what makes the verdict evidence-backed rather than a default.
-        `_self_relative_offsets` applies `num_syms >= _MIN_KERNEL_NUM_SYMBOLS`,
-        a full read of the array and the `kallsyms_seqs_of_names` that follows
-        it, its own base-absence gate, `_seqs_entries_in_range`, a
-        non-decreasing `rel`, an image-sized span, and finally an exhaustive
-        `_seqs_is_a_permutation` -- a bijection over every entry. The verdict
-        rests on that bijection, not on the absence of one word. When it
-        declines, the verdict is `undecided` and the forward reader gets the
-        container with all four of its strategies intact.
+        That is what makes the classification evidence-backed rather than a
+        default. `_self_relative_offsets` applies
+        `num_syms >= _MIN_KERNEL_NUM_SYMBOLS`, a full read of the array and the
+        `kallsyms_seqs_of_names` that follows it, its own base-absence gate,
+        `_seqs_entries_in_range`, a non-decreasing `rel`, an image-sized span,
+        and finally an exhaustive `_seqs_is_a_permutation` -- a bijection over
+        every entry. The classification rests on that bijection, not on the
+        absence of one word.
 
-        Takes the input-only context the dispatcher already holds and returns
-        it with the three finding fields filled in, so neither the seven
-        inputs nor the ten-field construction is spelled out twice.
+        `forward_absolute_u32` (R160) is tried **before** that, and the order
+        matters: on a genuine `!CONFIG_64BIT && !CONFIG_RELOCATABLE` 7.0 image
+        `kallsyms_seqs_of_names` does follow the array, and every gate in
+        `_self_relative_offsets` is then satisfied by an array of absolute
+        `u32` addresses read as `i32` -- sorted, image-sized span, a real
+        bijection. Tried second, R160's reader was therefore unreachable on the
+        only shape it exists for; it passed its tests only because the fixture
+        wrote zeroes where the seqs array belongs. The fixture now writes a
+        real one, and this ordering is what makes it decode.
+
+        Reordering is safe in both directions because the two gates are
+        asymmetric, not merely differently ordered.
+        `_forward_absolute_u32_values` judges the **raw** `u32` words, and a
+        self-relative array's raw words are image-sized distances from their
+        own slots: small positive numbers for the symbols above
+        `kallsyms_offsets` and negative ones for the symbols below it -- the
+        measured 7.0 container spans -30,616,384 to +35,674,383. Read unsigned
+        that array runs 0xFE.. down to 0x02.. and dies on the non-decreasing
+        gate; an array with no negative entry dies on `_mostly_in_kernel`,
+        being image-sized rather than kernel-VA-sized. The residue -- every
+        entry negative, so every raw word above the 32-bit kernel floor -- dies
+        on `_forward_absolute_phys_agrees`, because the self-relative encoding
+        subtracts a different slot distance at each index: two anchors at
+        indices `j1` and `j2` imply constants differing by exactly
+        ``4 * (j1 - j2)``, which is non-zero for distinct anchors.
+
+        The converse does not hold, and that asymmetry is the whole argument:
+        the self-relative gate *does* accept an absolute container, because
+        adding `4*j` to a sorted array leaves it sorted and the seqs bijection
+        after it is real either way. One arm excludes the other's shape and the
+        other does not, so the excluding one has to run first. Both directions
+        are pinned by tests.
+
+        `arch.pointer_size == 4`, the first gate inside
+        `_forward_absolute_u32_values`, is what keeps this rung free on every
+        64-bit image and therefore keeps the classification of every corpus
+        profile byte-identical despite the reorder.
+
+        When all three recognition rungs decline -- the fourth, which names no
+        shape -- `shape` is None and the forward reader gets the container with
+        all four of its strategies intact.
         """
-        dump = ctx.dump
-        offsets_phys = ctx.offsets_phys
-        num_syms = ctx.num_syms
-        arch = ctx.arch
-
         rb_offset = _align_up(num_syms * 4, arch.pointer_size)
         base_word: int | None
         try:
@@ -3084,31 +3432,87 @@ class KallsymsScanner(Scanner):
         except (OutOfBoundsError, OSError, struct.error):
             base_word = None
 
-        verdict: ForwardVerdict
-        self_relative_offsets: list[int] | None = None
-        if base_word is not None and self._is_acceptable_base(base_word, arch):
-            verdict = FORWARD_BASE_RELATIVE
-        else:
-            # Same word, same offset, same test as the gate inside
-            # `_self_relative_offsets`; see the cross-reference there for why
-            # the duplicate is kept rather than hoisted.
-            self_relative_offsets = self._self_relative_offsets(
-                dump, offsets_phys, num_syms, arch
-            )
-            verdict = (
-                FORWARD_UNDECIDED if self_relative_offsets is None
-                else FORWARD_SELF_RELATIVE
-            )
+        # Named once rather than retyped into each arm's `partial` below, so a
+        # field added to these readers is typed into one place; `mypy` checks
+        # the `**` unpack exactly as it checks spelled-out keywords.
+        container: _ContainerArgs = {
+            "offsets_phys": offsets_phys, "num_syms": num_syms, "arch": arch,
+        }
+        anchored: _AnchoredContainerArgs = {
+            **container, "all_decoded": all_decoded, "anchors_phys": anchors_phys,
+        }
 
-        return replace(
-            ctx,
-            verdict=verdict,
-            base_word=base_word,
-            self_relative_offsets=self_relative_offsets,
+        # Bound once here rather than at each arm below: every arm that names a
+        # forward shape keeps this as its fallback reader, which is the
+        # fallback chain the dispatcher used to spell out as ``if reading is
+        # None`` rungs. `functools.partial` over the bound method means a test
+        # that substitutes `_read_forward_address_table` on the scanner before
+        # classification still gets its substitute, exactly as it did when the
+        # dispatcher called the attribute directly.
+        forward = partial(
+            self._read_forward_address_table,
+            dump,
+            **container,
+            markers_estimated_num_syms=markers_estimated_num_syms,
         )
 
+        if base_word is not None and self._is_acceptable_base(base_word, arch):
+            return ContainerPlan(
+                shape=CONTAINER_FORWARD_BASE_RELATIVE,
+                evidence=EVIDENCE_SINGLE_WORD,
+                readers=(forward,),
+            )
+
+        # Narrower gate first; the docstring's third paragraph proves the
+        # asymmetry that makes this ordering safe in both directions.
+        absolute_u32 = self._forward_absolute_u32_values(dump, **anchored)
+        if absolute_u32 is not None:
+            return ContainerPlan(
+                shape=CONTAINER_FORWARD_ABSOLUTE_U32,
+                evidence=EVIDENCE_ANCHOR_AGREEMENT,
+                readers=(
+                    partial(
+                        self._read_forward_absolute_u32_address_table,
+                        dump,
+                        **anchored,
+                        values=absolute_u32,
+                    ),
+                    forward,
+                ),
+            )
+
+        # Same word, same offset, same test as the gate inside
+        # `_self_relative_offsets`; see the cross-reference there for why the
+        # duplicate is kept rather than hoisted. The decode this rung pays for
+        # rides into the reader it selects, so the array is read once.
+        self_relative_offsets = self._self_relative_offsets(
+            dump, offsets_phys, num_syms, arch
+        )
+        if self_relative_offsets is not None:
+            return ContainerPlan(
+                shape=CONTAINER_FORWARD_SELF_RELATIVE,
+                evidence=EVIDENCE_BIJECTION,
+                readers=(
+                    partial(
+                        self._read_self_relative_address_table,
+                        dump,
+                        **anchored,
+                        offsets=self_relative_offsets,
+                    ),
+                    forward,
+                ),
+            )
+
+        return ContainerPlan(shape=None, readers=(forward,))
+
     def _read_forward_address_table(
-        self, ctx: ForwardTableContext
+        self,
+        dump: MemoryDump,
+        *,
+        offsets_phys: int,
+        num_syms: int,
+        arch: ArchDefinition,
+        markers_estimated_num_syms: int,
     ) -> AddressTableReading | None:
         """Read the address table located AFTER token_index (kernel 6.4+).
 
@@ -3131,18 +3535,12 @@ class KallsymsScanner(Scanner):
         base was measured at runtime when it was inferred from a link-time
         constant. That is precisely the misreport the frame exists to prevent.
 
-        Takes a `ForwardTableContext` rather than the four arguments it used
-        to, so that one object can be handed to either reader; the fields this
-        one never touches are the other reader's.
+        Takes exactly the five things it reads and nothing else. It briefly
+        took a `ForwardTableContext` -- the union of what this reader and the
+        self-relative one wanted -- so that one object could be handed to
+        either; `ContainerPlan` binds each reader's own arguments at the
+        classifier instead, which is what let this signature come back.
         """
-        # Unpacked into locals once, so the four strategies below read exactly
-        # as they did before the context object existed.
-        dump = ctx.dump
-        offsets_phys = ctx.offsets_phys
-        num_syms = ctx.num_syms
-        arch = ctx.arch
-        markers_estimated_num_syms = ctx.markers_estimated_num_syms
-
         endian = arch.endianness.value
         pointer_size = arch.pointer_size
         kernel_va_min = _kernel_va_min(arch)
@@ -3202,8 +3600,13 @@ class KallsymsScanner(Scanner):
                     break
 
         # --- Strategy 2: Direct lookup using backward-walk num_syms ---
-        # Reads the same word `ForwardTableContext.base_word` holds, out of
-        # `data` rather than the dump, and deliberately so; see that field.
+        # Reads the same word, at the same offset, that
+        # `_classify_forward_container` read to reach its answer -- but out of
+        # `data` rather than the dump, and deliberately so. That 8 MiB-capped
+        # buffer, not the whole dump, is the bound this strategy must decline
+        # against, so taking the classifier's value would silently widen it.
+        # The duplicate read is the point; the classifier does not hand this
+        # word on for exactly that reason.
         if relative_base is None and num_syms > 0:
             rb_offset = num_syms * 4
             rb_offset = _align_up(rb_offset, pointer_size)
@@ -3362,7 +3765,15 @@ class KallsymsScanner(Scanner):
         )
 
     def _read_self_relative_address_table(
-        self, ctx: ForwardTableContext
+        self,
+        dump: MemoryDump,
+        *,
+        offsets_phys: int,
+        num_syms: int,
+        arch: ArchDefinition,
+        all_decoded: Sequence[tuple[str, str]],
+        anchors_phys: Mapping[str, int],
+        offsets: list[int] | None = None,
     ) -> AddressTableReading | None:
         """Read the self-relative `kallsyms_offsets` array Linux 7.0 introduced.
 
@@ -3386,25 +3797,17 @@ class KallsymsScanner(Scanner):
         un-relocated-copy case; here it is the normal case. Recovering the slide
         on such a kernel needs vmcoreinfo `KERNELOFFSET` or a page-table walk.
 
-        `ctx.anchors_phys` maps kallsyms symbol name to the physical offset
-        this decode already measured for it, which buys a free consistency
-        gate; see `_self_relative_phys_agrees`.
-        """
-        # Unpacked into locals once, as in `_read_forward_address_table`.
-        dump = ctx.dump
-        offsets_phys = ctx.offsets_phys
-        num_syms = ctx.num_syms
-        arch = ctx.arch
-        all_decoded = ctx.all_decoded
-        anchors_phys = ctx.anchors_phys
+        `anchors_phys` maps kallsyms symbol name to the physical offset this
+        decode already measured for it, which buys a free consistency gate;
+        see `_self_relative_phys_agrees`.
 
-        # `_classify_forward_container` already decoded this array to reach
-        # the `self_relative` verdict and carries it here, so production reads
-        # it once. The fallback below is never taken under the dispatcher; it
-        # is kept so this reader stays independently callable and
-        # independently correct, which is what lets a test drive it with a
-        # context nobody classified.
-        rel = ctx.self_relative_offsets
+        `offsets` is the decode `_classify_forward_container` already paid for
+        -- it reaches `forward_self_relative` *by* decoding this array -- bound
+        in by the plan so production reads the array once. It defaults to None
+        so the reader stays independently callable and independently correct,
+        which is what lets a test drive it with no classification at all.
+        """
+        rel = offsets
         if rel is None:
             rel = self._self_relative_offsets(dump, offsets_phys, num_syms, arch)
         if rel is None:
@@ -3441,6 +3844,200 @@ class KallsymsScanner(Scanner):
             offsets_va=offsets_va,
             container=CONTAINER_FORWARD_SELF_RELATIVE,
         )
+
+    def _read_forward_absolute_u32_address_table(
+        self,
+        dump: MemoryDump,
+        *,
+        offsets_phys: int,
+        num_syms: int,
+        arch: ArchDefinition,
+        all_decoded: Sequence[tuple[str, str]],
+        anchors_phys: Mapping[str, int],
+        values: list[int] | None = None,
+    ) -> AddressTableReading | None:
+        """Read 7.0's forward array of bare absolute `u32` addresses (R160).
+
+        **Synthetic-only -- no corpus image has ever reached this reader.**
+        `CONFIG_RELOCATABLE` is default-y on x86 and the corpus holds no
+        `!CONFIG_64BIT && !CONFIG_RELOCATABLE` kernel, so every claim made here
+        is asserted against a synthetic fixture. Say so wherever it is quoted.
+
+        The element encoding is the pre-4.6 32-bit one `_read_address_table`
+        already reads -- whole virtual addresses, no base word -- but the array
+        sits *after* `kallsyms_token_index` rather than before
+        `kallsyms_num_syms`, and that reader looks only backward. So the
+        position, not the encoding, is what needed a second reader.
+
+        Frame: the stored values are whole VAs written by the linker into an
+        image that, by ``!CONFIG_RELOCATABLE``, cannot have been relocated at
+        boot. Runtime and link frame therefore coincide by construction, and
+        `frame="link"` is the honest of the two -- claiming "runtime" would
+        assert a measurement nobody made, which is the misreport
+        `_read_self_relative_address_table` refuses for the same reason.
+
+        `values` is the array `_forward_absolute_u32_values` already decoded on
+        the classifier's behalf, bound in by the plan so production reads it
+        once; it defaults to None so this reader stays independently callable,
+        exactly as its self-relative sibling does.
+        """
+        addresses = values
+        if addresses is None:
+            addresses = self._forward_absolute_u32_values(
+                dump,
+                offsets_phys=offsets_phys,
+                num_syms=num_syms,
+                arch=arch,
+                all_decoded=all_decoded,
+                anchors_phys=anchors_phys,
+            )
+        if addresses is None:
+            return None
+
+        logger.info(
+            "Forward absolute-u32 kallsyms table: %d symbols at %#x, "
+            "%#x..%#x (link frame)",
+            num_syms, offsets_phys, addresses[0], addresses[-1],
+        )
+        return addresses, ResolvedBase(
+            None, "forward_absolute_u32", "link",
+            table_phys=offsets_phys,
+            relative_base_phys=None,
+            # `_OFFSETS_SYMBOL`, even though the entries are absolute. On 7.0
+            # the encoding and the array's *name* are decoupled: Biesheuvel's
+            # "kallsyms: Get rid of kallsyms relative base" leaves
+            # `scripts/kallsyms.c` emitting one label, `kallsyms_offsets`, and
+            # changes only what it fills that label with -- `.long _text - .`
+            # under `CONFIG_RELOCATABLE`, a bare `.long` without it. The older
+            # `kallsyms_addresses` spelling `_ADDRESSES_SYMBOL` holds is
+            # pre-6.2 and cannot exist on a kernel that has this container; see
+            # `vol3_contract.py`, which bounds that symbol at 5.10. Naming it
+            # here would publish an anchor for a symbol the image does not have
+            # and drop the one it does, which is the misreport `ResolvedBase`
+            # forbids.
+            table_symbol=_OFFSETS_SYMBOL,
+            container=CONTAINER_FORWARD_ABSOLUTE_U32,
+        )
+
+    def _forward_absolute_u32_values(
+        self,
+        dump: MemoryDump,
+        *,
+        offsets_phys: int,
+        num_syms: int,
+        arch: ArchDefinition,
+        all_decoded: Sequence[tuple[str, str]],
+        anchors_phys: Mapping[str, int],
+    ) -> list[int] | None:
+        """Return the forward absolute-`u32` array, or None if this is not one.
+
+        Five gates, cheapest first. The first is what makes this shape free on
+        every image the corpus actually holds.
+
+        1. ``arch.pointer_size == 4``. The container exists only for
+           ``!CONFIG_64BIT``, so a 64-bit image is not merely unlikely to hold
+           one -- it cannot. This gate alone guarantees the classification of
+           every 64-bit corpus profile is byte-identical to what it was before
+           R160, because nothing below it runs.
+        2. ``num_syms >= _MIN_KERNEL_NUM_SYMBOLS``, as `_self_relative_offsets`
+           applies: a table too small to be a kernel's is not one.
+        3. Non-decreasing values. kallsyms is address-sorted, so this is exact
+           rather than statistical. Non-*decreasing* and not strictly
+           increasing: aliased symbols at one address are ordinary.
+        4. `_mostly_in_kernel`, sampled mid-array for the reason
+           `_mid_sample_window` gives.
+        5. `_forward_absolute_phys_agrees` -- and this one must find a real
+           anchor, not merely fail to find a contradiction. That is the whole
+           difference from `_self_relative_phys_agrees`, which passes vacuously
+           on a table naming no `kallsyms_*` symbol. It can afford to: it runs
+           behind an exhaustive `kallsyms_seqs_of_names` bijection that
+           positively identifies its container. A bare sorted array of
+           addresses has no such fingerprint -- gates 3 and 4 are satisfied by
+           any sorted run of kernel pointers, and `.rodata` is full of those --
+           so here the anchor agreement *is* the identification and a vacuous
+           pass would be an accept-anything rule.
+        """
+        if arch.pointer_size != 4:
+            return None
+        if num_syms < _MIN_KERNEL_NUM_SYMBOLS:
+            return None
+
+        endian = arch.endianness.value
+        try:
+            data = dump.read(offsets_phys, num_syms * 4)
+        except (OutOfBoundsError, OSError, struct.error):
+            return None
+        if len(data) < num_syms * 4:
+            return None
+
+        # The same helper the sibling absolute readers use for this exact
+        # shape; its overrun clip cannot fire here, the length bail-out above
+        # having already guaranteed the full array is present.
+        values = self._read_typed_array(data, 0, num_syms, endian, "I", 4)
+        if any(earlier > later for earlier, later in pairwise(values)):
+            return None
+        if not self._mostly_in_kernel(values, _kernel_va_min(arch)):
+            return None
+        if not self._forward_absolute_phys_agrees(
+            values, all_decoded, offsets_phys, anchors_phys
+        ):
+            return None
+        return values
+
+    @staticmethod
+    def _forward_absolute_phys_agrees(
+        values: Sequence[int],
+        all_decoded: Sequence[tuple[str, str]],
+        offsets_phys: int,
+        anchors_phys: Mapping[str, int],
+    ) -> bool:
+        """Whether *values* and the offsets this decode measured share one map.
+
+        Within the kernel image the virtual and physical maps differ by one
+        constant, so every anchor must imply the same ``va - pa``. Walks
+        `all_decoded` rather than building a name-keyed dict for the reason
+        `_self_relative_phys_agrees` gives: a name appearing twice would
+        collapse to one arbitrary index and silently weaken the gate.
+
+        Two deliberate differences from that method, both because this
+        container has no bijection standing behind it:
+
+        * A table naming *no* anchor is rejected, not accepted. There is
+          nothing else here that identifies the container, so a vacuous pass
+          would accept any sorted run of kernel pointers in `.rodata`.
+        * The constant one anchor fixes is then used, which is what keeps a
+          single-anchor table from being a free pass: it places
+          `kallsyms_offsets` itself at ``constant + offsets_phys``, and that VA
+          has to fall inside the span this very table describes. The kallsyms
+          tables live in `.rodata`, inside the image the table names from its
+          first symbol to its last, so a pairing that survives this is one
+          where the array agrees about where it is.
+        """
+        va_minus_pa: int | None = None
+        for index, (_, name) in enumerate(all_decoded):
+            if index >= len(values):
+                break
+            anchor_phys = anchors_phys.get(name)
+            if anchor_phys is None:
+                continue
+            implied = values[index] - anchor_phys
+            if va_minus_pa is None:
+                va_minus_pa = implied
+            elif implied != va_minus_pa:
+                logger.debug(
+                    "Forward absolute-u32 table rejected: %s implies "
+                    "va - pa = %#x, an earlier anchor implied %#x",
+                    name, implied, va_minus_pa,
+                )
+                return False
+
+        if va_minus_pa is None:
+            logger.debug(
+                "Forward absolute-u32 table rejected: it names none of the "
+                "kallsyms tables this decode located, so nothing identifies it"
+            )
+            return False
+        return values[0] <= va_minus_pa + offsets_phys <= values[-1]
 
     def _self_relative_offsets(
         self,
@@ -3479,7 +4076,8 @@ class KallsymsScanner(Scanner):
         # the one that decides. It is kept anyway, and nothing is deleted: it
         # is what makes this method independently callable and independently
         # correct, which several tests rely on, and it is the reason a
-        # `base_relative` verdict may skip the self-relative reader outright --
+        # `forward_base_relative` classification may skip the self-relative
+        # reader outright --
         # that reader could only ever have declined here. A test asserts the
         # two never disagree, so the duplicate cannot drift silently.
         rb_offset = _align_up(table_bytes, pointer_size)

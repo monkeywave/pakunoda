@@ -29,7 +29,7 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, NoReturn
 
 from pakunoda.arch.base import Endianness
 from pakunoda.arch.orientation import (
@@ -965,6 +965,52 @@ if __name__ == "__main__":
 #: to be anchored in, since it stores no absolute reference of its own.
 SYNTHETIC_LINK_TEXT_BASE = 0xFFFF_FFFF_8100_0000
 
+#: `_text`'s link VA in a generated **32-bit** container. The 64-bit constant
+#: above is not usable there: it does not fit in the `u32` elements of a
+#: `forward_absolute_u32` array, and 0xc1000000 is where a default
+#: CONFIG_VMSPLIT_3G i386 kernel links -- 16 MiB above the 0xc0000000 floor
+#: `X86_32Arch.kernel_text_vaddr_range` reports, which is the floor
+#: `_mostly_in_kernel` checks the generated addresses against.
+SYNTHETIC_LINK_TEXT_BASE_32 = 0xC100_0000
+
+#: Which of the three forward containers a builder call asks for. Spelled with
+#: the same strings as `KallsymsScanner.ContainerShape` and deliberately *not*
+#: imported from it: these builders must not depend on the code under test, or
+#: a shape renamed there would move the bytes a test plants rather than failing
+#: the test. The overlap is what lets a decode's published container be
+#: compared against the fixture's own statement of what it built.
+SyntheticContainerShape = Literal[
+    "forward_base_relative",
+    "forward_self_relative",
+    "forward_absolute_u32",
+]
+
+
+def _assert_never_shape(unhandled: NoReturn) -> NoReturn:
+    """Fail *at type-check time* on a `SyntheticContainerShape` nobody handled.
+
+    Mirrored from `KallsymsScanner._assert_never` rather than imported, for the
+    same reason `SyntheticContainerShape` restates its members: a builder that
+    imported from the module under test would let a change there move the bytes
+    a test plants instead of failing the test. Four lines duplicated is the
+    price of keeping the fixture an independent witness.
+
+    `typing.assert_never` is 3.11 and this project targets 3.10, so a parameter
+    annotated `NoReturn` is the pre-3.11 spelling; mypy treats the two
+    identically. Without it the shape dispatch below is an `if`/`elif` ladder
+    over a closed `Literal` with an implicit `else`, and a fourth member added
+    to that `Literal` type-checks clean while falling silently into the
+    `forward_base_relative` arm -- the fixture would then build a
+    base-relative container *under the new shape's name*, and any test
+    asserting "the decode recognised something" would pass for the wrong
+    reason. That is not hypothetical: R160's reader first passed its suite only
+    because this builder wrote zeroes where `kallsyms_seqs_of_names` belongs.
+
+    Raising keeps the runtime honest for the case mypy cannot see, which is a
+    shape string built at runtime rather than written as a literal.
+    """
+    raise AssertionError(f"unhandled synthetic container shape: {unhandled!r}")
+
 #: Notional physical address of `_text`. Only the *difference* from the tables'
 #: own offsets matters: a kernel image is one linear map, so fixing this fixes
 #: ``va - pa`` for every byte of the container and makes the physical-offset
@@ -975,7 +1021,7 @@ SYNTHETIC_TEXT_PHYS = 0x1000
 #: tables land at, so `_self_relative_phys_agrees`' cross-check is exercised
 #: rather than passing vacuously. Ordered to match the offsets they are zipped
 #: against below. It must stay a subset of what
-#: `KallsymsScanner._read_address_table_after_index` puts in `anchors_phys`: the
+#: `KallsymsScanner._forward_container_plan` puts in `anchors_phys`: the
 #: gate only fires on names present in *both*, so a name dropped from either
 #: side silently turns a rejection test into a no-op.
 SELF_DESCRIBING_KALLSYMS_SYMBOLS = (
@@ -1009,10 +1055,20 @@ class KallsymsContainer:
     offsets_phys: int
     tokens: list[str]
     symbols: dict[str, int]
-    #: `kallsyms_relative_base`'s offset, or None on the self-relative layout,
-    #: which has no such word. The field is the fixture's statement of which
-    #: container it built.
+    #: `kallsyms_relative_base`'s offset, or None on the two layouts that have
+    #: no such word -- the self-relative one and the absolute-u32 one.
     relative_base_phys: int | None
+    #: Which container was built. This is the fixture's own statement of that,
+    #: and it used to be read off `relative_base_phys is None`; two shapes now
+    #: answer None there, so the statement has to be made rather than inferred.
+    shape: SyntheticContainerShape = "forward_base_relative"
+    #: Every symbol as ``(kallsyms type letter, name)`` in the address order
+    #: the tables use -- what a decode of `kallsyms_names` produces, and what
+    #: the scanner calls `all_decoded`. It has to be the *whole* list, not just
+    #: `symbols`, because the readers' physical cross-checks index it in
+    #: parallel with the address array; a filtered list would pair every name
+    #: with the wrong address.
+    decoded: tuple[tuple[str, str], ...] = ()
 
 
 def _single_char_tokens() -> list[str]:
@@ -1110,21 +1166,36 @@ def _synthetic_layout(
     )
 
 
+def synthetic_link_text_base(abi: SyntheticAbi = DEFAULT_ABI) -> int:
+    """`_text`'s link VA for *abi*, which a 32-bit target cannot share.
+
+    One function rather than a constant because `forward_absolute_u32` stores
+    whole addresses in `u32` elements, so on a 32-bit ABI the 64-bit
+    `SYNTHETIC_LINK_TEXT_BASE` would not merely be unrealistic -- it would not
+    fit in the container being built.
+    """
+    return (
+        SYNTHETIC_LINK_TEXT_BASE if abi.pointer_size == 8
+        else SYNTHETIC_LINK_TEXT_BASE_32
+    )
+
+
 def _synthetic_symbol_entries(
     seeded_at: Mapping[str, int],
     va_minus_pa: int,
     placeholders: Sequence[str],
+    link_text_base: int = SYNTHETIC_LINK_TEXT_BASE,
 ) -> list[tuple[int, str]]:
     """`(address, name)` for every symbol, in the address order kallsyms uses."""
     entries: list[tuple[int, str]] = [
-        (SYNTHETIC_LINK_TEXT_BASE, "T_text"),
-        (SYNTHETIC_LINK_TEXT_BASE, "T_stext"),
+        (link_text_base, "T_text"),
+        (link_text_base, "T_stext"),
     ]
     entries += [
         (phys + va_minus_pa, "R" + name) for name, phys in seeded_at.items()
     ]
     entries += [
-        (SYNTHETIC_LINK_TEXT_BASE + (index + 1) * _SYNTHETIC_SYMBOL_STRIDE, text)
+        (link_text_base + (index + 1) * _SYNTHETIC_SYMBOL_STRIDE, text)
         for index, text in enumerate(placeholders)
     ]
     entries.sort(key=lambda entry: entry[0])
@@ -1134,20 +1205,44 @@ def _synthetic_symbol_entries(
 def synthetic_kallsyms_container(
     *,
     num_syms: int = 12_000,
-    self_relative: bool = False,
+    shape: SyntheticContainerShape = "forward_base_relative",
     container_phys: int = 0x2000,
     abi: SyntheticAbi = DEFAULT_ABI,
 ) -> KallsymsContainer:
-    """Build one kallsyms container, in either address-array shape.
+    """Build one kallsyms container, in any of the three address-array shapes.
 
-    ``self_relative=False`` is the layout the kernel gained in 6.4: the offsets
-    are distances from a `kallsyms_relative_base` word stored after them.
-    ``self_relative=True`` is Linux 7.0's: each entry is the distance from its
-    own slot, and there is no base word anywhere.
+    ``forward_base_relative`` is the layout the kernel gained in 6.4: the
+    offsets are distances from a `kallsyms_relative_base` word stored after
+    them. ``forward_self_relative`` is Linux 7.0's: each entry is the distance
+    from its own slot, there is no base word anywhere, and
+    `kallsyms_seqs_of_names` occupies the bytes where the older layout keeps
+    one. ``forward_absolute_u32`` is 7.0's `!CONFIG_64BIT && !CONFIG_RELOCATABLE`
+    arm: each entry is a whole virtual address, so it needs a 32-bit *abi* and
+    is built against `SYNTHETIC_LINK_TEXT_BASE_32`.
 
-    Everything else is shared, which is the point -- the two differ in exactly
-    the bytes the readers have to tell apart, so a test that passes for one and
-    fails for the other is testing the readers rather than the builder.
+    *shape* replaced a ``self_relative: bool``; the two spellings it had map to
+    the first two members above, and every existing caller's bytes are
+    unchanged.
+
+    Everything else is shared, which is the point -- the shapes differ in
+    exactly the bytes the readers have to tell apart, so a test that passes for
+    one and fails for another is testing the readers rather than the builder.
+
+    ``forward_absolute_u32`` writes `kallsyms_seqs_of_names` after its array,
+    exactly as the self-relative shape does and exactly as a real 7.0 kernel
+    does. It briefly did not: it wrote a pointer-sized run of zeroes there,
+    which concealed that the classifier could not reach R160's reader at all.
+    With a valid seqs array every gate inside
+    `KallsymsScanner._self_relative_offsets` is satisfied by an absolute array
+    read as `i32` -- sorted, image-sized span, real bijection -- so while the
+    self-relative arm was tried first it claimed the container and the
+    absolute-u32 reader never ran. The fix was to the classifier, which now
+    tries the strictly narrower absolute arm first; the fixture's job is to
+    hold the shape a real kernel holds, so that ordering is what it tests. The
+    seqs blob also gives the classifier's first rung a word
+    `_is_acceptable_base` refuses by construction -- its leading entries are
+    small indices, nowhere near a kernel VA -- which is what an absolute
+    container, having no base word, needs it to see.
 
     `_text` and `_stext` open the table so a self-relative decode has its link
     anchor, and four ``kallsyms_*`` names are seeded at the addresses their own
@@ -1167,7 +1262,13 @@ def synthetic_kallsyms_container(
     """
     if num_syms < 512:
         raise ValueError("a container below 512 symbols cannot fill two markers")
+    if shape == "forward_absolute_u32" and abi.pointer_size != 4:
+        raise ValueError(
+            "forward_absolute_u32 exists only for !CONFIG_64BIT; build it "
+            "against a 32-bit SyntheticAbi"
+        )
     endian = abi.endianness.value
+    link_text_base = synthetic_link_text_base(abi)
     tokens, token_table, token_index = _synthetic_token_tables(endian)
 
     placeholders = [
@@ -1189,13 +1290,15 @@ def synthetic_kallsyms_container(
     )
 
     # One linear map for the whole image fixes ``va - pa`` everywhere in it.
-    va_minus_pa = SYNTHETIC_LINK_TEXT_BASE - SYNTHETIC_TEXT_PHYS
+    va_minus_pa = link_text_base - SYNTHETIC_TEXT_PHYS
     seeded_at = dict(zip(
         SELF_DESCRIBING_KALLSYMS_SYMBOLS,
         (num_syms_phys, names_phys, token_table_phys, token_index_phys),
         strict=True,
     ))
-    entries = _synthetic_symbol_entries(seeded_at, va_minus_pa, placeholders)
+    entries = _synthetic_symbol_entries(
+        seeded_at, va_minus_pa, placeholders, link_text_base
+    )
     addresses = [address for address, _ in entries]
     names = [text for _, text in entries]
 
@@ -1204,15 +1307,38 @@ def synthetic_kallsyms_container(
     markers = _kallsyms_markers(names)
     assert len(markers) == marker_count
 
-    if self_relative:
-        offsets = [
-            addresses[index] - (offsets_phys + va_minus_pa + 4 * index)
-            for index in range(num_syms)
-        ]
-    else:
-        offsets = [
-            address - SYNTHETIC_LINK_TEXT_BASE for address in addresses
-        ]
+    # The one shape dispatch, exhaustive on purpose. Every shape-dependent
+    # decision this builder makes is settled here in a single `match` whose
+    # `case _` arm is a mypy error the moment `SyntheticContainerShape` gains a
+    # member -- rather than in three separate ladders with three implicit
+    # `else` arms, each of which would silently answer "base-relative" for a
+    # shape nobody had thought about. See `_assert_never_shape`.
+    #
+    # `element` is `I` on the absolute shape because its entries are whole
+    # unsigned addresses and a 32-bit kernel VA does not fit an `i32`; the
+    # other two store signed distances. `keeps_seqs_of_names` is what both 7.0
+    # containers put in the bytes a 6.4 container gives its
+    # `kallsyms_relative_base`.
+    element: str
+    keeps_seqs_of_names: bool
+    match shape:
+        case "forward_self_relative":
+            offsets = [
+                addresses[index] - (offsets_phys + va_minus_pa + 4 * index)
+                for index in range(num_syms)
+            ]
+            element = "i"
+            keeps_seqs_of_names = True
+        case "forward_absolute_u32":
+            offsets = list(addresses)
+            element = "I"
+            keeps_seqs_of_names = True
+        case "forward_base_relative":
+            offsets = [address - link_text_base for address in addresses]
+            element = "i"
+            keeps_seqs_of_names = False
+        case _:
+            _assert_never_shape(shape)
 
     body = bytearray()
     body += struct.pack(f"{endian}I", num_syms)
@@ -1222,15 +1348,17 @@ def synthetic_kallsyms_container(
     body += token_table
     body += token_index
     assert len(body) == offsets_phys - num_syms_phys
-    body += struct.pack(f"{endian}{num_syms}i", *offsets)
-    if self_relative:
-        relative_base_phys = None
+    body += struct.pack(f"{endian}{num_syms}{element}", *offsets)
+    relative_base_phys: int | None = None
+    if keeps_seqs_of_names:
+        # The absolute shape used to get a pointer-sized run of zeroes here
+        # instead; see this function's docstring for what that concealed.
         body += _seqs_of_names(num_syms)
     else:
         body += b"\x00" * ((-len(body)) % abi.pointer_size)
         relative_base_phys = num_syms_phys + len(body)
         pointer = "Q" if abi.pointer_size == 8 else "I"
-        body += struct.pack(f"{endian}{pointer}", SYNTHETIC_LINK_TEXT_BASE)
+        body += struct.pack(f"{endian}{pointer}", link_text_base)
 
     return KallsymsContainer(
         data=bytes(body),
@@ -1247,6 +1375,8 @@ def synthetic_kallsyms_container(
             if text.startswith(("T", "R"))
         },
         relative_base_phys=relative_base_phys,
+        shape=shape,
+        decoded=tuple((text[0], text[1:]) for _, text in entries),
     )
 
 

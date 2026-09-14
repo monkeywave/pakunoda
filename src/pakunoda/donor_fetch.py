@@ -85,11 +85,12 @@ __all__ = [
 #: so a minute is generous for the file and short enough to notice a stalled
 #: socket.
 #:
-#: **This is the only bound on a fetch.** ``extract --timeout`` does not cover
-#: this leg at all; its own help text says so in as many words ("The no-BTF
-#: donor leg is not bounded at all yet"), and the deadline it does enforce is
-#: checked between pipeline stages and inside the two scanners, neither of
-#: which this code runs under. So the worst case an operator can experience is
+#: **This is the only bound on a fetch**, and R163 did not change that. What
+#: R163 changed is the *scan*: the no-BTF donor leg now runs `KallsymsScanner`
+#: under the run's deadline, so ``extract --timeout`` bounds that leg's
+#: scanning. It still does not reach this code. The deadline is checked
+#: between pipeline stages and inside the two scanners, and a download is
+#: neither. So the worst case an operator can experience is still
 #: `profile_selector.MAX_DONOR_LOAD_ATTEMPTS` (5) candidates each stalling for
 #: this long -- five minutes -- and that product, not this number alone, is the
 #: figure to quote when the bound is argued about.

@@ -1937,6 +1937,14 @@ class TestExtractTimeout:
         deadline from their own loops. What survives is one pattern sweep,
         which runs to completion in C, and the help has to name that rather
         than the bound it used to overstate.
+
+        It is also no longer the no-BTF donor leg. That leg was genuinely
+        unbounded until R163 threaded the clock into
+        `profile_selector.extract_and_deshift_kallsyms`, and the help said so;
+        now that it is bounded, a help text still claiming it is not would be
+        the same kind of overstatement in the other direction. The two
+        remaining exclusions -- the pattern sweep and donor downloads -- are
+        what this asserts instead.
         """
         result = runner.invoke(main, ["extract", "--help"])
         assert "--timeout SECONDS" in result.output
@@ -1944,7 +1952,9 @@ class TestExtractTimeout:
         # to be worth asserting is split across lines in the raw output.
         rendered = " ".join(result.output.split())
         assert "cannot interrupt is one pattern sweep" in rendered
-        assert "no-BTF donor leg is not bounded" in rendered
+        assert "no-BTF donor and structural-recovery legs included" in rendered
+        assert "Donor *downloads* are bounded separately" in rendered
+        assert "no-BTF donor leg is not bounded" not in rendered
 
 
 @patch("pakunoda.cli.Pipeline")

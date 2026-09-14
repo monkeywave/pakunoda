@@ -19,7 +19,7 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import KALLSYMS_TOKEN_INDEX_SIZE
 from pakunoda.core.memory_dump import MemoryDump
-from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.scan_result import ScanResult, btf_hint
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.kallsyms_scanner import (
     _EMIT_SYMBOL_TYPES,
@@ -43,6 +43,7 @@ from pakunoda.scanners.kallsyms_scanner import (
     _has_kernel_sized_kallsyms,
     _replaces_duplicate,
 )
+from tests.conftest import btf_result
 from tests.unit.scanners.test_kallsyms_forward_address_table import (
     resolve_forward_at_path,
 )
@@ -324,7 +325,7 @@ class TestBtfPhysHintsWiring:
     def test_constructor_accepts_both_hint_types(self) -> None:
         scanner = KallsymsScanner(
             banner_phys_hints=[0x1000, 0x2000],
-            btf_phys_hints=[0xB1468798],
+            btf_phys_hints=[btf_hint(btf_result(offset=0xB1468798))],
         )
         # Defensive: hint storage is internal state; verify via attribute
         # access rather than relying on public API.

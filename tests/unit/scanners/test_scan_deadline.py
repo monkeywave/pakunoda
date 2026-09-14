@@ -20,7 +20,7 @@ from pakunoda.arch.registry import get_arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import BTF_MAGIC
 from pakunoda.core.memory_dump import MemoryDump
-from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.scan_result import BTFHint, ScanResult
 from pakunoda.errors import ScanTimeoutError
 from pakunoda.pipeline import PipelineResult, _RunClock
 from pakunoda.scanners import base as base_module
@@ -655,3 +655,141 @@ class TestKallsymsFastPathDeadline:
             "kallsyms token-index sweep",
             "kallsyms token-index candidate validation",
         ]
+
+
+class TestTheDonorLegsCarryTheClock:
+    """R163: the legs where every checkpoint above used to be a no-op.
+
+    `KallsymsScanner` has taken a deadline since the clock existed, but the
+    donor and structural-recovery legs reach it through
+    `profile_selector.extract_and_deshift_kallsyms`, which took none -- so on
+    those legs every ``if deadline is not None`` guard in this module was
+    unconditionally skipped and the scan `profile_selector` records as having
+    once run 256 s could not be interrupted at all.
+
+    These tests are about the *wiring*, so the scanner is replaced by a
+    recorder: what they must prove is that a clock arrives, not that a scan
+    then observes it -- the classes above already prove the second half.
+    """
+
+    @staticmethod
+    def _scanner_seeing(
+        monkeypatch: pytest.MonkeyPatch, module: object, seen: list[object]
+    ) -> None:
+        """Replace `KallsymsScanner` where *module* looks it up, and record."""
+
+        class _Recorder:
+            def __init__(self, **_kwargs: object) -> None:
+                pass
+
+            def can_run(self, *_args: object, **_kwargs: object) -> bool:
+                return True
+
+            def scan(
+                self,
+                _dump: object,
+                _arch: object,
+                _config: object,
+                deadline: object = None,
+            ) -> list[ScanResult]:
+                seen.append(deadline)
+                return []
+
+        monkeypatch.setattr(module, "KallsymsScanner", _Recorder)
+
+    def test_extract_and_deshift_forwards_its_deadline_to_the_scan(
+        self, monkeypatch: pytest.MonkeyPatch, zero_dump: Path
+    ) -> None:
+        from pakunoda import profile_selector
+
+        seen: list[object] = []
+        self._scanner_seeing(monkeypatch, profile_selector, seen)
+        deadline = _CountingDeadline()
+
+        with MemoryDump(zero_dump) as dump:
+            profile_selector.extract_and_deshift_kallsyms(
+                dump, ARCH, CONFIG, [], deadline=deadline
+            )
+
+        assert seen == [deadline]
+
+    def test_a_caller_with_no_clock_is_unchanged(
+        self, monkeypatch: pytest.MonkeyPatch, zero_dump: Path
+    ) -> None:
+        """The default stays ``None``, so nothing acquires a clock by accident."""
+        from pakunoda import profile_selector
+
+        seen: list[object] = []
+        self._scanner_seeing(monkeypatch, profile_selector, seen)
+
+        with MemoryDump(zero_dump) as dump:
+            profile_selector.extract_and_deshift_kallsyms(dump, ARCH, CONFIG, [])
+
+        assert seen == [None]
+
+    def test_scan_live_kallsyms_forwards_its_deadline(
+        self, monkeypatch: pytest.MonkeyPatch, zero_dump: Path
+    ) -> None:
+        """The three profile-selection legs reach the scan through this."""
+        from pakunoda import profile_selector
+
+        seen: list[object] = []
+        self._scanner_seeing(monkeypatch, profile_selector, seen)
+        deadline = _CountingDeadline()
+        result = PipelineResult(success=False)
+
+        with MemoryDump(zero_dump) as dump:
+            profile_selector._scan_live_kallsyms(
+                dump, ARCH, CONFIG, result, deadline=deadline
+            )
+
+        assert seen == [deadline]
+
+    def test_the_ws8_leg_forwards_its_deadline_and_ranks_its_btf_hints(
+        self, monkeypatch: pytest.MonkeyPatch, zero_dump: Path
+    ) -> None:
+        """Both R162 and R163 land on this leg, so both are pinned together.
+
+        The hints must arrive as `BTFHint`s -- the scanner ranks them
+        kernel-sized-first before capping, and only a hint that states its size
+        can be ranked -- and the run's clock must arrive with them.
+        """
+        import pakunoda.pipeline as pipeline_module
+
+        calls: list[dict[str, object]] = []
+
+        def recording(
+            _dump: object, _arch: object, _config: object,
+            banner_hints: object, btf_hints: object = None,
+            *, kernel_version: str = "", deadline: object = None,
+            **_kwargs: object,
+        ) -> object:
+            calls.append({"btf_hints": btf_hints, "deadline": deadline})
+            raise ScanTimeoutError("refused inside the WS8 scan")
+
+        monkeypatch.setattr(
+            pipeline_module, "extract_and_deshift_kallsyms", recording
+        )
+        deadline = _CountingDeadline()
+        result = PipelineResult(success=False)
+        result.scan_results = [
+            ScanResult(
+                offset=0x1000, scanner_name="btf", confidence=0.9,
+                evidence=(), artifact_type="btf", data=None,
+                metadata={"total_size": 4096},
+            )
+        ]
+
+        with MemoryDump(zero_dump) as dump:
+            # The timeout must propagate: caught by the broad arm it would
+            # return None, and the leg would emit a symbol-less profile with
+            # `timed_out` False -- a wrong answer reported as a complete one.
+            with pytest.raises(ScanTimeoutError):
+                pipeline_module.Pipeline._scan_kallsyms_for_ws8(
+                    dump, ARCH, CONFIG, result, deadline=deadline
+                )
+
+        assert calls[0]["deadline"] is deadline
+        hints = calls[0]["btf_hints"]
+        assert isinstance(hints, list)
+        assert hints == [BTFHint(offset=0x1000, total_size=4096)]

@@ -664,6 +664,13 @@ MAX_BANNER_HINTS_PER_VERSION: int = 4
 #: constants are also not the same shape -- the banner bound is per kernel
 #: version and this one is global -- so applying them alike would be wrong even
 #: where it was reachable.
+#:
+#: The cap alone was not enough: truncation keeps whatever order the caller
+#: built, and two of the three producers built theirs in confidence order,
+#: where a small program BTF can outrank the vmlinux blob (R162).
+#: `KallsymsScanner.__init__` therefore ranks kernel-sized blobs first and caps
+#: after, which is why it takes `ScanResult`s rather than offsets -- the size
+#: is on the result.
 MAX_BTF_HINTS: int = 4
 
 

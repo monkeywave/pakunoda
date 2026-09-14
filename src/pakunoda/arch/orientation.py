@@ -189,12 +189,18 @@ _FIRST_TOKEN_CLASS = (
 
 
 #: How many ``u16`` entries past ``values[0]`` a sweep pattern may constrain.
-#: Entry *k* is bounded above by ``k * _TOKEN_STEP_MAX``, so entry 5 tops out at
-#: 240 and entry 6 at 288 -- the first that can exceed a byte, at which point
-#: the entry's high byte is no longer pinned to zero and a class over the low
-#: byte alone would reject real tables. The depth is therefore a fact about the
-#: predicate, not a tuning knob.
-_MAX_SWEEP_ENTRIES = 5
+#: Entry *k* is bounded above by ``k * _TOKEN_STEP_MAX``, so the last entry that
+#: can still fit inside one byte is ``0xFF // _TOKEN_STEP_MAX`` -- one entry
+#: past that, the entry's high byte is no longer pinned to zero and a class
+#: over the low byte alone would reject real tables. That division is the
+#: derivation, not the `max(1, ...)` around it: entry 1 uses
+#: `_FIRST_TOKEN_CLASS` regardless of the step (see `_entry_class`), so depth 1
+#: is always valid even at a step wide enough to make the division floor to 0.
+#: At today's `_TOKEN_STEP_MAX` of 48 this evaluates to 5 (``255 // 48 == 5``),
+#: matching the depth this constant used to hard-code -- but it is now a
+#: computed fact about the predicate rather than a value that has to be
+#: remembered and kept in sync by hand whenever the step changes.
+_MAX_SWEEP_ENTRIES = max(1, 0xFF // _TOKEN_STEP_MAX)
 
 
 def _entry_class(index: int) -> bytes:
@@ -216,6 +222,11 @@ def _entry_class(index: int) -> bytes:
         # special case here is what lets the two patterns share one source.
         return _FIRST_TOKEN_CLASS
     low = index
+    # This helper is general -- it may be asked for any index, not just the
+    # ones `_MAX_SWEEP_ENTRIES` derives from -- so the clamp to a single byte
+    # stays here even though, for every index `token_index_sweep_pattern`
+    # actually requests (1..`_MAX_SWEEP_ENTRIES`), `index * _TOKEN_STEP_MAX` is
+    # provably <= 0xFF and the clamp is a no-op. Do not delete it.
     high = min(index * _TOKEN_STEP_MAX, 0xFF)
     return b"[" + re.escape(bytes((low,))) + b"-" + re.escape(bytes((high,))) + b"]"
 
@@ -235,9 +246,12 @@ def token_index_sweep_pattern(endian: str) -> re.Pattern[bytes] | None:
     point of it living beside the predicate. It is a *prefilter*: every position
     it yields must still be handed to `is_valid_token_index`.
 
-    The depth is `_MAX_SWEEP_ENTRIES` and is deliberately not a parameter: it
-    is a fact about the predicate, not a tuning knob, and a caller free to
-    choose it would be choosing how much of `is_valid_token_index` to apply.
+    The depth is `_MAX_SWEEP_ENTRIES`, computed as ``0xFF // _TOKEN_STEP_MAX``
+    -- the last entry whose upper bound still fits in one byte, one past which
+    the high byte stops being pinned to zero -- and is deliberately not a
+    parameter: it is a fact about the predicate, not a tuning knob, and a
+    caller free to choose it would be choosing how much of
+    `is_valid_token_index` to apply.
 
     Returns None for a byte order this module has no pattern for, matching
     `_token_index_candidates`' contract that the failure mode is silence.

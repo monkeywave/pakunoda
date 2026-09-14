@@ -29,6 +29,9 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.deshift import (
     EXTERNAL_SLIDE_SUFFIX,
+    FRAME_LINK,
+    KALLSYMS_BASE_FRAME_KEY,
+    KALLSYMS_KASLR_SHIFT_KEY,
     KASLR_SHIFT_KEY,
     LINK_FRAME_WARNING,
     DeshiftReport,
@@ -40,10 +43,13 @@ from pakunoda.errors import PakunodaError, ScanError, ScanTimeoutError
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.pipeline import (
     _MIN_PROMOTION_OVERLAP,
+    _NO_KALLSYMS_METADATA,
+    LINK_FRAME_NOTE_DECLINED_KEY,
     Pipeline,
     PipelineResult,
     _kallsyms_implied_slide,
     _link_frame_slide,
+    _note_slide_is_corroborated,
 )
 from pakunoda.profile_selector import (
     _scan_live_kallsyms,
@@ -295,6 +301,148 @@ class TestTheGate:
         assert len(sink.warnings) == 1
         assert f"{NOTE_SLIDE + 0x20_0000:#x}" in sink.warnings[0]
         assert f"{NOTE_SLIDE:#x}" in sink.warnings[0]
+
+
+class TestARefusalOutlivesTheCall:
+    """The symbol table and the published slide must not disagree.
+
+    `Pipeline._publish_kaslr_slide` reaches the same note through an assumed
+    zero, and by then the kallsyms metadata the image-delta gate ran on is out
+    of scope -- so a refusal that turned on it is recorded rather than
+    recomputed. Without this the run could report a slide its own gate had just
+    declined, while every symbol address sat unshifted in the link frame.
+    """
+
+    @staticmethod
+    def _assumed_zero(sink: PipelineResult, note: VMCoreinfoFacts) -> PipelineResult:
+        """The run as it stands after a link-frame decode measured zero."""
+        sink.architecture = X86_64Arch()
+        sink.metadata[KALLSYMS_BASE_FRAME_KEY] = FRAME_LINK
+        sink.metadata[KALLSYMS_KASLR_SHIFT_KEY] = 0
+        sink.vmcoreinfo = note
+        return sink
+
+    def test_a_promotion_records_no_refusal(self) -> None:
+        sink = PipelineResult()
+
+        assert _link_frame_slide(X86_64Arch(), _note(), _metadata(), sink) == NOTE_SLIDE
+        assert LINK_FRAME_NOTE_DECLINED_KEY not in sink.metadata
+
+    def test_a_stated_zero_records_no_refusal(self) -> None:
+        """Nothing was refused: the note states there is no slide."""
+        sink = PipelineResult()
+
+        _link_frame_slide(X86_64Arch(), _note(kernel_offset=0), _metadata(), sink)
+        assert LINK_FRAME_NOTE_DECLINED_KEY not in sink.metadata
+
+    def test_an_image_delta_refusal_is_recorded(self) -> None:
+        sink = PipelineResult()
+        note = _note(kernel_offset=NOTE_SLIDE + 0x20_0000)
+
+        assert _link_frame_slide(X86_64Arch(), note, _metadata(), sink) is None
+        assert sink.metadata[LINK_FRAME_NOTE_DECLINED_KEY] is True
+
+    def test_the_refused_note_is_not_published_as_the_runs_slide(self) -> None:
+        """The defect, end to end: a slide the symbols were not shifted by."""
+        sink = PipelineResult()
+        note = _note(kernel_offset=NOTE_SLIDE + 0x20_0000)
+        _link_frame_slide(X86_64Arch(), note, _metadata(), sink)
+
+        Pipeline._publish_kaslr_slide(self._assumed_zero(sink, note))
+
+        assert sink.metadata[KASLR_SHIFT_KEY] == 0
+
+    def test_a_promoted_note_would_have_been_published(self) -> None:
+        """The other direction, so the gate is not merely "always refuse".
+
+        This shape does not arise on the donor leg -- a note `_link_frame_slide`
+        accepts is folded into the de-shift, and the reading then stops being
+        zero -- which is exactly why no emitted ISF changes. It is asserted here
+        against `_publish_kaslr_slide` directly.
+        """
+        sink = PipelineResult()
+        note = _note()
+        assert _link_frame_slide(X86_64Arch(), note, _metadata(), sink) == NOTE_SLIDE
+
+        Pipeline._publish_kaslr_slide(self._assumed_zero(sink, note))
+
+        assert sink.metadata[KASLR_SHIFT_KEY] == NOTE_SLIDE
+
+    def test_the_second_judgement_does_not_warn_twice(self) -> None:
+        sink = PipelineResult()
+        note = _note(cross_validated=False, compared_symbols=0)
+        _link_frame_slide(X86_64Arch(), note, _metadata(), sink)
+
+        Pipeline._publish_kaslr_slide(self._assumed_zero(sink, note))
+
+        assert len(sink.warnings) == 1
+
+
+class TestTheNoteRungRunsFewerGatesThanTheLinkFrameGate:
+    """`_NO_KALLSYMS_METADATA` is not a cosmetic rename of the old ``{}``.
+
+    `_link_frame_slide` holds the kallsyms scan's metadata and so runs all
+    three of `_note_slide_is_corroborated`'s gates for real. Reaching the same
+    predicate through `Pipeline._note_slide_stands` instead -- after that
+    metadata has gone out of scope -- only ever supplies
+    `_NO_KALLSYMS_METADATA`, so the image-delta gate abstains there rather
+    than firing. `_note_slide_stands` is not weaker for it: the verdict that
+    gate would have reached was already recorded, while the metadata was
+    still live, under `LINK_FRAME_NOTE_DECLINED_KEY` -- see
+    `TestARefusalOutlivesTheCall` above. These tests pin the split itself
+    rather than that backstop, so a *future* gate reading kallsyms metadata,
+    or a `_note_slide_stands` that starts smuggling real metadata through,
+    shows up here.
+    """
+
+    #: The same disagreeing shape `TestTheGate` uses against `_link_frame_slide`:
+    #: aligned, cross-validated, and still not what the table's own image delta
+    #: implies.
+    @staticmethod
+    def _disagreeing_note() -> VMCoreinfoFacts:
+        return _note(kernel_offset=NOTE_SLIDE + 0x20_0000)
+
+    def test_real_metadata_catches_the_disagreement(self) -> None:
+        """Three gates: the one holding the scan metadata refuses this note."""
+        sink = PipelineResult()
+
+        assert (
+            _link_frame_slide(X86_64Arch(), self._disagreeing_note(), _metadata(), sink)
+            is None
+        )
+
+    def test_no_kallsyms_metadata_lets_the_same_disagreement_through(self) -> None:
+        """Two gates: without the scan metadata, nothing catches it.
+
+        Calling `_note_slide_is_corroborated` directly with
+        `_NO_KALLSYMS_METADATA`, rather than through `_note_slide_stands`,
+        isolates the claim to the gate count -- independent of
+        `LINK_FRAME_NOTE_DECLINED_KEY`, which is the state `_note_slide_stands`
+        would already have refused on had `_link_frame_slide` run first. If
+        `_kallsyms_implied_slide`'s "no inputs means abstain" semantics ever
+        flip to "no inputs means refuse", this fails.
+        """
+        assert _note_slide_is_corroborated(
+            X86_64Arch(),
+            self._disagreeing_note(),
+            _NO_KALLSYMS_METADATA,
+            PipelineResult(),
+            warn=False,
+        )
+
+    def test_note_slide_stands_passes_the_shared_no_metadata_constant(self) -> None:
+        """`_note_slide_stands` must keep passing this named constant through,
+        not a fresh ``{}`` and not real kallsyms metadata smuggled in from
+        somewhere -- either would silently change which gates fire here."""
+        result = PipelineResult(architecture=X86_64Arch())
+
+        with patch(
+            "pakunoda.pipeline._note_slide_is_corroborated",
+            wraps=_note_slide_is_corroborated,
+        ) as spy:
+            Pipeline._note_slide_stands(result, _note())
+
+        assert spy.call_args.args[2] is _NO_KALLSYMS_METADATA
 
 
 class TestTheScanIsSplitOutOfTheMerge:
@@ -682,10 +830,12 @@ class TestStep4TheBTFBranch:
         assert run.result.metadata["kallsyms_base_strategy"].endswith(
             EXTERNAL_SLIDE_SUFFIX
         )
-        # `KASLR_SHIFT_KEY` is deliberately NOT asserted here: this branch has
-        # no `_publish_kaslr_slide` call at all, which is pre-existing and out
-        # of R157's scope. What the promotion owes the BTF branch is the
-        # measured key above, which step 5.4b' then folds into `kaslr_shift`.
+        # R161: the branch now publishes the run's *conclusion* too. It used to
+        # publish neither -- `_publish_kaslr_slide` had a single call site, on
+        # the no-BTF branch -- so a BTF-leg dump that measured a real slide
+        # reported none. A promoted slide is a measurement (the note made it
+        # one), so it reaches the conclusion through the first rung.
+        assert run.result.metadata[KASLR_SHIFT_KEY] == NOTE_SLIDE
         # The warning the promotion exists to retire.
         assert LINK_FRAME_WARNING not in run.result.warnings
 
@@ -695,6 +845,22 @@ class TestStep4TheBTFBranch:
 
         assert run.result.metadata["kallsyms_kaslr_shift"] == 0
         assert LINK_FRAME_WARNING in run.result.warnings
+
+    def test_an_unpromoted_link_frame_zero_is_still_the_published_conclusion(
+        self,
+    ) -> None:
+        """R161's third rung, pinned on the branch that now runs the ladder.
+
+        The zero is an assumption -- `kaslr_shift_is_assumed` says so, and the
+        warning above says so in words -- but with no note behind it there is
+        nothing better to publish, and this is what every leg published before
+        the rung existed. Reporting nothing here is the sharper claim and is
+        deliberately not made: it would drop `KASLR_PROVENANCE_KEY` out of a
+        donor-leg ISF, which is an emitted-bytes change.
+        """
+        run = _drive_btf_branch(base_frame="link", candidates=None)
+
+        assert run.result.metadata[KASLR_SHIFT_KEY] == 0
 
     def test_a_runtime_frame_run_never_scans_early(self) -> None:
         """Cost-neutrality, pinned where the three frozen profiles live.
