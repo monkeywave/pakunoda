@@ -99,6 +99,11 @@ from pakunoda.core.symbol_invariants import (
 from pakunoda.core.symbol_merge import adopt_gap_symbols
 from pakunoda.core.translate import published_image_delta
 from pakunoda.core.type_store import TypeStore
+from pakunoda.core.version_utils import (
+    VERSION_UNAVAILABLE,
+    Release,
+    parse_kernel_version,
+)
 from pakunoda.core.vmcoreinfo import (
     VMCoreinfoFacts,
     note_declares_task_layout,
@@ -2012,6 +2017,90 @@ def _symbols_absent_entirely(
     return _synthesizable_here(arch) - symbols.keys()
 
 
+#: (scan_result, type_table, named_struct_count) for one parsed BTF candidate.
+_ParsedBTF = tuple[ScanResult, BTFTypeTable, int]
+
+#: The oldest kernel release that can carry BTF. Upstream introduced
+#: CONFIG_DEBUG_INFO_BTF in 5.2, but RHEL/CentOS 8 backported it to its 4.18
+#: kernels (4.18.0-193 onwards), so the gate sits at 4.18: a 4.18 banner may
+#: well have a real vmlinux BTF behind a decoy, and only older ones cannot.
+_EARLIEST_BTF_CAPABLE_RELEASE: Release = (4, 18)
+
+
+def _parse_btf_candidates(
+    parser: BTFParser, candidates: Sequence[ScanResult], result: PipelineResult
+) -> list[_ParsedBTF]:
+    """Parse every candidate carrying data, warning on kernel-sized failures."""
+    parsed_candidates: list[_ParsedBTF] = []
+    for btf_result in candidates:
+        if btf_result.data is None:
+            continue
+        try:
+            table = parser.parse(btf_result.data)
+            n_named = len(table.structs) + len(table.unions)
+            logger.info(
+                "Parsed BTF at %#x: %d types, %d named structs/unions",
+                btf_result.offset, len(table), n_named,
+            )
+            parsed_candidates.append((btf_result, table, n_named))
+        except ParseError as e:
+            # A candidate too small to be a kernel's own BTF is a false
+            # positive of a two-byte magic sweep, not a corrupted
+            # container, and reporting each one as an ISF warning
+            # buried the real output: a 2.1 GB Ubuntu 26.04 capture
+            # produced 22 of these for blobs spaced 0x100 apart, while
+            # the vmlinux BTF beside them parsed perfectly. Kernel-sized
+            # candidates still warn loudly -- there, a failed parse is
+            # the news the operator needs.
+            kernel_sized = has_kernel_sized_btf([btf_result])
+            logger.log(
+                logging.WARNING if kernel_sized else logging.DEBUG,
+                "BTF at %#x parse failed: %s", btf_result.offset, e,
+            )
+            if kernel_sized:
+                result.warnings.append(
+                    f"BTF at {btf_result.offset:#x} corrupted: {e}"
+                )
+    return parsed_candidates
+
+
+def _btf_parse_needs_rescan(
+    candidates: Sequence[ScanResult], parsed: Sequence[_ParsedBTF]
+) -> bool:
+    """Whether the first scan may have stopped early on a candidate that failed.
+
+    `BTFScanner` stops widening at a kernel-sized candidate, so a re-scan can
+    only find something new when one existed and none of them parsed -- an
+    unreadable one (no data) included, since it did not yield a parse either.
+    With no kernel-sized candidate at all the first scan already ran its blind
+    full-dump sweep, and repeating it cannot change the answer.
+    """
+    parsed_scans = [scan for scan, _, _ in parsed]
+    return has_kernel_sized_btf(list(candidates)) and not has_kernel_sized_btf(parsed_scans)
+
+
+def _btf_results_after_rescan(
+    tried: Sequence[ScanResult],
+    parsed: Sequence[_ParsedBTF],
+    fresh: Sequence[ScanResult],
+) -> list[ScanResult]:
+    """The tried candidates that parsed plus the fresh ones, by confidence.
+
+    A tried candidate that failed is the decoy the re-scan looked past; left in
+    the list it would anchor the kallsyms hints and banner revalidation that
+    read these results on a blob nothing could parse.
+    """
+    parsed_offsets = {scan.offset for scan, _, _ in parsed}
+    kept = [scan for scan in tried if scan.offset in parsed_offsets]
+    return sorted([*kept, *fresh], key=lambda r: r.confidence, reverse=True)
+
+
+def _kernel_predates_btf(kernel_version: str | None) -> bool:
+    """True only for a known release older than any that can carry BTF."""
+    release = parse_kernel_version(kernel_version or "")
+    return release != VERSION_UNAVAILABLE and release < _EARLIEST_BTF_CAPABLE_RELEASE
+
+
 def _no_btf_diagnosis(
     result: PipelineResult, config: PakunodaConfig | None = None
 ) -> str:
@@ -2702,322 +2791,16 @@ class Pipeline:
                 logger.info("BTF scanning skipped (--no-btf mode)")
 
             if not btf_results:
-                # No-BTF fallback: try profile selection via struct detection.
-                # The sink collects the kallsyms table the donor attempt scans
-                # for. It is filled whether or not a donor is found, and that
-                # is the point: when `no_btf_fallback` returns None the next
-                # move is WS8, which sits upstream of step 5 and so has no
-                # other way to obtain a symbol table. Before this it dropped a
-                # fully recovered, de-shifted kallsyms on the floor metres from
-                # the code that needed it, and emitted an ISF with no symbols
-                # at all -- which Volatility cannot load, since without
-                # `init_task` automagic cannot even build a layer.
-                # Scan live kallsyms once here, shared by the vmcoreinfo-types
-                # leg (which cross-validates its note against it) and the donor
-                # path below. Both need it, and `no_btf_fallback` scans on this
-                # branch regardless, so scanning here instead is not an added
-                # cost -- it removes the second scan the two legs used to run
-                # back to back, which also re-printed every de-shift warning.
-                ks_reports: list[DeshiftReport] = []
-                # The vmcoreinfo scan's candidates; see `_merge_vmcoreinfo`'s
-                # `candidates` parameter for the contract.
-                no_btf_vmcoreinfo_candidates: list[ScanResult] | None = None
-
-                def _note_slide_for_link_frame(
-                    live_symbols: Mapping[str, int],
-                    kallsyms_metadata: Mapping[str, Any],
-                ) -> int | None:
-                    """The slide a link-frame decode may adopt from the note.
-
-                    The no-BTF half of step 5.4a, and a thin adapter over
-                    `_early_note_slide`, which owns the step and its safety
-                    argument. `_scan_live_kallsyms` owns the de-shift on this
-                    branch, so the note has to be read from inside it -- hence
-                    a callback rather than a block of straight-line code, and
-                    hence the `nonlocal` store, which is the only thing this
-                    adapter does that the helper does not.
-                    `profile_selector` calls this only when the winning scan
-                    reports `FRAME_LINK`, and only ever to read one number off
-                    the note.
-
-                    Inert in exactly the way the BTF branch's block is: it
-                    selects but does not publish, so `result.vmcoreinfo` is
-                    still None when `_merge_ksymtab` runs below and the carve
-                    cannot reach `_usable_note_image_delta`. That ordering is
-                    load-bearing -- see the long comment at the merge -- and
-                    this step preserves it rather than quietly repairing it.
-                    """
-                    nonlocal no_btf_vmcoreinfo_candidates
-                    if arch is None:
-                        return None
-                    (
-                        no_btf_vmcoreinfo_candidates, slide,
-                    ) = Pipeline._early_note_slide(
-                        result, dump, arch, config, clock,
-                        # No aliases to withhold here: this branch applies
-                        # `_apply_symbol_aliases` nowhere before the de-shift,
-                        # so the table is the scan's own and every name in it
-                        # is an independent observation -- which is exactly the
-                        # premise the withholding on the BTF branch protects.
-                        symbols=live_symbols,
-                        kallsyms_metadata=kallsyms_metadata,
-                    )
-                    return slide
-
-                # Named for what an operator sees, not for which leg reached
-                # it: the BTF leg's Step 5 boundary is called "kallsyms" too,
-                # and the two legs are mutually exclusive, so one name cannot
-                # appear twice in a run.
-                clock.begin("kallsyms")
-                syms, kaslr_shift = _scan_live_kallsyms(
-                    dump, arch, config, result, report_sink=ks_reports,
-                    link_frame_slide=_note_slide_for_link_frame,
-                    # The clock is the run's `Deadline`. Until R163 this leg
-                    # reached `KallsymsScanner` through a function that took
-                    # none, so every checkpoint inside the scan was a no-op and
-                    # a scan measured at 256 s could not be interrupted.
-                    deadline=clock,
-                )
-
-                # Ladder C: profile-free KASLR from a CPU-mandated table (the
-                # x86-64 IDT or the aarch64 exception vectors). It is a
-                # full-dump aligned-frame scan, so `_maybe_carve_hardware_anchor`
-                # owns the cost gates that decide whether it runs at all -- an
-                # established slide, or an already-satisfied symbol table, and
-                # either one closes it. The same call is made on the BTF branch
-                # (step 5.4c); the gates, not the branch, are what protect the
-                # happy path's ~24s budget. Guarded on `arch`, which
-                # `_discovery_wave` always resolves to a concrete definition;
-                # the ksymtab rung below shares the guard.
-                if arch is not None:
-                    self._maybe_carve_hardware_anchor(
-                        dump, arch, result, syms, kaslr_shift, clock
-                    )
-
-                    # Ladder B rung 3: carve __ksymtab exports (survives
-                    # CONFIG_KALLSYMS=n, byte-identical on ARM64) and gap-fill the
-                    # shared symbol table before the type legs consume it, so the
-                    # vmcoreinfo-types leg, the donor fallback and WS8 all see the
-                    # enriched table. Cost-gated: a satisfied kallsyms table skips
-                    # it. `kaslr_shift` de-shifts carved runtime VAs into the
-                    # link frame the shared table is kept in.
-                    clock.begin("ksymtab")
-                    self._merge_ksymtab(
-                        result, dump, arch, config, syms, kaslr_shift,
-                        classes=None,
-                    )
-
-                    # Ladder B: carve __tracepoints_ptrs into __tracepoint_*
-                    # named anchors and gap-fill the shared table the same way.
-                    # Cost-gated on the table the ksymtab rung above may have
-                    # just enriched; consumes the ksymtab abs64 self-derived
-                    # delta when one exists, locates-only otherwise (the
-                    # page-table tier supplies a delta later).
-                    clock.begin("tracepoints")
-                    self._merge_tracepoints(
-                        result, dump, arch, config, syms, kaslr_shift
-                    )
-
-                    # Consult the note the kernel wrote about itself, on this
-                    # branch too. Until now `_merge_vmcoreinfo` was called only
-                    # from the BTF branch and from WS8, and `VMCoreinfoScanner`
-                    # is instantiated nowhere else -- so a donor run left
-                    # `result.vmcoreinfo` at None, the emitted profile was
-                    # never cross-checked against the kernel's own layout
-                    # lines, and `_try_vmcoreinfo_types`' first gate,
-                    # `note_declares_task_layout(result.scan_results)`, was
-                    # unconditionally False because nothing had ever put a
-                    # vmcoreinfo candidate in `scan_results`. That leg was dead
-                    # for a structural reason rather than an evidential one.
-                    #
-                    # All four donor/no-BTF corpus images do carry a real,
-                    # acceptable note -- `centos7_dump_mem`,
-                    # `centos-7_3.10.0-1160.el7`, `debian-10_4.19.0-27-amd64`
-                    # and `ubuntu-18.04_4.15.0-213-generic` -- each with 13
-                    # `SYMBOL()`, 24-27 `OFFSET()`, 8 `SIZE()` and 11-12
-                    # `NUMBER()` lines, all accepted by `select_vmcoreinfo`
-                    # with zero rejections. The harness reported `fired: false`
-                    # for them because nothing ever looked, not because no note
-                    # exists.
-                    #
-                    # Cost: one full-dump `OSRELEASE=` sweep, measured at
-                    # 13.3-15.2 s cold and ~3 s warm on the 8.6 GB images and
-                    # 1.8 s on the 1.07 GB `dump.mem` -- 1-2 % of a warm donor
-                    # run, up to 11 % cold. That is the same order as
-                    # `isf_validate`, which this leg already pays. Value: the
-                    # layout cross-check gains 134 checkable facts across the
-                    # four images (measured: 0 contradictions), and the same
-                    # sweep yields `SYMBOL()` names the donor leg has no other
-                    # way to obtain -- `swapper_pg_dir`, `init_level4_pgt`,
-                    # `node_data`, `mem_section`, `vmap_area_list` -- plus
-                    # `NUMBER()` values such as CentOS 7's `phys_base`.
-                    #
-                    # Placed *after* `_merge_ksymtab`, not before it as the BTF
-                    # branch does, and that is deliberate: the earlier slot
-                    # would hand the carve `_usable_note_image_delta`. A wrong
-                    # delta on a leg with no oracle produces correctly-named,
-                    # uniformly-wrong symbols and exits 0 -- the failure the
-                    # 2026-09-08 work recorded -- so giving the carve a delta
-                    # here is a separate, measured change and is not part of
-                    # this one.
-                    #
-                    # Trap: `ubuntu-18.04_4.15.0-213-generic`'s image_id is a
-                    # stale label. The dump actually runs 4.15.0-212-generic,
-                    # which is what its banner, its `run.kernel_version` and
-                    # its note all say. Match a note against the image_id's
-                    # release and it is spuriously rejected; match against the
-                    # detected release, as `result.kernel_version` does here,
-                    # and it is accepted.
-                    clock.begin("vmcoreinfo")
-                    if no_btf_vmcoreinfo_candidates is None:
-                        # Owned here rather than left to `_merge_vmcoreinfo`,
-                        # which would otherwise scan for itself. The WS8 leg
-                        # below merges the note a second time -- into its own
-                        # symbol table, which is a different dict and really
-                        # does need filling -- and without a list to hand it,
-                        # that merge pays a second whole-dump `OSRELEASE=`
-                        # sweep (13.3-15.2 s cold on the 8.5 GB images) and
-                        # then overwrites `result.timings["vmcoreinfo"]` with
-                        # it, so the duplicate does not even show up in the
-                        # run's own record. Splitting the scan out restores the
-                        # "once per run" property both docstrings claim.
-                        no_btf_vmcoreinfo_candidates = self._scan_vmcoreinfo(
-                            result, dump, arch, config, clock
-                        )
-                    if no_btf_vmcoreinfo_candidates is not None:
-                        # The merge stays exactly where it is -- after
-                        # `_merge_ksymtab`, for the reason spelt out above --
-                        # and the closure cannot have moved it: nothing before
-                        # this line assigns `result.vmcoreinfo`. Skipping it on
-                        # a None is what the merge's own early return did.
-                        self._merge_vmcoreinfo(
-                            result, dump, arch, config, syms, deadline=clock,
-                            candidates=no_btf_vmcoreinfo_candidates,
-                        )
-
-                # Tier 1: exact metadata beats a near match. When the dump
-                # carries a cross-validated vmcoreinfo note with task_struct
-                # offsets, synthesize the profile from the kernel's own layout
-                # before reaching for a donor. Declines cleanly to the donor
-                # path below on any miss.
-                clock.begin("vmcoreinfo_types")
-                if self._try_vmcoreinfo_types(
-                    dump, arch, config, result, syms, kaslr_shift
-                ):
-                    return
-
-                # Ladder A / donor-selection input: carve the __bug_table build
-                # fingerprint before reaching for a donor. Runs only here, on the
-                # donor path -- the sweep is not paid when an exact-metadata leg
-                # above already returned. The fingerprint is sharper than the
-                # banner but donor selection cannot consume it yet (donors carry
-                # none), so the carve is held off by
-                # `_BUG_TABLE_FINGERPRINT_HAS_CONSUMER` until one can.
-                if arch is not None:
-                    clock.begin("bug_table")
-                    self._carve_bug_table(result, dump, arch, config)
-
-                # Publish the slide before the leg that consumes it. The
-                # de-shift measured one and `apply_report` recorded it, but
-                # nothing turned that reading into the run's own conclusion --
-                # so on `debian32-memdump3.raw` a measured 0x4000000 sat in the
-                # report while every consumer downstream had to assume zero.
-                # `donor_data_symbols` is the first consumer that must not.
-                self._publish_kaslr_slide(result)
-
-                # The donor leg is skippable, and the skip is recorded
-                # rather than silent. An operator who switched it off must be
-                # able to see in the `--json` report that no donor was
-                # considered, otherwise "no profile" reads as "the corpus had
-                # nothing" when it really means "nobody looked".
-                #
-                # Deliberately NOT an early return: the structural leg below
-                # is a separate answer to the same question and does not
-                # depend on anything this block sets. Its symbol table comes
-                # from the kallsyms scan further up, through `ks_reports`, and
-                # `no_btf_fallback` does not touch that sink when it is handed
-                # `prescanned_kallsyms`. Skipping the donor removes a consumer
-                # of that scan, never the scan.
-                if config.skip_donor:
-                    logger.info(
-                        "Donor profile selection skipped (--no-donor); "
-                        "falling through to structural recovery"
-                    )
-                    result.warnings.append(
-                        "Donor profile selection skipped (--no-donor): no "
-                        "donor was considered for this dump."
-                    )
-                    # Set rather than left unbound, so the shared `if` below reads the
-                    # same variable on both branches and the fall-through stays one
-                    # statement instead of a second copy under an ``else``.
-                    isf_json = None
-                else:
-                    clock.begin("donor_fallback")
-                    isf_json = no_btf_fallback(
-                        dump, arch, config, result,
-                        kallsyms_sink=ks_reports,
-                        prescanned_kallsyms=(syms, kaslr_shift),
-                        deadline=clock,
-                    )
-                if isf_json is not None:
-                    # The profile is built. Nothing from here on may be
-                    # refused for time: see `_RunClock.seal`.
-                    clock.seal()
-                    # Stamp before validating, so the dict that gets checked is
-                    # byte-for-byte the dict that gets emitted.
-                    stamp_selected_donor_provenance(result, isf_json)
-                    # Validate borrowed profiles too: they are the ones most
-                    # likely to be missing something Vol3 needs. Schema checks
-                    # included (R80). This is the pre-BTF leg, one of the
-                    # thesis's three, and its schema conformance was previously
-                    # asserted rather than measured: neither the pipeline nor
-                    # the corpus gate ever ran schema 6.2.0 against a donor.
-                    # Measured on all three donor dumps, not just the cheapest:
-                    # the `isf_validate` stage costs +1.64 s on debian-10,
-                    # +2.37 s on ubuntu-18.04 and +2.71 s on centos-7, against
-                    # whole-run totals of 23-35 s. That is 5 % at the low end
-                    # and about 10.5 % on centos-7, whose 25.8 s run is the
-                    # fallback maximum the paper quotes -- so "single-digit
-                    # percent", which an earlier version of this comment
-                    # claimed from the debian-10 number alone, is wrong. The
-                    # cost is worth it either way: this leg emitted profiles
-                    # whose schema conformance nothing had ever checked.
-                    # Note `experiments/tier1_results/pub/timing.json` and the
-                    # paper's fallback timings predate this stage and need
-                    # regenerating before they are quoted again.
-                    clock.begin("isf_validate")
-                    self._recover_contract_config(result, dump, isf_json, config)
-                    self._record_validation(result, isf_json)
-                    result.isf_json = isf_json
-                    result.success = True
-                    return
-                # The sink goes across as-is, empty or not: an empty one here
-                # means the scan above ran and found nothing, which is a
-                # different fact from "nobody has scanned" and must not be
-                # answered by re-running the most expensive step in the run.
-                # Named the same on both legs for the same reason `kallsyms`
-                # is: `isf_validate` and this one each appear at two call
-                # sites, on branches that cannot both run, so one name still
-                # means one stage in any given run.
-                clock.begin("ws8_structural_recovery")
-                if self._try_ws8_recovery(
-                    dump, arch, config, result, kallsyms_sink=ks_reports,
-                    deadline=clock,
-                    # Already swept, just above. WS8 merges the note again into
-                    # its own table; handing the list across is what keeps the
-                    # sweep to one per run.
-                    vmcoreinfo_candidates=no_btf_vmcoreinfo_candidates,
-                ):
-                    return
-                # State what was observed, not a cause nothing measured.
-                # "The kernel may not have CONFIG_DEBUG_INFO_BTF=y" was
-                # asserted from a single fact -- no BTF blob -- and was wrong
-                # for every dump whose capture, not whose kernel, was the
-                # problem. The pre-flight catches the one repeated page; a
-                # placeholder that varies per frame still arrives here, and so
-                # does any BTF-less kernel the fallbacks miss for an unrelated
-                # reason. The surrounding evidence separates them, so report it.
-                result.errors.append(_no_btf_diagnosis(result, config))
+                if not self._run_no_btf_legs(dump, arch, config, result, clock):
+                    # State what was observed, not a cause nothing measured.
+                    # "The kernel may not have CONFIG_DEBUG_INFO_BTF=y" was
+                    # asserted from a single fact -- no BTF blob -- and was wrong
+                    # for every dump whose capture, not whose kernel, was the
+                    # problem. The pre-flight catches the one repeated page; a
+                    # placeholder that varies per frame still arrives here, and so
+                    # does any BTF-less kernel the fallbacks miss for an unrelated
+                    # reason. The surrounding evidence separates them, so report it.
+                    result.errors.append(_no_btf_diagnosis(result, config))
                 return
 
             # Step 4: Parse BTF — try candidates in confidence order
@@ -3027,38 +2810,22 @@ class Pipeline:
             endianness = arch.endianness if arch else Endianness.LITTLE
             parser = BTFParser(endianness=endianness)
 
-            # (scan_result, type_table, named_struct_count)
-            parsed_candidates: list[tuple[ScanResult, BTFTypeTable, int]] = []
-            for btf_result in btf_results:
-                if btf_result.data is None:
-                    continue
-                try:
-                    table = parser.parse(btf_result.data)
-                    n_named = len(table.structs) + len(table.unions)
-                    logger.info(
-                        "Parsed BTF at %#x: %d types, %d named structs/unions",
-                        btf_result.offset, len(table), n_named,
-                    )
-                    parsed_candidates.append((btf_result, table, n_named))
-                except ParseError as e:
-                    # A candidate too small to be a kernel's own BTF is a false
-                    # positive of a two-byte magic sweep, not a corrupted
-                    # container, and reporting each one as an ISF warning
-                    # buried the real output: a 2.1 GB Ubuntu 26.04 capture
-                    # produced 22 of these for blobs spaced 0x100 apart, while
-                    # the vmlinux BTF beside them parsed perfectly. Kernel-sized
-                    # candidates still warn loudly -- there, a failed parse is
-                    # the news the operator needs.
-                    kernel_sized = has_kernel_sized_btf([btf_result])
-                    logger.log(
-                        logging.WARNING if kernel_sized else logging.DEBUG,
-                        "BTF at %#x parse failed: %s", btf_result.offset, e,
-                    )
-                    if kernel_sized:
-                        result.warnings.append(
-                            f"BTF at {btf_result.offset:#x} corrupted: {e}"
-                        )
+            parsed_candidates = _parse_btf_candidates(parser, btf_results, result)
             result.timings["btf_parse"] = time.monotonic() - t0
+
+            # A failed parse may be a decoy that ended the scan early; see
+            # `_rescan_btf_after_parse_failure`. Healthy runs never enter this.
+            if _btf_parse_needs_rescan(btf_results, parsed_candidates):
+                fresh, fresh_parsed = self._rescan_btf_after_parse_failure(
+                    dump, arch, config, result, clock, parser,
+                    tried=btf_results,
+                    banner_hints=banner_hints,
+                    narrowed_scan_regions=narrowed_scan_regions,
+                )
+                btf_results = _btf_results_after_rescan(
+                    btf_results, parsed_candidates, fresh
+                )
+                parsed_candidates.extend(fresh_parsed)
 
             if parsed_candidates:
                 parsed_candidates.sort(key=lambda c: c[2], reverse=True)
@@ -3124,9 +2891,20 @@ class Pipeline:
                         dump, arch, config, result, deadline=clock
                     ):
                         return
-                    result.errors.append(
-                        "All BTF candidates failed to parse and recovery failed"
-                    )
+                    # Candidates existed but none parsed, even after the
+                    # re-scan. That leaves the run exactly where an empty scan
+                    # leaves it, so take the same legs rather than abort: a
+                    # kernel whose BTF is unreadable still has kallsyms, a
+                    # vmcoreinfo note and possibly a donor.
+                    if not self._run_no_btf_legs(
+                        dump, arch, config, result, clock,
+                        # WS8 just declined above; running it again at the end
+                        # of the legs would repeat the same attempt.
+                        ws8_already_tried=True,
+                    ):
+                        result.errors.append(
+                            "All BTF candidates failed to parse and recovery failed"
+                        )
                     return
 
             # Step 5: Scan for kallsyms
@@ -5942,6 +5720,384 @@ class Pipeline:
         except MemoryAccessError:
             return False
         return comm.startswith(b"swapper/0") and pid == 0
+
+    def _run_no_btf_legs(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition | None,
+        config: PakunodaConfig,
+        result: PipelineResult,
+        clock: _RunClock,
+        *,
+        ws8_already_tried: bool = False,
+    ) -> bool:
+        """Run every leg that builds a profile without parsed BTF.
+
+        Kallsyms, vmcoreinfo types, the donor fallback and WS8, in that order.
+        Returns True as soon as one of them completes the run, and False when
+        none did -- leaving the terminal error to the caller, because the two
+        call sites know different things: one found no BTF blob at all, the
+        other found candidates that would not parse.
+
+        *ws8_already_tried* skips the closing WS8 call, for the parse-failure
+        caller, which has already run WS8 before falling through to here.
+        """
+        # No-BTF fallback: try profile selection via struct detection.
+        # The sink collects the kallsyms table the donor attempt scans
+        # for. It is filled whether or not a donor is found, and that
+        # is the point: when `no_btf_fallback` returns None the next
+        # move is WS8, which sits upstream of step 5 and so has no
+        # other way to obtain a symbol table. Before this it dropped a
+        # fully recovered, de-shifted kallsyms on the floor metres from
+        # the code that needed it, and emitted an ISF with no symbols
+        # at all -- which Volatility cannot load, since without
+        # `init_task` automagic cannot even build a layer.
+        # Scan live kallsyms once here, shared by the vmcoreinfo-types
+        # leg (which cross-validates its note against it) and the donor
+        # path below. Both need it, and `no_btf_fallback` scans on this
+        # branch regardless, so scanning here instead is not an added
+        # cost -- it removes the second scan the two legs used to run
+        # back to back, which also re-printed every de-shift warning.
+        ks_reports: list[DeshiftReport] = []
+        # The vmcoreinfo scan's candidates; see `_merge_vmcoreinfo`'s
+        # `candidates` parameter for the contract.
+        no_btf_vmcoreinfo_candidates: list[ScanResult] | None = None
+
+        def _note_slide_for_link_frame(
+            live_symbols: Mapping[str, int],
+            kallsyms_metadata: Mapping[str, Any],
+        ) -> int | None:
+            """The slide a link-frame decode may adopt from the note.
+
+            The no-BTF half of step 5.4a, and a thin adapter over
+            `_early_note_slide`, which owns the step and its safety
+            argument. `_scan_live_kallsyms` owns the de-shift on this
+            branch, so the note has to be read from inside it -- hence
+            a callback rather than a block of straight-line code, and
+            hence the `nonlocal` store, which is the only thing this
+            adapter does that the helper does not.
+            `profile_selector` calls this only when the winning scan
+            reports `FRAME_LINK`, and only ever to read one number off
+            the note.
+
+            Inert in exactly the way the BTF branch's block is: it
+            selects but does not publish, so `result.vmcoreinfo` is
+            still None when `_merge_ksymtab` runs below and the carve
+            cannot reach `_usable_note_image_delta`. That ordering is
+            load-bearing -- see the long comment at the merge -- and
+            this step preserves it rather than quietly repairing it.
+            """
+            nonlocal no_btf_vmcoreinfo_candidates
+            if arch is None:
+                return None
+            (
+                no_btf_vmcoreinfo_candidates, slide,
+            ) = Pipeline._early_note_slide(
+                result, dump, arch, config, clock,
+                # No aliases to withhold here: this branch applies
+                # `_apply_symbol_aliases` nowhere before the de-shift,
+                # so the table is the scan's own and every name in it
+                # is an independent observation -- which is exactly the
+                # premise the withholding on the BTF branch protects.
+                symbols=live_symbols,
+                kallsyms_metadata=kallsyms_metadata,
+            )
+            return slide
+
+        # Named for what an operator sees, not for which leg reached
+        # it: the BTF leg's Step 5 boundary is called "kallsyms" too,
+        # and the two legs are mutually exclusive, so one name cannot
+        # appear twice in a run.
+        clock.begin("kallsyms")
+        syms, kaslr_shift = _scan_live_kallsyms(
+            dump, arch, config, result, report_sink=ks_reports,
+            link_frame_slide=_note_slide_for_link_frame,
+            # The clock is the run's `Deadline`. Until R163 this leg
+            # reached `KallsymsScanner` through a function that took
+            # none, so every checkpoint inside the scan was a no-op and
+            # a scan measured at 256 s could not be interrupted.
+            deadline=clock,
+        )
+
+        # Ladder C: profile-free KASLR from a CPU-mandated table (the
+        # x86-64 IDT or the aarch64 exception vectors). It is a
+        # full-dump aligned-frame scan, so `_maybe_carve_hardware_anchor`
+        # owns the cost gates that decide whether it runs at all -- an
+        # established slide, or an already-satisfied symbol table, and
+        # either one closes it. The same call is made on the BTF branch
+        # (step 5.4c); the gates, not the branch, are what protect the
+        # happy path's ~24s budget. Guarded on `arch`, which
+        # `_discovery_wave` always resolves to a concrete definition;
+        # the ksymtab rung below shares the guard.
+        if arch is not None:
+            self._maybe_carve_hardware_anchor(
+                dump, arch, result, syms, kaslr_shift, clock
+            )
+
+            # Ladder B rung 3: carve __ksymtab exports (survives
+            # CONFIG_KALLSYMS=n, byte-identical on ARM64) and gap-fill the
+            # shared symbol table before the type legs consume it, so the
+            # vmcoreinfo-types leg, the donor fallback and WS8 all see the
+            # enriched table. Cost-gated: a satisfied kallsyms table skips
+            # it. `kaslr_shift` de-shifts carved runtime VAs into the
+            # link frame the shared table is kept in.
+            clock.begin("ksymtab")
+            self._merge_ksymtab(
+                result, dump, arch, config, syms, kaslr_shift,
+                classes=None,
+            )
+
+            # Ladder B: carve __tracepoints_ptrs into __tracepoint_*
+            # named anchors and gap-fill the shared table the same way.
+            # Cost-gated on the table the ksymtab rung above may have
+            # just enriched; consumes the ksymtab abs64 self-derived
+            # delta when one exists, locates-only otherwise (the
+            # page-table tier supplies a delta later).
+            clock.begin("tracepoints")
+            self._merge_tracepoints(
+                result, dump, arch, config, syms, kaslr_shift
+            )
+
+            # Consult the note the kernel wrote about itself, on this
+            # branch too. Until now `_merge_vmcoreinfo` was called only
+            # from the BTF branch and from WS8, and `VMCoreinfoScanner`
+            # is instantiated nowhere else -- so a donor run left
+            # `result.vmcoreinfo` at None, the emitted profile was
+            # never cross-checked against the kernel's own layout
+            # lines, and `_try_vmcoreinfo_types`' first gate,
+            # `note_declares_task_layout(result.scan_results)`, was
+            # unconditionally False because nothing had ever put a
+            # vmcoreinfo candidate in `scan_results`. That leg was dead
+            # for a structural reason rather than an evidential one.
+            #
+            # All four donor/no-BTF corpus images do carry a real,
+            # acceptable note -- `centos7_dump_mem`,
+            # `centos-7_3.10.0-1160.el7`, `debian-10_4.19.0-27-amd64`
+            # and `ubuntu-18.04_4.15.0-213-generic` -- each with 13
+            # `SYMBOL()`, 24-27 `OFFSET()`, 8 `SIZE()` and 11-12
+            # `NUMBER()` lines, all accepted by `select_vmcoreinfo`
+            # with zero rejections. The harness reported `fired: false`
+            # for them because nothing ever looked, not because no note
+            # exists.
+            #
+            # Cost: one full-dump `OSRELEASE=` sweep, measured at
+            # 13.3-15.2 s cold and ~3 s warm on the 8.6 GB images and
+            # 1.8 s on the 1.07 GB `dump.mem` -- 1-2 % of a warm donor
+            # run, up to 11 % cold. That is the same order as
+            # `isf_validate`, which this leg already pays. Value: the
+            # layout cross-check gains 134 checkable facts across the
+            # four images (measured: 0 contradictions), and the same
+            # sweep yields `SYMBOL()` names the donor leg has no other
+            # way to obtain -- `swapper_pg_dir`, `init_level4_pgt`,
+            # `node_data`, `mem_section`, `vmap_area_list` -- plus
+            # `NUMBER()` values such as CentOS 7's `phys_base`.
+            #
+            # Placed *after* `_merge_ksymtab`, not before it as the BTF
+            # branch does, and that is deliberate: the earlier slot
+            # would hand the carve `_usable_note_image_delta`. A wrong
+            # delta on a leg with no oracle produces correctly-named,
+            # uniformly-wrong symbols and exits 0 -- the failure the
+            # 2026-09-08 work recorded -- so giving the carve a delta
+            # here is a separate, measured change and is not part of
+            # this one.
+            #
+            # Trap: `ubuntu-18.04_4.15.0-213-generic`'s image_id is a
+            # stale label. The dump actually runs 4.15.0-212-generic,
+            # which is what its banner, its `run.kernel_version` and
+            # its note all say. Match a note against the image_id's
+            # release and it is spuriously rejected; match against the
+            # detected release, as `result.kernel_version` does here,
+            # and it is accepted.
+            clock.begin("vmcoreinfo")
+            if no_btf_vmcoreinfo_candidates is None:
+                # Owned here rather than left to `_merge_vmcoreinfo`,
+                # which would otherwise scan for itself. The WS8 leg
+                # below merges the note a second time -- into its own
+                # symbol table, which is a different dict and really
+                # does need filling -- and without a list to hand it,
+                # that merge pays a second whole-dump `OSRELEASE=`
+                # sweep (13.3-15.2 s cold on the 8.5 GB images) and
+                # then overwrites `result.timings["vmcoreinfo"]` with
+                # it, so the duplicate does not even show up in the
+                # run's own record. Splitting the scan out restores the
+                # "once per run" property both docstrings claim.
+                no_btf_vmcoreinfo_candidates = self._scan_vmcoreinfo(
+                    result, dump, arch, config, clock
+                )
+            if no_btf_vmcoreinfo_candidates is not None:
+                # The merge stays exactly where it is -- after
+                # `_merge_ksymtab`, for the reason spelt out above --
+                # and the closure cannot have moved it: nothing before
+                # this line assigns `result.vmcoreinfo`. Skipping it on
+                # a None is what the merge's own early return did.
+                self._merge_vmcoreinfo(
+                    result, dump, arch, config, syms, deadline=clock,
+                    candidates=no_btf_vmcoreinfo_candidates,
+                )
+
+        # Tier 1: exact metadata beats a near match. When the dump
+        # carries a cross-validated vmcoreinfo note with task_struct
+        # offsets, synthesize the profile from the kernel's own layout
+        # before reaching for a donor. Declines cleanly to the donor
+        # path below on any miss.
+        clock.begin("vmcoreinfo_types")
+        if self._try_vmcoreinfo_types(
+            dump, arch, config, result, syms, kaslr_shift
+        ):
+            return True
+
+        # Ladder A / donor-selection input: carve the __bug_table build
+        # fingerprint before reaching for a donor. Runs only here, on the
+        # donor path -- the sweep is not paid when an exact-metadata leg
+        # above already returned. The fingerprint is sharper than the
+        # banner but donor selection cannot consume it yet (donors carry
+        # none), so the carve is held off by
+        # `_BUG_TABLE_FINGERPRINT_HAS_CONSUMER` until one can.
+        if arch is not None:
+            clock.begin("bug_table")
+            self._carve_bug_table(result, dump, arch, config)
+
+        # Publish the slide before the leg that consumes it. The
+        # de-shift measured one and `apply_report` recorded it, but
+        # nothing turned that reading into the run's own conclusion --
+        # so on `debian32-memdump3.raw` a measured 0x4000000 sat in the
+        # report while every consumer downstream had to assume zero.
+        # `donor_data_symbols` is the first consumer that must not.
+        self._publish_kaslr_slide(result)
+
+        # The donor leg is skippable, and the skip is recorded
+        # rather than silent. An operator who switched it off must be
+        # able to see in the `--json` report that no donor was
+        # considered, otherwise "no profile" reads as "the corpus had
+        # nothing" when it really means "nobody looked".
+        #
+        # Deliberately NOT an early return: the structural leg below
+        # is a separate answer to the same question and does not
+        # depend on anything this block sets. Its symbol table comes
+        # from the kallsyms scan further up, through `ks_reports`, and
+        # `no_btf_fallback` does not touch that sink when it is handed
+        # `prescanned_kallsyms`. Skipping the donor removes a consumer
+        # of that scan, never the scan.
+        if config.skip_donor:
+            logger.info(
+                "Donor profile selection skipped (--no-donor); "
+                "falling through to structural recovery"
+            )
+            result.warnings.append(
+                "Donor profile selection skipped (--no-donor): no "
+                "donor was considered for this dump."
+            )
+            # Set rather than left unbound, so the shared `if` below reads the
+            # same variable on both branches and the fall-through stays one
+            # statement instead of a second copy under an ``else``.
+            isf_json = None
+        else:
+            clock.begin("donor_fallback")
+            isf_json = no_btf_fallback(
+                dump, arch, config, result,
+                kallsyms_sink=ks_reports,
+                prescanned_kallsyms=(syms, kaslr_shift),
+                deadline=clock,
+            )
+        if isf_json is not None:
+            # The profile is built. Nothing from here on may be
+            # refused for time: see `_RunClock.seal`.
+            clock.seal()
+            # Stamp before validating, so the dict that gets checked is
+            # byte-for-byte the dict that gets emitted.
+            stamp_selected_donor_provenance(result, isf_json)
+            # Validate borrowed profiles too: they are the ones most
+            # likely to be missing something Vol3 needs. Schema checks
+            # included (R80). This is the pre-BTF leg, one of the
+            # thesis's three, and its schema conformance was previously
+            # asserted rather than measured: neither the pipeline nor
+            # the corpus gate ever ran schema 6.2.0 against a donor.
+            # Measured on all three donor dumps, not just the cheapest:
+            # the `isf_validate` stage costs +1.64 s on debian-10,
+            # +2.37 s on ubuntu-18.04 and +2.71 s on centos-7, against
+            # whole-run totals of 23-35 s. That is 5 % at the low end
+            # and about 10.5 % on centos-7, whose 25.8 s run is the
+            # fallback maximum the paper quotes -- so "single-digit
+            # percent", which an earlier version of this comment
+            # claimed from the debian-10 number alone, is wrong. The
+            # cost is worth it either way: this leg emitted profiles
+            # whose schema conformance nothing had ever checked.
+            # Note `experiments/tier1_results/pub/timing.json` and the
+            # paper's fallback timings predate this stage and need
+            # regenerating before they are quoted again.
+            clock.begin("isf_validate")
+            self._recover_contract_config(result, dump, isf_json, config)
+            self._record_validation(result, isf_json)
+            result.isf_json = isf_json
+            result.success = True
+            return True
+        # The sink goes across as-is, empty or not: an empty one here
+        # means the scan above ran and found nothing, which is a
+        # different fact from "nobody has scanned" and must not be
+        # answered by re-running the most expensive step in the run.
+        # Named the same on both legs for the same reason `kallsyms`
+        # is: `isf_validate` and this one each appear at two call
+        # sites, on branches that cannot both run, so one name still
+        # means one stage in any given run.
+        if ws8_already_tried:
+            return False
+        clock.begin("ws8_structural_recovery")
+        return self._try_ws8_recovery(
+            dump, arch, config, result, kallsyms_sink=ks_reports,
+            deadline=clock,
+            # Already swept, just above. WS8 merges the note again into
+            # its own table; handing the list across is what keeps the
+            # sweep to one per run.
+            vmcoreinfo_candidates=no_btf_vmcoreinfo_candidates,
+        )
+
+    def _rescan_btf_after_parse_failure(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition | None,
+        config: PakunodaConfig,
+        result: PipelineResult,
+        clock: _RunClock,
+        parser: BTFParser,
+        *,
+        tried: Sequence[ScanResult],
+        banner_hints: Sequence[int],
+        narrowed_scan_regions: Sequence[tuple[int, int]],
+    ) -> tuple[list[ScanResult], list[_ParsedBTF]]:
+        """Scan again, exhaustively, for BTF candidates not yet *tried*.
+
+        The first scan stops at the first kernel-sized candidate, and a header
+        copy that survives validation but not parsing can be that candidate --
+        hiding the real vmlinux BTF a few MB further out. Skipped on a banner
+        release older than any that can carry BTF, where no candidate can be real;
+        an unknown release is re-scanned. Returns the new candidates and those
+        of them that parsed.
+        """
+        if _kernel_predates_btf(result.kernel_version):
+            logger.info(
+                "No kernel-sized BTF candidate parsed; kernel %s predates BTF, not re-scanning",
+                result.kernel_version,
+            )
+            return [], []
+        clock.begin("btf_rescan")
+        t0 = time.monotonic()
+        # `exclude_offsets` pre-seeds the scanner's dedup set, so nothing
+        # already tried comes back and no filter is needed here.
+        scanner = BTFScanner(
+            banner_phys_hints=banner_hints,
+            narrowed_scan_regions=narrowed_scan_regions or None,
+            exhaustive=True,
+            exclude_offsets=frozenset(scan.offset for scan in tried),
+        )
+        fresh = scanner.scan(dump, arch, config, clock)
+        result.scan_results.extend(fresh)
+        result.warnings.append(
+            f"No kernel-sized BTF candidate parsed ({len(tried)} tried); exhaustive BTF "
+            f"re-scan found {len(fresh)} new candidate(s)"
+        )
+        parsed = _parse_btf_candidates(parser, fresh, result)
+        result.timings["btf_rescan"] = time.monotonic() - t0
+        return fresh, parsed
 
     # ------------------------------------------------------------------
     # WS8: Structural type recovery (last-resort fallback)

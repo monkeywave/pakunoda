@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import struct
 import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,10 +26,16 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.scanners import btf_scanner as btf_scanner_mod
 from pakunoda.scanners.btf_scanner import BTFScanner, has_kernel_sized_btf
-from tests.fixtures.generate_fixtures import builtin_layout_section, make_btf_blob
+from tests.fixtures.generate_fixtures import (
+    builtin_layout_section,
+    filler_btf_types,
+    make_btf_blob,
+    make_btf_type,
+    struct_btf_lookalike_types,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from pakunoda.arch.base import ScanRegion
 
@@ -54,8 +59,9 @@ def _make_btf_blob(
     # Pad string section to a stable minimum (validator samples up to 4 KB).
     if len(str_section) < 128:
         str_section = str_section + b"\x00" * (128 - len(str_section))
-    # type section is opaque to the scanner (only the parser inspects it).
-    type_section = b"\x00" * type_len
+    # Well-formed anonymous records rather than zeros: the scanner now walks
+    # the type section, and a zero record is kind 0, which it refuses.
+    type_section = filler_btf_types(type_len)
 
     return make_btf_blob(
         type_section,
@@ -712,3 +718,198 @@ class TestModernContainerIsScanned:
         assert "layout_section" not in hits[0].evidence
         assert hits[0].metadata["hdr_len"] == BTF_HDR_MIN_SIZE
         assert hits[0].metadata["total_size"] == len(blob)
+
+
+def _struct_btf_lookalike_blob(
+    type_len: int, fingerprints: tuple[bytes, ...] = ()
+) -> bytes:
+    """A header copy from a live `struct btf`, followed by that struct's fields.
+
+    Its sections tile, its string section opens with NUL and is mostly zeros,
+    so it passes every probe before the type walk -- which is exactly how the
+    measured 7.0.12 false positive got through.
+    """
+    strings = b"\x00" + b"\x00".join(fingerprints) + b"\x00" * 4096
+    return make_btf_blob(struct_btf_lookalike_types(type_len), strings)
+
+
+class TestTypeSectionWalk:
+    """Stage 5: a candidate whose type section is not type records is refused."""
+
+    _OFFSET = 0x1000
+
+    def test_struct_btf_lookalike_is_rejected_at_the_walk(
+        self,
+        kernel_fingerprints: tuple[bytes, ...],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        blob = _struct_btf_lookalike_blob(4096, kernel_fingerprints)
+
+        with caplog.at_level("DEBUG", logger=btf_scanner_mod.__name__):
+            results = _scan_planted(blob, self._OFFSET)
+
+        assert results == []
+        assert any(
+            f"BTF at {self._OFFSET:#x}: rejected, type_id 1 at type-section "
+            "offset 0x0: kind 0" in record.getMessage()
+            and record.levelname == "DEBUG"
+            for record in caplog.records
+        ), caplog.messages
+
+    def test_a_kernel_sized_rejection_is_logged_at_info(
+        self,
+        kernel_fingerprints: tuple[bytes, ...],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The decoy that once ended the search is worth an operator's attention."""
+        blob = _struct_btf_lookalike_blob(KERNEL_BTF_MIN_TOTAL_SIZE, kernel_fingerprints)
+
+        with caplog.at_level("INFO", logger=btf_scanner_mod.__name__):
+            results = _scan_planted(blob, self._OFFSET)
+
+        assert results == []
+        assert any(
+            record.levelname == "INFO"
+            and f"BTF at {self._OFFSET:#x}: rejected" in record.getMessage()
+            for record in caplog.records
+        ), caplog.messages
+
+    def test_kind_127_without_layout_is_rejected(
+        self, kernel_fingerprints: tuple[bytes, ...]
+    ) -> None:
+        types = filler_btf_types(4096) + make_btf_type(0, 127, 0, 0)
+        strings = b"\x00" + b"\x00".join(kernel_fingerprints) + b"\x00"
+        assert _scan_planted(make_btf_blob(types, strings), self._OFFSET) == []
+
+    def test_trailing_slack_is_rejected(
+        self, kernel_fingerprints: tuple[bytes, ...]
+    ) -> None:
+        types = filler_btf_types(4096) + b"\x00" * 4
+        strings = b"\x00" + b"\x00".join(kernel_fingerprints) + b"\x00"
+        assert _scan_planted(make_btf_blob(types, strings), self._OFFSET) == []
+
+    def test_a_layout_section_contradicting_the_builtin_table_is_rejected(
+        self, kernel_fingerprints: tuple[bytes, ...]
+    ) -> None:
+        layout = bytearray(builtin_layout_section())
+        layout[4 * 4 + 1] = 16  # STRUCT members claimed 16 bytes apart
+        strings = b"\x00" + b"\x00".join(kernel_fingerprints) + b"\x00" * 128
+        blob = make_btf_blob(filler_btf_types(4096), strings, layout_data=bytes(layout))
+        assert _scan_planted(blob, self._OFFSET) == []
+
+    @pytest.mark.parametrize("layout", [False, True], ids=["classic", "modern"])
+    def test_well_formed_blobs_still_pass(
+        self, kernel_fingerprints: tuple[bytes, ...], layout: bool
+    ) -> None:
+        blob = _make_btf_blob(4096, kernel_fingerprints, layout=layout)
+        assert [r.offset for r in _scan_planted(blob, self._OFFSET)] == [self._OFFSET]
+
+    def test_lookalike_near_the_banner_does_not_hide_the_real_btf(
+        self, kernel_fingerprints: tuple[bytes, ...]
+    ) -> None:
+        """The 7.0.12 regression, at the real radii and sizes.
+
+        A kernel-sized look-alike inside the 4 MB banner radius used to satisfy
+        `has_kernel_sized_btf`, stop the widening, and leave the real vmlinux
+        BTF 8 MB away unscanned.
+        """
+        banner = b"Linux version 7.0.12-test (gcc) #1 SMP\n\x00"
+        banner_offset = 0x10_0000
+        fake_offset = banner_offset + 0x10_0000
+        real_offset = banner_offset + 8 * 1024 * 1024
+        fake = _struct_btf_lookalike_blob(KERNEL_BTF_MIN_TOTAL_SIZE)
+        real = _kernel_sized_blob(kernel_fingerprints)
+        assert fake_offset + len(fake) < banner_offset + btf_scanner_mod._BANNER_RADII[0]
+
+        buf = bytearray(real_offset + len(real) + 4096)
+        buf[banner_offset : banner_offset + len(banner)] = banner
+        buf[fake_offset : fake_offset + len(fake)] = fake
+        buf[real_offset : real_offset + len(real)] = real
+
+        path = _write_dump(bytes(buf))
+        try:
+            with MemoryDump(path) as dump:
+                scanner = BTFScanner(banner_phys_hints=[banner_offset])
+                results = scanner.scan(dump, None, PakunodaConfig())
+        finally:
+            path.unlink()
+
+        offsets = [r.offset for r in results]
+        assert real_offset in offsets, [hex(o) for o in offsets]
+        assert fake_offset not in offsets
+
+
+class TestRescanOptions:
+    """`exhaustive` and `exclude_offsets` serve the pipeline's re-scan.
+
+    Two kernel-sized blobs: one inside the only banner radius, which normally
+    ends the search, and one outside it that only a search past that stop
+    reaches.
+    """
+
+    _NEAR = 0x4000
+    _FAR = 0x40_0000
+
+    @pytest.fixture
+    def planted(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        kernel_fingerprints: tuple[bytes, ...],
+    ) -> Iterator[MemoryDump]:
+        monkeypatch.setattr(btf_scanner_mod, "_BANNER_RADII", [1024 * 1024])
+        blob = _kernel_sized_blob(kernel_fingerprints)
+        buf = bytearray(self._FAR + len(blob) + 4096)
+        buf[self._NEAR : self._NEAR + len(blob)] = blob
+        buf[self._FAR : self._FAR + len(blob)] = blob
+        path = _write_dump(bytes(buf))
+        try:
+            with MemoryDump(path) as dump:
+                yield dump
+        finally:
+            path.unlink()
+
+    @staticmethod
+    def _offsets(dump: MemoryDump, **options: Any) -> list[int]:
+        scanner = BTFScanner(banner_phys_hints=[0], **options)
+        return sorted(r.offset for r in scanner.scan(dump, None, PakunodaConfig()))
+
+    def test_default_stops_at_the_first_kernel_sized_candidate(
+        self, planted: MemoryDump
+    ) -> None:
+        assert self._offsets(planted) == [self._NEAR]
+
+    def test_exhaustive_finds_the_candidate_beyond_the_early_stop(
+        self, planted: MemoryDump
+    ) -> None:
+        assert self._offsets(planted, exhaustive=True) == [self._NEAR, self._FAR]
+
+    def test_exclude_offsets_hides_a_candidate(self, planted: MemoryDump) -> None:
+        offsets = self._offsets(
+            planted, exhaustive=True, exclude_offsets=frozenset({self._NEAR})
+        )
+        assert offsets == [self._FAR]
+
+    def test_exclusion_alone_lets_the_search_widen(self, planted: MemoryDump) -> None:
+        """An excluded hit is not a hit, so it cannot end the search either."""
+        offsets = self._offsets(planted, exclude_offsets=frozenset({self._NEAR}))
+        assert offsets == [self._FAR]
+
+    def test_an_unreadable_kernel_sized_candidate_does_not_end_the_search(
+        self, planted: MemoryDump, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No data means nothing can parse it, so it must not stop the widening."""
+        real_read = planted.read
+
+        def read(offset: int, size: int) -> bytes:
+            if offset == self._NEAR and size >= KERNEL_BTF_MIN_TOTAL_SIZE:
+                raise OSError("unreadable page")
+            return real_read(offset, size)
+
+        monkeypatch.setattr(planted, "read", read)
+        scanner = BTFScanner(banner_phys_hints=[0])
+        results = scanner.scan(planted, None, PakunodaConfig())
+
+        by_offset = {r.offset: r for r in results}
+        assert sorted(by_offset) == [self._NEAR, self._FAR]
+        assert by_offset[self._NEAR].data is None
+        assert by_offset[self._FAR].data is not None

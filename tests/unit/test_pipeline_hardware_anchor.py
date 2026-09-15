@@ -376,6 +376,11 @@ class TestHappyPathDoesNotCarve:
             stack.enter_context(
                 patch("pakunoda.pipeline.BTFParser")
             ).return_value.parse.side_effect = ParseError("synthetic")
+            # A failed parse now falls through to the no-BTF legs, which may
+            # carve; this test is about the BTF branch, so stop it there.
+            stack.enter_context(
+                patch.object(Pipeline, "_run_no_btf_legs", return_value=False)
+            )
             stack.enter_context(
                 patch("pakunoda.pipeline.carve_hardware_anchors", carve)
             )

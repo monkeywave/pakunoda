@@ -25,8 +25,10 @@ from pakunoda.core.constants import (
 )
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
-from pakunoda.errors import OutOfBoundsError
-from pakunoda.parsers.btf.header import decode_btf_sections
+from pakunoda.errors import CorruptedDataError, OutOfBoundsError, TruncatedDataError
+from pakunoda.parsers.btf.header import BTFSections, decode_btf_sections
+from pakunoda.parsers.btf.layout import layout_table_for
+from pakunoda.parsers.btf.shape import find_type_section_defect
 from pakunoda.scanners.base import (
     Scanner,
     has_min_metadata_value,
@@ -77,6 +79,45 @@ def has_kernel_sized_btf(results: list[ScanResult]) -> bool:
     return has_min_metadata_value(results, "total_size", KERNEL_BTF_MIN_TOTAL_SIZE)
 
 
+def type_walk_rejection(
+    blob: bytes, sections: BTFSections, endian: str
+) -> str | None:
+    """Why *blob*'s type section is not a run of type records, or None.
+
+    A header copy inside a live `struct btf` tiles and passes every cheap
+    probe, and a kernel-sized one used to end the banner-radius search before
+    the real vmlinux BTF was reached. Walking the records is what tells them
+    apart; see `pakunoda.parsers.btf.shape`.
+    """
+    try:
+        layouts = layout_table_for(blob, sections, endian)
+    except (CorruptedDataError, TruncatedDataError) as exc:
+        return f"layout section unusable: {exc}"
+    type_start = sections.hdr_len + sections.type_off
+    type_end = type_start + sections.type_len
+    if type_end > len(blob):
+        return "type section extends beyond the blob"
+    types = memoryview(blob)[type_start:type_end]
+    defect = find_type_section_defect(types, layouts, endian)
+    if defect is None:
+        return None
+    return (
+        f"type_id {defect.type_id} at type-section offset {defect.offset:#x}: "
+        f"{defect.reason}"
+    )
+
+
+def _log_type_walk_rejection(offset: int, total_size: int, rejection: str) -> None:
+    """Log a type-walk rejection: INFO for a kernel-sized blob, DEBUG otherwise.
+
+    A kernel-sized header that fails the walk is the decoy that once ended the
+    search early, so an operator reading INFO should see it; the small blobs a
+    two-byte magic sweep turns up by the dozen stay out of the way.
+    """
+    level = logging.INFO if total_size >= KERNEL_BTF_MIN_TOTAL_SIZE else logging.DEBUG
+    logger.log(level, "BTF at %#x: rejected, %s", offset, rejection)
+
+
 class BTFScanner(Scanner):
     """Locate BTF blobs in memory dumps via magic + validation.
 
@@ -85,15 +126,29 @@ class BTFScanner(Scanner):
     2. Header validation: version, flags, sizes, section consistency
     3. String section probe: null-start, printable ASCII
     4. Kernel fingerprint: known type names in string section
+    5. Type walk: the type section tiles as sizeable, non-zero-kind records
     """
 
     def __init__(
         self,
         banner_phys_hints: Sequence[int] | None = None,
         narrowed_scan_regions: Sequence[tuple[int, int]] | None = None,
+        *,
+        exhaustive: bool = False,
+        exclude_offsets: frozenset[int] = frozenset(),
     ) -> None:
+        """*exhaustive* and *exclude_offsets* serve the pipeline's re-scan.
+
+        A kernel-sized candidate normally ends the search, which is right
+        until that candidate fails to parse: then the stop has hidden every
+        candidate behind it. *exhaustive* runs every stage regardless, and
+        *exclude_offsets* pre-seeds the dedup set so candidates already tried
+        are neither re-validated nor returned. The defaults change nothing.
+        """
         self._banner_hints = banner_phys_hints or []
         self._narrowed_regions = narrowed_scan_regions or []
+        self._exhaustive = exhaustive
+        self._exclude_offsets = exclude_offsets
 
     @property
     def name(self) -> str:
@@ -203,7 +258,7 @@ class BTFScanner(Scanner):
                 dump.format.name,
             )
         results: list[ScanResult] = []
-        seen: set[int] = set()
+        seen: set[int] = set(self._exclude_offsets)
 
         # Stage 0: Search research-narrowed regions first (Mode A)
         if self._narrowed_regions:
@@ -232,7 +287,7 @@ class BTFScanner(Scanner):
             # through costs nothing extra -- results and seen are already
             # threaded into the stages below, so what was found here is kept,
             # not re-validated.
-            if has_kernel_sized_btf(results):
+            if self._may_stop_at(results):
                 logger.info(
                     "Found kernel-sized BTF among %d candidates in "
                     "research-narrowed regions",
@@ -264,12 +319,12 @@ class BTFScanner(Scanner):
                 # program BTFs (eBPF progs) passing validation must not be
                 # treated as a hit — on ARM64 the banner can be >128 MB from
                 # the real vmlinux BTF, so we need the wider radii / full scan.
-                if has_kernel_sized_btf(results):
+                if self._may_stop_at(results):
                     break
 
         # Full-dump scan when the banner-radius search did not find a
         # kernel-sized BTF (the real vmlinux BTF is outside every radius).
-        if not has_kernel_sized_btf(results):
+        if not self._may_stop_at(results):
             # The cap belongs on validated candidates, not on raw magic matches.
             #
             # `scan_pattern` returns the moment it has `max_results` hits, in
@@ -304,6 +359,17 @@ class BTFScanner(Scanner):
         # Sort by confidence (highest first)
         results.sort(key=lambda r: r.confidence, reverse=True)
         return results
+
+    def _may_stop_at(self, results: list[ScanResult]) -> bool:
+        """Whether *results* end the search: a kernel-sized hit, unless exhaustive.
+
+        Only a candidate whose blob was read counts. An unreadable kernel-sized
+        header carries no data, so nothing downstream can parse it, and letting
+        it end the search would hide every readable candidate behind it.
+        """
+        if self._exhaustive:
+            return False
+        return has_kernel_sized_btf([r for r in results if r.data is not None])
 
     def _collect_candidates(
         self,
@@ -547,6 +613,15 @@ class BTFScanner(Scanner):
             btf_blob = dump.read(offset, total_size)
         except Exception:
             btf_blob = None
+
+        # Stage 5: the type section must tile as type records. Done on the
+        # blob just read rather than a second read; an unreadable blob keeps
+        # the historical behaviour (reported, with no data).
+        if btf_blob is not None:
+            rejection = type_walk_rejection(btf_blob, sections, endian)
+            if rejection is not None:
+                _log_type_walk_rejection(offset, total_size, rejection)
+                return None
 
         metadata: dict[str, object] = {
             "hdr_len": hdr_len,

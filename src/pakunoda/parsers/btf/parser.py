@@ -27,7 +27,13 @@ from pakunoda.parsers.btf.kinds import (
     QUALIFIER_KINDS,
     BTFKind,
 )
-from pakunoda.parsers.btf.layout import BTFLayoutTable
+from pakunoda.parsers.btf.layout import BTFLayoutTable, layout_table_for
+from pakunoda.parsers.btf.shape import (
+    BTF_INFO_KIND_MASK,
+    BTF_INFO_KIND_SHIFT,
+    BTF_INFO_VLEN_MASK,
+    BTF_TYPE_RECORD_SIZE,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -308,22 +314,12 @@ class BTFParser:
         lets this parser skip a kind it has never heard of by exactly the
         right number of bytes.  See :mod:`pakunoda.parsers.btf.layout`.
         """
-        if not sections.has_layout:
-            return BTFLayoutTable.builtin()
-
-        hdr_len, layout_off = sections.hdr_len, sections.layout_off
-        layout_len = sections.layout_len
-        layout_start = hdr_len + layout_off
-        if layout_start + layout_len > len(data):
-            raise TruncatedDataError("Layout section extends beyond BTF blob")
-
-        layouts = BTFLayoutTable.from_section(
-            data[layout_start : layout_start + layout_len], self._endian
-        )
-        layouts.validate_against_builtin()
-        logger.debug(
-            "BTF carries a kind-layout section: %d entries", len(layouts.entries)
-        )
+        layouts = layout_table_for(data, sections, self._endian)
+        if layouts.from_blob:
+            logger.debug(
+                "BTF carries a kind-layout section: %d entries",
+                len(layouts.entries),
+            )
         return layouts
 
     # The named-type gate applies only to tables at least this large; a
@@ -364,19 +360,19 @@ class BTFParser:
         payload_width = len(payloads)
         header_fmt = f"{self._endian}III"
 
-        while pos + 12 <= section_len:
+        while pos + BTF_TYPE_RECORD_SIZE <= section_len:
             name_off, info, size_or_type = struct.unpack_from(
                 header_fmt, type_section, pos
             )
-            pos += 12
+            pos += BTF_TYPE_RECORD_SIZE
 
             # Linux 7.2 (f7a6b9eaff3e) widened these to bits 0-23 and 24-30.
             # Both widenings are backward compatible: every blob ever emitted
             # has zeros in bits 16-23 and a kind of 19 or less, so there is
             # nothing to detect and no older format to special-case.  kflag
             # is untouched -- kind occupies bits 24-30, kflag is bit 31.
-            vlen = info & 0xFFFFFF
-            kind_val = (info >> 24) & 0x7F
+            vlen = info & BTF_INFO_VLEN_MASK
+            kind_val = (info >> BTF_INFO_KIND_SHIFT) & BTF_INFO_KIND_MASK
             kflag = (info >> 31) & 1
 
             # A valid blob never names a type past the end of its own string

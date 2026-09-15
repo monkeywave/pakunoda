@@ -252,6 +252,48 @@ def make_btf_type(
     return abi.pack("III", name_off, info, size_or_type)
 
 
+def filler_btf_types(type_len: int, *, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
+    """Exactly *type_len* bytes of well-formed, anonymous type records.
+
+    For a test that needs a type section of a given size and does not care
+    what is in it. Zeros used to serve, but a zero record is kind 0, which
+    `BTFScanner` now refuses as structurally impossible -- so the filler is
+    16-byte INTs, topped up with up to three 12-byte PTRs to hit any multiple
+    of 4 the pair can express (every one from 24 up, plus 12 and 16).
+    """
+    ptr_count = {0: 0, 4: 3, 8: 2, 12: 1}.get(type_len % 16)
+    int_bytes = type_len - 12 * (ptr_count or 0)
+    if ptr_count is None or int_bytes < 0:
+        raise ValueError(f"no run of INT/PTR records is exactly {type_len} bytes")
+    int_record = make_btf_type(0, 1, 0, 4, abi=abi) + abi.pack("I", 32)
+    ptr_record = make_btf_type(0, 2, 0, 1, abi=abi)
+    return int_record * (int_bytes // 16) + ptr_record * ptr_count
+
+
+#: The fields that follow the header copy inside a live `struct btf`, as
+#: measured on a kernel 7.0.12 image (the cfg80211 module's BTF): nr_types,
+#: named_start_id, types_size, data_size, then two small counters.
+STRUCT_BTF_LOOKALIKE_FIELDS: tuple[int, ...] = (5405, 0x29D59, 5481, 327805, 1, 44)
+
+#: The kernel pointer that follows a run of zeros in that same object.
+STRUCT_BTF_LOOKALIKE_POINTER = 0xFFFF8B91C130BA00
+
+
+def struct_btf_lookalike_types(
+    type_len: int, *, abi: SyntheticAbi = DEFAULT_ABI
+) -> bytes:
+    """*type_len* bytes of in-memory `struct btf` fields posing as a type section.
+
+    What a BTF header copy found inside a kernel `struct btf` is followed by:
+    counts, zeros, and a kernel pointer -- no type records at all. Read as
+    records, the first decodes as kind 0.
+    """
+    fields = b"".join(abi.pack("I", value) for value in STRUCT_BTF_LOOKALIKE_FIELDS)
+    pointer = abi.pack("Q", STRUCT_BTF_LOOKALIKE_POINTER)
+    zeros = b"\x00" * (type_len - len(fields) - len(pointer))
+    return fields + zeros + pointer
+
+
 def builtin_layout_section(
     abi: SyntheticAbi = DEFAULT_ABI, *, extra: Sequence[tuple[int, int]] = ()
 ) -> bytes:

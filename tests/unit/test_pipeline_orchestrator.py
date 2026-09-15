@@ -1284,7 +1284,7 @@ class TestExecuteWiring:
         MockBTFParser: MagicMock,
         MockNoBtfFallback: MagicMock,
     ) -> None:
-        """When all BTF candidates fail parsing and research is off, pipeline errors."""
+        """When all BTF candidates fail parsing and every no-BTF leg fails, pipeline errors."""
         mock_dump = _mock_dump_context()
         MockDump.return_value = mock_dump
 
@@ -1297,9 +1297,10 @@ class TestExecuteWiring:
 
         # Both fail
         MockBTFParser.return_value.parse.side_effect = ParseError("bad data")
-        # Needed because no_btf_fallback is not called (BTF candidates exist but fail)
-        # The pipeline flow: BTF found -> parse fails -> check research -> ws8 -> error
-        # no_btf_fallback is only called when btf_results is empty
+        # The pipeline flow: BTF found -> parse fails -> re-scan -> check
+        # research -> ws8 -> no-BTF legs (donor fallback included) -> error.
+        # The donor finds nothing, so the parse-failure error is what remains.
+        MockNoBtfFallback.return_value = None
 
         pipeline = Pipeline()
         result = pipeline.run(
@@ -1309,6 +1310,7 @@ class TestExecuteWiring:
         )
 
         assert not result.success
+        MockNoBtfFallback.assert_called_once()
         assert any("failed to parse" in e.lower() or "recovery failed" in e.lower() for e in result.errors)
 
     @patch("pakunoda.pipeline.validate_isf")
@@ -3026,6 +3028,9 @@ class TestWs8KallsymsWiring:
         with (
             patch("pakunoda.pipeline.extract_and_deshift_kallsyms") as scan,
             patch.object(Pipeline, "_ws8_structural_recovery") as ws8,
+            # The branch then falls through to the no-BTF legs, which skip
+            # their own WS8 call; keep their donor attempt off the disk.
+            patch("pakunoda.pipeline.no_btf_fallback", return_value=None),
         ):
             ws8.side_effect = lambda *a, **kw: seen.append(kw.get("kallsyms_sink"))
             Pipeline().run(

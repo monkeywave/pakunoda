@@ -32,19 +32,24 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from pakunoda.errors import CorruptedDataError
+from pakunoda.errors import CorruptedDataError, TruncatedDataError
 from pakunoda.parsers.btf.kinds import (
     TRAILING_FIXED,
     TRAILING_PER_VLEN,
     BTFKind,
 )
 
+if TYPE_CHECKING:
+    from pakunoda.parsers.btf.header import BTFSections
+
 __all__ = [
     "BTFKindLayout",
     "BTFLayoutTable",
     "BUILTIN_KIND_LAYOUTS",
     "LAYOUT_ENTRY_SIZE",
+    "layout_table_for",
 ]
 
 #: ``sizeof(struct btf_layout)``.
@@ -195,3 +200,26 @@ class BTFLayoutTable:
                     f"or this kind was added to BTFKind without its rows in "
                     f"kinds.TRAILING_FIXED / TRAILING_PER_VLEN"
                 )
+
+
+def layout_table_for(
+    blob: bytes, sections: BTFSections, endian: str
+) -> BTFLayoutTable:
+    """The layout table a whole blob's type walk must use.
+
+    Built-in when the header declares no layout section; otherwise decoded
+    from the blob and checked against the built-in table.  Shared by the
+    parser and the scanner so both size a candidate's types by one rule.
+    Raises `TruncatedDataError` or `CorruptedDataError` rather than guessing.
+    """
+    if not sections.has_layout:
+        return BTFLayoutTable.builtin()
+
+    layout_start = sections.hdr_len + sections.layout_off
+    layout_end = layout_start + sections.layout_len
+    if layout_end > len(blob):
+        raise TruncatedDataError("Layout section extends beyond BTF blob")
+
+    layouts = BTFLayoutTable.from_section(blob[layout_start:layout_end], endian)
+    layouts.validate_against_builtin()
+    return layouts

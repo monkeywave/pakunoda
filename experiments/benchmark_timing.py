@@ -76,6 +76,8 @@ STAGE_ORDER = (
     "bug_table",
     "no_btf_init_task", "no_btf_profile_select",
     "btf_parse",
+    # Only when no kernel-sized candidate parsed; includes parsing the new ones.
+    "btf_rescan",
     "research_mode_c",
     "kallsyms",
     "vmcoreinfo",
