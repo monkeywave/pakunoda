@@ -1087,12 +1087,15 @@ _PERCPU_OFFSET = 0x1AD00
 
 
 def _step_5_9(
-    symbols: dict[str, int], classes: dict[str, AddressClass]
+    symbols: dict[str, int],
+    classes: dict[str, AddressClass],
+    percpu_span: int | None = None,
 ) -> tuple[dict[str, int], PipelineResult]:
     """Run Step 5.9 over *symbols* and return what survived, plus the report."""
     result = PipelineResult(kernel_version="6.1.0")
     kept = Pipeline._check_and_omit_layout_anomalies(
         result, _RangelessDump(), _ARCH, symbols, classes=classes,
+        percpu_span=percpu_span,
     )
     return kept, result
 
@@ -1155,6 +1158,21 @@ class TestPercpuSurvivesStep59:
 
         assert "current_task" in kept
         assert "bogus_percpu" not in kept
+
+    def test_the_page_aligned_section_end_survives_a_btf_span(self) -> None:
+        """A DATASEC size short of the padded `__per_cpu_end` must not drop it.
+
+        Measured on RHEL 9 5.14: DATASEC size `0x36100`, `__per_cpu_end`
+        `0x37000` after the linker's page padding.
+        """
+        kept, result = _step_5_9(
+            {"__per_cpu_end": 0x3_7000},
+            {"__per_cpu_end": AddressClass.PERCPU_OFFSET},
+            percpu_span=0x3_6100,
+        )
+
+        assert kept == {"__per_cpu_end": 0x3_7000}
+        assert not result.warnings
 
 
 class TestPercpuExports:

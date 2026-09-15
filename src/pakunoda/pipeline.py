@@ -97,7 +97,7 @@ from pakunoda.core.symbol_invariants import (
     omit_anomalous_symbols,
 )
 from pakunoda.core.symbol_merge import adopt_gap_symbols
-from pakunoda.core.translate import published_image_delta
+from pakunoda.core.translate import image_displaced_phys, published_image_delta
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.version_utils import (
     VERSION_UNAVAILABLE,
@@ -381,6 +381,12 @@ class PipelineResult:
     architecture: ArchDefinition | None = None
     kernel_version: str | None = None
     banner_bytes: bytes | None = None
+    #: Physical offset of the scan hit ``banner_bytes`` was taken from. Kept
+    #: because a stale page-cache copy can be byte-identical to the kernel's
+    #: ``.rodata`` banner, so the bytes alone cannot say which copy was chosen
+    #: (measured: ``arch_newest_x86_64__avml.lime``). None when no banner was
+    #: selected by the pipeline; readers then fall back to byte matching.
+    banner_phys: int | None = None
     research_results: list[ResearchResult] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -1875,6 +1881,55 @@ def _usable_note_image_delta(
     return image_delta
 
 
+def _symbol_banner_phys_candidates(
+    result: PipelineResult,
+    kallsyms_results: Sequence[ScanResult],
+    symbols: Mapping[str, int],
+    arch: ArchDefinition | None,
+    kaslr_shift: int,
+) -> set[int]:
+    """Every physical offset the symbol table's ``linux_banner`` translates to.
+
+    Two independent translations, both already used elsewhere in this module:
+    the displacement device (`image_displaced_phys`) anchored on each kallsyms
+    table the scan located *and* the table names -- slide-free, since both
+    halves of every pair come from the same decode -- and the vmcoreinfo
+    note's image delta, gated by `_usable_note_image_delta` and applied to the
+    re-shifted runtime VA. A set because anchors need not agree (measured: a
+    ``kallsyms_offsets`` anchor 0x4800 off the others); the caller decides
+    which offsets actually hold a banner. Empty when ``linux_banner`` is
+    absent or zero.
+    """
+    banner_va = symbols.get("linux_banner")
+    if not banner_va:
+        return set()
+    table_phys = kallsyms_results[0].metadata.get(ANCHOR_PHYS_KEY) if kallsyms_results else None
+    pairs = table_phys.items() if isinstance(table_phys, dict) else ()
+    found = {
+        image_displaced_phys(phys, symbols[name], banner_va)
+        for name, phys in pairs
+        if isinstance(phys, int) and symbols.get(name)
+    }
+    if arch is not None:
+        delta = _usable_note_image_delta(result, arch, kaslr_shift)
+        if delta is not None:
+            found.add(arch.reshift_va(banner_va, kaslr_shift) - delta)
+    return {phys for phys in found if phys is not None and phys >= 0}
+
+
+def _adopt_banner(
+    result: PipelineResult, previous: ScanResult, chosen: ScanResult, reason: str
+) -> None:
+    """A10: make *chosen* the selected banner and record why it replaced *previous*."""
+    result.banner_bytes = chosen.data
+    result.banner_phys = chosen.offset
+    result.kernel_version = str(chosen.metadata.get("kernel_version", ""))
+    result.warnings.append(
+        f"A10: banner re-selected from {previous.offset:#x} "
+        f"to {chosen.offset:#x} ({reason})"
+    )
+
+
 def _hardware_anchor_text_base(
     result: PipelineResult, kaslr_shift: int
 ) -> int | None:
@@ -3281,7 +3336,8 @@ class Pipeline:
             # anchors. If a closer candidate exists, switch to it.
             clock.begin("banner_revalidate")
             self._revalidate_banner_proximity(
-                result, btf_results, kallsyms_results
+                result, btf_results, kallsyms_results,
+                symbols=symbols, arch=arch, kaslr_shift=kaslr_shift,
             )
 
             # Step 5.6: Run research algorithms if enabled
@@ -4006,6 +4062,7 @@ class Pipeline:
             best_banner = banner_results[0]
             banner_text = best_banner.metadata.get("banner_text", "")
             result.banner_bytes = best_banner.data
+            result.banner_phys = best_banner.offset
             result.kernel_version = str(
                 best_banner.metadata.get("kernel_version", "")
             )
@@ -5368,8 +5425,24 @@ class Pipeline:
         result: PipelineResult,
         btf_results: list[ScanResult],
         kallsyms_results: list[ScanResult],
+        *,
+        symbols: Mapping[str, int] | None = None,
+        arch: ArchDefinition | None = None,
+        kaslr_shift: int = 0,
     ) -> None:
         """A10: reject the selected banner if it is isolated from anchors.
+
+        **A symbol table that names ``linux_banner`` settles the question
+        first.** When that VA translates to the physical offset of a banner
+        candidate, that candidate is the kernel's own ``.rodata`` copy and is
+        selected outright; proximity is not asked. Proximity is a heuristic
+        and loses to page-cached copies that happen to sit beside a *second*
+        BTF blob -- measured on ``arch_newest_x86_64__avml.lime``, where it
+        chose a 159-byte stale copy 0.6 MB from a BTF duplicate over the real
+        banner at the translated address. When the table has no
+        ``linux_banner``, no translation is available, or the translated
+        offset holds no banner candidate, the proximity rule below runs
+        unchanged.
 
         After BTF and kallsyms scans complete, their physical addresses
         serve as ground-truth .rodata anchors. If the highest-confidence
@@ -5390,6 +5463,12 @@ class Pipeline:
         ]
         if len(banner_candidates) < 2:
             return  # nothing to revalidate
+
+        translated = _symbol_banner_phys_candidates(
+            result, kallsyms_results, symbols or {}, arch, kaslr_shift
+        )
+        if self._select_translated_banner(result, banner_candidates, translated):
+            return
 
         anchors = [sr.offset for sr in btf_results] + [
             sr.offset for sr in kallsyms_results
@@ -5422,14 +5501,50 @@ class Pipeline:
             current_best.offset,
             current_dist / (1024 * 1024),
         )
-        result.banner_bytes = closest.data
-        result.kernel_version = str(
-            closest.metadata.get("kernel_version", "")
+        _adopt_banner(
+            result, current_best, closest, "closer to .rodata anchors"
         )
-        result.warnings.append(
-            f"A10: banner re-selected from {current_best.offset:#x} "
-            f"to {closest.offset:#x} (closer to .rodata anchors)"
+
+    @staticmethod
+    def _select_translated_banner(
+        result: PipelineResult,
+        banner_candidates: list[ScanResult],
+        translated_phys: set[int],
+    ) -> bool:
+        """Select the banner candidate at a symbol-translated offset; True if one.
+
+        Only an unambiguous match is authoritative: no candidate at any
+        translated offset, or candidates at two different ones, both return
+        False so the caller falls back to proximity. A scan hit at the exact
+        offset is what "a banner-shaped string is there" means, because the
+        banner scanner already validated every candidate it reported.
+        """
+        matches = [sr for sr in banner_candidates if sr.offset in translated_phys]
+        matched_offsets = {sr.offset for sr in matches}
+        if len(matched_offsets) != 1:
+            if translated_phys:
+                logger.info(
+                    "A10: linux_banner translates to phys %s, where %d banner "
+                    "candidates sit; falling back to proximity",
+                    ", ".join(f"{p:#x}" for p in sorted(translated_phys)),
+                    len(matched_offsets),
+                )
+            return False
+        chosen, previous = matches[0], banner_candidates[0]
+        logger.info(
+            "A10: selecting banner at phys %#x, the translated address of the "
+            "symbol table's linux_banner (previous best %#x)",
+            chosen.offset, previous.offset,
         )
+        if result.banner_bytes != chosen.data:
+            _adopt_banner(
+                result, previous, chosen, "translated address of linux_banner"
+            )
+        else:
+            # Same bytes, possibly a different copy: only the offset moves,
+            # and it is the offset every `_banner_phys` consumer anchors on.
+            result.banner_phys = chosen.offset
+        return True
 
     @staticmethod
     def _check_and_omit_layout_anomalies(

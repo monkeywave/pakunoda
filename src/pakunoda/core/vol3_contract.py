@@ -292,6 +292,44 @@ def scope_applies(
     return not arch_scope or arch is None or arch in arch_scope
 
 
+def expected_absence(expected_from: Release | None, release: Release | None) -> bool:
+    """Whether an *absent* optional item is one this kernel is not expected to have.
+
+    Deliberately not a scope. `scope_applies` answers "was this kernel ever
+    asked?", and a ``since=`` claims the answer is no -- a claim vendor trees
+    falsify by backporting (Pixel 7's 6.1 GKI carries 6.2's
+    ``kallsyms_seqs_of_names``). This answers something weaker, and only after
+    presence has already been judged: an optional item that *is* absent from a
+    kernel older than the release mainline introduced it in is the expected
+    shape of that kernel, not a gap in the profile.
+
+    False whenever either side is unknown, including `VERSION_UNAVAILABLE`.
+    That is the fail-*closed* direction, and it is the only safe one for a
+    marker that can only ever make a verdict kinder: an unreadable banner must
+    leave the item reported exactly as it was before the marker existed.
+    """
+    if expected_from is None or release is None or release == VERSION_UNAVAILABLE:
+        return False
+    return release < expected_from
+
+
+def _reject_unguarded_expectation(
+    name: str, optional: bool, expected_from: Release | None
+) -> None:
+    """Refuse an expected-absence marker on an item a plugin cannot run without.
+
+    The marker excuses an absence. On a required item that would turn a
+    plugin that does not start into one reported READY, so the only items
+    allowed to carry it are those a plugin already guards.
+    """
+    if expected_from is not None and not optional:
+        raise ValueError(
+            f"{name}: expected_from excuses an absence and may only mark an "
+            f"optional requirement -- a required one is not guarded by the "
+            f"plugin, so its absence is never merely expected"
+        )
+
+
 # --------------------------------------------------------------------------
 # Descriptor forms: how an answer is spelled
 # --------------------------------------------------------------------------
@@ -391,6 +429,12 @@ class SymbolRequirement:
     arch_scope: frozenset[str] = ANY_ARCH
     optional: bool = False
     notes: str = ""
+    #: Mainline release that introduced this symbol; see `expected_absence`.
+    expected_from: Release | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse an expected-absence marker on a symbol that is not optional."""
+        _reject_unguarded_expectation(self.name, self.optional, self.expected_from)
 
     def applies_to(self, release: Release | None, arch: str | None) -> bool:
         """Whether this symbol exists at all on *release* / *arch*."""
@@ -485,6 +529,8 @@ class MemberRequirement:
     #: ``_ContractCheck._note_config_absence`` there for why that verdict
     #: rather than DEGRADED, and for what stays visible in the report.
     config_dependent: str = ""
+    #: Mainline release that introduced this field; see `expected_absence`.
+    expected_from: Release | None = None
 
     def __post_init__(self) -> None:
         """Reject the two shapes of config marker that would excuse too much.
@@ -492,8 +538,9 @@ class MemberRequirement:
         Both refusals exist because this marker is the one entry in the table
         that can only ever make a verdict *kinder*. A misuse of it is silent
         by construction, so the constraints are enforced at construction time
-        rather than left to review.
+        rather than left to review. `expected_from` is refused the same way.
         """
+        _reject_unguarded_expectation(self.name, self.optional, self.expected_from)
         if not self.config_dependent:
             return
         if self.optional:
@@ -603,15 +650,22 @@ def member(
     arches: frozenset[str] = ANY_ARCH,
     optional: bool = False,
     config_dependent: str = "",
+    expected_from: Release | None = None,
 ) -> MemberRequirement:
     """One field, spelled any of *alternatives*, on ``[since, until)``/*arches*.
 
     *config_dependent* is the reason a correctly-built kernel may not have this
     field at all; it must name a ``CONFIG_`` option. See
-    `MemberRequirement.config_dependent`.
+    `MemberRequirement.config_dependent`. *expected_from* is the release that
+    introduced an optional field; see `expected_absence`.
     """
     return MemberRequirement(
-        alternatives, KernelRange(since, until), arches, optional, config_dependent
+        alternatives,
+        KernelRange(since, until),
+        arches,
+        optional,
+        config_dependent,
+        expected_from,
     )
 
 
@@ -946,6 +1000,12 @@ _V5_0: Release = (5, 0)
 #: which `linux.kthreads` names in its own refusal message.
 _V5_8: Release = (5, 8)
 _V5_10: Release = (5, 10)
+#: `d6986ce24fc0` "kthread: dynamically allocate memory to store kthread's full
+#: name" added `kthread.full_name`.
+_V5_17: Release = (5, 17)
+#: `60443c88f3a8` "kallsyms: Improve the performance of kallsyms_lookup_name()"
+#: added `kallsyms_seqs_of_names`.
+_V6_2: Release = (6, 2)
 _V6_4: Release = (6, 4)
 _V6_9: Release = (6, 9)
 _V6_13: Release = (6, 13)
@@ -964,6 +1024,7 @@ def _sym(
     arches: frozenset[str] = ANY_ARCH,
     optional: bool = False,
     notes: str = "",
+    expected_from: Release | None = None,
 ) -> SymbolRequirement:
     """One row of `SYMBOL_REQUIREMENTS`, with symbol-level scope."""
     return SymbolRequirement(
@@ -973,6 +1034,7 @@ def _sym(
         arch_scope=arches,
         optional=optional,
         notes=notes,
+        expected_from=expected_from,
     )
 
 
@@ -1343,10 +1405,17 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     # the Pixel 7's 6.1.134 Android GKI carries this very array, measured: its
     # 101,664 symbols account for exactly 304,992 bytes between
     # `kallsyms_markers` and `kallsyms_token_table`. A gate would have reported
-    # "not owed" on the one image that proves it is. `optional` already says
-    # the right thing -- the plugin guards the lookup and runs without it -- so
-    # a kernel that lacks it reads as degraded, never as broken.
-    _sym("kallsyms_seqs_of_names", named(_array(_base("unsigned char"))), optional=True),
+    # "not owed" on the one image that proves it is. `optional` says the plugin
+    # guards the lookup and runs without it, so a kernel that lacks it is never
+    # broken. `expected_from` is not that gate come back: it never enters
+    # `applies_to`, and presence is judged first, so the Pixel 7 backport still
+    # counts; only an *absent* array on a known pre-6.2 kernel is excused.
+    _sym(
+        "kallsyms_seqs_of_names",
+        named(_array(_base("unsigned char"))),
+        optional=True,
+        expected_from=_V6_2,
+    ),
     # ---- Everything else a plugin dereferences ---------------------------
     _sym("iomem_resource", named(_struct("resource"))),
     _sym("prog_idr", named(_struct("idr"))),
@@ -2056,7 +2125,7 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             ),
             user_type(
                 "kthread",
-                members=("threadfn", member("full_name", optional=True)),
+                members=("threadfn", member("full_name", optional=True, expected_from=_V5_17)),
             ),
             user_type("module", members=("name", "list", "mkobj", _MODULE_MEMORY)),
             _LIST_HEAD_TYPE,

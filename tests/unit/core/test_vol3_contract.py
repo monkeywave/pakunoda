@@ -49,6 +49,7 @@ from pakunoda.core.vol3_contract import (
     applicable_descriptors,
     contract_symbol_names,
     derive_symbol_type_map,
+    expected_absence,
     member,
     named,
     plugin_root_type_names,
@@ -1118,6 +1119,11 @@ class TestKallsymsMachinerySymbols:
         """
         assert SYMBOL_REQUIREMENTS[name].optional is optional
 
+    def test_seqs_of_names_carries_an_expected_absence_marker_not_a_gate(self) -> None:
+        """6.2 is stated as an expectation; typing still covers a 5.14 kernel."""
+        assert SYMBOL_REQUIREMENTS["kallsyms_seqs_of_names"].expected_from == (6, 2)
+        assert applicable_descriptors("kallsyms_seqs_of_names", release=(5, 14))
+
     def test_no_ksymtab_row_uses_the_cpu_count_sentinel(self) -> None:
         """``count`` is 0 because the linker sizes these, not ``NR_CPUS``."""
         for name in ("__start___ksymtab", "__stop___ksymtab_gpl", "_end"):
@@ -1318,3 +1324,52 @@ class TestKallsymsRelativeBaseWindow:
         assert SYMBOL_REQUIREMENTS["kallsyms_addresses"].kernel_range == KernelRange(
             None, (5, 10)
         )
+
+
+class TestExpectedAbsenceMarker:
+    """`expected_from` excuses an absence on an older known kernel, and nothing else."""
+
+    def test_a_required_symbol_refuses_the_marker(self) -> None:
+        with pytest.raises(ValueError, match="optional"):
+            SymbolRequirement(
+                name="init_task", alternatives=(), expected_from=(6, 2)
+            )
+
+    def test_a_required_member_refuses_the_marker(self) -> None:
+        with pytest.raises(ValueError, match="optional"):
+            member("full_name", expected_from=(5, 17))
+
+    def test_an_optional_member_accepts_it(self) -> None:
+        requirement = member("full_name", optional=True, expected_from=(5, 17))
+
+        assert requirement.expected_from == (5, 17)
+
+    def test_kthread_full_name_is_marked_5_17(self) -> None:
+        (kthread,) = (
+            requirement
+            for requirement in PLUGIN_CONTRACTS["linux.kthreads.Kthreads"].types
+            if requirement.name == "kthread"
+        )
+        (full_name,) = (m for m in kthread.members if m.name == "full_name")
+
+        assert full_name.optional is True
+        assert full_name.expected_from == (5, 17)
+        # Not a scope: the field is still owed, and judged, on every release.
+        assert full_name.kernel_range == ANY_RELEASE
+
+    @pytest.mark.parametrize(
+        ("expected_from", "release", "excused"),
+        [
+            ((6, 2), (5, 14), True),
+            ((6, 2), (6, 1), True),
+            ((6, 2), (6, 2), False),
+            ((6, 2), (6, 12), False),
+            ((6, 2), None, False),
+            ((6, 2), (0, 0), False),  # VERSION_UNAVAILABLE
+            (None, (5, 14), False),
+        ],
+    )
+    def test_expected_absence_fails_closed_on_anything_unknown(
+        self, expected_from: Any, release: Any, excused: bool
+    ) -> None:
+        assert expected_absence(expected_from, release) is excused

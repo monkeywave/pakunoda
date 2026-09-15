@@ -1657,6 +1657,9 @@ class _NarrowlyAdvertisedFormat:
     def file_offset_to_physical(self, file_offset: int) -> int:
         return file_offset
 
+    def segment_extent(self, phys_addr: int) -> tuple[int, int] | None:
+        return RawFormat(self._size).segment_extent(phys_addr)
+
     def physical_ranges(self) -> list[tuple[int, int]]:
         return [(0, self.COVERED_END)]
 

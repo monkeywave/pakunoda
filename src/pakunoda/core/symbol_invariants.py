@@ -182,7 +182,10 @@ def symbol_span(symbols: Mapping[str, int], start: str, end: str) -> int | None:
 
 
 def percpu_offset_span(
-    symbols: Mapping[str, int], btf_span: int | None = None
+    symbols: Mapping[str, int],
+    btf_span: int | None = None,
+    *,
+    alignment: int | None = None,
 ) -> int | None:
     """Return the width of `.data..percpu`, or None when it cannot be read.
 
@@ -193,24 +196,60 @@ def percpu_offset_span(
     used as grounds for *deleting* symbols would be worse than no check at all.
 
     *btf_span* is the `size` of the BTF `.data..percpu` DATASEC, which the
-    parser now reads directly, and it wins where it is supplied. That is the
-    successor this docstring used to promise, and it is a strictly better
-    source than the symbol pair for two reasons. It is the linker's own section
-    size rather than a difference between two recovered addresses, so it
-    survives a table that lost one bound; and it is available on exactly the
-    kernels the pair is not, which is the whole point -- the DATASEC is in the
-    BTF blob whether or not `CONFIG_KALLSYMS_ALL` was set. Measured agreement
-    on the `nokallsyms` target build: the DATASEC size is 184,104 and
-    `__per_cpu_end` is `0x2cf28`, the same number, with `__per_cpu_start` at
-    zero. Do not read a *count* of DATASEC variables out of that agreement:
-    that number is per-kernel (296 on this vmlinux) and nothing here depends
-    on it.
+    parser reads directly, and it wins where it is supplied. It survives a
+    table that lost one bound, and it is available on exactly the kernels the
+    pair is not -- the DATASEC is in the BTF blob whether or not
+    `CONFIG_KALLSYMS_ALL` was set. On the `nokallsyms` target build the
+    DATASEC size is 184,104 and `__per_cpu_end` is `0x2cf28`, the same number,
+    with `__per_cpu_start` at zero. Do not read a *count* of DATASEC variables
+    out of that agreement: that number is per-kernel (296 on this vmlinux) and
+    nothing here depends on it.
+
+    The DATASEC size is the end of the last *variable*, so it is only a lower
+    bound on the section width: the linker pads `.data..percpu` out to a page
+    boundary and `__per_cpu_end` is that padded end. Measured pairs (DATASEC
+    size, `__per_cpu_end`): RHEL 9 5.14 `0x36100` / `0x37000` (the last
+    variable is `apf_reason` at `0x360c0`, 64 bytes), Debian 6.1 `0x33104` /
+    `0x34000`, Ubuntu 6.8 `0x37104` / `0x38000`. Reading the DATASEC size alone
+    convicted `__per_cpu_end` itself and deleted it. So where *alignment* is
+    supplied and `__per_cpu_end` lies past the DATASEC size but no further than
+    its next *alignment* boundary, the marker answers instead. A marker more
+    than one boundary past still leaves BTF answering, so a garbage
+    `__per_cpu_end` is still flagged.
+
+    *alignment* is the architecture's *default* page size, not the running
+    kernel's, so on a 16K or 64K build the padding window is too narrow and the
+    check errs toward flagging rather than toward trusting a stray marker.
 
     None from both sources still means no opinion, as before.
     """
     if btf_span is not None and btf_span > 0:
-        return btf_span
+        return _padded_percpu_span(
+            btf_span, symbols.get("__per_cpu_end"), alignment
+        )
     return symbol_span(symbols, "__per_cpu_start", "__per_cpu_end")
+
+
+def _padded_percpu_span(
+    btf_span: int, end: int | None, alignment: int | None
+) -> int:
+    """Return *end* when it is *btf_span* padded to *alignment*, else *btf_span*."""
+    return (
+        end
+        if end is not None
+        and alignment is not None
+        and alignment > 0
+        and btf_span < end <= _align_up(btf_span, alignment)
+        else btf_span
+    )
+
+
+def _align_up(value: int, to: int) -> int:
+    """Round *value* up to the next multiple of *to*.
+
+    Mirrors `scanners.kallsyms_scanner._align_up`.
+    """
+    return ((value + to - 1) // to) * to
 
 
 def find_layout_anomalies(
@@ -257,7 +296,7 @@ def find_layout_anomalies(
     release parse behind it a hundred thousand times.
     """
     classes = classes or {}
-    span = percpu_offset_span(symbols, percpu_span)
+    span = percpu_offset_span(symbols, percpu_span, alignment=arch.page_size)
     image_window = arch.kernel_image_va_range(kernel_version=kernel_version)
     anomalies = [
         anomaly
@@ -368,7 +407,8 @@ def _percpu_anomaly(
     The bound is inclusive because `__per_cpu_end` is itself one of these
     symbols and sits at exactly the section width -- measured `0x34000` on
     `debian-12_6.1.0-28-amd64` -- so a half-open range would convict the very
-    symbol that defines it.
+    symbol that defines it. See `percpu_offset_span` for why a BTF span is
+    widened to that padded end first.
     """
     if span is None or 0 <= address <= span:
         return None

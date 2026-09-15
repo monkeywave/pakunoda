@@ -47,6 +47,7 @@ from pakunoda.core.vol3_contract import (
     PLUGIN_CONTRACTS,
     SYMBOL_REQUIREMENTS,
     VOID_TYPE,
+    expected_absence,
 )
 from pakunoda.generators.known_symbols import KNOWN_SYMBOL_TYPES
 
@@ -1043,6 +1044,9 @@ class PluginReadiness:
     run and `missing` keeps what they found; the reason is the marker's own
     wording. Every verdict other than NOT_APPLICABLE leaves ``reason`` empty.
 
+    ``expected_absent`` notes absent optional items this kernel predates,
+    kept out of `missing` and `verdict`; see `core.vol3_contract.expected_absence`.
+
     ``upstream_defects`` is informational and nothing else. It lists the
     `core.upstream_defects` entries that can bite this plugin on this kernel,
     and it does not enter `verdict` in any way: a plugin with a known
@@ -1057,6 +1061,7 @@ class PluginReadiness:
     indeterminate: tuple[str, ...] = ()
     reason: str = ""
     upstream_defects: tuple[UpstreamDefect, ...] = ()
+    expected_absent: tuple[str, ...] = ()
 
     @property
     def required_missing(self) -> tuple[MissingRequirement, ...]:
@@ -1083,6 +1088,7 @@ class PluginReadiness:
                 for item in self.missing
             ],
             "indeterminate": list(self.indeterminate),
+            "expected_absent": list(self.expected_absent),
             "reason": self.reason,
             "upstream_defects": [defect.as_dict() for defect in self.upstream_defects],
         }
@@ -1552,6 +1558,7 @@ class _ContractCheck:
         self._missing: list[MissingRequirement] = []
         self._indeterminate: list[str] = []
         self._config_absent: list[str] = []
+        self._expected_absent: list[str] = []
 
     def run(self) -> PluginReadiness:
         """Every check this contract asks for, then the verdict they add up to.
@@ -1600,6 +1607,7 @@ class _ContractCheck:
             indeterminate=tuple(self._indeterminate),
             reason="; ".join(self._config_absent),
             upstream_defects=self._known_defects(),
+            expected_absent=tuple(self._expected_absent),
         )
 
     def _known_defects(self) -> tuple[UpstreamDefect, ...]:
@@ -1629,6 +1637,17 @@ class _ContractCheck:
             f"{subject} is release- or arch-scoped and this profile's banner "
             f"did not say which kernel it describes"
         )
+
+    def _note_expected_absence(
+        self, subject: str, expected_from: Release | None
+    ) -> bool:
+        """Note and excuse an absent item this kernel predates; see `expected_absence`."""
+        if not expected_absence(expected_from, self._profile.release):
+            return False
+        self._expected_absent.append(
+            f"{subject}: absent, not expected before {_spell_release(expected_from)}"
+        )
+        return True
 
     def _check_config_gate(self) -> None:
         """Excuse a plugin whose whole subject this kernel was built without.
@@ -1772,6 +1791,12 @@ class _ContractCheck:
             if scope is _Scope.INDETERMINATE and state == "absent":
                 self._note_indeterminate(f"symbol {name}")
                 continue
+            if optional and state == "absent":
+                requirement = SYMBOL_REQUIREMENTS.get(name)
+                if self._note_expected_absence(
+                    f"symbol {name}", requirement.expected_from if requirement else None
+                ):
+                    continue
             # A *present* symbol typed void is a defect on every kernel that has
             # it, so an unknown scope does not excuse it: nothing would have
             # written the name into the profile if the kernel lacked it.
@@ -1991,6 +2016,12 @@ class _ContractCheck:
         spellings = ", ".join(requirement.alternatives)
         if scope is _Scope.INDETERMINATE:
             self._note_indeterminate(f"member {type_name}.{spellings}")
+            return
+        # Presence was judged above; `MemberRequirement` refuses the marker on a
+        # non-optional field, so this only excuses a field the plugin guards.
+        if self._note_expected_absence(
+            f"member {type_name}.{requirement.name}", requirement.expected_from
+        ):
             return
         if requirement.config_dependent:
             self._note_config_absence(type_name, requirement)

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pakunoda.pipeline import PipelineResult
 
-__version__ = "0.9.6"
+__version__ = "0.9.7"
 
 
 def extract_isf(

@@ -9,22 +9,33 @@ closer candidate exists, the filter switches to the closer one.
 
 from __future__ import annotations
 
+from pakunoda.arch.registry import get_arch
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.scanners.kallsyms_scanner import ANCHOR_PHYS_KEY
+
+_DEFAULT_BANNER = b"Linux version 5.10.0-39-cloud-amd64 (test)"
+_DEFAULT_METADATA = {
+    "banner_text": "Linux version 5.10.0-39-cloud-amd64 (test)",
+    "kernel_version": "5.10.0-39",
+}
 
 
-def _banner_result(offset: int, confidence: float = 0.9) -> ScanResult:
+def _banner_result(
+    offset: int,
+    confidence: float = 0.9,
+    data: bytes = _DEFAULT_BANNER,
+    metadata: dict[str, str] | None = None,
+) -> ScanResult:
     return ScanResult(
         offset=offset,
         scanner_name="linux_banner",
         confidence=confidence,
         evidence=(),
         artifact_type="banner",
-        data=b"Linux version 5.10.0-39-cloud-amd64 (test)",
-        metadata={
-            "banner_text": "Linux version 5.10.0-39-cloud-amd64 (test)",
-            "kernel_version": "5.10.0-39",
-        },
+        data=data,
+        metadata=dict(_DEFAULT_METADATA if metadata is None else metadata),
     )
 
 
@@ -131,3 +142,131 @@ class TestRevalidateBannerProximity:
 
         pipeline._revalidate_banner_proximity(result, [], [ks_anchor])
         assert result.banner_bytes == close.data
+
+
+# ----------------------------------------------------------------------
+# A symbol table's linux_banner is authoritative over proximity
+# ----------------------------------------------------------------------
+#
+# Modelled on `arch_newest_x86_64__avml.lime`: kallsyms resolves
+# `linux_banner` to a link-frame VA whose translated physical offset holds the
+# real banner, while proximity picked a stale copy 0.6 MB from a duplicate BTF
+# blob. Offsets below are the measured ones.
+
+_BANNER_VA = 0xFFFF_FFFF_828D_6640
+_REAL_PHYS = 0x26ED_6640
+_DECOY_PHYS = 0x28B8_12E0
+_STALE_BEST_PHYS = 0x1BB0_6640
+_BTF_DUPLICATE_PHYS = 0x28AD_C290
+_NUM_SYMS_VA = 0xFFFF_FFFF_828D_66E0
+_NUM_SYMS_PHYS = 0x26ED_66E0
+_KASLR_SHIFT = 0x2000_0000
+_REAL_TEXT = b"Linux version 7.2.2-arch1-1 (real) +0000\n"
+_DECOY_TEXT = b"Linux version 7.2.2-arch1-1 (stale) +000000\n"
+
+
+_ARCH_METADATA = {"kernel_version": "7.2.2-arch1-1"}
+
+
+def _kallsyms_scan(anchor_phys: dict[str, int] | None) -> ScanResult:
+    return ScanResult(
+        offset=0x2726_941C,
+        scanner_name="kallsyms",
+        confidence=0.9,
+        evidence=(),
+        artifact_type="kallsyms",
+        data=None,
+        metadata={} if anchor_phys is None else {ANCHOR_PHYS_KEY: anchor_phys},
+    )
+
+
+def _decoy_scenario() -> PipelineResult:
+    """Stale best far from anchors, decoy closest to BTF, real banner between."""
+    result = PipelineResult(success=False)
+    result.scan_results.extend([
+        _banner_result(_STALE_BEST_PHYS, 0.99, _REAL_TEXT, _ARCH_METADATA),
+        _banner_result(_REAL_PHYS, 0.99, _REAL_TEXT, _ARCH_METADATA),
+        _banner_result(_DECOY_PHYS, 0.99, _DECOY_TEXT, _ARCH_METADATA),
+    ])
+    result.banner_phys = _STALE_BEST_PHYS
+    result.banner_bytes = _REAL_TEXT
+    result.kernel_version = "7.2.2-arch1-1"
+    return result
+
+
+def _revalidate(
+    result: PipelineResult,
+    kallsyms: ScanResult,
+    symbols: dict[str, int],
+) -> None:
+    Pipeline()._revalidate_banner_proximity(
+        result,
+        [_anchor_result(_BTF_DUPLICATE_PHYS)],
+        [kallsyms],
+        symbols=symbols,
+        arch=get_arch("x86_64"),
+        kaslr_shift=_KASLR_SHIFT,
+    )
+
+
+class TestSymbolTableBannerIsAuthoritative:
+    def test_kallsyms_banner_wins_over_closer_decoy(self) -> None:
+        result = _decoy_scenario()
+        _revalidate(
+            result,
+            _kallsyms_scan({"kallsyms_num_syms": _NUM_SYMS_PHYS}),
+            {"linux_banner": _BANNER_VA, "kallsyms_num_syms": _NUM_SYMS_VA},
+        )
+        assert result.banner_bytes == _REAL_TEXT
+        # Same bytes as the previous best, so nothing was re-selected to warn about.
+        assert not any("A10" in w for w in result.warnings)
+        # ...but the offset still moves off the byte-identical stale copy.
+        assert result.banner_phys == _REAL_PHYS
+
+    def test_kallsyms_banner_replaces_differing_selection(self) -> None:
+        result = _decoy_scenario()
+        result.banner_bytes = _DECOY_TEXT
+        _revalidate(
+            result,
+            _kallsyms_scan({"kallsyms_num_syms": _NUM_SYMS_PHYS}),
+            {"linux_banner": _BANNER_VA, "kallsyms_num_syms": _NUM_SYMS_VA},
+        )
+        assert result.banner_bytes == _REAL_TEXT
+        assert result.banner_phys == _REAL_PHYS
+        assert any("translated address of linux_banner" in w for w in result.warnings)
+
+    def test_vmcoreinfo_delta_translates_when_no_table_anchor_is_named(self) -> None:
+        result = _decoy_scenario()
+        # Runtime delta 0xffffffff7ba00000 == __START_KERNEL_map - phys_base.
+        result.vmcoreinfo = VMCoreinfoFacts(
+            osrelease="7.2.2-arch1-1",
+            kernel_offset=_KASLR_SHIFT,
+            symbols={},
+            numbers={"phys_base": 0x460_0000},
+            page_size=4096,
+            cross_validated=True,
+            compared_symbols=2,
+        )
+        _revalidate(result, _kallsyms_scan(None), {"linux_banner": _BANNER_VA})
+        assert result.banner_bytes == _REAL_TEXT
+
+    def test_proximity_unchanged_without_linux_banner(self) -> None:
+        result = _decoy_scenario()
+        _revalidate(
+            result,
+            _kallsyms_scan({"kallsyms_num_syms": _NUM_SYMS_PHYS}),
+            {"kallsyms_num_syms": _NUM_SYMS_VA},
+        )
+        assert result.banner_bytes == _DECOY_TEXT
+        assert any("closer to .rodata anchors" in w for w in result.warnings)
+
+    def test_proximity_unchanged_when_translated_offset_holds_no_banner(self) -> None:
+        result = _decoy_scenario()
+        _revalidate(
+            result,
+            # Anchor 0x4800 off: the translated offset lands between candidates.
+            _kallsyms_scan({"kallsyms_num_syms": _NUM_SYMS_PHYS + 0x4800}),
+            {"linux_banner": _BANNER_VA, "kallsyms_num_syms": _NUM_SYMS_VA},
+        )
+        assert result.banner_bytes == _DECOY_TEXT
+        assert any("closer to .rodata anchors" in w for w in result.warnings)

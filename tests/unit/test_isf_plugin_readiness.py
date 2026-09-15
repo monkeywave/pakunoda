@@ -72,7 +72,7 @@ from pakunoda.generators.isf_validator import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from pakunoda.core.version_utils import Release
 
@@ -2148,3 +2148,130 @@ class TestConfigGatedContracts:
             for contract in PLUGIN_CONTRACTS.values()
             if contract.config_option
         }
+
+
+# ---------------------------------------------------------------------------
+# Expected absence: an optional item a kernel predates is not a gap
+# ---------------------------------------------------------------------------
+
+#: A RHEL 9 banner shape. 5.14 predates both marked items: `kthread.full_name`
+#: (5.17, `d6986ce24fc0`) and `kallsyms_seqs_of_names` (6.2, `60443c88f3a8`).
+RHEL_9_BANNER = (
+    "Linux version 5.14.0-742.el9.x86_64 (mockbuild@x86-05.build.eng.rdu2.redhat.com) "
+    "(gcc (GCC) 11.5.0 20240719 (Red Hat 11.5.0-11), GNU ld version 2.35.2-67.el9) "
+    "#1 SMP PREEMPT_DYNAMIC Mon Aug 11 12:00:00 EDT 2025"
+)
+#: A Debian 12 banner: 6.1 predates `kallsyms_seqs_of_names` but not `full_name`.
+DEBIAN_6_1_BANNER = (
+    "Linux version 6.1.0-53-amd64 (debian-kernel@lists.debian.org) "
+    "(gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) "
+    "2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22)"
+)
+KTHREADS = "linux.kthreads.Kthreads"
+
+
+def _without_seqs_of_names(isf: dict[str, Any]) -> dict[str, Any]:
+    del isf["symbols"]["kallsyms_seqs_of_names"]
+    return isf
+
+
+def _without_full_name(isf: dict[str, Any]) -> dict[str, Any]:
+    del isf["user_types"]["kthread"]["fields"]["full_name"]
+    return isf
+
+
+class TestExpectedAbsence:
+    """`expected_from` excuses an absent optional item on an older known kernel.
+
+    Presence is always judged first, so a backport still counts; an unknown or
+    newer release keeps today's DEGRADED line.
+    """
+
+    @pytest.mark.parametrize(
+        ("banner", "strip", "plugin", "note"),
+        [
+            pytest.param(
+                RHEL_9_BANNER,
+                _without_seqs_of_names,
+                KALLSYMS,
+                "symbol kallsyms_seqs_of_names: absent, not expected before 6.2",
+                id="rhel9-symbol",
+            ),
+            pytest.param(
+                RHEL_9_BANNER,
+                _without_full_name,
+                KTHREADS,
+                "member kthread.full_name: absent, not expected before 5.17",
+                id="rhel9-member",
+            ),
+            pytest.param(
+                DEBIAN_6_1_BANNER,
+                _without_seqs_of_names,
+                KALLSYMS,
+                "symbol kallsyms_seqs_of_names: absent, not expected before 6.2",
+                id="debian-6.1-symbol",
+            ),
+        ],
+    )
+    def test_an_absence_on_an_older_kernel_is_ready_with_a_note(
+        self,
+        banner: str,
+        strip: Callable[[dict[str, Any]], dict[str, Any]],
+        plugin: str,
+        note: str,
+    ) -> None:
+        isf = strip(_rebanner(_healthy_isf(), banner))
+
+        report = _named(document_plugin_readiness(isf), plugin)
+
+        assert report.verdict is Verdict.READY
+        assert report.missing == ()
+        assert report.expected_absent == (note,)
+        assert report.as_dict()["expected_absent"] == [note]
+
+    def test_the_same_absence_on_a_newer_kernel_is_still_degraded(self) -> None:
+        """Non-vacuity: 6.12 postdates both, so both are real gaps there."""
+        isf = _without_full_name(_without_seqs_of_names(_healthy_isf()))
+        reports = document_plugin_readiness(isf)
+
+        for plugin, name in (
+            (KALLSYMS, "kallsyms_seqs_of_names"),
+            (KTHREADS, "kthread.full_name"),
+        ):
+            report = _named(reports, plugin)
+            assert report.verdict is Verdict.DEGRADED
+            assert name in {item.name for item in report.missing}
+            assert report.expected_absent == ()
+
+    def test_an_unreadable_banner_excuses_nothing(self) -> None:
+        isf = _without_seqs_of_names(_rebanner(_healthy_isf(), "not a kernel banner"))
+        assert _profile_scope(isf)[0] is None
+
+        report = _named(document_plugin_readiness(isf), KALLSYMS)
+
+        assert report.verdict is Verdict.DEGRADED
+        assert report.expected_absent == ()
+
+    def test_a_backported_symbol_counts_and_earns_no_note(self) -> None:
+        """Pixel 7's 6.1 GKI carries the 6.2 array; presence wins over the marker."""
+        isf = _rebanner(_healthy_isf(), PIXEL7_ANDROID_BANNER)
+        assert "kallsyms_seqs_of_names" in isf["symbols"]
+
+        report = _named(document_plugin_readiness(isf), KALLSYMS)
+
+        assert report.verdict is Verdict.READY
+        assert report.expected_absent == ()
+
+    def test_a_present_marked_member_is_satisfied_without_a_note(self) -> None:
+        """The member-level twin of the backport case, on a 5.14 kernel.
+
+        A present-and-*void* marked item has no meaningful construction here:
+        `kallsyms_seqs_of_names` is address-only for this contract, so void is
+        usable, and a member has no void state. Presence-first is what is pinned.
+        """
+        isf = _rebanner(_healthy_isf(), RHEL_9_BANNER)
+
+        report = _named(document_plugin_readiness(isf), KTHREADS)
+
+        assert report.verdict is Verdict.READY
+        assert report.expected_absent == ()

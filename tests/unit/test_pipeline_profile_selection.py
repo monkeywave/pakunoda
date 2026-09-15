@@ -1728,6 +1728,18 @@ class TestBannerPhys:
         )
         assert _ps._banner_phys(result) == 0x2000
 
+    def test_prefers_the_recorded_offset_over_a_byte_identical_copy(self) -> None:
+        chosen = b"Linux version 6.1.0-21-amd64\n\x00"
+        result = _StubResult(
+            banner_bytes=chosen,
+            scan_results=[
+                self._banner_result(0x1000, chosen),  # stale, earlier, same bytes
+                self._banner_result(0x2000, chosen),
+            ],
+        )
+        result.banner_phys = 0x2000  # type: ignore[attr-defined]
+        assert _ps._banner_phys(result) == 0x2000
+
     def test_falls_back_to_the_first_banner_result(self) -> None:
         result = _StubResult(
             banner_bytes=None,

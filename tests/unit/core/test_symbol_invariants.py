@@ -18,6 +18,8 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.symbol_invariants import (
     AddressClass,
     InvariantStatus,
+    _align_up,
+    _padded_percpu_span,
     _prefixed_symbols,
     check_kallsyms_num_syms,
     check_kernel_text_ordering,
@@ -300,6 +302,64 @@ class TestPercpuSpanFromBTF:
             symbols, X86_64Arch(), classes=classes, percpu_span=self._TARGET_END
         )
         assert [a.symbol for a in anomalies] == ["bogus"]
+
+
+class TestPercpuSpanPageAlignedEnd:
+    """`__per_cpu_end` sits after the page padding the DATASEC size omits.
+
+    Measured on RHEL 9 5.14: the DATASEC size is `0x36100` (the last variable,
+    `apf_reason`, ends there) and `__per_cpu_end` is `0x37000`.
+    """
+
+    _DATASEC_SIZE = 0x3_6100
+    _PADDED_END = 0x3_7000
+
+    def test_a_page_padded_end_widens_the_btf_span(self) -> None:
+        symbols = {"__per_cpu_end": self._PADDED_END}
+        span = percpu_offset_span(symbols, self._DATASEC_SIZE, alignment=0x1000)
+        assert span == self._PADDED_END
+
+    @pytest.mark.parametrize(
+        ("end", "alignment"),
+        [
+            pytest.param(0x3_8000, 0x1000, id="end-beyond-the-padding"),
+            pytest.param(_PADDED_END, None, id="no-alignment"),
+            pytest.param(0x3_6000, 0x1000, id="end-below-the-btf-span"),
+        ],
+    )
+    def test_btf_still_answers(self, end: int, alignment: int | None) -> None:
+        symbols = {"__per_cpu_end": end}
+        span = percpu_offset_span(symbols, self._DATASEC_SIZE, alignment=alignment)
+        assert span == self._DATASEC_SIZE
+
+    def test_find_layout_anomalies_keeps_the_end_and_flags_past_it(self) -> None:
+        symbols = {"__per_cpu_end": self._PADDED_END, "bogus": 0x3_8000}
+        classes = dict.fromkeys(symbols, AddressClass.PERCPU_OFFSET)
+        anomalies = find_layout_anomalies(
+            symbols, X86_64Arch(), classes=classes, percpu_span=self._DATASEC_SIZE
+        )
+        assert [a.symbol for a in anomalies] == ["bogus"]
+
+    @pytest.mark.parametrize(
+        ("end", "alignment", "expected"),
+        [
+            pytest.param(_PADDED_END, 0x1000, _PADDED_END, id="padded-end"),
+            pytest.param(None, 0x1000, _DATASEC_SIZE, id="no-end-marker"),
+            pytest.param(_PADDED_END, 0, _DATASEC_SIZE, id="zero-alignment"),
+            pytest.param(_DATASEC_SIZE, 0x1000, _DATASEC_SIZE, id="end-equals-span"),
+        ],
+    )
+    def test_padded_percpu_span(
+        self, end: int | None, alignment: int, expected: int
+    ) -> None:
+        assert _padded_percpu_span(self._DATASEC_SIZE, end, alignment) == expected
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [(0x3_6100, 0x3_7000), (0x3_7000, 0x3_7000), (0, 0), (1, 0x1000)],
+    )
+    def test_align_up(self, value: int, expected: int) -> None:
+        assert _align_up(value, 0x1000) == expected
 
 
 class TestClassAwareLayoutAnomalies:

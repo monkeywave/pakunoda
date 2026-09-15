@@ -7,11 +7,12 @@ Physical address translation is handled by DumpFormat adapters.
 
 from __future__ import annotations
 
+import bisect
 import logging
 import mmap
 import re
 import struct
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from io import BufferedReader
 from pathlib import Path
@@ -30,6 +31,55 @@ from pakunoda.core.constants import LIME_HEADER_SIZE, LIME_MAGIC
 from pakunoda.errors import MemoryMapError, OutOfBoundsError
 
 logger = logging.getLogger(__name__)
+
+#: How far either side of an internal seam a scan re-reads as one stitched
+#: buffer. Segments are scanned one file slice at a time, so a match (or a
+#: regex lookahead) straddling two physically touching segments is invisible
+#: to both slices; the window catches it. It bounds the longest pattern plus
+#: lookahead a scan can find across a seam: every in-tree pattern is far
+#: shorter (kallsyms token_index 12 bytes, banner 14, IKCFG 8, packed
+#: pointers a few words), and a page either side leaves ample headroom.
+_SEAM_WINDOW = 4 * 1024
+
+#: ``(buffer, start, end, phys_bias, alignment) -> physical match starts``:
+#: one search over ``buffer[start:end]``, where ``offset + phys_bias`` is the
+#: physical address of buffer offset ``offset``, keeping aligned starts only.
+_HitFinder = Callable[[mmap.mmap | bytes, int, int, int, int], Iterator[int]]
+
+
+def _literal_finder(pattern: bytes) -> _HitFinder:
+    """`scan_pattern`'s search: non-overlapping, but a misaligned hit steps one byte."""
+
+    def hits(
+        buffer: mmap.mmap | bytes, start: int, end: int, bias: int, alignment: int
+    ) -> Iterator[int]:
+        pos = start
+        while True:
+            idx = buffer.find(pattern, pos, end)
+            if idx == -1:
+                return
+            phys_addr = idx + bias
+            if alignment > 1 and phys_addr % alignment != 0:
+                pos = idx + 1
+                continue
+            yield phys_addr
+            pos = idx + len(pattern)
+
+    return hits
+
+
+def _regex_finder(compiled: re.Pattern[bytes]) -> _HitFinder:
+    """`_scan_compiled`'s search: one `finditer`, misaligned starts dropped."""
+
+    def hits(
+        buffer: mmap.mmap | bytes, start: int, end: int, bias: int, alignment: int
+    ) -> Iterator[int]:
+        for match in compiled.finditer(buffer, start, end):
+            phys_addr = match.start() + bias
+            if alignment <= 1 or phys_addr % alignment == 0:
+                yield phys_addr
+
+    return hits
 
 
 class DumpFormat(Protocol):
@@ -52,6 +102,23 @@ class DumpFormat(Protocol):
         """Convert file offset to physical address."""
         ...
 
+    def segment_extent(self, phys_addr: int) -> tuple[int, int] | None:
+        """Where *phys_addr* sits in the file, and how far that stays linear.
+
+        Returns ``(file_offset, bytes_remaining)``: the file offset
+        `physical_to_file_offset` would answer, and how many bytes from there
+        to the end of the one file-contiguous segment holding the address.
+        None when the address is unmapped.
+
+        The second number is what the ranges cannot say. A range reported by
+        `physical_ranges` may be several segments that touch in physical space
+        while the file holds container metadata between them -- an AVML LiME
+        writes RAM as back-to-back 16 MiB segments, each behind its own
+        ``EMiL`` header -- so a reader has to know where a single slice stops
+        being the continuation of its address.
+        """
+        ...
+
     def physical_ranges(self) -> list[tuple[int, int]]:
         """Ranges believed to be real physical memory.
 
@@ -60,6 +127,12 @@ class DumpFormat(Protocol):
         wants this one. Every range here is backed by a claim that the
         bytes are DRAM at that address, not merely that the file can
         serve them.
+
+        Ranges that touch in physical space may be reported coalesced into
+        one (`LiMEFormat` does) or kept separate (`ELFCoreFormat` keeps one per
+        PT_LOAD). A caller must not read a boundary between two entries as a
+        container seam: `segment_extent` is the only source for where a single
+        file slice stops.
         """
         ...
 
@@ -93,6 +166,12 @@ class RawFormat:
     def file_offset_to_physical(self, file_offset: int) -> int:
         return file_offset
 
+    def segment_extent(self, phys_addr: int) -> tuple[int, int] | None:
+        """The whole file is one segment."""
+        if 0 <= phys_addr < self._size:
+            return phys_addr, self._size - phys_addr
+        return None
+
     def physical_ranges(self) -> list[tuple[int, int]]:
         return [(0, self._size)]
 
@@ -117,6 +196,12 @@ class LiMEFormat:
     def __init__(self, data: mmap.mmap | bytes, size: int) -> None:
         self._segments: list[tuple[int, int, int]] = []  # (phys_start, phys_end, file_offset)
         self._parse_headers(data, size)
+        # The segment list is fixed once parsed, so the coalesced view and the
+        # lookup table are too.
+        self._ranges = coalesce_touching_ranges(
+            [(s, e + 1) for s, e, _ in self._segments]
+        )
+        self._table = _SegmentTable([(s, e + 1, f) for s, e, f in self._segments])
 
     def _parse_headers(self, data: mmap.mmap | bytes, size: int) -> None:
         pos = 0
@@ -162,10 +247,7 @@ class LiMEFormat:
             )
 
     def physical_to_file_offset(self, phys_addr: int) -> int | None:
-        for phys_start, phys_end, file_offset in self._segments:
-            if phys_start <= phys_addr <= phys_end:
-                return file_offset + (phys_addr - phys_start)
-        return None
+        return extent[0] if (extent := self.segment_extent(phys_addr)) else None
 
     def file_offset_to_physical(self, file_offset: int) -> int:
         for phys_start, phys_end, data_offset in self._segments:
@@ -174,8 +256,23 @@ class LiMEFormat:
                 return phys_start + (file_offset - data_offset)
         return file_offset  # fallback
 
+    def segment_extent(self, phys_addr: int) -> tuple[int, int] | None:
+        """First matching segment, which `physical_to_file_offset` also answers from."""
+        return self._table.extent(phys_addr)
+
     def physical_ranges(self) -> list[tuple[int, int]]:
-        return [(s, e + 1) for s, e, _ in self._segments]
+        """The segments, with physically touching neighbours merged.
+
+        AVML writes RAM as back-to-back 16 MiB segments whose extents touch
+        exactly, so the machine had one contiguous range where the file has
+        many. Reporting the segments would make every consumer that bounds a
+        read or a scan by "the range it starts in" stop at a seam that is
+        purely an artefact of the container -- the kallsyms names array on the
+        Arch 7.2.2 AVML capture crosses one. Translation still goes through
+        `_segments`; only the advertised view merges. A copy is returned so a
+        caller mutating it cannot corrupt the cached list.
+        """
+        return list(self._ranges)
 
     def readable_ranges(self) -> list[tuple[int, int]]:
         """LiME records physical segments only, so the two views coincide."""
@@ -212,6 +309,7 @@ class ELFCoreFormat:
         # `_map_load_segments`; a core with no PT_LOAD never reaches it.
         self._ram_segment_count = 0
         self._parse_elf(data, size)
+        self._table = _SegmentTable([(s, e, f) for s, e, f, _ in self._segments])
 
     def _parse_elf(self, data: mmap.mmap | bytes, size: int) -> None:
         if size < 64 or data[0:4] != b"\x7fELF":
@@ -374,10 +472,15 @@ class ELFCoreFormat:
         return loads
 
     def physical_to_file_offset(self, phys_addr: int) -> int | None:
-        for phys_start, phys_end, file_offset, _ in self._segments:
-            if phys_start <= phys_addr < phys_end:
-                return file_offset + (phys_addr - phys_start)
-        return None
+        return extent[0] if (extent := self.segment_extent(phys_addr)) else None
+
+    def segment_extent(self, phys_addr: int) -> tuple[int, int] | None:
+        """One PT_LOAD, first match, as `physical_to_file_offset` resolves it.
+
+        The remaining length is the declared one; a truncated core declares
+        more than the file holds, which `MemoryDump` bounds separately.
+        """
+        return self._table.extent(phys_addr)
 
     def file_offset_to_physical(self, file_offset: int) -> int:
         for phys_start, _, f_offset, f_size in self._segments:
@@ -429,14 +532,65 @@ def _ranges_are_disjoint(ranges: Sequence[tuple[int, int]]) -> bool:
     Only then may a lookup be cached. With overlapping ranges an address can
     sit inside a later range and inside an earlier one, and handing back the
     cached later range would widen the bound past the segment the address was
-    actually translated against. Quadratic, over the two to five ranges a dump
-    has, and paid once per mapping.
+    actually translated against. Touching ranges do not overlap. Sorts a copy,
+    so it stays cheap on an AVML capture's thousands of segments.
     """
-    for index, (start, end) in enumerate(ranges):
-        for other_start, other_end in ranges[index + 1 :]:
-            if start < other_end and other_start < end:
-                return False
+    furthest_end: int | None = None
+    for start, end in sorted(ranges):
+        if furthest_end is not None and start < furthest_end:
+            return False
+        furthest_end = end if furthest_end is None else max(furthest_end, end)
     return True
+
+
+class _SegmentTable:
+    """Half-open ``(phys_start, phys_end, file_offset)`` segments, first match wins.
+
+    Shared by the segmented formats so the extent arithmetic is spelled once.
+    A disjoint table has at most one segment per address, so first match is
+    the only match and a bisection over sorted starts finds it; an overlapping
+    table keeps the linear walk in file order, which is what first match means.
+    """
+
+    def __init__(self, segments: Sequence[tuple[int, int, int]]) -> None:
+        self._in_file_order = list(segments)
+        disjoint = _ranges_are_disjoint([(s, e) for s, e, _ in segments])
+        self._sorted = sorted(segments) if disjoint else None
+        self._starts = [s for s, _, _ in self._sorted or ()]
+
+    def extent(self, phys_addr: int) -> tuple[int, int] | None:
+        """``(file_offset, bytes to segment end)``, or None when unmapped."""
+        candidates: Sequence[tuple[int, int, int]] = self._in_file_order
+        if self._sorted is not None:
+            index = bisect.bisect_right(self._starts, phys_addr) - 1
+            candidates = self._sorted[index : index + 1] if index >= 0 else ()
+        for phys_start, phys_end, file_offset in candidates:
+            if phys_start <= phys_addr < phys_end:
+                return file_offset + (phys_addr - phys_start), phys_end - phys_addr
+        return None
+
+
+def coalesce_touching_ranges(
+    ranges: Sequence[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """Merge consecutive half-open ranges where one ends exactly where the next starts.
+
+    Only *consecutive* entries merge, and the list is never sorted: order is
+    file order, which `test_file_order_is_preserved_not_sorted` pins, and a
+    translation resolves first match in that order. An overlapping list is
+    returned unchanged (as a new list), because merging there would widen a
+    bound past the segment an address was translated through -- the hazard
+    `_ranges_are_disjoint` exists to detect.
+    """
+    if not _ranges_are_disjoint(ranges):
+        return list(ranges)
+    merged: list[tuple[int, int]] = []
+    for start, end in ranges:
+        if merged and merged[-1][1] == start:
+            merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+    return merged
 
 
 class MemoryDump:
@@ -517,10 +671,14 @@ class MemoryDump:
         assert self._format is not None
         file_off = self._format.physical_to_file_offset(phys_offset)
         if file_off is None:
-            raise OutOfBoundsError(
-                f"Physical address {phys_offset:#x} is not mapped in this dump"
-            )
+            raise self._unmapped(phys_offset)
         return file_off
+
+    @staticmethod
+    def _unmapped(phys_offset: int) -> OutOfBoundsError:
+        return OutOfBoundsError(
+            f"Physical address {phys_offset:#x} is not mapped in this dump"
+        )
 
     def _reset_range_cache(self) -> None:
         """Forget the resolved range list and the last-hit lookup.
@@ -537,6 +695,33 @@ class MemoryDump:
         self._ranges: list[tuple[int, int]] | None = None
         self._ranges_disjoint: bool = False
         self._last_range: tuple[int, int] | None = None
+        # (phys_start, phys_end, file_start) of the last servable window
+        # `_window_at` resolved; cached under the same disjointness rule.
+        self._last_window: tuple[int, int, int] | None = None
+
+    def _window_at(self, phys_offset: int) -> tuple[int, int] | None:
+        """``(file_offset, bytes servable as one slice)``, or None if unmapped.
+
+        The slice ends at whichever comes first: the segment's end (past it the
+        file holds container metadata or another address), the containing
+        readable range's end, or the file's end -- so a read that fits needs one
+        comparison. The last window is reused while addresses stay inside it,
+        but only when the ranges are disjoint and one of them contains the
+        address, for the reasons `_containing_readable_range` and
+        `_servable_bytes` give.
+        """
+        window = self._last_window
+        if window is not None and window[0] <= phys_offset < window[1]:
+            return window[2] + (phys_offset - window[0]), window[1] - phys_offset
+        extent = self.format.segment_extent(phys_offset)
+        if extent is None:
+            return None
+        file_off, segment_left = extent
+        servable = min(segment_left, self._servable_bytes(phys_offset, file_off))
+        cacheable = self._ranges_disjoint and servable > 0
+        if cacheable and self._containing_readable_range(phys_offset) is not None:
+            self._last_window = (phys_offset, phys_offset + servable, file_off)
+        return file_off, servable
 
     def _readable_ranges(self) -> list[tuple[int, int]]:
         """The ranges this dump can serve reads from, resolved once per open.
@@ -547,16 +732,22 @@ class MemoryDump:
         list is a prefix of this one, so nothing that clips itself to
         `physical_ranges` is narrowed by using this.
 
-        Resolved once because every read consults it and
-        `LiMEFormat.physical_ranges` rebuilds its list on each call: the no-BTF
-        anchor sweep issues one read per aligned frame -- roughly 2.1 million on
-        an 8 GB x86_64 dump, 4.2 million on aarch64 -- and would otherwise pay a
+        Coalesced here, whatever the format reports: physically touching
+        entries -- back-to-back AVML LiME segments, adjacent ELF PT_LOADs --
+        become one range, so a read or scan bounded by "the range it starts in"
+        is not stopped by a seam that is purely an artefact of the container.
+        `_window_at` is what keeps the bytes between those segments out.
+
+        Resolved once because every read consults it and every format's
+        `readable_ranges` builds a new list on each call: the no-BTF anchor
+        sweep issues one read per aligned frame -- roughly 2.1 million on an
+        8 GB x86_64 dump, 4.2 million on aarch64 -- and would otherwise pay a
         list allocation for each. Every format here fixes its segment list at
         construction, so holding the result for the lifetime of the mapping is
         safe, and `__enter__` and `__exit__` drop it regardless.
         """
         if self._ranges is None:
-            self._ranges = self.format.readable_ranges()
+            self._ranges = coalesce_touching_ranges(self.format.readable_ranges())
             self._ranges_disjoint = _ranges_are_disjoint(self._ranges)
         return self._ranges
 
@@ -602,6 +793,11 @@ class MemoryDump:
         truncated core describes ranges the file cannot serve, and mmap slicing
         would shorten the answer without saying so.
 
+        The range is the *coalesced* one: physically touching segments count as
+        one range, so the bound runs to the end of real contiguous memory, and
+        `_read_span` is what keeps the container bytes between those segments
+        out of the answer.
+
         An address the format translates but no readable range covers keeps the
         file bound alone. A format whose `readable_ranges` is narrower than its
         translation domain must degrade to the old behaviour, not have every
@@ -640,17 +836,53 @@ class MemoryDump:
         that was asked for -- a caller cannot tell a spliced answer from a
         whole one. A caller that wants whatever is there up to the boundary
         asks for that explicitly with `read_chunk`.
+
+        A range made of physically touching segments is one range: a span
+        crossing such a seam is served whole, stitched from both segments, with
+        the container header between them left out.
         """
-        mm = self._ensure_open()
-        file_off = self._phys_to_file(phys_offset)
-        if size > self._servable_bytes(phys_offset, file_off):
-            raise self._span_refusal(phys_offset, size)
         try:
-            return bytes(mm[file_off : file_off + size])
+            data = self._read_span(phys_offset, size)
         except OSError as e:
             raise OutOfBoundsError(
                 f"Failed to read at physical {phys_offset:#x}: {e}"
             ) from e
+        if len(data) < size:
+            raise self._span_refusal(phys_offset, size)
+        return data
+
+    def _read_span(self, phys_offset: int, size: int) -> bytes:
+        """Up to *size* bytes at *phys_offset*, the one reader behind every read.
+
+        Clamped as `_servable_bytes` bounds it -- the end of the containing
+        readable range and the end of the file -- and the caller judges a short
+        answer. Refuses only an unmapped start.
+
+        Hot path first: the span fits the window it starts in, which is every
+        read on a raw image and nearly every read elsewhere, and costs one
+        check and one slice. A longer span is stitched from consecutive
+        windows, each cut at its segment's end, so no container byte is ever
+        served; the next piece is looked up at exactly the address the previous
+        one ended at. A window that yields nothing -- the file ends, or the
+        address is unmapped -- ends the stitch short.
+        """
+        mm = self._ensure_open()
+        window = self._window_at(phys_offset)
+        if window is None:
+            raise self._unmapped(phys_offset)
+        file_off, window_left = window
+        if size <= window_left:
+            return mm[file_off : file_off + size]
+        remaining = max(min(size, self._servable_bytes(phys_offset, file_off)), 0)
+        pieces: list[bytes] = []
+        while remaining > 0 and window is not None and window[1] > 0:
+            file_off, window_left = window
+            take = min(remaining, window_left)
+            pieces.append(mm[file_off : file_off + take])
+            remaining -= take
+            phys_offset += take
+            window = self._window_at(phys_offset) if remaining else None
+        return b"".join(pieces)
 
     def read_u16(self, offset: int, endian: Endianness) -> int:
         """Read an unsigned 16-bit integer at a physical address."""
@@ -686,18 +918,15 @@ class MemoryDump:
         put a truncated name at a real address into the ISF. So a short window
         with no terminator raises instead of answering.
         """
-        mm = self._ensure_open()
-        file_off = self._phys_to_file(offset)
-        window = min(max_len, self._servable_bytes(offset, file_off))
-        # Negative when a range outruns the file, which only a truncated ELF
-        # core produces -- `_servable_bytes` documents that case. Clamped once
-        # here so the slice and the message read the same number.
-        available = max(window, 0)
-        data = bytes(mm[file_off : file_off + available])
+        # `_read_span` clamps a negative window -- a range outrunning the file,
+        # which only a truncated ELF core produces -- to empty, so the slice
+        # and the message read the same number.
+        data = self._read_span(offset, max_len)
+        available = len(data)
         null_pos = data.find(b"\x00")
         if null_pos >= 0:
             return data[:null_pos]
-        if window < max_len:
+        if available < max_len:
             raise OutOfBoundsError(
                 f"C string at {offset:#x} has no terminator within the "
                 f"{available} byte(s) available before the end of its "
@@ -716,48 +945,109 @@ class MemoryDump:
 
         Returns physical addresses where the pattern was found,
         respecting alignment constraints from each ScanRegion.
-        """
-        mm = self._ensure_open()
-        results: list[int] = []
 
+        A match straddling the seam between two physically touching segments
+        is found too (see `_scan_span`), provided it starts within
+        `_SEAM_WINDOW` bytes of the seam.
+        """
         # Clip each region to what the file can actually serve. A pattern
         # search wants every readable byte, not the subset believed to be
         # RAM: on a /proc/kcore the segments physical_ranges() excludes are
-        # still full of bytes worth matching. Resolved once for the whole
-        # scan rather than per region -- `_readable_ranges` is the same
-        # memo `read` uses, and `LiMEFormat.readable_ranges` rebuilds its
-        # list on each call.
-        fmt = self.format
-        phys_ranges = self._readable_ranges()
+        # still full of bytes worth matching.
+        return self._scan_regions(_literal_finder(pattern), regions, max_results)
 
+    def _scan_regions(
+        self, hits: _HitFinder, regions: Sequence[ScanRegion], max_results: int
+    ) -> list[int]:
+        """One search per (region, readable range) pair, *max_results* global.
+
+        The range list is resolved once for the whole scan rather than per
+        region -- `_readable_ranges` is the same memo `read` uses, and every
+        format's `readable_ranges` builds a new list on each call. A clipped
+        span whose start is unmapped yields nothing, because `_scan_span`
+        resolves that start before searching.
+        """
+        mm = self._ensure_open()
+        results: list[int] = []
         for region in regions:
-            for range_start, range_end in phys_ranges:
+            for range_start, range_end in self._readable_ranges():
                 scan_start = max(region.start, range_start)
                 scan_end = min(region.end, range_end)
                 if scan_start >= scan_end:
                     continue
-
-                # Translate to file offsets for scanning
-                file_start_off = fmt.physical_to_file_offset(scan_start)
-                file_end_off = fmt.physical_to_file_offset(scan_end - 1)
-                if file_start_off is None or file_end_off is None:
-                    continue
-
-                pos = file_start_off
-                while pos <= file_end_off:
-                    idx = mm.find(pattern, pos, file_end_off + 1)
-                    if idx == -1:
-                        break
-                    phys_addr = fmt.file_offset_to_physical(idx)
-                    if region.alignment > 1 and phys_addr % region.alignment != 0:
-                        pos = idx + 1
-                        continue
-                    results.append(phys_addr)
-                    if len(results) >= max_results:
-                        return results
-                    pos = idx + len(pattern)
-
+                budget = max_results - len(results)
+                results.extend(
+                    self._scan_span(mm, hits, scan_start, scan_end, region.alignment, budget)
+                )
+                if len(results) >= max_results:
+                    return results
         return results
+
+    def _scan_span(
+        self,
+        mm: mmap.mmap,
+        hits: _HitFinder,
+        scan_start: int,
+        scan_end: int,
+        alignment: int,
+        budget: int,
+    ) -> list[int]:
+        """Up to *budget* ascending hits in one physical span, seams included.
+
+        Each servable window (see `_window_at`) is searched as one slice,
+        exactly as a seam-free range always was, and the hits stay ascending.
+        After each internal seam come `_seam_hits`, which all start before the
+        seam, so they are merged only into the tail of *found* that lies within
+        `_SEAM_WINDOW` of it and still precede everything the next window can
+        yield. Stopping a window's own search at *budget* is safe for the same
+        reason: any hit it drops lies above the ones kept, so it could never
+        survive the single final cut.
+        """
+        found: list[int] = []
+        phys = scan_start
+        while phys < scan_end and len(found) < budget:
+            window = self._window_at(phys)
+            if window is None or window[1] <= 0:
+                break
+            file_off, window_left = window
+            piece_end = min(scan_end, phys + window_left)
+            piece = hits(mm, file_off, file_off + piece_end - phys, phys - file_off, alignment)
+            for hit in piece:
+                found.append(hit)
+                if len(found) >= budget:
+                    break
+            if piece_end < scan_end:
+                tail = found[bisect.bisect_left(found, piece_end - _SEAM_WINDOW) :]
+                for hit in self._seam_hits(hits, piece_end, scan_start, scan_end, alignment):
+                    if hit not in tail:
+                        bisect.insort(found, hit)
+            phys = piece_end
+        del found[budget:]
+        return found
+
+    def _seam_hits(
+        self,
+        hits: _HitFinder,
+        seam: int,
+        scan_start: int,
+        scan_end: int,
+        alignment: int,
+    ) -> Iterator[int]:
+        """Matches the per-window slices cannot see because they cross *seam*.
+
+        Searches a buffer stitched from `_SEAM_WINDOW` bytes either side of the
+        seam, clipped to the span. Only starts below the seam are kept -- one at
+        or above it belongs to the next window's own slice. Some of them the
+        slice before the seam already reported; the caller drops those.
+        """
+        low = max(scan_start, seam - _SEAM_WINDOW)
+        high = min(scan_end, seam + _SEAM_WINDOW)
+        window = self._read_span(low, high - low)
+        return (
+            phys_addr
+            for phys_addr in hits(window, 0, len(window), low, alignment)
+            if phys_addr < seam
+        )
 
     def scan_patterns(
         self,
@@ -821,35 +1111,13 @@ class MemoryDump:
         regions: Sequence[ScanRegion],
         max_results: int,
     ) -> list[int]:
-        """One `finditer` descent per (region, readable range) pair."""
-        mm = self._ensure_open()
-        results: list[int] = []
+        """One `finditer` descent per file-backed segment of each clipped range.
 
-        # Resolved once for the whole scan, for `scan_pattern`'s reason.
-        fmt = self.format
-        phys_ranges = self._readable_ranges()
-
-        for region in regions:
-            for range_start, range_end in phys_ranges:
-                scan_start = max(region.start, range_start)
-                scan_end = min(region.end, range_end)
-                if scan_start >= scan_end:
-                    continue
-
-                file_start_off = fmt.physical_to_file_offset(scan_start)
-                file_end_off = fmt.physical_to_file_offset(scan_end - 1)
-                if file_start_off is None or file_end_off is None:
-                    continue
-
-                for match in compiled.finditer(mm, file_start_off, file_end_off + 1):
-                    phys_addr = fmt.file_offset_to_physical(match.start())
-                    if region.alignment > 1 and phys_addr % region.alignment != 0:
-                        continue
-                    results.append(phys_addr)
-                    if len(results) >= max_results:
-                        return results
-
-        return results
+        Plus a stitched window around every internal seam, so a match -- or a
+        lookahead -- crossing two physically touching segments is not lost;
+        `_scan_span` has the ordering and budget argument.
+        """
+        return self._scan_regions(_regex_finder(compiled), regions, max_results)
 
     def read_chunk(self, phys_offset: int, size: int) -> bytes:
         """Read a large chunk, clamping to whichever boundary comes first.
@@ -861,18 +1129,19 @@ class MemoryDump:
         ranks on what follows its match -- the banner scanner's ``\\n\\x00``
         termination test -- loses that evidence at a segment tail, which is the
         honest outcome: those bytes are not there to be read.
+
+        A seam between physically touching segments is not a boundary: the
+        chunk continues across it, header bytes excluded, as `read` does.
         """
-        mm = self._ensure_open()
-        file_off = self._phys_to_file(phys_offset)
-        actual_size = min(size, self._servable_bytes(phys_offset, file_off))
-        if actual_size <= 0:
+        data = self._read_span(phys_offset, size)
+        if not data:
             return b""
-        if actual_size < size:
+        if len(data) < size:
             logger.debug(
                 "read_chunk at physical %#x clamped from %d to %d bytes by a "
-                "range or file boundary", phys_offset, size, actual_size,
+                "range or file boundary", phys_offset, size, len(data),
             )
-        return bytes(mm[file_off : file_off + actual_size])
+        return data
 
 
 def read_pointer_bits(dump: MemoryDump, arch: ArchDefinition, phys: int) -> int:

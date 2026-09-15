@@ -296,6 +296,8 @@ def _echo_verbose_row(report: PluginReadiness, *, err: bool) -> None:
         click.echo(f"      {item}", err=err)
     for note in report.indeterminate:
         click.echo(f"      (not checked) {note}", err=err)
+    for note in report.expected_absent:
+        click.echo(f"      (not expected) {note}", err=err)
     for defect in report.upstream_defects:
         click.echo(_defect_line(defect), err=err)
 

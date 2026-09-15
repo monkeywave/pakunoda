@@ -1810,7 +1810,15 @@ def _banner_phys(result: Any) -> int | None:
     the whole probe is anchored on this address, so an unverified one would turn
     a good profile into a spurious refusal. Falls back to the sole candidate
     only when there is exactly one and hence nothing to confuse it with.
+
+    An offset the pipeline recorded when it selected the banner
+    (``result.banner_phys``) wins over byte matching: a stale page-cache copy
+    can be byte-identical to the ``.rodata`` banner and sit earlier in the scan
+    order. ``getattr`` because stand-in results need not carry the field.
     """
+    recorded = getattr(result, "banner_phys", None)
+    if isinstance(recorded, int):
+        return recorded
     candidates = [
         sr for sr in result.scan_results if sr.scanner_name == "linux_banner"
     ]

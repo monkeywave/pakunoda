@@ -1650,6 +1650,22 @@ class TestPluginReadinessReporting:
 
         assert len(echo.call_args_list) == 1
 
+    def test_a_verbose_row_prints_what_was_excused_as_not_expected(self) -> None:
+        """An expected absence softens no verdict silently: ``-v`` shows it."""
+        note = "member kthread.full_name: absent, not expected before 5.17"
+        report = PluginReadiness(
+            plugin="linux.kthreads.Kthreads",
+            verdict=Verdict.READY,
+            expected_absent=(note,),
+        )
+
+        with patch("pakunoda.cli.click.echo") as echo:
+            _echo_verbose_row(report, err=True)
+
+        rendered = [call.args[0] for call in echo.call_args_list]
+        assert rendered[1] == f"      (not expected) {note}"
+        assert all(call.kwargs["err"] is True for call in echo.call_args_list)
+
     def test_validate_names_a_broken_plugin_and_the_item_it_wants(
         self, runner: CliRunner, tmp_path: Path,
     ) -> None:

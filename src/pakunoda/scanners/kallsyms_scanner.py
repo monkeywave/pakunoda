@@ -2608,7 +2608,14 @@ class KallsymsScanner(Scanner):
                     continue
                 try:
                     small_data = dump.read(num_syms_phys, small_size)
-                except Exception:
+                except Exception as exc:
+                    # Still a skip, but a visible one: a silent `continue`
+                    # here is how a segment-seam read failure hid the table.
+                    logger.debug(
+                        "Direct num_syms candidate at %#x: read of %#x bytes "
+                        "failed (%s) -- skipping",
+                        num_syms_phys, small_size, exc,
+                    )
                     continue
                 if len(small_data) < 8:
                     continue
@@ -2689,7 +2696,18 @@ class KallsymsScanner(Scanner):
 
         try:
             backward_data = dump.read(backward_phys, search_range)
-        except Exception:
+        except Exception as exc:
+            # A failed read is as final as a failed decode: the same token
+            # table read the same bytes and fails the same way for every hint,
+            # so it is memoised like the refusal at the end of this method.
+            # (A deadline expiry raises out of `deadline.check` instead and
+            # therefore never reaches either memo write.)
+            logger.debug(
+                "Backward num_syms sweep for token_table %#x: read of %#x "
+                "bytes at %#x failed (%s)",
+                token_table_phys, search_range, backward_phys, exc,
+            )
+            cache[cache_key] = None
             return None
 
         # Try different positions for num_syms.
