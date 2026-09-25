@@ -24,6 +24,8 @@ import pytest
 
 from pakunoda.core.upstream_defects import (
     ANY_PLUGIN,
+    IMAGE_FEATURE_LA57,
+    IMAGE_FEATURES,
     UPSTREAM_DEFECTS,
     DefectEvidence,
     UpstreamDefect,
@@ -48,6 +50,16 @@ from pakunoda.core.vol3_contract import (
 )
 
 KALLSYMS = "linux.kallsyms.Kallsyms"
+
+PSLIST = "linux.pslist.PsList"
+
+#: A known 4-level image: every image feature stated, none present. Tests that
+#: pin one plugin's defects pass it so the LA57 entry, which is framework-wide
+#: and fails open on an unknown image, does not join every answer.
+FOUR_LEVEL: frozenset[str] = frozenset()
+
+#: A known 5-level (LA57) image.
+LA57: frozenset[str] = frozenset({IMAGE_FEATURE_LA57})
 
 #: The repository root, four parents up from ``tests/unit/core/``.
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -267,14 +279,43 @@ class TestTheRecordedDefects:
         assert len(_prel32_summaries((4, 19), build=VOL_STOCK_DEVELOP)) == 2
         assert not _prel32_summaries((4, 19), build=VOL_ARM64_FORK)
 
-    def test_the_pslist_entry_reproduces_on_ground_truth_without_a_mechanism(
-        self,
-    ) -> None:
-        """Admitted on the reproduction, and honest that the cause is unproven."""
-        pslist = _only(defects_for_plugin("linux.pslist.PsList", (6, 1), ARCH_X86_64))
-        assert pslist.evidence is DefectEvidence.GROUND_TRUTH_RUN
-        assert "dwarf2json" in pslist.evidence_note
-        assert "NOT part of this reproduction" in pslist.evidence_note
+    def test_the_la57_entry_reproduces_on_ground_truth(self) -> None:
+        """Admitted on the Cumulus ablation, where only the paging depth moved."""
+        la57 = _only(defects_for_plugin(PSLIST, (6, 1), ARCH_X86_64, image_features=LA57))
+        assert la57.evidence is DefectEvidence.GROUND_TRUTH_RUN
+        assert la57.image_condition == IMAGE_FEATURE_LA57
+        assert "dwarf2json" in la57.evidence_note
+        for fact in ("116", "0 rows", "all 6 LA57 dumps", "all 12 4-level dumps"):
+            assert fact in la57.evidence_note
+
+    def test_the_la57_entry_records_its_corrected_history(self) -> None:
+        """The 8-of-20 count and the Arch mechanism trace were both wrong."""
+        la57 = _only(defects_for_plugin(PSLIST, (6, 1), ARCH_X86_64, image_features=LA57))
+        for fact in ("8 of the 20", "2.27.0", "arm64", "LEMON trailer bug", "141 rows"):
+            assert fact in la57.evidence_note
+
+    def test_the_la57_entry_names_the_missing_layer_it_read(self) -> None:
+        la57 = _only(defects_for_plugin(PSLIST, (6, 1), ARCH_X86_64, image_features=LA57))
+        assert "intel.py:473-491" in la57.summary
+        assert "_maxvirtaddr = 48" in la57.summary
+        assert la57.signature is None
+
+    def test_the_la57_entry_is_framework_wide(self) -> None:
+        """The missing layer sits under every plugin, not pslist alone."""
+        for plugin in (PSLIST, "linux.lsof.Lsof", KALLSYMS):
+            assert any(
+                d.image_condition == IMAGE_FEATURE_LA57
+                for d in defects_for_plugin(plugin, (6, 1), ARCH_X86_64, image_features=LA57)
+            )
+
+    def test_the_la57_entry_is_x86_64_only(self) -> None:
+        """The census's arm64 zeros were stock 2.27.0 lacking an arm64 layer."""
+        assert defects_for_plugin(PSLIST, (6, 1), "aarch64", image_features=LA57) == ()
+
+    def test_the_la57_entry_starts_at_4_14(self) -> None:
+        """``CONFIG_X86_5LEVEL`` arrived in 4.14; no older kernel runs LA57."""
+        assert defects_for_plugin(PSLIST, (4, 13), ARCH_X86_64, image_features=LA57) == ()
+        assert defects_for_plugin(PSLIST, (4, 14), ARCH_X86_64, image_features=LA57)
 
     def test_the_unreachable_comparison_names_what_masks_it(self) -> None:
         """SOURCE_READ here is a consequence of the table, not a shrug.
@@ -336,35 +377,71 @@ class TestTheRecordedDefects:
     def test_the_taint_flag_defect_covers_both_calling_plugins(self) -> None:
         """One bug, two callers: lsmod and modxview both pass is_module=True."""
         for plugin in ("linux.lsmod.Lsmod", "linux.malware.modxview.Modxview"):
-            defect = _only(defects_for_plugin(plugin, (6, 19), ARCH_X86_64))
+            defect = _only(
+                defects_for_plugin(plugin, (6, 19), ARCH_X86_64, image_features=FOUR_LEVEL)
+            )
             assert "taint_flag" in defect.summary
             assert defect.evidence is DefectEvidence.SOURCE_READ
             assert "37ade54f386c" in defect.evidence_note
 
-    def test_the_taint_flag_defect_says_pakunoda_profiles_route_around_it(
+    def test_the_taint_flag_defect_says_pakunoda_profiles_reach_it(
         self,
     ) -> None:
-        """lsmod ran clean on 7.0, so the annotation must not imply otherwise.
+        """Pakunoda now emits the measured count, so 6.19+ hits the defect.
 
-        We emit ``taint_flags`` as a zero-length array
-        (``vol3_contract.py:1014-1023``), Volatility's
-        ``_get_kernel_taint_flags_list`` returns ``[]``, and the falsy check
-        routes to ``_module_flags_taint_pre_4_10_rc1``, which reads the
-        framework's own ``TAINT_FLAGS`` objects. The kernel struct is never
-        touched, so an operator reading this entry against our own output
-        must not conclude the taint column is wrong.
+        ``core.taint_flags.settle_taint_flags`` replaces the contract's 0
+        placeholder with the image-measured element count, so
+        ``_get_kernel_taint_flags_list`` is non-empty and ``tainting.py:94``
+        is reached exactly as on a dwarf2json profile. The entry must say so,
+        must name the upstream guard, and must no longer reassure operators
+        that the taint column is fine.
         """
         for plugin in ("linux.lsmod.Lsmod", "linux.malware.modxview.Modxview"):
-            defect = _only(defects_for_plugin(plugin, (6, 19), ARCH_X86_64))
-            assert "UNREACHABLE on a Pakunoda profile" in defect.summary
-            assert "zero-length" in defect.summary
-            assert "should NOT conclude" in defect.evidence_note
-            # Still a real Volatility bug for a profile with a real count.
+            defect = _only(
+                defects_for_plugin(plugin, (6, 19), ARCH_X86_64, image_features=FOUR_LEVEL)
+            )
+            assert "REACHABLE on a 6.19+ Pakunoda profile" in defect.summary
+            assert "UNREACHABLE" not in defect.summary
+            assert "has_member('module')" in defect.summary
+            assert "should NOT conclude" not in defect.evidence_note
+            assert "1014-1023" not in defect.summary
             assert defect.signature is not None
+
+    def test_the_taint_flag_defect_records_its_pakunoda_profile_run(
+        self,
+    ) -> None:
+        """The 7.0 run on our own profile is recorded, but does not promote.
+
+        The admission rule asks for a dwarf2json reproduction, so the entry
+        stays SOURCE_READ while naming the image, the Volatility build, the
+        traceback fingerprint and the pslist control that proves the profile
+        itself loads.
+        """
+        defect = _only(
+            defects_for_plugin(
+                "linux.lsmod.Lsmod", (7, 0), ARCH_X86_64, image_features=FOUR_LEVEL
+            )
+        )
+        note = defect.evidence_note
+        assert defect.evidence is DefectEvidence.SOURCE_READ
+        assert defect.reproduced_on_ground_truth == ""
+        for fact in (
+            "ubuntu-26.04_x86_64__lemon.lime",
+            "7.0.0-30-generic",
+            "2.28.2",
+            "symbol_table_name1!taint_flag.module",
+            "133 rows",
+        ):
+            assert fact in note
 
     def test_the_taint_flag_defect_starts_at_6_19(self) -> None:
         """6.18 still defines ``taint_flag.module``, so nothing is wrong there."""
-        assert defects_for_plugin("linux.lsmod.Lsmod", (6, 18), ARCH_X86_64) == ()
+        assert (
+            defects_for_plugin(
+                "linux.lsmod.Lsmod", (6, 18), ARCH_X86_64, image_features=FOUR_LEVEL
+            )
+            == ()
+        )
         assert defects_for_plugin("linux.lsmod.Lsmod", (7, 0), ARCH_X86_64)
 
     def test_the_silent_defects_declare_no_signature(self) -> None:
@@ -381,7 +458,12 @@ class TestTheRecordedDefects:
 
 class TestScopeFiltering:
     def test_a_plugin_with_no_recorded_defect_gets_none(self) -> None:
-        assert defects_for_plugin("linux.lsof.Lsof", (6, 12), ARCH_X86_64) == ()
+        assert (
+            defects_for_plugin(
+                "linux.lsof.Lsof", (6, 12), ARCH_X86_64, image_features=FOUR_LEVEL
+            )
+            == ()
+        )
 
     def test_an_unknown_kernel_fails_open(self) -> None:
         """Ignorance about the dump must not suppress a warning about Volatility."""
@@ -417,6 +499,53 @@ class TestScopeFiltering:
 
     def test_a_defect_for_another_plugin_does_not_apply(self) -> None:
         assert not _defect().applies_to("linux.pslist.PsList")
+
+
+class TestImageCondition:
+    """An image feature narrows an entry only when the caller knows the image."""
+
+    def test_an_unconditional_entry_ignores_the_image(self) -> None:
+        plain = _defect()
+        for features in (None, FOUR_LEVEL, LA57):
+            assert plain.applies_to(KALLSYMS, image_features=features)
+
+    def test_a_conditional_entry_applies_when_the_feature_is_present(self) -> None:
+        conditional = _defect(image_condition=IMAGE_FEATURE_LA57)
+        assert conditional.applies_to(KALLSYMS, image_features=LA57)
+
+    def test_a_conditional_entry_is_excluded_when_the_feature_is_absent(self) -> None:
+        conditional = _defect(image_condition=IMAGE_FEATURE_LA57)
+        assert not conditional.applies_to(KALLSYMS, image_features=FOUR_LEVEL)
+
+    def test_an_unknown_image_fails_open(self) -> None:
+        """Not knowing the paging depth must not suppress the warning."""
+        conditional = _defect(image_condition=IMAGE_FEATURE_LA57)
+        assert conditional.applies_to(KALLSYMS)
+        assert conditional.image_condition_holds(None)
+
+    def test_the_default_is_unknown_so_existing_callers_are_unchanged(self) -> None:
+        conditional = _defect(image_condition=IMAGE_FEATURE_LA57)
+        assert conditional.applies_to(KALLSYMS) == conditional.applies_to(
+            KALLSYMS, image_features=None
+        )
+
+    def test_defects_for_plugin_threads_the_image_through(self) -> None:
+        unknown = defects_for_plugin(PSLIST, (6, 1), ARCH_X86_64)
+        four = defects_for_plugin(PSLIST, (6, 1), ARCH_X86_64, image_features=FOUR_LEVEL)
+        five = defects_for_plugin(PSLIST, (6, 1), ARCH_X86_64, image_features=LA57)
+        assert four == ()
+        assert unknown == five != ()
+
+    def test_the_condition_is_carried_in_the_json_shape(self) -> None:
+        rendered = _defect(image_condition=IMAGE_FEATURE_LA57).as_dict()
+        assert rendered["image_condition"] == IMAGE_FEATURE_LA57
+        assert _defect().as_dict()["image_condition"] is None
+
+    @EVERY_DEFECT
+    def test_every_condition_is_a_registered_feature(
+        self, defect: UpstreamDefect
+    ) -> None:
+        assert defect.image_condition is None or defect.image_condition in IMAGE_FEATURES
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +590,23 @@ class TestTheMatcher:
         assert len(match_stderr(stderr, "linux.lsmod.Lsmod")) == 1
         assert len(match_stderr(stderr, "linux.malware.modxview.Modxview")) == 1
         assert len(match_stderr(stderr)) == 2
+
+    def test_the_observed_7_0_taint_flag_traceback_is_recognised(self) -> None:
+        """The exact line stock 2.28.2 printed on the 7.0.0-30 Lsmod run.
+
+        Measured 2026-09-24 on ``ubuntu-26.04_x86_64__lemon.lime`` against a
+        Pakunoda profile; the member name is qualified by the symbol table,
+        which the fingerprint must tolerate.
+        """
+        stderr = (
+            '  File ".../utilities/tainting.py", line 94, in '
+            "_module_flags_taint_post_4_10_rc1\n"
+            "    if is_module and not taint_flag.module:\n"
+            "AttributeError: StructType has no attribute: "
+            "symbol_table_name1!taint_flag.module\n"
+        )
+        matched = match_stderr(stderr, "linux.lsmod.Lsmod")
+        assert [d.plugin for d in matched] == ["linux.lsmod.Lsmod"]
 
     def test_the_bpf_typo_is_recognised_by_its_attribute_error(self) -> None:
         assert [d.patch for d in match_stderr(BPF_TYPO_STDERR, KALLSYMS)] == [None]

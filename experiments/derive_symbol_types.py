@@ -113,9 +113,9 @@ ACCEPTED_DEVIATIONS: dict[str, str] = {
     "same DTB symbol.",
     "swapper_pg_dir": "Same as init_top_pgt: the aarch64 spelling of the same "
     "DTB symbol.",
-    "taint_flags": "Count is 0, not the corpus mode. Volatility falls back to "
-    "its own static TAINT_FLAGS table on an empty array, whereas an over-long "
-    "count decodes garbage past the real end into the reported taint string.",
+    "taint_flags": "Count is a 0 placeholder, not the corpus mode: every "
+    "emitting leg overwrites it with the count measured from the image. "
+    "Rationale in core.taint_flags.",
     "tk_core": "Anonymous before 6.13; dwarf2json names it by content hash, "
     "which is not portable. The pre-6.13 answer is a ShapeDescriptor that "
     "WI-3 will resolve.",

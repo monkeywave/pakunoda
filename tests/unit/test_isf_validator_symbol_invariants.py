@@ -19,11 +19,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from pakunoda.generators.isf_validator import (
-    _kernel_symbol_size,
-    _symbol_addresses,
-    validate_isf,
-)
+from pakunoda.core.symbol_invariants import isf_symbol_addresses
+from pakunoda.generators.isf_validator import _kernel_symbol_size, validate_isf
 
 #: `sizeof(struct kernel_symbol)` on every PREL32 kernel: three ``int``s.
 PREL32_SIZE = 12
@@ -139,13 +136,13 @@ class TestAbsenceIsNotEvidence:
 
 class TestTheIsfAccessors:
     def test_addresses_are_read_from_the_isf_symbol_shape(self) -> None:
-        assert _symbol_addresses({"init_task": {"address": 4096, "type": {}}}) == {
+        assert isf_symbol_addresses({"init_task": {"address": 4096, "type": {}}}) == {
             "init_task": 4096
         }
 
     def test_an_entry_without_an_integer_address_is_dropped_not_defaulted(self) -> None:
         """A substituted zero would be a fact nobody measured."""
-        assert _symbol_addresses({
+        assert isf_symbol_addresses({
             "typed_only": {"type": {"kind": "base"}},
             "not_a_dict": 12,
             "wrong_type": {"address": "0x1000"},

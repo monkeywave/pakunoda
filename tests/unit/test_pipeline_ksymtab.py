@@ -122,7 +122,7 @@ def _merge(
     is patched out, so it reaches nothing else here. *require_suppliable*
     selects the narrowed BTF-branch gate, and defaults to False -- the no-BTF
     branch's value -- so every case written before it keeps its behaviour.
-    *scan_results* and *banner_bytes* are what `_banner_phys` reads to resolve
+    *scan_results* and *banner_bytes* are what `settled_banner_phys` reads to resolve
     the banner window the carve searches first; both default to "no banner
     was found", which is the state every case written before them assumed.
     *vmcoreinfo* is the note the run merged, and the only source of an image
@@ -1008,7 +1008,7 @@ class TestBannerWindowPlumbing:
     input and never an evidence one: the whole-image sweep is still the last
     tier, so a hint that is wrong costs two narrow sweeps and changes no answer.
     What the wiring must get right is only that the address it passes is the
-    *verified* ``.rodata`` copy, which is exactly what `_banner_phys` returns or
+    *verified* ``.rodata`` copy, which is exactly what `settled_banner_phys` returns or
     declines to guess at.
     """
 
@@ -1049,7 +1049,7 @@ class TestBannerWindowPlumbing:
     ) -> None:
         """Two candidates and neither spelling the chosen banner: no hint.
 
-        `_banner_phys` refuses to name one, and the wiring must forward that
+        `settled_banner_phys` refuses to name one, and the wiring must forward that
         refusal rather than reach for ``scan_results[0]``. A dmesg or
         page-cache copy can sit gigabytes from ``.rodata`` -- measured, 5,463 MB
         on one Debian 10 capture -- so a guessed hint would spend both narrow

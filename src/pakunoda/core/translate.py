@@ -32,6 +32,7 @@ it.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -39,7 +40,10 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
+    from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.core.pagetable import PageTableWalker, PagingFormat
+
+logger = logging.getLogger(__name__)
 
 #: Rendered when the kernel's own note and the KASLR link base disagree about
 #: the virtual address width. Both readings cannot be right, so neither is
@@ -69,8 +73,11 @@ X86_64_DIRECT_MAP_HI = 0xFFFF_C87F_FFFF_FFFF
 #: ``__PAGE_OFFSET_BASE_L5`` is ``0xff11000000000000`` and the region runs
 #: ``2**55 - 1`` bytes above it, which is exactly ``0xff90ffffffffffff``
 #: (Documentation/arch/x86/x86_64/mm.rst). Every ``page_offset_base`` measured
-#: on the six LA57 dumps in this corpus, and each of those plus that machine's
-#: installed RAM, lands inside these bounds; the widest consumes 44.8 % of them.
+#: on six LA57 dumps, and each of those plus that machine's installed RAM,
+#: lands inside these bounds; the widest consumes 44.8 % of them. Six is the
+#: number measured, not the corpus total: the 2026-09-25 census of
+#: ``NUMBER(pgtable_l5_enabled)`` counts 11 x86_64 LA57 images, and the other
+#: five were not re-measured against these bounds.
 X86_64_LA57_DIRECT_MAP_LO = 0xFF11_0000_0000_0000
 X86_64_LA57_DIRECT_MAP_HI = 0xFF90_FFFF_FFFF_FFFF
 #: ``__START_KERNEL_map``: where the kernel text/data mapping begins.
@@ -839,6 +846,35 @@ def image_displaced_phys(
     if max_phys is not None and phys >= max_phys:
         return None
     return phys
+
+
+def read_image_displaced(
+    dump: MemoryDump,
+    anchor_phys: int,
+    anchor_va: int,
+    target_va: int,
+    size: int,
+    *,
+    max_phys: int | None,
+    offset: int = 0,
+) -> bytes | None:
+    """*size* bytes at *target_va* + *offset*, displaced from one known pairing.
+
+    `image_displaced_phys` locates *target_va* -- the ``max_phys`` bound applies
+    to it, not to *offset* -- and the dump is read there. Any refusal, of the
+    translation or of the read, is ``None`` rather than an exception, so a
+    caller measuring what it reads treats an unreadable address as unmeasured
+    instead of crashing. *target_va* must come from the same symbol table as
+    *anchor_va*, so that whatever frame that table is in cancels.
+    """
+    phys = image_displaced_phys(anchor_phys, anchor_va, target_va, max_phys=max_phys)
+    if phys is None:
+        return None
+    try:
+        return dump.read(phys + offset, size)
+    except Exception as exc:  # noqa: BLE001 - any read failure is a refusal
+        logger.debug("Displaced read at %#x failed: %s", phys + offset, exc)
+        return None
 
 
 def translate_va_to_pa(

@@ -1072,15 +1072,9 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     _sym("mod_tree", named(_struct("mod_tree_root")), since=_V4_15),
     _sym("module_addr_min", named(_base("long unsigned int")), until=_V4_15),
     _sym("module_addr_max", named(_base("long unsigned int")), until=_V4_15),
-    # Count is 0, not the corpus mode. The observed counts are 17, 18, 19 and
-    # 32 across the 17 profiles and do not follow the release order -- the 32
-    # group is 3.10, 4.18 (RHEL 8) and 5.14 (RHEL 9), i.e. enterprise
-    # backports, so no window predicts it. Volatility reads this array with
-    # `list(kernel.object_from_symbol("taint_flags"))` and, on an empty list,
-    # falls back to its own static `TAINT_FLAGS` table
-    # (`symbols/linux/utilities/tainting.py`). An over-long count is worse than
-    # none: entries past the real end are decoded as `taint_flag` structs and
-    # their garbage `c_false` bytes are appended to the reported taint string.
+    # Count 0 is a placeholder: every emitting leg overwrites it with the count
+    # measured from the image. No literal fits and 0 itself is unsafe -- the
+    # rationale lives in `core.taint_flags`.
     _sym("taint_flags", named(_array(_struct("taint_flag")))),
     _sym("ftrace_mod_maps", _LIST_HEAD, since=_V4_15),
     _sym("ftrace_ops_trampoline_list", _LIST_HEAD, since=_V5_10),
@@ -1313,8 +1307,8 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     # ---- Graphics -------------------------------------------------------
     _sym("num_registered_fb", named(_base("int"))),
     # Count 32 is `FB_MAX` and is unanimous across all 17 profiles, so unlike
-    # `taint_flags` it is a real fixed dimension. Volatility re-slices it with
-    # the runtime `num_registered_fb` anyway.
+    # `taint_flags` (measured per image) it is a real fixed dimension.
+    # Volatility re-slices it with the runtime `num_registered_fb` anyway.
     _sym("registered_fb", named(_array(_ptr(_struct("fb_info")), 32))),
     # ---- Timekeeping ----------------------------------------------------
     _sym("shadow_timekeeper", named(_struct("timekeeper"))),
@@ -2046,8 +2040,9 @@ _CONTRACTS: tuple[PluginContract, ...] = (
                 kernel_range=KernelRange(_V6_4),
             ),
         ),
-        notes="Falls back to its own static TAINT_FLAGS table when taint_flags is "
-        "absent or empty, so an unknown count is safer than a wrong one. --dump "
+        notes="An absent or empty taint_flags drops FORCED_MODULE via Volatility's "
+        "static table, so Pakunoda emits the image-measured count (see "
+        "core.taint_flags). --dump "
         "additionally resolves Elf64_Ehdr/Shdr/Sym against the *kernel* table.",
     ),
     PluginContract(

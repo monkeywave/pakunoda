@@ -327,7 +327,7 @@ class TestProductionCallSitesPassTheBound:
         monkeypatch.setattr(
             ps, "_scan_live_kallsyms", lambda *a, **k: (dict(SYMBOLS), 0)
         )
-        monkeypatch.setattr(ps, "_banner_phys", lambda result: BANNER_PHYS)
+        monkeypatch.setattr(ps, "settled_banner_phys", lambda result: BANNER_PHYS)
         monkeypatch.setattr(ps, "find_init_task_blind", lambda *a, **k: None)
 
         result = SimpleNamespace(

@@ -47,7 +47,30 @@ KERNEL_BTF_MIN_TOTAL_SIZE: int = 256 * 1024  # 256 KB
 # Kallsyms constants
 KALLSYMS_TOKEN_COUNT: int = 256
 KALLSYMS_TOKEN_INDEX_SIZE: int = 512  # 256 * sizeof(u16)
-KALLSYMS_MAX_TOKEN_LEN: int = 12  # kernel MAX_TOK_SIZE = 11 + null
+#: Longest single token, in bytes without its NUL, that a kallsyms token table
+#: is accepted with. The kernel sets no cap: `scripts/kallsyms.c` builds the
+#: table by repeatedly merging the most frequent adjacent pair, so a token is
+#: as long as the merges make it. (There is no ``MAX_TOK_SIZE``; an earlier
+#: comment here citing one of 11 was wrong.) Measured: 47 bytes on Ubuntu
+#: 25.04's 6.14.0-37 (``CONFIG_RUST``, whose v0-mangled names such as
+#: ``NtNtCsc8B7e0ymEPj_4core7default7Default7default`` compress into long
+#: tokens). Every token-length check -- the index step bound, the backward
+#: reconstruction window and the slow-path parse -- derives from this one
+#: value so the checks cannot disagree about the same table again.
+KALLSYMS_MAX_TOKEN_LEN: int = 47
+#: Widest step between consecutive ``kallsyms_token_index`` entries: the
+#: tables are written back to back, so a token of length L occupies L + 1.
+KALLSYMS_TOKEN_STEP_MAX: int = KALLSYMS_MAX_TOKEN_LEN + 1
+#: Default token-length bound for the *slow* path only (the forward
+#: token-table parse over whole regions, `PakunodaConfig.token_max_length`).
+#: Deliberately narrower than `KALLSYMS_MAX_TOKEN_LEN`, and a cost decision
+#: rather than a fact about kernels: at 47 the parse follows ordinary string
+#: tables ~37 tokens deep instead of a few, which measured the kallsyms scan of
+#: the ``CONFIG_KALLSYMS=n`` 6.1.128 capture at 341 s against 105 s -- every
+#: negative image pays it. Tables with longer tokens are found by the
+#: token-index fast path, which uses the full bound; a caller who needs the
+#: slow path to accept them can raise the config field.
+KALLSYMS_SLOW_PATH_TOKEN_LEN: int = 12
 
 # LiME dump format
 LIME_MAGIC: int = 0x4C694D45  # "LiME"

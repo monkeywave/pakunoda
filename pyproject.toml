@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pakunoda"
-version = "0.9.7"
+version = "0.9.8"
 description = "Extract Volatility 3 ISF profiles from raw Linux memory dumps via BTF and kallsyms"
 readme = "README.md"
 license = "Apache-2.0"

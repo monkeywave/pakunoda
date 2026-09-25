@@ -29,6 +29,7 @@ from pakunoda.core.constants import (
     producer_metadata,
 )
 from pakunoda.core.isf_descriptors import MAX_RESOLVE_DEPTH, descriptor_resolves
+from pakunoda.core.symbol_invariants import gap_to_next_symbol
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.version_utils import Release, parse_kernel_version
 from pakunoda.core.vol3_contract import (
@@ -312,7 +313,7 @@ def pkmap_element_count(symbols: Mapping[str, int]) -> int | None:
     and picking the wrong one hands Volatility the wrong paging layer, so a
     span this function cannot account for is not evidence of anything.
     """
-    span = _gap_to_next_symbol(symbols, PKMAP_COUNT_SYMBOL)
+    span = gap_to_next_symbol(symbols, PKMAP_COUNT_SYMBOL)
     if span is None:
         return None
     return next(
@@ -323,22 +324,6 @@ def pkmap_element_count(symbols: Mapping[str, int]) -> int | None:
         ),
         None,
     )
-
-
-def _gap_to_next_symbol(symbols: Mapping[str, int], name: str) -> int | None:
-    """Bytes from *name*'s address to the next distinct address, or ``None``.
-
-    ``None`` when this profile has no such symbol, and when it is the
-    highest-addressed one -- in both cases the symbol table says nothing about
-    how large the object is. Aliases at the same address are skipped rather
-    than read as a zero-length object, which is what makes the answer a span
-    and not merely a difference.
-    """
-    address = symbols.get(name)
-    if address is None:
-        return None
-    higher = [other for other in symbols.values() if other > address]
-    return min(higher) - address if higher else None
 
 
 def required_base_types(arch: ArchDefinition) -> dict[str, dict[str, Any]]:

@@ -39,9 +39,14 @@ from pakunoda.core.isf_descriptors import (
     missing_targets,
 )
 from pakunoda.core.isf_flatten import flatten_isf_fields
-from pakunoda.core.symbol_invariants import check_symbol_invariants
+from pakunoda.core.paging_mode import PAGING_LEVELS_KEY, image_features
+from pakunoda.core.symbol_invariants import check_symbol_invariants, isf_symbol_addresses
 from pakunoda.core.upstream_defects import defects_for_plugin
-from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
+from pakunoda.core.version_utils import (
+    VERSION_UNAVAILABLE,
+    parse_kernel_version,
+    spell_release,
+)
 from pakunoda.core.vol3_contract import (
     DEFAULT_VOL_BUILD,
     PLUGIN_CONTRACTS,
@@ -505,8 +510,8 @@ _descriptor_targets = descriptor_targets
 _missing_targets = missing_targets
 
 
-def _nested_str(root: Any, *keys: str) -> str | None:
-    """Follow *keys* through nested dicts, yielding a string or ``None``.
+def _nested(root: Any, *keys: str) -> Any:
+    """Follow *keys* through nested dicts, yielding whatever is there or ``None``.
 
     Every metadata read below has to tolerate a malformed document at each
     level, and spelling that tolerance out once per accessor is exactly what
@@ -516,7 +521,33 @@ def _nested_str(root: Any, *keys: str) -> str | None:
         if not isinstance(root, dict):
             return None
         root = root.get(key)
-    return root if isinstance(root, str) else None
+    return root
+
+
+def _nested_str(root: Any, *keys: str) -> str | None:
+    """`_nested`, narrowed to a string: anything else reads as ``None``."""
+    value = _nested(root, *keys)
+    return value if isinstance(value, str) else None
+
+
+def isf_pointer_size(isf: Mapping[str, Any]) -> int | None:
+    """The size of *isf*'s ``pointer`` base type, or ``None`` if it has none."""
+    pointer = (isf.get("base_types") or {}).get("pointer")
+    size = pointer.get("size") if isinstance(pointer, dict) else None
+    return size if isinstance(size, int) and size > 0 else None
+
+
+def _image_features(isf: Mapping[str, Any]) -> frozenset[str] | None:
+    """The image features this profile's own provenance states, or ``None``.
+
+    Read from the paging record `pipeline` stamps from the kernel's vmcoreinfo
+    (`core.paging_mode`); a profile without one -- a dwarf2json file, or a run
+    whose note did not print ``pgtable_l5_enabled`` -- states nothing.
+    """
+    record = _nested(
+        isf, "metadata", "producer", PAKUNODA_PROVENANCE_KEY, PAGING_LEVELS_KEY
+    )
+    return image_features(record)
 
 
 def _pakunoda_field(isf: Mapping[str, Any], key: str) -> str | None:
@@ -864,20 +895,6 @@ def _check_banner_address(symbols: Mapping[str, Any], result: ValidationResult) 
 _KERNEL_SYMBOL_TYPE = "kernel_symbol"
 
 
-def _symbol_addresses(symbols: Mapping[str, Any]) -> dict[str, int]:
-    """The ``{name: address}`` view `core.symbol_invariants` works over.
-
-    An entry without a usable integer address is dropped rather than defaulted:
-    every invariant below is an arithmetic statement about addresses, and a
-    substituted zero would be a fact nobody measured.
-    """
-    return {
-        name: entry["address"]
-        for name, entry in symbols.items()
-        if isinstance(entry, dict) and isinstance(entry.get("address"), int)
-    }
-
-
 def _kernel_symbol_size(user_types: Mapping[str, Any]) -> int | None:
     """`sizeof(struct kernel_symbol)` as the profile states it, or None."""
     entry = user_types.get(_KERNEL_SYMBOL_TYPE)
@@ -908,7 +925,7 @@ def _report_symbol_invariants(
     kallsyms scanner, which holds both.
     """
     invariants = check_symbol_invariants(
-        _symbol_addresses(symbols), _kernel_symbol_size(user_types)
+        isf_symbol_addresses(symbols), _kernel_symbol_size(user_types)
     )
     for invariant in invariants:
         logger.debug("Symbol invariant %s", invariant)
@@ -1048,9 +1065,11 @@ class PluginReadiness:
     kept out of `missing` and `verdict`; see `core.vol3_contract.expected_absence`.
 
     ``upstream_defects`` is informational and nothing else. It lists the
-    `core.upstream_defects` entries that can bite this plugin on this kernel,
-    and it does not enter `verdict` in any way: a plugin with a known
-    Volatility bug still reports READY when the profile is complete, because
+    `core.upstream_defects` entries that can bite this plugin on this kernel
+    and image (the image's features read from the profile's own paging
+    provenance; unknown features keep a conditional entry), and it does not
+    enter `verdict` in any way: a plugin with a known Volatility bug still
+    reports READY when the profile is complete, because
     the question this class answers is whether *our* profile is sufficient. A
     verdict that softened on someone else's bug would hide our own.
     """
@@ -1315,11 +1334,6 @@ def _measured_scope(
     return banner_release, arch if arch is not None else banner_arch
 
 
-def _spell_release(release: Release | None) -> str:
-    """A release tuple as a user reads it, ``(3, 18)`` as ``3.18``."""
-    return "unbounded" if release is None else ".".join(str(part) for part in release)
-
-
 class _Scope(Enum):
     """Whether a scoped requirement is owed, excused, or unknowable here."""
 
@@ -1394,6 +1408,7 @@ class _Profile:
         self.user_types: Mapping[str, Any] = isf.get("user_types") or {}
         self.enums: Mapping[str, Any] = isf.get("enums") or {}
         self.release, self.arch = _measured_scope(isf, arch)
+        self.image_features = _image_features(isf)
         self._members: dict[str, dict[str, dict[str, Any]]] = {}
         self._usable = _UsableSymbols(self)
 
@@ -1523,10 +1538,10 @@ class _Profile:
         window = requirement.kernel_range
         if self.release is not None and not window.contains(self.release):
             if window.introduced is not None and self.release < window.introduced:
-                bound = f"needs kernel {_spell_release(window.introduced)} or newer"
+                bound = f"needs kernel {spell_release(window.introduced)} or newer"
             else:
-                bound = f"gone since kernel {_spell_release(window.removed)}"
-            clauses.append(f"{bound}, and this profile is {_spell_release(self.release)}")
+                bound = f"gone since kernel {spell_release(window.removed)}"
+            clauses.append(f"{bound}, and this profile is {spell_release(self.release)}")
         if (
             requirement.arch_scope
             and self.arch is not None
@@ -1624,6 +1639,7 @@ class _ContractCheck:
             self._profile.release,
             self._profile.arch,
             self._build,
+            self._profile.image_features,
         )
 
     def _note_indeterminate(self, subject: str) -> None:
@@ -1645,7 +1661,7 @@ class _ContractCheck:
         if not expected_absence(expected_from, self._profile.release):
             return False
         self._expected_absent.append(
-            f"{subject}: absent, not expected before {_spell_release(expected_from)}"
+            f"{subject}: absent, not expected before {spell_release(expected_from)}"
         )
         return True
 

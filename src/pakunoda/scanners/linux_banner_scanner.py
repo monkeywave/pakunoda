@@ -46,6 +46,16 @@ _BANNER_RE = re.compile(_BANNER_PATTERN)
 _VERSION_RE = re.compile(r"^(\d+\.\d+\.\d+(?:[-+.][\w.+~-]+)?)")
 
 
+def banner_rank_key(banner: ScanResult) -> tuple[float, bool, bool, bool]:
+    """How banner hits are ranked against each other; higher is better."""
+    return (
+        banner.confidence,
+        "has_build_number" in banner.evidence,
+        "has_timestamp" in banner.evidence,
+        "clean_termination" in banner.evidence,
+    )
+
+
 class LinuxBannerScanner(Scanner):
     """Scan for Linux kernel banner strings.
 
@@ -78,15 +88,7 @@ class LinuxBannerScanner(Scanner):
         results = [
             r for off in offsets if (r := self._extract_at(dump, off)) is not None
         ]
-        results.sort(
-            key=lambda r: (
-                r.confidence,
-                "has_build_number" in r.evidence,
-                "has_timestamp" in r.evidence,
-                "clean_termination" in r.evidence,
-            ),
-            reverse=True,
-        )
+        results.sort(key=banner_rank_key, reverse=True)
         return results
 
     def _extract_at(

@@ -1833,6 +1833,21 @@ class TestTheCentOs7Profile:
 KALLSYMS = "linux.kallsyms.Kallsyms"
 
 
+def _paging(isf: dict[str, Any], levels: int) -> dict[str, Any]:
+    """Stamp the paging record `pipeline` writes from the kernel's vmcoreinfo."""
+    isf["metadata"]["producer"]["pakunoda"]["paging_levels"] = {
+        "levels": levels,
+        "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)",
+    }
+    return isf
+
+
+def _la57_defects(report: PluginReadiness) -> list[str | None]:
+    return [
+        d.image_condition for d in report.upstream_defects if d.image_condition
+    ]
+
+
 class TestUpstreamDefectAnnotation:
     """A Volatility bug is reported beside the verdict and never inside it.
 
@@ -1858,9 +1873,36 @@ class TestUpstreamDefectAnnotation:
         }
 
     def test_a_plugin_with_no_known_defect_is_annotated_with_nothing(self) -> None:
-        report = _named(document_plugin_readiness(_healthy_isf()), "linux.lsof.Lsof")
+        """On a profile that states a 4-level image, lsof carries no defect."""
+        four_level = _paging(_healthy_isf(), 4)
+        report = _named(document_plugin_readiness(four_level), "linux.lsof.Lsof")
 
         assert report.upstream_defects == ()
+
+    def test_a_5_level_profile_carries_the_la57_defect_on_every_plugin(self) -> None:
+        reports = document_plugin_readiness(_paging(_healthy_isf(), 5))
+
+        assert all(_la57_defects(r) == ["la57"] for r in reports)
+
+    def test_a_profile_that_states_no_depth_keeps_the_conditional_note(self) -> None:
+        """Unknown is not absent: a dwarf2json profile still hears about LA57."""
+        report = _named(document_plugin_readiness(_healthy_isf()), "linux.lsof.Lsof")
+
+        assert _la57_defects(report) == ["la57"]
+        assert report.as_dict()["upstream_defects"][0]["image_condition"] == "la57"
+
+    def test_a_malformed_paging_record_reads_as_unknown(self) -> None:
+        isf = _healthy_isf()
+        isf["metadata"]["producer"]["pakunoda"]["paging_levels"] = "five"
+        report = _named(document_plugin_readiness(isf), "linux.lsof.Lsof")
+
+        assert _la57_defects(report) == ["la57"]
+
+    def test_the_la57_note_changes_no_verdict(self) -> None:
+        four = document_plugin_readiness(_paging(_healthy_isf(), 4))
+        five = document_plugin_readiness(_paging(_healthy_isf(), 5))
+
+        assert [r.verdict for r in four] == [r.verdict for r in five]
 
     def test_the_defects_do_not_change_any_verdict(self) -> None:
         """The verdicts are exactly what they were before the registry existed."""
@@ -1888,7 +1930,7 @@ class TestUpstreamDefectAnnotation:
         assert summaries[0].startswith("kallsyms.py:943-947")
 
     def test_the_json_shape_carries_the_evidence_class(self) -> None:
-        report = _named(document_plugin_readiness(_healthy_isf()), KALLSYMS)
+        report = _named(document_plugin_readiness(_paging(_healthy_isf(), 4)), KALLSYMS)
 
         rendered = report.as_dict()["upstream_defects"]
         assert [entry["evidence"] for entry in rendered] == [

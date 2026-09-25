@@ -1641,6 +1641,14 @@ class TestPluginReadinessReporting:
         assert "not reproduced" not in _defect_line(reproduced)
         assert "Volatility bug" in _defect_line(reproduced)
 
+    def test_a_conditional_defect_says_which_images_it_bites(self) -> None:
+        conditional = next(d for d in UPSTREAM_DEFECTS if d.image_condition)
+        assert "[only on images with la57]" in _defect_line(conditional)
+
+    def test_an_unconditional_defect_carries_no_image_marker(self) -> None:
+        plain = next(d for d in UPSTREAM_DEFECTS if d.image_condition is None)
+        assert "only on images" not in _defect_line(plain)
+
     def test_a_row_with_no_defect_prints_no_defect_line(self) -> None:
         """Most plugins have none, and a line saying so would train a skip."""
         report = PluginReadiness(plugin="linux.lsof.Lsof", verdict=Verdict.READY)

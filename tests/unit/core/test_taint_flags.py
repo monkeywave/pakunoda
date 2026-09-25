@@ -1,0 +1,499 @@
+"""Tests for measuring ``TAINT_FLAGS_COUNT`` out of the `taint_flags` array.
+
+Every byte fixture below is real: the `taint_flags` array read out of a corpus
+image in ``experiments/dumps/acquired/`` at the address its paired ISF gives,
+translated through the banner delta, and trimmed to the span each test passes.
+The `taint_flag` layouts are the ones those ISFs declare. Sources:
+
+- ``UBUNTU_5_15``        ubuntu-22.04-x86_5.15.0-173-generic_lime.lime (+ .isf.json)
+- ``ALMA_9_5_14``        alma-9_5.14.0-427.el9.lime (+ .gt.isf.json)
+- ``ARCH_6_19``          arch_6.19.10-arch1-1.lime (+ .isf.json)
+- ``CENTOS_7_3_10``      centos-7_3.10.0-1160.el7.lime (+ .gt.isf.json)
+- ``DEBIAN_12_I386_6_1`` debian-12_6.1.0-50-686-pae.elf (+ .gt.isf.json)
+- ``FEDORA_41_6_11``     fedora-41_6.11.4-301.fc41.x86_64.lime (+ .gt.isf.json)
+- ``UBUNTU_24_04_6_8``   ubuntu-24.04_6.8.0-52-generic.lime (+ .gt.isf.json)
+
+The 16-byte-with-`module` case uses Fedora 6.11 rather than the 6.14 ipsec
+image, whose paired ISF is no longer at its documented path. Only the
+cap-without-terminator and not-all-zero-tail runs are synthesised; they say so.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pytest
+
+from pakunoda.core.symbol_invariants import gap_to_next_symbol
+from pakunoda.core.taint_flags import (
+    TAINT_FLAG_TYPE,
+    TAINT_FLAGS_SYMBOL,
+    TaintFlagLayout,
+    TaintFlagsMeasurement,
+    TaintFlagsTarget,
+    measure_taint_flags_count,
+    prepare_taint_flags,
+    settle_taint_flags,
+    taint_flag_layout,
+)
+
+UBUNTU_5_15 = bytes.fromhex(
+    "5047014620015320005220004d20004220005520004420004120005720004320"
+    "014920004f20014520014c20004b200158200154200100000000000000000000"
+    "63707568705f75705f63616c6c6261636b730000000000000000000000000000"
+    "63707568705f646f776e5f63616c6c6261636b73006d656d6370790000000000"
+)
+
+ALMA_9_5_14 = bytes.fromhex(
+    "5047014620015320005220004d20004220005520004420004120005720004320"
+    "014920004f20014520014c20004b20015820015420014e20014a20013f2d003f"
+    "2d003f2d003f2d003f2d003f2d007020006820003f2d003f2d003f2d00752000"
+    "6d697469676174696f6e735f70617273655f636d646c696e"
+)
+
+ARCH_6_19 = bytes.fromhex(
+    "5047000000000000e67fe882ffffffff4620000000000000f97fe882ffffffff"
+    "53200000000000000780e882ffffffff52200000000000001780e882ffffffff"
+    "4d200000000000002480e882ffffffff42200000000000003280e882ffffffff"
+    "55200000000000002dfae882ffffffff44200000000000003b80e882ffffffff"
+    "41200000000000003f80e882ffffffff57200000000000002bfbe882ffffffff"
+    "43200000000000005580e882ffffffff49200000000000005a80e882ffffffff"
+    "4f200000000000006e80e882ffffffff45200000000000007980e882ffffffff"
+    "4c200000000000008980e882ffffffff4b200000000000009480e882ffffffff"
+    "58200000000000009e80e882ffffffff5420000000000000a280e882ffffffff"
+    "4e2000000000000059f2ea82ffffffff4a20000000000000ad80e882ffffffff"
+)
+
+CENTOS_7_3_10 = bytes.fromhex(
+    "5047014620015320005220004d20004220005520004420004120005720004320"
+    "014920004f20014520014c20004b20013f2d003f2d003f2d003f2d003f2d003f"
+    "2d003f2d003f2d003f2d003f2d003f2d003f2d00482000542001000000000000"
+    "a2d029abffffffffa2d029abffffffff57d129abffffffff53d129abffffffff"
+    "f6d029abffffffff1fd429abffffffff01d429abffffffff32d429abffffffff"
+    "d9d329abffffffff5ed329abffffffff52d329abffffffff0000000000000000"
+)
+
+DEBIAN_12_I386_6_1 = bytes.fromhex(
+    "5047014620015320005220004d20004220005520004420004120005720004320"
+    "014920004f20014520014c20004b20015820015420014e200100000000000000"
+    "63707568705f75705f63616c6c6261636b73000063707568705f646f776e5f63"
+    "616c6c6261636b7300000000"
+)
+
+FEDORA_41_6_11 = bytes.fromhex(
+    "5047010000000000d98eb4b0ffffffff4620010000000000ec8eb4b0ffffffff"
+    "5320000000000000fa8eb4b0ffffffff52200000000000000a8fb4b0ffffffff"
+    "4d20000000000000178fb4b0ffffffff4220000000000000258fb4b0ffffffff"
+    "55200000000000003948b5b0ffffffff44200000000000002e8fb4b0ffffffff"
+    "4120000000000000328fb4b0ffffffff5720000000000000d248b5b0ffffffff"
+    "4320010000000000488fb4b0ffffffff49200000000000004d8fb4b0ffffffff"
+    "4f20010000000000618fb4b0ffffffff45200100000000006c8fb4b0ffffffff"
+    "4c200000000000007c8fb4b0ffffffff4b20010000000000878fb4b0ffffffff"
+    "5820010000000000918fb4b0ffffffff5420010000000000958fb4b0ffffffff"
+    "4e20010000000000be99b9b0ffffffff00000000000000000000000000000000"
+)
+
+UBUNTU_24_04_6_8 = bytes.fromhex(
+    "5047014620015320005220004d20004220005520004420004120005720004320"
+    "014920004f20014520014c20004b20015820015420014e200100000000000000"
+    "63707568705f75705f63616c6c6261636b730000000000000000000000000000"
+    "63707568705f646f776e5f63616c6c6261636b73000000000000000000000000"
+)
+
+BASE = 0xFFFFFFFF82000000
+PREFIX = "PFSRMBUDAWCIOELK"
+
+
+def _user_types(size: int, **offsets: int) -> dict[str, Any]:
+    fields = {name: {"offset": off, "type": {}} for name, off in offsets.items()}
+    return {TAINT_FLAG_TYPE: {"kind": "struct", "size": size, "fields": fields}}
+
+
+#: <= 6.10: ``{char c_true; char c_false; bool module;}``.
+THREE_BYTE = _user_types(3, c_true=0, c_false=1, module=2)
+#: 6.11 - 6.18: a ``const char *desc`` at 8 pads the struct to 16.
+SIXTEEN_BYTE = _user_types(16, c_true=0, c_false=1, module=2, desc=8)
+#: 6.19+: `module` removed.
+NO_MODULE = _user_types(16, c_true=0, c_false=1, desc=8)
+
+
+def _layout(user_types: dict[str, Any], pointer_size: int = 8) -> TaintFlagLayout:
+    layout = taint_flag_layout(user_types, pointer_size)
+    assert layout is not None
+    return layout
+
+
+def _reader(data: bytes, base: int = BASE) -> Any:
+    """A reader over *data* at *base* that refuses anything outside it."""
+
+    def read(address: int, length: int) -> bytes | None:
+        start = address - base
+        if start < 0 or start + length > len(data):
+            return None
+        return data[start : start + length]
+
+    return read
+
+
+def _measure(
+    data: bytes, user_types: dict[str, Any], span: int | None, pointer_size: int = 8
+) -> TaintFlagsMeasurement:
+    layout = _layout(user_types, pointer_size)
+    return measure_taint_flags_count(_reader(data), BASE, span, layout)
+
+
+# ---- layout ---------------------------------------------------------------
+
+
+class TestTaintFlagLayout:
+    def test_three_byte_layout(self) -> None:
+        assert _layout(THREE_BYTE) == TaintFlagLayout(3, 0, 1, 2, None, 8)
+
+    def test_sixteen_byte_layout_has_desc(self) -> None:
+        assert _layout(SIXTEEN_BYTE) == TaintFlagLayout(16, 0, 1, 2, 8, 8)
+
+    def test_6_19_layout_has_no_module(self) -> None:
+        assert _layout(NO_MODULE).module is None
+
+    def test_absent_type(self) -> None:
+        assert taint_flag_layout({}, 8) is None
+
+    def test_missing_c_true(self) -> None:
+        assert taint_flag_layout(_user_types(3, c_false=1, module=2), 8) is None
+
+    @pytest.mark.parametrize("size", [0, -3, "3", None])
+    def test_bad_size(self, size: Any) -> None:
+        types = {TAINT_FLAG_TYPE: {"size": size, "fields": THREE_BYTE[TAINT_FLAG_TYPE]["fields"]}}
+        assert taint_flag_layout(types, 8) is None
+
+    def test_fields_not_a_mapping(self) -> None:
+        assert taint_flag_layout({TAINT_FLAG_TYPE: {"size": 3, "fields": []}}, 8) is None
+
+    def test_negative_offset_is_absent(self) -> None:
+        assert taint_flag_layout(_user_types(3, c_true=-1, c_false=1), 8) is None
+
+    def test_desc_must_fit_the_pointer(self) -> None:
+        assert _layout(SIXTEEN_BYTE, 4).desc == 8
+        assert taint_flag_layout(_user_types(12, c_true=0, c_false=1, desc=8), 8) is None
+
+
+# ---- real images ----------------------------------------------------------
+
+
+class TestRealImages:
+    def test_fedora_6_11_sixteen_byte(self) -> None:
+        result = _measure(FEDORA_41_6_11, SIXTEEN_BYTE, span=320)
+        assert (result.count, result.outcome) == (19, "measured")
+        assert result.flags == PREFIX + "XTN"
+
+    def test_ubuntu_6_8_three_byte_zero_padding(self) -> None:
+        result = _measure(UBUNTU_24_04_6_8, THREE_BYTE, span=128)
+        assert (result.count, result.outcome) == (19, "measured")
+        assert not result.zero_tail_extended
+
+    def test_debian_i386_cap_bounded_with_terminator(self) -> None:
+        # 108-byte span is 36 entries, above the 32-bit cap of 32; the zero
+        # padding at entry 19 still terminates the run inside the cap.
+        result = _measure(DEBIAN_12_I386_6_1, THREE_BYTE, span=108, pointer_size=4)
+        assert (result.count, result.upper_bound) == (19, 32)
+
+    def test_alma_9_placeholders_fill_to_32(self) -> None:
+        result = _measure(ALMA_9_5_14, THREE_BYTE, span=120)
+        assert (result.count, result.outcome) == (32, "measured")
+        assert not result.zero_tail_extended
+        assert "?" in result.flags
+
+    def test_centos_7_zero_tail_extends_to_32(self) -> None:
+        result = _measure(CENTOS_7_3_10, THREE_BYTE, span=192)
+        assert (result.count, result.outcome) == (32, "measured")
+        assert result.zero_tail_extended
+        assert len(result.flags) == 30
+
+    def test_ubuntu_5_15_stops_before_trailing_garbage(self) -> None:
+        # Entry 38 is ('k', 's', 0) out of a string table and validates.
+        layout = _layout(THREE_BYTE)
+        assert UBUNTU_5_15[38 * 3 : 38 * 3 + 2] == b"ks"
+        assert measure_taint_flags_count(_reader(UBUNTU_5_15), BASE, 128, layout).count == 18
+
+    def test_arch_6_19_span_bounded(self) -> None:
+        result = _measure(ARCH_6_19, NO_MODULE, span=320)
+        assert (result.count, result.outcome) == (20, "measured")
+        assert result.reason == "filled the symbol's span"
+
+
+# ---- refusals -------------------------------------------------------------
+
+
+class TestRefusals:
+    def test_wrong_stride(self) -> None:
+        result = _measure(FEDORA_41_6_11, THREE_BYTE, span=320)
+        assert (result.count, result.outcome) == (0, "unmeasured")
+
+    @pytest.mark.parametrize("shift", [1, 3])
+    def test_shifted_anchor(self, shift: int) -> None:
+        layout = _layout(THREE_BYTE)
+        result = measure_taint_flags_count(_reader(UBUNTU_24_04_6_8), BASE + shift, 120, layout)
+        assert (result.count, result.outcome) == (0, "unmeasured")
+
+    def test_shift_by_one_entry_fails_the_prefix(self) -> None:
+        layout = _layout(THREE_BYTE)
+        result = measure_taint_flags_count(_reader(UBUNTU_5_15), BASE + 3, 120, layout)
+        assert "prefix" in result.reason
+
+    @pytest.mark.parametrize("span", [None, 65 * 3])
+    def test_cap_bounded_run_without_terminator(self, span: int | None) -> None:
+        # Synthesised: 70 valid entries, more than the 64-bit cap of 64.
+        data = PREFIX.encode() + b"X" * 54
+        entries = b"".join(bytes([c, 0x20, 0]) for c in data)
+        result = _measure(entries, THREE_BYTE, span=span)
+        assert (result.count, result.outcome, result.upper_bound) == (0, "unmeasured", 64)
+
+    def test_read_failure(self) -> None:
+        layout = _layout(THREE_BYTE)
+        result = measure_taint_flags_count(lambda _a, _n: None, BASE, 128, layout)
+        assert (result.count, result.outcome) == (0, "unmeasured")
+
+    def test_short_read(self) -> None:
+        result = _measure(UBUNTU_24_04_6_8[:60], THREE_BYTE, span=None)
+        assert result.outcome == "unmeasured"
+
+    def test_placeholder_run_with_dirty_tail_is_not_extended(self) -> None:
+        # Synthesised: CentOS 7's 30 entries followed by one non-zero byte.
+        data = CENTOS_7_3_10[:90] + b"\x00\x05" + b"\x00" * 100
+        result = _measure(data, THREE_BYTE, span=192)
+        assert (result.count, result.zero_tail_extended) == (30, False)
+
+
+def test_to_metadata_round_trips() -> None:
+    result = _measure(CENTOS_7_3_10, THREE_BYTE, span=192)
+    metadata = result.to_metadata()
+    assert list(metadata) == [
+        "count",
+        "outcome",
+        "reason",
+        "flags",
+        "upper_bound",
+        "zero_tail_extended",
+    ]
+    assert metadata.pop("outcome") == "measured"
+    assert TaintFlagsMeasurement(**metadata) == result
+
+
+class TestMeasurementRecord:
+    def test_outcome_follows_the_count(self) -> None:
+        assert TaintFlagsMeasurement(19, "first invalid entry", PREFIX, 32).outcome == "measured"
+        assert TaintFlagsMeasurement(0, "refused", "", 32).outcome == "unmeasured"
+
+    def test_refusal_message_only_when_unmeasured(self) -> None:
+        assert (
+            TaintFlagsMeasurement(19, "first invalid entry", PREFIX, 32).refusal_message() is None
+        )
+        message = TaintFlagsMeasurement(0, "short read", "", 32).refusal_message()
+        assert message is not None and "not measured (short read)" in message
+
+
+# ---- settle ---------------------------------------------------------------
+
+
+def _isf(count: int, user_types: dict[str, Any], next_gap: int = 128) -> dict[str, Any]:
+    array = {
+        "kind": "array",
+        "count": count,
+        "subtype": {"kind": "struct", "name": TAINT_FLAG_TYPE},
+    }
+    return {
+        "user_types": user_types,
+        "symbols": {
+            TAINT_FLAGS_SYMBOL: {"address": BASE, "type": array},
+            "alias": {"address": BASE},
+            "next": {"address": BASE + next_gap},
+            "untyped": {},
+        },
+    }
+
+
+class TestSettle:
+    def test_overwrites_donor_count(self) -> None:
+        isf = _isf(32, THREE_BYTE)
+        shared_type = isf["symbols"][TAINT_FLAGS_SYMBOL]["type"]
+        result = settle_taint_flags(isf, [_reader(UBUNTU_5_15)], 8)
+        assert result is not None and result.count == 18
+        assert isf["symbols"][TAINT_FLAGS_SYMBOL]["type"]["count"] == 18
+        assert shared_type["count"] == 32, "the descriptor must be replaced, not mutated"
+
+    def test_unmeasured_writes_zero_and_warns(self, caplog: pytest.LogCaptureFixture) -> None:
+        isf = _isf(32, THREE_BYTE)
+        with caplog.at_level(logging.WARNING):
+            result = settle_taint_flags(isf, [lambda _a, _n: None], 8)
+        assert result is not None and result.outcome == "unmeasured"
+        assert isf["symbols"][TAINT_FLAGS_SYMBOL]["type"]["count"] == 0
+        assert "not measured" in caplog.text
+
+    def test_absent_symbol_is_a_no_op(self) -> None:
+        isf = _isf(32, THREE_BYTE)
+        del isf["symbols"][TAINT_FLAGS_SYMBOL]
+        assert settle_taint_flags(isf, [_reader(UBUNTU_5_15)], 8) is None
+
+    @pytest.mark.parametrize(
+        "descriptor",
+        [
+            {"kind": "pointer", "subtype": {"kind": "struct", "name": TAINT_FLAG_TYPE}},
+            {"kind": "array", "count": 32, "subtype": {"kind": "base", "name": "char"}},
+            None,
+        ],
+    )
+    def test_non_array_is_a_no_op(self, descriptor: Any) -> None:
+        isf = _isf(32, THREE_BYTE)
+        isf["symbols"][TAINT_FLAGS_SYMBOL]["type"] = descriptor
+        assert settle_taint_flags(isf, [_reader(UBUNTU_5_15)], 8) is None
+        assert isf["symbols"][TAINT_FLAGS_SYMBOL]["type"] == descriptor
+
+    def test_first_measured_reader_wins(self) -> None:
+        isf = _isf(32, THREE_BYTE)
+        refused = [lambda _a, _n: None]
+        result = settle_taint_flags(isf, [*refused, _reader(UBUNTU_5_15), *refused], 8)
+        assert result is not None and result.count == 18
+
+    def test_last_refusal_stands(self) -> None:
+        isf = _isf(32, THREE_BYTE)
+        result = settle_taint_flags(isf, [_reader(UBUNTU_5_15, BASE - 3), lambda _a, _n: None], 8)
+        assert result is not None and result.reason == "read of the array failed"
+
+    def test_no_readers_is_an_unmeasured_zero(self) -> None:
+        isf = _isf(32, THREE_BYTE)
+        result = settle_taint_flags(isf, [], 8)
+        assert result is not None
+        assert (result.count, result.reason, result.upper_bound) == (
+            0,
+            "no reader",
+            None,
+        )
+        assert isf["symbols"][TAINT_FLAGS_SYMBOL]["type"]["count"] == 0
+
+    def test_no_readers_carries_the_callers_reason(self) -> None:
+        isf = _isf(32, THREE_BYTE)
+        result = settle_taint_flags(isf, [], 8, no_reader_reason="why not")
+        assert result is not None and result.reason == "why not"
+
+    def test_missing_layout_is_a_no_op(self) -> None:
+        isf = _isf(32, {})
+        assert settle_taint_flags(isf, [_reader(UBUNTU_5_15)], 8) is None
+        assert isf["symbols"][TAINT_FLAGS_SYMBOL]["type"]["count"] == 32
+
+
+# ---- gap_to_next_symbol ---------------------------------------------------
+
+
+class TestPrepare:
+    def test_target_carries_address_span_and_layout(self) -> None:
+        target = prepare_taint_flags(_isf(32, THREE_BYTE, next_gap=96), 8)
+        assert target == TaintFlagsTarget(BASE, 96, _layout(THREE_BYTE))
+
+    def test_unusable_profile_has_no_target(self) -> None:
+        assert prepare_taint_flags(_isf(32, {}), 8) is None
+
+    def test_layout_reads_anonymous_members(self) -> None:
+        inner = {"kind": "struct", "size": 3, "fields": THREE_BYTE[TAINT_FLAG_TYPE]["fields"]}
+        outer = {
+            "kind": "struct",
+            "size": 3,
+            "fields": {
+                "": {"offset": 0, "anonymous": True, "type": {"kind": "struct", "name": "anon"}}
+            },
+        }
+        user_types = {TAINT_FLAG_TYPE: outer, "anon": inner}
+        assert taint_flag_layout(user_types, 8) == _layout(THREE_BYTE)
+
+
+class TestGapToNextSymbol:
+    def test_skips_aliases(self) -> None:
+        assert gap_to_next_symbol({"a": 0x10, "b": 0x10, "c": 0x30}, "a") == 0x20
+
+    def test_highest_symbol_has_no_gap(self) -> None:
+        assert gap_to_next_symbol({"a": 0x10, "c": 0x30}, "c") is None
+
+    def test_absent_symbol(self) -> None:
+        assert gap_to_next_symbol({"a": 0x10}, "missing") is None
+
+
+# ---- desc plausibility (6.11+ layouts) ------------------------------------
+
+
+def _le_layout(user_types: dict[str, Any], pointer_size: int = 8) -> TaintFlagLayout:
+    layout = taint_flag_layout(user_types, pointer_size, byteorder="little")
+    assert layout is not None
+    return layout
+
+
+def _padded(data: bytes) -> bytes:
+    """*data* zero-padded to the 64-bit cap's 64 sixteen-byte entries."""
+    return data + b"\x00" * (64 * 16 - len(data))
+
+
+def _desc_entry(c_true: bytes, desc: int) -> bytes:
+    return c_true + b" " + b"\x00" * 6 + desc.to_bytes(8, "little")
+
+
+class TestDescPlausibility:
+    """Finding 7: on 6.19's 16-byte layout the walk must not run into `.rodata`."""
+
+    #: Synthesised: ASCII from a following string table. Each 16-byte chunk has
+    #: two printable leading bytes and non-zero "pointer" bytes.
+    STRING_TAIL = b"cpuhp_up_callbackscpuhp_down_callbacksmitigations=\x00" + b"\x00" * 16
+
+    def test_ascii_after_the_array_is_not_counted(self) -> None:
+        data = _padded(ARCH_6_19 + self.STRING_TAIL)
+        layout = _le_layout(NO_MODULE)
+        result = measure_taint_flags_count(_reader(data), BASE, None, layout)
+        assert (result.count, result.reason) == (20, "first invalid entry")
+
+    def test_a_far_kernel_pointer_after_the_array_is_not_counted(self) -> None:
+        # Synthesised: a direct-map pointer, gigabytes away from `.rodata`.
+        data = _padded(ARCH_6_19 + _desc_entry(b"Z", 0xFFFF_8881_0000_0000))
+        result = measure_taint_flags_count(_reader(data), BASE, None, _le_layout(NO_MODULE))
+        assert result.count == 20
+
+    def test_a_user_half_pointer_is_not_a_desc(self) -> None:
+        entry = _desc_entry(b"P", 0x0000_7FFF_0000_0000)
+        assert not _is_valid(entry, _le_layout(NO_MODULE))
+
+    @pytest.mark.parametrize(
+        ("data", "user_types", "span", "count"),
+        [
+            (FEDORA_41_6_11, SIXTEEN_BYTE, 320, 19),
+            (FEDORA_41_6_11, SIXTEEN_BYTE, None, 19),
+            (ARCH_6_19, NO_MODULE, 320, 20),
+            (UBUNTU_24_04_6_8, THREE_BYTE, 128, 19),
+            (CENTOS_7_3_10, THREE_BYTE, 192, 32),
+        ],
+        ids=["fedora-6.11", "fedora-6.11-unbounded", "arch-6.19", "ubuntu-6.8", "centos-7"],
+    )
+    def test_real_images_are_unchanged(
+        self, data: bytes, user_types: dict[str, Any], span: int | None, count: int
+    ) -> None:
+        layout = _le_layout(user_types)
+        result = measure_taint_flags_count(_reader(_padded(data)), BASE, span, layout)
+        assert result.count == count
+
+    def test_big_endian_reads_the_top_byte_first(self) -> None:
+        layout = taint_flag_layout(NO_MODULE, 8, byteorder="big")
+        assert layout is not None
+        entry = b"P " + b"\x00" * 6 + (0xFFFF_FFFF_82E8_7FE6).to_bytes(8, "big")
+        assert _is_valid(entry, layout)
+
+    def test_prepare_reads_the_byteorder_from_the_pointer_base_type(self) -> None:
+        isf = _isf(20, NO_MODULE)
+        isf["base_types"] = {"pointer": {"kind": "pointer", "size": 8, "endian": "little"}}
+        target = prepare_taint_flags(isf, 8)
+        assert target is not None and target.layout.byteorder == "little"
+
+    def test_an_unknown_byteorder_keeps_the_non_zero_rule(self) -> None:
+        entry = _desc_entry(b"P", 0x0000_7FFF_0000_0000)
+        assert _is_valid(entry, _layout(NO_MODULE))
+
+
+def _is_valid(entry: bytes, layout: TaintFlagLayout) -> bool:
+    from pakunoda.core.taint_flags import _first_invalid
+
+    return _first_invalid([entry], layout) is None

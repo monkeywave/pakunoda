@@ -90,7 +90,7 @@ from pakunoda.core.deshift import donor_link_addresses_are_safe
 from pakunoda.core.isf_descriptors import SECTION_NAMES, descriptor_resolves
 from pakunoda.core.isf_flatten import flatten_isf_fields, member_offset
 from pakunoda.core.memory_dump import read_pointer_bits
-from pakunoda.core.translate import image_displaced_phys
+from pakunoda.core.translate import image_displaced_phys, read_image_displaced
 from pakunoda.generators.isf_generator import (
     PKMAP_COUNT_SYMBOL,
     is_plausible_pkmap_count,
@@ -277,15 +277,15 @@ class _ImageWindow:
         )
 
     def read(self, link_va: int, offset: int, size: int) -> bytes | None:
-        """*size* bytes at *link_va* + *offset*, or ``None`` when unreadable."""
-        phys = self.physical(link_va)
-        if phys is None:
-            return None
-        try:
-            return self.dump.read(phys + offset, size)
-        except Exception as exc:  # noqa: BLE001 - any read failure is a refusal
-            logger.debug("Donor data symbol read at %#x failed: %s", phys + offset, exc)
-            return None
+        """*size* bytes at *link_va* + *offset*, or ``None`` when unreadable.
+
+        `core.translate.read_image_displaced` over the same anchor and bound
+        as `physical`.
+        """
+        return read_image_displaced(
+            self.dump, self.banner_phys, self.banner_link, link_va, size,
+            max_phys=self.max_phys, offset=offset,
+        )
 
     def read_pointer(self, link_va: int, offset: int) -> int | None:
         """One pointer's stored bits at *link_va* + *offset*, sized by the arch.

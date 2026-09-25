@@ -106,6 +106,7 @@ from pakunoda.arch.orientation import (
 )
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import (
+    KALLSYMS_MAX_TOKEN_LEN,
     KALLSYMS_TOKEN_COUNT,
     KALLSYMS_TOKEN_INDEX_SIZE,
     KERNEL_BTF_MIN_TOTAL_SIZE,
@@ -116,6 +117,7 @@ from pakunoda.core.deshift import CONTAINER_UNKNOWN, KALLSYMS_CONTAINER_KEY
 from pakunoda.core.memory_dump import MemoryDump, read_pointer_bits
 from pakunoda.core.scan_result import BTFHint, ScanResult
 from pakunoda.core.symbol_invariants import is_plausible_relative_base
+from pakunoda.core.vmcoreinfo import RunningKernelNote, note_agrees_with_table
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.scanners.base import (
     Scanner,
@@ -135,6 +137,12 @@ ANCHOR_PHYS_KEY = "anchor_phys"
 #: `ScanResult.metadata` key holding how many entries the decode expanded --
 #: the number the count the kernel stored at ``kallsyms_num_syms`` must match.
 DECODED_ENTRIES_KEY = "decoded_entries"
+
+#: `ScanResult.metadata` key set to True on a located table the running
+#: kernel's vmcoreinfo note contradicts. Recorded once per table by
+#: `KallsymsScanner._record_running_kernel_verdict`, only when a note exists,
+#: and read by the scan's ranking and by the pipeline's warning.
+CONTRADICTS_RUNNING_KERNEL_KEY = "contradicts_running_kernel"
 
 #: The name the kernel gives its symbol-address array under
 #: CONFIG_KALLSYMS_BASE_RELATIVE (4.6+), where the array holds i32 offsets
@@ -603,7 +611,11 @@ class DecodedTable:
 #: and clearing between them made the second pass redo every decode the first
 #: had already refused -- on a dump with no kallsyms at all, an entire second
 #: blind sweep to reproduce a known negative.
-_DecodeCache = dict[tuple[int, bool], "DecodedTable | None"]
+#:
+#: Each entry also says whether its decode asked `_may_infer_base`, so a memo
+#: hit can replay that request: the memoised answer was reached through that
+#: decision even though the hit does not re-make it.
+_DecodeCache = dict[tuple[int, bool], "tuple[DecodedTable | None, bool]"]
 
 
 # Known kernel symbol names for validation.
@@ -731,12 +743,17 @@ _TOKEN_INDEX_SWEEP_CAP = 1 << 17
 #: `ALL=n` tables are negative from index 0, so a head window suffices.
 _PERCPU_DETECT_SAMPLE = 500
 
-# Internal upper bound on the length of a single token in
-# kallsyms_token_table.  Real kernel tokens are typically 1–6 bytes but
-# can reach ~20 bytes for long compound-literal fragments.  Keep this
-# well above config.token_max_length (12) — that config value is used
-# for other validation paths where tighter limits make sense.
-_MAX_TOKEN_BYTE_LEN: int = 31
+# Token-length bound of `_reconstruct_token_table_backward`'s NUL search;
+# see `KALLSYMS_MAX_TOKEN_LEN` in `core.constants`.
+_MAX_TOKEN_BYTE_LEN: int = KALLSYMS_MAX_TOKEN_LEN
+# Widest alignment padding tried between a token table's end and its index.
+_MAX_TOKEN_TABLE_GAP: int = 15
+# Fraction of `token_index` steps a reconstructed token table must explain
+# (``values[i+1] - values[i] == len(token_i) + 1``) to be accepted. Real
+# tables explain all 255 (the kernel writes them back to back, with no suffix
+# sharing); the slack is for capture damage, see
+# `KallsymsScanner._token_steps_agree`.
+_MIN_TOKEN_STEP_AGREEMENT: float = 0.9
 
 # Slow-path chunking for _search_region.  The advance STEP is a positive
 # constant, deliberately independent of the region span, so progress is
@@ -828,6 +845,32 @@ _HINT_RADII: list[int] = [
     16 * 1024 * 1024,   # 16 MB — generous .rodata + padding
     64 * 1024 * 1024,   # 64 MB — wide .rodata + adjacent init/kallsyms
 ]
+
+
+def hint_visit_order(hints: Sequence[int], anchor: int | None) -> list[int]:
+    """The order Phase 1 visits its hints in: nearest *anchor* first.
+
+    Without an anchor this is ascending physical address, the order the scan
+    has always used. An anchor is the running kernel's banner, and only exists
+    when its vmcoreinfo note picked that banner out of several releases -- the
+    one case where address order is known to reach the wrong kernel first.
+    Ties keep ascending address, so the order stays deterministic.
+    """
+    unique = sorted(set(hints))
+    if anchor is None:
+        return unique
+    return sorted(unique, key=lambda hint: abs(hint - anchor))
+
+
+def _first_per_offset(results: Sequence[ScanResult]) -> list[ScanResult]:
+    """*results* with every later hit at an already-seen offset dropped."""
+    seen: set[int] = set()
+    unique: list[ScanResult] = []
+    for result in results:
+        if result.offset not in seen:
+            seen.add(result.offset)
+            unique.append(result)
+    return unique
 
 
 def _has_kernel_sized_kallsyms(results: list[ScanResult]) -> bool:
@@ -1001,6 +1044,9 @@ class KallsymsScanner(Scanner):
         banner_phys_hints: Sequence[int] | None = None,
         btf_phys_hints: Sequence[BTFHint] | None = None,
         kernel_version: str | None = None,
+        *,
+        running_kernel: RunningKernelNote | None = None,
+        running_anchor_phys: int | None = None,
     ) -> None:
         #: Banner anchors, taken as offsets and unranked. There is no size or
         #: shape signal that separates one banner copy from another -- which is
@@ -1040,7 +1086,9 @@ class KallsymsScanner(Scanner):
         #: Rank-then-cap, kernel-sized first; the sort is stable, so within each
         #: group the caller's order -- confidence, for every producer today --
         #: is what decides. The rank never becomes a search priority:
-        #: `_scan_for_table` re-sorts the surviving hints by address.
+        #: `_scan_for_table` re-orders the surviving hints with
+        #: `hint_visit_order` -- by address, or by distance to the running
+        #: kernel's banner when a vmcoreinfo note named it.
         self._btf_hints = [
             hint.offset for hint in sorted(
                 btf_phys_hints or [],
@@ -1052,6 +1100,16 @@ class KallsymsScanner(Scanner):
         #: banner carried no version -- the banner scanner writes "" rather
         #: than None -- which the candidate gate treats as "unavailable".
         self._kernel_version = kernel_version or ""
+        #: The running kernel's own vmcoreinfo note, when the pipeline read one
+        #: that names a release the banner scan found. A candidate table whose
+        #: symbols it contradicts belongs to another kernel image in RAM and is
+        #: neither allowed to end the search nor to outrank a table it does not
+        #: contradict. None -- every caller without a note -- leaves the search
+        #: exactly as it was.
+        self._running_kernel = running_kernel
+        #: Physical offset of the running kernel's banner; Phase 1 visits the
+        #: hints nearest to it first (`hint_visit_order`).
+        self._running_anchor_phys = running_anchor_phys
         #: Scan-loop state, toggled by `_scan` between its strict and
         #: last-resort passes. When False, a table whose stored
         #: `kallsyms_relative_base` is absent or zero is rejected instead of
@@ -1064,6 +1122,11 @@ class KallsymsScanner(Scanner):
         #: `_scan_for_table` pass. Zero means no candidate table was ever
         #: reached, which is what lets `_scan` skip its second pass.
         self._decode_attempts = 0
+        #: How many times a decode in the current pass reached a point where
+        #: `_allow_inferred_base` decides the outcome (`_may_infer_base`).
+        #: Zero means the second pass would re-read the same bytes through the
+        #: same predicates, so `_scan` skips it even when decodes were tried.
+        self._base_inference_requests = 0
 
     @property
     def name(self) -> str:
@@ -1084,12 +1147,21 @@ class KallsymsScanner(Scanner):
 
         A dump routinely contains more than one copy of the kernel image: the
         live relocated one, and the un-relocated boot image left behind at a
-        lower physical address. They are byte-identical in the offsets, names and
-        num_syms, and differ only in `kallsyms_relative_base` -- zero in the copy
-        that was never relocated. Because hints are visited in ascending physical
-        order, the stale copy is reached first, and rebasing it on a guessed
-        KIMAGE_VADDR produced a whole symbol table shifted off the truth with no
-        diagnostic.
+        lower physical address. When both are the same build they are
+        byte-identical in the offsets, names and num_syms, and differ only in
+        `kallsyms_relative_base` -- zero in *some* copies that were never
+        relocated. Without running-kernel evidence hints are visited in
+        ascending physical order, so the stale copy is reached first, and
+        rebasing it on a guessed KIMAGE_VADDR produced a whole symbol table
+        shifted off the truth with no diagnostic.
+
+        The zero-base premise does not hold in general: a non-running image of
+        a *different* build can carry a stored, non-zero link-frame base
+        (measured: an un-relocated 6.19.11 image beside the running 6.19.10 on
+        ``arch_6.19.10-arch1-1.lime``, ``relative_base`` 0xffffffff81000000),
+        which the first pass below accepts. Only the running kernel's own
+        vmcoreinfo note separates the two; see ``running_kernel`` in
+        `__init__` and `_contradicts_running_kernel`.
 
         So make two passes. The first refuses to invent a base, which rejects
         un-relocated copies and lets the search reach the live image. Only if
@@ -1102,7 +1174,12 @@ class KallsymsScanner(Scanner):
 
         self._allow_inferred_base = False
         results = self._scan_for_table(dump, arch, config, deadline)
-        if _has_kernel_sized_kallsyms(results):
+        # A kernel-sized table ends the scan unless the running kernel's note
+        # contradicts it: then it is another image's table, and the running
+        # one may be exactly the table with no stored base that only the
+        # second pass accepts. Without a note nothing is contradicted, so this
+        # is the plain kernel-size test it always was.
+        if self._has_uncontradicted_kernel_table(results):
             return results
 
         # The flag the second pass exists to flip is read in exactly two
@@ -1120,11 +1197,27 @@ class KallsymsScanner(Scanner):
             )
             return results
 
+        # The finer form of the same argument: candidates were decoded, but
+        # every one failed before an address-table reader asked whether a base
+        # may be inferred -- names that would not decode, say, because the
+        # token table was wrong. Measured on Ubuntu 25.04's 6.14 before its
+        # 47-byte tokens were accepted: that repeat cost a second ~495 s sweep.
+        if self._base_inference_requests == 0:
+            logger.debug(
+                "No decode reached a base decision; second pass would "
+                "reproduce the same failures, skipping it"
+            )
+            return results
+
         logger.debug(
-            "No table with a stored relative_base; retrying with inferred bases"
+            "No uncontradicted table with a stored relative_base; retrying "
+            "with inferred bases"
         )
         self._allow_inferred_base = True
-        return self._scan_for_table(dump, arch, config, deadline)
+        retried = self._scan_for_table(dump, arch, config, deadline)
+        # A contradicted first-pass table is demoted, never discarded: it is
+        # still the answer when the second pass finds nothing better.
+        return self._ranked([*retried, *results])
 
     def _scan_for_table(
         self,
@@ -1142,6 +1235,7 @@ class KallsymsScanner(Scanner):
         # the key, so the two passes of `_scan` stay semantically distinct
         # while the work they genuinely share is paid once.
         self._decode_attempts = 0
+        self._base_inference_requests = 0
 
         # --- Phase 1: graduated-radius search around hints ---
         # Both banner and BTF offsets anchor into .rodata.  BTF is the
@@ -1150,7 +1244,9 @@ class KallsymsScanner(Scanner):
         # decompression scratch area), whereas the full vmlinux BTF blob
         # is unambiguous.  We search around both and let the sanity gate
         # on _MIN_KERNEL_NUM_SYMBOLS reject spurious matches.
-        all_hints = sorted(set(self._banner_hints) | set(self._btf_hints))
+        all_hints = hint_visit_order(
+            [*self._banner_hints, *self._btf_hints], self._running_anchor_phys
+        )
 
         results: list[ScanResult] = []
 
@@ -1219,20 +1315,20 @@ class KallsymsScanner(Scanner):
                         fast_only=True, deadline=deadline,
                     )
                     if result is not None:
+                        self._record_running_kernel_verdict(result)
                         results.append(result)
-                        # Early-exit requires both high confidence AND a
-                        # kernel-sized symbol count.  Without the size gate,
-                        # a partial-decode false positive (<10k symbols)
+                        # Early-exit requires high confidence, a kernel-sized
+                        # symbol count, and no contradiction from the running
+                        # kernel's note (`_is_decisive`). Without the size
+                        # gate, a partial-decode false positive (<10k symbols)
                         # could prematurely terminate the search and block
                         # the broader fallback from finding the real table.
-                        if (result.confidence >= 0.6
-                                and _has_kernel_sized_kallsyms([result])):
-                            # Sort as Phase 2 does: callers take results[0], so
-                            # returning hint order here would let a weaker
+                        if self._is_decisive(result):
+                            # Ranked as Phase 2 does: callers take results[0],
+                            # so returning hint order here would let a weaker
                             # earlier hit outrank the one that triggered exit.
-                            results.sort(key=lambda r: r.confidence, reverse=True)
-                            return results[:3]
-            if _has_kernel_sized_kallsyms(results):
+                            return self._ranked(results)
+            if self._has_uncontradicted_kernel_table(results):
                 break  # kernel-sized table found at this radius — done
 
         # --- Phase 2: fall back to arch regions with slow path ---
@@ -1257,7 +1353,9 @@ class KallsymsScanner(Scanner):
         # exceeds `physical_ranges` -- a hint additionally claims the vmalloc
         # segment the old bound could not reach, which is the widening this
         # change exists for rather than a deviation from it.
-        if not _has_kernel_sized_kallsyms(results):
+        # Gated like the radius loop's exit: a table the running kernel's note
+        # contradicts must not stop the sweep that could find the running one.
+        if not self._has_uncontradicted_kernel_table(results):
             for region in ordered_scan_regions(
                 dump,
                 arch.kallsyms_scan_regions,
@@ -1271,14 +1369,79 @@ class KallsymsScanner(Scanner):
                     deadline=deadline,
                 )
                 if result is not None:
+                    self._record_running_kernel_verdict(result)
                     results.append(result)
-                    if (result.confidence >= 0.6
-                            and _has_kernel_sized_kallsyms([result])):
-                        results.sort(key=lambda r: r.confidence, reverse=True)
-                        return results[:3]
+                    if self._is_decisive(result):
+                        return self._ranked(results)
 
-        results.sort(key=lambda r: r.confidence, reverse=True)
-        return results[:3]
+        return self._ranked(results)
+
+    def _record_running_kernel_verdict(self, result: ScanResult) -> None:
+        """Record on *result* whether the running kernel's note contradicts it.
+
+        Computed once per located table (a table found again from a wider
+        radius keeps its first verdict) and said once, here. Only a definite
+        contradiction counts (`note_agrees_with_table` returns False); no note,
+        or no symbol shared with it, is not evidence against a table. Without
+        a note nothing is recorded, so the metadata stays as it always was.
+        """
+        note = self._running_kernel
+        if note is None or CONTRADICTS_RUNNING_KERNEL_KEY in result.metadata:
+            return
+        symbols = result.metadata.get("symbols")
+        contradicted = (
+            isinstance(symbols, dict)
+            and note_agrees_with_table(note, symbols) is False
+        )
+        result.metadata[CONTRADICTS_RUNNING_KERNEL_KEY] = contradicted
+        if contradicted:
+            logger.info(
+                "Kallsyms table at %#x contradicts the running %s kernel's "
+                "vmcoreinfo note; searching on for the running kernel's table",
+                result.offset, note.osrelease,
+            )
+
+    @staticmethod
+    def _contradicts_running_kernel(result: ScanResult) -> bool:
+        """The verdict `_record_running_kernel_verdict` left on *result*."""
+        return result.metadata.get(CONTRADICTS_RUNNING_KERNEL_KEY) is True
+
+    def _is_uncontradicted_kernel_table(self, result: ScanResult) -> bool:
+        """A kernel-sized table the running kernel's note does not contradict."""
+        return (
+            _has_kernel_sized_kallsyms([result])
+            and not self._contradicts_running_kernel(result)
+        )
+
+    def _has_uncontradicted_kernel_table(self, results: list[ScanResult]) -> bool:
+        """Whether any of *results* is `_is_uncontradicted_kernel_table`.
+
+        Without a running-kernel note this is `_has_kernel_sized_kallsyms`.
+        """
+        return any(self._is_uncontradicted_kernel_table(r) for r in results)
+
+    def _is_decisive(self, result: ScanResult) -> bool:
+        """Whether *result* may end the search early."""
+        return (
+            not self._contradicts_running_kernel(result)
+            and result.confidence >= 0.6
+            and _has_kernel_sized_kallsyms([result])
+        )
+
+    def _ranked(self, results: list[ScanResult]) -> list[ScanResult]:
+        """The best three: uncontradicted tables first, then by confidence.
+
+        Without a running-kernel note nothing is contradicted and this is the
+        plain confidence sort the scan always returned (stable, as before).
+        A table found again from a wider radius or another hint is kept once,
+        so a demoted table cannot fill the list with copies of itself.
+        """
+        unique = _first_per_offset(results)
+        unique.sort(
+            key=lambda r: (not self._contradicts_running_kernel(r), r.confidence),
+            reverse=True,
+        )
+        return unique[:3]
 
     def _search_region(
         self,
@@ -1455,10 +1618,11 @@ class KallsymsScanner(Scanner):
                 token_index_phys, token_table_phys,
             )
 
-            # Note: we deliberately do NOT enforce
-            #   values[1] == len(tokens[0]) + 1
-            # Tokens in kallsyms_token_table may suffix-share, so the step
-            # from values[0]=0 to values[1] can exceed len(token[0])+1.
+            # `_reconstruct_token_table_backward` already required the index
+            # steps to agree with the tokens (``values[i+1] - values[i] ==
+            # len(tokens[i]) + 1``, `_token_steps_agree`); the kernel writes
+            # the table as consecutive strings, so a real one agrees on all
+            # 255 and no separate ``values[1]`` check is needed here.
 
             # Decode symbols using the existing method
             decoded = self._try_decode_symbols(
@@ -1620,74 +1784,120 @@ class KallsymsScanner(Scanner):
 
         The token_index values give byte offsets of each token within
         the token_table.  We try small gaps (alignment padding between
-        table end and index start) and small extras (last token length).
+        table end and index start) and extras (last token length + NUL,
+        up to the shared token-length bound).
+
+        A start is accepted only when the tokens it reads agree with the
+        index that located them (`_token_steps_agree`); among accepted starts
+        the one with the most agreeing steps, then the most content, wins.
 
         Returns (tokens, table_start_offset_in_data) or (None, 0).
         """
         last_offset = values[255]
 
-        # kallsyms_token_table uses suffix-sharing: token[i+1] may start
-        # inside token[i]'s byte range, so tokens can overlap.  Reconstruct
-        # by direct lookup at values[i] rather than walking sequentially
-        # (the old "p += null + 1" approach breaks on overlap, producing
-        # len(tokens)<256 on any kernel with shared-suffix tokens — which
-        # includes Ubuntu 6.8 aarch64 where tokens like 'pound_literal.1'
-        # and 'nd_literal.1' share the same byte sequence).
+        # Tokens are read by direct lookup at values[i] rather than by walking
+        # sequentially. `scripts/kallsyms.c` (write_src) never shares
+        # suffixes -- it emits each token as its own ``.asciz`` and records
+        # ``off += strlen(buf) + 1`` -- so on a real table the two readings
+        # coincide. Direct lookup is kept because it reads exactly what the
+        # index claims, which is what `_token_steps_agree` then checks. (An
+        # earlier note blamed "shared-suffix tokens" on Ubuntu 6.8 aarch64;
+        # the generator cannot produce them, and a misaligned start reads
+        # exactly such overlapping fragments.)
         #
         # Multiple (gap, extra) pairs can yield 256 "valid" tokens at
         # different table_start positions — but only ONE gives the real
-        # token_table.  The wrong positions typically produce many empty
-        # (single-null) tokens, so we score candidates by total non-empty
-        # content length and return the highest-scoring one.
-        best: tuple[list[str], int, int] | None = None
-        # extra upper bound widened: some kernels have a last token up to
-        # ~16 bytes long (e.g. 'compound_literal.1') so we need to try
-        # enough values here; keep gap wider to cover alignment padding.
-        for gap in range(0, 16):
-            table_end = index_offset_in_data - gap
-
-            for extra in range(1, 32):
-                total_size = last_offset + extra
-                table_start = table_end - total_size
-                if table_start < 0:
-                    continue
-
-                tokens: list[str] = []
-                valid = True
-                for i in range(KALLSYMS_TOKEN_COUNT):
-                    p = table_start + values[i]
-                    if p < 0 or p >= table_end:
-                        valid = False
-                        break
-                    scan_end = min(p + _MAX_TOKEN_BYTE_LEN + 1, table_end)
-                    null_rel = data[p:scan_end].find(b"\x00")
-                    if null_rel < 0:
-                        valid = False
-                        break
-                    if null_rel > 0:
-                        chunk = data[p : p + null_rel]
-                        if len(chunk.translate(None, _NON_PRINTABLE)) != len(chunk):
-                            valid = False
-                            break
-                    tokens.append(data[p : p + null_rel].decode("ascii"))
-
-                if not valid or len(tokens) != KALLSYMS_TOKEN_COUNT:
-                    continue
-
-                all_chars = "".join(tokens)
-                if "_" not in all_chars or not any(c.islower() for c in all_chars):
-                    continue
-
-                # Score by total content length — the CORRECT table_start
-                # has the longest token content because wrong alignments
-                # produce many degenerate empty or 1-char tokens.
-                score = len(all_chars)
-                if best is None or score > best[1]:
-                    best = (tokens, score, table_start)
+        # token_table.  Wrong positions read fragments whose lengths do not
+        # match the index steps, so candidates are ranked by step agreement
+        # first and total non-empty content length second.
+        #
+        # table_start depends only on ``span = gap + extra``, so each distinct
+        # start is read once, with the smallest gap that reaches it. That gap
+        # gives the widest table_end, and `_read_tokens_at` is monotone in
+        # table_end: the NUL it finds inside a narrower window is the same
+        # first NUL inside a wider one, so any gap that accepts a start reads
+        # the same tokens the smallest gap does. Visiting spans in ascending
+        # order is the order the nested (gap, extra) loop first reached each
+        # start in, so the strict ``>`` keeps the same tie-break.
+        max_extra = _MAX_TOKEN_BYTE_LEN + 1
+        best: tuple[list[str], tuple[int, int], int] | None = None
+        for span in range(1, max_extra + _MAX_TOKEN_TABLE_GAP + 1):
+            table_end = index_offset_in_data - max(0, span - max_extra)
+            table_start = index_offset_in_data - span - last_offset
+            if table_start < 0:
+                continue
+            tokens = KallsymsScanner._read_tokens_at(
+                data, table_start, table_end, values
+            )
+            if tokens is None:
+                continue
+            agreeing = KallsymsScanner._token_steps_agree(tokens, values)
+            if agreeing is None:
+                continue
+            score = (agreeing, len("".join(tokens)))
+            if best is None or score > best[1]:
+                best = (tokens, score, table_start)
 
         if best is None:
             return None, 0
         return best[0], best[2]
+
+    @staticmethod
+    def _read_tokens_at(
+        data: bytes, table_start: int, table_end: int, values: list[int]
+    ) -> list[str] | None:
+        """The 256 NUL-terminated printable tokens *values* point at, or None.
+
+        None when any token runs off *table_end*, lacks a NUL within
+        `_MAX_TOKEN_BYTE_LEN` bytes or holds a non-printable byte, and when the
+        whole set lacks the ``_`` and lowercase letters every real table has.
+        """
+        tokens: list[str] = []
+        for value in values[:KALLSYMS_TOKEN_COUNT]:
+            p = table_start + value
+            if p < 0 or p >= table_end:
+                return None
+            scan_end = min(p + _MAX_TOKEN_BYTE_LEN + 1, table_end)
+            null_rel = data[p:scan_end].find(b"\x00")
+            if null_rel < 0:
+                return None
+            chunk = data[p : p + null_rel]
+            if len(chunk.translate(None, _NON_PRINTABLE)) != len(chunk):
+                return None
+            tokens.append(chunk.decode("ascii"))
+        if len(tokens) != KALLSYMS_TOKEN_COUNT:
+            return None
+        all_chars = "".join(tokens)
+        if "_" not in all_chars or not any(c.islower() for c in all_chars):
+            return None
+        return tokens
+
+    @staticmethod
+    def _token_steps_agree(tokens: list[str], values: list[int]) -> int | None:
+        """How many index steps *tokens* explain, or None below the floor.
+
+        `scripts/kallsyms.c` writes the table as consecutive ``.asciz``
+        strings and records each one's offset, so on a real table every step
+        ``values[i+1] - values[i]`` equals ``len(tokens[i]) + 1``. A start read
+        at the wrong alignment returns fragments of neighbouring tokens whose
+        lengths match the steps only by coincidence -- measured on Ubuntu
+        25.04's 6.14, where such a start 29 bytes early still read 256
+        printable "tokens" and, ranked on content length alone, won. Requiring
+        `_MIN_TOKEN_STEP_AGREEMENT` of the steps turns that silent wrong start
+        into a refusal. The kernel never shares token suffixes (see
+        `_reconstruct_token_table_backward`), so the floor is below 1.0 only
+        as tolerance for a damaged byte in the captured page -- a table read
+        at the right start with one corrupted token still explains 254 steps,
+        while a misaligned start explains a handful by coincidence.
+        """
+        agreeing = sum(
+            1
+            for i in range(KALLSYMS_TOKEN_COUNT - 1)
+            if values[i + 1] - values[i] == len(tokens[i]) + 1
+        )
+        if agreeing < _MIN_TOKEN_STEP_AGREEMENT * (KALLSYMS_TOKEN_COUNT - 1):
+            return None
+        return agreeing
 
     def _find_token_table_in_chunk(
         self,
@@ -2541,6 +2751,50 @@ class KallsymsScanner(Scanner):
         token_index_phys: int = 0,
         deadline: Deadline | None = None,
     ) -> DecodedTable | None:
+        """Decode the table at *token_table_phys*, recording what `_scan` needs.
+
+        Two facts are recorded per pass: that a decode was attempted at all
+        (`_decode_attempts`), and whether it reached a decision that
+        `_allow_inferred_base` changes (`_base_inference_requests`). The second
+        is replayed on a memo hit from the flag the entry carries (see
+        `_DecodeCache`). The decode itself is `_decode_symbols_memoised`.
+        """
+        # Counted before the memo, because what `_scan` needs to know is
+        # whether any candidate table was reached at all, not how much work
+        # decoding it cost.
+        self._decode_attempts += 1
+        memo = self._decoded_symbols_cache.get(
+            (token_table_phys, self._allow_inferred_base)
+        )
+        if memo is not None:
+            decoded, asked_base = memo
+            if asked_base:
+                self._base_inference_requests += 1
+            return decoded
+        return self._decode_symbols_memoised(
+            dump, token_table_phys, tokens, arch, config,
+            token_index_phys, deadline,
+        )
+
+    def _may_infer_base(self) -> bool:
+        """`_allow_inferred_base`, recording that a decode asked for it.
+
+        Called only at the two points where a decode would invent a base, so a
+        pass that never calls it is one the other pass would repeat verbatim.
+        """
+        self._base_inference_requests += 1
+        return self._allow_inferred_base
+
+    def _decode_symbols_memoised(
+        self,
+        dump: MemoryDump,
+        token_table_phys: int,
+        tokens: list[str],
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        token_index_phys: int = 0,
+        deadline: Deadline | None = None,
+    ) -> DecodedTable | None:
         """Walk backward from token_table to find and decode symbols.
 
         Kernel memory layout varies by version:
@@ -2554,15 +2808,8 @@ class KallsymsScanner(Scanner):
         3. Read address table: try BEFORE num_syms (old layout),
            then AFTER token_index (new layout, kernel 6.2+)
         """
-        # Counted before the memo, because what `_scan` needs to know is
-        # whether any candidate table was reached at all, not how much work
-        # decoding it cost.
-        self._decode_attempts += 1
-
-        cache = self._decoded_symbols_cache
         cache_key = (token_table_phys, self._allow_inferred_base)
-        if cache_key in cache:
-            return cache[cache_key]
+        requests_before = self._base_inference_requests
 
         endian = arch.endianness.value
 
@@ -2707,8 +2954,7 @@ class KallsymsScanner(Scanner):
                 "bytes at %#x failed (%s)",
                 token_table_phys, search_range, backward_phys, exc,
             )
-            cache[cache_key] = None
-            return None
+            return self._memoise(cache_key, None, requests_before)
 
         # Try different positions for num_syms.
         # Optimization: when markers are available, num_syms is in
@@ -2964,11 +3210,20 @@ class KallsymsScanner(Scanner):
                             decoded_entries=len(all_decoded),
                         ),
                     )
-                    cache[cache_key] = decoded_table
-                    return decoded_table
+                    return self._memoise(cache_key, decoded_table, requests_before)
 
-        cache[cache_key] = None
-        return None
+        return self._memoise(cache_key, None, requests_before)
+
+    def _memoise(
+        self,
+        cache_key: tuple[int, bool],
+        decoded: DecodedTable | None,
+        requests_before: int,
+    ) -> DecodedTable | None:
+        """Memo *decoded*, flagged with whether its decode asked for a base."""
+        asked_base = self._base_inference_requests > requests_before
+        self._decoded_symbols_cache[cache_key] = (decoded, asked_base)
+        return decoded
 
     def _read_address_table_for_candidate(
         self,
@@ -3126,7 +3381,7 @@ class KallsymsScanner(Scanner):
             # relocation failed to persist to .rodata. Guessing a base silently
             # adopts that dead copy, so on the strict pass reject it and let the
             # hint loop reach the live image instead.
-            if candidate_rb == 0 and self._allow_inferred_base and self._check_address_format(
+            if candidate_rb == 0 and self._may_infer_base() and self._check_address_format(
                 data, rel_table_start, sample_count, endian,
                 "i", 4,
                 lambda v: -_MAX_RELATIVE_OFFSET <= v <= _MAX_RELATIVE_OFFSET,
@@ -3685,7 +3940,7 @@ class KallsymsScanner(Scanner):
         # ARM64 it is the linear-map floor, below every link base, so
         # `_is_acceptable_base` rejects it regardless; architectures that model
         # none still get it, as the sole entry of the candidate list.
-        if relative_base is None and num_syms > 0 and self._allow_inferred_base:
+        if relative_base is None and num_syms > 0 and self._may_infer_base():
             # Check if data contains plausible relative offsets
             sample_n = min(32, num_syms)
             mid_off = (num_syms // 2) * 4

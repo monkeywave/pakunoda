@@ -70,6 +70,7 @@ from pakunoda.generators.isf_validator import (
     Verdict,
     banner_text,
     document_plugin_readiness,
+    isf_pointer_size,
     readiness_summary,
     validate_isf,
 )
@@ -260,9 +261,18 @@ _DEFECT_PREFIX = "(Volatility bug, not a profile gap)"
 _UNREPRODUCED_SUFFIX = " [not reproduced on ground truth]"
 
 
+#: What an entry conditioned on an image feature appends. The readiness report
+#: keeps such an entry when the profile does not state the feature, so the row
+#: must say the defect bites only images that have it. True in both cases the
+#: entry is shown: the profile states the feature, or states nothing.
+_IMAGE_CONDITION_SUFFIX = " [only on images with {condition}]"
+
+
 def _defect_line(defect: UpstreamDefect) -> str:
     """One upstream defect as a verbose row prints it, evidence class included."""
     suffix = "" if defect.reproduced_on_ground_truth else _UNREPRODUCED_SUFFIX
+    if defect.image_condition is not None:
+        suffix += _IMAGE_CONDITION_SUFFIX.format(condition=defect.image_condition)
     return f"      {_DEFECT_PREFIX} {defect.summary}{suffix}"
 
 
@@ -2344,8 +2354,8 @@ def _arch_from_isf(isf: Mapping[str, Any]) -> str | None:
     gate is *permissive* on a row whose arch it cannot read, so a wrong guess
     does not fail loudly -- it offers a 32-bit donor to a 64-bit dump.
     """
-    size = isf.get("base_types", {}).get("pointer", {}).get("size")
-    if not isinstance(size, int):
+    size = isf_pointer_size(isf)
+    if size is None:
         return None
     complete = [
         arch.name

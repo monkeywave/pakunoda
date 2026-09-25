@@ -27,13 +27,14 @@ reproduced against a dwarf2json ISF -- some because no dump in our corpus sits
 in the kernel window that reaches the code, one because two other entries in
 this very table mask it. "Not reproduced" means *not reproduced on ground
 truth*, which is narrower than "never executed": two of them have since been
-run against a Pakunoda profile of a real 7.0 image, one raising exactly the
-predicted exception and one proving the predicted exception does not fire on
-our own profiles at all. Each says which in its ``evidence_note``. Admitting
-them silently alongside the ground-truth reproductions would launder an
-argument into a measurement, so they carry `DefectEvidence.SOURCE_READ` and
-every consumer can tell the two apart. `tests/unit/core/test_upstream_defects.py` enforces that
-each entry names its evidence in the shape its class requires.
+run against a Pakunoda profile of a real 7.0 image, and both raised exactly
+the predicted exception (the taint one only since 2026-09-24, when Pakunoda
+began emitting the measured ``taint_flags`` count). Each records the run in
+its ``evidence_note``. Admitting them silently alongside the ground-truth
+reproductions would launder an argument into a measurement, so they carry
+`DefectEvidence.SOURCE_READ` and every consumer can tell the two apart.
+`tests/unit/core/test_upstream_defects.py` enforces that each entry names its
+evidence in the shape its class requires.
 """
 
 from __future__ import annotations
@@ -44,9 +45,10 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from pakunoda.core.paging_mode import IMAGE_FEATURE_LA57
 from pakunoda.core.vol3_contract import (
     ANY_ARCH,
-    ANY_RELEASE,
+    ARCH_X86_64,
     DEFAULT_VOL_BUILD,
     KernelRange,
     VolatilityRange,
@@ -61,10 +63,16 @@ if TYPE_CHECKING:
 
 #: A defect in the framework rather than in one plugin, spelled as a constant
 #: so a table entry reads as a deliberate breadth rather than a missing name.
-#: No entry claims it yet; the field exists because the automagic stacker and
-#: the symbol-table constructor fail ahead of every plugin, and pinning one of
-#: those to a single plugin name would misreport it thirty times.
+#: It exists because a failure in the translation layer, the automagic stacker
+#: or the symbol-table constructor lands ahead of every plugin, and pinning one
+#: of those to a single plugin name would misreport it thirty times. The LA57
+#: entry below is the first to claim it.
 ANY_PLUGIN = "*"
+
+#: Every image feature an entry may be conditioned on. A caller that states
+#: its image's features states all of these, present or absent; see
+#: `UpstreamDefect.image_condition_holds`.
+IMAGE_FEATURES: frozenset[str] = frozenset({IMAGE_FEATURE_LA57})
 
 
 class DefectEvidence(Enum):
@@ -95,6 +103,13 @@ class UpstreamDefect:
     log, which is why the field admits ``None`` rather than carrying a pattern
     that would never fire; such an entry is still reported by
     `defects_for_plugin`, where the scope rather than the output decides.
+
+    ``image_condition`` names one of `IMAGE_FEATURES` -- properties of the
+    captured machine state, not of the kernel build, which is why it exists
+    beside ``kernel_range`` rather than inside it -- that the image must
+    carry for the defect to bite, or ``None`` when the kernel, architecture
+    and build decide alone. It is last and defaulted so an unconditional
+    entry does not have to spell it.
     """
 
     plugin: str
@@ -107,6 +122,7 @@ class UpstreamDefect:
     patch: str | None
     evidence: DefectEvidence
     evidence_note: str
+    image_condition: str | None = None
 
     @property
     def reproduced_on_ground_truth(self) -> str:
@@ -137,17 +153,35 @@ class UpstreamDefect:
         """
         return self.vol3_range.contains(build)
 
+    def image_condition_holds(self, image_features: frozenset[str] | None) -> bool:
+        """Whether the image satisfies this entry's `image_condition`.
+
+        *image_features* is ``None`` when the caller does not know the image's
+        features -- a dwarf2json profile, or a vmcoreinfo note that did not
+        print ``pgtable_l5_enabled`` -- and then a conditional entry is still
+        reported, failing open exactly as an unknown kernel or architecture
+        does. The entry's ``image_condition`` travels with it (`as_dict`), so a
+        reader can see the warning is conditional. A known set is a statement
+        about every one of `IMAGE_FEATURES`: a feature it omits is absent.
+        """
+        if self.image_condition is None or image_features is None:
+            return True
+        return self.image_condition in image_features
+
     def applies_to(
         self,
         plugin: str,
         release: Release | None = None,
         arch: str | None = None,
         build: VolBuild = DEFAULT_VOL_BUILD,
+        image_features: frozenset[str] | None = None,
     ) -> bool:
-        """Whether this defect can bite *plugin* on this kernel, arch and build."""
+        """Whether this defect can bite *plugin* on this kernel, arch, build and image."""
         if not self.targets(plugin):
             return False
         if not self.asked_by(build):
+            return False
+        if not self.image_condition_holds(image_features):
             return False
         return scope_applies(self.kernel_range, self.arch_scope, release, arch)
 
@@ -169,6 +203,7 @@ class UpstreamDefect:
             "patch": self.patch,
             "evidence": self.evidence.value,
             "evidence_note": self.evidence_note,
+            "image_condition": self.image_condition,
         }
 
 
@@ -227,13 +262,14 @@ _TAINT_FLAG_SUMMARY = (
     "continue' in _module_flags_taint_post_4_10_rc1, but 6.19 removed the "
     "module field from struct taint_flag, so on a profile that reports a real "
     "taint_flags element count the member lookup raises AttributeError for "
-    "every module whose taints are rendered. This is UNREACHABLE on a "
-    "Pakunoda profile: we emit taint_flags as a zero-length array "
-    "(vol3_contract.py:1014-1023), _get_kernel_taint_flags_list returns the "
-    "empty list, and the falsy check at tainting.py:131 routes to "
-    "_module_flags_taint_pre_4_10_rc1, which iterates the framework's own "
-    "linux_constants.TAINT_FLAGS Python objects -- whose .module is a Python "
-    "attribute -- and never touches the kernel struct"
+    "every module whose taints are rendered. This is REACHABLE on a 6.19+ "
+    "Pakunoda profile exactly as on a dwarf2json one: Pakunoda emits the "
+    "taint_flags element count measured from the image "
+    "(core.taint_flags.settle_taint_flags), so _get_kernel_taint_flags_list "
+    "is non-empty and tainting.py:94 is reached. Pakunoda does not distort the "
+    "ISF to dodge it, because an empty array routes to the static pre-4.10 "
+    "table, which silently drops FORCED_MODULE from module taints. Upstream "
+    "fix: guard tainting.py:94 with taint_flag.has_member('module')"
 )
 
 #: One bug reached two ways prints one traceback, so the fingerprint is
@@ -243,24 +279,32 @@ _TAINT_FLAG_SIGNATURE = r"AttributeError:.*taint_flag\.module"
 _TAINT_FLAG_NOTE = (
     "not reproduced: the corpus holds no dwarf2json ground-truth ISF for a "
     "6.19 kernel, and the admission rule is a reproduction on ground truth "
-    "rather than an argument, so this stays SOURCE_READ. What has been "
-    "measured is the negative. On a Pakunoda profile of a real "
-    "7.0.0-30-generic image, stock Volatility 2.28.2 ran linux.lsmod.Lsmod to "
-    "completion and printed a full module table with no error, because the "
-    "zero-length taint_flags array routes the call to the pre-4.10 helper. An "
-    "operator who sees this annotation on Pakunoda output should NOT conclude "
-    "the taint column is wrong -- it is not. The entry describes what happens "
-    "to a profile carrying a real element count, i.e. a dwarf2json ISF of a "
-    "6.19-or-later kernel, which is precisely the case the corpus cannot "
-    "supply. Established by reading framework/symbols/linux/utilities/"
+    "rather than an argument, so this stays SOURCE_READ. The crash itself is "
+    "not hypothetical -- on 2026-09-24, against a PAKUNODA profile of the real "
+    "image ubuntu-26.04_x86_64__lemon.lime (7.0.0-30-generic, x86_64) that "
+    "emits taint_flags with the image-measured count 20 (struct taint_flag "
+    "size 16, no module member), stock Volatility 2.28.2 (x86_64 checkout) "
+    "exited 1 on linux.lsmod.Lsmod via modules.py:1703 generate_results -> "
+    "tainting.py:132 get_taints_as_plain_string -> tainting.py:94 "
+    "_module_flags_taint_post_4_10_rc1 with 'AttributeError: StructType has "
+    "no attribute: symbol_table_name1!taint_flag.module', while "
+    "linux.pslist.PsList on the same profile returned 133 rows -- but a run "
+    "on our own profile is not the ground-truth reproduction the admission "
+    "rule asks for. Before 2026-09-24 Pakunoda emitted taint_flags as a "
+    "zero-length array, and the same Lsmod run completed, because the empty "
+    "array routed the call to the pre-4.10 helper -- at the cost of the "
+    "static table's FORCED_MODULE loss. Established by reading "
+    "framework/symbols/linux/utilities/"
     "tainting.py:94 (reached unguarded from "
     "utilities/modules.py:1702-1705 via ModuleDisplayPlugin.columns_results, "
     "which is how linux.lsmod.Lsmod gets there without naming taints at all, "
     "and directly from modxview.py:139 and :147) against Linux "
     "commit 37ade54f386c (Petr Pavlu, first released in v6.19), which deleted "
     "taint_flag.module, and against objects/__init__.py:993, where a missing "
-    "member raises 'AggregateType has no attribute'. No ISF, ours or "
-    "dwarf2json's, can supply a field the kernel no longer defines"
+    "member raises '<type> has no attribute' (StructType in the run above). "
+    "No ISF, ours or dwarf2json's, can supply a field the kernel no longer defines; the fix "
+    "belongs upstream, as a taint_flag.has_member('module') guard at "
+    "tainting.py:94"
 )
 
 #: Every known Volatility defect, in declaration order.
@@ -435,43 +479,62 @@ UPSTREAM_DEFECTS: tuple[UpstreamDefect, ...] = (
         ),
     ),
     UpstreamDefect(
-        plugin="linux.pslist.PsList",
+        # Framework-wide: the missing layer sits under every plugin that reads
+        # kernel or process virtual memory. pslist is the plugin reproduced;
+        # a plugin that scans only the physical layer (linux.banners) is the
+        # over-warned exception, which is the harmless direction for a note.
+        plugin=ANY_PLUGIN,
         summary=(
-            "on 8 of the 20 corpus dumps linux.pslist exits 0 and emits a "
-            "header-only table with zero process rows, on dumps whose page "
-            "tables a manual walk traverses in full"
+            "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 "
+            "is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 "
+            "(framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) "
+            "-- and extensions/__init__.py:2735-2740 says outright that '5-level "
+            "paging is not yet supported'. On a kernel running 5-level paging "
+            "every kernel pointer is a 57-bit address the 4-level walk cannot "
+            "translate, so plugins that read virtual memory come back empty: "
+            "linux.pslist exits 0 with a header-only table. Nothing in the "
+            "profile is wrong. Pakunoda records the depth the kernel published "
+            "as metadata.producer.pakunoda.paging_levels (core.paging_mode)"
         ),
         issue_url=None,
-        # Dump-specific rather than kernel-specific: 5.14, 6.1, 6.8, 6.14 and
-        # 6.19 all appear on both sides of the split, so no release window
-        # separates the affected dumps from the working ones. Scoping this to
-        # the affected releases would state a discriminator nobody has found.
-        kernel_range=ANY_RELEASE,
-        # 2.28.2 was never run against this failure; the window is left open
-        # above because an informational note that under-warns is the worse
-        # error, and (2, 27, 0) already excludes the 2.10.0 arm64 fork, whose
-        # zero-row behaviour on aarch64 is a different and known limitation.
-        vol3_range=VolatilityRange(introduced=(2, 27, 0)),
-        arch_scope=ANY_ARCH,
+        vol3_range=_MEASURED_BUILDS,
+        # CONFIG_X86_5LEVEL arrived in 4.14; no earlier kernel can run LA57.
+        # The window is a floor only -- whether a 4.14+ image is affected is
+        # decided by `image_condition`, because the same kernel boots either
+        # way depending on the CPU.
+        kernel_range=KernelRange(introduced=(4, 14)),
+        arch_scope=frozenset({ARCH_X86_64}),
         # Silent: Volatility exits 0, reports no error, and prints the header.
         signature=None,
         patch=None,
         evidence=DefectEvidence.GROUND_TRUTH_RUN,
         evidence_note=(
-            "on the four affected dumps that carry a paired dwarf2json profile "
-            "(AlmaLinux 9, Debian 12 x86_64, Fedora 40 x86_64, Rocky 9) the "
-            "ground-truth profile returns the identical empty table, and the "
-            "2026-07-28 rebuild measured identical pslist row counts across "
-            "both arms on all 16 matched dumps. Measured on stock 2.27.0 and "
-            "on the 2.27.1 checkout. The suspected mechanism -- "
-            "LinuxIntelVMCOREINFOStacker instantiating intel.Intel32e rather "
-            "than intel.LinuxIntel32e, so the protnone-aware page-table walk "
-            "never runs and to_list() returns None -- is NOT part of this "
-            "reproduction: it was traced on the Arch Linux dump, which has no "
-            "ground-truth profile. If that mechanism is right the defect is "
-            "framework-wide rather than pslist's, and this entry's plugin key "
-            "understates it"
+            "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured "
+            "with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 "
+            "rows, and the dwarf2json ground-truth ISF returns the same 116; "
+            "booted 5-level (LA57), it returns 0 rows, and the dwarf2json "
+            "ground-truth ISF returns the same 0 -- no Pakunoda artefact in "
+            "the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) "
+            "read from each image's running-kernel vmcoreinfo, over the x86_64 "
+            "dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, "
+            "Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus "
+            "LEMON-la57) return 0 rows, and all 12 4-level dumps return rows "
+            "(62 to 141). Corrected history: this entry was admitted on "
+            "2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist "
+            "returns 0 rows, no release window separates them', ANY_ARCH, "
+            "keyed to pslist. The discriminator was never a release: it is the "
+            "paging depth. Three of those 8 were arm64 captures "
+            "(debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made "
+            "with stock Volatility 2.27.0, which has no arm64 translation layer "
+            "and returns 0 rows on every arm64 image -- a missing architecture, "
+            "not this defect, and not a registry entry: the arm64 fork returns "
+            "79 rows on debian-12-arm64. The mechanism the entry traced on the "
+            "Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing "
+            "intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's "
+            "zero was the LEMON trailer bug fixed 2026-04-17, after which it "
+            "returns 141 rows"
         ),
+        image_condition=IMAGE_FEATURE_LA57,
     ),
     UpstreamDefect(
         plugin="linux.lsmod.Lsmod",
@@ -505,17 +568,19 @@ def defects_for_plugin(
     release: Release | None = None,
     arch: str | None = None,
     build: VolBuild = DEFAULT_VOL_BUILD,
+    image_features: frozenset[str] | None = None,
 ) -> tuple[UpstreamDefect, ...]:
     """Every registered defect that can bite *plugin* in this scope.
 
-    Fails open on an unknown kernel or architecture, matching
+    Fails open on an unknown kernel, architecture or image, matching
     `core.vol3_contract`: the answer is informational, and withholding a
-    warning because a banner would not parse helps nobody.
+    warning because a banner would not parse helps nobody. *image_features*
+    is ``None`` when unknown; see `UpstreamDefect.image_condition_holds`.
     """
     return tuple(
         defect
         for defect in UPSTREAM_DEFECTS
-        if defect.applies_to(plugin, release, arch, build)
+        if defect.applies_to(plugin, release, arch, build, image_features)
     )
 
 

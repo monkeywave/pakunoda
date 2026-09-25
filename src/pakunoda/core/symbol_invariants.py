@@ -31,12 +31,13 @@ would be a worse outcome than emitting a flagged profile.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from pakunoda.arch.base import ArchDefinition
 
@@ -179,6 +180,36 @@ def symbol_span(symbols: Mapping[str, int], start: str, end: str) -> int | None:
     if start_address is None or end_address is None or end_address <= start_address:
         return None
     return end_address - start_address
+
+
+def gap_to_next_symbol(symbols: Mapping[str, int], name: str) -> int | None:
+    """Bytes from *name*'s address to the next distinct address, or ``None``.
+
+    ``None`` when this profile has no such symbol, and when it is the
+    highest-addressed one -- in both cases the symbol table says nothing about
+    how large the object is. Aliases at the same address are skipped rather
+    than read as a zero-length object, which is what makes the answer a span
+    and not merely a difference.
+    """
+    address = symbols.get(name)
+    if address is None:
+        return None
+    following = min((other for other in symbols.values() if other > address), default=None)
+    return None if following is None else following - address
+
+
+def isf_symbol_addresses(symbols: Mapping[str, Any]) -> dict[str, int]:
+    """The ``{name: address}`` view of an ISF ``symbols`` block.
+
+    An entry without a usable integer address is dropped rather than defaulted:
+    every invariant here is an arithmetic statement about addresses, and a
+    substituted zero would be a fact nobody measured.
+    """
+    return {
+        name: entry["address"]
+        for name, entry in symbols.items()
+        if isinstance(entry, Mapping) and isinstance(entry.get("address"), int)
+    }
 
 
 def percpu_offset_span(

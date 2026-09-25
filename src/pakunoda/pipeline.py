@@ -87,6 +87,11 @@ from pakunoda.core.dump_viability import (
     assess_dump_viability,
 )
 from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.paging_mode import (
+    PAGING_LEVELS_KEY,
+    paging_levels_record,
+    volatility_paging_warning,
+)
 from pakunoda.core.scan_result import ScanResult, btf_hint
 from pakunoda.core.symbol_invariants import (
     AddressClass,
@@ -97,6 +102,7 @@ from pakunoda.core.symbol_invariants import (
     omit_anomalous_symbols,
 )
 from pakunoda.core.symbol_merge import adopt_gap_symbols
+from pakunoda.core.taint_flags import TAINT_FLAGS_COUNT_KEY
 from pakunoda.core.translate import image_displaced_phys, published_image_delta
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.version_utils import (
@@ -105,8 +111,10 @@ from pakunoda.core.version_utils import (
     parse_kernel_version,
 )
 from pakunoda.core.vmcoreinfo import (
+    RunningKernelNote,
     VMCoreinfoFacts,
     note_declares_task_layout,
+    running_kernel_note,
     select_vmcoreinfo,
 )
 from pakunoda.core.vmcoreinfo_layout import check_vmcoreinfo_layout
@@ -126,6 +134,7 @@ from pakunoda.generators.isf_validator import (
     ValidationResult,
     Verdict,
     document_plugin_readiness,
+    isf_pointer_size,
     validate_isf,
 )
 from pakunoda.generators.vmcoreinfo_types import build_vmcoreinfo_type_store
@@ -143,11 +152,13 @@ from pakunoda.profile_selector import (
     PROFILE_SELECTION_TIER_KEY,
     PROFILE_SOURCE_URL_KEY,
     SELECTION_TIER_UNKNOWN,
-    _banner_phys,
     _scan_live_kallsyms,
+    banner_scans,
     extract_and_deshift_kallsyms,
     no_btf_fallback,
     resolve_profile_isf_path,
+    running_kernel_hints,
+    settled_banner_phys,
 )
 from pakunoda.recovery.hardware_anchors import (
     HARDWARE_ANCHOR_SYMBOLS,
@@ -190,10 +201,15 @@ from pakunoda.recovery.utsname import carve_utsname
 from pakunoda.research.base import ResearchContext, ResearchResult
 from pakunoda.scanners.btf_scanner import BTFScanner, has_kernel_sized_btf
 from pakunoda.scanners.dtb_scanner import DTBScanner
-from pakunoda.scanners.kallsyms_scanner import ANCHOR_PHYS_KEY, KallsymsScanner
+from pakunoda.scanners.kallsyms_scanner import (
+    ANCHOR_PHYS_KEY,
+    CONTRADICTS_RUNNING_KERNEL_KEY,
+    KallsymsScanner,
+)
 from pakunoda.scanners.kernel_config_scanner import KernelConfigScanner
-from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
+from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner, banner_rank_key
 from pakunoda.scanners.vmcoreinfo_scanner import VMCoreinfoScanner
+from pakunoda.taint_flags_settle import retract_taint_flags, settle_dump_taint_flags
 
 logger = logging.getLogger(__name__)
 
@@ -410,6 +426,19 @@ class PipelineResult:
     #: question was never asked or could not be answered -- never that an
     #: option is off. See `Pipeline._recover_contract_config`.
     kernel_config: dict[str, str] | None = None
+    #: The running kernel's own vmcoreinfo note, read right after the banner
+    #: scan when the banner scan found more than one release -- i.e. when RAM
+    #: holds more than one kernel image and address order would otherwise
+    #: pick between them. Steers the banner choice and the kallsyms search to
+    #: the running kernel. None on every single-release dump. See
+    #: `Pipeline._settle_running_kernel`.
+    running_kernel: RunningKernelNote | None = None
+    #: The vmcoreinfo sweep's candidates, memoised by `Pipeline._scan_vmcoreinfo`
+    #: so the running-kernel step and the later merge share one sweep.
+    vmcoreinfo_candidates: list[ScanResult] | None = None
+    #: True once that sweep has failed in this run, so a later caller gets the
+    #: same None -- and the run the same single warning -- without a re-sweep.
+    vmcoreinfo_scan_failed: bool = False
 
     @property
     def measured_arch(self) -> str | None:
@@ -1015,6 +1044,55 @@ def _donor_provenance(result: PipelineResult) -> dict[str, Any]:
     }
 
 
+def _finalize_emitted_isf(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    result: PipelineResult,
+    isf: dict[str, Any],
+) -> None:
+    """Settle what the emitted *isf* must measure from the image, pre-stamp.
+
+    The one chokepoint every emitting leg -- BTF, vmcoreinfo, donor, WS8 --
+    passes immediately before its provenance stamp (both via
+    `_seal_emitted_isf`), so that the stamp records the counts the emitted
+    dict carries. Today that is `taint_flags`'s element
+    count: a donor's own count belongs to the donor's build and must never
+    survive unverified, so it is overwritten with the measured one, or 0.
+
+    Without an architecture the pointer width comes from the ISF's own
+    ``pointer`` base type; with neither, nothing can be laid out and nothing
+    is settled.
+
+    Any record an earlier leg published is retracted first, with its refusal
+    warning: a leg that settled and then fell through must not have its record
+    stamped onto a later leg's profile, which may carry no `taint_flags` at
+    all, nor leave a warning that contradicts the count that profile carries.
+    """
+    retract_taint_flags(result)
+    pointer_size = arch.pointer_size if arch is not None else isf_pointer_size(isf)
+    if pointer_size is None:
+        logger.debug("taint_flags: no pointer width known; count left unsettled")
+        return
+    settle_dump_taint_flags(dump, result, isf, pointer_size)
+
+
+def _seal_emitted_isf(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    result: PipelineResult,
+    isf: dict[str, Any],
+    stamp: Callable[[PipelineResult, dict[str, Any]], None],
+) -> None:
+    """Finalize the emitted *isf*, then *stamp* its provenance -- in that order.
+
+    Every emitting leg ends on this pair, and bundling it means a new leg cannot
+    stamp a record the finalization has not yet settled. *stamp* is
+    `stamp_reconstructed_provenance` or `stamp_selected_donor_provenance`.
+    """
+    _finalize_emitted_isf(dump, arch, result, isf)
+    stamp(result, isf)
+
+
 def stamp_selected_donor_provenance(
     result: PipelineResult, isf: dict[str, Any]
 ) -> None:
@@ -1063,9 +1141,21 @@ def stamp_selected_donor_provenance(
     pakunoda = metadata["producer"].setdefault(
         PAKUNODA_PROVENANCE_KEY, pakunoda_provenance()
     )
+    # A Pakunoda-emitted donor arrives with its own run's identity and records
+    # in this reused block -- its version, slide and synthetic aliases. They
+    # are the donor's, kept above under `DONOR_PROVENANCE_KEY`, and must not
+    # stand for this run's: this run's identity replaces the donor's, and a
+    # record this run did not make is removed. Synthetic aliases are never
+    # re-stamped here: they describe what `ISFGenerator` emitted, and a
+    # selected donor was not emitted by it -- a BTF leg that published some
+    # and then fell through to a donor must not attribute them to the donor.
+    pakunoda.update(pakunoda_provenance())
     pakunoda[PROFILE_MODE_KEY] = PROFILE_MODE_SELECTED
     pakunoda[DONOR_PROVENANCE_KEY] = provenance
+    pakunoda.pop(KASLR_PROVENANCE_KEY, None)
+    pakunoda.pop(SYNTHETIC_SYMBOL_ALIASES_KEY, None)
     _stamp_kaslr_slide(result, pakunoda)
+    _stamp_published_records(result, pakunoda)
 
 
 def _stamp_kaslr_slide(result: PipelineResult, pakunoda: dict[str, Any]) -> None:
@@ -1109,6 +1199,50 @@ def stamp_reconstructed_provenance(
     pakunoda[PROFILE_MODE_KEY] = PROFILE_MODE_RECONSTRUCTED
     _stamp_synthetic_symbol_aliases(result, pakunoda)
     _stamp_kaslr_slide(result, pakunoda)
+    _stamp_published_records(result, pakunoda)
+
+
+#: Run records a leg publishes in `PipelineResult.metadata` that the
+#: provenance block carries verbatim: `taint_flags`'s settled element count
+#: (see `_finalize_emitted_isf`) and the paging depth the kernel stated (see
+#: `_publish_paging_levels`).
+_PUBLISHED_PROVENANCE_KEYS = (TAINT_FLAGS_COUNT_KEY, PAGING_LEVELS_KEY)
+
+
+def _stamp_published_records(result: PipelineResult, pakunoda: dict[str, Any]) -> None:
+    """Copy each record the run published into a provenance block.
+
+    Reads what the legs put in the run's metadata rather than re-measuring, so
+    the record is by construction the one the emitted profile was derived
+    from. A key no leg published -- no `taint_flags` array, or a vmcoreinfo
+    note that did not print ``pgtable_l5_enabled`` -- is removed rather than
+    left alone: a donor that Pakunoda itself emitted arrives with its own
+    run's records in the reused block, and `isf_validator._image_features`
+    would read the donor's paging depth as the target's. The donor's copy
+    survives under `DONOR_PROVENANCE_KEY`.
+    """
+    for key in _PUBLISHED_PROVENANCE_KEYS:
+        record = result.metadata.get(key)
+        if record is None:
+            pakunoda.pop(key, None)
+        else:
+            pakunoda[key] = record
+
+
+def _publish_paging_levels(result: PipelineResult) -> None:
+    """Publish the accepted note's paging depth, and warn if Volatility cannot walk it.
+
+    Idempotent: `Pipeline._merge_vmcoreinfo` can run twice in one run (see its
+    docstring), and the warning must be stated once. See `core.paging_mode`.
+    """
+    record = paging_levels_record(result.vmcoreinfo)
+    if record is None:
+        return
+    result.metadata[PAGING_LEVELS_KEY] = record
+    warning = volatility_paging_warning(record)
+    if warning is not None and warning not in result.warnings:
+        logger.warning(warning)
+        result.warnings.append(warning)
 
 
 def _stamp_synthetic_symbol_aliases(
@@ -1166,7 +1300,8 @@ def _tier_supplied_names(result: PipelineResult) -> frozenset[str]:
         # dict and list are the two shapes the adopted records actually use --
         # `Mapping` is a TYPE_CHECKING-only import in this module, so the test
         # has to name concrete types. Anything else is dropped rather than
-        # coerced, the convention `_symbol_addresses` follows for the same
+        # coerced, the convention `core.symbol_invariants.isf_symbol_addresses`
+        # follows for the same
         # reason: a value nobody measured is not defaulted into a comparison.
         if isinstance(names, (dict, list, tuple)):
             supplied.update(str(name) for name in names)
@@ -1917,17 +2052,154 @@ def _symbol_banner_phys_candidates(
     return {phys for phys in found if phys is not None and phys >= 0}
 
 
+def _warn_if_not_running_kernel_table(
+    result: PipelineResult, table: ScanResult
+) -> None:
+    """Say so when the chosen kallsyms table contradicts the running kernel's note.
+
+    The scan already demotes such a table, and records its verdict on the
+    table (`CONTRADICTS_RUNNING_KERNEL_KEY`); reaching here with one means no
+    other table was found, and the profile will carry another build's
+    addresses. Volatility then misaligns ``init_task.files`` against
+    ``init_files`` and lists no processes, so the run should say why.
+    """
+    note = result.running_kernel
+    if note is None or table.metadata.get(CONTRADICTS_RUNNING_KERNEL_KEY) is not True:
+        return
+    message = (
+        f"Kallsyms table at {table.offset:#x} contradicts the running "
+        f"{note.osrelease} kernel's vmcoreinfo note at {note.note_phys:#x}; "
+        "its symbols likely belong to another kernel image in RAM"
+    )
+    logger.warning("%s", message)
+    result.warnings.append(message)
+
+
+def _best_banner_for_release(
+    banners: Sequence[ScanResult], release: str
+) -> ScanResult | None:
+    """The best-ranked banner hit reporting *release*, or None."""
+    matching = [
+        banner for banner in banners
+        if str(banner.metadata.get("kernel_version", "")) == release
+    ]
+    return max(matching, key=banner_rank_key, default=None)
+
+
+def _adopt_running_kernel_banner(
+    result: PipelineResult, note: RunningKernelNote, chosen: ScanResult
+) -> None:
+    """Step 2.1: make the running kernel's banner the selected one, and say so."""
+    logger.info(
+        "Running kernel is %s per its vmcoreinfo note at %#x; banner "
+        "re-selected from %#x (%s) to %#x",
+        note.osrelease, note.note_phys, result.banner_phys or 0,
+        result.kernel_version, chosen.offset,
+    )
+    result.warnings.append(
+        f"Running kernel is {note.osrelease} per its vmcoreinfo note at "
+        f"{note.note_phys:#x}; RAM also holds another kernel image "
+        f"({result.kernel_version}), whose banner was set aside"
+    )
+    _select_banner(result, chosen, note.osrelease)
+
+
+def _revalidation_candidates(result: PipelineResult) -> list[ScanResult]:
+    """The banner hits A10 may choose between, in scan order.
+
+    Every hit, unless `Pipeline._settle_running_kernel` found the running
+    kernel's note: then only that release's hits, so A10 can move the
+    selection between copies of the running kernel's banner but never back to
+    another kernel image's.
+    """
+    banners = banner_scans(result)
+    note = result.running_kernel
+    if note is None:
+        return banners
+    return [
+        sr for sr in banners
+        if str(sr.metadata.get("kernel_version", "")) == note.osrelease
+    ]
+
+
+def _current_banner(
+    result: PipelineResult, candidates: Sequence[ScanResult]
+) -> ScanResult:
+    """The candidate the run has selected; scan order's first when none is recorded.
+
+    *candidates* must be non-empty. The fallback covers a run -- or a test
+    stand-in -- that set banner bytes without recording an offset.
+    """
+    for candidate in candidates:
+        if candidate.offset == result.banner_phys:
+            return candidate
+    return candidates[0]
+
+
+def _arch_for_adopted_banner(
+    result: PipelineResult,
+    arch: ArchDefinition,
+    config: PakunodaConfig,
+    set_aside: ScanResult,
+    chosen: ScanResult,
+) -> ArchDefinition:
+    """The architecture to bind once Step 2.1 has swapped the banner.
+
+    `Pipeline._discovery_wave` may have read *arch* off the banner Step 2.1
+    has just set aside -- and the banner carries build facts, not only the
+    port: a Debian i386 ``-686-pae`` running kernel beside a page-cached
+    ``-686`` image binds the non-PAE instance, whose page-table walk is the
+    wrong one. So *arch* is re-read from the adopted banner, but only when it
+    *is* what the set-aside banner reads: an ``--arch`` the user named, or one
+    the evidence cascade resolved without the banner, is not the banner's to
+    revise. The caveats record is republished for the new binding.
+
+    Safe this early: nothing between the discovery wave and here has used
+    *arch* beyond the vmcoreinfo sweep and note selection, and both answer
+    identically for two configurations of one port.
+    """
+    if config.arch != "auto":
+        return arch
+    if _banner_arch(set_aside) is not arch:
+        return arch
+    adopted = _banner_arch(chosen)
+    if adopted is None or adopted is arch:
+        return arch
+    message = (
+        f"Architecture re-read from the running kernel's banner: {adopted!r} "
+        f"replaces {arch!r}, which the set-aside banner implied"
+    )
+    logger.warning("%s", message)
+    result.warnings.append(message)
+    _publish_arch_caveats(result, adopted)
+    return adopted
+
+
+def _banner_arch(banner: ScanResult) -> ArchDefinition | None:
+    """The configured architecture *banner*'s text states, as discovery reads it."""
+    return detect_configured_arch_from_banner(
+        str(banner.metadata.get("banner_text", ""))
+    )
+
+
 def _adopt_banner(
     result: PipelineResult, previous: ScanResult, chosen: ScanResult, reason: str
 ) -> None:
     """A10: make *chosen* the selected banner and record why it replaced *previous*."""
-    result.banner_bytes = chosen.data
-    result.banner_phys = chosen.offset
-    result.kernel_version = str(chosen.metadata.get("kernel_version", ""))
+    _select_banner(result, chosen, str(chosen.metadata.get("kernel_version", "")))
     result.warnings.append(
         f"A10: banner re-selected from {previous.offset:#x} "
         f"to {chosen.offset:#x} ({reason})"
     )
+
+
+def _select_banner(
+    result: PipelineResult, chosen: ScanResult, kernel_version: str
+) -> None:
+    """Make *chosen* the run's selected banner, reporting *kernel_version*."""
+    result.banner_bytes = chosen.data
+    result.banner_phys = chosen.offset
+    result.kernel_version = kernel_version
 
 
 def _hardware_anchor_text_base(
@@ -2074,6 +2346,73 @@ def _symbols_absent_entirely(
 
 #: (scan_result, type_table, named_struct_count) for one parsed BTF candidate.
 _ParsedBTF = tuple[ScanResult, BTFTypeTable, int]
+
+
+def btf_banner_hints(result: PipelineResult) -> list[int]:
+    """Banner addresses the BTF scanner widens its search around.
+
+    Every banner hit, unless `Pipeline._settle_running_kernel` found the running
+    kernel's note: then only the running release's hits
+    (`running_release_banner_phys`). A kernel's ``.BTF`` sits in the same
+    image as its banner, a few MB away, and the scanner stops widening at the
+    first kernel-sized candidate near *any* hint -- so a hint at a
+    non-running image lets that image's BTF in, and the named-struct ranking
+    cannot tell two builds one patch apart. Ordering the hints alone would not
+    help: each radius visits every hint before the stop check. Without a note
+    the list is exactly what it has always been.
+    """
+    running = running_release_banner_phys(result)
+    if running:
+        return running
+    return [sr.offset for sr in banner_scans(result)]
+
+
+def running_release_banner_phys(result: PipelineResult) -> list[int]:
+    """Every banner hit of the running release, the selected copy first; [] without a note.
+
+    All of them, not just the selected one: byte-identical copies of the
+    running kernel's banner also sit in the printk buffer and the page cache,
+    and rank cannot always tell which copy is the ``.rodata`` one. Keeping
+    only one would aim the BTF search -- and the tie-break in
+    `rank_btf_candidates` -- at a copy that may be nowhere near the real
+    ``.BTF``. Every copy is of the running release, so none can let another
+    image's BTF in. The rest follow in rank order.
+    """
+    note = result.running_kernel
+    if note is None:
+        return []
+    matching = sorted(
+        (
+            sr for sr in banner_scans(result)
+            if str(sr.metadata.get("kernel_version", "")) == note.osrelease
+        ),
+        key=banner_rank_key, reverse=True,
+    )
+    # Stable: the selected copy moves to the front, the rest keep rank order.
+    matching.sort(key=lambda sr: sr.offset != result.banner_phys)
+    offsets = [sr.offset for sr in matching]
+    if not offsets and result.banner_phys is not None:
+        offsets = [result.banner_phys]
+    return offsets
+
+
+def _distance_to(anchors: Sequence[int], offset: int) -> int:
+    """How far *offset* is from the nearest of *anchors*; 0 when there are none."""
+    return min((abs(offset - anchor) for anchor in anchors), default=0)
+
+
+def rank_btf_candidates(
+    parsed: list[_ParsedBTF], running_anchors: Sequence[int]
+) -> None:
+    """Sort *parsed* best first: most named structs, then nearest a running anchor.
+
+    The anchors are the running kernel's banner copies
+    (`running_release_banner_phys`), so on equal counts the BTF of the image
+    that is live wins over a stale copy. With no anchor every distance is 0
+    and the stable sort keeps the parse order on ties, exactly as the plain
+    count sort did.
+    """
+    parsed.sort(key=lambda c: (-c[2], _distance_to(running_anchors, c[0].offset)))
 
 #: The oldest kernel release that can carry BTF. Upstream introduced
 #: CONFIG_DEBUG_INFO_BTF in 5.2, but RHEL/CentOS 8 backported it to its 4.18
@@ -2795,6 +3134,13 @@ class Pipeline:
             result.timings["discovery_wave"] = time.monotonic() - t0
             result.architecture = arch
 
+            # Step 2.1: when RAM holds more than one kernel release, ask the
+            # running kernel's own vmcoreinfo note which one is live, before
+            # anything downstream anchors on the banner.
+            if arch is not None:
+                arch = self._settle_running_kernel(result, dump, arch, config, clock)
+                result.architecture = arch
+
             # Step 2.5: Run Mode A (ACCELERATE) research if enabled
             narrowed_scan_regions: list[tuple[int, int]] = []
             if config.is_research_active("pointer_oracle") and arch is not None:
@@ -2825,10 +3171,7 @@ class Pipeline:
                         )
 
             # Step 3: Scan for BTF (skipped if --no-btf / skip_btf)
-            banner_hints = [
-                sr.offset for sr in result.scan_results
-                if sr.scanner_name == "linux_banner"
-            ]
+            banner_hints = btf_banner_hints(result)
             btf_results: list[ScanResult] = []
             if not config.skip_btf:
                 clock.begin("btf_scan")
@@ -2883,7 +3226,9 @@ class Pipeline:
                 parsed_candidates.extend(fresh_parsed)
 
             if parsed_candidates:
-                parsed_candidates.sort(key=lambda c: c[2], reverse=True)
+                rank_btf_candidates(
+                    parsed_candidates, running_release_banner_phys(result)
+                )
                 best_scan, btf_table, best_named = parsed_candidates[0]
                 logger.info(
                     "Selected BTF at %#x: %d named structs/unions "
@@ -2977,12 +3322,11 @@ class Pipeline:
             # kallsyms scanner to adopt a stale copy and invent a base for it.
             # Bounded because each hint multiplies the graduated-radius search.
             version_hints: dict[str, list[int]] = {}
-            for sr in result.scan_results:
-                if sr.scanner_name == "linux_banner":
-                    ver = str(sr.metadata.get("kernel_version", ""))
-                    offsets = version_hints.setdefault(ver, [])
-                    if len(offsets) < MAX_BANNER_HINTS_PER_VERSION:
-                        offsets.append(sr.offset)
+            for sr in banner_scans(result):
+                ver = str(sr.metadata.get("kernel_version", ""))
+                offsets = version_hints.setdefault(ver, [])
+                if len(offsets) < MAX_BANNER_HINTS_PER_VERSION:
+                    offsets.append(sr.offset)
             # Use BTF candidate offsets as additional search anchors.
             # On ARM64 with full physical KASLR the canonical .rodata can
             # sit hundreds of MB away from any non-canonical banner copy,
@@ -3038,12 +3382,14 @@ class Pipeline:
                     # in `base_kernel_version` rather than leaving it to be
                     # re-derived from `result.kernel_version` afterwards.
                     kernel_version=result.kernel_version,
+                    **running_kernel_hints(result),
                 )
                 if kallsyms_scanner.can_run(dump, arch):
                     kallsyms_results = kallsyms_scanner.scan(dump, arch, config, clock)
                     result.scan_results.extend(kallsyms_results)
                     if kallsyms_results:
                         best = kallsyms_results[0]
+                        _warn_if_not_running_kernel_table(result, best)
                         syms = best.metadata.get("symbols", {})
                         if isinstance(syms, dict):
                             # Copied, not aliased. `syms` *is* the scan
@@ -3775,7 +4121,7 @@ class Pipeline:
             if kallsyms_results:
                 merge_kallsyms_anchors(
                     dump, arch, kallsyms_results[0].metadata, symbols,
-                    _banner_phys(result), result,
+                    settled_banner_phys(result), result,
                 )
 
             # Step 5.8c: consult a stale /boot/System.map left in the page
@@ -3869,7 +4215,7 @@ class Pipeline:
             # Step 7: Validate
             clock.begin("isf_validate")
             isf_dict = type_store.to_isf_dict()
-            stamp_reconstructed_provenance(result, isf_dict)
+            _seal_emitted_isf(dump, arch, result, isf_dict, stamp_reconstructed_provenance)
             self._recover_contract_config(result, dump, isf_dict, config)
             self._record_validation(result, isf_dict)
 
@@ -4050,15 +4396,7 @@ class Pipeline:
             # and _discovery_wave is exercised against stubs that do not.
             # Note it does NOT reorder ``result.scan_results``, which was
             # extended above and holds its own references.
-            banner_results.sort(
-                key=lambda r: (
-                    r.confidence,
-                    "has_build_number" in r.evidence,
-                    "has_timestamp" in r.evidence,
-                    "clean_termination" in r.evidence,
-                ),
-                reverse=True,
-            )
+            banner_results.sort(key=banner_rank_key, reverse=True)
             best_banner = banner_results[0]
             banner_text = best_banner.metadata.get("banner_text", "")
             result.banner_bytes = best_banner.data
@@ -4268,19 +4606,36 @@ class Pipeline:
         inert otherwise: it neither extends `result.scan_results` nor selects a
         note, because a caller may run it, read one fact off the candidates and
         still leave the publishing and the selection to the merge.
+
+        A successful sweep is memoised on `result.vmcoreinfo_candidates` and
+        returned from there on every later call, so the sweep runs -- and
+        `result.timings["vmcoreinfo"]` is written -- once per run even when
+        `_settle_running_kernel` needed it before any caller that threads
+        ``candidates`` through by hand. A failed sweep is memoised too
+        (`result.vmcoreinfo_scan_failed`): it is attempted and warned about
+        once, and every later call returns None. A deadline is not memoised --
+        it is re-raised, and ends the run.
         """
+        cached = result.vmcoreinfo_candidates
+        if isinstance(cached, list):
+            return cached
+        if result.vmcoreinfo_scan_failed:
+            return None
         t0 = time.monotonic()
         try:
             scanner = VMCoreinfoScanner()
             if not scanner.can_run(dump, arch):
                 return None
-            return scanner.scan(dump, arch, config, deadline)
+            candidates = scanner.scan(dump, arch, config, deadline)
+            result.vmcoreinfo_candidates = candidates
+            return candidates
         except ScanTimeoutError:
             # As in the kallsyms leg: a deadline is not a scan failure, and
             # `ScanTimeoutError` is a `ScanError`, so without this arm the arm
             # below would record it as one and let the run continue.
             raise
         except PakunodaError as exc:
+            result.vmcoreinfo_scan_failed = True
             result.warnings.append(f"Vmcoreinfo scan failed: {exc}")
             logger.warning("Vmcoreinfo scan failed: %s", exc)
             return None
@@ -4292,6 +4647,55 @@ class Pipeline:
             # note at that timer: the two keys deliberately do not sum to
             # wall-clock there.
             result.timings["vmcoreinfo"] = time.monotonic() - t0
+
+    @staticmethod
+    def _settle_running_kernel(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        clock: _RunClock,
+    ) -> ArchDefinition:
+        """Step 2.1: let the running kernel's note pick between kernel images.
+
+        A dump can hold more than one kernel image -- the running one and, say,
+        an un-relocated image of a newer build staged for the next boot. The
+        banner scan then reports two releases and `_discovery_wave` breaks the
+        tie by rank and address, which knows nothing about which one runs.
+        Measured on ``arch_6.19.10-arch1-1.lime``: the 6.19.11 image sits lower
+        and won, its link-frame kallsyms followed, and `select_vmcoreinfo`
+        then *rejected* the genuine 6.19.10 note as describing a kernel that
+        was "not running" -- inverted authority, since only the running
+        kernel writes that note.
+
+        So on a multi-release dump only, the vmcoreinfo sweep is pulled forward
+        (memoised, so the merge at 5.4b reuses it at no extra cost) and a note
+        naming exactly one of the banner releases re-selects that release's
+        banner and is recorded as `result.running_kernel` for the kallsyms
+        search. No such note -- or notes naming different releases -- leaves
+        every choice as it was, and a single-release dump never runs this.
+
+        Returns the architecture the run binds from here on: *arch*, unless it
+        was read off the banner just set aside and the adopted banner reads
+        differently (`_arch_for_adopted_banner`).
+        """
+        banners = banner_scans(result)
+        releases = {str(sr.metadata.get("kernel_version", "")) for sr in banners}
+        releases.discard("")
+        if len(releases) < 2:
+            return arch
+        clock.begin("vmcoreinfo")
+        candidates = Pipeline._scan_vmcoreinfo(result, dump, arch, config, clock)
+        note = running_kernel_note(candidates or [], arch=arch, releases=releases)
+        if note is None:
+            return arch
+        result.running_kernel = note
+        chosen = _best_banner_for_release(banners, note.osrelease)
+        if chosen is None or chosen.offset == result.banner_phys:
+            return arch
+        set_aside = _current_banner(result, banners)
+        _adopt_running_kernel_banner(result, note, chosen)
+        return _arch_for_adopted_banner(result, arch, config, set_aside, chosen)
 
     @staticmethod
     def _early_note_slide(
@@ -4496,6 +4900,7 @@ class Pipeline:
         if facts is None:
             return
         result.vmcoreinfo = facts
+        _publish_paging_levels(result)
 
         # The check the withholding above gave up, restored where it costs
         # nothing. The note is already accepted, so a disagreement here is
@@ -4816,11 +5221,11 @@ class Pipeline:
             return
 
         # The verified `.rodata` banner copy only, and never a guess: the carve
-        # sweeps banner-local windows before the image, and `_banner_phys`
+        # sweeps banner-local windows before the image, and `settled_banner_phys`
         # returns None rather than naming an unmatched candidate. A wrong hint
         # would cost the two narrow tiers and then be corrected by the
         # whole-image one, so this is a speed input, not an evidence one.
-        banner_phys = _banner_phys(result)
+        banner_phys = settled_banner_phys(result)
 
         image_delta = _usable_note_image_delta(result, arch, kaslr_shift)
 
@@ -5456,11 +5861,15 @@ class Pipeline:
         When all banners are equally isolated (e.g. no BTF / no kallsyms),
         the original selection stands — this filter only acts when
         proximity evidence is available AND contradicts the initial pick.
+
+        "The selected banner" is the one the run holds (`result.banner_phys`),
+        not scan order's first hit: Step 2.1 may have moved the selection to
+        the running kernel's banner. And once the running kernel's note has
+        named a release, only that release's hits are candidates here -- a
+        proximity heuristic must not overrule the kernel's own note by
+        re-selecting another image's banner.
         """
-        banner_candidates = [
-            sr for sr in result.scan_results
-            if sr.scanner_name == "linux_banner"
-        ]
+        banner_candidates = _revalidation_candidates(result)
         if len(banner_candidates) < 2:
             return  # nothing to revalidate
 
@@ -5479,7 +5888,7 @@ class Pipeline:
         def min_distance(banner_phys: int) -> int:
             return min(abs(banner_phys - a) for a in anchors)
 
-        current_best = banner_candidates[0]
+        current_best = _current_banner(result, banner_candidates)
         current_dist = min_distance(current_best.offset)
 
         if current_dist <= self._BANNER_ISOLATION_RADIUS:
@@ -5530,7 +5939,7 @@ class Pipeline:
                     len(matched_offsets),
                 )
             return False
-        chosen, previous = matches[0], banner_candidates[0]
+        chosen, previous = matches[0], _current_banner(result, banner_candidates)
         logger.info(
             "A10: selecting banner at phys %#x, the translated address of the "
             "symbol table's linux_banner (previous best %#x)",
@@ -5542,7 +5951,7 @@ class Pipeline:
             )
         else:
             # Same bytes, possibly a different copy: only the offset moves,
-            # and it is the offset every `_banner_phys` consumer anchors on.
+            # and it is the offset every `settled_banner_phys` consumer anchors on.
             result.banner_phys = chosen.offset
         return True
 
@@ -5676,11 +6085,11 @@ class Pipeline:
         isf = store.to_isf_dict()
 
         # Stamp before validating, so the checked dict is the emitted dict.
-        stamp_reconstructed_provenance(result, isf)
+        _seal_emitted_isf(dump, arch, result, isf, stamp_reconstructed_provenance)
         validation = validate_isf(isf, check_schema=True)
         loadability = assess_vol3_loadability(isf, validation, arch.name)
         verdict = probe_profile(
-            dump, arch, isf, _banner_phys(result), syms, kaslr_shift
+            dump, arch, isf, settled_banner_phys(result), syms, kaslr_shift
         )
         result.metadata["vmcoreinfo_types_probe"] = verdict.to_metadata()
         if not loadability.loadable or not verdict.accepted:
@@ -5734,7 +6143,7 @@ class Pipeline:
         """
         # 1. The banner is required: for the OSRELEASE match Vol3 auto-selects
         #    on, and as a sanity input. Without it, decline.
-        banner_phys = _banner_phys(result)
+        banner_phys = settled_banner_phys(result)
         if not result.kernel_version or banner_phys is None:
             return False
 
@@ -5770,7 +6179,7 @@ class Pipeline:
 
         # 6. Validate and gate on Vol3 loadability. Stamp first, so the checked
         #    dict is the emitted dict.
-        stamp_reconstructed_provenance(result, isf)
+        _seal_emitted_isf(dump, arch, result, isf, stamp_reconstructed_provenance)
         validation = validate_isf(isf, check_schema=True)
         loadability = assess_vol3_loadability(isf, validation, arch.name)
         if not loadability.loadable:
@@ -6120,7 +6529,7 @@ class Pipeline:
             clock.seal()
             # Stamp before validating, so the dict that gets checked is
             # byte-for-byte the dict that gets emitted.
-            stamp_selected_donor_provenance(result, isf_json)
+            _seal_emitted_isf(dump, arch, result, isf_json, stamp_selected_donor_provenance)
             # Validate borrowed profiles too: they are the ones most
             # likely to be missing something Vol3 needs. Schema checks
             # included (R80). This is the pre-BTF leg, one of the
@@ -6268,7 +6677,8 @@ class Pipeline:
         )
         if isf_json is not None:
             # Structural recovery borrows no donor: it is a reconstruction.
-            stamp_reconstructed_provenance(result, isf_json)
+            # WS8 infers `taint_flag` rarely, so the settle is normally a no-op.
+            _seal_emitted_isf(dump, arch, result, isf_json, stamp_reconstructed_provenance)
             # Stamp first, then validate, so the dict that gets checked is
             # byte-for-byte the dict that gets emitted -- and so the dangling
             # check reads `reconstructed` and holds WS8 to authorship. This is
@@ -6328,10 +6738,7 @@ class Pipeline:
                 dump,
                 arch,
                 config,
-                [
-                    sr.offset for sr in result.scan_results
-                    if sr.scanner_name == "linux_banner"
-                ],
+                [sr.offset for sr in banner_scans(result)],
                 # `BTFHint`s, so `KallsymsScanner` ranks kernel-sized blobs
                 # ahead of program BTFs before it applies `MAX_BTF_HINTS`. This
                 # leg used to hand over bare offsets and truncate in confidence
@@ -6344,6 +6751,7 @@ class Pipeline:
                 ],
                 kernel_version=result.kernel_version or "",
                 deadline=deadline,
+                **running_kernel_hints(result),
             )
         except ScanTimeoutError:
             # A deadline is not a scan failure; see this method's docstring.

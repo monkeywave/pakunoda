@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pakunoda.core.constants import KALLSYMS_SLOW_PATH_TOKEN_LEN
+
 
 @dataclass(frozen=True)
 class PakunodaConfig:
@@ -47,7 +49,9 @@ class PakunodaConfig:
     kallsyms_num_syms_max: int = 1_000_000
 
     # Kallsyms token table constraints
-    token_max_length: int = 12  # kernel MAX_TOK_SIZE = 11 + null
+    # Longest token the slow-path token-table parse accepts; see
+    # KALLSYMS_SLOW_PATH_TOKEN_LEN in core/constants.py.
+    token_max_length: int = KALLSYMS_SLOW_PATH_TOKEN_LEN
     token_table_max_size: int = 8192
 
     # Output options

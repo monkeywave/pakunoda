@@ -110,6 +110,14 @@ Release: TypeAlias = tuple[int, int]
 VERSION_UNAVAILABLE: Release = (0, 0)
 
 
+def spell_release(release: tuple[int, ...] | None) -> str:
+    """A release or build tuple as a user reads it, ``(3, 18)`` as ``3.18``.
+
+    ``None`` is an open window bound and reads as ``unbounded``.
+    """
+    return "unbounded" if release is None else ".".join(str(part) for part in release)
+
+
 def parse_kernel_version(version_str: str) -> tuple[int, int]:
     """Extract (major, minor) from a kernel version string.
 

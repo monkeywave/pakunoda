@@ -42,7 +42,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Iterator, Mapping, Sequence
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.scan_result import ScanResult
@@ -307,6 +307,15 @@ def note_declares_task_layout(results: Sequence[ScanResult]) -> bool:
     return False
 
 
+def _vmcoreinfo_notes(
+    results: Sequence[ScanResult],
+) -> Iterator[tuple[ScanResult, str]]:
+    """Each vmcoreinfo note among *results*, with its ``OSRELEASE`` ("" if unstated)."""
+    for result in results:
+        if result.artifact_type == VMCOREINFO_ARTIFACT:
+            yield result, str(result.metadata.get("osrelease", ""))
+
+
 def select_vmcoreinfo(
     results: Sequence[ScanResult],
     *,
@@ -327,10 +336,7 @@ def select_vmcoreinfo(
     """
     rejections: list[str] = []
 
-    for result in results:
-        if result.artifact_type != VMCOREINFO_ARTIFACT:
-            continue
-        osrelease = str(result.metadata.get("osrelease", ""))
+    for result, osrelease in _vmcoreinfo_notes(results):
         if not osrelease:
             continue
 
@@ -407,3 +413,129 @@ def select_vmcoreinfo(
         )
 
     return None, tuple(rejections)
+
+
+@dataclass(frozen=True)
+class RunningKernelNote:
+    """The running kernel's vmcoreinfo note, read *before* kallsyms is chosen.
+
+    Only the running kernel writes its vmcoreinfo note (``crash_save_vmcoreinfo``
+    fills it at boot, in the kernel's own memory), so when RAM also holds a
+    second, non-running kernel image -- a page-cached ``vmlinuz``, a kexec
+    staging copy, an un-relocated boot image of another build -- the note is the
+    one artefact that says which of the images is live. Address order says
+    nothing of the kind, and that is what every "lowest copy first" tie-break
+    upstream of kallsyms falls back on.
+
+    ``symbols`` stays in the *runtime* frame the kernel printed it in, filtered
+    to static kernel symbols, because it is compared against raw kallsyms
+    decodes that have not been de-shifted yet. ``kernel_offset`` is the note's
+    stated ``KERNELOFFSET``, None when the kernel did not print one.
+    """
+
+    osrelease: str
+    kernel_offset: int | None
+    symbols: Mapping[str, int]
+    note_phys: int
+
+
+def running_kernel_note(
+    results: Sequence[ScanResult],
+    *,
+    arch: ArchDefinition,
+    releases: Collection[str],
+) -> RunningKernelNote | None:
+    """The note naming the running kernel among *releases*, or None.
+
+    The pre-kallsyms counterpart of `select_vmcoreinfo`: it picks between
+    kernel images before any table exists to cross-check the note against.
+
+    *releases* are the releases the banner scan found. A note whose
+    ``OSRELEASE`` names none of them is not evidence about any image this run
+    can choose between (a ``%s`` format string, a page-cached note of a kernel
+    not otherwise present), and two notes naming two different candidate
+    releases cancel out: either way the answer is None and the caller keeps its
+    address-order behaviour.
+
+    Several notes naming the one release must also agree with each other: a
+    warm reboot into the same kernel can leave the previous boot's note in
+    RAM, same ``OSRELEASE`` but a different ``KERNELOFFSET`` and symbol
+    values (`_same_release_notes_disagree`). Which of the two is live cannot
+    be told from the notes alone, so that is ambiguous too, and answers None
+    with a logged reason. Byte-identical copies of one note agree, and pass.
+    """
+    notes = [
+        note for note, osrelease in _vmcoreinfo_notes(results)
+        if osrelease in releases
+    ]
+    if len({str(note.metadata["osrelease"]) for note in notes}) != 1:
+        return None
+    disagreement = _same_release_notes_disagree(notes)
+    if disagreement is not None:
+        logger.warning(
+            "%d vmcoreinfo notes name %s but disagree on %s; not choosing "
+            "the running kernel image from them",
+            len(notes), notes[0].metadata["osrelease"], disagreement,
+        )
+        return None
+    note = notes[0]
+    osrelease = str(note.metadata["osrelease"])
+    raw_symbols = note.metadata.get("symbols")
+    stated = note.metadata.get("kernel_offset")
+    return RunningKernelNote(
+        osrelease=osrelease,
+        kernel_offset=stated if isinstance(stated, int) else None,
+        symbols=MappingProxyType(_static_kernel_symbols(
+            raw_symbols if isinstance(raw_symbols, dict) else {},
+            arch,
+            kernel_release=osrelease,
+        )),
+        note_phys=note.offset,
+    )
+
+
+def _same_release_notes_disagree(notes: Sequence[ScanResult]) -> str | None:
+    """What decisive fact *notes* state differently, or None when they agree.
+
+    Decisive means the facts the note is consumed for: ``KERNELOFFSET`` and
+    the symbol values. A fact one note omits is not a disagreement -- a
+    partial copy is not evidence of another boot.
+    """
+    offsets = {
+        stated for note in notes
+        if isinstance(stated := note.metadata.get("kernel_offset"), int)
+    }
+    if len(offsets) > 1:
+        return "KERNELOFFSET (" + ", ".join(f"{o:#x}" for o in sorted(offsets)) + ")"
+    seen: dict[str, object] = {}
+    for note in notes:
+        symbols = note.metadata.get("symbols")
+        for name, value in (symbols if isinstance(symbols, dict) else {}).items():
+            if seen.setdefault(name, value) != value:
+                return f"SYMBOL({name})"
+    return None
+
+
+def note_agrees_with_table(
+    note: RunningKernelNote, table_symbols: Mapping[str, int]
+) -> bool | None:
+    """Whether a raw kallsyms decode is the table of the kernel *note* describes.
+
+    None when the two share no symbol, so there is nothing to judge. Otherwise
+    one displacement must explain every shared symbol (`_resolve_kernel_offset`,
+    the check `select_vmcoreinfo` applies) and it must be one of the two frames
+    the running kernel's table can be decoded in: zero for a table decoded in
+    the runtime frame, or the note's ``KERNELOFFSET`` for one decoded in the
+    link frame (the Linux 7.0 self-relative shape). A table of a different
+    build fails the first test, because its symbols moved by different amounts;
+    an un-relocated copy of the same build decoded against the link base with
+    no stated offset to compare it to cannot be told apart and is accepted.
+    """
+    measured, compared, _rejection = _resolve_kernel_offset(
+        note.symbols, table_symbols, None
+    )
+    if compared == 0:
+        return None
+    if measured is None:
+        return False
+    return note.kernel_offset is None or measured in (0, note.kernel_offset)

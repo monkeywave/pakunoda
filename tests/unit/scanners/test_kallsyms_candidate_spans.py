@@ -185,16 +185,26 @@ class TestSecondPassSkippedWhenNothingWasReached:
     """`_scan` must not repeat a blind sweep that reached no candidate."""
 
     def _scanner_with_passes(
-        self, monkeypatch: pytest.MonkeyPatch, decode_attempts: int
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        decode_attempts: int,
+        base_requests: int | None = None,
     ) -> tuple[KallsymsScanner, list[bool]]:
+        """A scanner whose passes report the given counters.
+
+        *base_requests* defaults to *decode_attempts*: a decode that reached
+        its address-table readers, which is what the second pass is for.
+        """
         scanner = KallsymsScanner()
         seen: list[bool] = []
+        requests = decode_attempts if base_requests is None else base_requests
 
         def fake_scan_for_table(
             dump: object, arch: object, config: object, deadline: object = None
         ) -> list[object]:
             seen.append(scanner._allow_inferred_base)
             scanner._decode_attempts = decode_attempts
+            scanner._base_inference_requests = requests
             return []
 
         monkeypatch.setattr(scanner, "_scan_for_table", fake_scan_for_table)
@@ -215,6 +225,21 @@ class TestSecondPassSkippedWhenNothingWasReached:
         scanner, seen = self._scanner_with_passes(monkeypatch, decode_attempts=1)
         assert scanner._scan(object(), object(), PakunodaConfig()) == []  # type: ignore[arg-type]
         assert seen == [False, True]
+
+    def test_decodes_that_never_asked_for_a_base_mean_one_pass(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Decodes that failed before any base decision would fail identically.
+
+        The Ubuntu 25.04 6.14 case: a mis-reconstructed token table reached
+        decode repeatedly, every decode stopped at the names, and the second
+        pass repeated a ~495 s sweep to reproduce that.
+        """
+        scanner, seen = self._scanner_with_passes(
+            monkeypatch, decode_attempts=3, base_requests=0
+        )
+        assert scanner._scan(object(), object(), PakunodaConfig()) == []  # type: ignore[arg-type]
+        assert seen == [False]
 
     def test_decode_attempts_reset_between_scans(self) -> None:
         """A stale count from a previous dump must not decide this one."""

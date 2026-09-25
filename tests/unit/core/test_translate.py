@@ -1530,3 +1530,41 @@ class TestImageDisplacedPhys:
             self.BANNER_PHYS, self.BANNER_VA + slide, self.MODULES_VA + slide
         )
         assert unslid == slid
+
+
+class TestReadImageDisplaced:
+    """`read_image_displaced`: the device plus a read that refuses, never raises."""
+
+    class _Dump:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+
+        def read(self, phys: int, size: int) -> bytes:
+            if phys < 0 or phys + size > len(self._data):
+                raise ValueError("out of bounds")
+            return self._data[phys : phys + size]
+
+    ANCHOR_VA = 0xC100_0000
+    DATA = bytes(range(256)) * 16
+
+    def _read(self, va: int, size: int, **kw: object) -> bytes | None:
+        from pakunoda.core.translate import read_image_displaced
+
+        return read_image_displaced(
+            self._Dump(self.DATA), 0x100, self.ANCHOR_VA, va, size, **kw  # type: ignore[arg-type]
+        )
+
+    def test_reads_at_the_displacement(self) -> None:
+        assert self._read(self.ANCHOR_VA + 0x10, 4, max_phys=None) == self.DATA[0x110:0x114]
+
+    def test_offset_is_added_after_the_bound(self) -> None:
+        """The bound applies to the target, not target + offset."""
+        got = self._read(self.ANCHOR_VA, 2, max_phys=0x101, offset=0x20)
+        assert got == self.DATA[0x120:0x122]
+
+    def test_a_refused_translation_is_none(self) -> None:
+        assert self._read(self.ANCHOR_VA, 4, max_phys=0x100) is None
+        assert self._read(self.ANCHOR_VA - 0x200, 4, max_phys=None) is None
+
+    def test_a_raising_read_is_none(self) -> None:
+        assert self._read(self.ANCHOR_VA + 0xFFE, 16, max_phys=None) is None

@@ -17,7 +17,7 @@ from typing import Any
 
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.pipeline import PipelineResult
-from pakunoda.profile_selector import _banner_phys
+from pakunoda.profile_selector import settled_banner_phys
 
 _BANNER = b"Linux version 3.10.0-1160.el7.x86_64\n"
 _BANNER_PHYS = 0x0100_0000
@@ -49,11 +49,11 @@ class TestTheAnchoringBannerCopy:
             _banner_result(0x0020_0000, b"some other banner\n"),
             _banner_result(_BANNER_PHYS),
         ])
-        assert _banner_phys(result) == _BANNER_PHYS
+        assert settled_banner_phys(result) == _BANNER_PHYS
 
     def test_no_matching_copy_declines_rather_than_guesses(self) -> None:
         result = _result([_banner_result(0x0020_0000, b"some other banner\n")])
-        assert _banner_phys(result) is None
+        assert settled_banner_phys(result) is None
 
     def test_no_banner_scan_at_all_declines(self) -> None:
-        assert _banner_phys(_result([])) is None
+        assert settled_banner_phys(_result([])) is None

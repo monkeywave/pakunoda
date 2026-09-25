@@ -110,6 +110,7 @@ from pakunoda.core.constants import (
     BTF_VERSION,
     KALLSYMS_TOKEN_COUNT,
     KALLSYMS_TOKEN_INDEX_SIZE,
+    KALLSYMS_TOKEN_STEP_MAX,
 )
 from pakunoda.parsers.btf.header import decode_btf_sections
 
@@ -168,12 +169,13 @@ BTF_HEADER_LAYOUT_WITH_LAYOUT = BTF_HEADER_LAYOUT + "II"
 #: `KallsymsScanner._is_valid_token_index_fast`, bounds widened after the Ubuntu
 #: 6.8 aarch64 regression included -- moving a predicate and retuning it at the
 #: same time would destroy the one property that makes the move safe, that the
-#: scanner's answers cannot have changed.
+#: scanner's answers cannot have changed. The step bound is
+#: `KALLSYMS_TOKEN_STEP_MAX`; see `core.constants` for why it is shared.
 _FIRST_TOKEN_MIN = 1
 _FIRST_TOKEN_MAX = 31
 _LAST_TOKEN_MIN = 200
 _LAST_TOKEN_MAX = 4000
-_TOKEN_STEP_MAX = 48
+_TOKEN_STEP_MAX = KALLSYMS_TOKEN_STEP_MAX
 
 #: Byte offset of the last ``u16`` in a ``token_index``, read directly during the
 #: sweep as a prefilter -- see `_last_entry`.

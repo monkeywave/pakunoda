@@ -16,7 +16,11 @@ from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import (
     VMCOREINFO_ARTIFACT,
+    RunningKernelNote,
     VMCoreinfoFacts,
+    _vmcoreinfo_notes,
+    note_agrees_with_table,
+    running_kernel_note,
     select_vmcoreinfo,
 )
 
@@ -375,3 +379,82 @@ class TestStructLayoutThreading:
         assert dict(facts.struct_sizes) == {}
         assert facts.member_offset("task_struct", "pid") is None
         assert facts.struct_size("task_struct") is None
+
+
+class TestRunningKernelNote:
+    """The note names the running kernel among the releases the banners carry."""
+
+    def test_note_matching_a_banner_release_is_returned_in_runtime_frame(self) -> None:
+        note = running_kernel_note(
+            [_note()], arch=AARCH64, releases={RELEASE, "6.1.0-99-arm64"}
+        )
+        assert note is not None
+        assert note.osrelease == RELEASE
+        assert note.kernel_offset == SHIFT
+        assert note.note_phys == 3224363064
+        assert note.symbols["_stext"] == NOTE_SYMBOLS["_stext"]
+        assert "mem_section" not in note.symbols  # pointer value, not a symbol
+
+    def test_note_naming_no_banner_release_is_ignored(self) -> None:
+        assert running_kernel_note(
+            [_note(osrelease="%s")], arch=AARCH64, releases={RELEASE}
+        ) is None
+
+    def test_notes_naming_two_candidate_releases_cancel_out(self) -> None:
+        other = "6.1.0-99-arm64"
+        notes = [_note(), _note(offset=1, osrelease=other)]
+        assert running_kernel_note(
+            notes, arch=AARCH64, releases={RELEASE, other}
+        ) is None
+
+    def test_missing_kernel_offset_is_none(self) -> None:
+        note = running_kernel_note(
+            [_note(kernel_offset=None)], arch=AARCH64, releases={RELEASE}
+        )
+        assert note is not None and note.kernel_offset is None
+
+
+class TestNoteAgreesWithTable:
+    """A raw kallsyms decode is the running kernel's in either frame, never another build's."""
+
+    @staticmethod
+    def _running(kernel_offset: int | None = SHIFT) -> RunningKernelNote:
+        note = running_kernel_note(
+            [_note(kernel_offset=kernel_offset)], arch=AARCH64, releases={RELEASE}
+        )
+        assert note is not None
+        return note
+
+    def test_runtime_frame_table_agrees(self) -> None:
+        runtime = {name: NOTE_SYMBOLS[name] for name in ("_stext", "kallsyms_names")}
+        assert note_agrees_with_table(self._running(), runtime) is True
+
+    def test_link_frame_table_agrees_at_kernel_offset(self) -> None:
+        assert note_agrees_with_table(self._running(), KALLSYMS) is True
+
+    def test_other_build_is_contradicted(self) -> None:
+        other = dict(KALLSYMS, kallsyms_names=KALLSYMS["kallsyms_names"] + 0x40)
+        assert note_agrees_with_table(self._running(), other) is False
+
+    def test_single_displacement_off_frame_is_contradicted(self) -> None:
+        moved = {name: address - 0x1000 for name, address in KALLSYMS.items()}
+        assert note_agrees_with_table(self._running(), moved) is False
+
+    def test_any_single_displacement_agrees_without_stated_offset(self) -> None:
+        moved = {name: address - 0x1000 for name, address in KALLSYMS.items()}
+        assert note_agrees_with_table(self._running(None), moved) is True
+
+    def test_no_shared_symbol_is_unjudged(self) -> None:
+        assert note_agrees_with_table(self._running(), {"unrelated": 1}) is None
+
+
+class TestVmcoreinfoNotes:
+    def test_yields_only_notes_with_their_release(self) -> None:
+        note, unstated = _note(), _note(offset=0x10, osrelease="")
+        banner = ScanResult(
+            offset=0x20, scanner_name="linux_banner", confidence=0.9,
+            evidence=(), artifact_type="banner", metadata={"osrelease": RELEASE},
+        )
+        assert list(_vmcoreinfo_notes([banner, note, unstated])) == [
+            (note, RELEASE), (unstated, ""),
+        ]

@@ -63,9 +63,10 @@ class TestCpuCountSentinel:
         discovering the bug through a wrong emitted count.
 
         The published map's other array counts are 0 (the majority: extern
-        declarations dwarf2json leaves unsized, plus `taint_flags`, where an
-        over-long count is worse than none), 32 (`registered_fb`, which is
-        FB_MAX and unanimous across the corpus), 256 (`idt_table` from 5.10),
+        declarations dwarf2json leaves unsized, plus `taint_flags`, whose 0 is
+        a placeholder that settlement overwrites with the image-measured
+        count), 32 (`registered_fb`, which is FB_MAX and unanimous across the
+        corpus), 256 (`idt_table` from 5.10),
         383 and 13/8 (the 3.10 compat syscall and netfilter tables) and 12
         (the radix-tree height tables) -- none of which collides.
 

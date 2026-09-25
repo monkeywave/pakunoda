@@ -1726,7 +1726,7 @@ class TestBannerPhys:
                 self._banner_result(0x2000, chosen),
             ],
         )
-        assert _ps._banner_phys(result) == 0x2000
+        assert _ps.settled_banner_phys(result) == 0x2000
 
     def test_prefers_the_recorded_offset_over_a_byte_identical_copy(self) -> None:
         chosen = b"Linux version 6.1.0-21-amd64\n\x00"
@@ -1738,17 +1738,47 @@ class TestBannerPhys:
             ],
         )
         result.banner_phys = 0x2000  # type: ignore[attr-defined]
-        assert _ps._banner_phys(result) == 0x2000
+        assert _ps.settled_banner_phys(result) == 0x2000
 
     def test_falls_back_to_the_first_banner_result(self) -> None:
         result = _StubResult(
             banner_bytes=None,
             scan_results=[self._banner_result(0x3000, b"x")],
         )
-        assert _ps._banner_phys(result) == 0x3000
+        assert _ps.settled_banner_phys(result) == 0x3000
 
     def test_returns_none_without_any_banner(self) -> None:
-        assert _ps._banner_phys(_StubResult(scan_results=[])) is None
+        assert _ps.settled_banner_phys(_StubResult(scan_results=[])) is None
+
+    def test_the_private_name_is_the_public_one(self) -> None:
+        assert _ps.settled_banner_phys is _ps.settled_banner_phys
+
+
+class TestMatchingBannerScans:
+    """Every scan hit whose bytes are the settled banner's, in scan order."""
+
+    CHOSEN = b"Linux version 6.1.0-21-amd64\n\x00"
+
+    def test_returns_every_byte_identical_hit_in_scan_order(self) -> None:
+        hits = [
+            TestBannerPhys._banner_result(0x2000, self.CHOSEN),
+            TestBannerPhys._banner_result(0x1000, b"Linux version other\n\x00"),
+            TestBannerPhys._banner_result(0x3000, self.CHOSEN),
+        ]
+        result = _StubResult(banner_bytes=self.CHOSEN, scan_results=hits)
+        assert [sr.offset for sr in _ps.matching_banner_scans(result)] == [0x2000, 0x3000]
+
+    def test_ignores_hits_from_other_scanners(self) -> None:
+        other = ScanResult(
+            offset=0x1000, scanner_name="kallsyms", confidence=0.9,
+            evidence=(), artifact_type="kallsyms", data=self.CHOSEN,
+        )
+        result = _StubResult(banner_bytes=self.CHOSEN, scan_results=[other])
+        assert _ps.matching_banner_scans(result) == []
+
+    def test_is_empty_without_settled_banner_bytes(self) -> None:
+        hit = TestBannerPhys._banner_result(0x1000, self.CHOSEN)
+        assert _ps.matching_banner_scans(_StubResult(scan_results=[hit])) == []
 
 
 # ------------------------------------------------------------------

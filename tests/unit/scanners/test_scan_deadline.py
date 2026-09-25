@@ -372,6 +372,7 @@ class TestTheDeadlineReachesTheInnerLoops:
         ) -> list[ScanResult]:
             out = real(self, *args, **kwargs)  # type: ignore[arg-type]
             self._decode_attempts = 1
+            self._base_inference_requests = 1
             return out
 
         monkeypatch.setattr(

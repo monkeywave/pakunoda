@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.evidence import ArchSupport
@@ -52,6 +52,7 @@ from pakunoda.core.version_utils import (
     parse_kernel_version,
     strip_arch_suffix,
 )
+from pakunoda.core.vmcoreinfo import RunningKernelNote
 from pakunoda.core.vol3_contract import (
     VOID_TYPE,
     applicable_forms,
@@ -225,6 +226,8 @@ def extract_and_deshift_kallsyms(
     *,
     link_frame_slide: LinkFrameSlideSource | None = None,
     deadline: Deadline | None = None,
+    running_kernel: RunningKernelNote | None = None,
+    running_anchor_phys: int | None = None,
 ) -> KallsymsExtraction:
     """Extract kallsyms from dump and de-shift KASLR.
 
@@ -269,11 +272,17 @@ def extract_and_deshift_kallsyms(
     produces a symbol-less profile reported as complete. `_scan_live_kallsyms`
     shows the shape -- ``except ScanTimeoutError: raise`` ahead of any broad
     arm.
+
+    *running_kernel* and *running_anchor_phys* are forwarded to the scanner
+    unchanged; build them with `running_kernel_hints`. Both default to None,
+    which is the search every caller had before they existed.
     """
     ks = KallsymsScanner(
         banner_phys_hints=banner_hints,
         btf_phys_hints=btf_hints if btf_hints is not None else [],
         kernel_version=kernel_version,
+        running_kernel=running_kernel,
+        running_anchor_phys=running_anchor_phys,
     )
     if not ks.can_run(dump, arch):
         return no_kallsyms()
@@ -1085,7 +1094,7 @@ def _derive_donor_data_symbols(
         arch,
         isf_dict,
         donor_symbols,
-        banner_phys=_banner_phys(result),
+        banner_phys=settled_banner_phys(result),
         banner_bytes=result.banner_bytes,
         max_phys=max_physical_address(dump),
         measured_slide=measured_kaslr_shift(result.metadata),
@@ -1339,10 +1348,7 @@ def _scan_live_kallsyms(
     supplies one rather than only on the one that supplies a
     ``link_frame_slide``.
     """
-    banner_hints = [
-        sr.offset for sr in result.scan_results
-        if sr.scanner_name == "linux_banner"
-    ]
+    banner_hints = [sr.offset for sr in banner_scans(result)]
     t0 = time.monotonic()
     try:
         try:
@@ -1351,6 +1357,7 @@ def _scan_live_kallsyms(
                 kernel_version=getattr(result, "kernel_version", "") or "",
                 link_frame_slide=link_frame_slide,
                 deadline=deadline,
+                **running_kernel_hints(result),
             )
         except ScanTimeoutError:
             # A deadline is not an extraction failure, and this arm is the one
@@ -1385,7 +1392,7 @@ def _scan_live_kallsyms(
         adopted = set(extraction.symbols)
         merge_kallsyms_anchors(
             dump, arch, extraction.metadata, extraction.symbols,
-            _banner_phys(result), result,
+            settled_banner_phys(result), result,
         )
         _check_merged_anchors(result, arch, extraction.symbols, adopted)
 
@@ -1597,6 +1604,12 @@ def _install_dump_symbols(
     `pkmap_count` may be carried; it defaults to
     `SELECTION_TIER_UNKNOWN`, the value that carries nothing, so a caller that
     does not know cannot accidentally assert a flavour match.
+
+    `taint_flags`'s element count is deliberately *not* settled here: the
+    donor's own count belongs to the donor's build, and it is overwritten from
+    the image by `pipeline._finalize_emitted_isf`, the one chokepoint every
+    emitting leg passes before its provenance stamp -- so no arch guard or
+    install path can let a donor count survive unverified.
     """
     donor_symbols = dict(isf_dict.get("symbols") or {})
     _apply_live_kallsyms(
@@ -1801,7 +1814,31 @@ def _inject_live_kallsyms(
     return syms, kaslr_shift
 
 
-def _banner_phys(result: Any) -> int | None:
+class RunningKernelHints(TypedDict):
+    """`KallsymsScanner`'s running-kernel keyword arguments."""
+
+    running_kernel: RunningKernelNote | None
+    running_anchor_phys: int | None
+
+
+def running_kernel_hints(result: Any) -> RunningKernelHints:
+    """What `KallsymsScanner` needs to prefer the running kernel's table.
+
+    Both None unless `pipeline.Pipeline._settle_running_kernel` found the
+    running kernel's note, so every single-kernel run constructs the scanner exactly
+    as before. ``getattr`` because stand-in results need not carry the field.
+    """
+    note = getattr(result, "running_kernel", None)
+    if not isinstance(note, RunningKernelNote):
+        return RunningKernelHints(running_kernel=None, running_anchor_phys=None)
+    anchor = getattr(result, "banner_phys", None)
+    return RunningKernelHints(
+        running_kernel=note,
+        running_anchor_phys=anchor if isinstance(anchor, int) else None,
+    )
+
+
+def settled_banner_phys(result: Any) -> int | None:
     """Physical address of the banner the pipeline settled on.
 
     Requires the scan result's bytes to match the chosen banner, so the
@@ -1819,15 +1856,29 @@ def _banner_phys(result: Any) -> int | None:
     recorded = getattr(result, "banner_phys", None)
     if isinstance(recorded, int):
         return recorded
-    candidates = [
-        sr for sr in result.scan_results if sr.scanner_name == "linux_banner"
-    ]
-    if not candidates:
-        return None
     if result.banner_bytes:
-        matching = [sr for sr in candidates if sr.data == result.banner_bytes]
+        matching = matching_banner_scans(result)
         return int(matching[0].offset) if matching else None
+    candidates = banner_scans(result)
     return int(candidates[0].offset) if len(candidates) == 1 else None
+
+
+def banner_scans(result: Any) -> list[Any]:
+    """Every ``linux_banner`` scan hit on *result*, in scan order."""
+    return [sr for sr in result.scan_results if sr.scanner_name == "linux_banner"]
+
+
+def matching_banner_scans(result: Any) -> list[Any]:
+    """The ``linux_banner`` scan hits whose bytes are the settled banner's.
+
+    The one rule for "which scan hit is the banner", in scan order. Empty when
+    the run settled no banner bytes. A stale page-cache copy is byte-identical
+    to the ``.rodata`` banner, so more than one hit can match; `settled_banner_phys`
+    takes the first, and a caller that can verify what it reads tries each.
+    """
+    if not result.banner_bytes:
+        return []
+    return [sr for sr in banner_scans(result) if sr.data == result.banner_bytes]
 
 
 def _flavour_uncertain_refusal(
@@ -1935,7 +1986,7 @@ def _gate_selected_profile(
         logger.warning("%s (accepted under override)", refusal)
 
     verdict = probe_profile(
-        dump, arch, isf_dict, _banner_phys(result), symbols, kaslr_shift,
+        dump, arch, isf_dict, settled_banner_phys(result), symbols, kaslr_shift,
         init_task_phys=init_task_phys,
     )
     result.metadata["profile_probe"] = verdict.to_metadata()
@@ -2590,7 +2641,7 @@ def no_btf_fallback(
     # failed scan), and -- R78(c) -- when the derived anchor lands outside the
     # dump's physical extent, which is what a page-cached banner copy from a
     # never-booted kernel image produces.
-    banner_phys = _banner_phys(result)
+    banner_phys = settled_banner_phys(result)
     anchor_phys = (
         resolve_init_task_phys(
             banner_phys, syms, max_phys=max_physical_address(dump)

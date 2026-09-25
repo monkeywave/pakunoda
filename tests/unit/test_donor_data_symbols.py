@@ -543,10 +543,10 @@ class TestProfileSelectorWiring:
             "user_types": _donor_types(),
             "symbols": {} if symbols is None else symbols,
         }
-        # `_banner_phys` requires a matching banner scan result; the anchor
+        # `settled_banner_phys` requires a matching banner scan result; the anchor
         # itself is what these tests are about, so it is supplied directly.
-        monkey = ps._banner_phys
-        ps._banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
+        monkey = ps.settled_banner_phys
+        ps.settled_banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
         try:
             ps._derive_donor_data_symbols(
                 dump,
@@ -556,7 +556,7 @@ class TestProfileSelectorWiring:
                 _donor_symbols() if donor is None else donor,
             )
         finally:
-            ps._banner_phys = monkey  # type: ignore[assignment]
+            ps.settled_banner_phys = monkey  # type: ignore[assignment]
         return isf["symbols"]
 
     def test_the_adopted_symbols_reach_the_isf(self) -> None:
@@ -622,14 +622,14 @@ class TestProfileSelectorWiring:
         import pakunoda.profile_selector as ps
 
         isf: dict[str, Any] = {"user_types": _donor_types(), "symbols": {}}
-        monkey = ps._banner_phys
-        ps._banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
+        monkey = ps.settled_banner_phys
+        ps.settled_banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
         try:
             derivation = ps._derive_donor_data_symbols(
                 _dump(), X86_32Arch(), self._result(), isf, _donor_symbols()
             )
         finally:
-            ps._banner_phys = monkey  # type: ignore[assignment]
+            ps.settled_banner_phys = monkey  # type: ignore[assignment]
 
         assert isinstance(derivation, Derivation)
         assert derivation.slide == SLIDE_419
@@ -2083,11 +2083,11 @@ class TestTheCarryIsWiredIntoTheInstallStep:
         import pakunoda.profile_selector as ps
 
         profile_isf = self._donor_isf() if isf is None else isf
-        # `_banner_phys` wants a matching banner scan result; the anchor is not
+        # `settled_banner_phys` wants a matching banner scan result; the anchor is not
         # what these tests are about, so it is supplied directly, as
         # `TestProfileSelectorWiring` does.
-        monkey = ps._banner_phys
-        ps._banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
+        monkey = ps.settled_banner_phys
+        ps.settled_banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
         try:
             ps._install_dump_symbols(
                 _dump() if dump is None else dump,  # type: ignore[arg-type]
@@ -2099,7 +2099,7 @@ class TestTheCarryIsWiredIntoTheInstallStep:
                 tier,
             )
         finally:
-            ps._banner_phys = monkey  # type: ignore[assignment]
+            ps.settled_banner_phys = monkey  # type: ignore[assignment]
         return profile_isf["symbols"]
 
     def test_the_measured_displacement_reaches_the_carry(self) -> None:
@@ -2200,8 +2200,8 @@ class TestTheSilentDerivationStillReportsItsSlide:
             for index, name in enumerate(DERIVABLE_DATA_SYMBOLS)
         }
         isf: dict[str, Any] = {"user_types": _donor_types(), "symbols": live}
-        monkey = ps._banner_phys
-        ps._banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
+        monkey = ps.settled_banner_phys
+        ps.settled_banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
         try:
             derivation = ps._derive_donor_data_symbols(
                 _dump(),  # type: ignore[arg-type]
@@ -2211,7 +2211,7 @@ class TestTheSilentDerivationStillReportsItsSlide:
                 _donor_symbols(),
             )
         finally:
-            ps._banner_phys = monkey  # type: ignore[assignment]
+            ps.settled_banner_phys = monkey  # type: ignore[assignment]
 
         assert derivation.adopted == {}
         assert derivation.refusals == ()
@@ -2227,8 +2227,8 @@ class TestTheSilentDerivationStillReportsItsSlide:
             for index, name in enumerate(DERIVABLE_DATA_SYMBOLS)
         }
         isf: dict[str, Any] = {"user_types": _donor_types(), "symbols": dict(live)}
-        monkey = ps._banner_phys
-        ps._banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
+        monkey = ps.settled_banner_phys
+        ps.settled_banner_phys = lambda _result: BANNER_PHYS  # type: ignore[assignment]
         try:
             ps._derive_donor_data_symbols(
                 _dump(),  # type: ignore[arg-type]
@@ -2238,7 +2238,7 @@ class TestTheSilentDerivationStillReportsItsSlide:
                 _donor_symbols(),
             )
         finally:
-            ps._banner_phys = monkey  # type: ignore[assignment]
+            ps.settled_banner_phys = monkey  # type: ignore[assignment]
 
         assert isf["symbols"] == live
 
