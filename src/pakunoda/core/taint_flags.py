@@ -10,7 +10,7 @@ on an empty array, falls back to its own static pre-4.10 ``TAINT_FLAGS`` table
 know a vendor's reserved entries. An over-long count is worse still: entries
 past the real end are decoded as `taint_flag` structs and their garbage
 ``c_false`` bytes are appended to the reported taint string, which is why the
-walk below stops at the *first* invalid entry. dwarf2json emits the real
+walk below stops at the *first* garbage entry. dwarf2json emits the real
 ``TAINT_FLAGS_COUNT``; the contract default here is a pre-settlement
 placeholder ``count`` of 0 (see `vol3_contract`). This module replaces that 0,
 on every emitting leg, with the count the kernel in hand actually has, read
@@ -25,8 +25,19 @@ and 5.14 (RHEL 9) -- enterprise backports -- because RHEL pads it to 32 with
 that dwarf2json still counts. So it is measured:
 walk the entries until the first one that cannot be a `taint_flag`, and accept
 the run only if its first sixteen ``c_true`` letters spell the one prefix every
-kernel from 3.10 to 6.19 shares. That prefix is both an identity check (this is
-`taint_flags`) and a frame check (the address was translated correctly).
+kernel from 3.10 to 6.19 shares. That prefix is both an identity check (this
+is `taint_flags`) and a frame check (the address was translated correctly).
+
+The array is indexed by taint *bit*, so a vendor can define an entry after a
+run of unused bits, which the designated initializer leaves all-zero. openSUSE
+Leap 15.6 does exactly that: entries 0..19, eleven zero slots, then SUSE's
+``[TAINT_NO_SUPPORT = 31] = {'n', ' ', true}``. So an all-zero slot is a *hole*,
+not a terminator, while its index is below `_ENTERPRISE_FLAGS_COUNT`; the
+count is the last valid entry's index plus one, and zero slots after it are
+reported as `trailing_empty_slots` -- the measured count's uncertainty -- rather
+than counted (except CentOS 7's zero tail, which the count absorbs, leaving
+none trailing). Holes are harmless to Volatility (an all-zero entry has
+``module`` 0 and is skipped); a dropped real entry or appended garbage is not.
 
 The struct layout is read from the profile's own `taint_flag` user type and
 never hardcoded: it is 3 bytes up to 6.10, 16 bytes with a `desc` pointer from
@@ -44,7 +55,7 @@ the run. That needs the pointer's byte order, read from the profile's own
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
@@ -74,8 +85,20 @@ _STABLE_PREFIX = b"PFSRMBUDAWCIOELK"
 #: RHEL's reserved-bit placeholder entry, ``('?', '-')``.
 _PLACEHOLDER = (ord("?"), ord("-"))
 
-#: The count RHEL pads its table to; CentOS 7 leaves the last two entries zero.
-_RHEL_PADDED_COUNT = 32
+#: The enterprise ``TAINT_FLAGS_COUNT``, the highest any kernel declares: RHEL
+#: 8/9 pad ``include/linux/panic.h`` to 32 (CentOS 7 leaving the last two
+#: entries zero), and SUSE's ``patches.suse/add-suse-supported-flag.patch`` sets
+#: it to 32 with ``TAINT_NO_SUPPORT`` at bit 31. All-zero slots are bridged only
+#: below it, and a RHEL zero tail is counted up to it.
+_ENTERPRISE_FLAGS_COUNT = 32
+
+#: ``c_false`` of every entry after the first: a space, or RHEL's ``'-'``
+#: placeholder. Entry 0 (``'G'``) is covered by the `_STABLE_PREFIX` check.
+_C_FALSE_AFTER_FIRST = (ord(" "), _PLACEHOLDER[1])
+
+#: How one slot of the array classifies: a `taint_flag`, an all-zero hole, or
+#: bytes that cannot be one.
+_SlotKind = Literal["valid", "empty", "garbage"]
 
 #: A symbol reader: ``(address, length) -> bytes``, or ``None`` on failure.
 Reader = Callable[[int, int], "bytes | None"]
@@ -122,6 +145,10 @@ class TaintFlagsMeasurement:
     unconditionally and `outcome` follows from it. `upper_bound` is the number
     of entries the read covered; `zero_tail_extended` records that the count
     was carried over CentOS 7's all-zero reserved entries to 32.
+
+    `empty_slots_bridged`, `trailing_empty_slots` and `count_max` state the
+    count's uncertainty (holes: see the module docstring). `flags` lists the
+    ``c_true`` letters of the valid entries only.
     """
 
     count: int
@@ -129,6 +156,13 @@ class TaintFlagsMeasurement:
     flags: str
     upper_bound: int | None
     zero_tail_extended: bool = False
+    empty_slots_bridged: int = 0
+    trailing_empty_slots: int = 0
+
+    @property
+    def count_max(self) -> int:
+        """The largest count the bytes allow: `count` plus its trailing holes."""
+        return self.count + self.trailing_empty_slots
 
     @property
     def outcome(self) -> Literal["measured", "unmeasured"]:
@@ -142,9 +176,10 @@ class TaintFlagsMeasurement:
         return refusal_text(self.reason)
 
     def to_metadata(self) -> dict[str, Any]:
-        """This measurement as a JSON-serialisable dict, `outcome` included."""
+        """This measurement as a JSON-serialisable dict, with `outcome` and `count_max`."""
         fields = asdict(self)
-        return {"count": fields.pop("count"), "outcome": self.outcome, **fields}
+        count = fields.pop("count")
+        return {"count": count, "outcome": self.outcome, **fields, "count_max": self.count_max}
 
 
 def refusal_text(reason: str) -> str:
@@ -202,12 +237,13 @@ def measure_taint_flags_count(
 
     *span* is the distance to the next symbol, when known; it bounds the walk
     from above, and so does a cap of one entry per bit of an ``unsigned long``
-    (the taint mask's width). The count is the index of the first entry that
-    cannot be a `taint_flag` -- the first, not the last, because stale bytes
-    after the array's zero padding can happen to validate.
+    (the taint mask's width). The walk stops at the first garbage entry --
+    the first, not the last, because stale bytes after the array's zero
+    padding can happen to validate -- and at the first all-zero slot at or
+    past `_ENTERPRISE_FLAGS_COUNT` (holes: see the module docstring).
 
     Unmeasured (count 0) when the read fails, when fewer than sixteen entries
-    validate, when the first sixteen do not spell `_STABLE_PREFIX`, and when
+    count, when the first sixteen do not spell `_STABLE_PREFIX`, and when
     every entry up to the cap validates -- a run with no terminator inside a
     bound that is not the symbol's own span has not been measured at all.
     """
@@ -218,47 +254,105 @@ def measure_taint_flags_count(
         return _unmeasured("read of the array failed", bound)
     entries = [raw[i * layout.size : (i + 1) * layout.size] for i in range(bound)]
     cap_bounded = span is None or span // layout.size > cap
-    end = _first_invalid(entries, layout)
-    return _judge_run(entries, end, layout, bound, cap_bounded=cap_bounded)
+    return _judge_run(entries, _walk(entries, layout), layout, bound, cap_bounded=cap_bounded)
+
+
+@dataclass(frozen=True)
+class _Walk:
+    """Where the slot walk stopped and what it passed over.
+
+    `stopped_on` is the terminating slot's kind (``None``: the walk ran off
+    the read), `count` the last valid index plus one.
+    """
+
+    count: int
+    stopped_on: _SlotKind | None
+    bridged: int
+    trailing: int
+
+
+def _walk(entries: list[bytes], layout: TaintFlagLayout) -> _Walk:
+    """Walk *entries* slot by slot, bridging holes below the slot ceiling."""
+    count = bridged = pending = 0
+    for index, kind in enumerate(_slot_kinds(entries, layout)):
+        if kind == "garbage" or (kind == "empty" and index >= _ENTERPRISE_FLAGS_COUNT):
+            return _Walk(count, kind, bridged, pending)
+        if kind == "empty":
+            pending += 1
+            continue
+        count, bridged, pending = index + 1, bridged + pending, 0
+    return _Walk(count, None, bridged, pending)
 
 
 def _judge_run(
     entries: list[bytes],
-    end: int | None,
+    walk: _Walk,
     layout: TaintFlagLayout,
     bound: int,
     *,
     cap_bounded: bool,
 ) -> TaintFlagsMeasurement:
-    """Accept or refuse the valid run ``entries[:end]`` (``None``: all valid)."""
-    if end is None and cap_bounded:
+    """Accept or refuse the run of valid entries *walk* found in *entries*."""
+    if walk.stopped_on is None and walk.trailing == 0 and cap_bounded:
         return _unmeasured(f"no terminator within the {bound}-entry cap", bound)
-    count = bound if end is None else end
+    count = walk.count
     if count < len(_STABLE_PREFIX):
         return _unmeasured(f"only {count} valid entries", bound)
-    flags = "".join(chr(entry[layout.c_true]) for entry in entries[:count])
+    flags = "".join(chr(e[layout.c_true]) for e in entries[:count] if any(e))
     if flags[: len(_STABLE_PREFIX)].encode() != _STABLE_PREFIX:
         return _unmeasured(f"prefix {flags[:16]!r} is not the stable one", bound)
-    if _extends_over_zero_tail(entries, count, layout):
-        return TaintFlagsMeasurement(_RHEL_PADDED_COUNT, "RHEL zero tail", flags, bound, True)
-    reason = "filled the symbol's span" if end is None else "first invalid entry"
-    return TaintFlagsMeasurement(count, reason, flags, bound)
+    if _extends_over_zero_tail(entries, walk, layout):
+        return TaintFlagsMeasurement(
+            count=_ENTERPRISE_FLAGS_COUNT,
+            reason="RHEL zero tail",
+            flags=flags,
+            upper_bound=bound,
+            zero_tail_extended=True,
+            empty_slots_bridged=walk.bridged,
+        )
+    return TaintFlagsMeasurement(
+        count=count,
+        reason=_run_reason(walk, cap_bounded=cap_bounded),
+        flags=flags,
+        upper_bound=bound,
+        empty_slots_bridged=walk.bridged,
+        trailing_empty_slots=walk.trailing,
+    )
 
 
-def _first_invalid(entries: list[bytes], layout: TaintFlagLayout) -> int | None:
-    """Index of the first entry that is not a `taint_flag`, or ``None``.
+def _run_reason(walk: _Walk, *, cap_bounded: bool) -> str:
+    """Why the walk ended where it did, with the holes it bridged."""
+    if walk.stopped_on == "garbage":
+        reason = "last valid entry before garbage"
+    elif walk.stopped_on == "empty":
+        reason = f"last valid entry before empty slots past {_ENTERPRISE_FLAGS_COUNT}"
+    else:
+        reason = "last valid entry before end of " + ("the cap" if cap_bounded else "span")
+    return reason + (f", bridged {walk.bridged} empty slots" if walk.bridged else "")
 
-    An entry is also invalid when its `desc` would stretch the run's `desc`
-    extent past `_DESC_WINDOW`: the run's strings all live in one ``.rodata``.
+
+def _slot_kinds(entries: list[bytes], layout: TaintFlagLayout) -> Iterator[_SlotKind]:
+    """Each slot's `_SlotKind`, in order.
+
+    A valid entry is also garbage when its `desc` would stretch the run's
+    `desc` extent past `_DESC_WINDOW`: the run's strings all live in one
+    ``.rodata``. Holes carry no `desc` and do not widen the extent.
     """
     extent: tuple[int, int] | None = None
     for index, entry in enumerate(entries):
-        if not _is_valid_entry(entry, layout):
-            return index
-        extent = _widen(extent, _desc_value(entry, layout))
-        if extent is not None and extent[1] - extent[0] > _DESC_WINDOW:
-            return index
-    return None
+        kind = _slot_kind(index, entry, layout)
+        if kind == "valid":
+            extent = _widen(extent, _desc_value(entry, layout))
+            if extent is not None and extent[1] - extent[0] > _DESC_WINDOW:
+                kind = "garbage"
+        yield kind
+
+
+def _slot_kind(index: int, entry: bytes, layout: TaintFlagLayout) -> _SlotKind:
+    """Whether slot *index* holds a `taint_flag`, a hole, or garbage."""
+    if not any(entry):
+        return "empty"
+    return "valid" if _is_valid_entry(index, entry, layout) else "garbage"
 
 
 def _widen(extent: tuple[int, int] | None, value: int | None) -> tuple[int, int] | None:
@@ -270,17 +364,18 @@ def _widen(extent: tuple[int, int] | None, value: int | None) -> tuple[int, int]
     return (min(extent[0], value), max(extent[1], value))
 
 
-def _is_valid_entry(entry: bytes, layout: TaintFlagLayout) -> bool:
-    """Whether *entry* could be a `taint_flag`.
+def _is_valid_entry(index: int, entry: bytes, layout: TaintFlagLayout) -> bool:
+    """Whether *entry*, at slot *index*, could be a `taint_flag`.
 
-    ``c_true`` is a visible character and ``c_false`` a visible one or a
-    space; `module` is a ``bool``. `desc` is a runtime VA, so it is frame-free
+    ``c_true`` is a visible character; ``c_false`` is a visible one or a space
+    in entry 0, and one of `_C_FALSE_AFTER_FIRST` after it; `module` is a
+    ``bool``. `desc` is a runtime VA, so it is frame-free
     to ask only that it lie in the upper (kernel) half of the address space --
     or, with no byte order to decode it by, that some byte is non-zero.
     """
     if not 0x21 <= entry[layout.c_true] <= 0x7E:
         return False
-    if not 0x20 <= entry[layout.c_false] <= 0x7E:
+    if not _is_valid_c_false(index, entry[layout.c_false]):
         return False
     if layout.module is not None and entry[layout.module] not in (0, 1):
         return False
@@ -290,6 +385,13 @@ def _is_valid_entry(entry: bytes, layout: TaintFlagLayout) -> bool:
     if desc is None:
         return any(entry[layout.desc : layout.desc + layout.pointer_size])
     return _is_upper_half(desc, layout.pointer_size)
+
+
+def _is_valid_c_false(index: int, c_false: int) -> bool:
+    """Whether *c_false* can stand in slot *index*: see `_is_valid_entry`."""
+    if index > 0:
+        return c_false in _C_FALSE_AFTER_FIRST
+    return 0x20 <= c_false <= 0x7E
 
 
 def _desc_value(entry: bytes, layout: TaintFlagLayout) -> int | None:
@@ -310,19 +412,21 @@ def _is_upper_half(value: int, pointer_size: int) -> bool:
     return value >> (pointer_size * 8 - 1) == 1
 
 
-def _extends_over_zero_tail(entries: list[bytes], count: int, layout: TaintFlagLayout) -> bool:
+def _extends_over_zero_tail(entries: list[bytes], walk: _Walk, layout: TaintFlagLayout) -> bool:
     """Whether a RHEL table ends in all-zero reserved entries up to 32.
 
     CentOS 7 declares ``TAINT_FLAGS_COUNT`` 32 but leaves entries 30 and 31
     all-zero. Only a run that already carries RHEL's ``('?', '-')`` placeholder
     qualifies, so mainline's zero padding after its last real entry does not.
+    The walk passes empty slots only below 32, so its trailing holes reach
+    exactly 32 precisely when every slot from `count` to 31 is all-zero.
     """
-    if not count < _RHEL_PADDED_COUNT <= len(entries):
+    if not walk.trailing or walk.count + walk.trailing != _ENTERPRISE_FLAGS_COUNT:
         return False
-    rhel = any(
-        (entry[layout.c_true], entry[layout.c_false]) == _PLACEHOLDER for entry in entries[:count]
+    return any(
+        (entry[layout.c_true], entry[layout.c_false]) == _PLACEHOLDER
+        for entry in entries[: walk.count]
     )
-    return rhel and not any(b"".join(entries[count:_RHEL_PADDED_COUNT]))
 
 
 def _unmeasured(reason: str, bound: int | None) -> TaintFlagsMeasurement:

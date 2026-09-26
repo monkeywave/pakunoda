@@ -1,7 +1,8 @@
 name: Publish to PyPI
 
 # Triggers on every push to main. Only publishes if the version in
-# pyproject.toml is newer than what's already on PyPI. No git tags needed.
+# src/pakunoda/__init__.py (the single version source; pyproject.toml reads it
+# via [tool.hatch.version]) is not yet on PyPI. No git tags needed.
 #
 # NOTE: CI (ci.yml) runs on the same push trigger.  Use branch protection
 # rules to require the "ci" workflow to pass before merging to main, which
@@ -12,6 +13,7 @@ on:
     branches: [main]
     paths:
       - "pyproject.toml"
+      - "src/pakunoda/__init__.py"
 
 permissions:
   contents: read
@@ -30,14 +32,14 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Extract version from pyproject.toml
+      - name: Extract version from src/pakunoda/__init__.py
         id: check
         run: |
           VERSION=$(python -c "
           import re
-          with open('pyproject.toml') as f:
+          with open('src/pakunoda/__init__.py') as f:
               content = f.read()
-          match = re.search(r'^version\s*=\s*\"(.+?)\"', content, re.MULTILINE)
+          match = re.search(r'^__version__\s*=\s*\"(.+?)\"', content, re.MULTILINE)
           print(match.group(1))
           ")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -74,6 +76,16 @@ jobs:
 
       - name: Build sdist and wheel
         run: python -m build
+
+      - name: Check the built wheel carries the detected version
+        # Ties the regex-read version above to what hatchling actually built.
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          if ! ls dist/pakunoda-"$VERSION"-*.whl >/dev/null 2>&1; then
+            echo "::error::No dist/pakunoda-$VERSION-*.whl; built: $(ls dist)"
+            exit 1
+          fi
 
       - name: Verify package
         run: |

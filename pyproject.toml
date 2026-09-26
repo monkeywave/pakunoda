@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pakunoda"
-version = "0.9.8"
+dynamic = ["version"]
 description = "Extract Volatility 3 ISF profiles from raw Linux memory dumps via BTF and kallsyms"
 readme = "README.md"
 license = "Apache-2.0"
@@ -62,6 +62,12 @@ pakunoda = "pakunoda.cli:main"
 [project.urls]
 Homepage = "https://github.com/monkeywave/pakunoda"
 Repository = "https://github.com/monkeywave/pakunoda"
+
+# Single source of truth for the version: src/pakunoda/__init__.py. A static
+# [project].version here drifted from __version__ (0.9.8 vs 0.9.7), so the
+# CLI --version and the ISF producer stamp disagreed with the published wheel.
+[tool.hatch.version]
+path = "src/pakunoda/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pakunoda"]

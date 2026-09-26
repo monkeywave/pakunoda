@@ -12,6 +12,9 @@ The `taint_flag` layouts are the ones those ISFs declare. Sources:
 - ``DEBIAN_12_I386_6_1`` debian-12_6.1.0-50-686-pae.elf (+ .gt.isf.json)
 - ``FEDORA_41_6_11``     fedora-41_6.11.4-301.fc41.x86_64.lime (+ .gt.isf.json)
 - ``UBUNTU_24_04_6_8``   ubuntu-24.04_6.8.0-52-generic.lime (+ .gt.isf.json)
+- ``LEAP_15_6_6_4``      opensuse-leap-15.6_6.4.0-150600.23-default.lime (in
+  ``pakunoda_spielwiese/dumps/``), read at physical 0x1984323e0; the next
+  symbol starts exactly at entry 32, a ``mitigations_parse_cmdline`` string
 
 The 16-byte-with-`module` case uses Fedora 6.11 rather than the 6.14 ipsec
 image, whose paired ISF is no longer at its documented path. Only the
@@ -99,6 +102,14 @@ UBUNTU_24_04_6_8 = bytes.fromhex(
     "014920004f20014520014c20004b20015820015420014e200100000000000000"
     "63707568705f75705f63616c6c6261636b730000000000000000000000000000"
     "63707568705f646f776e5f63616c6c6261636b73000000000000000000000000"
+)
+
+#: Entries 0..19, holes 20..30, SUSE's ``[TAINT_NO_SUPPORT = 31] = {'n', ' ', 1}``.
+LEAP_15_6_6_4 = bytes.fromhex(
+    "5047014620015320005220004d20004220005520004420004120005720004320"
+    "014920004f20014520014c20004b20015820015420014e200148200000000000"
+    "00000000000000000000000000000000000000000000000000000000006e2001"
+    "6d697469676174696f6e735f70617273655f636d646c696e"
 )
 
 BASE = 0xFFFFFFFF82000000
@@ -219,7 +230,7 @@ class TestRealImages:
     def test_arch_6_19_span_bounded(self) -> None:
         result = _measure(ARCH_6_19, NO_MODULE, span=320)
         assert (result.count, result.outcome) == (20, "measured")
-        assert result.reason == "filled the symbol's span"
+        assert result.reason == "last valid entry before end of span"
 
 
 # ---- refusals -------------------------------------------------------------
@@ -275,8 +286,12 @@ def test_to_metadata_round_trips() -> None:
         "flags",
         "upper_bound",
         "zero_tail_extended",
+        "empty_slots_bridged",
+        "trailing_empty_slots",
+        "count_max",
     ]
     assert metadata.pop("outcome") == "measured"
+    assert metadata.pop("count_max") == result.count_max
     assert TaintFlagsMeasurement(**metadata) == result
 
 
@@ -446,7 +461,7 @@ class TestDescPlausibility:
         data = _padded(ARCH_6_19 + self.STRING_TAIL)
         layout = _le_layout(NO_MODULE)
         result = measure_taint_flags_count(_reader(data), BASE, None, layout)
-        assert (result.count, result.reason) == (20, "first invalid entry")
+        assert (result.count, result.reason) == (20, "last valid entry before garbage")
 
     def test_a_far_kernel_pointer_after_the_array_is_not_counted(self) -> None:
         # Synthesised: a direct-map pointer, gigabytes away from `.rodata`.
@@ -494,6 +509,95 @@ class TestDescPlausibility:
 
 
 def _is_valid(entry: bytes, layout: TaintFlagLayout) -> bool:
-    from pakunoda.core.taint_flags import _first_invalid
+    from pakunoda.core.taint_flags import _slot_kinds
 
-    return _first_invalid([entry], layout) is None
+    return next(_slot_kinds([entry], layout)) == "valid"
+
+
+# ---- holes (designated-initializer gaps) ----------------------------------
+
+
+def _entry(c_true: str, c_false: str = " ", module: int = 0) -> bytes:
+    return bytes([ord(c_true), ord(c_false), module])
+
+
+#: Synthesised: mainline's 19 entries as 3-byte structs.
+MAINLINE_19 = b"".join(_entry(c) for c in PREFIX + "XTN")
+HOLE = b"\x00" * 3
+
+
+class TestHoles:
+    @pytest.mark.parametrize("span", [96, 120])
+    def test_leap_15_6_bridges_to_the_suse_entry(self, span: int) -> None:
+        result = _measure(LEAP_15_6_6_4, THREE_BYTE, span=span)
+        assert (result.count, result.count_max, result.outcome) == (32, 32, "measured")
+        assert (result.empty_slots_bridged, result.trailing_empty_slots) == (11, 0)
+        assert result.flags == PREFIX + "XTNH" + "n"
+        assert "bridged 11 empty slots" in result.reason
+
+    @pytest.mark.parametrize(
+        ("data", "span", "reason"),
+        [
+            # Synthesised: the reporter's vanilla 6.8.12 shape, 21-entry span.
+            (MAINLINE_19 + HOLE * 2, 63, "last valid entry before end of span"),
+            (UBUNTU_24_04_6_8, 128, "last valid entry before garbage"),
+        ],
+        ids=["synthetic-6.8.12", "ubuntu-24.04"],
+    )
+    def test_mainline_zero_padding_is_trailing_not_counted(
+        self, data: bytes, span: int, reason: str
+    ) -> None:
+        result = _measure(data, THREE_BYTE, span=span)
+        assert (result.count, result.trailing_empty_slots, result.count_max) == (19, 2, 21)
+        assert (result.empty_slots_bridged, result.reason) == (0, reason)
+
+    def test_entry_past_the_ceiling_after_a_hole_is_not_counted(self) -> None:
+        data = MAINLINE_19 + HOLE * 14 + _entry("Z") + HOLE * 30
+        result = _measure(data, THREE_BYTE, span=len(data))
+        assert (result.count, result.trailing_empty_slots) == (19, 13)
+        assert "past 32" in result.reason
+
+    def test_dense_run_past_the_ceiling_still_counts(self) -> None:
+        data = MAINLINE_19 + b"".join(_entry("Z") for _ in range(17)) + HOLE
+        assert _measure(data, THREE_BYTE, span=len(data)).count == 36
+
+    def test_c_false_outside_space_and_dash_is_garbage(self) -> None:
+        data = MAINLINE_19 + _entry("k", "s") + HOLE
+        result = _measure(data, THREE_BYTE, span=len(data))
+        assert (result.count, result.reason) == (19, "last valid entry before garbage")
+
+    def test_hole_then_garbage_counts_before_the_hole(self) -> None:
+        data = MAINLINE_19 + HOLE * 3 + _entry("k", "s") + _entry("Z")
+        result = _measure(data, THREE_BYTE, span=len(data))
+        assert (result.count, result.empty_slots_bridged, result.trailing_empty_slots) == (
+            19,
+            0,
+            3,
+        )
+
+    def test_sixteen_byte_holes_are_bridged(self) -> None:
+        tail = _desc_entry(b"n", 0xFFFF_FFFF_82E8_8000)
+        data = _padded(ARCH_6_19 + b"\x00" * 16 * 5 + tail)
+        result = measure_taint_flags_count(_reader(data), BASE, None, _le_layout(NO_MODULE))
+        assert (result.count, result.empty_slots_bridged, result.flags[-1]) == (26, 5, "n")
+
+    def test_count_max_is_count_plus_trailing_holes(self) -> None:
+        record = TaintFlagsMeasurement(19, "r", PREFIX, 32, trailing_empty_slots=2)
+        assert record.count_max == 21
+
+    def test_refusal_carries_no_uncertainty(self) -> None:
+        result = _measure(b"\x00" * 96, THREE_BYTE, span=96)
+        assert (result.outcome, result.count_max, result.trailing_empty_slots) == (
+            "unmeasured",
+            0,
+            0,
+        )
+
+    def test_zero_tail_is_counted_not_trailing(self) -> None:
+        result = _measure(CENTOS_7_3_10, THREE_BYTE, span=192)
+        assert (result.count, result.count_max, result.trailing_empty_slots, result.reason) == (
+            32,
+            32,
+            0,
+            "RHEL zero tail",
+        )
