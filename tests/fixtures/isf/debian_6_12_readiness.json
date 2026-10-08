@@ -5772,6 +5772,155 @@
    "kind": "struct",
    "size": 16
   },
+  "maple_alloc": {
+   "fields": {
+    "node_count": {
+     "offset": 8,
+     "type": {
+      "kind": "base",
+      "name": "unsigned char"
+     }
+    },
+    "request_count": {
+     "offset": 12,
+     "type": {
+      "kind": "base",
+      "name": "unsigned int"
+     }
+    },
+    "slot": {
+     "offset": 16,
+     "type": {
+      "count": 30,
+      "kind": "array",
+      "subtype": {
+       "kind": "pointer",
+       "subtype": {
+        "kind": "struct",
+        "name": "maple_alloc"
+       }
+      }
+     }
+    },
+    "total": {
+     "offset": 0,
+     "type": {
+      "kind": "base",
+      "name": "long unsigned int"
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 256
+  },
+  "maple_arange_64": {
+   "fields": {
+    "gap": {
+     "offset": 160,
+     "type": {
+      "count": 10,
+      "kind": "array",
+      "subtype": {
+       "kind": "base",
+       "name": "long unsigned int"
+      }
+     }
+    },
+    "meta": {
+     "offset": 240,
+     "type": {
+      "kind": "struct",
+      "name": "maple_metadata"
+     }
+    },
+    "parent": {
+     "offset": 0,
+     "type": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "maple_pnode"
+      }
+     }
+    },
+    "pivot": {
+     "offset": 8,
+     "type": {
+      "count": 9,
+      "kind": "array",
+      "subtype": {
+       "kind": "base",
+       "name": "long unsigned int"
+      }
+     }
+    },
+    "slot": {
+     "offset": 80,
+     "type": {
+      "count": 10,
+      "kind": "array",
+      "subtype": {
+       "kind": "pointer",
+       "subtype": {
+        "kind": "base",
+        "name": "void"
+       }
+      }
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 248
+  },
+  "maple_node": {
+   "fields": {
+    "unnamed_field_0": {
+     "anonymous": true,
+     "offset": 0,
+     "type": {
+      "kind": "union",
+      "name": "unnamed_ed471782cc8d0ecc"
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 256
+  },
+  "maple_range_64": {
+   "fields": {
+    "parent": {
+     "offset": 0,
+     "type": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "maple_pnode"
+      }
+     }
+    },
+    "pivot": {
+     "offset": 8,
+     "type": {
+      "count": 15,
+      "kind": "array",
+      "subtype": {
+       "kind": "base",
+       "name": "long unsigned int"
+      }
+     }
+    },
+    "unnamed_field_0": {
+     "anonymous": true,
+     "offset": 128,
+     "type": {
+      "kind": "union",
+      "name": "unnamed_110f5e3b34037201"
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 256
+  },
   "maple_tree": {
    "fields": {
     "ma_flags": {
@@ -15498,6 +15647,34 @@
    "kind": "union",
    "size": 16
   },
+  "unnamed_110f5e3b34037201": {
+   "fields": {
+    "slot": {
+     "offset": 0,
+     "type": {
+      "count": 16,
+      "kind": "array",
+      "subtype": {
+       "kind": "pointer",
+       "subtype": {
+        "kind": "base",
+        "name": "void"
+       }
+      }
+     }
+    },
+    "unnamed_field_0": {
+     "anonymous": true,
+     "offset": 0,
+     "type": {
+      "kind": "struct",
+      "name": "unnamed_be700e97b07121b9"
+     }
+    }
+   },
+   "kind": "union",
+   "size": 128
+  },
   "unnamed_1299b6d7477f507b": {
    "fields": {
     "lltx": {
@@ -15588,6 +15765,67 @@
    },
    "kind": "struct",
    "size": 8
+  },
+  "unnamed_19fd81c6b0951824": {
+   "fields": {
+    "ma_flags": {
+     "offset": 44,
+     "type": {
+      "kind": "base",
+      "name": "unsigned int"
+     }
+    },
+    "pad": {
+     "offset": 0,
+     "type": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "base",
+       "name": "void"
+      }
+     }
+    },
+    "parent_slot": {
+     "offset": 32,
+     "type": {
+      "kind": "base",
+      "name": "unsigned char"
+     }
+    },
+    "piv_parent": {
+     "offset": 24,
+     "type": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "maple_enode"
+      }
+     }
+    },
+    "rcu": {
+     "offset": 8,
+     "type": {
+      "kind": "struct",
+      "name": "callback_head"
+     }
+    },
+    "slot_len": {
+     "offset": 40,
+     "type": {
+      "kind": "base",
+      "name": "unsigned char"
+     }
+    },
+    "type": {
+     "offset": 36,
+     "type": {
+      "kind": "enum",
+      "name": "maple_type"
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 48
   },
   "unnamed_1cf88cd396244365": {
    "fields": {
@@ -15682,6 +15920,36 @@
    },
    "kind": "union",
    "size": 8
+  },
+  "unnamed_235fad005158d1f9": {
+   "fields": {
+    "parent": {
+     "offset": 0,
+     "type": {
+      "kind": "pointer",
+      "subtype": {
+       "kind": "struct",
+       "name": "maple_pnode"
+      }
+     }
+    },
+    "slot": {
+     "offset": 8,
+     "type": {
+      "count": 31,
+      "kind": "array",
+      "subtype": {
+       "kind": "pointer",
+       "subtype": {
+        "kind": "base",
+        "name": "void"
+       }
+      }
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 256
   },
   "unnamed_279e40454fa1c6c7": {
    "fields": {
@@ -16786,6 +17054,33 @@
    "kind": "union",
    "size": 24
   },
+  "unnamed_be700e97b07121b9": {
+   "fields": {
+    "meta": {
+     "offset": 120,
+     "type": {
+      "kind": "struct",
+      "name": "maple_metadata"
+     }
+    },
+    "pad": {
+     "offset": 0,
+     "type": {
+      "count": 15,
+      "kind": "array",
+      "subtype": {
+       "kind": "pointer",
+       "subtype": {
+        "kind": "base",
+        "name": "void"
+       }
+      }
+     }
+    }
+   },
+   "kind": "struct",
+   "size": 128
+  },
   "unnamed_c55475fde1c7d3b5": {
    "fields": {
     "pgmap": {
@@ -16980,6 +17275,49 @@
    },
    "kind": "union",
    "size": 0
+  },
+  "unnamed_ed471782cc8d0ecc": {
+   "fields": {
+    "alloc": {
+     "offset": 0,
+     "type": {
+      "kind": "struct",
+      "name": "maple_alloc"
+     }
+    },
+    "ma64": {
+     "offset": 0,
+     "type": {
+      "kind": "struct",
+      "name": "maple_arange_64"
+     }
+    },
+    "mr64": {
+     "offset": 0,
+     "type": {
+      "kind": "struct",
+      "name": "maple_range_64"
+     }
+    },
+    "unnamed_field_0": {
+     "anonymous": true,
+     "offset": 0,
+     "type": {
+      "kind": "struct",
+      "name": "unnamed_235fad005158d1f9"
+     }
+    },
+    "unnamed_field_1": {
+     "anonymous": true,
+     "offset": 0,
+     "type": {
+      "kind": "struct",
+      "name": "unnamed_19fd81c6b0951824"
+     }
+    }
+   },
+   "kind": "union",
+   "size": 256
   },
   "unnamed_ee54f18580221436": {
    "fields": {

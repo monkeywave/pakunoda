@@ -29,7 +29,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from _shared import cause_annotation, sha256_file, tex_escape, utc_timestamp
+from _shared import (
+    ARM64_VOL3_PATH,
+    X86_64_VOL3_PATH,
+    cause_annotation,
+    sha256_file,
+    tex_escape,
+    utc_timestamp,
+)
 from derive_symbol_types import GROUND_TRUTH_SUFFIX, detect_arch, is_ground_truth
 
 from pakunoda.core.vol3_contract import PLUGIN_CONTRACTS
@@ -65,13 +72,8 @@ def contract_plugins() -> list[str]:
 
 PLUGINS: list[str] = contract_plugins()
 
-# Project-specific Vol3 forks (stock Vol3 has ARM64 + newer-kernel issues).
-_VOL3_BASE = Path(
-    "/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/"
-    "tls-haze/keylifespan/ipsec/volatility_versions"
-)
-X86_64_VOL3_PATH = _VOL3_BASE / "volatility3" / "vol.py"
-ARM64_VOL3_PATH = _VOL3_BASE / "volatility3-arm64" / "vol.py"
+# Project-specific Vol3 forks (stock Vol3 has ARM64 + newer-kernel issues);
+# X86_64_VOL3_PATH / ARM64_VOL3_PATH come from _shared.
 _X86_64_VOL3_AVAILABLE: bool = X86_64_VOL3_PATH.exists()
 _ARM64_VOL3_AVAILABLE: bool = ARM64_VOL3_PATH.exists()
 

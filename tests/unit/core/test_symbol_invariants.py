@@ -437,12 +437,11 @@ class TestClassAwareLayoutAnomalies:
             classes={"init_task_comm": AddressClass.PHYSICAL},
         ) == ()
 
-    def test_a_module_address_is_judged_by_the_same_floor_for_now(self) -> None:
-        """MODULE and KERNEL_IMAGE differ only in a ceiling nothing can supply.
+    def test_a_module_address_is_judged_by_its_own_region(self) -> None:
+        """MODULE is no longer the image-floor test with another noun.
 
-        `_end` is absent from every CONFIG_KALLSYMS_ALL=n kernel in the corpus,
-        so until Phase 1.4's walker the honest bound is the floor alone. Pinned
-        so that the day a ceiling arrives, this test is what has to change.
+        debian-12's lowest real `struct module` passes; a linear-map slab
+        address does not, and the reason names the linear map.
         """
         arch = AArch64Arch()
         classes = {"a_mod_sym": AddressClass.MODULE}
@@ -453,10 +452,103 @@ class TestClassAwareLayoutAnomalies:
             {"a_mod_sym": 0xFFFF_0000_C4C3_70C0}, arch, classes=classes
         )
         assert "a module symbol" in anomaly.reason
+        assert "linear map" in anomaly.reason
 
     def test_the_anomaly_carries_the_class_that_rejected_it(self) -> None:
         (anomaly,) = find_layout_anomalies(DEBIAN_12_ARM64, AArch64Arch())
         assert anomaly.address_class is AddressClass.KERNEL_IMAGE
+
+
+class TestModuleClass:
+    """`AddressClass.MODULE`: kernel VA, not the linear map, inside the module region."""
+
+    _MODULE = {"tcp6_seq_ops": AddressClass.MODULE}
+    #: Post-6.6 arm64: module space `[0xffff800000000000, 0xffff800080000000)`
+    #: lies wholly below `KIMAGE_VADDR`.
+    _BELOW_IMAGE_FLOOR = 0xFFFF_8000_7A01_6000
+
+    def test_aarch64_module_below_the_image_floor_is_kept(self) -> None:
+        arch = AArch64Arch()
+        table = {"tcp6_seq_ops": self._BELOW_IMAGE_FLOOR}
+        assert find_layout_anomalies(
+            table, arch, classes=self._MODULE, kernel_version="6.8.0-106-generic"
+        ) == ()
+
+    def test_the_same_address_classed_kernel_image_is_convicted(self) -> None:
+        """The defect this class fixes, pinned from the other side."""
+        (anomaly,) = find_layout_anomalies(
+            {"tcp6_seq_ops": self._BELOW_IMAGE_FLOOR}, AArch64Arch(),
+            kernel_version="6.8.0-106-generic",
+        )
+        assert anomaly.address_class is AddressClass.KERNEL_IMAGE
+
+    def test_aarch64_linear_map_address_is_convicted(self) -> None:
+        (anomaly,) = find_layout_anomalies(
+            {"tcp6_seq_ops": 0xFFFF_0000_C4BF_70C0}, AArch64Arch(), classes=self._MODULE,
+        )
+        assert anomaly.address_class is AddressClass.MODULE
+        assert "linear map" in anomaly.reason
+
+    def test_not_a_kernel_va_is_convicted(self) -> None:
+        (anomaly,) = find_layout_anomalies(
+            {"tcp6_seq_ops": 0x1000}, AArch64Arch(), classes=self._MODULE,
+        )
+        assert anomaly.reason == "not a kernel virtual address"
+
+    def test_39_bit_layout_is_keyed_by_va_bits(self) -> None:
+        """At 39 bits `MODULES_VADDR` is 0xffffffc000000000; below it is linear map."""
+        arch = AArch64Arch()
+        assert find_layout_anomalies(
+            {"tcp6_seq_ops": 0xFFFF_FFC0_1000_0000}, arch, classes=self._MODULE, va_bits=39,
+        ) == ()
+        (anomaly,) = find_layout_anomalies(
+            {"tcp6_seq_ops": 0xFFFF_FF80_1000_0000}, arch, classes=self._MODULE, va_bits=39,
+        )
+        assert "linear map" in anomaly.reason
+
+    def test_the_test_runs_in_the_running_frame(self) -> None:
+        """A de-shifted address is re-shifted before either window is consulted."""
+        arch = AArch64Arch()
+        shift = 0x1_0000_0000
+        runtime = 0xFFFF_8000_2000_0000
+        stored = arch.deshift_va(runtime, shift)
+        table = {"tcp6_seq_ops": stored}
+        assert find_layout_anomalies(
+            table, arch, classes=self._MODULE, kaslr_shift=shift
+        ) == ()
+        (anomaly,) = find_layout_anomalies(table, arch, classes=self._MODULE)
+        assert "linear map" in anomaly.reason
+
+    def test_a_published_window_replaces_the_derived_one(self) -> None:
+        (anomaly,) = find_layout_anomalies(
+            {"tcp6_seq_ops": self._BELOW_IMAGE_FLOOR}, AArch64Arch(), classes=self._MODULE,
+            published_module_window=(0xFFFF_8000_7B00_0000, 0xFFFF_FDFF_BFFF_FFFF),
+        )
+        assert "outside the module region" in anomaly.reason
+
+    def test_x86_module_region_admits_a_real_module_and_refuses_the_image(self) -> None:
+        arch = X86_64Arch()
+        assert find_layout_anomalies(
+            {"tcp6_seq_ops": 0xFFFF_FFFF_C001_6000}, arch, classes=self._MODULE
+        ) == ()
+        (anomaly,) = find_layout_anomalies(
+            {"tcp6_seq_ops": 0xFFFF_FFFF_8100_0000}, arch, classes=self._MODULE
+        )
+        assert "outside the module region" in anomaly.reason
+
+    def test_x86_kernel_image_class_is_unchanged(self) -> None:
+        """No new argument reaches the image test: a module VA passes it as before."""
+        assert find_layout_anomalies(
+            {"tcp6_seq_ops": 0xFFFF_FFFF_C001_6000}, X86_64Arch(), kaslr_shift=0x2A00_0000,
+        ) == ()
+
+    def test_an_architecture_without_a_window_keeps_the_weaker_tests(self) -> None:
+        """A None window declines; kernel VA and the linear map still judge."""
+        arch = AArch64Arch()
+        assert arch.module_va_range(va_bits=52) is None
+        assert find_layout_anomalies(
+            {"tcp6_seq_ops": self._BELOW_IMAGE_FLOOR}, arch, classes=self._MODULE, va_bits=52,
+        ) == ()
 
 
 class TestResearchSymbolClass:

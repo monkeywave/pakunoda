@@ -19,8 +19,10 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.core.translate import X86_64_LA57_DIRECT_MAP_LO, MapRegime
 from pakunoda.data_symbols import (
     CORROBORATION_NO_SOURCE_WARNING,
     NO_IMAGE_WINDOW_SILENCE,
@@ -79,6 +81,10 @@ _IMAGE_SIZE = 0x30_0000
 #: A slab address: a legal kernel VA that is not in the image window, which is
 #: what a borrowed or reassigned pointer looks like on a real dump.
 _LINEAR_MAP_VA = 0xFFFF_8880_0400_0000
+
+#: A kernel VA (inside `X86_64Arch.kernel_va_range`) that the stub `regime`
+#: below places in no mapping: below the 4-level direct map, above nothing.
+_UNMAPPED_KERNEL_VA = 0xFF00_0000_0400_0000
 
 #: Every member offset the family reads, by struct. Small, but laid out in the
 #: same order and shape the real structures use, so an off-by-one in the
@@ -187,6 +193,21 @@ class _Readers:
         phys = va - _DELTA
         return phys if 0 <= phys < len(self.dump.data) else None
 
+    def regime(self, va: int) -> MapRegime | None:
+        """The 4-level x86_64 layout: image, linear map, or no mapping at all.
+
+        Deliberately narrower than `VirtualTranslator.regime`, which names any
+        unplaced kernel VA ``VMALLOC`` by elimination: a stub that can also say
+        "no mapping" is what lets a test reach the one refusal the
+        child_reaper gate still files for an untranslatable pointer.
+        """
+        arch = X86_64Arch()
+        linear = arch.linear_map_va_range(va_bits=48)
+        if linear is not None and linear[0] <= va <= linear[1]:
+            return MapRegime.LINEAR
+        low, high = _IMAGE_WINDOW
+        return MapRegime.IMAGE if low <= va <= high else None
+
 
 #: The window `X86_64Arch.kernel_image_va_range` answers with at 48 bits.
 _IMAGE_WINDOW = X86_64Arch().kernel_image_va_range(va_bits=48)
@@ -211,6 +232,7 @@ def _recover_pid_ns(
         read_ptr=readers.read_ptr,
         read_u32=readers.read_u32,
         va_to_phys=readers.va_to_phys,
+        regime=readers.regime,
         image_window=_IMAGE_WINDOW,
         symbols=symbols,
         reshift=lambda value: value,
@@ -504,11 +526,25 @@ class TestInitPidNsRecovery:
         assert "is not a kernel pointer" in refusal
         assert PID_NAMESPACE_CHILD_REAPER_WARNING.split("{")[0] in refusal
 
-    def test_a_child_reaper_that_does_not_translate_is_rejected(self) -> None:
-        readers = _Readers(_build_space(child_reaper_va=_LINEAR_MAP_VA))
+    def test_a_child_reaper_in_no_kernel_mapping_is_rejected(self) -> None:
+        """Untranslatable *and* unplaceable: the one untranslatable refusal left."""
+        readers = _Readers(_build_space(child_reaper_va=_UNMAPPED_KERNEL_VA))
         va, refusal = _recover_pid_ns(readers, _btf(), None)
         assert va is None
         assert "does not translate to physical memory" in refusal
+        assert "lies in no kernel mapping" in refusal
+
+    def test_an_untranslatable_linear_map_child_reaper_is_no_evidence(self) -> None:
+        """The LA57 shape: the reaper is slab and the linear base is unknown.
+
+        Missing evidence is not evidence against, exactly as for an
+        undescribed ``level``. Measured: refusing here withheld a
+        twice-corroborated ``init_pid_ns`` on all seven LA57 corpus dumps.
+        """
+        readers = _Readers(_build_space(child_reaper_va=_LINEAR_MAP_VA))
+        va, refusal = _recover_pid_ns(readers, _btf(), None)
+        assert va == _va(_PID_NS_PHYS)
+        assert refusal == ""
 
     def test_the_gates_are_skipped_when_btf_does_not_describe_them(self) -> None:
         """Absent evidence is not evidence against: an unrun gate cannot reject."""
@@ -529,6 +565,7 @@ class TestInitPidNsRecovery:
             read_ptr=lambda phys: None,
             read_u32=lambda phys: None,
             va_to_phys=lambda va: None,
+            regime=lambda va: None,
         )
         assert PID_NAMESPACE_UNREADABLE_WARNING.split("{")[0] in refusal
 
@@ -540,6 +577,7 @@ class TestInitPidNsRecovery:
             read_ptr=lambda phys: None,
             read_u32=lambda phys: None,
             va_to_phys=lambda va: va - _DELTA,
+            regime=lambda va: None,
         )
         assert PID_NAMESPACE_UNREADABLE_WARNING.split("{")[0] in refusal
 
@@ -675,3 +713,127 @@ class TestTheFamilyReachesTheProfile:
             "init_nsproxy", "init_fs", "init_cred", "init_pid_ns", "init_user_ns",
         ):
             assert "no step recorded why" not in refusals[name], name
+
+
+# ---------------------------------------------------------------------------
+# LA57: slab pointers only a verified walk translates
+# ---------------------------------------------------------------------------
+#
+# On a 5-level x86_64 kernel `default_linear_map_base` is None, so no
+# arithmetic translates a direct-map pointer: struct pid, the child_reaper task
+# and every netns but init_net are unreachable until the page-table walker
+# exists. The family is recovered after the walker for exactly that reason.
+
+#: Where the synthetic slab lives: inside the LA57 direct map, so the
+#: translator classifies it LINEAR and -- with no base -- cannot translate it.
+_LA57_SLAB_VA = X86_64_LA57_DIRECT_MAP_LO + 0x1_0000_0000
+_SLAB_PHYS = 0x2A_0000
+_SLAB_PID_VA = _LA57_SLAB_VA
+_SLAB_REAPER_VA = _LA57_SLAB_VA + 0x1000
+_SLAB_NETNS_LIST_VA = _LA57_SLAB_VA + 0x2000
+
+_NET_LIST_OFF = 0x10
+_SENTINEL_PHYS = 0x28_0000
+
+#: `_MEMBERS` plus what the net_namespace_list ring walk reads.
+_RING_MEMBERS = {
+    "net": {"list": _NET_LIST_OFF},
+    "list_head": {"next": 0x0, "prev": 0x8},
+}
+
+
+@dataclass(frozen=True)
+class _SlabWalker:
+    """A verified walk, reduced to what it answers: the synthetic slab."""
+
+    def walk(self, va: int) -> int | None:
+        offset = va - _LA57_SLAB_VA
+        return _SLAB_PHYS + offset if 0 <= offset < _IMAGE_SIZE - _SLAB_PHYS else None
+
+
+def _slab_phys(va: int) -> int:
+    walked = _SlabWalker().walk(va)
+    assert walked is not None
+    return walked
+
+
+def _btf_with_ring() -> BTFTypeTable:
+    """`_btf()` plus ``net.list`` and ``list_head``, so the ring walk can run."""
+    types = [
+        _make_btf_type(
+            id=index, name=struct_name, kind=BTFKind.STRUCT,
+            members=[
+                BTFMember(name=member, type_id=0, bit_offset=offset * 8)
+                for member, offset in members.items()
+            ],
+        )
+        for index, (struct_name, members) in enumerate(
+            {**_MEMBERS, **_RING_MEMBERS}.items(), start=1,
+        )
+    ]
+    return _build_btf_table(types)
+
+
+def _build_la57_space() -> _StubDump:
+    """The image, with struct pid, the reaper and one netns moved into slab.
+
+    The netns ring is init_net -> the static sentinel -> one slab netns ->
+    init_net, so exactly one static node besides init_net exists, and the walk
+    can only close it by translating the slab node.
+    """
+    buf = bytearray(_build_space(
+        thread_pid_va=_SLAB_PID_VA, child_reaper_va=_SLAB_REAPER_VA,
+    ).data)
+    pid_ns_slot = _MEMBERS["pid"]["numbers"] + _MEMBERS["upid"]["ns"]
+    struct.pack_into("<Q", buf, _slab_phys(_SLAB_PID_VA) + pid_ns_slot, _va(_PID_NS_PHYS))
+    ring = [
+        (_NET_PHYS + _NET_LIST_OFF, _va(_NET_PHYS) + _NET_LIST_OFF),
+        (_SENTINEL_PHYS, _va(_SENTINEL_PHYS)),
+        (_slab_phys(_SLAB_NETNS_LIST_VA), _SLAB_NETNS_LIST_VA),
+    ]
+    for index, (phys, _) in enumerate(ring):
+        next_va = ring[(index + 1) % len(ring)][1]
+        prev_va = ring[index - 1][1]
+        struct.pack_into("<QQ", buf, phys, next_va, prev_va)
+    return _StubDump(data=bytes(buf))
+
+
+def _synthesize_la57(
+    dump: _StubDump, *, walker: _SlabWalker | None,
+) -> tuple[dict[str, int], dict[str, str]]:
+    """Synthesize as a 5-level kernel, with *walker* standing in for the walk."""
+    with patch(
+        "pakunoda.data_symbols._build_verified_walker", return_value=walker,
+    ):
+        return _synthesize(dump, _btf_with_ring(), inferred_va_bits=57)
+
+
+class TestLa57NamespaceFamily:
+    """What the walker buys the namespace family, and what it no longer costs."""
+
+    def test_untranslatable_reaper_no_longer_refuses_without_a_walker(self) -> None:
+        """Image-resident sources agree; the slab reaper is no evidence."""
+        dump = _build_space(child_reaper_va=_SLAB_REAPER_VA)
+        synthesized, refusals = _synthesize_la57(dump, walker=None)
+        assert synthesized["init_pid_ns"] == _va(_PID_NS_PHYS)
+        assert "init_pid_ns" not in refusals
+        assert synthesized["init_user_ns"] == _va(_USER_NS_PHYS)
+
+    def test_slab_pointers_are_unreachable_without_a_walker(self) -> None:
+        """The contrast case: struct pid and the slab netns need a walk."""
+        synthesized, refusals = _synthesize_la57(_build_la57_space(), walker=None)
+        assert "init_pid_ns" not in synthesized
+        assert "only one of its 3" in refusals["init_pid_ns"]
+        assert "net_namespace_list" not in synthesized
+        assert "net_namespace_list" in refusals
+
+    def test_the_walker_recovers_the_full_family(self) -> None:
+        """All three init_pid_ns sources and the netns ring, through the walk."""
+        synthesized, refusals = _synthesize_la57(
+            _build_la57_space(), walker=_SlabWalker(),
+        )
+        assert synthesized["init_pid_ns"] == _va(_PID_NS_PHYS)
+        assert synthesized["init_user_ns"] == _va(_USER_NS_PHYS)
+        assert synthesized["net_namespace_list"] == _va(_SENTINEL_PHYS)
+        for name in ("init_pid_ns", "init_user_ns", "net_namespace_list"):
+            assert name not in refusals, refusals.get(name)

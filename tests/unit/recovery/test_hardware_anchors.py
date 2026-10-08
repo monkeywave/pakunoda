@@ -23,6 +23,7 @@ from pakunoda.recovery.hardware_anchors import (
     HARDWARE_ANCHOR_SYMBOLS,
     AnchorResult,
     carve_hardware_anchors,
+    idt_table_symbol,
 )
 
 # ── x86-64 IDT construction ──────────────────────────────────────────────────
@@ -414,3 +415,12 @@ def test_anchor_result_allows_an_address_with_no_name() -> None:
         table_phys=0x9_0000,
     )
     assert result.table_symbol is None
+
+
+def test_idt_table_symbol_is_the_x86_strategys_name() -> None:
+    assert idt_table_symbol(X86_64Arch()) == "idt_table"
+
+
+def test_idt_table_symbol_is_none_without_an_idt_geometry() -> None:
+    """aarch64's vector table has no IDT shape, so no descriptor names it."""
+    assert idt_table_symbol(AArch64Arch()) is None

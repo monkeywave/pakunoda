@@ -1003,6 +1003,11 @@ _V5_10: Release = (5, 10)
 #: `d6986ce24fc0` "kthread: dynamically allocate memory to store kthread's full
 #: name" added `kthread.full_name`.
 _V5_17: Release = (5, 17)
+#: `d4af56c5c7c6` "mm: start tracking VMAs with maple tree" added
+#: `mm_struct.mm_mt`, and `763ecb035029` "mm: remove the vma linked list"
+#: deleted `mm_struct.mmap` and `vm_area_struct.vm_next` in the same release,
+#: so one boundary carries both halves of the VMA-walk question.
+_V6_1: Release = (6, 1)
 #: `60443c88f3a8` "kallsyms: Improve the performance of kallsyms_lookup_name()"
 #: added `kallsyms_seqs_of_names`.
 _V6_2: Release = (6, 2)
@@ -1563,6 +1568,10 @@ _AFINFO_ANSWERS: AlternativeGroup = (
     frozenset({"tcp4_seq_afinfo", "tcp6_seq_afinfo", "udp4_seq_afinfo", "udp6_seq_afinfo"}),
 )
 
+#: The `*_seq_ops` half of ``check_afinfo``'s answer group: what the plugin
+#: reads on >= 4.18, and what the post-merge /proc/net tier gap-fills.
+CHECK_AFINFO_SEQ_OPS: frozenset[str] = _AFINFO_ANSWERS[0]
+
 #: `task_struct` members every process-listing plugin walks, factored out
 #: because seven contracts below name exactly this set.
 #:
@@ -1597,6 +1606,77 @@ _LIST_HEAD_TYPE = user_type("list_head", members=("next", "prev"))
 #: ``mm_mt``, and raises ``AttributeError`` only when neither is there -- so the
 #: two are one requirement, and demanding both fails every kernel ever built.
 _MM_TYPE = user_type("mm_struct", members=(member("mm_mt", "mmap"), "pgd"))
+
+#: What `extensions.mm_struct.get_vma_iter` and `vm_area_struct.get_name`
+#: read, shared by every plugin that walks a process's VMAs and names them --
+#: `linux.proc.Maps` and `linux.malware.malfind.Malfind` today.
+#:
+#: The walk half is two version-scoped paths behind the one `_MM_TYPE`
+#: alternative. Before 6.1 `_get_mmap_iter` follows ``mmap`` then
+#: ``vm_area_struct.vm_next``; from 6.1 `maple_tree.get_slot_iter` reads
+#: ``ma_flags``/``ma_root``, builds a ``maple_node`` *by type name* and indexes
+#: ``alloc``/``mr64``/``ma64`` and their ``slot`` arrays, raising when any of
+#: them is missing. The maple types are therefore scoped from `_V6_1` rather
+#: than optional: a 6.1+ profile without ``maple_node`` lists no VMA at all.
+#: ``alloc`` is the exception -- it is read only for a ``MAPLE_DENSE`` node,
+#: which an ``mm_mt`` range tree does not build, so it and its ``maple_alloc``
+#: type are optional.
+#:
+#: The naming half is `_do_get_name`: ``start_brk``/``brk`` label the heap and
+#: ``start_stack`` the stack, read unguarded for every anonymous mapping, while
+#: ``mm_struct.context.vdso`` is probed with ``has_member`` and so is optional.
+#: A file-backed mapping goes through `LinuxUtilities.path_for_file`, the same
+#: dentry walk `linux.lsof` takes, from the task's ``fs->root``.
+#: `vm_area_struct.is_valid` additionally reads ``vm_pgoff`` against the file
+#: inode's ``i_size`` for every file-backed VMA before yielding it.
+#:
+#: ``active_mm`` is on the task row because `task_struct.is_valid`, which
+#: `PsList.list_tasks` calls on every task, compares ``mm != active_mm`` the
+#: moment ``mm`` is non-null; only its own ``has_member("active_mm")`` guards
+#: the earlier readability probe, not that comparison.
+_VMA_WALK_TYPES: tuple[TypeRequirement, ...] = (
+    _TASK_TYPE,
+    _LIST_HEAD_TYPE,
+    user_type("task_struct", members=("active_mm", "fs")),
+    _MM_TYPE,
+    user_type(
+        "mm_struct",
+        members=("start_brk", "brk", "start_stack", member("context", optional=True)),
+    ),
+    user_type(
+        "vm_area_struct",
+        members=(
+            "vm_start",
+            "vm_end",
+            "vm_flags",
+            "vm_file",
+            "vm_pgoff",
+            "vm_mm",
+            member("vm_next", until=_V6_1),
+        ),
+    ),
+    user_type("maple_tree", members=("ma_flags", "ma_root"), since=_V6_1),
+    user_type(
+        "maple_node",
+        members=("mr64", "ma64", member("alloc", optional=True)),
+        since=_V6_1,
+    ),
+    user_type("maple_range_64", members=("slot",), since=_V6_1),
+    user_type("maple_arange_64", members=("slot",), since=_V6_1),
+    user_type("maple_alloc", members=("slot",), optional=True, since=_V6_1),
+    user_type("fs_struct", members=("root",)),
+    user_type("file", members=("f_path", "f_inode")),
+    user_type("path", members=("dentry", "mnt")),
+    user_type("vfsmount", members=("mnt_root",)),
+    user_type(
+        "mount",
+        members=("mnt", "mnt_parent", "mnt_mountpoint"),
+        optional=True,
+    ),
+    user_type("dentry", members=("d_inode", "d_parent", "d_name", "d_op")),
+    user_type("qstr", members=("name", "len")),
+    user_type("inode", members=("i_ino", "i_count", "i_nlink", "i_size")),
+)
 
 #: Where a module's code lives, spelled three ways. `extensions.module` runs the
 #: same three-step probe in six different getters -- ``mem[]`` (6.4+, indexed by
@@ -1967,6 +2047,34 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         types=(_TASK_TYPE, _MM_TYPE),
         notes="Carves bash history out of task memory using the bundled bash32/bash64 "
         "profiles; needs no extra kernel globals.",
+    ),
+    PluginContract(
+        plugin="linux.proc.Maps",
+        symbols=("init_task",),
+        types=(
+            *_VMA_WALK_TYPES,
+            # The device and inode columns: `proc.py` reads
+            # `dentry.d_inode.i_ino` and `i_sb.major`/`.minor`, which
+            # `extensions.super_block` derives from ``s_dev``.
+            user_type("inode", members=("i_sb",)),
+            user_type("super_block", members=("s_dev",)),
+        ),
+        notes="Walks every task's VMAs through mm_struct.get_vma_iter -- the mmap "
+        "list before 6.1, the mm_mt maple tree from 6.1 -- and names each one: a "
+        "file path through the lsof dentry walk, otherwise [heap], [stack] or "
+        "[vdso] off mm_struct.start_brk/brk/start_stack and the optional "
+        "context.vdso. Needs no kernel global beyond init_task.",
+    ),
+    PluginContract(
+        plugin="linux.malware.malfind.Malfind",
+        symbols=("init_task",),
+        types=_VMA_WALK_TYPES,
+        notes="Walks the same VMAs as linux.proc.Maps, names them the same way (a "
+        "[vdso] mapping is skipped by name), builds each task's process layer off "
+        "mm_struct.pgd and reads vm_flags for the rwx bits. Keyed on the "
+        "malware/ path: the 2.28.2 checkout still carries a linux.malfind.Malfind "
+        "rename shim, but the 2.10.0 arm64 fork ships only that older spelling, so "
+        "a coverage run there reports this key missing rather than failed.",
     ),
     PluginContract(
         plugin="linux.mountinfo.MountInfo",
@@ -2931,6 +3039,41 @@ def mandatory_type_class_names(
         if any(requirement.asked_by(build) for build in builds):
             mandatory[requirement.name] = None
     return tuple(mandatory)
+
+
+def build_dependent_type_class_names(
+    builds: Sequence[VolBuild] = SUPPORTED_VOL_BUILDS,
+) -> tuple[str, ...]:
+    """Gate names one build of *builds* demands and another asks for optionally.
+
+    The subset of `mandatory_type_class_names` whose absence only the stricter
+    builds refuse.  Today that is ``module_sect_attr`` alone: pip 2.27.0 binds
+    it with ``set_type_class`` and 2.27.1 onward with
+    ``optional_set_type_class``, so a kernel built without it (a
+    ``CONFIG_KALLSYMS=n`` kernel compiles the type out of ``struct module``'s
+    neighbourhood entirely) loads on every newer build and is refused by the
+    pinned one.
+
+    That is why a size-0 tombstone for exactly these names is safe where one
+    for any other name would not be. A reader's newer build already tolerates
+    the absence, so the tombstone bridges only the stricter build and claims
+    nothing the newer one would not already assume.  It cannot mask a real
+    extraction failure either: the core types (``task_struct``, ``module``,
+    ``list_head``, ...) are mandatory in *every* build that asks for them, so
+    they never appear here and stay gated.  A name a build simply does not
+    ask for -- ``hlist_head`` on the 2.10.0 arm64 fork -- is not "optional"
+    there, and does not qualify either.
+
+    Args:
+        builds: The Volatility builds to compare across, as in
+            `mandatory_type_class_names`.
+    """
+    optional = {
+        requirement.name
+        for requirement in PLUGIN_CONTRACTS[TYPE_CLASS_GATE].types
+        if requirement.optional and any(requirement.asked_by(build) for build in builds)
+    }
+    return tuple(name for name in mandatory_type_class_names(builds) if name in optional)
 
 
 

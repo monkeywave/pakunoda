@@ -13,7 +13,11 @@ TWO TABLES, NEVER MERGED
 ------------------------
 1. Completion (``summary``, ``<prefix>.csv``/``.tex``): every
    ``SYNTHESIZABLE_SYMBOLS`` name (27 as of 2026-10-08, read from the module,
-   so a new name flows in without an edit here), *synthesized* blind by
+   so a new name flows in without an edit here) plus every
+   ``OPTIONAL_SYNTHESIZABLE_SYMBOLS`` name (the nine ``*_seq_ops``
+   ``check_afinfo`` reads on >= 4.18, plus the ``tk_core``/``timekeeper_data``
+   alternative group; rows flagged ``optional``, double-daggered in the TeX
+   table), *synthesized* blind by
    pakunoda and scored against an oracle. The four ``*_seq_afinfo`` names are
    scored on every release, but Volatility only reads them before 4.18; the
    per-row ``vol3_consumed_on_this_release`` flag (from
@@ -224,7 +228,11 @@ from pakunoda.core.constants import (  # noqa: E402
     SYMBOL_RELEASE_RANGES,
     names_outside_release_window,
 )
-from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS  # noqa: E402
+from pakunoda.data_symbols import (  # noqa: E402
+    COMPLETION_TARGETS,
+    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
+    TIMEKEEPING_SYMBOLS,
+)
 from pakunoda.pipeline import (  # noqa: E402
     COMPLETION_BLINDED_NAMES_KEY,
     KALLSYMS_PRE_MERGE_KEY,
@@ -237,7 +245,11 @@ from pakunoda.pipeline import (  # noqa: E402
     _synthesizable_here,
 )
 
-ALL_SYMBOLS: tuple[str, ...] = tuple(sorted(SYNTHESIZABLE_SYMBOLS))
+#: Scored rows: the demanded targets and the optional ones. The optional
+#: ``*_seq_ops`` are scored because the synthesis derives them blind exactly like
+#: the afinfo four (verify mode withholds them; the text reader refuses them),
+#: and they stay out of `SYNTHESIZABLE_SYMBOLS` so they never open the demand gate.
+ALL_SYMBOLS: tuple[str, ...] = tuple(sorted(COMPLETION_TARGETS))
 
 #: The only *string-literal* read of a target name from outside the recovery,
 #: documented in `core/constants.py` and asserted by `--audit-leaks`. Used to
@@ -275,15 +287,31 @@ REVIEWED_VARIABLE_KEY_READS: dict[tuple[str, str], str] = {
         "the code-anchored routes' text reader: recipes name getters and "
         "init functions only (log_buf_addr_get, __lookup_mnt, "
         "tcp4_proc_init_net, ...), and it returns None for every "
-        "SYNTHESIZABLE_SYMBOLS name before the lookup, so it cannot read a "
+        "COMPLETION_TARGETS name (SYNTHESIZABLE_SYMBOLS plus the optional "
+        "*_seq_ops) before the lookup, so it cannot read a "
         "completion target (pinned by test_data_symbols_static_recoveries).",
-    ("src/pakunoda/init_task.py", "_text_anchor"):
+    ("src/pakunoda/data_symbols.py", "_idt_handler_names"):
+        "keys are IdtGeometry.handler_recipe names (asm_exc_divide_error, "
+        "asm_exc_page_fault, xen_* variants, ...): exception entry points in "
+        ".text used to confirm the idt_descr route's gate handlers by name, "
+        "never the table itself or any completion target.",
+    ("src/pakunoda/pipeline.py", "_proc_net_anchors"):
+        "keys are the literal tuple _PROC_NET_ANCHOR_NAMES (init_net, modules, "
+        "swapper_pg_dir) read from the MERGED table by the post-merge /proc/net "
+        "tier, which runs after synthesize_data_symbols and only when the "
+        "synthesis did not run; its output never enters SYNTHESIZED_SYMBOLS_KEY, "
+        "so it is not a scored recovery.",
+    ("src/pakunoda/init_task.py", "text_anchor"):
         "keys come from the literal tuple ('_stext', '_text'): text symbols, "
         "never completion targets.",
     ("src/pakunoda/recovery/fingerprints.py", "_expected_value"):
         "keys are the handler spellings of TABLE_SIGNATURES/ARRAY_SIGNATURES "
         "members (sock_*, __x64_sys_*, ...): text symbols, asserted disjoint "
         "from SYNTHESIZABLE_SYMBOLS by the unit tests.",
+    ("src/pakunoda/recovery/fingerprints.py", "_resolve_sibling_test"):
+        "keys are SiblingDiscriminator.stub_symbols (__x64_sys_ni_syscall, "
+        "sys_ni_syscall): text stubs used to tell sys_call_table from "
+        "x32_sys_call_table, never completion targets.",
     ("src/pakunoda/core/symbol_invariants.py", "symbol_span"):
         "called from the synthesis only as symbol_span(symbols, 'init_task', "
         "'__bss_stop'); neither is a completion target.",
@@ -382,7 +410,7 @@ def audit_leaks() -> list[tuple[str, int, str, str]]:
         for lineno, line in enumerate(source.splitlines(), 1):
             code = line.split("#", 1)[0]
             for match in pattern.finditer(code):
-                if match.group(1) in SYNTHESIZABLE_SYMBOLS:
+                if match.group(1) in COMPLETION_TARGETS:
                     found.append((rel, lineno, match.group(1), line.strip()[:120]))
     return found
 
@@ -511,7 +539,7 @@ def tripwire_watched_names(arch: Any) -> frozenset[str]:
     (on x86_64 ``init_top_pgt``/``init_level4_pgt`` carry ``swapper_pg_dir``'s
     address), so the watched set and the withheld set cannot drift apart.
     """
-    return SYNTHESIZABLE_SYMBOLS | _completion_alias_sources(SYNTHESIZABLE_SYMBOLS, arch)
+    return COMPLETION_TARGETS | _completion_alias_sources(COMPLETION_TARGETS, arch)
 
 
 def install_oracle_read_tripwire() -> set[str]:
@@ -803,6 +831,27 @@ def classify(
     return verdict, detail
 
 
+def sibling_scores_the_group(
+    name: str,
+    synthesized: Mapping[str, int],
+    oracles: tuple[Mapping[str, int], ...],
+) -> bool:
+    """Whether *name*'s row is left to its alternative-group sibling.
+
+    ``tk_core`` and ``timekeeper_data`` name one object (from 6.17 ``tk_core``
+    is a ``#define`` no table carries), so the group is scored once: on the
+    row whose name an oracle holds. The other row is neutral -- unless the
+    synthesis published that name anyway, which stays visible. The emitted
+    ``tk_core`` alias lives only in the ISF and never reaches *synthesized*.
+    """
+    if name not in TIMEKEEPING_SYMBOLS or name in synthesized:
+        return False
+    if any(name in oracle for oracle in oracles):
+        return False
+    return any(sibling in oracle for oracle in oracles
+               for sibling in TIMEKEEPING_SYMBOLS - {name})
+
+
 def record_for(result: PipelineResult, dump_path: Path, gt_dir: Path | None,
                seconds: float) -> DumpRecord:
     metadata = result.metadata or {}
@@ -813,7 +862,7 @@ def record_for(result: PipelineResult, dump_path: Path, gt_dir: Path | None,
     ground_truth = load_ground_truth(dump_path, gt_dir,
                                      (*ALL_SYMBOLS, *VMCOREINFO_REPORT_NAMES))
     kernel_version = str(result.kernel_version) if result.kernel_version else None
-    applicable = _synthesizable_here(result.architecture)
+    applicable = _synthesizable_here(result.architecture) | OPTIONAL_SYNTHESIZABLE_SYMBOLS
 
     record = DumpRecord(
         dump_id=dump_path.stem,
@@ -831,13 +880,15 @@ def record_for(result: PipelineResult, dump_path: Path, gt_dir: Path | None,
     for name in ALL_SYMBOLS:
         verdict, detail = classify(
             name,
-            applicable=name in applicable,
+            applicable=name in applicable and not sibling_scores_the_group(
+                name, synthesized, (kallsyms, ground_truth)),
             recovery_ran=recovery_ran,
             synthesized=synthesized,
             kallsyms=kallsyms,
             ground_truth=ground_truth,
         )
         detail["verdict"] = verdict
+        detail["optional"] = name in OPTIONAL_SYNTHESIZABLE_SYMBOLS
         detail["vol3_consumed_on_this_release"] = vol3_consumed_on_this_release(
             name, kernel_version)
         if verdict in ("missed", "abstained_no_oracle") and name in refusals:
@@ -1128,7 +1179,8 @@ def write_tex(path: Path, summary: dict[str, Any]) -> None:
         "\\caption{Data-symbol completion per symbol. \\emph{Scored} counts the dumps where an",
         "oracle was available, so precision and recall are over those dumps only. A",
         "false positive is a recovered address that contradicts the oracle.",
-        "$^\\dagger$~Volatility reads the symbol only on some releases.}",
+        "$^\\dagger$~Volatility reads the symbol only on some releases. "
+        "$^\\ddagger$~Optional: never opens the recovery's demand gate.}",
         "\\label{tab:completed-symbols}",
         "\\begin{tabular}{llrrr}",
         "\\toprule",
@@ -1141,6 +1193,7 @@ def write_tex(path: Path, summary: dict[str, Any]) -> None:
         precision = "--" if stats["precision"] is None else f"{stats['precision']:.2f}"
         recall = "--" if stats["recall"] is None else f"{stats['recall']:.2f}"
         dagger = "$^\\dagger$" if name in SYMBOL_RELEASE_RANGES else ""
+        dagger += "$^\\ddagger$" if name in OPTIONAL_SYNTHESIZABLE_SYMBOLS else ""
         lines.append(
             f"{_tex_name(name)}{dagger} & {spread} "
             f"& {stats['scored']} & {precision} & {recall} \\\\"

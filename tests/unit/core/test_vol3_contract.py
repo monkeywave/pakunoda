@@ -45,6 +45,7 @@ from pakunoda.core.vol3_contract import (
     ShapeDescriptor,
     SymbolRequirement,
     VolatilityRange,
+    build_dependent_type_class_names,
     mandatory_type_class_names,
     applicable_descriptors,
     contract_symbol_names,
@@ -827,6 +828,48 @@ class TestPluginContracts:
         assert {"log_buf", "log_buf_len", "prb", "log_first_idx", "clear_idx"} <= names
 
 
+class TestBuildDependentTypeClassNames:
+    """Gate names whose absence only the stricter Volatility builds refuse."""
+
+    def test_today_it_is_module_sect_attr_alone(self) -> None:
+        assert build_dependent_type_class_names() == ("module_sect_attr",)
+
+    def test_names_mandatory_everywhere_are_excluded(self) -> None:
+        """Core types must stay gated: a tombstone for them would mask a failure."""
+        dependent = build_dependent_type_class_names()
+        for core in ("task_struct", "module", "list_head", "mm_struct"):
+            assert core not in dependent
+
+    def test_a_name_a_build_omits_is_not_optional_there(self) -> None:
+        """``hlist_head`` is absent from the arm64 fork's gate, not optional in it."""
+        assert "hlist_head" in mandatory_type_class_names()
+        assert "hlist_head" not in mandatory_type_class_names([VOL_ARM64_FORK])
+        assert "hlist_head" not in build_dependent_type_class_names()
+
+    def test_it_needs_both_a_strict_and_a_lenient_build(self) -> None:
+        assert build_dependent_type_class_names([VOL_PIP]) == ()
+        assert build_dependent_type_class_names([VOL_STOCK_DEVELOP]) == ()
+        assert build_dependent_type_class_names([VOL_PIP, VOL_LEGACY_CHECKOUT]) == (
+            "module_sect_attr",
+        )
+
+    def test_it_is_a_subset_of_the_mandatory_union(self) -> None:
+        assert set(build_dependent_type_class_names()) <= set(mandatory_type_class_names())
+
+    def test_no_contract_reads_a_member_of_a_build_dependent_type(self) -> None:
+        """Which is what makes a field-less tombstone honest for these names.
+
+        If a contract ever names a member here, the readiness grader reports it
+        missing on the tombstone -- correct, but the tombstone would then stop
+        being a pure name-gate bridge and this decision needs revisiting.
+        """
+        dependent = set(build_dependent_type_class_names())
+        for key, contract in PLUGIN_CONTRACTS.items():
+            for requirement in contract.types:
+                if dependent & set(requirement.alternatives):
+                    assert requirement.members == (), key
+
+
 class TestFactories:
     """The three shorthands the table is written with."""
 
@@ -1373,3 +1416,153 @@ class TestExpectedAbsenceMarker:
         self, expected_from: Any, release: Any, excused: bool
     ) -> None:
         assert expected_absence(expected_from, release) is excused
+
+
+#: The two VMA-walking contracts, which share one type list.
+MAPS = "linux.proc.Maps"
+MALFIND = "linux.malware.malfind.Malfind"
+VMA_WALKERS = (MAPS, MALFIND)
+
+
+def _members_of(plugin: str, type_name: str) -> dict[str, MemberRequirement]:
+    """Every member *plugin* asks of *type_name*, across all its entries for it.
+
+    A contract may name one type in several entries -- a shared tuple plus a
+    plugin-specific addition -- so this unions them rather than insisting on
+    exactly one the way `_type_in` does.
+    """
+    return {
+        requirement.name: requirement
+        for entry in PLUGIN_CONTRACTS[plugin].types
+        if entry.name == type_name
+        for requirement in entry.members
+    }
+
+
+def _types_named(plugin: str, type_name: str) -> list[Any]:
+    return [e for e in PLUGIN_CONTRACTS[plugin].types if e.name == type_name]
+
+
+class TestVmaWalkingContracts:
+    """`linux.proc.Maps` and `linux.malware.malfind.Malfind` walk and name VMAs.
+
+    Both reach `mm_struct.get_vma_iter` and `vm_area_struct.get_name`, so both
+    owe the pre-6.1 list walk or the 6.1+ maple-tree walk, and the heap/stack
+    labelling fields of `mm_struct`.
+    """
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_the_contract_exists_and_needs_only_init_task(self, plugin: str) -> None:
+        contract = PLUGIN_CONTRACTS[plugin]
+
+        assert contract.symbols == ("init_task",)
+        assert contract.optional_symbols == ()
+        assert contract.symbol_alternatives == ()
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_neither_is_scoped_to_one_architecture(self, plugin: str) -> None:
+        """The arm64 fork declares AArch64 on both; the kernel has VMAs everywhere."""
+        assert PLUGIN_CONTRACTS[plugin].arch_scope == ANY_ARCH
+        assert PLUGIN_CONTRACTS[plugin].kernel_range == ANY_RELEASE
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_the_task_rows_cover_the_list_walk_and_the_process_layer(
+        self, plugin: str
+    ) -> None:
+        members = _members_of(plugin, "task_struct")
+
+        for name in ("comm", "pid", "tgid", "tasks", "mm", "active_mm", "files", "fs"):
+            assert name in members, name
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_the_vma_list_or_the_maple_tree_answers_the_walk(self, plugin: str) -> None:
+        """Reuses `_MM_TYPE`: one requirement with two spellings, not two."""
+        walk = _members_of(plugin, "mm_struct")
+
+        assert walk["mm_mt"].alternatives == ("mm_mt", "mmap")
+        assert walk["mm_mt"].satisfied_by({"mmap"})
+        assert walk["mm_mt"].satisfied_by({"mm_mt"})
+        assert "pgd" in walk
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_the_heap_and_stack_labels_are_hard_and_vdso_is_guarded(
+        self, plugin: str
+    ) -> None:
+        members = _members_of(plugin, "mm_struct")
+
+        for name in ("start_brk", "brk", "start_stack"):
+            assert members[name].optional is False, name
+        assert members["context"].optional is True
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_the_vma_fields_read_on_every_kernel(self, plugin: str) -> None:
+        members = _members_of(plugin, "vm_area_struct")
+
+        for name in ("vm_start", "vm_end", "vm_flags", "vm_file", "vm_pgoff", "vm_mm"):
+            assert members[name].kernel_range == ANY_RELEASE, name
+            assert members[name].optional is False, name
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_vm_next_is_owed_only_before_6_1(self, plugin: str) -> None:
+        vm_next = _members_of(plugin, "vm_area_struct")["vm_next"]
+
+        assert vm_next.applies_to((6, 0), ARCH_X86_64)
+        assert not vm_next.applies_to((6, 1), ARCH_X86_64)
+        assert vm_next.applies_to(None, ARCH_X86_64)
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    @pytest.mark.parametrize(
+        ("type_name", "members"),
+        [
+            ("maple_tree", {"ma_flags", "ma_root"}),
+            ("maple_node", {"mr64", "ma64", "alloc"}),
+            ("maple_range_64", {"slot"}),
+            ("maple_arange_64", {"slot"}),
+        ],
+    )
+    def test_the_maple_types_are_owed_from_6_1(
+        self, plugin: str, type_name: str, members: set[str]
+    ) -> None:
+        (entry,) = _types_named(plugin, type_name)
+
+        assert entry.optional is False
+        assert entry.applies_to((6, 1), ARCH_AARCH64)
+        assert not entry.applies_to((6, 0), ARCH_X86_64)
+        assert set(_members_of(plugin, type_name)) == members
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_only_the_dense_node_branch_is_optional(self, plugin: str) -> None:
+        """`alloc` is read only for a MAPLE_DENSE node, which mm_mt never builds."""
+        node = _members_of(plugin, "maple_node")
+        (maple_alloc,) = _types_named(plugin, "maple_alloc")
+
+        assert node["alloc"].optional is True
+        assert node["mr64"].optional is False
+        assert node["ma64"].optional is False
+        assert maple_alloc.optional is True
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_the_file_name_walk_matches_lsof(self, plugin: str) -> None:
+        """The path half of `get_name` is `path_for_file`, lsof's walk."""
+        for type_name, names in (
+            ("file", {"f_path", "f_inode"}),
+            ("path", {"dentry", "mnt"}),
+            ("dentry", {"d_inode", "d_parent", "d_name", "d_op"}),
+            ("qstr", {"name", "len"}),
+            ("fs_struct", {"root"}),
+        ):
+            assert names <= set(_members_of(plugin, type_name)), type_name
+        assert "i_size" in _members_of(plugin, "inode")
+
+    def test_maps_alone_reads_the_device_numbers(self) -> None:
+        assert "i_sb" in _members_of(MAPS, "inode")
+        assert "s_dev" in _members_of(MAPS, "super_block")
+        assert "i_sb" not in _members_of(MALFIND, "inode")
+        assert _types_named(MALFIND, "super_block") == []
+
+    def test_the_two_share_one_walk(self) -> None:
+        """Malfind's types are exactly the prefix Maps extends."""
+        maps_types = PLUGIN_CONTRACTS[MAPS].types
+        malfind_types = PLUGIN_CONTRACTS[MALFIND].types
+
+        assert maps_types[: len(malfind_types)] == malfind_types

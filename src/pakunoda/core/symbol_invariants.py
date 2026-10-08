@@ -59,9 +59,10 @@ class AddressClass(Enum):
     #: `.data..percpu` rather than as an address.
     PERCPU_OFFSET = "percpu-offset"
     #: A symbol belonging to a loadable module, so in the module/vmalloc region
-    #: rather than the image. No producer attributes symbols to modules yet;
-    #: the class exists so that when Phase 1.4 does, the answer has somewhere to
-    #: go other than the KERNEL_IMAGE default, which would flag all of them.
+    #: rather than the image. The pipeline assigns it to every capture-specific
+    #: module-resident address the /proc/net routes publish; judged against the
+    #: image floor instead, each one is convicted on arm64, where module space
+    #: lies *below* `KIMAGE_VADDR`. See `_module_anomaly`.
     MODULE = "module"
     #: A physical address the producer declares as such -- `init_task_comm`,
     #: which `research/structural/init_task_finder` reports as a file-frame
@@ -291,6 +292,9 @@ def find_layout_anomalies(
     physical_ranges: Sequence[tuple[int, int]] = (),
     kernel_version: str | None = None,
     percpu_span: int | None = None,
+    va_bits: int | None = None,
+    kaslr_shift: int = 0,
+    published_module_window: tuple[int, int] | None = None,
 ) -> tuple[SymbolAnomaly, ...]:
     """Return symbols whose addresses contradict the layout their class implies.
 
@@ -320,6 +324,17 @@ def find_layout_anomalies(
     `percpu_offset_span`, which prefers it. A caller with no BTF passes
     nothing and the section bounds in *symbols* answer as they always did.
 
+    *va_bits*, *kaslr_shift* and *published_module_window* serve the MODULE
+    class alone; see `_module_anomaly`. *va_bits* keys
+    `ArchDefinition.module_va_range` and `linear_map_va_range`. *kaslr_shift*
+    is the image slide *symbols* were de-shifted by, which a module address
+    must be re-shifted by before it meets either window, because both are
+    stated in the running frame. *published_module_window* is a measured,
+    inclusive module window -- vmcoreinfo's -- and replaces the architecture's
+    derived one when given. Their defaults reproduce the derived window in an
+    unshifted table, which is what every caller that classes nothing MODULE
+    gets anyway.
+
     The release is resolved into a window once, here, rather than per symbol.
     `percpu_offset_span` is hoisted for the same reason and threads the same
     way: a table holds six figures of names, both answers are the same for
@@ -329,6 +344,15 @@ def find_layout_anomalies(
     classes = classes or {}
     span = percpu_offset_span(symbols, percpu_span, alignment=arch.page_size)
     image_window = arch.kernel_image_va_range(kernel_version=kernel_version)
+    module_frame = _ModuleFrame(
+        window=(
+            published_module_window
+            if published_module_window is not None
+            else arch.module_va_range(va_bits=va_bits, kernel_version=kernel_version)
+        ),
+        linear_window=arch.linear_map_va_range(va_bits=va_bits),
+        kaslr_shift=kaslr_shift,
+    )
     anomalies = [
         anomaly
         for name, address in sorted(symbols.items())
@@ -341,11 +365,26 @@ def find_layout_anomalies(
                 span,
                 physical_ranges,
                 image_window,
+                module_frame,
             )
         )
         is not None
     ]
     return tuple(anomalies)
+
+
+@dataclass(frozen=True)
+class _ModuleFrame:
+    """What the MODULE class is judged against, resolved once per table.
+
+    Both windows are inclusive and in the running kernel's frame; either may
+    be None, the architecture's decline. *kaslr_shift* takes a de-shifted
+    table address back to that frame.
+    """
+
+    window: tuple[int, int] | None
+    linear_window: tuple[int, int] | None
+    kaslr_shift: int
 
 
 def _class_anomaly(
@@ -356,14 +395,16 @@ def _class_anomaly(
     percpu_span: int | None,
     physical_ranges: Sequence[tuple[int, int]],
     image_window: tuple[int, int] | None,
+    module_frame: _ModuleFrame,
 ) -> SymbolAnomaly | None:
     """Apply the one invariant *address_class* licenses, or none at all.
 
     *image_window* is the architecture's already-resolved kernel-image bounds,
-    spent only on the two image-window classes because no other invariant here
-    consults that window. It arrives resolved rather than as the kernel release
-    it was keyed on, so the caller's loop derives it once instead of once per
-    symbol; *percpu_span* reaches here the same way and for the same reason.
+    spent only on KERNEL_IMAGE because no other invariant here consults that
+    window. It arrives resolved rather than as the kernel release it was keyed
+    on, so the caller's loop derives it once instead of once per symbol;
+    *percpu_span* and *module_frame* reach here the same way and for the same
+    reason.
     None is the architecture's decline, and it carries no default, like every
     other parameter here -- a default would make a forgotten argument
     indistinguishable from a deliberate decline.
@@ -374,9 +415,7 @@ def _class_anomaly(
                 name, address, arch, address_class, "static kernel", image_window
             )
         case AddressClass.MODULE:
-            return _image_anomaly(
-                name, address, arch, address_class, "module", image_window
-            )
+            return _module_anomaly(name, address, arch, module_frame)
         case AddressClass.PERCPU_OFFSET:
             return _percpu_anomaly(name, address, percpu_span)
         case AddressClass.PHYSICAL:
@@ -395,8 +434,9 @@ def _image_anomaly(
 ) -> SymbolAnomaly | None:
     """Flag an address that cannot belong to any kernel mapping above the floor.
 
-    Shared by KERNEL_IMAGE and MODULE because the two differ only in a ceiling
-    that is not yet knowable: `_end` is absent from every `CONFIG_KALLSYMS_ALL=n`
+    KERNEL_IMAGE only; MODULE has its own test (`_module_anomaly`), because
+    module space is not above the image floor on every architecture. The
+    ceiling is not yet knowable: `_end` is absent from every `CONFIG_KALLSYMS_ALL=n`
     kernel in the corpus, and the reach an architecture overriding
     `kernel_image_va_range` has to supply in its place is a documented stopgap.
     Phase 1.4's page-table walker is what makes a real ceiling available; until
@@ -428,6 +468,58 @@ def _image_anomaly(
             address_class,
         )
     return None
+
+
+def _module_anomaly(
+    name: str, address: int, arch: ArchDefinition, frame: _ModuleFrame
+) -> SymbolAnomaly | None:
+    """Flag a module address that no module allocation could have produced.
+
+    Never the image floor: on arm64 `MODULES_VADDR` is `MODULES_VSIZE` *below*
+    `KIMAGE_VADDR`, so that test convicted every real module address the
+    /proc/net routes published. Three tests instead, the last two in the
+    running frame. The table holds the address de-shifted by the image slide
+    (`ArchDefinition.deshift_symbols` subtracts it from every kernel VA), but a
+    module is not placed by that slide -- x86_64 randomises it separately
+    inside its own region, arm64 clamps it to `MODULES_VADDR` -- so a large
+    slide can carry a de-shifted module address below its window, or into the
+    linear map. Re-shifting restores the address the kernel actually used.
+
+    * Not a kernel VA: no module can be there.
+    * In the linear map: a heap object, not a module allocation -- the
+      failure the image floor was originally drawn to catch.
+    * Outside the architecture's module window, when it states one. A None
+      window is a decline and leaves only the two tests above, which is the
+      conservative answer for an architecture that does not model modules.
+    """
+    if not arch.is_kernel_va(address):
+        return SymbolAnomaly(
+            name, address, "not a kernel virtual address", AddressClass.MODULE
+        )
+    runtime = arch.mask_pointer(arch.reshift_va(address, frame.kaslr_shift))
+    if _inside(runtime, frame.linear_window):
+        return SymbolAnomaly(
+            name,
+            address,
+            f"runtime address {runtime:#x} is in the linear map; a module "
+            f"symbol cannot be",
+            AddressClass.MODULE,
+        )
+    window = frame.window
+    if window is not None and not _inside(runtime, window):
+        return SymbolAnomaly(
+            name,
+            address,
+            f"runtime address {runtime:#x} is outside the module region "
+            f"[{window[0]:#x}, {window[1]:#x}]",
+            AddressClass.MODULE,
+        )
+    return None
+
+
+def _inside(address: int, window: tuple[int, int] | None) -> bool:
+    """Whether *address* lies in the inclusive *window*; never, for None."""
+    return window is not None and window[0] <= address <= window[1]
 
 
 def _percpu_anomaly(

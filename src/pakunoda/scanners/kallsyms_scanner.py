@@ -134,6 +134,11 @@ from pakunoda.scanners.kallsyms_directed import (
     provenance,
     stext_disagreement,
 )
+from pakunoda.scanners.kallsyms_regime import (
+    KALLSYMS_REGIME_KEY,
+    KallsymsRegime,
+    text_only_view,
+)
 if TYPE_CHECKING:
     from pakunoda.core.deadline import Deadline
 
@@ -603,6 +608,10 @@ class DecodedTable:
     #: caller that only cares about the symbols -- every test predating the
     #: anchors -- constructs a `DecodedTable` unchanged.
     anchors: TableAnchors = TableAnchors()
+    #: Under the simulated ``text_only`` kallsyms regime, whether a text range
+    #: fell back to type letters (`text_only_view`). None under ``full``, which
+    #: is what keeps a default run's metadata unchanged.
+    text_range_fallback: bool | None = None
 
 
 #: One memoised `_try_decode_symbols` result, or None for a table that did not
@@ -610,7 +619,7 @@ class DecodedTable:
 #: -- the earlier attribute-based version returned before the reset that cleared
 #: it, so a hit carried whatever the previous table had left behind.
 #: Memo for `_try_decode_symbols`, keyed by `(token_table_phys,
-#: allow_inferred_base)`.
+#: allow_inferred_base, kallsyms_regime)`.
 #:
 #: The value is the whole `DecodedTable`, not just its symbols, so a memo hit
 #: reports the base its own decode resolved rather than inheriting whichever one
@@ -625,7 +634,8 @@ class DecodedTable:
 #: Each entry also says whether its decode asked `_may_infer_base`, so a memo
 #: hit can replay that request: the memoised answer was reached through that
 #: decision even though the hit does not re-make it.
-_DecodeCache = dict[tuple[int, bool], "tuple[DecodedTable | None, bool]"]
+_DecodeKey = tuple[int, bool, KallsymsRegime]
+_DecodeCache = dict[_DecodeKey, "tuple[DecodedTable | None, bool]"]
 
 
 # Known kernel symbol names for validation.
@@ -1046,6 +1056,32 @@ def _emit_decoded_symbols(
     return symbols, symbol_types
 
 
+def _emit_under_regime(
+    all_decoded: Sequence[tuple[str, str]],
+    addresses: Sequence[int],
+    regime: KallsymsRegime,
+) -> tuple[dict[str, int], dict[str, str], bool | None]:
+    """`_emit_decoded_symbols` over the instances *regime* lets the table hold.
+
+    Under ``text_only`` the instance list is cut to what a
+    ``CONFIG_KALLSYMS_ALL=n`` build would have stored (`text_only_view`)
+    *before* the emit filter, the duplicate policy and every ranking decision
+    downstream, because `_should_emit_symbol` force-passes the Vol3 names and
+    `_replaces_duplicate` can prefer a data instance over the text instance of
+    the same name. Any other regime emits the table as decoded.
+
+    The third element is `DecodedTable.text_range_fallback`: the view's
+    `fallback_used` under ``text_only``, None otherwise.
+    """
+    text_range_fallback: bool | None = None
+    if regime == "text_only":
+        view = text_only_view(all_decoded, addresses)
+        all_decoded, addresses = view.decoded, view.addresses
+        text_range_fallback = view.fallback_used
+    symbols, symbol_types = _emit_decoded_symbols(all_decoded, addresses)
+    return symbols, symbol_types, text_range_fallback
+
+
 class KallsymsScanner(Scanner):
     """Find and decode kernel symbol tables from memory dumps."""
 
@@ -1138,7 +1174,8 @@ class KallsymsScanner(Scanner):
         #: `kallsyms_relative_base` is absent or zero is rejected instead of
         #: being rebased on a guess -- see `_scan` for why that matters.
         self._allow_inferred_base = True
-        #: Memoised `_try_decode_symbols` results, reset per scan in `_scan`.
+        #: Memoised `_try_decode_symbols` results (see `_DecodeCache`). Kept for
+        #: the scanner's lifetime: `_scan` does not reset it.
         #: Declared here so the decoder can index it unconditionally.
         self._decoded_symbols_cache: _DecodeCache = {}
         #: How many times `_try_decode_symbols` was entered in the current
@@ -1174,6 +1211,11 @@ class KallsymsScanner(Scanner):
         result under `TABLE_PROVENANCE_KEY`.
         """
         if arch is None:
+            return []
+        if config.kallsyms_regime == "none":
+            # Simulated CONFIG_KALLSYMS=n: there is no table to direct to or to
+            # find, so neither path runs and no provenance is recorded.
+            logger.info("Kallsyms regime 'none': table treated as absent")
             return []
         directed = self._directed_or_refusal(dump, arch, config, deadline)
         if isinstance(directed, ScanResult):
@@ -1849,7 +1891,7 @@ class KallsymsScanner(Scanner):
         if vol3_found >= 2:
             evidence.append("vol3_symbols_found")
         confidence = min(0.5 + min(vol3_found * 0.05, 0.4), 0.95)
-        return ScanResult(
+        result = ScanResult(
             offset=offset,
             scanner_name=self.name,
             confidence=confidence,
@@ -1902,6 +1944,15 @@ class KallsymsScanner(Scanner):
                 DECODED_ENTRIES_KEY: decoded.anchors.decoded_entries,
             },
         )
+        # Only a simulated regime is recorded; a ``full`` run's metadata is
+        # exactly what it was before regimes existed.
+        if decoded.text_range_fallback is not None:
+            result.metadata[KALLSYMS_REGIME_KEY] = {
+                # Non-None only under text_only: ``none`` never decodes.
+                "regime": "text_only",
+                "text_range_fallback": decoded.text_range_fallback,
+            }
+        return result
 
     @staticmethod
     def _is_valid_token_index_fast(
@@ -2911,7 +2962,7 @@ class KallsymsScanner(Scanner):
         # decoding it cost.
         self._decode_attempts += 1
         memo = self._decoded_symbols_cache.get(
-            (token_table_phys, self._allow_inferred_base)
+            (token_table_phys, self._allow_inferred_base, config.kallsyms_regime)
         )
         if memo is not None:
             decoded, asked_base = memo
@@ -2955,7 +3006,9 @@ class KallsymsScanner(Scanner):
         3. Read address table: try BEFORE num_syms (old layout),
            then AFTER token_index (new layout, kernel 6.2+)
         """
-        cache_key = (token_table_phys, self._allow_inferred_base)
+        cache_key: _DecodeKey = (
+            token_table_phys, self._allow_inferred_base, config.kallsyms_regime
+        )
         requests_before = self._base_inference_requests
 
         endian = arch.endianness.value
@@ -3057,8 +3110,8 @@ class KallsymsScanner(Scanner):
 
                 if reading is not None:
                     addresses, resolved_base = reading
-                    fast_symbols, fast_types = _emit_decoded_symbols(
-                        all_decoded, addresses
+                    fast_symbols, fast_types, fast_fallback = _emit_under_regime(
+                        all_decoded, addresses, config.kallsyms_regime
                     )
                     if fast_symbols:
                         return DecodedTable(
@@ -3079,6 +3132,7 @@ class KallsymsScanner(Scanner):
                                 base=resolved_base,
                                 decoded_entries=len(all_decoded),
                             ),
+                            text_range_fallback=fast_fallback,
                         )
 
         # Walk backward up to 8 MB looking for num_syms (fallback)
@@ -3308,8 +3362,10 @@ class KallsymsScanner(Scanner):
                             len(all_decoded) - len(addresses),
                         )
 
-                    symbols, symbol_types = _emit_decoded_symbols(
-                        all_decoded, addresses
+                    symbols, symbol_types, text_range_fallback = (
+                        _emit_under_regime(
+                            all_decoded, addresses, config.kallsyms_regime
+                        )
                     )
 
                     if not symbols:
@@ -3356,6 +3412,7 @@ class KallsymsScanner(Scanner):
                             base=resolved_base,
                             decoded_entries=len(all_decoded),
                         ),
+                        text_range_fallback=text_range_fallback,
                     )
                     return self._memoise(cache_key, decoded_table, requests_before)
 
@@ -3363,7 +3420,7 @@ class KallsymsScanner(Scanner):
 
     def _memoise(
         self,
-        cache_key: tuple[int, bool],
+        cache_key: _DecodeKey,
         decoded: DecodedTable | None,
         requests_before: int,
     ) -> DecodedTable | None:

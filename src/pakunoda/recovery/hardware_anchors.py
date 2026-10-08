@@ -59,7 +59,16 @@ if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.memory_dump import MemoryDump
 
-__all__ = ["HARDWARE_ANCHOR_SYMBOLS", "AnchorResult", "carve_hardware_anchors"]
+__all__ = [
+    "HARDWARE_ANCHOR_SYMBOLS",
+    "AnchorResult",
+    "GateTableVerdict",
+    "IdtGeometry",
+    "carve_hardware_anchors",
+    "idt_geometry",
+    "idt_table_symbol",
+    "validate_gate_table",
+]
 
 #: Precompiled unsigned readers, one per byte order, built once at import so the
 #: hot per-gate/per-word decode never rebuilds a ``struct`` format string. Keyed
@@ -121,6 +130,67 @@ class _GateState(Enum):
 
     EMPTY = auto()  # present bit clear: an unused vector, skip it
     MALFORMED = auto()  # populated but breaks the CPU contract: reject the frame
+
+
+#: Exception vectors whose handler name is stable enough to confirm a gate
+#: table by name, each with every spelling a kernel release has used for it:
+#: pre-5.8 bare names, 5.8+ ``asm_exc_*`` idtentry stubs, the KVM-guest
+#: ``async_page_fault`` (pre-5.8 ``kvm_apf_trap_init``) and the Xen PV
+#: trampolines. A Linux-x86 software convention, not CPU geometry.
+_X86_HANDLER_RECIPE: tuple[tuple[int, frozenset[str]], ...] = (
+    (0, frozenset({"asm_exc_divide_error", "divide_error"})),
+    (3, frozenset({"asm_exc_int3", "int3", "xen_asm_exc_int3", "xen_int3"})),
+    (13, frozenset({
+        "asm_exc_general_protection", "general_protection",
+        "xen_asm_exc_general_protection", "xen_general_protection",
+    })),
+    (14, frozenset({
+        "asm_exc_page_fault", "page_fault", "async_page_fault",
+        "xen_asm_exc_page_fault", "xen_page_fault",
+    })),
+)
+
+
+@dataclass(frozen=True)
+class IdtGeometry:
+    """The shape of an architecture's interrupt descriptor table and its pointer.
+
+    Published by a strategy so a consumer that hunts for the in-memory
+    descriptor pointer (``struct desc_ptr idt_descr``) never spells an x86
+    constant itself. ``desc_limit`` is the limit field such a pointer carries
+    (size minus one, as ``lidt`` expects); ``desc_alignment`` is the scan
+    stride for the packed descriptor; ``handler_recipe`` maps a vector to the
+    handler names that may legitimately sit behind it.
+    """
+
+    entries: int
+    gate_size: int
+    desc_alignment: int
+    handler_recipe: tuple[tuple[int, frozenset[str]], ...]
+
+    @property
+    def table_size(self) -> int:
+        """Bytes in the whole table."""
+        return self.entries * self.gate_size
+
+    @property
+    def desc_limit(self) -> int:
+        """The limit a descriptor pointer stores for this table."""
+        return self.table_size - 1
+
+
+@dataclass(frozen=True)
+class GateTableVerdict:
+    """A frame that validated as a gate table, with every vector decoded.
+
+    ``handlers`` holds one entry per vector: the handler VA of a populated gate,
+    or None for an empty one. ``valid_gates`` and ``min_handler`` are exactly
+    what the carve used to compute inline.
+    """
+
+    valid_gates: int
+    min_handler: int
+    handlers: tuple[int | None, ...]
 
 # ── aarch64 vector-table geometry (CPU-mandated: not tunable) ────────────────
 _AARCH64_VECTOR_SLOTS = 16
@@ -319,6 +389,17 @@ class _AnchorStrategy(ABC, Generic[_Evidence]):
     def alignment(self, arch: ArchDefinition) -> int:
         """Address alignment the CPU mandates for this table."""
 
+    @property
+    def idt_geometry(self) -> IdtGeometry | None:
+        """Descriptor-table geometry, or None when the table has no IDT shape."""
+        return None
+
+    def validate_gate_table(
+        self, frame: bytes, arch: ArchDefinition
+    ) -> GateTableVerdict | None:
+        """Decode *frame* as a gate table; None here because there is none."""
+        return None
+
     @abstractmethod
     def _prefix_ok(self, prefix: bytes, phys: int, arch: ArchDefinition) -> bool:
         """Whether the leading prefix could open a real table (cheap reject)."""
@@ -384,6 +465,16 @@ class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
     def alignment(self, arch: ArchDefinition) -> int:
         return arch.page_size  # the IDT is one page, page-aligned
 
+    @property
+    def idt_geometry(self) -> IdtGeometry | None:
+        return IdtGeometry(
+            entries=_X86_IDT_ENTRIES,
+            gate_size=_X86_GATE_SIZE,
+            # `struct desc_ptr` is __packed: 2-byte stride, not pointer stride.
+            desc_alignment=2,
+            handler_recipe=_X86_HANDLER_RECIPE,
+        )
+
     def _prefix_ok(self, prefix: bytes, phys: int, arch: ArchDefinition) -> bool:
         """Accept a frame only if its first gate is a populated, in-text gate.
 
@@ -401,7 +492,16 @@ class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
     def _evaluate(
         self, frame: bytes, phys: int, arch: ArchDefinition
     ) -> tuple[int, int] | None:
-        """Return ``(valid_gate_count, min_handler_va)`` if *frame* is an IDT.
+        """Return ``(valid_gate_count, min_handler_va)`` if *frame* is an IDT."""
+        verdict = self.validate_gate_table(frame, arch)
+        if verdict is None:
+            return None
+        return verdict.valid_gates, verdict.min_handler
+
+    def validate_gate_table(
+        self, frame: bytes, arch: ArchDefinition
+    ) -> GateTableVerdict | None:
+        """Return every vector's decoded handler if *frame* is an IDT.
 
         Empty slots (present bit clear) are skipped; any *populated* gate that
         breaks the CPU contract -- wrong selector, unknown attribute, non-zero
@@ -409,24 +509,26 @@ class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
         whole frame, because a genuine IDT never mixes a valid gate with a
         malformed one.
         """
+        if len(frame) < _X86_IDT_SIZE:
+            return None
         endian = arch.endianness
         text_lo, text_hi = arch.kernel_text_vaddr_range
-        valid = 0
-        min_handler: int | None = None
+        handlers: list[int | None] = []
         for i in range(_X86_IDT_ENTRIES):
             gate = self._read_gate(frame, i * _X86_GATE_SIZE, endian)
             if gate is _GateState.EMPTY:
+                handlers.append(None)
                 continue
             if gate is _GateState.MALFORMED:
                 return None
             handler = gate  # a populated, well-formed gate: its handler VA
             if not text_lo <= arch.mask_pointer(handler) <= text_hi:
                 return None
-            valid += 1
-            min_handler = handler if min_handler is None else min(min_handler, handler)
-        if valid < _X86_MIN_VALID_GATES or min_handler is None:
+            handlers.append(handler)
+        populated = [h for h in handlers if h is not None]
+        if len(populated) < _X86_MIN_VALID_GATES:
             return None
-        return valid, min_handler
+        return GateTableVerdict(len(populated), min(populated), tuple(handlers))
 
     @staticmethod
     def _read_gate(
@@ -685,3 +787,32 @@ def carve_hardware_anchors(
     if strategy is None:
         return None
     return strategy.carve(dump, arch)
+
+
+def idt_geometry(arch: ArchDefinition) -> IdtGeometry | None:
+    """The architecture's IDT geometry, or None when it has no IDT."""
+    strategy = _STRATEGIES.get(arch.name)
+    return None if strategy is None else strategy.idt_geometry
+
+
+def idt_table_symbol(arch: ArchDefinition) -> str | None:
+    """The symbol naming the architecture's IDT, or None when it has no IDT.
+
+    Both halves come from the strategy: a table with no IDT geometry has no
+    descriptor to follow, whatever it is called, so it answers None too.
+    """
+    strategy = _STRATEGIES.get(arch.name)
+    if strategy is None or strategy.idt_geometry is None:
+        return None
+    return strategy.table_symbol
+
+
+def validate_gate_table(raw: bytes, arch: ArchDefinition) -> GateTableVerdict | None:
+    """Validate *raw* as the architecture's gate table with the carve's own rules.
+
+    The single validator the page carve uses, exposed so a pointer-directed
+    route (``recovery.idt_descr``) judges a page by exactly the same contract.
+    None when *raw* is not a gate table or the architecture has none.
+    """
+    strategy = _STRATEGIES.get(arch.name)
+    return None if strategy is None else strategy.validate_gate_table(raw, arch)

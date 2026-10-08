@@ -30,7 +30,7 @@ from unittest.mock import patch
 import pytest
 
 from pakunoda.config import PakunodaConfig
-from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS
+from pakunoda.data_symbols import OPTIONAL_SYNTHESIZABLE_SYMBOLS, SYNTHESIZABLE_SYMBOLS
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.init_task import InitTaskResult
 from pakunoda.pipeline import (
@@ -80,7 +80,11 @@ def _complete_kallsyms_table() -> dict[str, int]:
     recoveries used to be skipped and therefore never checked.
     """
     table = {"_stext": _STEXT, "init_task": _INIT_TASK}
-    for index, name in enumerate(sorted(SYNTHESIZABLE_SYMBOLS)):
+    # The optional completion targets too: an ALL=y table carries the nine
+    # vmlinux-resident `*_seq_ops`, and without them the post-merge /proc/net
+    # tier would (rightly) fire on this "complete" table.
+    complete = SYNTHESIZABLE_SYMBOLS | OPTIONAL_SYNTHESIZABLE_SYMBOLS
+    for index, name in enumerate(sorted(complete)):
         table[name] = 0xFFFF_FFFF_8500_0000 + index * 0x1000
     table["modules"] = _KALLSYMS_MODULES
     return table
@@ -384,7 +388,7 @@ class TestPreMergeProvenance:
     ) -> None:
         result, _, _, _ = verified
         assert set(result.metadata[KALLSYMS_PRE_MERGE_KEY]) == (
-            SYNTHESIZABLE_SYMBOLS
+            SYNTHESIZABLE_SYMBOLS | OPTIONAL_SYNTHESIZABLE_SYMBOLS
         )
 
     def test_a_symbol_kallsyms_lacked_is_absent_from_the_snapshot(self) -> None:

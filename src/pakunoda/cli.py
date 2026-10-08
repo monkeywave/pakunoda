@@ -60,6 +60,7 @@ from pakunoda.errors import (
     NotAnISFError,
     ParseError,
 )
+from pakunoda.forced_recovery import FORCE_RECOVERY_TIERS, resolve_force_recovery_spec
 from pakunoda.generators.dwarfdump_isf import (
     build_dwarfdump_type_store,
     missing_required_types,
@@ -630,6 +631,47 @@ def _parse_research(
         raise click.BadParameter(str(e)) from e
 
 
+def _parse_force_recovery(
+    ctx: click.Context,
+    param: click.Parameter,
+    value: str | None,
+) -> frozenset[str]:
+    """Click callback: parse --force-recovery into a frozenset of tier names.
+
+    A bare flag arrives as ``all`` (its ``flag_value``), so an empty value can
+    only be spelled out -- ``--force-recovery=`` -- and is refused rather than
+    read as every tier.
+    """
+    if value is None:
+        return frozenset()
+    if not value.replace(",", "").strip():
+        raise click.BadParameter(FORCE_RECOVERY_EMPTY_SPEC)
+    try:
+        return resolve_force_recovery_spec(value)
+    except ValueError as e:
+        raise click.BadParameter(_force_recovery_misuse(value, str(e))) from e
+
+
+#: `_parse_force_recovery`'s refusal of an explicitly empty tier list.
+FORCE_RECOVERY_EMPTY_SPEC = (
+    "empty tier list; pass --force-recovery=all or name the tiers to force"
+)
+
+
+def _force_recovery_misuse(value: str, message: str) -> str:
+    """*message*, plus a placement hint when click took the dump path as tiers.
+
+    ``extract --force-recovery dump.lime`` hands the path to the option, because
+    the option takes an optional value; the tier error alone does not say so.
+    """
+    if not Path(value).exists():
+        return message
+    return (
+        f"{message}. '{value}' is a file: put --force-recovery after the dump "
+        "path or pass --force-recovery=all"
+    )
+
+
 @click.group()
 @click.version_option(version=__version__, prog_name="pakunoda")
 def main() -> None:
@@ -673,7 +715,6 @@ def main() -> None:
     "research_algorithms",
     is_flag=False,
     flag_value="all",
-    default=None,
     callback=_parse_research,
     expose_value=True,
     is_eager=False,
@@ -691,6 +732,22 @@ def main() -> None:
     is_flag=True,
     default=False,
     help="List available research algorithms and exit.",
+)
+@click.option(
+    "--force-recovery",
+    "force_recovery_tiers",
+    is_flag=False,
+    flag_value="all",
+    callback=_parse_force_recovery,
+    metavar="[TIERS]",
+    help=(
+        "Run recovery tiers even when nothing they supply is missing, and "
+        "record a per-tier cross-check against the emitted table (metadata "
+        "key forced_recovery_crosscheck_provenance; a disagreement is also a "
+        "warning). Without value: all tiers. Comma-separated to select: "
+        f"{', '.join(FORCE_RECOVERY_TIERS)}. Gap-fill only: kallsyms still "
+        "wins every name. Costs full-dump scans."
+    ),
 )
 @click.option(
     "--no-btf",
@@ -748,6 +805,7 @@ def extract(
     timeout_seconds: float | None,
     research_algorithms: frozenset[str],
     research_list: bool,
+    force_recovery_tiers: frozenset[str],
     skip_btf: bool,
     allow_unvalidated_profile: bool,
     skip_donor: bool,
@@ -784,6 +842,7 @@ def extract(
         offline=offline,
         skip_viability_check=skip_viability_check,
         scan_timeout_seconds=timeout_seconds,
+        force_recovery_tiers=force_recovery_tiers,
     )
     pipeline = Pipeline()
 
@@ -802,6 +861,10 @@ def extract(
         click.echo(f"Arch: {arch}", err=True)
         if research_algorithms:
             click.echo(f"Research: {', '.join(sorted(research_algorithms))}", err=True)
+        if force_recovery_tiers:
+            click.echo(
+                f"Forced recovery: {', '.join(sorted(force_recovery_tiers))}", err=True
+            )
 
     result = pipeline.run(dump, config, progress=None if quiet else _echo_progress)
 
@@ -1015,7 +1078,6 @@ def _echo_extraction_failure(
     "research_algorithms",
     is_flag=False,
     flag_value="all",
-    default=None,
     callback=_parse_research,
     expose_value=True,
     is_eager=False,

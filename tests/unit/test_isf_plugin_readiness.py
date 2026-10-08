@@ -1433,6 +1433,12 @@ class TestTheJsonShape:
 #: kernel build, replacing a 0.5.0 one that is no longer on disk. The change is
 #: purely additive: sixteen symbols and five types the older run did not
 #: recover, none removed, same ``linux_banner``.
+#:
+#: Re-distilled again 2026-10-08 from that same 0.6.0 profile (identical
+#: ``metadata``) when `linux.proc.Maps` and `linux.malware.malfind.Malfind`
+#: were contracted. Purely additive once more: the four maple-tree node types
+#: the 6.1+ VMA walk builds and their five anonymous aggregates, which no
+#: earlier contract named and the distiller therefore dropped.
 MEASURED_PROFILE_PATH = (
     Path(__file__).parent.parent / "fixtures" / "isf" / "debian_6_12_readiness.json"
 )
@@ -1674,6 +1680,11 @@ class TestTheMeasuredProfile:
 #: the Debian one above. Both were measured against the real Volatility plugin
 #: matrix, and both used to be reported with BROKEN plugins that had in fact
 #: run -- which is what these two classes exist to stop coming back.
+#:
+#: The ARM64 fixture gained the same nine maple-tree types as the Debian one
+#: on 2026-10-08, merged in additively from a 0.6.0 reconstruction of the same
+#: 6.8.0-106 kernel made two days after this one; every type the two share is
+#: byte-identical, so nothing already in the fixture was changed.
 ARM64_PROFILE_PATH = (
     Path(__file__).parent.parent
     / "fixtures" / "isf" / "ubuntu_24_04_arm64_readiness.json"
@@ -1823,6 +1834,60 @@ class TestTheCentOs7Profile:
 
         assert b"Linux version 3.10.0-1160.el7" in banner
         assert b"x86_64" in banner
+
+
+class TestTheVmaWalkersOnEveryMeasuredRegime:
+    """`linux.proc.Maps` and `linux.malware.malfind.Malfind` against real profiles.
+
+    The three distilled fixtures straddle the 6.1 boundary the VMA walk turns
+    on: CentOS 7 walks ``mmap``/``vm_next``, the 6.8 and 6.12 profiles walk the
+    ``mm_mt`` maple tree. Each must answer whichever walk its kernel has.
+    """
+
+    VMA_WALKERS = ("linux.proc.Maps", "linux.malware.malfind.Malfind")
+
+    @pytest.mark.parametrize(
+        "path", [MEASURED_PROFILE_PATH, ARM64_PROFILE_PATH, CENTOS_7_PROFILE_PATH]
+    )
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_every_measured_profile_satisfies_them(self, path: Path, plugin: str) -> None:
+        profile = json.loads(path.read_text(encoding="utf-8"))
+
+        report = _named(document_plugin_readiness(profile), plugin)
+
+        assert report.verdict is Verdict.READY, report.missing
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_a_6_12_profile_without_maple_node_cannot_walk(
+        self, measured_profile: dict[str, Any], plugin: str
+    ) -> None:
+        """Non-vacuity: the maple types are judged, not merely tolerated."""
+        del measured_profile["user_types"]["maple_node"]
+
+        report = _named(document_plugin_readiness(measured_profile), plugin)
+
+        assert report.verdict is Verdict.BROKEN
+        assert "maple_node" in _missing_names(report, KIND_TYPE)
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_a_pre_6_1_profile_is_never_asked_for_the_maple_tree(
+        self, centos_7_profile: dict[str, Any], plugin: str
+    ) -> None:
+        assert "maple_node" not in centos_7_profile["user_types"]
+
+        report = _named(document_plugin_readiness(centos_7_profile), plugin)
+
+        assert report.verdict is Verdict.READY
+
+    @pytest.mark.parametrize("plugin", VMA_WALKERS)
+    def test_a_pre_6_1_profile_without_vm_next_cannot_walk(
+        self, centos_7_profile: dict[str, Any], plugin: str
+    ) -> None:
+        del centos_7_profile["user_types"]["vm_area_struct"]["fields"]["vm_next"]
+
+        report = _named(document_plugin_readiness(centos_7_profile), plugin)
+
+        assert report.verdict is Verdict.BROKEN
 
 
 # ---------------------------------------------------------------------------

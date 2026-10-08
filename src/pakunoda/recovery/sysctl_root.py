@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pakunoda.init_task import btf_member_path_offset
+from pakunoda.recovery._scan import WINDOW_CHUNK, iter_window_chunks
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -45,7 +46,8 @@ logger = logging.getLogger(__name__)
 
 #: Bytes requested per window read. Large enough that per-chunk overhead
 #: amortises over a ~32 MiB image data range, small enough not to hold it all.
-_CHUNK = 1024 * 1024
+#: An alias of `_scan.WINDOW_CHUNK`, the shared VA-window step.
+_CHUNK = WINDOW_CHUNK
 
 #: How many candidate addresses an ambiguity refusal quotes.
 _MAX_LISTED_CANDIDATES = 8
@@ -187,15 +189,9 @@ def _chunks(
 
     The overlap is one struct size, so a candidate straddling a chunk
     boundary is whole in the earlier chunk; duplicates are removed by the
-    caller.
+    caller. Delegates to `_scan.iter_window_chunks` in `_CHUNK` steps.
     """
-    start, end = window
-    base = -(-start // align) * align
-    while base < end:
-        buf = read_window_bytes(base, min(_CHUNK + overlap, end - base))
-        if buf:
-            yield base, buf
-        base += _CHUNK
+    return iter_window_chunks(window, overlap, read_window_bytes, align, chunk=_CHUNK)
 
 
 def _self_root_candidates(words: _Words, root_off: int, size: int) -> Iterator[int]:

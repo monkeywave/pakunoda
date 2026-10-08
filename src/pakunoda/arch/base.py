@@ -357,7 +357,7 @@ def hint_local_regions(
                 alignment=alignment,
                 description=description,
             )
-            for start, end in _merge_spans(spans)
+            for start, end in merge_spans(spans)
         )
     return tuple(regions)
 
@@ -386,7 +386,7 @@ def _aligned_spans(
     return spans
 
 
-def _merge_spans(spans: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+def merge_spans(spans: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
     """Overlapping and touching spans, collapsed into the fewest that cover them.
 
     ``start <= previous_end`` rather than ``<``, so two windows that merely touch
@@ -653,6 +653,31 @@ class ArchDefinition(ABC):
         """
         return None
 
+    def module_va_range(
+        self,
+        *,
+        va_bits: int | None = None,
+        kernel_version: str | None = None,
+    ) -> tuple[int, int] | None:
+        """Inclusive VA bounds loadable-module allocations can occupy, or None.
+
+        Expressed in the **running kernel's** frame, never the de-shifted one:
+        the module region is a fixed range of the address space, and on both
+        modelled 64-bit ports a module's position does not move with the
+        image's KASLR slide the way a statically linked symbol does. A caller
+        holding de-shifted addresses must re-shift before comparing.
+
+        Inclusive at both ends, like `kernel_image_va_range` and
+        `linear_map_va_range`. *va_bits* and *kernel_version* key the layout
+        exactly as they do there.
+
+        None is a decline -- this architecture does not state where modules
+        live -- and the default. A caller must then fall back to the weaker
+        tests it can still make (kernel VA, outside the linear map) rather
+        than invent a window.
+        """
+        return None
+
     @property
     def default_stext(self) -> int:
         """Default _stext virtual address without KASLR.
@@ -666,6 +691,18 @@ class ArchDefinition(ABC):
     def has_absolute_percpu(self) -> bool:
         """Whether this arch uses ABSOLUTE_PERCPU kallsyms encoding."""
         return False
+
+    @property
+    def cacheline_alignment_floor(self) -> int:
+        """A divisor of every ``____cacheline_aligned`` object's address, in bytes.
+
+        A *floor*, never the exact line size: a kernel built with a larger
+        ``L1_CACHE_SHIFT`` aligns to a multiple of it, so any object aligned
+        there is also aligned here. Defaults to 1 -- a check that cannot
+        reject -- because overstating it would refuse genuine objects on an
+        architecture nobody declared.
+        """
+        return 1
 
     @property
     def boots_from_device_tree(self) -> bool:

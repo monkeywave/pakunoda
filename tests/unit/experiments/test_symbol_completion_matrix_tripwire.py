@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 import symbol_completion_matrix as matrix
 
-from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS
+from pakunoda.data_symbols import COMPLETION_TARGETS, SYNTHESIZABLE_SYMBOLS
 
 TABLE = {"init_pid_ns": 0x1000, "iomem_resource": 0x2000, "_etext": 0x3000}
 WATCHED = frozenset({"init_pid_ns", "iomem_resource"})
@@ -120,7 +120,7 @@ class TestTripwire:
         assert "ignored_source" not in watched
 
     def test_watched_names_without_arch(self) -> None:
-        assert matrix.tripwire_watched_names(None) == frozenset(SYNTHESIZABLE_SYMBOLS)
+        assert matrix.tripwire_watched_names(None) == frozenset(COMPLETION_TARGETS)
 
     def test_wrapper_records_reads_through_the_pipeline_name(
         self, monkeypatch: pytest.MonkeyPatch,

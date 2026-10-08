@@ -47,6 +47,7 @@ from pakunoda.generators.isf_generator import (
     PKMAP_COUNT_SYMBOL,
     pkmap_count_descriptor,
     required_base_types,
+    size0_tombstone,
 )
 
 if TYPE_CHECKING:
@@ -358,7 +359,7 @@ def build_vmcoreinfo_type_store(
 
     shaped = set(store.user_types)
     for name in sorted(_gate_type_names() - shaped):
-        store.user_types[name] = {"kind": "struct", "size": 0, "fields": {}}
+        store.user_types[name] = size0_tombstone("struct")
 
     combined: dict[str, int] = dict(facts.symbols)
     if symbols:

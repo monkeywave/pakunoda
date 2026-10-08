@@ -13,9 +13,13 @@ import logging
 import struct
 from collections.abc import Collection
 from dataclasses import dataclass, field
+from functools import cached_property
+from itertools import compress
+from operator import and_
 from typing import TYPE_CHECKING, Any
 
-from pakunoda.arch.base import ArchDefinition
+from pakunoda.arch.base import ArchDefinition, merge_spans
+from pakunoda.core.constants import TIMEKEEPING_ALTERNATIVE_GROUP, group_is_answered
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.pagetable import PageTableWalker
 from pakunoda.core.symbol_invariants import symbol_span
@@ -23,11 +27,17 @@ from pakunoda.core.translate import MapRegime, VirtualTranslator
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.init_task import InitTaskResult, btf_member_offset
 from pakunoda.parsers.btf.parser import BTFTypeTable
-from pakunoda.recovery._reads import containing_segment
+from pakunoda.recovery._reads import (
+    SegmentIndex,
+    decode_pointer,
+    is_printable_text,
+    read_c_string,
+    read_phys_or_none,
+)
 from pakunoda.recovery.code_anchored import (
-    corroborate_afinfo,
-    nominate_seq_afinfo,
+    ModulesHeadChecks,
     recover_log_buf,
+    recover_modules_by_xref,
 )
 from pakunoda.recovery.fingerprints import (
     ARRAY_SIGNATURE_SYMBOLS,
@@ -36,7 +46,13 @@ from pakunoda.recovery.fingerprints import (
     recover_table_symbols,
     search_window_bounds,
 )
-from pakunoda.recovery.hardware_anchors import HARDWARE_ANCHOR_SYMBOLS, AnchorResult
+from pakunoda.recovery.hardware_anchors import (
+    HARDWARE_ANCHOR_SYMBOLS,
+    AnchorResult,
+    idt_geometry,
+    idt_table_symbol,
+)
+from pakunoda.recovery.idt_descr import recover_idt_table_via_descr
 from pakunoda.recovery.kobject import _SCAN_SPAN as _BSS_SCAN_SPAN
 from pakunoda.recovery.kobject import recover_module_kset
 from pakunoda.recovery.list_sentinels import (
@@ -51,11 +67,27 @@ from pakunoda.recovery.mount_hash import (
     SCAN_NOTE,
     recover_mount_hashtables,
 )
-from pakunoda.recovery.proc_net import SEQ_AFINFO_SYMBOLS, recover_seq_afinfo
+from pakunoda.recovery.proc_net import SEQ_AFINFO_SYMBOLS, SEQ_OPS_SYMBOLS
+from pakunoda.recovery.proc_net_completion import (
+    CAPTURE_SPECIFIC_PROVENANCE_KEY,
+    ProcNetInputs,
+    ProcNetOutcome,
+    capture_specific_warning,
+    missing_names,
+    resolve_proc_net,
+)
 from pakunoda.recovery.sysctl_root import recover_sysctl_table_root
+from pakunoda.recovery.timekeeping import (
+    TimekeeperLayout,
+    TimekeepingResult,
+    Verdict,
+    recover_timekeeper,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
+
+    from pakunoda.arch.data_refs import DecodedFunction
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +151,45 @@ SYNTHESIZABLE_SYMBOLS: frozenset[str] = frozenset(
     | ARRAY_SIGNATURE_SYMBOLS
     | HARDWARE_ANCHOR_SYMBOLS
 )
+
+#: The nine ``*_seq_ops`` Volatility 3's ``check_afinfo`` reads on >= 4.18,
+#: walked to from init_net's /proc/net (``pde->seq_ops``). They are kept out of
+#: `SYNTHESIZABLE_SYMBOLS` on purpose: the plugin is optional, and on a
+#: ``CONFIG_KALLSYMS_ALL=y`` kernel with ipv6 or af_packet built as a module
+#: ``tcp6_seq_ops``/``packet_seq_ops`` are module objects that no vmlinux table
+#: carries -- in the demand set they would hold the gate open on every such
+#: dump and pay the whole synthesis for one optional plugin. The pipeline gives
+#: them a cheap tier of their own instead (`Pipeline._merge_proc_net_objects`).
+#: They are still completion targets: the text reader refuses them, verify mode
+#: blinds them, and the completion matrix scores them as optional rows.
+PROC_NET_OPTIONAL: frozenset[str] = frozenset(SEQ_OPS_SYMBOLS)
+
+#: The core timekeeper, ``linux.boottime``'s anchor, as one *alternative group*.
+#:
+#: Up to 6.16 the object is ``tk_core``; from 6.17 ``tk_core`` is a ``#define``
+#: for ``timekeeper_data[TIMEKEEPER_CORE]``, so kallsyms never carries it even
+#: with ``CONFIG_KALLSYMS_ALL=y`` and the table holds ``timekeeper_data``
+#: instead. Either name answers the question, so the timekeeping recovery runs
+#: only when *neither* is present (`timekeeping_group_missing`), and verify mode
+#: blinds both -- otherwise the emitter's ``tk_core`` alias
+#: (`ISFGenerator._prove_tk_core_alias`) would rebuild ``tk_core`` from an
+#: oracle ``timekeeper_data``. Optional for the same reason as the seq_ops: one
+#: optional plugin must not hold the demand gate open.
+#: Derived from `core.constants.TIMEKEEPING_ALTERNATIVE_GROUP`, the group
+#: `SYMBOL_ALTERNATIVE_GROUPS` registers, so the two cannot name different objects.
+TIMEKEEPING_SYMBOLS: frozenset[str] = frozenset().union(*TIMEKEEPING_ALTERNATIVE_GROUP)
+
+#: Symbols `synthesize_data_symbols` also produces, but which never open the
+#: caller's demand gate and are never swept by the refusal backstop: the
+#: /proc/net seq_ops (`PROC_NET_OPTIONAL`) and the timekeeper group
+#: (`TIMEKEEPING_SYMBOLS`). Each family has its own cheap post-merge tier
+#: (`Pipeline._merge_proc_net_objects`, `Pipeline._merge_timekeeping_objects`);
+#: code that means one family uses that family's set, never this union.
+OPTIONAL_SYNTHESIZABLE_SYMBOLS: frozenset[str] = PROC_NET_OPTIONAL | TIMEKEEPING_SYMBOLS
+
+#: Every name the synthesis derives, demanded or optional: what no recovery may
+#: read back out of the symbol table it is handed.
+COMPLETION_TARGETS: frozenset[str] = SYNTHESIZABLE_SYMBOLS | OPTIONAL_SYNTHESIZABLE_SYMBOLS
 
 # Where the kernel image sits is a property of the architecture, not of this
 # module: `ArchDefinition.kernel_image_va_range` answers it as an inclusive
@@ -332,6 +403,15 @@ MODULES_UNREACHABLE_WARNING = (
     "Vol3 lsmod/check_modules will report no modules."
 )
 
+#: Refusal when the ``.data`` scan and the code xref (`recover_modules_by_xref`)
+#: each prove a different ``modules`` head. The kernel has one; two proofs that
+#: disagree mean one route admitted an impostor, and nothing here says which.
+MODULES_ROUTES_DISAGREE_WARNING = (
+    "'modules' was withheld, not merely absent: the .data scan proved a ring "
+    "at {:#x} but the code that takes &modules confirms {:#x}. Vol3 "
+    "lsmod/check_modules will report no modules rather than pick one."
+)
+
 #: Appended to `_scan_for_modules_list`'s *refusal_sink* when more than one
 #: candidate ring passed the conclusive walk.
 #:
@@ -349,6 +429,16 @@ MODULES_AMBIGUOUS_WARNING = (
     "a loaded module, where exactly one must. Neither can be preferred over "
     "the other on the evidence this scan holds. Vol3 lsmod/check_modules will "
     "report no modules rather than pick one of them and walk it."
+)
+
+
+#: The xref note an ambiguous scan carries when the code that takes
+#: ``&modules`` confirms a head that is *not* one of the scan's rival heads.
+#: Such a head is not adopted: the scan's ambiguity says its frame admits
+#: impostors, and a head from outside the set it validated resolves nothing.
+MODULES_XREF_OUTSIDE_RIVALS_NOTE = (
+    "confirms {:#x}, which is not one of the rival heads the .data scan "
+    "validated, so it does not resolve the ambiguity"
 )
 
 
@@ -471,6 +561,30 @@ HARDWARE_ANCHOR_UNTRANSLATED_SILENCE = (
     "{phys:#x}, so the two frames do not agree about where this table is"
 )
 
+#: The name ``recovery.idt_descr`` recovers on x86. Only an architecture whose
+#: carve strategy publishes an IDT geometry has a descriptor to follow, and the
+#: table that geometry describes is this one there. Kept as a named value for
+#: readers; `_idt_descr_derivation` asks the strategy (`idt_table_symbol`), so no
+#: architecture's table name is decided in this generic module.
+IDT_TABLE_SYMBOL = "idt_table"
+
+#: Said of the descriptor route when no linearly mapped data window exists.
+IDT_DESCR_NO_WINDOW_SILENCE = (
+    "no linearly mapped data window was established to scan for the "
+    "descriptor pointer"
+)
+
+#: Said when the descriptor route and the page carve both answer, differently.
+#:
+#: The two are independent -- one follows the kernel's own ``lidt`` operand,
+#: the other judges every page by gate geometry -- so a disagreement means one
+#: of them landed on a byte copy (``debug_idt_table`` before 5.5 is one), and
+#: choosing either would hide which.
+IDT_ROUTES_DISAGREE_SILENCE = (
+    "the descriptor route reads {descr:#x} and the page carve reads "
+    "{carve:#x}; two independent routes that disagree publish neither"
+)
+
 #: Said when BTF cannot describe the fields the ``iomem_resource`` scan reads.
 #:
 #: Nothing in the kernel points at ``iomem_resource``: it is the root of the
@@ -526,6 +640,28 @@ IOMEM_SCAN_NO_CANDIDATE_SILENCE = (
 IOMEM_SCAN_AMBIGUOUS_SILENCE = (
     "{count} slots in the window pass the root-of-the-tree test ({addresses}), "
     "where exactly one must, so the window does not identify it"
+)
+
+#: Said of the children-up ``iomem_resource`` derivation, each with its reason.
+#:
+#: The second derivation tests the root scan's candidate by evidence the scan
+#: never read: the candidate's ``child`` pointer and, down the sibling chain,
+#: every top-level child's ``parent`` and ``name``. A genuine root is the
+#: parent of every one of its children; a byte copy or a stale initialiser has
+#: no children whose ``parent`` names it.
+IOMEM_CHILDREN_NO_CANDIDATE_SILENCE = (
+    "there is no root candidate to test, because the .data scan did not answer"
+)
+IOMEM_CHILDREN_NO_BTF_SILENCE = (
+    "BTF does not describe struct resource's {} member, which the walk down "
+    "the root's children reads"
+)
+IOMEM_CHILDREN_BROKEN_SILENCE = (
+    "the child chain under {root:#x} breaks at {node:#x}: {why}"
+)
+IOMEM_CHILDREN_TOO_FEW_SILENCE = (
+    "the candidate at {root:#x} has {count} top-level child(ren) naming it as "
+    "parent, and at least {needed} must"
 )
 
 #: Filed when every independent derivation of a corroborated symbol was silent.
@@ -767,6 +903,11 @@ def synthesize_data_symbols(
     inferred_va_bits: int | None = None,
     kernel_version: str | None = None,
     hardware_anchor: AnchorResult | None = None,
+    carve_hardware_anchor: Callable[[], AnchorResult | None] | None = None,
+    metadata_sink: dict[str, Any] | None = None,
+    force_proc_net: bool = False,
+    force_timekeeping: bool = False,
+    seek_hardware_tables: bool = True,
 ) -> dict[str, int]:
     """Follow pointers from init_task to synthesize missing data symbols.
 
@@ -814,7 +955,7 @@ def synthesize_data_symbols(
     found by CPU-mandated geometry, with no symbol table and no BTF at all::
 
         .data scan near init_task -> iomem_resource
-        hardware-anchor carve     -> idt_table
+        idt_descr -> RO alias     -> idt_table  (else the hardware-anchor carve)
 
     Note: init_task.mm is NULL for kernel threads (PID 0 = swapper), so
     ``active_mm`` is tried first. It does *not* always point at ``init_mm``, and
@@ -900,6 +1041,32 @@ def synthesize_data_symbols(
     ``kaslr_slide`` is deliberately ignored -- see
     `_recover_hardware_anchor_table` for why the coarse slide must not be used
     where the exact image delta is already in hand.
+
+    *carve_hardware_anchor*, when given, carves that table on demand. It is
+    called only when *hardware_anchor* is None and the cheaper
+    ``idt_descr`` pointer route (`recovery.idt_descr`) did not answer, so the
+    caller can defer a whole-dump sweep to the one case that still needs it.
+    When both routes answer they must agree, or ``idt_table`` is refused.
+
+    *metadata_sink*, when given, receives run records that are neither symbols
+    nor refusals -- today `CAPTURE_SPECIFIC_PROVENANCE_KEY`, written only when
+    a module-resident /proc/net object (and its module handlers) was published.
+    Such addresses are valid for this capture only, so the same event also
+    appends one `capture_specific_warning` to *warning_sink*, unfiltered by
+    *needed* like a withdrawal: it describes the profile, not a refusal.
+
+    *force_proc_net* (``extract --force-recovery proc-net``) resolves every
+    /proc/net name, not only the ones *symbols* lacks, so each answer can be
+    cross-checked against the table. Production mode: *symbols* is not blinded.
+
+    *force_timekeeping* (``extract --force-recovery synthesis``) recovers the
+    timekeeper group even when the table already names ``tk_core`` or
+    ``timekeeper_data``, so the answer can be cross-checked against it.
+    Without it the step runs only when the table holds neither name.
+
+    *seek_hardware_tables* False skips the ``idt_descr`` window scan: the caller
+    holds every hardware table already and nothing forces the route
+    (`pipeline._seeks_hardware_tables`, the same gate as the deferred carve).
     """
     import struct as _struct
 
@@ -925,11 +1092,8 @@ def synthesize_data_symbols(
     # kernel VA is above that literal, an x86_64 direct-map pointer silently
     # took the kernel-image delta.
     #
-    # PHYS_OFFSET (memstart_addr) is the physical address the linear map starts
-    # at -- the first LiME segment's base. vmcoreinfo publishes it outright
-    # where it is available; this is the inferred fallback.
-    phys_ranges = dump.format.physical_ranges()
-    inferred_phys_offset = min(start for start, _ in phys_ranges) if phys_ranges else 0
+    # PHYS_OFFSET (memstart_addr) is inferred in `_dump_translator`.
+    #
     # Settled once, here, so that every kernel-image window this function draws
     # -- the translator's, the `init_mm.pgd` test's and the `.data` scan's -- is
     # keyed on the same release. The explicit argument wins over the note for
@@ -937,26 +1101,11 @@ def synthesize_data_symbols(
     # which is what the fallback is for. An empty ``osrelease`` is no release at
     # all, and passing "" would key the generation table on a string that
     # matches no version.
-    release = kernel_version
-    if release is None and vmcoreinfo is not None:
-        release = vmcoreinfo.osrelease or None
-    translator = VirtualTranslator.for_dump(
-        arch,
-        image_delta=delta,
-        phys_offset=inferred_phys_offset,
-        vmcoreinfo=vmcoreinfo,
-        # Second-choice width, consulted only where the note published none. On
-        # a kernel that writes no vmcoreinfo at all -- Android GKI, which builds
-        # with CONFIG_KEXEC and CONFIG_CRASH_DUMP unset -- it is the only source
-        # there is, and the difference it makes is the whole linear map: 39-bit
-        # PAGE_OFFSET is 0xffffff8000000000, not the 48-bit default.
-        inferred_va_bits=inferred_va_bits,
-        # The generation half of the kernel-image window's key. Without it a
-        # post-6.6 arm64 dump is classified against the pre-6.6 window, which
-        # is 1.875 GiB below where its image actually is -- 0x78000000, the
-        # growth in MODULES_VSIZE from 128 MiB to 2 GiB.
-        kernel_version=release,
-    ).with_image_delta(delta)
+    release = _settled_release(kernel_version, vmcoreinfo)
+    translator = _dump_translator(
+        dump, arch, delta, vmcoreinfo=vmcoreinfo,
+        inferred_va_bits=inferred_va_bits, release=release,
+    )
     # Reported, not resolved. `for_dump` prefers vmcoreinfo, but a translator
     # built on two sources that contradict each other is a fact the caller has
     # to see: which reading is right changes the level count and the linear map,
@@ -1014,30 +1163,8 @@ def synthesize_data_symbols(
             return None
         return value
 
-    def _reshift(deshifted_va: int) -> int:
-        """Convert a de-shifted ISF address back into the runtime frame.
-
-        The inverse of `_de_shift`, and needed for exactly one reason: the
-        symbol table this function is handed holds de-shifted addresses while
-        every derivation here walks live memory, so a cross-check between them
-        has to happen in one frame. Comparing the two frames directly would
-        make agreement impossible on a KASLR dump and vacuous without one.
-        """
-        return arch.mask_pointer(arch.reshift_va(deshifted_va, kaslr_shift))
-
-    def _de_shift(runtime_va: int) -> int:
-        """Convert runtime VA to de-shifted ISF base VA.
-
-        Delegates so the de-shift arithmetic exists once in the codebase. The
-        outer `mask_pointer` is what makes the delegation behaviour-identical:
-        at shift 0 `deshift_va` returns the value untouched, where this used to
-        mask it, and masking is idempotent on every architecture that defines
-        one. `deshift_va` additionally leaves a non-kernel-VA alone, which is a
-        no-op on the four pointer-derived call sites here -- `_read_ptr`
-        already gates on `is_kernel_va` -- and on the two scanner-derived ones
-        it can only avoid pushing an already-suspect value further out of range.
-        """
-        return arch.mask_pointer(arch.deshift_va(runtime_va, kaslr_shift))
+    frame = _KaslrFrame(arch, kaslr_shift)
+    _reshift, _de_shift = frame.reshift, frame.deshift
 
     # --- init_files: init_task.files -> files_struct ---
     files_off = btf_member_offset(btf_table, "task_struct", "files")
@@ -1268,37 +1395,8 @@ def synthesize_data_symbols(
             init_net_va, synthesized["init_net"],
         )
 
-    # --- net_namespace_list: the one static node on init_net's own ring ---
-    # Vol3 sockstat reads this for every socket it finds, after socket_file_ops
-    # and sockfs_dentry_operations, so the cell stays at zero rows without it.
-    # No scan is needed: init_net is on the ring, so the sentinel is reached by
-    # walking rather than searched for.
-    if init_net_va is None:
-        # Silent until R24(b) made abstentions legible, and then immediately
-        # the largest single group in the corpus: 7 of the 20 dumps abstained
-        # on `net_namespace_list` with no recorded cause, because the walk
-        # below never ran and only the walk knows how to refuse. An unentered
-        # branch has to state itself, or it reads as a recovery that looked.
-        reporter.refuse(
-            "net_namespace_list",
-            f"{NET_NAMESPACE_LIST_NO_ANCHOR_WARNING} {init_net_refusal}",
-        )
-    else:
-        sentinel_va, refusal = recover_net_namespace_list(
-            init_net_va,
-            btf_table=btf_table,
-            read_ptr=_read_ptr,
-            va_to_phys=_va_to_phys,
-            in_image=translator.in_image_window,
-        )
-        if sentinel_va is not None:
-            synthesized["net_namespace_list"] = _de_shift(sentinel_va)
-            logger.debug(
-                "net_namespace_list=%#x (runtime VA %#x)",
-                synthesized["net_namespace_list"], sentinel_va,
-            )
-        else:
-            reporter.refuse("net_namespace_list", refusal)
+    # `net_namespace_list` is walked from init_net *after* the verified
+    # walker exists: the ring's other nodes are slab netns objects.
 
     # --- the namespace and credential family ---
     #
@@ -1309,11 +1407,14 @@ def synthesize_data_symbols(
     # the pointer the `init_net` walk has just read, so reading it a second
     # time would be nothing but a second chance to disagree with ourselves.
     #
-    # It is equally deliberate that this sits *above* the page-table walker
-    # built for `modules`: every target here is a statically linked global or a
-    # slab object in the linear map, so the image and linear regimes reach all
-    # of them and none of this work has to wait on a walk that may never be
-    # available.
+    # The one-hop globals below sit *above* the page-table walker built for
+    # `modules`: each is read out of init_task, which is image-resident, so
+    # the image regime reaches them without waiting on a walk that may never
+    # be available. `init_pid_ns` and `init_user_ns` do not: their
+    # derivations and plausibility gate dereference slab objects (struct pid,
+    # the child_reaper task) in the linear map, which on an LA57 or
+    # CONFIG_RANDOMIZE_MEMORY kernel only a verified walk translates. They are
+    # recovered after the walker, by `_recover_pid_and_user_ns_step`.
     def _adopt_static_global(
         symbol: str,
         source: DerivationSource,
@@ -1341,7 +1442,8 @@ def synthesize_data_symbols(
             return resident
         synthesized[symbol] = _de_shift(resident.va)
         logger.debug(
-            "%s=%#x (runtime VA %#x)", symbol, synthesized[symbol], resident.va,
+            "%s=%#x (runtime VA %#x) via %s",
+            symbol, synthesized[symbol], resident.va, resident.name,
         )
         return resident
 
@@ -1356,95 +1458,6 @@ def synthesize_data_symbols(
     init_cred_source = _adopt_static_global(
         "init_cred", _init_task_pointer(btf_table, init_task.phys, "cred", _read_ptr),
     )
-
-    # --- init_pid_ns: three independent derivations that have to agree ---
-    # A hard requirement of Vol3 `linux.pidhashtable`, and the one symbol in
-    # this module where a wrong answer is worse than an absent one: the plugin
-    # does not degrade on a bad namespace, it walks it and prints a container's
-    # processes as the host's.
-    pid_ns_va, pid_ns_refusal = _recover_init_pid_ns(
-        btf_table, init_task.phys, nsproxy_chain,
-        read_ptr=_read_ptr,
-        read_u32=_read_u32,
-        va_to_phys=_va_to_phys,
-        image_window=image_window,
-        symbols=symbols,
-        reshift=_reshift,
-    )
-    if pid_ns_va is None:
-        reporter.refuse("init_pid_ns", pid_ns_refusal)
-    else:
-        synthesized["init_pid_ns"] = _de_shift(pid_ns_va)
-        logger.debug(
-            "init_pid_ns=%#x (runtime VA %#x)",
-            synthesized["init_pid_ns"], pid_ns_va,
-        )
-
-    # --- init_user_ns: reached from the two objects just recovered ---
-    # Only ever as good as its anchors, which is why both are passed as
-    # sources: a refused `init_pid_ns` or `init_cred` propagates its own reason
-    # rather than reading here as an unexplained silence.
-    user_ns_va, user_ns_refusal = _recover_init_user_ns(
-        btf_table,
-        pid_ns=DerivationSource("init_pid_ns", pid_ns_va, pid_ns_refusal),
-        init_cred=init_cred_source,
-        read_ptr=_read_ptr,
-        va_to_phys=_va_to_phys,
-        image_window=image_window,
-        symbols=symbols,
-        reshift=_reshift,
-    )
-    if user_ns_va is None:
-        reporter.refuse("init_user_ns", user_ns_refusal)
-    else:
-        synthesized["init_user_ns"] = _de_shift(user_ns_va)
-        logger.debug(
-            "init_user_ns=%#x (runtime VA %#x)",
-            synthesized["init_user_ns"], user_ns_va,
-        )
-
-    # --- idt_table: the CPU-mandated table is itself a symbol ---
-    #
-    # Placed here rather than beside the other one-hop globals for the same
-    # reason the namespace family is: `_adopt_static_global` and the residency
-    # window it applies are both in scope from this point on, and this needs
-    # nothing else -- no BTF member, no pointer chain, and above all no symbol
-    # table. It sits above the page-table walker built for `modules` because
-    # the IDT is in the kernel image, which the image regime already reaches.
-    for table_symbol in sorted(HARDWARE_ANCHOR_SYMBOLS):
-        _adopt_static_global(
-            table_symbol,
-            _recover_hardware_anchor_table(
-                table_symbol, hardware_anchor, arch,
-                image_delta=delta,
-                va_to_phys=_va_to_phys,
-            ),
-            withheld=HARDWARE_TABLE_WITHHELD_WARNING,
-        )
-
-    # --- iomem_resource: two derivations that have to agree ---
-    # Corroborated, unlike `idt_table`, because both of its sources survive the
-    # regime that motivates the recovery: the symbol is `EXPORT_SYMBOL`ed on all
-    # 18 ground-truth profiles, so `__ksymtab` reaches it even under
-    # CONFIG_KALLSYMS=n, and the structural scan needs only BTF. Two sources
-    # that both speak is the case the acceptance rule was written for.
-    iomem_va, iomem_refusal = _recover_iomem_resource(
-        dump, arch, init_task.phys,
-        image_delta=delta,
-        btf_table=btf_table,
-        va_to_phys=_va_to_phys,
-        image_window=image_window,
-        symbols=symbols,
-        reshift=_reshift,
-    )
-    if iomem_va is None:
-        reporter.refuse("iomem_resource", iomem_refusal)
-    else:
-        synthesized["iomem_resource"] = _de_shift(iomem_va)
-        logger.debug(
-            "iomem_resource=%#x (runtime VA %#x)",
-            synthesized["iomem_resource"], iomem_va,
-        )
 
     # --- modules: scan .data near init_task for modules list_head ---
     # Vol3 check_modules needs the 'modules' symbol to walk the
@@ -1470,26 +1483,125 @@ def synthesize_data_symbols(
         hinted_pgd_anchors.append(
             ("unconfirmed init_mm.pgd", unconfirmed_pgd_hint),
         )
-    walker = _build_verified_walker(
+    # Rebound, not shadowed: `_va_to_phys` and every step below read
+    # `translator`, so from here on all of them translate through the verified
+    # walk without each choosing between two translators. The walker only adds
+    # reach (`VirtualTranslator.translate` falls back to its arithmetic).
+    translator = _attach_verified_walker(
         dump, translator, init_task, swapper_pgd_va, arch,
-        page_size=vmcoreinfo.page_size if vmcoreinfo is not None else None,
-        fallback_anchors=hinted_pgd_anchors,
+        vmcoreinfo=vmcoreinfo, fallback_anchors=hinted_pgd_anchors,
     )
-    walking_translator = (
-        translator if walker is None else translator.with_walker(walker)
+    walker = translator.walker
+    publication = _Publication(synthesized, reporter, _de_shift)
+
+    # --- the namespace family that follows slab pointers ---
+    # Read through the walking translator, like `super_blocks` below: netns
+    # ring nodes, `struct pid` and the child_reaper task are all slab, and on
+    # an LA57 kernel (no default linear base) or a CONFIG_RANDOMIZE_MEMORY one
+    # (a default base that is wrong) only a verified walk reaches them.
+    init_net_source = DerivationSource("init_net", init_net_va, init_net_refusal)
+    _recover_net_namespace_list_step(
+        init_net_source, btf_table, _read_ptr, translator, publication,
     )
+    _recover_pid_and_user_ns_step(
+        btf_table, init_task.phys, nsproxy_chain, init_cred_source,
+        _PhysReads(_read_ptr, _read_u32), translator,
+        image_window=image_window,
+        symbols=symbols,
+        reshift=_reshift,
+        out=publication,
+    )
+
+    # One reader, one text reader and one data window, shared by `modules` and
+    # every CONFIG_KALLSYMS_ALL=n recovery further down.
+    # The page memo lives exactly as long as this reader -- one synthesis --
+    # so the data window idt_descr, sysctl_root and the mount hashes all read
+    # is translated and fetched once.
+    reader = _VaReader(dump, arch, translator.translate, _read_ptr,
+                       page_memo=_PageMemo(arch.page_size))
+    in_image = translator.in_image_window
+    read_function = (
+        None if symbols is None else _function_reader(symbols, _reshift, reader)
+    )
+    data_window = _data_window(
+        symbols, arch, kaslr_shift, translator.translate, init_task.phys + delta,
+    )
+
+    # --- idt_table: the descriptor pointer first, the page carve second ---
+    #
+    # Placed after the walker, not beside the one-hop globals where the carve
+    # alone used to be published: the descriptor route follows
+    # ``idt_descr.address`` into the CPU entry area (or the 3.10-4.14 fixmap),
+    # which no arithmetic regime reaches -- only a page-table walk does. It is
+    # tried first because it reads one data window instead of every page of
+    # the dump; the full-dump carve is asked for only when it stays silent, so
+    # a run that needs ``idt_table`` and answers it here never pays the sweep.
+    hardware_supply = _HardwareAnchorSupply(hardware_anchor, carve_hardware_anchor)
+    for table_symbol in sorted(HARDWARE_ANCHOR_SYMBOLS):
+        descr = None if not seek_hardware_tables else _idt_descr_derivation(
+            table_symbol, arch, dump,
+            window=data_window,
+            reader=reader,
+            in_image=translator.in_image_window,
+            image_va_for_phys=_image_va_for_phys(arch, translator, delta),
+            text_names=_idt_handler_names(arch, symbols, _reshift),
+        )
+        _adopt_static_global(
+            table_symbol,
+            _recover_hardware_table(
+                table_symbol, arch, hardware_supply, descr,
+                image_delta=delta,
+                va_to_phys=_va_to_phys,
+            ),
+            withheld=HARDWARE_TABLE_WITHHELD_WARNING,
+        )
+
+    # --- iomem_resource: independent derivations that have to agree ---
+    # Below the walker since W4b: the children-up derivation follows the
+    # root's top-level children, which are slab or memblock allocations in
+    # the linear map, and on a CONFIG_RANDOMIZE_MEMORY or LA57 kernel only a
+    # verified walk reaches them. The root scan itself reads the image.
+    # Corroborated, unlike `idt_table`, because both of its sources survive the
+    # regime that motivates the recovery: the symbol is `EXPORT_SYMBOL`ed on all
+    # 18 ground-truth profiles, so `__ksymtab` reaches it even under
+    # CONFIG_KALLSYMS=n, and the structural scan needs only BTF. Two sources
+    # that both speak is the case the acceptance rule was written for.
+    iomem_va, iomem_refusal = _recover_iomem_resource(
+        dump, arch, init_task.phys,
+        image_delta=delta,
+        btf_table=btf_table,
+        va_to_phys=translator.translate,
+        image_window=image_window,
+        symbols=symbols,
+        reshift=_reshift,
+    )
+    if iomem_va is None:
+        reporter.refuse("iomem_resource", iomem_refusal)
+    else:
+        synthesized["iomem_resource"] = _de_shift(iomem_va)
+        logger.debug(
+            "iomem_resource=%#x (runtime VA %#x)",
+            synthesized["iomem_resource"], iomem_va,
+        )
 
     mod_list_off = btf_member_offset(btf_table, "module", "list")
     mod_name_off = btf_member_offset(btf_table, "module", "name")
+    # The runtime head, or why there is none: the /proc/net step below reads
+    # loaded modules from it when an object it walks to is module-resident.
+    modules_head: int | str = MODULES_NO_BTF_WARNING
     if mod_list_off is None or mod_name_off is None:
         reporter.refuse("modules", MODULES_NO_BTF_WARNING)
     else:
         modules_va, refusal = _recover_modules(
-            dump, arch, init_task, walking_translator,
+            dump, arch, init_task, translator,
             mod_list_off=mod_list_off,
             mod_name_off=mod_name_off,
             va_pa_delta=delta,
+            data_window=data_window,
+            read_function=read_function,
+            list_prev_off=btf_member_offset(btf_table, "list_head", "prev"),
         )
+        modules_head = modules_va if modules_va is not None else refusal
         if modules_va is not None:
             synthesized["modules"] = _de_shift(modules_va)
             logger.debug(
@@ -1528,8 +1640,8 @@ def synthesize_data_symbols(
         image_delta=delta,
         btf_table=btf_table,
         read_ptr=_read_ptr,
-        va_to_phys=walking_translator.translate,
-        in_image=walking_translator.in_image_window,
+        va_to_phys=translator.translate,
+        in_image=translator.in_image_window,
         walk=None if walker is None else walker.walk,
         max_span=module_kset_max_span,
     )
@@ -1591,31 +1703,38 @@ def synthesize_data_symbols(
     # CONFIG_RANDOMIZE_MEMORY or LA57 kernel the linear map's base is unproven
     # arithmetic that only a verified walk replaces. One reader, one
     # publication point, and one text reader shared by every code-anchored
-    # route, which is disabled -- not faked -- without a symbol table.
-    reader = _VaReader(dump, arch, walking_translator.translate, _read_ptr)
-    in_image = walking_translator.in_image_window
-    publication = _Publication(synthesized, reporter, _de_shift)
-    read_function = (
-        None if symbols is None else _function_reader(symbols, _reshift, reader)
-    )
+    # route, which is disabled -- not faked -- without a symbol table. (The
+    # reader, text reader and data window are built above, before `modules`,
+    # which is the first route to need them.)
     # super_blocks: the one image-resident node of the superblock ring, reached
     # from init_fs.root.mnt->mnt_sb.
     _recover_super_blocks_step(init_fs_source, btf_table, reader, in_image, publication)
-    # *_seq_afinfo: init_net's /proc/net entries, cross-checked by code.
-    _recover_seq_afinfo_step(
-        DerivationSource("init_net", init_net_va, init_net_refusal),
-        btf_table, reader, in_image, read_function, publication,
+    # *_seq_afinfo and *_seq_ops: one walk of init_net's /proc/net entries,
+    # cross-checked by code; module-resident objects the caller lacks are
+    # published with their module handlers, as capture-specific addresses.
+    capture_specific = _recover_proc_net_step(
+        init_net_source,
+        _proc_net_inputs(btf_table, reader, in_image, symbols, frame, read_function),
+        publication,
+        present=None if symbols is None or force_proc_net else symbols.keys(),
+        modules_head=modules_head,
     )
+    report_capture_specific(capture_specific, warning_sink, metadata_sink)
     # log_buf/log_buf_len need the getters' text symbols; the mount hash pair
     # keeps its scan route on a symbol-less run.
     _recover_log_buf_step(read_function, reader, publication)
-    data_window = _data_window(
-        symbols, arch, kaslr_shift, walking_translator.translate, init_task.phys + delta,
+    # tk_core / timekeeper_data: getters, offsets[] and exact identities; only
+    # when the table holds neither name, or the synthesis is forced.
+    _recover_timekeeping_step(
+        btf_table,
+        _TimekeepingReads(reader, _executable_predicate(translator), data_window),
+        read_function, publication,
+        present=None if symbols is None or force_timekeeping else symbols.keys(),
     )
     _recover_sysctl_root_step(btf_table, data_window, reader, publication)
     _recover_mount_hash_step(
         btf_table, data_window, reader, read_function,
-        _table_pointer_predicate(walking_translator), publication,
+        _table_pointer_predicate(translator), publication,
     )
 
     # --- backstop: refusal totality, structurally rather than per-branch ---
@@ -1634,6 +1753,82 @@ def synthesize_data_symbols(
         reporter.refuse_if_unexplained(name, UNEXPLAINED_ABSENCE_WARNING.format(name))
 
     return synthesized
+
+
+@dataclass(frozen=True)
+class _KaslrFrame:
+    """The link frame and the running kernel's frame, for one KASLR shift.
+
+    The one place both directions live, shared by `synthesize_data_symbols`
+    and `recover_proc_net_symbols`. Both mask, so a tagged AArch64 pointer
+    survives either direction.
+    """
+
+    arch: ArchDefinition
+    shift: int
+
+    def reshift(self, deshifted_va: int) -> int:
+        """Convert a de-shifted ISF address back into the runtime frame.
+
+        The inverse of `deshift`, and needed for exactly one reason: the
+        symbol table the recoveries are handed holds de-shifted addresses while
+        every derivation walks live memory, so a cross-check between them
+        has to happen in one frame. Comparing the two frames directly would
+        make agreement impossible on a KASLR dump and vacuous without one.
+        """
+        return self.arch.mask_pointer(self.arch.reshift_va(deshifted_va, self.shift))
+
+    def deshift(self, runtime_va: int) -> int:
+        """Convert runtime VA to de-shifted ISF base VA.
+
+        Delegates so the de-shift arithmetic exists once in the codebase. The
+        outer `mask_pointer` is what makes the delegation behaviour-identical:
+        at shift 0 `deshift_va` returns the value untouched, where this used to
+        mask it, and masking is idempotent on every architecture that defines
+        one. `deshift_va` additionally leaves a non-kernel-VA alone, which is a
+        no-op on the pointer-derived call sites -- `_read_ptr` already gates on
+        `is_kernel_va` -- and on the scanner-derived ones it can only avoid
+        pushing an already-suspect value further out of range.
+        """
+        return self.arch.mask_pointer(self.arch.deshift_va(runtime_va, self.shift))
+
+
+def _dump_translator(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    image_delta: int,
+    *,
+    vmcoreinfo: VMCoreinfoFacts | None,
+    inferred_va_bits: int | None,
+    release: str | None,
+) -> VirtualTranslator:
+    """The kernel-VA translator every recovery here reads through (no walker yet).
+
+    Shared by `synthesize_data_symbols` and `recover_proc_net_symbols`, so the
+    post-merge /proc/net tier translates exactly as the synthesis does.
+    PHYS_OFFSET (memstart_addr) is the physical address the linear map starts
+    at -- the first LiME segment's base. vmcoreinfo publishes it outright where
+    it is available; the lowest physical range is the inferred fallback.
+    """
+    phys_ranges = dump.format.physical_ranges()
+    inferred_phys_offset = min(start for start, _ in phys_ranges) if phys_ranges else 0
+    return VirtualTranslator.for_dump(
+        arch,
+        image_delta=image_delta,
+        phys_offset=inferred_phys_offset,
+        vmcoreinfo=vmcoreinfo,
+        # Second-choice width, consulted only where the note published none. On
+        # a kernel that writes no vmcoreinfo at all -- Android GKI, which builds
+        # with CONFIG_KEXEC and CONFIG_CRASH_DUMP unset -- it is the only source
+        # there is, and the difference it makes is the whole linear map: 39-bit
+        # PAGE_OFFSET is 0xffffff8000000000, not the 48-bit default.
+        inferred_va_bits=inferred_va_bits,
+        # The generation half of the kernel-image window's key. Without it a
+        # post-6.6 arm64 dump is classified against the pre-6.6 window, which
+        # is 1.875 GiB below where its image actually is -- 0x78000000, the
+        # growth in MODULES_VSIZE from 128 MiB to 2 GiB.
+        kernel_version=release,
+    ).with_image_delta(image_delta)
 
 
 def _fingerprint_tables(
@@ -1731,6 +1926,71 @@ LOG_BUF_NO_SYMBOLS_WARNING = (
 _MOUNT_HASH_PUBLISHED = frozenset({MOUNT_HASHTABLE, MOUNTPOINT_HASHTABLE})
 
 
+#: The most bytes one `_PageMemo` keeps. Twice the 32 MiB data window the
+#: CONFIG_KALLSYMS_ALL=n steps each read, so one synthesis caches the window
+#: whole; past it pages are simply not remembered (reads stay correct, only
+#: uncached).
+_PAGE_MEMO_BYTE_BUDGET = 64 * 1024 * 1024
+
+
+@dataclass
+class _PageMemo:
+    """Per-page translations and whole-page bytes for one `_VaReader`.
+
+    Owned by the reader `synthesize_data_symbols` builds and dropped with it:
+    ``idt_descr``, ``sysctl_root`` and the mount hashes each read the same data
+    window, and without this each paid one page walk and one dump read per page
+    again. Translations are memoised exactly as `_page_memo_translator` does
+    (every regime ``translate`` answers maps whole pages); only *whole* pages
+    that read in full inside one segment are remembered as bytes, so any later
+    read on such a page is a slice of bytes the dump already returned.
+    """
+
+    page_size: int
+    byte_budget: int = _PAGE_MEMO_BYTE_BUDGET
+    bases: dict[int, int | None] = field(default_factory=dict)
+    pages: dict[int, bytes] = field(default_factory=dict)
+
+    def translate(self, va_to_phys: Callable[[int], int | None], va: int) -> int | None:
+        """*va_to_phys* (*va*), settled once per page."""
+        page, offset = divmod(va, self.page_size)
+        if page not in self.bases:
+            phys = va_to_phys(va)
+            self.bases[page] = None if phys is None else phys - offset
+        base = self.bases[page]
+        return None if base is None else base + offset
+
+    def cached(self, va: int, length: int) -> bytes | None:
+        """The *length* bytes at *va* from a remembered page, or None."""
+        page, offset = divmod(va, self.page_size)
+        data = self.pages.get(page)
+        return None if data is None else data[offset:offset + length]
+
+    def remember(self, va: int, data: bytes) -> None:
+        """Keep *data* if it is the whole page at *va* and the budget allows."""
+        page, offset = divmod(va, self.page_size)
+        if offset or len(data) != self.page_size or page in self.pages:
+            return
+        if self.byte_budget >= len(data):
+            self.pages[page] = data
+            self.byte_budget -= len(data)
+
+
+@dataclass(frozen=True)
+class _PageRead:
+    """One page's share of a `_VaReader.raw` request, located but not yet read."""
+
+    va: int
+    phys: int
+    length: int
+    segment_end: int
+
+    def continues_into(self, following: _PageRead) -> bool:
+        """Whether *following* starts where this ends, in the same segment."""
+        return (following.phys == self.phys + self.length
+                and following.segment_end == self.segment_end)
+
+
 @dataclass(frozen=True)
 class _VaReader:
     """Reads by runtime VA through one translation; every failure is None.
@@ -1739,27 +1999,109 @@ class _VaReader:
     addresses. Binding the dump, the architecture and a translation here once
     keeps those adapters identical across the call sites instead of each one
     restating a translate-then-read ladder.
+
+    *page_memo*, when given, remembers translations and whole pages for the
+    reader's lifetime (`_PageMemo`); without it every read translates afresh.
     """
 
     dump: MemoryDump
     arch: ArchDefinition
     translate: Callable[[int], int | None]
     read_ptr_phys: Callable[[int], int | None]
+    page_memo: _PageMemo | None = None
+
+    @cached_property
+    def _segments(self) -> SegmentIndex:
+        """The dump's `physical_ranges`, read once per reader."""
+        return SegmentIndex.of(self.dump)
 
     def raw(self, va: int, length: int) -> bytes | None:
-        """Up to *length* bytes at *va*, clipped at its physical segment's end.
+        """Up to *length* bytes at *va*, translated page by page.
 
-        Contiguous in physical memory, so only sound where the VA range is
-        linearly mapped -- the image and linear regimes every caller here reads.
+        Each page is translated on its own, so a read crossing into vmalloc
+        memory (module text, symtabs) never runs off its page into an unrelated
+        frame. Returns what was read before the first page that does not
+        translate or read in full (callers check lengths), or None for nothing.
+        Pages that land physically back to back in one segment are fetched with
+        one dump read; the bytes are those the page-by-page reads would return.
         """
-        phys = self.translate(va)
-        segment = None if phys is None else containing_segment(self.dump, phys)
-        if phys is None or segment is None or length <= 0:
+        if length <= 0:
             return None
-        try:
-            return self.dump.read(phys, min(length, segment[1] - phys))
-        except Exception:
+        page = self.arch.page_size
+        out = bytearray()
+        run: list[_PageRead] = []
+        cursor, end = va, va + length
+        while cursor < end:
+            want = min(page - cursor % page, end - cursor)
+            cached = None if self.page_memo is None else self.page_memo.cached(cursor, want)
+            piece = None if cached is not None else self._locate(cursor, want)
+            if cached is None and piece is None:
+                break
+            if run and (piece is None or not run[-1].continues_into(piece)):
+                if not self._flush(run, out):
+                    run = []
+                    break
+                run = []
+            if cached is not None:
+                out += cached
+                cursor += want
+                continue
+            assert piece is not None
+            run.append(piece)
+            cursor += piece.length
+            if piece.length < want:
+                break
+        self._flush(run, out)
+        return bytes(out) if out else None
+
+    def _locate(self, va: int, length: int) -> _PageRead | None:
+        """Where *length* bytes at *va* (one page at most) live, clipped at its segment."""
+        memo = self.page_memo
+        phys = self.translate(va) if memo is None else memo.translate(self.translate, va)
+        segment = None if phys is None else self._segments.containing(phys)
+        if phys is None or segment is None:
             return None
+        return _PageRead(va, phys, min(length, segment[1] - phys), segment[1])
+
+    def _flush(self, run: Sequence[_PageRead], out: bytearray) -> bool:
+        """Append *run*'s bytes to *out*; False where a page-by-page read would stop.
+
+        One read covers the run. Should it fail, the pages are read one by one
+        exactly as before coalescing, so a span the dump refuses whole still
+        yields every page that reads on its own.
+        """
+        if not run:
+            return True
+        total = sum(piece.length for piece in run)
+        data = read_phys_or_none(self.dump, run[0].phys, total)
+        if data is not None and len(data) == total:
+            out += data
+            self._remember(run, data)
+            return True
+        for piece in run:
+            chunk = read_phys_or_none(self.dump, piece.phys, piece.length)
+            if chunk:
+                out += chunk
+            if len(chunk or b"") < piece.length:
+                return False
+            self._remember((piece,), chunk or b"")
+        return True
+
+    def _remember(self, run: Sequence[_PageRead], data: bytes) -> None:
+        """Offer each whole page of *run* (read as *data*) to the page memo."""
+        if self.page_memo is None or not self._segments.sorted_disjoint:
+            return
+        offset = 0
+        for piece in run:
+            self.page_memo.remember(piece.va, data[offset:offset + piece.length])
+            offset += piece.length
+
+    def _read_within_page(self, va: int, length: int) -> bytes | None:
+        """*length* bytes at *va* (one page at most), clipped at its segment's end."""
+        piece = self._locate(va, length)
+        if piece is None:
+            return None
+        return read_phys_or_none(self.dump, piece.phys, piece.length)
 
     def ptr(self, va: int) -> int | None:
         """The pointer stored at *va*: 0 for NULL, None if unreadable or not kernel.
@@ -1767,16 +2109,9 @@ class _VaReader:
         NULL is a value here, unlike in `_read_ptr`: the tree and hash-bucket
         walks these recoveries make read an empty child or bucket as 0 and
         reserve None for "could not read", so collapsing the two would end a
-        walk at its first empty slot.
+        walk at its first empty slot. `decode_pointer` tests NULL before masking.
         """
-        width = self.arch.pointer_size
-        raw = self.raw(va, width)
-        if raw is None or len(raw) != width:
-            return None
-        value = self.arch.mask_pointer(
-            int(struct.unpack(self.arch.pointer_format, raw)[0]),
-        )
-        return value if value == 0 or self.arch.is_kernel_va(value) else None
+        return decode_pointer(self.raw(va, self.arch.pointer_size), self.arch)
 
     def u16(self, va: int) -> int | None:
         """The unsigned 16-bit value at *va*, in the architecture's byte order."""
@@ -1786,9 +2121,14 @@ class _VaReader:
         """The unsigned 32-bit value at *va*, in the architecture's byte order."""
         return self._unsigned(va, "I", 4)
 
+    def exact(self, va: int, size: int) -> bytes | None:
+        """Exactly *size* bytes at *va*, or None if fewer read."""
+        data = self.raw(va, size)
+        return data if data is not None and len(data) == size else None
+
     def _unsigned(self, va: int, code: str, width: int) -> int | None:
-        raw = self.raw(va, width)
-        if raw is None or len(raw) != width:
+        raw = self.exact(va, width)
+        if raw is None:
             return None
         return int(struct.unpack(f"{self.arch.endianness.value}{code}", raw)[0])
 
@@ -1797,7 +2137,7 @@ def _function_reader(
     symbols: Mapping[str, int],
     reshift: Callable[[int], int],
     reader: _VaReader,
-) -> Callable[[str], tuple[bytes, int] | None]:
+) -> _KernelFunctions:
     """``name -> (code bytes, runtime VA)`` for a text symbol, or None if absent.
 
     A completion target is never looked up, whoever asks: the recipes name
@@ -1807,7 +2147,7 @@ def _function_reader(
     """
 
     def read_function(name: str) -> tuple[bytes, int] | None:
-        if name in SYNTHESIZABLE_SYMBOLS:
+        if name in COMPLETION_TARGETS:
             return None
         link_va = symbols.get(name)
         if link_va is None:
@@ -1816,7 +2156,39 @@ def _function_reader(
         code = reader.raw(runtime_va, _FUNCTION_READ_LIMIT)
         return None if not code else (code, runtime_va)
 
-    return read_function
+    return _KernelFunctions(read_function, reader.arch.decode_data_references)
+
+
+class _KernelFunctions:
+    """Text-symbol code by name, each body read and decoded at most once per run.
+
+    Callable like the ``read_function`` the code-anchored recipes take, and
+    carries the matching memoized `decode`: the afinfo and seq_ops recipes
+    name the same per-net init functions, and the log_buf, modules and mount
+    hash recipes share none of the cost of decoding them again.
+    """
+
+    def __init__(
+        self,
+        read_code: Callable[[str], tuple[bytes, int] | None],
+        decode_code: Callable[[bytes, int], DecodedFunction],
+    ) -> None:
+        self._read_code = read_code
+        self._decode_code = decode_code
+        self._code: dict[str, tuple[bytes, int] | None] = {}
+        self._decoded: dict[tuple[int, int], DecodedFunction] = {}
+
+    def __call__(self, name: str) -> tuple[bytes, int] | None:
+        if name not in self._code:
+            self._code[name] = self._read_code(name)
+        return self._code[name]
+
+    def decode(self, code: bytes, va: int) -> DecodedFunction:
+        """`ArchDefinition.decode_data_references`, memoized per ``(va, len(code))``."""
+        key = (va, len(code))
+        if key not in self._decoded:
+            self._decoded[key] = self._decode_code(code, va)
+        return self._decoded[key]
 
 
 def _table_pointer_predicate(translator: VirtualTranslator) -> Callable[[int], bool]:
@@ -1924,37 +2296,520 @@ def _recover_super_blocks_step(
     ))
 
 
-def _recover_seq_afinfo_step(
+@dataclass(frozen=True)
+class _PhysReads:
+    """The two physical-address readers the namespace derivations share."""
+
+    ptr: Callable[[int], int | None]
+    u32: Callable[[int], int | None]
+
+
+def _recover_net_namespace_list_step(
     init_net: DerivationSource,
+    btf_table: BTFTypeTable,
+    read_ptr: Callable[[int], int | None],
+    translator: VirtualTranslator,
+    out: _Publication,
+) -> None:
+    """Walk init_net's own ring to its one static node, or say why not.
+
+    Vol3 sockstat reads `net_namespace_list` for every socket it finds, after
+    socket_file_ops and sockfs_dentry_operations, so the cell stays at zero
+    rows without it. No scan is needed: init_net is on the ring, so the
+    sentinel is reached by walking rather than searched for. The other nodes
+    are slab netns objects, which is why *translator* must be the walking one.
+
+    The unentered branch states itself. It was silent until R24(b) made
+    abstentions legible, and then immediately the largest single group in the
+    corpus: 7 of the 20 dumps abstained with no recorded cause, because only
+    the walk knew how to refuse.
+    """
+    name = "net_namespace_list"
+    if init_net.va is None:
+        out.one(name, None, f"{NET_NAMESPACE_LIST_NO_ANCHOR_WARNING} {init_net.silence}")
+        return
+    out.one(name, *recover_net_namespace_list(
+        init_net.va, btf_table=btf_table, read_ptr=read_ptr,
+        va_to_phys=translator.translate, in_image=translator.in_image_window,
+    ))
+
+
+def _recover_pid_and_user_ns_step(
+    btf_table: BTFTypeTable,
+    init_task_phys: int,
+    chain: NsproxyChain,
+    init_cred: DerivationSource,
+    reads: _PhysReads,
+    translator: VirtualTranslator,
+    *,
+    image_window: tuple[int, int] | None,
+    symbols: Mapping[str, int] | None,
+    reshift: Callable[[int], int],
+    out: _Publication,
+) -> None:
+    """Corroborate init_pid_ns, then init_user_ns from it and init_cred.
+
+    init_pid_ns is a hard requirement of Vol3 `linux.pidhashtable`, and the one
+    symbol in this module where a wrong answer is worse than an absent one: the
+    plugin walks whatever namespace it is handed and prints a container's
+    processes as the host's. init_user_ns is only ever as good as its anchors,
+    so both go in as sources: a refused init_pid_ns or init_cred propagates its
+    own reason rather than reading as an unexplained silence.
+    """
+    pid_ns_va, pid_ns_refusal = _recover_init_pid_ns(
+        btf_table, init_task_phys, chain,
+        read_ptr=reads.ptr, read_u32=reads.u32,
+        va_to_phys=translator.translate, regime=translator.regime,
+        image_window=image_window, symbols=symbols, reshift=reshift,
+    )
+    out.one("init_pid_ns", pid_ns_va, pid_ns_refusal)
+    out.one("init_user_ns", *_recover_init_user_ns(
+        btf_table,
+        pid_ns=DerivationSource("init_pid_ns", pid_ns_va, pid_ns_refusal),
+        init_cred=init_cred,
+        read_ptr=reads.ptr, va_to_phys=translator.translate,
+        image_window=image_window, symbols=symbols, reshift=reshift,
+    ))
+
+
+#: Recorded for every module-resident object when the post-merge tier has no
+#: ``modules`` head in the table to read loaded modules from.
+PROC_NET_NO_MODULES_REFUSAL = "the symbol table holds no 'modules' list head"
+
+
+def _proc_net_wanted(present: Collection[str] | None) -> frozenset[str]:
+    """The /proc/net names a caller lacks -- the one predicate the route runs behind.
+
+    The afinfo family is resolved whole when any afinfo name is returned here;
+    the seq_ops family and every module-resident object only for the names
+    returned. A family with nothing returned is not resolved at all.
+    """
+    return missing_names((*SEQ_AFINFO_SYMBOLS, *SEQ_OPS_SYMBOLS), present)
+
+
+def _recover_proc_net_step(
+    init_net: DerivationSource,
+    inputs: ProcNetInputs,
+    out: _Publication,
+    *,
+    present: Collection[str] | None,
+    modules_head: int | str,
+) -> Mapping[str, Mapping[str, str]]:
+    """One /proc/net walk published through *out*; returns capture-specific provenance."""
+    wanted = _proc_net_wanted(present)
+    if init_net.va is None:
+        names = (*SEQ_AFINFO_SYMBOLS, *sorted(wanted & PROC_NET_OPTIONAL))
+        out.adopt({}, {name: f"'{name}' {SEQ_AFINFO_NO_ANCHOR_WARNING} {init_net.silence}"
+                       for name in names})
+        return {}
+    outcome = resolve_proc_net(init_net.va, inputs, wanted=wanted, modules_head=modules_head)
+    _adopt_proc_net(outcome, out)
+    return outcome.module.provenance
+
+
+def _adopt_proc_net(outcome: ProcNetOutcome, out: _Publication) -> None:
+    """Publish every family of *outcome*; the module route's decisions last."""
+    out.adopt(*outcome.afinfo)
+    out.adopt(*outcome.seq_ops)
+    out.adopt(outcome.module.publish, outcome.module.refused)
+
+
+def report_capture_specific(
+    provenance: Mapping[str, Mapping[str, str]],
+    warning_sink: list[str] | None,
+    metadata_sink: dict[str, Any] | None,
+) -> None:
+    """Record published module addresses and warn once that they are capture-specific."""
+    warning = capture_specific_warning(provenance)
+    if warning is None:
+        return
+    logger.warning(warning)
+    if warning_sink is not None:
+        warning_sink.append(warning)
+    if metadata_sink is not None:
+        record = metadata_sink.setdefault(CAPTURE_SPECIFIC_PROVENANCE_KEY, {})
+        record.update({name: dict(entry) for name, entry in provenance.items()})
+
+
+
+#: Filed for both timekeeping names when no symbol table names the getters.
+TIMEKEEPING_NO_SYMBOLS_WARNING = (
+    "'{symbol}' was not recovered: no symbol table names the timekeeping getters "
+    "(ktime_get_real_seconds, getboottime64, ...) whose code locates it"
+)
+#: Filed for both timekeeping names when BTF cannot describe the container.
+TIMEKEEPING_NO_LAYOUT_WARNING = (
+    "'{symbol}' was not recovered: BTF gives no timekeeper layout ({reason})"
+)
+#: Filed when one route plus the identities answered, which is not a recovery.
+#:
+#: The timekeeping counterpart of `CORROBORATION_SINGLE_SOURCE_WARNING`, with
+#: its own wording because its rule differs: publication needs two getters
+#: *and* the ``offsets[]`` relocation to name one base, and every exact
+#: identity to hold there (`recovery.timekeeping`). A base that passed the
+#: identities is real evidence, so the name is withheld, not merely absent.
+TIMEKEEPING_WITHHELD_WARNING = (
+    "'{symbol}' was withheld, not merely absent: {reason}. Publication needs "
+    "two getters and offsets[] to name one base and every identity to hold "
+    "there; one route is not a recovery."
+)
+#: Filed when the routes disagree, an identity fails, or nothing answered.
+TIMEKEEPING_REFUSED_WARNING = "'{symbol}' was not recovered: {reason}"
+
+
+def timekeeping_group_missing(present: Collection[str] | None) -> bool:
+    """Whether the timekeeper recovery should run: neither group name is present.
+
+    None (no table, or a forced run) counts as missing. ``tk_core`` and
+    ``timekeeper_data`` are alternatives -- a 6.17+ table never holds
+    ``tk_core`` -- so either one closes the gate.
+    """
+    return present is None or not group_is_answered(TIMEKEEPING_ALTERNATIVE_GROUP, present)
+
+
+def _executable_predicate(translator: VirtualTranslator) -> Callable[[int], bool]:
+    """Kernel VAs outside the linear map: image text or module/vmalloc space.
+
+    Permissive on purpose. Identity k only asks whether a clocksource's
+    ``read`` callback could be code, and on a GKI kernel that clocksource is a
+    module's; a non-kernel VA or a linear-map (slab) address never is.
+    """
+
+    def is_executable(va: int) -> bool:
+        # The image window, not ``regime is IMAGE``: on x86-32 the image lies
+        # inside the linear window, so `regime` names every image VA LINEAR
+        # (`VirtualTranslator.in_image_window`). Module space is VMALLOC.
+        return translator.in_image_window(va) or translator.regime(va) is MapRegime.VMALLOC
+
+    return is_executable
+
+
+@dataclass(frozen=True)
+class _TimekeepingReads:
+    """`recovery.timekeeping.TimekeepingMemory` over one synthesis reader.
+
+    The data window is read only when the ``offsets[]`` needle fallback asks
+    for it, so a run whose getters name ``offsets[]`` never touches it.
+    """
+
+    reader: _VaReader
+    is_executable: Callable[[int], bool]
+    window: tuple[int, int] | None
+
+    def read_bytes(self, va: int, size: int, /) -> bytes | None:
+        """Exactly *size* bytes at the runtime VA *va*, or None."""
+        return self.reader.exact(va, size)
+
+    def read_ptr(self, va: int, /) -> int | None:
+        """The pointer at the runtime VA *va*."""
+        return self.reader.ptr(va)
+
+    def is_executable_va(self, va: int, /) -> bool:
+        """Whether *va* can be kernel or module text."""
+        return self.is_executable(va)
+
+    def data_window(self) -> tuple[int, bytes] | None:
+        """``(start VA, bytes)`` of the synthesis data window, or None."""
+        if self.window is None:
+            return None
+        start, end = self.window
+        data = self.reader.raw(start, end - start)
+        return None if data is None else (start, data)
+
+
+def _resolve_timekeeping(
+    btf_table: BTFTypeTable,
+    memory: _TimekeepingReads,
+    read_function: _KernelFunctions | None,
+) -> tuple[dict[str, int], dict[str, str]]:
+    """``(runtime VAs, refusals)`` for the timekeeper group: one name at most.
+
+    Shared by the synthesis step and `recover_timekeeping_symbols`, so both
+    decide by the same three routes and file the same refusals.
+    """
+    if read_function is None:
+        return {}, _refuse_timekeeping_group(TIMEKEEPING_NO_SYMBOLS_WARNING)
+    arch = memory.reader.arch
+    layout = TimekeeperLayout.from_btf(btf_table, pointer_size=arch.pointer_size)
+    if isinstance(layout, str):
+        return {}, _refuse_timekeeping_group(TIMEKEEPING_NO_LAYOUT_WARNING, reason=layout)
+    outcome = recover_timekeeper(layout, memory, arch, read_function=read_function,
+                                 decode=read_function.decode)
+    return _timekeeping_outcome(outcome)
+
+
+def _refuse_timekeeping_group(template: str, **fields: str) -> dict[str, str]:
+    """*template* filed for every name of the timekeeper group, as its ``{symbol}``."""
+    return {name: template.format(symbol=name, **fields) for name in sorted(TIMEKEEPING_SYMBOLS)}
+
+
+def _timekeeping_outcome(outcome: TimekeepingResult) -> tuple[dict[str, int], dict[str, str]]:
+    """The decision as ``(found, refused)``; the routes' notes go to the debug log."""
+    for note in outcome.notes:
+        logger.debug("timekeeping: %s", note)
+    if outcome.verdict is Verdict.PUBLISHED and outcome.address is not None:
+        logger.info("timekeeping: %s", outcome.reason)
+        return {outcome.symbol: outcome.address}, {}
+    template = (TIMEKEEPING_WITHHELD_WARNING if outcome.verdict is Verdict.WITHHELD
+                else TIMEKEEPING_REFUSED_WARNING)
+    return {}, {outcome.symbol: template.format(symbol=outcome.symbol, reason=outcome.reason)}
+
+
+def _recover_timekeeping_step(
+    btf_table: BTFTypeTable,
+    memory: _TimekeepingReads,
+    read_function: _KernelFunctions | None,
+    out: _Publication,
+    *,
+    present: Collection[str] | None,
+) -> None:
+    """Recover ``tk_core``/``timekeeper_data`` when the table has neither (or forced)."""
+    if not timekeeping_group_missing(present):
+        return
+    out.adopt(*_resolve_timekeeping(btf_table, memory, read_function))
+
+
+class _TextSymbolStarts:
+    """Runtime VAs of the table's text symbols, as a membership test.
+
+    Asked of at most a few dozen callbacks, so a query is de-shifted into the
+    table's own frame rather than the whole table re-shifted into the runtime
+    one; the link-frame value set is built on first use.
+    """
+
+    def __init__(
+        self, symbols: Mapping[str, int], deshift: Callable[[int], int],
+        is_text: Callable[[int], bool],
+    ) -> None:
+        self._symbols = symbols
+        self._deshift = deshift
+        self._is_text = is_text
+        self._links: frozenset[int] | None = None
+
+    def __contains__(self, va: object) -> bool:
+        if not isinstance(va, int) or not self._is_text(va):
+            return False
+        if self._links is None:
+            self._links = frozenset(self._symbols.values())
+        return self._deshift(va) in self._links
+
+
+def _kernel_text_predicate(
+    symbols: Mapping[str, int] | None,
+    reshift: Callable[[int], int],
+    in_image: Callable[[int], bool],
+    arch: ArchDefinition,
+) -> Callable[[int], bool]:
+    """``[_stext, _etext)`` when the table bounds it, else the arch text window."""
+    start = None if symbols is None else symbols.get("_stext") or symbols.get("_text")
+    end = None if symbols is None else symbols.get("_etext")
+    if start is not None and end is not None and start < end:
+        low, high = reshift(start), reshift(end)
+        return lambda va: low <= va < high
+    text_low, text_high = arch.kernel_text_vaddr_range
+    return lambda va: in_image(va) and text_low <= va <= text_high
+
+
+def _proc_net_inputs(
     btf_table: BTFTypeTable,
     reader: _VaReader,
     in_image: Callable[[int], bool],
-    read_function: Callable[[str], tuple[bytes, int] | None] | None,
-    out: _Publication,
-) -> None:
-    """The /proc/net walk, reconciled with code nominations when text is named."""
-    if init_net.va is None:
-        walked: dict[str, int] = {}
-        walk_refusals = {
-            name: f"'{name}' {SEQ_AFINFO_NO_ANCHOR_WARNING} {init_net.silence}"
-            for name in SEQ_AFINFO_SYMBOLS
-        }
-    else:
-        walked, walk_refusals = recover_seq_afinfo(
-            init_net.va, btf_table=btf_table, read_ptr_at_va=reader.ptr,
-            read_bytes_at_va=reader.raw, read_u16_at_va=reader.u16, in_image=in_image,
-        )
-    if read_function is None:
-        out.adopt(walked, walk_refusals)
-        return
-    nominations = nominate_seq_afinfo(
-        read_function=read_function, decode=reader.arch.decode_data_references,
+    symbols: Mapping[str, int] | None,
+    frame: _KaslrFrame,
+    read_function: _KernelFunctions | None,
+) -> ProcNetInputs:
+    """Bind one reader, the text window and the table's names for the /proc/net route."""
+    is_text = _kernel_text_predicate(symbols, frame.reshift, in_image, reader.arch)
+    starts = None if symbols is None else _TextSymbolStarts(symbols, frame.deshift, is_text)
+    return ProcNetInputs(
+        btf_table=btf_table, arch=reader.arch,
+        reads=reader,
+        in_image=in_image, is_kernel_text=is_text, text_symbol_starts=starts,
+        vmlinux_names=frozenset() if symbols is None else symbols.keys(),
+        read_function=read_function,
     )
-    out.adopt(*corroborate_afinfo(walked, nominations, walk_refusals))
+
+
+@dataclass(frozen=True)
+class ProcNetAnchors:
+    """Link-frame addresses the post-merge /proc/net tier starts from."""
+
+    init_net: int
+    modules: int | None = None
+    swapper_pg_dir: int | None = None
+
+
+@dataclass(frozen=True)
+class ProcNetRecovery:
+    """The tier's answer: de-shifted symbols, refusals and capture-specific provenance."""
+
+    symbols: dict[str, int]
+    refusals: dict[str, str]
+    capture_specific: Mapping[str, Mapping[str, str]]
+
+
+@dataclass(frozen=True)
+class TranslationFacts:
+    """What the dump's translation is keyed on, as the pipeline already knows it."""
+
+    vmcoreinfo: VMCoreinfoFacts | None = None
+    inferred_va_bits: int | None = None
+    kernel_version: str | None = None
+
+
+def recover_proc_net_symbols(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    init_task: InitTaskResult,
+    kaslr_shift: int,
+    btf_table: BTFTypeTable,
+    symbols: Mapping[str, int],
+    anchors: ProcNetAnchors,
+    *,
+    wanted: Collection[str],
+    facts: TranslationFacts | None = None,
+) -> ProcNetRecovery:
+    """The /proc/net route outside the synthesis, for a table that is already merged.
+
+    Translates exactly as `synthesize_data_symbols` does (`_dump_translator`
+    plus a page-table walker verified against *init_task*, anchored at
+    ``swapper_pg_dir``) and publishes only `*_seq_ops` in *wanted* and the
+    module-resident objects in *wanted* -- never an afinfo, which no >= 4.18
+    kernel's Volatility reads.
+    """
+    frame, translator, reader = _post_merge_reader(
+        dump, arch, init_task, kaslr_shift, facts, anchors.swapper_pg_dir)
+    inputs = _proc_net_inputs(btf_table, reader, translator.in_image_window, symbols,
+                              frame, _function_reader(symbols, frame.reshift, reader))
+    modules_head = (PROC_NET_NO_MODULES_REFUSAL if anchors.modules is None
+                    else frame.reshift(anchors.modules))
+    outcome = resolve_proc_net(frame.reshift(anchors.init_net), inputs, wanted=wanted,
+                               modules_head=modules_head)
+    found = {**outcome.seq_ops[0], **outcome.module.publish}
+    return ProcNetRecovery(
+        symbols=arch.deshift_symbols(found, kaslr_shift),
+        refusals={**outcome.seq_ops[1], **outcome.module.refused},
+        capture_specific=outcome.module.provenance,
+    )
+
+
+@dataclass(frozen=True)
+class TimekeepingRecovery:
+    """The timekeeping tier's answer: de-shifted symbols and refusals."""
+
+    symbols: dict[str, int]
+    refusals: dict[str, str]
+
+
+def recover_timekeeping_symbols(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    init_task: InitTaskResult,
+    kaslr_shift: int,
+    btf_table: BTFTypeTable,
+    symbols: Mapping[str, int],
+    *,
+    swapper_pg_dir: int | None = None,
+    facts: TranslationFacts | None = None,
+) -> TimekeepingRecovery:
+    """The timekeeper recovery outside the synthesis, for an already-merged table.
+
+    Translates as `recover_proc_net_symbols` does and decides exactly as the
+    synthesis step does (`_resolve_timekeeping`). The caller gates on
+    `timekeeping_group_missing`; *swapper_pg_dir* (link frame) anchors the
+    walker that reaches a module-resident clocksource.
+    """
+    frame, translator, reader = _post_merge_reader(
+        dump, arch, init_task, kaslr_shift, facts, swapper_pg_dir)
+    window = _data_window(symbols, arch, kaslr_shift, translator.translate,
+                          init_task.phys + init_task.va_to_pa_delta)
+    memory = _TimekeepingReads(reader, _executable_predicate(translator), window)
+    found, refusals = _resolve_timekeeping(
+        btf_table, memory, _function_reader(symbols, frame.reshift, reader))
+    return TimekeepingRecovery(arch.deshift_symbols(found, kaslr_shift), refusals)
+
+
+def _post_merge_reader(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    init_task: InitTaskResult,
+    kaslr_shift: int,
+    facts: TranslationFacts | None,
+    swapper_pg_dir: int | None,
+) -> tuple[_KaslrFrame, VirtualTranslator, _VaReader]:
+    """The frame, walking translator and page-memoised reader a post-merge tier uses.
+
+    Built as the synthesis builds its own: `_walking_translator` anchored at
+    the link-frame *swapper_pg_dir*, and a reader whose `_PageMemo` lives as
+    long as this one tier -- every regime that translator answers maps whole
+    pages, so the memo returns the bytes an unmemoised read would.
+    """
+    frame = _KaslrFrame(arch, kaslr_shift)
+    translator = _walking_translator(dump, arch, init_task, facts or TranslationFacts(),
+                                     swapper_pg_dir, frame.reshift)
+    reader = _VaReader(dump, arch, translator.translate, _no_phys_pointer,
+                       page_memo=_PageMemo(arch.page_size))
+    return frame, translator, reader
+
+
+def _walking_translator(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    init_task: InitTaskResult,
+    facts: TranslationFacts,
+    swapper_pg_dir: int | None,
+    reshift: Callable[[int], int],
+) -> VirtualTranslator:
+    """`_dump_translator` with the verified walker attached when one can be built.
+
+    *swapper_pg_dir* is the link-frame page-table root the walker is anchored
+    at, or None to try without one.
+    """
+    release = _settled_release(facts.kernel_version, facts.vmcoreinfo)
+    translator = _dump_translator(dump, arch, init_task.va_to_pa_delta,
+                                  vmcoreinfo=facts.vmcoreinfo,
+                                  inferred_va_bits=facts.inferred_va_bits, release=release)
+    pgd = None if swapper_pg_dir is None else reshift(swapper_pg_dir)
+    return _attach_verified_walker(dump, translator, init_task, pgd, arch,
+                                   vmcoreinfo=facts.vmcoreinfo)
+
+
+def _settled_release(kernel_version: str | None, vmcoreinfo: VMCoreinfoFacts | None) -> str | None:
+    """The release the translation is keyed on: the explicit one, else the note's.
+
+    An empty ``osrelease`` is no release at all -- "" would key the generation
+    table on a string that matches no version.
+    """
+    if kernel_version is None and vmcoreinfo is not None:
+        return vmcoreinfo.osrelease or None
+    return kernel_version
+
+
+def _attach_verified_walker(
+    dump: MemoryDump,
+    translator: VirtualTranslator,
+    init_task: InitTaskResult,
+    swapper_pgd_va: int | None,
+    arch: ArchDefinition,
+    *,
+    vmcoreinfo: VMCoreinfoFacts | None,
+    fallback_anchors: Sequence[tuple[str, int]] = (),
+) -> VirtualTranslator:
+    """*translator* with `_build_verified_walker`'s walker attached, or unchanged.
+
+    The one sequence `synthesize_data_symbols` and `_walking_translator` share;
+    the walker, when there is one, is ``translator.walker`` afterwards.
+    """
+    walker = _build_verified_walker(
+        dump, translator, init_task, swapper_pgd_va, arch,
+        page_size=None if vmcoreinfo is None else vmcoreinfo.page_size,
+        fallback_anchors=fallback_anchors,
+    )
+    return translator if walker is None else translator.with_walker(walker)
 
 
 def _recover_log_buf_step(
-    read_function: Callable[[str], tuple[bytes, int] | None] | None,
+    read_function: _KernelFunctions | None,
     reader: _VaReader,
     out: _Publication,
 ) -> None:
@@ -1965,7 +2820,7 @@ def _recover_log_buf_step(
         return
     arch = reader.arch
     out.adopt(*recover_log_buf(
-        read_function=read_function, decode=arch.decode_data_references,
+        read_function=read_function, decode=read_function.decode,
         read_ptr_at_va=reader.ptr, read_u32_at_va=reader.u32,
         is_kernel_va=arch.is_kernel_va, pointer_size=arch.pointer_size,
     ))
@@ -1994,7 +2849,7 @@ def _recover_mount_hash_step(
     btf_table: BTFTypeTable,
     window: tuple[int, int] | None,
     reader: _VaReader,
-    read_function: Callable[[str], tuple[bytes, int] | None] | None,
+    read_function: _KernelFunctions | None,
     is_table_pointer: Callable[[int], bool],
     out: _Publication,
 ) -> None:
@@ -2002,7 +2857,7 @@ def _recover_mount_hash_step(
     arch = reader.arch
     found, notes = recover_mount_hashtables(
         btf_table=btf_table, read_function=read_function,
-        decode=None if read_function is None else arch.decode_data_references,
+        decode=None if read_function is None else read_function.decode,
         read_ptr_at_va=reader.ptr, read_u32_at_va=reader.u32,
         is_table_pointer=is_table_pointer, scan_window=window,
         read_window_bytes=reader.raw, pointer_size=arch.pointer_size,
@@ -2036,8 +2891,17 @@ def _recover_modules(
     mod_list_off: int,
     mod_name_off: int,
     va_pa_delta: int,
+    data_window: tuple[int, int] | None = None,
+    read_function: _KernelFunctions | None = None,
+    list_prev_off: int | None = None,
 ) -> tuple[int | None, str]:
     """Return the ``modules`` sentinel VA, or None and the reason it was refused.
+
+    Two routes, reconciled. The scan reads ±4 MiB around init_task plus
+    *data_window* (runtime VAs, end exclusive). With *read_function* the code
+    that takes ``&modules`` nominates too (`recover_modules_by_xref`), which is
+    the only route that can prove an *empty* list -- no modules loaded, so
+    ``next == prev == self`` -- and the two must agree when both answer.
 
     The walker is built by the caller rather than here, because ``module_kset``
     needs the same one: its anchor is ``swapper_pg_dir``, which the
@@ -2056,29 +2920,121 @@ def _recover_modules(
     The scan's own refusal outranks that pair. A scan that proved two rings did
     not fail for want of reach or for want of a provable candidate, so naming
     either of those causes would misreport what the dump actually showed.
+
+    An ambiguous scan is not the end of it when the code xref can be asked.
+    The xref is independent evidence, so when its one confirmed head is one
+    of the scan's rival heads, that head is published
+    (`_settle_ambiguous_modules_scan`). A head outside the rival set -- an
+    empty list the scan skips, or a ring the scan never reached -- is not
+    adopted: before this the ambiguity refused unconditionally, and no route
+    published past it, so the refusal stands, now carrying the xref's note.
     """
     # Collects the scan's own reason for returning None, so an ambiguous result
     # can name itself instead of being folded into the two generic causes below.
     scan_causes: list[str] = []
+    scan_heads: list[int] = []
+    # One page memo for both probes: the xref's ring walks revisit the pages
+    # the scan's already translated.
+    memo_translate = _page_memo_translator(walking_translator.translate, arch.page_size)
     modules_va = _scan_for_modules_list(
         dump, arch, init_task.phys,
         mod_list_off, mod_name_off,
-        va_to_phys=walking_translator.translate,
+        va_to_phys=memo_translate,
         va_pa_delta=va_pa_delta,
         in_image=walking_translator.in_image_window,
         refusal_sink=scan_causes,
+        extra_ranges=_image_phys_ranges(data_window, va_pa_delta),
+        list_prev_off=list_prev_off,
+        has_regime=lambda va: walking_translator.regime(va) is not None,
+        validated_sink=scan_heads,
+    )
+    refusal = scan_causes[0] if scan_causes else _modules_scan_refusal(walking_translator)
+    if read_function is None:
+        return modules_va, refusal
+    probe = _ModuleRingProbe(
+        dump, arch, memo_translate, mod_list_off=mod_list_off,
+        mod_name_off=mod_name_off, in_image=walking_translator.in_image_window,
+        prev_off=_list_prev_off(arch, list_prev_off),
+    )
+    xref_va, xref_note = _modules_by_xref(
+        probe, read_function, scan_heads=frozenset(scan_heads),
     )
     if scan_causes:
-        return modules_va, scan_causes[0]
+        return _settle_ambiguous_modules_scan(scan_heads, xref_va, refusal, xref_note)
+    return _reconcile_modules_routes(modules_va, xref_va, refusal, xref_note)
+
+
+def _modules_scan_refusal(walking_translator: VirtualTranslator) -> str:
+    """Why a scan that validated nothing found nothing: no reach, or no proof."""
     # Asked of the translator rather than tracked beside it: hoisting the walker
-    # to the caller gave this function two ways to answer "was a walk
+    # to the caller gave `_recover_modules` two ways to answer "was a walk
     # available", and the refusal text turns on exactly that fact.
-    refusal = (
-        MODULES_UNREACHABLE_WARNING
-        if walking_translator.walker is None
-        else MODULES_WITHHELD_WARNING
+    if walking_translator.walker is None:
+        return MODULES_UNREACHABLE_WARNING
+    return MODULES_WITHHELD_WARNING
+
+
+def _modules_by_xref(
+    probe: _ModuleRingProbe, read_function: _KernelFunctions, *, scan_heads: frozenset[int],
+) -> tuple[int | None, str]:
+    """`recover_modules_by_xref` judged by *probe*, reusing the scan's verdicts."""
+    def ring_accepts(head_va: int) -> bool:
+        # The scan already walked and accepted every one of its own heads' rings.
+        return head_va in scan_heads or probe.accepts_head(head_va)
+
+    return recover_modules_by_xref(
+        read_function=read_function, decode=read_function.decode,
+        checks=ModulesHeadChecks(
+            read_ptr_at_va=probe.read_ptr_at_va, in_image=probe.in_image,
+            ring_accepts=ring_accepts, pointer_size=probe.arch.pointer_size,
+            prev_offset=probe.prev_off,
+        ),
     )
-    return modules_va, refusal
+
+
+def _settle_ambiguous_modules_scan(
+    scan_heads: Sequence[int], xref_va: int | None, ambiguity: str, xref_note: str,
+) -> tuple[int | None, str]:
+    """The xref's head when it is one of the scan's rivals, else the refusal.
+
+    `recover_modules_by_xref` confirms at most one head, so membership is an
+    intersection of exactly one. Anything else keeps the scan's ambiguity.
+    """
+    if xref_va is not None and xref_va in scan_heads:
+        logger.info(
+            "modules: the code xref confirms %#x, one of %d rival heads the "
+            ".data scan validated", xref_va, len(scan_heads),
+        )
+        return xref_va, ""
+    if xref_va is not None:
+        xref_note = MODULES_XREF_OUTSIDE_RIVALS_NOTE.format(xref_va)
+    return None, f"{ambiguity} Code xref: {xref_note}."
+
+
+def _list_prev_off(arch: ArchDefinition, list_prev_off: int | None) -> int:
+    """``offsetof(struct list_head, prev)``: the BTF figure, else one pointer in."""
+    return arch.pointer_size if list_prev_off is None else list_prev_off
+
+
+def _image_phys_ranges(
+    window: tuple[int, int] | None, va_pa_delta: int,
+) -> tuple[tuple[int, int], ...]:
+    """*window* (kernel-image runtime VAs) as one physical range, or none."""
+    if window is None:
+        return ()
+    return ((window[0] - va_pa_delta, window[1] - va_pa_delta),)
+
+
+def _reconcile_modules_routes(
+    scan_va: int | None, xref_va: int | None, scan_refusal: str, xref_note: str,
+) -> tuple[int | None, str]:
+    """One answer from the scan and the code xref: agreement, either alone, or refusal."""
+    if scan_va is not None and xref_va is not None and scan_va != xref_va:
+        return None, MODULES_ROUTES_DISAGREE_WARNING.format(scan_va, xref_va)
+    found = scan_va if scan_va is not None else xref_va
+    if found is not None:
+        return found, ""
+    return None, f"{scan_refusal} Code xref: {xref_note}."
 
 
 def _build_verified_walker(
@@ -2719,6 +3675,18 @@ _IOMEM_ROOT_NAME = b"PCI mem\x00"
 #: measurements of separate distances and a shared value would only hide that.
 _IOMEM_SCAN_RADIUS = 4 * 1024 * 1024
 
+#: tunable -- top-level children that must name the candidate as parent. Two,
+#: not one: a single back-pointer could be coincidence, and every booted kernel
+#: registers several ("System RAM", "Reserved", the PCI bus windows).
+_IOMEM_MIN_CHILDREN = 2
+
+#: tunable -- bound on the sibling walk; a real top-level list holds dozens to
+#: a few hundred entries, so the bound only stops a corrupt or cyclic chain.
+_IOMEM_MAX_CHILDREN = 4096
+
+#: tunable -- longest child name read; resource names are short literals.
+_IOMEM_CHILD_NAME_MAX = 64
+
 #: The smallest all-ones ``end`` this scan will accept as a tree root.
 #:
 #: ``iomem_resource.end`` is the highest addressable physical byte: ``-1`` as
@@ -2806,14 +3774,168 @@ def _recover_hardware_anchor_table(
             provenance=anchor.provenance, symbol=symbol,
         ))
     phys = anchor.table_phys
-    candidate = arch.mask_pointer(phys + image_delta)
-    back = va_to_phys(candidate)
+    candidate, back = _image_round_trip(arch, va_to_phys, image_delta, phys)
     if back != phys:
         return DerivationSource(name, None, HARDWARE_ANCHOR_UNTRANSLATED_SILENCE.format(
             phys=phys, value=candidate,
             back="nothing" if back is None else f"{back:#x}",
         ))
     return DerivationSource(f"{name} ({anchor.provenance})", candidate)
+
+
+@dataclass(frozen=True)
+class _HardwareAnchorSupply:
+    """The carved hardware anchor, or the means to carve it only when asked.
+
+    The carve sweeps every page of the dump, so the pipeline may hand over a
+    deferred carver instead of a result; `anchor` runs it only for a caller
+    that has nothing cheaper, and only when no carve result is already held.
+    """
+
+    carved: AnchorResult | None
+    carve_on_demand: Callable[[], AnchorResult | None] | None
+
+    def anchor(self, *, allow_carve: bool) -> AnchorResult | None:
+        """The held anchor, else a fresh carve when *allow_carve* and possible."""
+        if self.carved is not None or not allow_carve or self.carve_on_demand is None:
+            return self.carved
+        return self.carve_on_demand()
+
+
+def _recover_hardware_table(
+    symbol: str,
+    arch: ArchDefinition,
+    supply: _HardwareAnchorSupply,
+    descr: DerivationSource | None,
+    *,
+    image_delta: int,
+    va_to_phys: Callable[[int], int | None],
+) -> DerivationSource:
+    """Reconcile the descriptor route with the page carve for *symbol*.
+
+    *descr* is None where the descriptor route does not apply (no IDT on this
+    architecture); the carve then answers alone, exactly as before. Otherwise
+    the carve is run on demand only when *descr* is silent, and a carve result
+    the run already holds is compared rather than ignored.
+    """
+    descr_answered = descr is not None and descr.va is not None
+    if descr is not None:
+        logger.debug("%s: %s -> %s", symbol, descr.name,
+                     "answered" if descr_answered else descr.silence)
+    carve = _recover_hardware_anchor_table(
+        symbol, supply.anchor(allow_carve=not descr_answered), arch,
+        image_delta=image_delta, va_to_phys=va_to_phys,
+    )
+    if descr is None:
+        return carve
+    return _reconcile_table_routes(descr, carve)
+
+
+def _reconcile_table_routes(
+    descr: DerivationSource, carve: DerivationSource,
+) -> DerivationSource:
+    """One source from two: agreement or a lone answer wins, conflict refuses."""
+    if descr.va is not None and carve.va is not None:
+        if descr.va != carve.va:
+            return DerivationSource(
+                f"{descr.name} and {carve.name}", None,
+                IDT_ROUTES_DISAGREE_SILENCE.format(descr=descr.va, carve=carve.va),
+            )
+        return DerivationSource(f"{descr.name}, agreeing with {carve.name}", descr.va)
+    if descr.va is not None:
+        return descr
+    if carve.va is not None:
+        return carve
+    return DerivationSource(
+        carve.name, None, f"{carve.silence}; {descr.name}: {descr.silence}",
+    )
+
+
+def _idt_descr_derivation(
+    symbol: str,
+    arch: ArchDefinition,
+    dump: MemoryDump,
+    *,
+    window: tuple[int, int] | None,
+    reader: _VaReader,
+    in_image: Callable[[int], bool],
+    image_va_for_phys: Callable[[int], int | None],
+    text_names: Mapping[str, int] | None,
+) -> DerivationSource | None:
+    """``idt_table`` through ``idt_descr``'s read-only alias, or None if inapplicable.
+
+    The alias lives in the CPU entry area (fixmap before 4.15), a region no
+    arithmetic regime maps; *reader*'s translator walks it when a verified
+    walker is attached (`VirtualTranslator.translate`).
+    """
+    if symbol != idt_table_symbol(arch):
+        return None
+    name = "the idt_descr pointer route"
+    if window is None:
+        return DerivationSource(name, None, IDT_DESCR_NO_WINDOW_SILENCE)
+    va, reason = recover_idt_table_via_descr(
+        arch=arch,
+        window=window,
+        read_window_bytes=reader.raw,
+        translate=reader.translate,
+        read_phys=_phys_reader(dump),
+        image_va_for_phys=image_va_for_phys,
+        in_image=in_image,
+        text_names=text_names,
+    )
+    if va is None:
+        return DerivationSource(name, None, reason)
+    return DerivationSource(f"{name} ({reason})", va)
+
+
+def _phys_reader(dump: MemoryDump) -> Callable[[int, int], bytes | None]:
+    """``read(pa, n)`` over *dump*, None instead of raising."""
+    def read(phys: int, length: int) -> bytes | None:
+        return read_phys_or_none(dump, phys, length)
+
+    return read
+
+
+def _image_va_for_phys(
+    arch: ArchDefinition, translator: VirtualTranslator, image_delta: int,
+) -> Callable[[int], int | None]:
+    """PA -> kernel-image VA under *image_delta*, None outside the image regime.
+
+    A candidate is accepted only when it lies in the image window and the
+    translator maps it straight back to the same physical address, the round
+    trip `_recover_hardware_anchor_table` applies to the carve.
+    """
+    def image_va(phys: int) -> int | None:
+        va, back = _image_round_trip(arch, translator.translate, image_delta, phys)
+        return va if back == phys and translator.in_image_window(va) else None
+
+    return image_va
+
+
+def _image_round_trip(
+    arch: ArchDefinition, translate: Callable[[int], int | None], image_delta: int, phys: int,
+) -> tuple[int, int | None]:
+    """``(phys`` as an image VA under *image_delta*, what *translate* maps it back to``)``."""
+    va = arch.mask_pointer(phys + image_delta)
+    return va, translate(va)
+
+
+def _idt_handler_names(
+    arch: ArchDefinition,
+    symbols: Mapping[str, int] | None,
+    reshift: Callable[[int], int],
+) -> dict[str, int] | None:
+    """Runtime VAs of the IDT handler-recipe names the symbol table holds.
+
+    Reads only names the architecture's handler recipe lists -- exception
+    entry points in ``.text``, never a completion target -- so the descriptor
+    route's name check cannot consult an oracle for the table itself.
+    """
+    geometry = idt_geometry(arch)
+    if symbols is None or geometry is None:
+        return None
+    wanted = {name for _, names in geometry.handler_recipe for name in names}
+    return {name: reshift(symbols[name]) for name in sorted(wanted) if name in symbols}
 
 
 def _iomem_field_offsets(
@@ -2828,16 +3950,9 @@ def _iomem_field_offsets(
     member a version could rename or drop, buying no separation the four
     already give.
     """
-    resolved: dict[str, int] = {}
-    missing: list[str] = []
-    for member in ("start", "end", "name", "parent"):
-        offset = btf_member_offset(btf_table, "resource", member)
-        if offset is None:
-            missing.append(member)
-        else:
-            resolved[member] = offset
-    if missing:
-        return None, IOMEM_NO_BTF_SILENCE.format("/".join(missing))
+    resolved, missing = _resource_offsets(btf_table, ("start", "end", "name", "parent"))
+    if resolved is None:
+        return None, IOMEM_NO_BTF_SILENCE.format(missing)
     return resolved, ""
 
 
@@ -2861,27 +3976,136 @@ def _recover_iomem_resource(
     `synthesize_data_symbols` reads as one line per recovery rather than
     growing a fourth inline copy of the same four lines.
 
-    The two derivations are independent in the kernel's own bookkeeping, not
+    The derivations are independent in the kernel's own bookkeeping, not
     merely in code path. The ``.data`` scan reads the object's own fields, as
     ``kernel/resource.c`` initialised them and ``setup_arch`` narrowed them;
-    the symbol table's value comes from kallsyms or the ``__ksymtab`` carve and
-    touches no ``struct resource`` at all. Both survive ``CONFIG_KALLSYMS=n`` --
+    the children-up walk (`_iomem_children_derivation`) reads none of those,
+    only the back-pointers every top-level child holds -- which is what keeps
+    the symbol recoverable when the symbol table is blind (verify mode) or
+    simply lacks the name; the symbol table's value comes from kallsyms or
+    the ``__ksymtab`` carve and touches no ``struct resource`` at all. Both
+    survive ``CONFIG_KALLSYMS=n`` --
     ``iomem_resource`` is ``EXPORT_SYMBOL``ed on all 18 ground-truth profiles,
     so the export table reaches it -- which is what makes the two-source rule
     affordable here and not for `_recover_hardware_anchor_table`.
     """
+    root_scan = _scan_for_iomem_resource(
+        dump, arch, init_task_phys,
+        image_delta=image_delta,
+        btf_table=btf_table,
+        va_to_phys=va_to_phys,
+    )
     return _corroborate("iomem_resource", [
         _only_if_image_resident(source, image_window)
         for source in (
-            _scan_for_iomem_resource(
-                dump, arch, init_task_phys,
-                image_delta=image_delta,
-                btf_table=btf_table,
-                va_to_phys=va_to_phys,
+            root_scan,
+            _iomem_children_derivation(
+                root_scan, btf_table,
+                _VaReader(dump, arch, va_to_phys, _no_phys_pointer),
             ),
             _published_derivation("iomem_resource", symbols, reshift),
         )
     ])
+
+
+def _no_phys_pointer(_phys: int) -> int | None:
+    """The physical-pointer slot of a `_VaReader` that only ever reads by VA."""
+    return None
+
+
+def _iomem_children_derivation(
+    root: DerivationSource, btf_table: BTFTypeTable, reader: _VaReader,
+) -> DerivationSource:
+    """Confirm the root scan's candidate from below: its children name it.
+
+    Independent of the scan in evidence, not in hypothesis. The scan reads the
+    candidate's own ``start``/``end``/``name``/``parent``; this reads only its
+    ``child`` pointer and then, along the bounded sibling chain, each top-level
+    child's ``parent`` and ``name``. Every child must name the candidate as its
+    parent and carry a printable name ("System RAM", "Reserved", ...), and at
+    least `_IOMEM_MIN_CHILDREN` must exist. It can confirm the scan's address
+    or stay silent; it can never offer a different one.
+    """
+    name = "the walk down the root candidate's children"
+    if root.va is None:
+        return DerivationSource(name, None, IOMEM_CHILDREN_NO_CANDIDATE_SILENCE)
+    offsets, missing = _resource_tree_offsets(btf_table)
+    if offsets is None:
+        return DerivationSource(name, None, IOMEM_CHILDREN_NO_BTF_SILENCE.format(missing))
+    count, broken = _count_named_children(root.va, offsets, reader)
+    if broken:
+        return DerivationSource(name, None, broken)
+    if count < _IOMEM_MIN_CHILDREN:
+        return DerivationSource(name, None, IOMEM_CHILDREN_TOO_FEW_SILENCE.format(
+            root=root.va, count=count, needed=_IOMEM_MIN_CHILDREN,
+        ))
+    return DerivationSource(f"{name} ({count} children name it as parent)", root.va)
+
+
+def _resource_tree_offsets(btf_table: BTFTypeTable) -> tuple[dict[str, int] | None, str]:
+    """``struct resource``'s tree members the children walk reads, or what is missing."""
+    return _resource_offsets(btf_table, ("name", "parent", "sibling", "child"))
+
+
+def _resource_offsets(
+    btf_table: BTFTypeTable, members: Sequence[str],
+) -> tuple[dict[str, int] | None, str]:
+    """``struct resource``'s *members* by offset, or None and the missing ones.
+
+    The missing members come back ``/``-joined in *members* order, bare: each
+    caller words its own silence around them.
+    """
+    resolved = {m: btf_member_offset(btf_table, "resource", m) for m in members}
+    missing = [m for m, offset in resolved.items() if offset is None]
+    if missing:
+        return None, "/".join(missing)
+    return {m: offset for m, offset in resolved.items() if offset is not None}, ""
+
+
+def _count_named_children(
+    root_va: int, offsets: Mapping[str, int], reader: _VaReader,
+) -> tuple[int, str]:
+    """Walk *root_va*'s top-level children; ``(count, "")`` or ``(n, why_it_broke)``."""
+    holder = root_va
+    node = reader.ptr(root_va + offsets["child"])
+    seen: set[int] = set()
+    while node and len(seen) < _IOMEM_MAX_CHILDREN:
+        why = _child_defect(node, root_va, offsets, reader, seen)
+        if why:
+            return len(seen), IOMEM_CHILDREN_BROKEN_SILENCE.format(
+                root=root_va, node=node, why=why,
+            )
+        seen.add(node)
+        holder, node = node, reader.ptr(node + offsets["sibling"])
+    if node is None:
+        return len(seen), IOMEM_CHILDREN_BROKEN_SILENCE.format(
+            root=root_va, node=holder,
+            why="its child or sibling pointer is unreadable",
+        )
+    return len(seen), ""
+
+
+def _child_defect(
+    node: int,
+    root_va: int,
+    offsets: Mapping[str, int],
+    reader: _VaReader,
+    seen: set[int],
+) -> str:
+    """Why *node* is not a genuine top-level child of *root_va*, or ``""``."""
+    if node in seen:
+        return "the sibling chain loops"
+    parent = reader.ptr(node + offsets["parent"])
+    if parent != root_va:
+        shown = "unreadable" if parent is None else f"{parent:#x}"
+        return f"its parent is {shown}, not the candidate"
+    name_va = reader.ptr(node + offsets["name"])
+    label = None if not name_va else read_c_string(
+        reader.raw, name_va, _IOMEM_CHILD_NAME_MAX, is_printable_text,
+    )
+    if label is None:
+        return "its name is not a printable string"
+    return ""
 
 
 def _scan_for_iomem_resource(
@@ -3586,6 +4810,10 @@ def _scan_for_modules_list(
     va_pa_delta: int,
     in_image: Callable[[int], bool],
     refusal_sink: list[str] | None = None,
+    extra_ranges: Sequence[tuple[int, int]] = (),
+    list_prev_off: int | None = None,
+    has_regime: Callable[[int], bool] | None = None,
+    validated_sink: list[int] | None = None,
 ) -> int | None:
     """Find the ``modules`` list_head by scanning .data near init_task.
 
@@ -3620,122 +4848,292 @@ def _scan_for_modules_list(
     *in_image* is forwarded to :func:`_walk_module_ring`, which uses it
     to reject a ring whose members are kernel-image resident.
 
+    *list_prev_off* is ``offsetof(struct list_head, prev)`` from BTF, or the
+    pointer size when the caller has none.
+
+    *has_regime*, when given, prefilters first entries to VAs some mapping
+    regime claims (`VirtualTranslator.regime`). A ``struct module`` lives in
+    vmalloc or the linear map, never outside every window (vmemmap, the
+    fixmap), so this only spares the walks such a candidate would cost.
+
+    *extra_ranges* are physical ``[start, end)`` spans scanned in addition to
+    ±4 MiB around init_task -- in practice the shared data window. On
+    alma-8/alma-9/rocky-9 ``modules`` sits +4.12..+4.17 MiB above init_task,
+    just past the old fixed radius, which is why the radius alone missed it.
+
+    The scan runs in two stages, and the second only when the first is empty.
+    The legacy ±4 MiB radius is scanned first; *extra_ranges* (less the part
+    the radius already covered) are read only when no ring validated there.
+    Reading the 32 MiB window unconditionally multiplied the walked candidates
+    roughly 4x (86k to 379k slots on debian-12 arm64) to answer a question the
+    radius had already settled on every dump it covers. The cost of that
+    choice is stated here rather than hidden: window-wide ambiguity detection
+    runs only when the legacy radius is empty, so a second validating ring
+    lying in the window beyond a radius that validated exactly one is never
+    seen.
+
     Every candidate that passes the cheap structural filters is walked,
-    and the symbol is published only when exactly one ring validates.
-    Multiplicity is a finding, not a tie to be broken: the kernel has one
-    ``modules`` ring, so a second validating ring means the scan cannot
-    tell which head is real, and the reason is appended to *refusal_sink*
-    as :data:`MODULES_AMBIGUOUS_WARNING`.  A scan that validates nothing
-    appends nothing, leaving the caller's own choice of cause intact.
+    and the symbol is published only when exactly one ring validates within
+    the stage that answered. Multiplicity is a finding, not a tie to be
+    broken: the kernel has one ``modules`` ring, so a second validating ring
+    means the scan cannot tell which head is real, and the reason is
+    appended to *refusal_sink* as :data:`MODULES_AMBIGUOUS_WARNING`.  A scan
+    that validates nothing appends nothing, leaving the caller's own choice
+    of cause intact.
+
+    *validated_sink*, when given, receives every head that validated in the
+    answering stage -- the rivals behind an ambiguity, so a caller holding
+    independent evidence can check it against exactly this set.
 
     Returns the runtime VA of the sentinel, or None.
     """
-    import struct as _struct
-
-    SCAN_RADIUS = 4 * 1024 * 1024
-    ptr_size = arch.pointer_size
-    ptr_fmt = arch.pointer_format
-    # From the architecture, because ``static LIST_HEAD(modules)`` is
-    # pointer-aligned and nothing more. Measured on
-    # ``debian-12_6.1.0-50-686-pae``: ``modules`` links at ``0xc1ce38c4``,
-    # which is ``4 mod 8``, so a fixed stride of 8 never examines its slot and
-    # the symbol is withheld from an i386 profile that could carry it.
-    STEP = ptr_size
-
-    scan_start = max(0, init_task_phys - SCAN_RADIUS)
-    scan_size = 2 * SCAN_RADIUS
-    lh_size = 2 * ptr_size  # next + prev
-
-    try:
-        window = dump.read(scan_start, scan_size + lh_size)
-    except Exception:
-        return None
-    if len(window) < lh_size:
-        return None
+    probe = _ModuleRingProbe(
+        dump, arch, _page_memo_translator(va_to_phys, arch.page_size),
+        mod_list_off=mod_list_off, mod_name_off=mod_name_off, in_image=in_image,
+        prev_off=_list_prev_off(arch, list_prev_off),
+    )
+    # `ring_length` rejects an image-resident first entry before anything else;
+    # asked here once per distinct value instead of once per candidate.
+    def first_entry_ok(word: int) -> bool:
+        return not in_image(word) and (has_regime is None or has_regime(word))
 
     validating: list[int] = []
+    for ranges in _modules_scan_stages(init_task_phys, extra_ranges, arch.pointer_size):
+        validating = _validating_module_heads(
+            dump, arch, probe, ranges, va_pa_delta=va_pa_delta, next_ok=first_entry_ok,
+        )
+        if validating:
+            break
+    if validated_sink is not None:
+        validated_sink.extend(validating)
+    return _single_validating_ring(validating, refusal_sink)
 
-    for off in range(0, len(window) - lh_size, STEP):
-        next_val = _struct.unpack_from(ptr_fmt, window, off)[0]
-        prev_val = _struct.unpack_from(
-            ptr_fmt, window, off + ptr_size,
-        )[0]
-        if next_val == 0 or prev_val == 0:
-            continue
-        next_m = arch.mask_pointer(next_val)
-        prev_m = arch.mask_pointer(prev_val)
-        if not arch.is_kernel_va(next_m) or not arch.is_kernel_va(prev_m):
-            continue
 
-        candidate_phys = scan_start + off
+def _validating_module_heads(
+    dump: MemoryDump, arch: ArchDefinition, probe: _ModuleRingProbe,
+    ranges: Sequence[tuple[int, int]], *, va_pa_delta: int,
+    next_ok: Callable[[int], bool],
+) -> list[int]:
+    """Runtime VAs of every slot in *ranges* heading a ring *probe* accepts."""
+    validating: list[int] = []
+    for candidate_phys, next_m, prev_m in _list_head_slots(dump, arch, ranges, next_ok=next_ok):
         # Sentinel is in .data (kernel image), so use the image delta.
         candidate_va = candidate_phys + va_pa_delta
-
         if next_m == candidate_va and prev_m == candidate_va:
-            continue  # empty list -- no modules loaded
-
-        # Module structs may be in a different VA region (linear map
-        # on ARM64), so use the region-aware va_to_phys converter.
-        mod_list_phys = va_to_phys(next_m)
-        if mod_list_phys is None or mod_list_phys < 0:
-            continue
-
-        # Doubly-linked invariant: module.list.prev must point back
-        # to the sentinel VA for this to be a valid list_head pair.
-        try:
-            prev_of_next = _struct.unpack(
-                ptr_fmt,
-                dump.read(mod_list_phys + ptr_size, ptr_size),
-            )[0]
-        except Exception:
-            continue
-        if arch.mask_pointer(prev_of_next) != candidate_va:
-            continue
-
-        name = _read_module_name(
-            dump, mod_list_phys, mod_list_off, mod_name_off,
-            _module_name_len(ptr_size),
-        )
-        if name is None or not _is_plausible_module_name(name):
-            continue
-
-        # Everything above validates that this is *a* consistent
-        # doubly-linked ring, which any static list_head also is.  Walk
-        # the whole ring and require every entry to read as a module
-        # before believing it is *the* module list.
-        ring_len = _walk_module_ring(
-            dump, arch, candidate_va, next_m,
-            ptr_fmt=ptr_fmt,
-            ptr_size=ptr_size,
-            va_to_phys=va_to_phys,
-            mod_list_off=mod_list_off,
-            mod_name_off=mod_name_off,
-            in_image=in_image,
-        )
+            continue  # empty list -- indistinguishable from any other here
+        ring_len = probe.ring_length(candidate_va, next_m)
         if ring_len is None:
             continue
-
         validating.append(candidate_va)
         logger.debug(
-            "modules candidate at phys %#x (VA %#x, "
-            "first module=%s, modules on ring=%d)",
-            candidate_phys, candidate_va,
-            name.decode("ascii", errors="replace"), ring_len,
+            "modules candidate at phys %#x (VA %#x, modules on ring=%d)",
+            candidate_phys, candidate_va, ring_len,
         )
+    return validating
 
+
+def _page_memo_translator(
+    va_to_phys: Callable[[int], int | None], page_size: int,
+) -> Callable[[int], int | None]:
+    """*va_to_phys*, memoised per page for the lifetime of one scan.
+
+    Keyed on ``va >> page_shift``; the value is the page's physical base, or
+    None for a page that did not translate. Every regime ``translate`` answers
+    maps whole pages, so the first VA asked on a page settles every other VA
+    on it, and the ring probe stops re-walking page tables per candidate slot
+    -- the walks were most of the window scan's cost. Built per invocation,
+    never shared: a memo outliving the scan would outlive the translator's
+    own state.
+    """
+    page_shift = page_size.bit_length() - 1
+    offset_mask = page_size - 1
+    page_bases: dict[int, int | None] = {}
+
+    def translate(va: int) -> int | None:
+        page = va >> page_shift
+        if page not in page_bases:
+            phys = va_to_phys(va)
+            page_bases[page] = None if phys is None else phys - (va & offset_mask)
+        base = page_bases[page]
+        return None if base is None else base + (va & offset_mask)
+
+    return translate
+
+
+def _single_validating_ring(
+    validating: list[int], refusal_sink: list[str] | None,
+) -> int | None:
+    """The one validating head, or None (reporting ambiguity to *refusal_sink*)."""
     if len(validating) > 1:
         if refusal_sink is not None:
-            refusal_sink.append(
-                MODULES_AMBIGUOUS_WARNING.format(len(validating)),
-            )
+            refusal_sink.append(MODULES_AMBIGUOUS_WARNING.format(len(validating)))
         return None
     if not validating:
         return None
-
-    sentinel_va = validating[0]
     logger.info(
         "Found modules list_head via .data scan: VA=%#x "
         "(the only candidate whose whole ring reads as modules)",
-        sentinel_va,
+        validating[0],
     )
-    return sentinel_va
+    return validating[0]
+
+
+#: Bytes the ``modules`` prefilter unpacks per read. Chunked so a range that
+#: crosses an unreadable stretch loses one chunk rather than the whole range.
+_MODULES_SCAN_CHUNK = 1 << 20
+
+#: The radius the scan has always covered around init_task. The data window is
+#: added to it, never substituted for it, so no dump that hit inside this
+#: radius before can lose ``modules`` to a window that misses it.
+_MODULES_LEGACY_RADIUS = 4 * 1024 * 1024
+
+
+def _modules_scan_ranges(
+    init_task_phys: int, extra_ranges: Sequence[tuple[int, int]], pointer_size: int,
+) -> list[tuple[int, int]]:
+    """Merged, pointer-aligned physical ``[start, end)`` ranges the scan reads."""
+    legacy = (init_task_phys - _MODULES_LEGACY_RADIUS,
+              init_task_phys + _MODULES_LEGACY_RADIUS)
+    return merge_spans([
+        (max(0, start - start % pointer_size), end)
+        for start, end in (legacy, *extra_ranges) if end > start
+    ])
+
+
+def _modules_scan_stages(
+    init_task_phys: int, extra_ranges: Sequence[tuple[int, int]], pointer_size: int,
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """The legacy radius, then whatever *extra_ranges* add beyond it."""
+    legacy = _modules_scan_ranges(init_task_phys, (), pointer_size)
+    widened = _modules_scan_ranges(init_task_phys, extra_ranges, pointer_size)
+    return legacy, _spans_outside(widened, legacy)
+
+
+def _spans_outside(
+    spans: Sequence[tuple[int, int]], excluded: Sequence[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """The parts of *spans* (``[start, end)``) that no span in *excluded* covers."""
+    remaining = list(spans)
+    for cut_start, cut_end in excluded:
+        remaining = [
+            piece
+            for start, end in remaining
+            for piece in ((start, min(end, cut_start)), (max(start, cut_end), end))
+            if piece[1] > piece[0]
+        ]
+    return remaining
+
+
+def _list_head_slots(
+    dump: MemoryDump, arch: ArchDefinition, ranges: Sequence[tuple[int, int]],
+    *, next_ok: Callable[[int], bool] | None = None,
+) -> Iterator[tuple[int, int, int]]:
+    """``(phys, next, prev)`` for every pointer-aligned slot holding two kernel VAs.
+
+    The per-slot test runs in C (`set` membership mapped over the unpacked
+    words), so widening the window to the data span costs unpack time rather
+    than a Python iteration per slot. *next_ok* further filters ``next``, once
+    per distinct value.
+    """
+    for range_start, range_end in ranges:
+        for chunk_start in range(range_start, range_end, _MODULES_SCAN_CHUNK):
+            span = min(_MODULES_SCAN_CHUNK, range_end - chunk_start)
+            words = _read_words(dump, arch, chunk_start, span)
+            for index in _kernel_pointer_pairs(words, arch, next_ok=next_ok):
+                yield (chunk_start + index * arch.pointer_size,
+                       arch.mask_pointer(words[index]),
+                       arch.mask_pointer(words[index + 1]))
+
+
+def _read_words(
+    dump: MemoryDump, arch: ArchDefinition, start: int, span: int,
+) -> tuple[int, ...]:
+    """Pointer words at ``[start, start + span)`` plus one past it, if readable."""
+    size = arch.pointer_size
+    for length in (span + size, span):
+        raw = read_phys_or_none(dump, start, length)
+        if raw is None:
+            continue
+        count = len(raw) // size
+        return struct.unpack_from(arch.struct_format(f"{count}{arch.pointer_format[-1]}"), raw)
+    return ()
+
+
+def _kernel_pointer_pairs(
+    words: Sequence[int], arch: ArchDefinition,
+    *, next_ok: Callable[[int], bool] | None = None,
+) -> list[int]:
+    """Indices ``i`` where ``words[i]`` and ``words[i + 1]`` are both kernel VAs.
+
+    *next_ok*, when given, must also accept ``words[i]``; it is asked once per
+    distinct value, so it costs set-building time rather than a call per slot.
+    """
+    kernel_values = {
+        word for word in set(words) if word and arch.is_kernel_va(word)
+    }
+    next_values = (kernel_values if next_ok is None
+                   else {word for word in kernel_values if next_ok(word)})
+    next_flags = map(next_values.__contains__, words)
+    prev_flags = map(kernel_values.__contains__, words[1:])
+    return list(compress(range(len(words) - 1), map(and_, next_flags, prev_flags)))
+
+
+@dataclass(frozen=True)
+class _ModuleRingProbe:
+    """Judges whether a ``list_head`` heads the loaded-module ring.
+
+    Shared by the scan and the code-xref route so both apply the same proof:
+    ``next->prev`` points back, the first name reads as a module, and then
+    :func:`_walk_module_ring` reads the whole ring.
+    """
+
+    dump: MemoryDump
+    arch: ArchDefinition
+    va_to_phys: Callable[[int], int | None]
+    mod_list_off: int
+    mod_name_off: int
+    in_image: Callable[[int], bool]
+    #: ``offsetof(struct list_head, prev)``, from BTF where the caller has it.
+    prev_off: int
+
+    def ring_length(self, head_va: int, first_va: int) -> int | None:
+        """Modules on the ring from *head_va* via *first_va*, or None if not one.
+
+        An image-resident first entry is rejected before any translation: the
+        walk would reject it anyway (no `struct module` lives in the image),
+        and on a 32 MiB window it spares a page-table walk for every static
+        ``list_head`` in ``.data``.
+        """
+        if self.in_image(first_va):
+            return None
+        first_phys = self.va_to_phys(first_va)
+        if first_phys is None or first_phys < 0:
+            return None
+        if self._read_ptr(first_phys + self.prev_off) != head_va:
+            return None
+        name = _read_module_name(
+            self.dump, first_phys, self.mod_list_off, self.mod_name_off,
+            _module_name_len(self.arch.pointer_size),
+        )
+        if name is None or not _is_plausible_module_name(name):
+            return None
+        return _walk_module_ring(
+            self.dump, self.arch, head_va, first_va,
+            ptr_fmt=self.arch.pointer_format, ptr_size=self.arch.pointer_size,
+            va_to_phys=self.va_to_phys, mod_list_off=self.mod_list_off,
+            mod_name_off=self.mod_name_off, in_image=self.in_image,
+        )
+
+    def accepts_head(self, head_va: int) -> bool:
+        """Whether the ring headed at *head_va* reads as loaded modules."""
+        first = self.read_ptr_at_va(head_va)
+        return first is not None and self.ring_length(head_va, first) is not None
+
+    def read_ptr_at_va(self, va: int) -> int | None:
+        """The pointer stored at *va* (`decode_pointer`: 0 for NULL), or None."""
+        phys = self.va_to_phys(va)
+        return None if phys is None or phys < 0 else self._read_ptr(phys)
+
+    def _read_ptr(self, phys: int) -> int | None:
+        return decode_pointer(read_phys_or_none(self.dump, phys, self.arch.pointer_size),
+                              self.arch)

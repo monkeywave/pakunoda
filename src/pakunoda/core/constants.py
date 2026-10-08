@@ -323,6 +323,22 @@ SYMBOL_RELEASE_RANGES: Mapping[str, tuple[Release | None, Release | None]] = (
     })
 )
 
+# --- The core timekeeper (``linux.boottime``'s anchor) ---------------------
+#: ``kernel/time/timekeeping.c``'s core timekeeper, up to 6.16.
+TK_CORE_SYMBOL = "tk_core"
+#: From 6.17 the array whose ``TIMEKEEPER_CORE`` element ``tk_core`` names.
+TIMEKEEPER_DATA_SYMBOL = "timekeeper_data"
+#: The 6.13+ named container; before that the container is anonymous.
+TK_DATA_STRUCT = "tk_data"
+#: The 6.17+ enum indexing ``timekeeper_data``, and its core constant.
+TIMEKEEPER_IDS_ENUM = "timekeeper_ids"
+TIMEKEEPER_CORE_CONSTANT = "TIMEKEEPER_CORE"
+#: Either name answers the timekeeper question; see `SYMBOL_ALTERNATIVE_GROUPS`.
+TIMEKEEPING_ALTERNATIVE_GROUP: tuple[frozenset[str], ...] = (
+    frozenset({TK_CORE_SYMBOL}), frozenset({TIMEKEEPER_DATA_SYMBOL}),
+)
+
+
 #: Names that answer the same question on different kernel versions or
 #: architectures, grouped into whole alternative *answers* rather than a flat
 #: bag of interchangeable names. Each group is a tuple of answers, and each
@@ -389,10 +405,19 @@ SYMBOL_RELEASE_RANGES: Mapping[str, tuple[Release | None, Release | None]] = (
 #: dump -- the always-fires trap this file argues against above. With the
 #: group, an unparseable release costs at most one reported name, and only
 #: when neither spelling was recovered.
+#:
+#: The timekeeper group added fourth is not a Volatility requirement at all --
+#: neither name is in `VOL3_REQUIRED_SYMBOLS`, so `unsatisfied_required_symbols`
+#: never consults it. It is registered here so the one definition of "answered"
+#: also decides whether the timekeeping recovery runs
+#: (`data_symbols.timekeeping_group_missing`): up to 6.16 the object is
+#: ``tk_core``, and from 6.17 ``tk_core`` is a ``#define`` for
+#: ``timekeeper_data[TIMEKEEPER_CORE]``, so either name answers.
 SYMBOL_ALTERNATIVE_GROUPS: tuple[tuple[frozenset[str], ...], ...] = (
     (frozenset({"init_top_pgt"}), frozenset({"init_level4_pgt"})),
     (frozenset({"prb"}), frozenset({"log_first_idx", "log_next_idx", "clear_idx"})),
     (frozenset({"vmap_area_list"}), frozenset({"vmap_nodes", "nr_vmap_nodes"})),
+    TIMEKEEPING_ALTERNATIVE_GROUP,
 )
 
 

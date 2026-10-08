@@ -12,10 +12,18 @@ Usage::
         --dumps-file experiments/nonregression_dumps.txt --repeats 3 \\
         --work-dir W [--vol3] [--only SUBSTR ...]
     nonregression_guard.py run --label candidate --pythonpath REPO/src ...
+    nonregression_guard.py run-pair --baseline-pythonpath BASE \\
+        --candidate-pythonpath REPO/src --dumps-file ... --work-dir W ...
     nonregression_guard.py compare --work-dir W [--require-all]
 
-``run`` writes ``W/<label>/<dump_stem>/{isf.json, run.json}``.  ``compare``
-diffs the two labels and exits 1 when any per-class criterion fails.
+``run`` writes ``W/<label>/<dump_stem>/{isf.json, run.json}``.  ``run-pair``
+writes the same layout for both labels, interleaving them per repeat (baseline
+r0, candidate r0, baseline r1, ...) so machine drift lands on both sides; its
+run.json files carry ``"interleaved": true``.  ``compare`` refuses (exit 2, no
+verdict) when a run.json sits under the wrong label or a baseline/candidate
+pair shares one PYTHONPATH; otherwise it diffs the two labels, prints a
+report-only per-stage timing diff, and exits 1 when any per-class criterion
+fails.
 
 Donor cache.  ``pakunoda`` reads its donor cache from ``PAKUNODA_CACHE_DIR``
 (resolved once at import).  An *empty* cache would silently switch the donor
@@ -36,6 +44,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -46,6 +55,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from _shared import ARM64_VOL3_PATH, X86_64_VOL3_PATH, vol3_location_args
+from _shared import dump_container as dump_container  # re-exported: moved to _shared
 
 EXPECTATION_CLASSES = ("identical", "additions_only", "declines")
 TYPE_SECTIONS = ("user_types", "base_types", "enums")
@@ -85,13 +97,9 @@ EXTRACT_TIMEOUT_S = 3600
 VOL3_TIMEOUT_S = 3600
 STDERR_TAIL_LINES = 30
 
-VOL3_ROOT = Path(
-    "/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/"
-    "keylifespan/ipsec/volatility_versions"
-)
 VOL3_BY_ARCH = {
-    "x86_64": VOL3_ROOT / "volatility3" / "vol.py",
-    "arm64": VOL3_ROOT / "volatility3-arm64" / "vol.py",
+    "x86_64": X86_64_VOL3_PATH,
+    "arm64": ARM64_VOL3_PATH,
 }
 
 
@@ -417,30 +425,68 @@ def warm_page_cache(path: Path) -> float:
     return round(time.perf_counter() - started, 3)
 
 
-def run_dump(entry: DumpEntry, args: argparse.Namespace, pak: dict[str, str]) -> dict[str, Any]:
-    out_dir = args.work_dir / args.label / entry.stem
+def label_dir(entry: DumpEntry, args: argparse.Namespace) -> Path:
+    """``<work-dir>/<label>/<dump stem>``; pure, creates nothing."""
+    out_dir: Path = args.work_dir / args.label / entry.stem
+    return out_dir
+
+
+def label_out_dir(entry: DumpEntry, args: argparse.Namespace) -> Path:
+    """``<work-dir>/<label>/<dump stem>``, created on demand."""
+    out_dir = label_dir(entry, args)
     out_dir.mkdir(parents=True, exist_ok=True)
+    return out_dir
+
+
+@dataclass
+class RepeatSeries:
+    """The repeats one label has run on one dump so far."""
+
+    repeats: list[dict[str, Any]] = field(default_factory=list)
+    digests: list[str | None] = field(default_factory=list)
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+def execute_repeat(
+    entry: DumpEntry, args: argparse.Namespace, index: int, series: RepeatSeries
+) -> None:
+    """Run repeat *index* under ``args.label``; repeat 0's ISF becomes ``isf.json``."""
+    out_dir = label_out_dir(entry, args)
+    record, rep_payload, isf_out = one_repeat(entry, out_dir, index, args)
+    series.repeats.append(record)
+    series.digests.append(canonical_isf_digest(isf_out))
+    if index == 0:
+        series.payload = rep_payload
+        final = out_dir / "isf.json"
+        final.unlink(missing_ok=True)
+        if isf_out.is_file():
+            isf_out.replace(final)
+    else:
+        isf_out.unlink(missing_ok=True)
+    print(f"  [{entry.stem}] {args.label} r{index}: exit {record['exit_code']} "
+          f"{record['wall_seconds']:.2f}s", flush=True)
+
+
+def run_dump(entry: DumpEntry, args: argparse.Namespace, pak: dict[str, str]) -> dict[str, Any]:
     warm_seconds = warm_page_cache(entry.path) if args.warm_page_cache else None
-    repeats, digests = [], []
-    payload: dict[str, Any] = {}
+    series = RepeatSeries()
     for index in range(args.repeats):
-        record, rep_payload, isf_out = one_repeat(entry, out_dir, index, args)
-        repeats.append(record)
-        digests.append(canonical_isf_digest(isf_out))
-        if index == 0:
-            payload = rep_payload
-            final = out_dir / "isf.json"
-            final.unlink(missing_ok=True)
-            if isf_out.is_file():
-                isf_out.replace(final)
-        else:
-            isf_out.unlink(missing_ok=True)
-        print(f"  [{entry.stem}] r{index}: exit {record['exit_code']} "
-              f"{record['wall_seconds']:.2f}s", flush=True)
+        execute_repeat(entry, args, index, series)
+    return assemble_run_record(entry, args, pak, warm_seconds, series)
+
+
+def assemble_run_record(
+    entry: DumpEntry, args: argparse.Namespace, pak: dict[str, str],
+    warm_seconds: float | None, series: RepeatSeries,
+) -> dict[str, Any]:
+    """The ``run.json`` body for one label on one dump."""
+    repeats, digests, payload = series.repeats, series.digests, series.payload
+    out_dir = label_dir(entry, args)
     return {
         "label": args.label, "pythonpath": args.pythonpath, "pakunoda": pak,
         "dump": str(entry.path), "expectation": entry.expectation,
         "online": args.online, "page_cache_warmup_seconds": warm_seconds,
+        "interleaved": bool(args.interleaved),
         "repeats": repeats,
         "exit_code": repeats[0]["exit_code"],
         "exit_codes": [r["exit_code"] for r in repeats],
@@ -464,16 +510,6 @@ def isf_symbol_count(path: Path) -> int | None:
 # ---------------------------------------------------------------------------
 
 
-def dump_container(path: Path) -> str:
-    with path.open("rb") as fh:
-        magic = fh.read(4)
-    if magic == b"EMiL":
-        return "lime"
-    if magic == b"\x7fELF":
-        return "elf"
-    return "raw"
-
-
 def vol3_arch(record: Mapping[str, Any], dump: Path) -> str:
     arch = str((record.get("payload") or {}).get("architecture") or "").lower()
     if arch in ("arm64", "aarch64") or any(t in dump.name for t in ("arm64", "aarch64")):
@@ -482,8 +518,7 @@ def vol3_arch(record: Mapping[str, Any], dump: Path) -> str:
 
 
 def vol3_command(vol_py: Path, symbols: Path, cache: Path, dump: Path) -> list[str]:
-    location = (["-f", str(dump)] if dump_container(dump) != "raw"
-                else ["--single-location", f"file://{dump}"])
+    location = vol3_location_args(dump)
     return [sys.executable, str(vol_py), "-q", "-r", "json", "--offline",
             "--cache-path", str(cache), "-s", str(symbols), *location,
             "linux.pslist.PsList"]
@@ -553,7 +588,7 @@ def compare_results(
         v.failures.append(f"exit code changed {b_exit} -> {c_exit}")
     if not timing_passes(b_med, c_med):
         v.failures.append(f"timing regression: median {b_med:.2f}s -> {c_med:.2f}s")
-    _compare_payload_metadata(v, base_run, cand_run)
+    _compare_payload_metadata(v, base_run, cand_run, (base_isf, cand_isf))
     _compare_vol3(v, base_run, cand_run)
     if base_isf is None or cand_isf is None:
         if (base_isf is None) != (cand_isf is None):
@@ -592,29 +627,51 @@ def list_delta(base: Any, cand: Any) -> tuple[list[Any], list[Any]]:
 
 
 def payload_failures(
-    base: Mapping[str, Any], cand: Mapping[str, Any], expectation: str
+    base: Mapping[str, Any], cand: Mapping[str, Any], expectation: str,
+    base_isf: Mapping[str, Any] | None = None, cand_isf: Mapping[str, Any] | None = None,
 ) -> tuple[list[str], list[str]]:
     """(failures, notes) for the run's ``--json`` payload outside the allowlist.
 
     On ``additions_only`` the consequences of an addition are expected, so they
     are listed rather than failed: a larger ``symbol_count`` and changed
-    ``warnings``.  A smaller count or a *new* error still fails.
+    ``warnings``.  A smaller count or a *new* error still fails.  On every
+    class, two removals are tolerated when the emitted ISFs prove them
+    harmless (see `_anchor_removal_tolerated` and `_withheld_removal_tolerated`).
     """
     diff = diff_metadata(base, cand)
     flat_b, flat_c = flatten(base), flatten(cand)
+    isfs = (base_isf, cand_isf)
     fails, notes = [], []
     for path in diff.added + diff.removed + diff.changed:
         new, gone = list_delta(flat_b.get(path, []), flat_c.get(path, []))
         notes += [f"run-payload {path}: + {str(x)[:240]}" for x in new]
         notes += [f"run-payload {path}: - {str(x)[:240]}" for x in gone]
-        if not _payload_change_tolerated(path, flat_b, flat_c, expectation):
+        if not _payload_change_tolerated(path, flat_b, flat_c, expectation, isfs):
             fails.append(f"run-payload metadata diff outside allowlist: {path}")
     return fails, notes
 
 
+IsfPair = tuple[Mapping[str, Any] | None, Mapping[str, Any] | None]
+
+#: Run-payload prefix of the carved hardware anchor (pipeline HARDWARE_ANCHOR_KEY).
+HARDWARE_ANCHOR_PREFIX = "metadata.hardware_anchor."
+#: Run-payload path of the adopted KASLR slide (core.deshift KASLR_SHIFT_KEY).
+KASLR_SHIFT_PATH = "metadata.kaslr_shift"
+#: The ISF symbol the hardware anchor is carved from.
+HARDWARE_ANCHOR_SYMBOL = "idt_table"
+#: Opening of every "'<symbol>' was withheld, not merely absent" warning
+#: (data_symbols STATIC_GLOBAL_WITHHELD_WARNING, CORROBORATION_*_WARNING, ...).
+WITHHELD_WARNING_RE = re.compile(r"^'([^']+)' was withheld, not merely absent")
+
+
 def _payload_change_tolerated(
-    path: str, flat_b: Mapping[str, Any], flat_c: Mapping[str, Any], expectation: str
+    path: str, flat_b: Mapping[str, Any], flat_c: Mapping[str, Any], expectation: str,
+    isfs: IsfPair = (None, None),
 ) -> bool:
+    if _anchor_removal_tolerated(path, flat_b, flat_c, isfs):
+        return True
+    if path == "warnings" and _withheld_removal_tolerated(flat_b, flat_c, isfs):
+        return True
     if expectation != "additions_only":
         return False
     if path in ("symbol_count", "type_count"):
@@ -624,12 +681,68 @@ def _payload_change_tolerated(
     return path == "warnings" or path not in flat_b
 
 
+def isf_symbol_address(isf: Mapping[str, Any] | None, name: str) -> Any:
+    """The emitted address of *name* in *isf*, or `_MISSING` when absent."""
+    entry = ((isf or {}).get("symbols") or {}).get(name)
+    return entry.get("address", _MISSING) if isinstance(entry, Mapping) else _MISSING
+
+
+def _anchor_removal_tolerated(
+    path: str, flat_b: Mapping[str, Any], flat_c: Mapping[str, Any], isfs: IsfPair
+) -> bool:
+    """A hardware anchor dropped wholesale while idt_table and the slide held.
+
+    Only a *removal* qualifies: every anchor key is gone from the candidate,
+    both ISFs emit ``idt_table`` at the same address, and the payload's
+    ``kaslr_shift`` is unchanged (absent on both sides counts as unchanged).
+    """
+    if not path.startswith(HARDWARE_ANCHOR_PREFIX) or path not in flat_b:
+        return False
+    if any(p.startswith(HARDWARE_ANCHOR_PREFIX) for p in flat_c):
+        return False
+    if flat_b.get(KASLR_SHIFT_PATH, _MISSING) != flat_c.get(KASLR_SHIFT_PATH, _MISSING):
+        return False
+    base_addr = isf_symbol_address(isfs[0], HARDWARE_ANCHOR_SYMBOL)
+    return base_addr is not _MISSING and base_addr == isf_symbol_address(
+        isfs[1], HARDWARE_ANCHOR_SYMBOL)
+
+
+def withheld_symbol(warning: Any) -> str | None:
+    """The symbol a "'X' was withheld, not merely absent" warning names."""
+    match = WITHHELD_WARNING_RE.match(warning) if isinstance(warning, str) else None
+    return match.group(1) if match else None
+
+
+def _withheld_removal_tolerated(
+    flat_b: Mapping[str, Any], flat_c: Mapping[str, Any], isfs: IsfPair
+) -> bool:
+    """Only withheld warnings left, each for a symbol the candidate now emits.
+
+    No warning may be added (that stays with the class rules), and each
+    removed one must name a symbol present in the candidate ISF -- at the
+    baseline ISF's address when the baseline emitted it too.
+    """
+    new, gone = list_delta(flat_b.get("warnings", []), flat_c.get("warnings", []))
+    if new or not gone:
+        return False
+    return all(_withheld_symbol_resolved(withheld_symbol(w), isfs) for w in gone)
+
+
+def _withheld_symbol_resolved(name: str | None, isfs: IsfPair) -> bool:
+    if name is None:
+        return False
+    cand_addr = isf_symbol_address(isfs[1], name)
+    base_addr = isf_symbol_address(isfs[0], name)
+    return cand_addr is not _MISSING and base_addr in (_MISSING, cand_addr)
+
+
 def _compare_payload_metadata(
-    v: DumpVerdict, base_run: Mapping[str, Any], cand_run: Mapping[str, Any]
+    v: DumpVerdict, base_run: Mapping[str, Any], cand_run: Mapping[str, Any],
+    isfs: IsfPair = (None, None),
 ) -> None:
     """The run's own ``--json`` metadata/warnings/errors, same allowlist."""
     base, cand = base_run.get("payload") or {}, cand_run.get("payload") or {}
-    fails, notes = payload_failures(base, cand, v.expectation)
+    fails, notes = payload_failures(base, cand, v.expectation, *isfs)
     v.failures += fails
     v.notes += notes
     diff = diff_metadata(base, cand)  # only for the ignored-key listing
@@ -649,12 +762,13 @@ def _compare_vol3(v: DumpVerdict, base_run: Mapping[str, Any], cand_run: Mapping
         v.failures.append(f"pslist rows {b_rows} -> {c_rows}")
 
 
-def compare_dump(work: Path, stem: str) -> DumpVerdict | None:
-    base_dir, cand_dir = work / "baseline" / stem, work / "candidate" / stem
-    if not (cand_dir / "run.json").is_file():
+def compare_dump(
+    work: Path, stem: str, base_run: Mapping[str, Any], cand_run: Mapping[str, Any] | None
+) -> DumpVerdict | None:
+    """Verdict for *stem* from its already-loaded run.json bodies; None if no candidate."""
+    if cand_run is None:
         return None
-    base_run = json.loads((base_dir / "run.json").read_text(encoding="utf-8"))
-    cand_run = json.loads((cand_dir / "run.json").read_text(encoding="utf-8"))
+    base_dir, cand_dir = work / "baseline" / stem, work / "candidate" / stem
     return compare_results(stem, base_run, cand_run,
                            load_isf(base_dir / "isf.json"), load_isf(cand_dir / "isf.json"))
 
@@ -678,17 +792,101 @@ def print_verdicts(verdicts: list[DumpVerdict], missing: list[str]) -> None:
         print(f"{stem[:44].ljust(44)} | not run for candidate")
 
 
+def read_runs(work: Path, label: str) -> dict[str, dict[str, Any]]:
+    """stem -> run.json for every dump under ``<work>/<label>``."""
+    label_dir = work / label
+    if not label_dir.is_dir():
+        return {}
+    return {p.name: json.loads((p / "run.json").read_text(encoding="utf-8"))
+            for p in sorted(label_dir.iterdir()) if (p / "run.json").is_file()}
+
+
+def provenance_errors(
+    base_runs: Mapping[str, Mapping[str, Any]], cand_runs: Mapping[str, Mapping[str, Any]]
+) -> list[str]:
+    """Reasons the two run sets cannot be compared honestly.
+
+    A run.json under the wrong label directory, or a baseline/candidate pair
+    produced from the same PYTHONPATH, means one side was copied from the
+    other; any verdict over it would be fiction.
+    """
+    errors = []
+    for label, runs in (("baseline", base_runs), ("candidate", cand_runs)):
+        errors += [f"{label}/{stem}/run.json has label {run.get('label')!r}, "
+                   f"expected {label!r}"
+                   for stem, run in runs.items() if run.get("label") != label]
+    for stem in sorted(base_runs.keys() & cand_runs.keys()):
+        path = base_runs[stem].get("pythonpath")
+        if path == cand_runs[stem].get("pythonpath"):
+            errors.append(f"{stem}: baseline and candidate share pythonpath {path!r}")
+    return errors
+
+
+STAGE_DIFF_TOP_N = 8
+
+
+def median_stage_timings(run: Mapping[str, Any]) -> dict[str, float]:
+    """stage -> median seconds over the run's repeats (stages absent stay absent)."""
+    samples: dict[str, list[float]] = {}
+    for rep in run.get("repeats") or []:
+        for stage, seconds in (rep.get("timings") or {}).items():
+            samples.setdefault(stage, []).append(float(seconds))
+    return {stage: statistics.median(vals) for stage, vals in samples.items()}
+
+
+def stage_timing_diff(
+    base_run: Mapping[str, Any], cand_run: Mapping[str, Any], top_n: int = STAGE_DIFF_TOP_N
+) -> list[tuple[str, float | None, float | None, float]]:
+    """(stage, base median, cand median, delta) by descending |delta|, top *top_n*.
+
+    A stage missing on one side counts as 0 s for the delta only.
+    """
+    base, cand = median_stage_timings(base_run), median_stage_timings(cand_run)
+    rows = [(s, base.get(s), cand.get(s), (cand.get(s) or 0.0) - (base.get(s) or 0.0))
+            for s in base.keys() | cand.keys()]
+    rows.sort(key=lambda r: (-abs(r[3]), r[0]))
+    return rows[:top_n]
+
+
+def format_stage_diff(stem: str, rows: list[tuple[str, float | None, float | None, float]]) -> str:
+    """Report block for one dump's per-stage timing diff (report only, no verdict)."""
+    def cell(value: float | None) -> str:
+        return "-" if value is None else f"{value:.3f}"
+    lines = [f"-- {stem}: per-stage median seconds base -> cand (delta)"]
+    lines += [f"   {stage:<32} {cell(b):>9} -> {cell(c):>9} ({d:+.3f})"
+              for stage, b, c, d in rows]
+    if not rows:
+        lines.append("   (no stage timings recorded)")
+    return "\n".join(lines)
+
+
+def print_stage_diffs(
+    base_runs: Mapping[str, Mapping[str, Any]], cand_runs: Mapping[str, Mapping[str, Any]]
+) -> None:
+    print("\nPer-stage timing diff (report only; verdict uses total median wall time)")
+    for stem in sorted(base_runs.keys() & cand_runs.keys()):
+        print(format_stage_diff(stem, stage_timing_diff(base_runs[stem], cand_runs[stem])))
+
+
 def cmd_compare(args: argparse.Namespace) -> int:
-    stems = sorted(p.name for p in (args.work_dir / "baseline").iterdir()
-                   if (p / "run.json").is_file())
+    base_runs = read_runs(args.work_dir, "baseline")
+    cand_runs = read_runs(args.work_dir, "candidate")
+    errors = provenance_errors(base_runs, cand_runs)
+    if errors:
+        for error in errors:
+            print(f"ERROR: {error}")
+        print("REFUSED: run.json provenance is inconsistent; no verdict produced.")
+        return 2
+    stems = sorted(base_runs)
     verdicts, missing = [], []
     for stem in stems:
-        verdict = compare_dump(args.work_dir, stem)
+        verdict = compare_dump(args.work_dir, stem, base_runs[stem], cand_runs.get(stem))
         if verdict is None:
             missing.append(stem)
         else:
             verdicts.append(verdict)
     print_verdicts(verdicts, missing)
+    print_stage_diffs(base_runs, cand_runs)
     failed = any(v.failures for v in verdicts) or (args.require_all and bool(missing))
     print(f"\nRESULT: {'FAIL' if failed else 'PASS'} ({len(verdicts)} compared, "
           f"{len(missing)} not run for candidate)")
@@ -709,24 +907,91 @@ def selected_entries(args: argparse.Namespace) -> list[DumpEntry]:
     return entries
 
 
-def cmd_run(args: argparse.Namespace) -> int:
-    pak = resolve_pakunoda(args.pythonpath)
-    print(f"{args.label}: pakunoda {pak['version']} from {pak['file']}", flush=True)
-    if not Path(pak["file"]).resolve().is_relative_to(Path(args.pythonpath).resolve()):
-        print(f"ERROR: PYTHONPATH {args.pythonpath} does not select its own pakunoda")
-        return 2
-    missing = 0
+def resolve_own_pakunoda(label: str, pythonpath: str) -> dict[str, str] | None:
+    """The pakunoda *pythonpath* imports, or None when it imports someone else's."""
+    pak = resolve_pakunoda(pythonpath)
+    print(f"{label}: pakunoda {pak['version']} from {pak['file']}", flush=True)
+    if not Path(pak["file"]).resolve().is_relative_to(Path(pythonpath).resolve()):
+        print(f"ERROR: PYTHONPATH {pythonpath} does not select its own pakunoda")
+        return None
+    return pak
+
+
+def write_run_record(entry: DumpEntry, args: argparse.Namespace, record: dict[str, Any]) -> None:
+    """Optionally add Vol3 pslist, then write ``<work>/<label>/<stem>/run.json``."""
+    out_dir = label_out_dir(entry, args)
+    if args.vol3:
+        record["vol3"] = run_vol3(record, out_dir)
+        print(f"  [{entry.stem}] {args.label} vol3 pslist rows: {record['vol3'].get('rows')}",
+              flush=True)
+    (out_dir / "run.json").write_text(json.dumps(record, indent=2, default=str),
+                                      encoding="utf-8")
+
+
+def present_entries(args: argparse.Namespace) -> tuple[list[DumpEntry], int]:
+    """(selected dumps that exist, count of missing ones), printing each miss."""
+    present, missing = [], 0
     for entry in selected_entries(args):
-        if not entry.path.exists():
+        if entry.path.exists():
+            present.append(entry)
+        else:
             print(f"MISSING: {entry.path}")
             missing += 1
-            continue
-        record = run_dump(entry, args, pak)
-        if args.vol3:
-            record["vol3"] = run_vol3(record, args.work_dir / args.label / entry.stem)
-            print(f"  [{entry.stem}] vol3 pslist rows: {record['vol3'].get('rows')}", flush=True)
-        out = args.work_dir / args.label / entry.stem / "run.json"
-        out.write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
+    return present, missing
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    pak = resolve_own_pakunoda(args.label, args.pythonpath)
+    if pak is None:
+        return 2
+    entries, missing = present_entries(args)
+    for entry in entries:
+        write_run_record(entry, args, run_dump(entry, args, pak))
+    return 1 if missing else 0
+
+
+PAIR_LABELS = ("baseline", "candidate")
+
+
+def label_namespace(args: argparse.Namespace, label: str) -> argparse.Namespace:
+    """A copy of the run-pair args specialised to one label."""
+    return argparse.Namespace(**{
+        **vars(args), "label": label, "interleaved": True,
+        "pythonpath": args.baseline_pythonpath if label == "baseline"
+        else args.candidate_pythonpath,
+    })
+
+
+def run_pair_dump(
+    entry: DumpEntry, per_label: Mapping[str, argparse.Namespace],
+    paks: Mapping[str, dict[str, str]], args: argparse.Namespace,
+) -> None:
+    """ABAB: baseline repeat i, then candidate repeat i, for every i."""
+    warm_seconds = warm_page_cache(entry.path) if args.warm_page_cache else None
+    series = {label: RepeatSeries() for label in PAIR_LABELS}
+    for index in range(args.repeats):
+        for label in PAIR_LABELS:
+            execute_repeat(entry, per_label[label], index, series[label])
+    for label in PAIR_LABELS:
+        record = assemble_run_record(entry, per_label[label], paks[label], warm_seconds,
+                                     series[label])
+        write_run_record(entry, per_label[label], record)
+
+
+def cmd_run_pair(args: argparse.Namespace) -> int:
+    if args.baseline_pythonpath == args.candidate_pythonpath:
+        print("ERROR: --baseline-pythonpath and --candidate-pythonpath are identical")
+        return 2
+    per_label = {label: label_namespace(args, label) for label in PAIR_LABELS}
+    paks = {}
+    for label, label_args in per_label.items():
+        pak = resolve_own_pakunoda(label, label_args.pythonpath)
+        if pak is None:
+            return 2
+        paks[label] = pak
+    entries, missing = present_entries(args)
+    for entry in entries:
+        run_pair_dump(entry, per_label, paks, args)
     return 1 if missing else 0
 
 
@@ -736,6 +1001,21 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="extract every dump under one PYTHONPATH")
     run.add_argument("--label", required=True, choices=("baseline", "candidate"))
     run.add_argument("--pythonpath", required=True)
+    run.set_defaults(interleaved=False)
+    add_run_options(run)
+    pair = sub.add_parser("run-pair", help="baseline and candidate interleaved ABAB per repeat")
+    pair.add_argument("--baseline-pythonpath", required=True)
+    pair.add_argument("--candidate-pythonpath", required=True)
+    add_run_options(pair)
+    cmp_ = sub.add_parser("compare", help="diff baseline vs candidate")
+    cmp_.add_argument("--work-dir", type=Path, required=True)
+    cmp_.add_argument("--require-all", action="store_true",
+                      help="fail when a baseline dump was not run for the candidate")
+    return parser
+
+
+def add_run_options(run: argparse.ArgumentParser) -> None:
+    """Options shared by ``run`` and ``run-pair``."""
     run.add_argument("--dumps-file", type=Path, required=True)
     run.add_argument("--repeats", type=int, default=3)
     run.add_argument("--work-dir", type=Path, required=True)
@@ -749,16 +1029,12 @@ def build_parser() -> argparse.ArgumentParser:
                      help="real donor cache whose inputs are symlinked into each fresh cache")
     run.add_argument("--no-donor-cache", dest="donor_cache", action="store_const", const=None,
                      help="give each run a fully empty cache dir (donor legs go dark)")
-    cmp_ = sub.add_parser("compare", help="diff baseline vs candidate")
-    cmp_.add_argument("--work-dir", type=Path, required=True)
-    cmp_.add_argument("--require-all", action="store_true",
-                      help="fail when a baseline dump was not run for the candidate")
-    return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return cmd_run(args) if args.command == "run" else cmd_compare(args)
+    commands = {"run": cmd_run, "run-pair": cmd_run_pair, "compare": cmd_compare}
+    return commands[args.command](args)
 
 
 if __name__ == "__main__":

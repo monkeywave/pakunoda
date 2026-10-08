@@ -25,6 +25,11 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.constants import (
     ISF_FORMAT_VERSION,
+    TIMEKEEPER_CORE_CONSTANT,
+    TIMEKEEPER_DATA_SYMBOL,
+    TIMEKEEPER_IDS_ENUM,
+    TK_CORE_SYMBOL,
+    TK_DATA_STRUCT,
     encode_banner_constant_data,
     producer_metadata,
 )
@@ -37,6 +42,7 @@ from pakunoda.core.vol3_contract import (
     VOID_TYPE,
     ShapeDescriptor,
     applicable_forms,
+    build_dependent_type_class_names,
     resolve_symbol_type,
 )
 from pakunoda.parsers.btf.kinds import (
@@ -125,11 +131,28 @@ class SymbolAlias:
 #: ``static struct tk_data timekeeper_data[TIMEKEEPERS_MAX]`` plus
 #: ``#define tk_core (timekeeper_data[TIMEKEEPER_CORE])`` -- so the name is
 #: absent from kallsyms and from BTF by construction, not by accident.
-_TK_CORE_ALIAS = "tk_core"
-_TK_CORE_SOURCE = "timekeeper_data"
-_TK_DATA_TYPE = "tk_data"
-_TIMEKEEPER_IDS_ENUM = "timekeeper_ids"
-_TIMEKEEPER_CORE_CONSTANT = "TIMEKEEPER_CORE"
+_TK_CORE_ALIAS = TK_CORE_SYMBOL
+_TK_CORE_SOURCE = TIMEKEEPER_DATA_SYMBOL
+_TK_DATA_TYPE = TK_DATA_STRUCT
+
+#: Why `_emit_vol3_compat_tombstones` emitted a name, as the pipeline records it.
+VOL3_COMPAT_TOMBSTONE_REASON = (
+    "no definition in this kernel's BTF; size-0 stand-in for the Volatility "
+    "builds that bind it with a mandatory set_type_class (later builds bind "
+    "it optionally)"
+)
+_TIMEKEEPER_IDS_ENUM = TIMEKEEPER_IDS_ENUM
+_TIMEKEEPER_CORE_CONSTANT = TIMEKEEPER_CORE_CONSTANT
+
+
+def size0_tombstone(kind: str) -> dict[str, Any]:
+    """A fresh size-0, field-less `user_types` entry of *kind* (``struct``/``union``).
+
+    The stand-in every emitter writes for a type it must name but cannot
+    define: a BTF forward declaration, or a type-class gate name the kernel
+    lacks. A new dict each call, so no two entries share mutable ``fields``.
+    """
+    return {"kind": kind, "size": 0, "fields": {}}
 
 
 def _definition_rank(field_count: int, size: int) -> tuple[int, int]:
@@ -458,6 +481,10 @@ class ISFGenerator:
         #: after `generate` returns; see `SymbolAlias` for why the evidence
         #: travels with the name.
         self.symbol_aliases: tuple[SymbolAlias, ...] = ()
+        #: ``{name: reason}`` for every size-0 stand-in
+        #: `_emit_vol3_compat_tombstones` emitted on this run. Replaced on each
+        #: `generate` call, like `symbol_aliases`, and read by the pipeline.
+        self.vol3_compat_tombstones: dict[str, str] = {}
 
     def generate(self) -> TypeStore:
         """Generate a complete ISF TypeStore."""
@@ -473,6 +500,7 @@ class ISFGenerator:
         self._emit_user_types(store)
         self._emit_typedef_user_types(store)
         self._emit_vol3_type_aliases(store)
+        self._emit_vol3_compat_tombstones(store)
 
         # 3. Enums
         self._emit_enums(store)
@@ -594,11 +622,7 @@ class ISFGenerator:
         for t in self._btf.types:
             if t.kind == BTFKind.FWD and t.name and t.name not in store.user_types:
                 fwd_kind = "union" if t.kflag else "struct"
-                store.user_types[t.name] = {
-                    "kind": fwd_kind,
-                    "size": 0,
-                    "fields": {},
-                }
+                store.user_types[t.name] = size0_tombstone(fwd_kind)
 
     # Vol3 type names that were renamed in newer kernels.
     # Map: vol3_expected_name -> kernel_type_name
@@ -710,6 +734,28 @@ class ISFGenerator:
         for alias, source in self._VOL3_TYPE_ALIASES.items():
             if alias not in store.user_types and source in store.user_types:
                 store.user_types[alias] = copy.deepcopy(store.user_types[source])
+
+    def _emit_vol3_compat_tombstones(self, store: TypeStore) -> None:
+        """Emit a size-0 struct for each build-dependent gate name still absent.
+
+        A ``CONFIG_KALLSYMS=n`` kernel compiles ``module_sect_attr`` and
+        ``module_sect_attrs`` out of its BTF, so `_emit_vol3_type_aliases` has
+        nothing to copy and pip Volatility 2.27.0's mandatory
+        ``set_type_class`` refuses the whole profile; 2.27.1 and later bind the
+        name optionally and load it. The names come from
+        `build_dependent_type_class_names` -- mandatory in some supported build,
+        optional in another -- so the stand-in only bridges the stricter build
+        and can never mask a core type such as ``task_struct``, which is
+        mandatory everywhere and stays gated. Runs after the alias pass, so a
+        real definition or an alias always wins. Same shape as the FWD
+        tombstones the pre-BTF legs emit for the whole gate union.
+        """
+        self.vol3_compat_tombstones = {}
+        for name in build_dependent_type_class_names():
+            if name in store.user_types:
+                continue
+            store.user_types[name] = size0_tombstone("struct")
+            self.vol3_compat_tombstones[name] = VOL3_COMPAT_TOMBSTONE_REASON
 
     def _emit_vol3_symbol_aliases(self, store: TypeStore) -> None:
         """Emit synthetic symbol names Vol3 looks up that the kernel no longer has.

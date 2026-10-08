@@ -16,8 +16,24 @@ readable ASCII string the predicate accepts comes back as text.
 
 from __future__ import annotations
 
+import struct
+
+import pytest
+
+from pakunoda.arch.aarch64 import AArch64Arch
+from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.errors import OutOfBoundsError
-from pakunoda.recovery._reads import containing_segment, read_validated_ascii
+from pakunoda.recovery._reads import (
+    SegmentIndex,
+    containing_segment,
+    decode_pointer,
+    is_printable_text,
+    is_printable_token,
+    leading_c_string,
+    read_c_string,
+    read_phys_or_none,
+    read_validated_ascii,
+)
 
 
 class _FakeFormat:
@@ -131,3 +147,107 @@ class TestReadValidatedAscii:
         dump = _FakeStringDump(b"not a path\x00")
 
         assert read_validated_ascii(dump, 0x1000, 256, lambda t: False) is None
+
+
+class TestDecodePointer:
+    """NULL before mask: 0 is a value, a non-kernel word is None."""
+
+    @pytest.mark.parametrize("arch", [X86_64Arch(), AArch64Arch()])
+    def test_null_is_zero_before_masking(self, arch: object) -> None:
+        assert decode_pointer(b"\x00" * 8, arch) == 0  # type: ignore[arg-type]
+
+    def test_a_kernel_pointer_is_returned(self) -> None:
+        va = 0xFFFF_FFFF_8100_0000
+        assert decode_pointer(struct.pack("<Q", va), X86_64Arch()) == va
+
+    def test_a_user_word_is_none(self) -> None:
+        assert decode_pointer(struct.pack("<Q", 0x1234), X86_64Arch()) is None
+
+    @pytest.mark.parametrize("raw", [None, b"\x00" * 4])
+    def test_absent_or_short_is_none(self, raw: bytes | None) -> None:
+        assert decode_pointer(raw, X86_64Arch()) is None
+
+    def test_a_tagged_arm64_pointer_is_masked(self) -> None:
+        arch = AArch64Arch()
+        tagged = 0xF2FF_8000_1234_5678
+        assert decode_pointer(struct.pack("<Q", tagged), arch) == arch.mask_pointer(tagged)
+
+
+class TestCStrings:
+    def test_token_rejects_spaces_and_empty(self) -> None:
+        assert is_printable_token(b"tcp6")
+        assert not is_printable_token(b"tcp 6")
+        assert not is_printable_token(b"")
+
+    def test_text_accepts_spaces(self) -> None:
+        assert is_printable_text(b"System RAM")
+        assert not is_printable_text(b"bad\x07")
+
+    def test_leading_string_needs_a_nul(self) -> None:
+        assert leading_c_string(b"tcp6\x00junk", is_printable_token) == "tcp6"
+        assert leading_c_string(b"tcp6", is_printable_token) is None
+        assert leading_c_string(None, is_printable_token) is None
+
+    def test_non_ascii_is_refused_whatever_the_predicate(self) -> None:
+        assert leading_c_string(b"\xff\x00", lambda _t: True) is None
+
+    def test_read_c_string_reads_once_bounded(self) -> None:
+        calls: list[tuple[int, int]] = []
+
+        def read(va: int, n: int) -> bytes:
+            calls.append((va, n))
+            return b"ipv6\x00"
+
+        assert read_c_string(read, 0x10, 64, is_printable_token) == "ipv6"
+        assert calls == [(0x10, 64)]
+
+
+class _Ranges:
+    def __init__(self, ranges: list[tuple[int, int]]) -> None:
+        self.ranges = ranges
+
+    def physical_ranges(self) -> list[tuple[int, int]]:
+        return list(self.ranges)
+
+
+class _RangesDump:
+    def __init__(self, ranges: list[tuple[int, int]], data: bytes = b"") -> None:
+        self.format = _Ranges(ranges)
+        self.data = data
+
+    def read(self, phys: int, size: int) -> bytes:
+        if phys < 0 or phys + size > len(self.data):
+            raise OutOfBoundsError("out of range")
+        return self.data[phys:phys + size]
+
+
+class TestSegmentIndex:
+    """`SegmentIndex.containing` answers exactly as `containing_segment` does."""
+
+    @pytest.mark.parametrize("ranges", [
+        [(0, 0x1000), (0x2000, 0x3000), (0x3000, 0x5000)],
+        [(0x2000, 0x3000), (0, 0x1000)],
+        [(0, 0x3000), (0x1000, 0x2000)],
+        [(0x1000, 0x1000), (0x1000, 0x2000)],
+        [],
+    ])
+    def test_matches_containing_segment(self, ranges: list[tuple[int, int]]) -> None:
+        dump = _RangesDump(ranges)
+        index = SegmentIndex.of(dump)  # type: ignore[arg-type]
+        for addr in range(-0x10, 0x5100, 0x80):
+            assert index.containing(addr) == containing_segment(dump, addr)  # type: ignore[arg-type]
+
+    def test_unsorted_ranges_are_not_bisected(self) -> None:
+        index = SegmentIndex.of(_RangesDump([(0x2000, 0x3000), (0, 0x1000)]))  # type: ignore[arg-type]
+        assert not index.sorted_disjoint
+
+
+class TestReadPhysOrNone:
+    def test_returns_the_bytes(self) -> None:
+        dump = _RangesDump([(0, 4)], b"abcd")
+        assert read_phys_or_none(dump, 1, 2) == b"bc"  # type: ignore[arg-type]
+
+    def test_any_exception_is_none(self) -> None:
+        dump = _RangesDump([(0, 4)], b"abcd")
+        assert read_phys_or_none(dump, 3, 2) is None  # type: ignore[arg-type]
+        assert read_phys_or_none(dump, -1, 1) is None  # type: ignore[arg-type]

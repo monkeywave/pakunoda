@@ -10,15 +10,20 @@ from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.data_refs import DataReference, DataRefKind, DecodedFunction
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.recovery.code_anchored import (
+    SEQ_OPS_FUNCTIONS,
     XrefRecipe,
     address_targets,
     corroborate_afinfo,
+    corroborate_walk_with_nominations,
+    decode_whole,
     is_log_buf_len,
     loads_of_width,
     nominate,
     nominate_seq_afinfo,
+    nominate_seq_ops,
     recover_log_buf,
 )
+from pakunoda.recovery.proc_net import SEQ_OPS_SYMBOLS
 
 X86 = X86_64Arch()
 ARM64 = AArch64Arch()
@@ -41,6 +46,7 @@ X86_TCP4_PROC_INIT_NET = (
     0xFFFFFFFFB7F040A0,
 )
 X86_TCP4_SEQ_AFINFO = 0xFFFFFFFFB9222388
+X86_TCP4_SEQ_OPS = 0xFFFFFFFFB8733160  # rcx operand; tcp4_seq_ops on the measured dump
 
 # Synthetic: lea rax,[rip+0x100]; mov rax,[rax]; ret  -> load of 0x...107.
 LEA_THEN_LOAD = bytes.fromhex("488d0500010000488b00c3")
@@ -133,6 +139,20 @@ def test_incomplete_decode_nominates_nothing() -> None:
     assert notes[0].startswith("f: incomplete decode")
 
 
+def test_decode_whole_returns_the_complete_body() -> None:
+    decoded = decode_whole("f", {"f": X86_LOG_BUF_ADDR_GET}.get, X86.decode_data_references)
+    assert isinstance(decoded, DecodedFunction)
+    assert decoded.complete
+
+
+def test_decode_whole_names_why_it_declines() -> None:
+    truncated = (X86_LOG_BUF_ADDR_GET[0][:-1], SYNTH_VA)
+    assert decode_whole("gone", {}.get, X86.decode_data_references) == "not present"
+    reason = decode_whole("f", {"f": truncated}.get, X86.decode_data_references)
+    assert isinstance(reason, str)
+    assert reason.startswith("incomplete decode (")
+
+
 def test_nominate_unions_alternatives_and_notes_absent_ones() -> None:
     recipe = XrefRecipe("log_buf", ("gone", "log_buf_addr_get"), loads_of_width(8))
     table = {"log_buf_addr_get": X86_LOG_BUF_ADDR_GET}
@@ -212,3 +232,51 @@ def test_corroborate_validate_refuses_when_several_pass() -> None:
                                         validate=lambda _n, va: va != 0xA)
     assert found == {}
     assert refused["tcp4_seq_afinfo"] == "no walk; 2 of 3 nominations validate"
+
+
+def test_x86_tcp4_seq_ops_nominated_from_real_init() -> None:
+    nominations = nominate_seq_ops(
+        read_function={"tcp4_proc_init_net": X86_TCP4_PROC_INIT_NET}.get,
+        decode=X86.decode_data_references,
+    )
+    assert set(nominations) == {"tcp4_seq_ops"}
+    assert X86_TCP4_SEQ_OPS in nominations["tcp4_seq_ops"]
+    assert X86_TCP4_SEQ_AFINFO in nominations["tcp4_seq_ops"]  # superset by design
+
+
+def test_seq_ops_functions_cover_every_walked_symbol() -> None:
+    assert set(SEQ_OPS_FUNCTIONS) == set(SEQ_OPS_SYMBOLS)
+
+
+def test_walk_and_code_agree_on_tcp4_seq_ops() -> None:
+    nominations = nominate_seq_ops(
+        read_function={"tcp4_proc_init_net": X86_TCP4_PROC_INIT_NET}.get,
+        decode=X86.decode_data_references,
+    )
+    found, refused = corroborate_walk_with_nominations(
+        {"tcp4_seq_ops": X86_TCP4_SEQ_OPS}, nominations,
+    )
+    assert found == {"tcp4_seq_ops": X86_TCP4_SEQ_OPS}
+    assert refused == {}
+
+
+def test_corroborate_afinfo_is_the_generic_function() -> None:
+    assert corroborate_afinfo is corroborate_walk_with_nominations
+
+
+def test_nominate_seq_ops_limited_to_symbols_reads_only_their_functions() -> None:
+    table = {"tcp4_proc_init_net": X86_TCP4_PROC_INIT_NET}
+    asked: list[str] = []
+
+    def read_function(name: str) -> tuple[bytes, int] | None:
+        asked.append(name)
+        return table.get(name)
+
+    nominations = nominate_seq_ops(
+        read_function=read_function, decode=X86.decode_data_references,
+        symbols=frozenset({"tcp4_seq_ops"}),
+    )
+    assert asked == ["tcp4_proc_init_net"]
+    assert nominations == nominate_seq_ops(
+        read_function=table.get, decode=X86.decode_data_references,
+    )

@@ -18,23 +18,25 @@ own idempotence is asked directly on the result instead.
 from __future__ import annotations
 
 from contextlib import ExitStack
+from dataclasses import replace
 from inspect import signature
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.errors import ParseError
-from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
 from pakunoda.pipeline import (
     HARDWARE_ANCHOR_KEY,
     Pipeline,
     PipelineResult,
     _hardware_anchor_text_base,
+    _seeks_hardware_tables,
 )
 from pakunoda.recovery.hardware_anchors import (
     HARDWARE_ANCHOR_SYMBOLS,
@@ -101,6 +103,7 @@ def _run_no_btf(
     carve_return: AnchorResult | None,
     kallsyms_shift: int,
     kallsyms_symbols: dict[str, int] | None = None,
+    forced: frozenset[str] = frozenset(),
 ) -> tuple[PipelineResult, MagicMock]:
     """Drive `Pipeline.run` into the no-BTF branch with the carve patched.
 
@@ -131,7 +134,8 @@ def _run_no_btf(
 
         result = Pipeline().run(
             Path("/fake/dump.raw"),
-            PakunodaConfig(arch="x86_64", skip_btf=True, skip_viability_check=True),
+            PakunodaConfig(arch="x86_64", skip_btf=True, skip_viability_check=True,
+                           force_recovery_tiers=forced),
         )
     return result, carve
 
@@ -453,9 +457,126 @@ class TestCostGate:
         """The gate consults the anchor it holds, so a second call is a no-op."""
         assert TestCostGate._gate({}, 0, anchor=_x86_anchor()).call_count == 0
 
+    def test_a_sweep_that_found_nothing_is_not_repeated(self) -> None:
+        """F1: "already swept" is its own fact, not "already holds an anchor"."""
+        result = PipelineResult()
+        carve = MagicMock(return_value=None)
+        with patch("pakunoda.pipeline.carve_hardware_anchors", carve):
+            for _ in range(2):
+                Pipeline()._maybe_carve_hardware_anchor(
+                    MagicMock(), X86_64Arch(), result, {}, 0, MagicMock()
+                )
+        carve.assert_called_once()
+        assert result.hardware_anchor_swept is True
+        assert result.hardware_anchor is None
+
     def test_both_gates_open_means_the_carve_runs(self) -> None:
         carve = TestCostGate._gate({}, 0)
         carve.assert_called_once()
+
+    def test_a_table_only_need_with_a_text_symbol_defers_the_sweep(self) -> None:
+        """W3: with ``_stext`` known, `idt_table` alone waits for the synthesis.
+
+        The synthesis tries the cheap ``idt_descr`` route first and carves on
+        demand only when it is silent, so the pre-synthesis sweep would be paid
+        for nothing on every dump the descriptor route answers.
+        """
+        text_known = {"_stext": _X86_TEXT_BASE}
+        assert TestCostGate._gate(text_known, _X86_SLIDE).call_count == 0
+
+
+class TestOnDemandTableCarver:
+    """`_on_demand_table_carver`: the deferred sweep the synthesis may ask for."""
+
+    @staticmethod
+    def _carver(
+        symbols: dict[str, int],
+        *,
+        verify: bool = False,
+        anchor: AnchorResult | None = None,
+    ) -> tuple[object, PipelineResult]:
+        result = PipelineResult()
+        result.hardware_anchor = anchor
+        config = PakunodaConfig(verify_data_symbol_recovery=verify)
+        seek = _seeks_hardware_tables(result, X86_64Arch(), symbols, config)
+        carver = Pipeline()._on_demand_table_carver(
+            MagicMock(), X86_64Arch(), result, seek_tables=seek,
+        )
+        return carver, result
+
+    def test_offered_when_the_table_is_unsatisfied(self) -> None:
+        carver, _ = self._carver({})
+        assert carver is not None
+
+    def test_withheld_when_the_symbol_table_names_the_table(self) -> None:
+        satisfied = dict.fromkeys(VOL3_REQUIRED_SYMBOLS, _X86_TEXT_BASE)
+        carver, _ = self._carver(satisfied)
+        assert carver is None
+
+    def test_verification_lifts_the_gate(self) -> None:
+        """The matrix runs with the unblinded table satisfied; it must still measure."""
+        satisfied = dict.fromkeys(VOL3_REQUIRED_SYMBOLS, _X86_TEXT_BASE)
+        carver, _ = self._carver(satisfied, verify=True)
+        assert carver is not None
+
+    def test_withheld_when_an_anchor_is_already_held(self) -> None:
+        carver, _ = self._carver({}, anchor=_x86_anchor())
+        assert carver is None
+
+    def test_withheld_when_the_run_already_swept_and_found_nothing(self) -> None:
+        """F1: the synthesis is not handed a second full-dump sweep."""
+        result = PipelineResult()
+        with patch("pakunoda.pipeline.carve_hardware_anchors", MagicMock(return_value=None)):
+            Pipeline()._maybe_carve_hardware_anchor(
+                MagicMock(), X86_64Arch(), result, {}, 0, MagicMock()
+            )
+        carver = Pipeline()._on_demand_table_carver(
+            MagicMock(), X86_64Arch(), result, seek_tables=True,
+        )
+        assert carver is None
+
+    def test_calling_it_carves_once_and_records_the_anchor(self) -> None:
+        carver, result = self._carver({})
+        anchor = _x86_anchor()
+        carve = MagicMock(return_value=anchor)
+        with patch("pakunoda.pipeline.carve_hardware_anchors", carve):
+            assert callable(carver)
+            assert carver() is anchor
+        carve.assert_called_once()
+        assert result.hardware_anchor is anchor
+        assert HARDWARE_ANCHOR_KEY in result.metadata
+
+
+class TestForcedCarveOnTheNoBtfLeg:
+    """F2: the no-BTF leg has no synthesis to record the forced carve's answer."""
+
+    def test_an_empty_forced_carve_is_a_tier_refusal(self) -> None:
+        result, carve = _run_no_btf(
+            carve_return=None, kallsyms_shift=_X86_SLIDE, forced=frozenset({"hardware"}),
+        )
+        carve.assert_called_once()
+        report = result.forced_recovery.report({})["hardware"]
+        assert report["ran"] is True
+        assert report["tier_refusal"] == (
+            "forced hardware-anchor carve found no CPU-mandated table"
+        )
+
+    def test_a_carved_table_is_reported_as_unnamed(self) -> None:
+        result, _ = _run_no_btf(
+            carve_return=replace(_x86_anchor(), table_symbol="idt_table",
+                                 table_phys=0x1000),
+            kallsyms_shift=_X86_SLIDE, forced=frozenset({"hardware"}),
+        )
+        report = result.forced_recovery.report({})["hardware"]
+        assert report["ran"] is True
+        assert report["refused"] == {
+            "idt_table": "the table was carved, but no synthesis ran to name it",
+        }
+
+    def test_an_unforced_run_records_nothing(self) -> None:
+        result, _ = _run_no_btf(carve_return=None, kallsyms_shift=0)
+        assert result.forced_recovery.active is False
+        assert not any("forced hardware" in w for w in result.warnings)
 
 
 if __name__ == "__main__":  # pragma: no cover

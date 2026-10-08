@@ -1568,3 +1568,29 @@ class TestReadImageDisplaced:
 
     def test_a_raising_read_is_none(self) -> None:
         assert self._read(self.ANCHOR_VA + 0xFFE, 16, max_phys=None) is None
+
+
+class TestWalkerAnswersOutsideEveryWindow:
+    """A kernel VA past the published vmalloc bounds -- the CPU entry area."""
+
+    _CEA = 0xFFFF_FE00_0000_1000
+    _VMALLOC = (0xFFFF_C900_0000_0000, 0xFFFF_E900_0000_0000)
+
+    def _translator(self) -> VirtualTranslator:
+        return replace(_x86_64(), vmalloc_va_range=self._VMALLOC)
+
+    def test_unclassified_kernel_va_declines_without_a_walker(self) -> None:
+        translator = self._translator()
+        assert translator.regime(self._CEA) is None
+        assert translator.translate(self._CEA) is None
+
+    def test_unclassified_kernel_va_is_walked(self) -> None:
+        walker = _StubWalker({self._CEA: 0x2_3000})
+        translator = self._translator().with_walker(walker)
+        assert translator.translate(self._CEA) == 0x2_3000
+        assert walker.calls == [self._CEA]
+
+    def test_a_user_address_is_never_walked(self) -> None:
+        walker = _StubWalker({0x1000: 0x2000})
+        assert self._translator().with_walker(walker).translate(0x1000) is None
+        assert walker.calls == []

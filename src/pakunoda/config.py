@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pakunoda.core.constants import KALLSYMS_SLOW_PATH_TOKEN_LEN
+
+if TYPE_CHECKING:
+    from pakunoda.scanners.kallsyms_regime import KallsymsRegime
 
 
 @dataclass(frozen=True)
@@ -126,6 +130,28 @@ class PakunodaConfig:
     # measurable.
     verify_data_symbol_recovery: bool = False
 
+    # ``extract --force-recovery``: the recovery tiers to run even when nothing
+    # they supply is missing (`pakunoda.forced_recovery.FORCE_RECOVERY_TIERS`).
+    # Production mode, unlike `verify_data_symbol_recovery`: no tier is
+    # blinded, the merge stays gap-fill, and the run records a per-tier
+    # cross-check against the emitted table. Empty = every gate as before.
+    force_recovery_tiers: frozenset[str] = frozenset()
+
+    # Harness-only: which kallsyms build configuration the run simulates.
+    # "full" is the table as decoded and leaves every run byte-identical to one
+    # that predates this field. "text_only" simulates CONFIG_KALLSYMS_ALL=n by
+    # filtering the decoded table to the kernel's own text ranges before
+    # anything selects, ranks or de-duplicates it; "none" simulates
+    # CONFIG_KALLSYMS=n: the kallsyms scanner returns nothing and the
+    # vmcoreinfo note loses its CONFIG_KALLSYMS-conditional SYMBOL() lines.
+    # Rules and sources: `pakunoda.scanners.kallsyms_regime`.
+    #
+    # Deliberately not on the CLI nor in `volatility3/plugin.py`
+    # `_BOOLEAN_FLAGS`, following `verify_data_symbol_recovery`: it exists so
+    # an evaluation can ask what a differently-configured kernel would have
+    # yielded, and an operator never has a reason to throw evidence away.
+    kallsyms_regime: KallsymsRegime = "full"
+
     # Skip the viability pre-flight. Escape hatch for the deliberately
     # degenerate dumps used in testing, and for anyone who wants to see the
     # scanners run over a capture the pre-flight rejects.
@@ -134,6 +160,14 @@ class PakunodaConfig:
     # Research mode: frozenset of enabled algorithm CLI names.
     # Empty frozenset = research mode disabled.
     research_algorithms: frozenset[str] = frozenset()
+
+    def forces(self, tier: str) -> bool:
+        """True when ``--force-recovery`` named *tier* (or ``all``)."""
+        return tier in self.force_recovery_tiers
+
+    def lifts_demand_gate(self, tier: str) -> bool:
+        """True when *tier* runs regardless of demand: verification or forced."""
+        return self.verify_data_symbol_recovery or self.forces(tier)
 
     @property
     def research_enabled(self) -> bool:

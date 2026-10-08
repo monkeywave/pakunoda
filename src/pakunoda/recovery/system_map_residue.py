@@ -706,11 +706,14 @@ def adopt_system_map_residue(
     kaslr_shift: int,
     exclude: Iterable[str] = (),
     budget_s: float | None = None,
+    offered_sink: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Carve, verify and gap-fill *symbols* in place; return the provenance record.
 
     The record's ``symbols`` lists the names actually adopted, in the shape
-    every other tier's adoption record uses.
+    every other tier's adoption record uses. *offered_sink*, when given,
+    receives every verified answer before gap-fill discards the ones the table
+    already holds (``extract --force-recovery residue``).
     """
     text_table, anchors = oracle_tables(symbols, symbol_types, arch, exclude)
     residue = carve_system_map_residue(
@@ -718,6 +721,8 @@ def adopt_system_map_residue(
         kaslr_shift=kaslr_shift, page_filter_budget_s=budget_s,
     )
     offered = {name: address for name, (address, _) in residue.symbols.items()}
+    if offered_sink is not None:
+        offered_sink.update(offered)
     agreement = agreement_with_table(offered, symbols)
     adopted = adopt_gap_symbols(symbols, offered, PROVENANCE)
     return {

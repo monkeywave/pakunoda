@@ -160,6 +160,16 @@ tool. They are off by default and are **not** needed for normal extraction — t
 default path is the one you want. Use `pakunoda extract <dump> --research-list` to see
 what is available.
 
+## Note on `--force-recovery`
+
+`--force-recovery [TIERS]` runs the symbol-recovery tiers even when kallsyms already
+answered everything they supply (bare flag: all of `synthesis`, `hardware`, `residue`,
+`page-cache-map`, `ksymtab`, `tracepoints`, `proc-net`; or a comma-separated list).
+They still only fill gaps, so kallsyms keeps every name it has. The `--json` output
+gains `metadata.forced_recovery_crosscheck_provenance`, which lists per tier which
+names agree with the emitted table, disagree, were answered only by that tier, or were
+refused; each disagreement is also a warning. Expect extra full-dump scans.
+
 ## Further reading
 
 For reproducing the results in the accompanying paper, see

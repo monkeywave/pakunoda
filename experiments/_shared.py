@@ -214,3 +214,38 @@ def _worktree_is_dirty(repo_root: Path) -> bool:
     """
     stdout = _git(["status", "--porcelain"], repo_root)
     return bool(stdout and stdout.strip())
+
+
+# ---------------------------------------------------------------------------
+# Volatility 3 checkouts and dump containers
+# ---------------------------------------------------------------------------
+
+#: The project's two Volatility 3 checkouts (see CLAUDE.md "Volatility 3 Binary
+#: Paths"); stock ``vol`` is never used for evaluation. Each harness maps these
+#: onto its own architecture spelling.
+VOL3_CHECKOUT_ROOT = Path(
+    "/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/"
+    "keylifespan/ipsec/volatility_versions"
+)
+X86_64_VOL3_PATH = VOL3_CHECKOUT_ROOT / "volatility3" / "vol.py"
+ARM64_VOL3_PATH = VOL3_CHECKOUT_ROOT / "volatility3-arm64" / "vol.py"
+
+#: Leading magic -> container name. Anything else is a headerless raw image.
+_CONTAINER_MAGIC = {b"EMiL": "lime", b"\x7fELF": "elf"}
+
+
+def dump_container(path: Path) -> str:
+    """``"lime"``, ``"elf"`` or ``"raw"``, from the dump's first four bytes."""
+    with path.open("rb") as fh:
+        magic = fh.read(4)
+    return _CONTAINER_MAGIC.get(magic, "raw")
+
+
+def vol3_location_args(dump: Path) -> list[str]:
+    """Vol3 location flags: ``-f`` for a container, ``--single-location`` for raw.
+
+    ``-f`` drives automagic format detection, which needs a LiME or ELF header.
+    """
+    if dump_container(dump) != "raw":
+        return ["-f", str(dump)]
+    return ["--single-location", f"file://{dump}"]

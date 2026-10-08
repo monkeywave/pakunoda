@@ -239,6 +239,34 @@ class EntrySignature:
 
 
 @dataclass(frozen=True)
+class SiblingDiscriminator:
+    """Slots that tell the native array from a sibling ABI's array of its numbering.
+
+    Some kernels carry a second table that shares the native numbering for
+    most calls and so matches every entry of the signature: x86_64's
+    ``x32_sys_call_table`` holds ``read`` at 0 and ``close`` at 3 exactly as
+    ``sys_call_table`` does. What differs is the calls the sibling ABI numbers
+    elsewhere -- x32 has its own ``ioctl`` and ``readv`` at 512 and up -- and
+    the sibling points the native slots for those at the not-implemented stub.
+
+    *indices* are those native-only slots, and *stub_symbols* the stub's
+    spellings across versions. Every spelling that resolves counts as the stub,
+    since which alias the table stores is a build detail. The native array is
+    the one candidate whose every native-only slot holds something else.
+    """
+
+    indices: tuple[int, ...]
+    stub_symbols: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        """Reject a discriminator that could never exclude anything."""
+        if not self.indices or not self.stub_symbols:
+            raise ValueError("a sibling discriminator needs slots and a stub")
+        if any(index < 0 for index in self.indices):
+            raise ValueError("a native-only index cannot be negative")
+
+
+@dataclass(frozen=True)
 class ArraySignature:
     """A statically allocated pointer array, defined by what its indices hold.
 
@@ -247,11 +275,15 @@ class ArraySignature:
     an array type of ``count`` zero, so a length recovered here would be
     ignored downstream and could only ever be wrong. What is recovered is the
     base address, exactly as for a struct table.
+
+    *sibling* is consulted only when more than one candidate clears the
+    threshold; see `SiblingDiscriminator`.
     """
 
     symbol: str
     entries: tuple[EntrySignature, ...]
     min_agreeing: int = 8
+    sibling: SiblingDiscriminator | None = None
 
     def __post_init__(self) -> None:
         """Reject a signature that cannot be searched for or would be trusted wrongly.
@@ -426,6 +458,21 @@ def _syscall(
 #: 6.9 added ``x64_sys_call``, a switch-based dispatch path, and did not retire
 #: the array: it is still emitted and still the fallback. Verified against the
 #: 6.14 image above and against 6.8 and 6.11 profiles, all of which carry both.
+#:
+#: A ``CONFIG_X86_X32`` kernel carries ``x32_sys_call_table`` beside it, which
+#: matches all twelve entries. Measured on ``ubuntu-20.04_5.4.0-216-generic``:
+#: two 12-of-12 candidates, the x32 table 0x1120 below the native one. The x32
+#: table's slots 13, 15, 16, 19 and 20 (``rt_sigaction``, ``rt_sigreturn``,
+#: ``ioctl``, ``readv``, ``writev``) and 59 and 101 (``execve``, ``ptrace``)
+#: -- calls the ``64`` ABI column of ``syscall_64.tbl`` reserves to native
+#: callers -- hold ``__x64_sys_ni_syscall``, while the native table's hold the
+#: real handlers. ``ia32_sys_call_table`` cannot tie: its index 0 is
+#: ``restart_syscall``, so the ``read`` anchor never lands on it.
+X86_64_NATIVE_ONLY_SLOTS = SiblingDiscriminator(
+    indices=(13, 15, 16, 19, 20, 59, 101),
+    stub_symbols=("__x64_sys_ni_syscall", "sys_ni_syscall"),
+)
+
 SYS_CALL_TABLE_X86_64 = ArraySignature(
     symbol="sys_call_table",
     entries=(
@@ -442,6 +489,7 @@ SYS_CALL_TABLE_X86_64 = ArraySignature(
         _syscall("__x64_sys_", 60, "exit"),
         _syscall("__x64_sys_", 62, "kill"),
     ),
+    sibling=X86_64_NATIVE_ONLY_SLOTS,
 )
 
 #: ``sys_call_table`` as aarch64 numbers it, from ``asm-generic/unistd.h``.
@@ -616,6 +664,11 @@ def _match_array_group(
     bases, anchor_name = _candidates_across_rows(
         searchable, dump, arch, window, va_to_phys,
     )
+    if len(bases) > 1:
+        bases = _without_sibling_arrays(
+            bases, tuple(row for row, _ in searchable),
+            dump, arch, symbols, kaslr_shift, va_to_phys,
+        )
     threshold = min(row.min_agreeing for row, _ in searchable)
     if len(bases) == 1:
         base = next(iter(bases))
@@ -654,6 +707,91 @@ def _candidates_across_rows(
         bases.update(passing)
         anchor_name = anchor_name or hit_anchor
     return bases, anchor_name
+
+
+@dataclass(frozen=True)
+class _SiblingTest:
+    """A `SiblingDiscriminator` resolved against this dump: offsets and stub VAs."""
+
+    offsets: tuple[int, ...]
+    stub_vas: frozenset[int]
+
+
+def _without_sibling_arrays(
+    bases: set[int],
+    rows: tuple[ArraySignature, ...],
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    kaslr_shift: int,
+    va_to_phys: Callable[[int], int | None],
+) -> set[int]:
+    """Narrow tied *bases* to the native array, or return them unchanged.
+
+    A tie-break, not a second search: it runs only once several candidates
+    have each cleared the signature, and it answers only when exactly one of
+    them holds real handlers in every native-only slot. Anything else -- no
+    row with a discriminator, the stub not exported, two survivors, none --
+    leaves the ambiguity standing for the caller to refuse.
+    """
+    tests = tuple(
+        test for test in (
+            _resolve_sibling_test(row, symbols, arch, kaslr_shift) for row in rows
+        ) if test is not None
+    )
+    if not tests:
+        return bases
+    native = {
+        base for base in bases
+        if all(_holds_native_handlers(dump, arch, base, t, va_to_phys) for t in tests)
+    }
+    if len(native) != 1:
+        return bases
+    logger.debug(
+        "%d tied candidates narrowed to %#x by native-only slots",
+        len(bases), next(iter(native)),
+    )
+    return native
+
+
+def _resolve_sibling_test(
+    sig: ArraySignature,
+    symbols: Mapping[str, int],
+    arch: ArchDefinition,
+    kaslr_shift: int,
+) -> _SiblingTest | None:
+    """Resolve *sig*'s discriminator, or None when it has none or no stub resolves."""
+    sibling = sig.sibling
+    if sibling is None:
+        return None
+    stub_vas = frozenset(
+        arch.reshift_va(symbols[name], kaslr_shift)
+        for name in sibling.stub_symbols if name in symbols
+    )
+    if not stub_vas:
+        return None
+    offsets = tuple(index * arch.pointer_size for index in sibling.indices)
+    return _SiblingTest(offsets=offsets, stub_vas=stub_vas)
+
+
+def _holds_native_handlers(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    base_va: int,
+    test: _SiblingTest,
+    va_to_phys: Callable[[int], int | None],
+) -> bool:
+    """Whether every native-only slot of the array at *base_va* avoids the stub.
+
+    An unreadable slot fails the test: it proves nothing about the array, and
+    the tie-break may only ever act on positive evidence.
+    """
+    for offset in test.offsets:
+        phys = va_to_phys(base_va + offset)
+        word = None if phys is None else _read_word(dump, arch, phys)
+        if word is None or word in test.stub_vas:
+            return False
+    return True
 
 
 def _resolve_entries(

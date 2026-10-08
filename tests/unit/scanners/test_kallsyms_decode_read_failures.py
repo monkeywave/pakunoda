@@ -97,7 +97,9 @@ class TestBackwardReadFailure:
 
         assert _decode(scanner, dump) is None
         assert len(dump.reads) == reads_after_first
-        assert scanner._decoded_symbols_cache == {(TOKEN_TABLE_PHYS, True): (None, False)}
+        assert scanner._decoded_symbols_cache == {
+            (TOKEN_TABLE_PHYS, True, "full"): (None, False)
+        }
 
     def test_deadline_expiry_is_not_memoised(self) -> None:
         class ExpiredError(Exception):

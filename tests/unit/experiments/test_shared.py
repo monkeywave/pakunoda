@@ -298,3 +298,32 @@ class TestSanitizePath:
         assert as_str == as_path
         assert isinstance(as_str, str)
         assert isinstance(as_path, str)
+
+
+# --- Vol3 checkouts and dump containers -----------------------------------------
+
+
+def test_vol3_checkout_paths_are_the_two_canonical_forks() -> None:
+    root = ("/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/"
+            "keylifespan/ipsec/volatility_versions")
+    assert str(_shared.X86_64_VOL3_PATH) == f"{root}/volatility3/vol.py"
+    assert str(_shared.ARM64_VOL3_PATH) == f"{root}/volatility3-arm64/vol.py"
+
+
+def test_dump_container_reads_lime_elf_and_raw_magic(tmp_path: Path) -> None:
+    cases = {b"EMiL\x01\x00": "lime", b"\x7fELF\x02": "elf", b"\x00\x00\x00\x00": "raw",
+             b"EM": "raw"}
+    for index, (head, expected) in enumerate(cases.items()):
+        dump = tmp_path / f"d{index}"
+        dump.write_bytes(head)
+        assert _shared.dump_container(dump) == expected
+
+
+def test_vol3_location_args_uses_f_for_containers_and_single_location_for_raw(
+    tmp_path: Path,
+) -> None:
+    lime, raw = tmp_path / "a.lime", tmp_path / "b.raw"
+    lime.write_bytes(b"EMiL")
+    raw.write_bytes(b"\x00" * 8)
+    assert _shared.vol3_location_args(lime) == ["-f", str(lime)]
+    assert _shared.vol3_location_args(raw) == ["--single-location", f"file://{raw}"]

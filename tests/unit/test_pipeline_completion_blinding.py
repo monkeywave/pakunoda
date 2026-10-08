@@ -14,7 +14,7 @@ import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS
+from pakunoda.data_symbols import OPTIONAL_SYNTHESIZABLE_SYMBOLS, SYNTHESIZABLE_SYMBOLS
 from pakunoda.pipeline import (
     COMPLETION_BLINDED_NAMES_KEY,
     _blind_to_completion_targets,
@@ -80,7 +80,7 @@ class TestBlindedNamesOnAArch64:
 
     def test_hides_every_other_synthesizable_name(self) -> None:
         hidden = _completion_blinded_names(_table_with_every_target(), AArch64Arch())
-        assert hidden == SYNTHESIZABLE_SYMBOLS - {"idt_table"}
+        assert hidden == (SYNTHESIZABLE_SYMBOLS | OPTIONAL_SYNTHESIZABLE_SYMBOLS) - {"idt_table"}
 
     def test_x86_spellings_are_not_alias_sources_here(self) -> None:
         table = {"init_top_pgt": 0x1000, "init_level4_pgt": 0x2000}
@@ -90,7 +90,12 @@ class TestBlindedNamesOnAArch64:
 class TestBlindedNamesWithoutArch:
     def test_hides_every_present_synthesizable_name(self) -> None:
         hidden = _completion_blinded_names(_table_with_every_target(), None)
-        assert hidden == SYNTHESIZABLE_SYMBOLS
+        assert hidden == SYNTHESIZABLE_SYMBOLS | OPTIONAL_SYNTHESIZABLE_SYMBOLS
+
+    def test_hides_the_optional_seq_ops_too(self) -> None:
+        """The synthesis derives them, so verify mode must not hand them over."""
+        table = {"tcp6_seq_ops": 0x1000, **_TEXT_SYMBOLS}
+        assert _completion_blinded_names(table, None) == {"tcp6_seq_ops"}
 
     def test_declares_no_alias_sources(self) -> None:
         table = {"init_top_pgt": 0x1000, **_TEXT_SYMBOLS}
@@ -153,7 +158,7 @@ class TestCallSite:
         result, _, _, _ = _run(verify=True, symbols=_complete_kallsyms_table())
         stamped = result.metadata[COMPLETION_BLINDED_NAMES_KEY]
         assert stamped == sorted(stamped)
-        assert set(stamped) == SYNTHESIZABLE_SYMBOLS
+        assert set(stamped) == SYNTHESIZABLE_SYMBOLS | OPTIONAL_SYNTHESIZABLE_SYMBOLS
 
     def test_default_mode_hands_over_the_full_table_unstamped(self) -> None:
         symbols = _complete_kallsyms_table()

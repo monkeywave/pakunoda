@@ -757,7 +757,12 @@ class VirtualTranslator:
             # this declines exactly as it did before walking existed.
             return None if self.walker is None else self.walker.walk(masked)
         else:
-            return None
+            # A kernel address outside every published window -- the CPU entry
+            # area or the fixmap, past the vmalloc bounds. No formula maps it;
+            # only a verified walk can, and without one it declines.
+            if self.walker is None or not self.arch.is_kernel_va(masked):
+                return None
+            return self.walker.walk(masked)
 
         return phys if phys >= 0 else None
 

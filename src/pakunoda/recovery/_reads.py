@@ -27,6 +27,9 @@ ladder moved here and the predicates stayed with their carves.
 
 from __future__ import annotations
 
+import struct
+from bisect import bisect_right
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pakunoda.errors import OutOfBoundsError
@@ -34,6 +37,7 @@ from pakunoda.errors import OutOfBoundsError
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.memory_dump import MemoryDump
 
 
@@ -52,6 +56,58 @@ def containing_segment(dump: MemoryDump, addr: int) -> tuple[int, int] | None:
         if start <= addr < end:
             return start, end
     return None
+
+
+@dataclass(frozen=True)
+class SegmentIndex:
+    """`containing_segment` over a `physical_ranges` list read once, by bisection.
+
+    `containing_segment` re-reads the list and scans it on every call, which is
+    right for a one-off lookup and wasteful for a reader that asks once per
+    page. This snapshots the list and answers the same question with the same
+    first-match result: bisection is used only when the ranges are sorted and
+    disjoint -- the one case in which the last range starting at or below an
+    address is the only one that can hold it -- and a linear scan otherwise.
+    """
+
+    ranges: tuple[tuple[int, int], ...]
+    starts: tuple[int, ...]
+    sorted_disjoint: bool
+
+    @classmethod
+    def of(cls, dump: MemoryDump) -> SegmentIndex:
+        """Snapshot *dump*'s `physical_ranges`."""
+        ranges = tuple(dump.format.physical_ranges())
+        sorted_disjoint = all(
+            start <= next_start and end <= next_start
+            for (start, end), (next_start, _) in zip(ranges, ranges[1:], strict=False)
+        )
+        return cls(ranges, tuple(start for start, _ in ranges), sorted_disjoint)
+
+    def containing(self, addr: int) -> tuple[int, int] | None:
+        """Exactly what `containing_segment` answers for *addr* on the snapshot."""
+        if not self.sorted_disjoint:
+            return next(((s, e) for s, e in self.ranges if s <= addr < e), None)
+        index = bisect_right(self.starts, addr) - 1
+        if index < 0:
+            return None
+        start, end = self.ranges[index]
+        return (start, end) if start <= addr < end else None
+
+
+def read_phys_or_none(dump: MemoryDump, phys: int, size: int) -> bytes | None:
+    """``dump.read(phys, size)``, or None for any exception it raises.
+
+    The broad ``except Exception`` is deliberate and shared: every caller this
+    replaced swallowed every failure of the read alike, and narrowing the clause
+    here would change what each of them does on a dump that fails oddly. A
+    negative *phys* is passed through unchanged -- the callers that refuse one
+    test it themselves, before they get here.
+    """
+    try:
+        return dump.read(phys, size)
+    except Exception:
+        return None
 
 
 def read_validated_ascii(
@@ -100,3 +156,56 @@ def read_ptr_at_va(
     """
     phys = va_to_phys(va)
     return None if phys is None else read_ptr(phys)
+
+
+def decode_pointer(raw: bytes | None, arch: ArchDefinition) -> int | None:
+    """The kernel pointer *raw* holds: 0 for NULL, the masked VA, or None.
+
+    None when *raw* is absent or not exactly one pointer wide, or when the
+    value is not a kernel VA. NULL is tested *before* `mask_pointer`: AArch64's
+    tag strip sign-extends, so a masked zero is ``0xff00000000000000`` -- not a
+    kernel VA -- and a NULL list terminator would otherwise read as
+    "unreadable". A caller whose contract is NULL -> None says so with
+    ``or None``.
+    """
+    if raw is None or len(raw) != arch.pointer_size:
+        return None
+    stored = int(struct.unpack(arch.pointer_format, raw)[0])
+    if stored == 0:
+        return 0
+    value = arch.mask_pointer(stored)
+    return value if arch.is_kernel_va(value) else None
+
+
+def is_printable_token(text: bytes) -> bool:
+    """Non-empty printable ASCII without spaces: a /proc entry or module name."""
+    return bool(text) and all(0x20 < byte < 0x7F for byte in text)
+
+
+def is_printable_text(text: bytes) -> bool:
+    """Non-empty printable ASCII, spaces allowed: a resource label."""
+    return bool(text) and all(0x20 <= byte < 0x7F for byte in text)
+
+
+def leading_c_string(raw: bytes | None, is_valid: Callable[[bytes], bool]) -> str | None:
+    """The NUL-terminated ASCII string *raw* opens with, if *is_valid* accepts it.
+
+    None when *raw* is absent, holds no NUL, or the text before it is not ASCII
+    or is rejected -- each caller keeps its own acceptance rule in *is_valid*.
+    """
+    if raw is None:
+        return None
+    text, nul, _ = raw.partition(b"\x00")
+    if not nul or not text.isascii() or not is_valid(text):
+        return None
+    return text.decode("ascii")
+
+
+def read_c_string(
+    read_bytes: Callable[[int, int], bytes | None],
+    va: int,
+    max_len: int,
+    is_valid: Callable[[bytes], bool],
+) -> str | None:
+    """`leading_c_string` of at most *max_len* bytes read at *va* by *read_bytes*."""
+    return leading_c_string(read_bytes(va, max_len), is_valid)

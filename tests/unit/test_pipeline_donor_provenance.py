@@ -38,6 +38,7 @@ from pakunoda.pipeline import (
     SYMBOL_ALIASES_KEY,
     SYNTHESIZED_SYMBOLS_KEY,
     SYNTHETIC_SYMBOL_ALIASES_KEY,
+    VOL3_COMPAT_TOMBSTONES_KEY,
     Pipeline,
     PipelineResult,
     stamp_reconstructed_provenance,
@@ -827,3 +828,134 @@ class TestSyntheticSymbolAliasesAreStamped:
         assert _producer(result.isf_json)[SYNTHETIC_SYMBOL_ALIASES_KEY] == (
             result.metadata[SYNTHETIC_SYMBOL_ALIASES_KEY]
         )
+
+
+class TestVol3CompatTombstonesAreStamped:
+    """A size-0 stand-in the kernel never defined has to be declared, not smuggled.
+
+    On a ``CONFIG_KALLSYMS=n`` kernel `ISFGenerator` emits ``module_sect_attr``
+    as a tombstone so pinned pip Volatility 2.27.0 constructs the symbol table.
+    """
+
+    RECORD = {"module_sect_attr": "absent from this kernel"}
+
+    def test_the_record_reaches_the_pakunoda_block(self) -> None:
+        isf = _donor_isf()
+        stamp_reconstructed_provenance(
+            PipelineResult(metadata={VOL3_COMPAT_TOMBSTONES_KEY: self.RECORD}), isf
+        )
+        assert _producer(isf)[VOL3_COMPAT_TOMBSTONES_KEY] == self.RECORD
+
+    def test_a_run_that_tombstoned_nothing_stamps_no_key(self) -> None:
+        isf = _donor_isf()
+        stamp_reconstructed_provenance(PipelineResult(), isf)
+        assert VOL3_COMPAT_TOMBSTONES_KEY not in _producer(isf)
+
+    def test_a_selected_donor_does_not_inherit_another_legs_record(self) -> None:
+        """A BTF leg that published tombstones and fell through emitted nothing."""
+        isf = _donor_isf()
+        stamp_selected_donor_provenance(
+            _selected_result(**{VOL3_COMPAT_TOMBSTONES_KEY: self.RECORD}), isf
+        )
+        assert VOL3_COMPAT_TOMBSTONES_KEY not in _producer(isf)
+
+    def test_it_is_not_filed_under_the_synthetic_alias_key(self) -> None:
+        assert VOL3_COMPAT_TOMBSTONES_KEY != SYNTHETIC_SYMBOL_ALIASES_KEY
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_the_btf_leg_publishes_what_the_emitter_tombstoned(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        MockDump.return_value = mock_dump_context()
+        MockBannerScanner.return_value.scan.return_value = [banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = [btf_result()]
+        MockBTFParser.return_value.parse.return_value = mock_type_table()
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [kallsyms_result()]
+        MockISFGenerator.return_value.generate.return_value = mock_type_store()
+        MockISFGenerator.return_value.symbol_aliases = ()
+        MockISFGenerator.return_value.vol3_compat_tombstones = dict(self.RECORD)
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        result = Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.isf_json is not None
+        assert result.metadata[VOL3_COMPAT_TOMBSTONES_KEY] == self.RECORD
+        assert _producer(result.isf_json)[VOL3_COMPAT_TOMBSTONES_KEY] == self.RECORD
+
+    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline.KallsymsScanner")
+    @patch("pakunoda.pipeline.BTFParser")
+    @patch("pakunoda.pipeline.BTFScanner")
+    @patch("pakunoda.pipeline.DTBScanner")
+    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline.MemoryDump")
+    def test_an_unconfigured_mock_generator_publishes_no_key(
+        self,
+        MockDump: MagicMock,
+        MockBannerScanner: MagicMock,
+        MockDTBScanner: MagicMock,
+        MockBTFScanner: MagicMock,
+        MockBTFParser: MagicMock,
+        MockKallsymsScanner: MagicMock,
+        MockISFGenerator: MagicMock,
+        MockValidateISF: MagicMock,
+    ) -> None:
+        """Absence is published as absence, even through a truthy `MagicMock`."""
+        MockDump.return_value = mock_dump_context()
+        MockBannerScanner.return_value.scan.return_value = [banner_result()]
+        MockDTBScanner.return_value.can_run.return_value = False
+        MockBTFScanner.return_value.scan.return_value = [btf_result()]
+        MockBTFParser.return_value.parse.return_value = mock_type_table()
+        MockKallsymsScanner.return_value.can_run.return_value = True
+        MockKallsymsScanner.return_value.scan.return_value = [kallsyms_result()]
+        MockISFGenerator.return_value.generate.return_value = mock_type_store()
+        MockISFGenerator.return_value.symbol_aliases = ()
+        MockValidateISF.return_value = ValidationResult(is_valid=True)
+
+        result = Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
+
+        assert result.isf_json is not None
+        assert VOL3_COMPAT_TOMBSTONES_KEY not in result.metadata
+
+
+class TestStampRunRecord:
+    """`_stamp_run_record`: copies a non-empty run record, never removes one."""
+
+    @pytest.mark.parametrize("key", [SYNTHETIC_SYMBOL_ALIASES_KEY, VOL3_COMPAT_TOMBSTONES_KEY])
+    def test_copies_a_published_record(self, key: str) -> None:
+        from pakunoda.pipeline import _stamp_run_record
+
+        result = PipelineResult()
+        result.metadata[key] = {"a": 1}
+        block: dict[str, Any] = {}
+        _stamp_run_record(result, block, key)
+        assert block == {key: {"a": 1}}
+
+    @pytest.mark.parametrize("record", [None, {}, []])
+    def test_absent_or_empty_writes_nothing_and_keeps_existing(self, record: Any) -> None:
+        from pakunoda.pipeline import _stamp_run_record
+
+        result = PipelineResult()
+        if record is not None:
+            result.metadata[SYNTHETIC_SYMBOL_ALIASES_KEY] = record
+        block: dict[str, Any] = {SYNTHETIC_SYMBOL_ALIASES_KEY: "donor's"}
+        _stamp_run_record(result, block, SYNTHETIC_SYMBOL_ALIASES_KEY)
+        assert block == {SYNTHETIC_SYMBOL_ALIASES_KEY: "donor's"}

@@ -215,21 +215,21 @@ class TestBaseInferenceBookkeeping:
     def test_a_memo_hit_replays_the_request(self) -> None:
         """The memoised answer went through a base decision; a hit must say so."""
         scanner = KallsymsScanner()
-        scanner._decoded_symbols_cache[(0x1000, True)] = (None, True)
+        scanner._decoded_symbols_cache[(0x1000, True, "full")] = (None, True)
         self._decode(scanner)
         assert scanner._base_inference_requests == 1
 
     def test_a_memo_hit_that_never_asked_replays_nothing(self) -> None:
         scanner = KallsymsScanner()
-        scanner._decoded_symbols_cache[(0x1000, True)] = (None, False)
+        scanner._decoded_symbols_cache[(0x1000, True, "full")] = (None, False)
         self._decode(scanner)
         assert (scanner._decode_attempts, scanner._base_inference_requests) == (1, 0)
 
     def test_memoise_flags_whether_the_decode_asked(self) -> None:
         scanner = KallsymsScanner()
-        assert scanner._memoise((1, True), None, 0) is None
+        assert scanner._memoise((1, True, "full"), None, 0) is None
         scanner._may_infer_base()
-        scanner._memoise((2, True), None, 0)
+        scanner._memoise((2, True, "full"), None, 0)
         assert scanner._decoded_symbols_cache == {
-            (1, True): (None, False), (2, True): (None, True),
+            (1, True, "full"): (None, False), (2, True, "full"): (None, True),
         }

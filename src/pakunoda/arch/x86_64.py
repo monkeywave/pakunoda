@@ -41,6 +41,21 @@ _X86_64_DIRECT_MAP_BY_VA_BITS = {
 #: with a window but no base is the intended asymmetry between these two tables.
 _X86_64_LINEAR_BASE_BY_VA_BITS = {_X86_64_DEFAULT_VA_BITS: 0xFFFF_8880_0000_0000}
 
+#: The x86_64 module region, inclusive, in the running kernel's frame.
+#:
+#: `arch/x86/include/asm/pgtable_64_types.h`: ``MODULES_VADDR =
+#: __START_KERNEL_map + KERNEL_IMAGE_SIZE`` and ``MODULES_END =
+#: 0xffffffffff000000``. `KERNEL_IMAGE_SIZE` (`asm/page_64_types.h`) is 1 GiB
+#: under `CONFIG_RANDOMIZE_BASE` and 512 MiB without it, so the floor is taken
+#: at the 512 MiB build -- the lower of the two -- and admits both. The region
+#: sits in the top 2 GiB of the address space on 4-level and LA57 kernels
+#: alike, which is why it is not keyed by width, and `module_load_offset`
+#: randomises a module *within* it independently of the image slide.
+_X86_64_MODULES_VA_RANGE = (
+    X86_64_START_KERNEL_MAP + 512 * 1024 * 1024,
+    0xFFFF_FFFF_FF00_0000 - 1,
+)
+
 #: `swapper_pg_dir` restated as what the kernel actually makes it on x86_64: a
 #: second spelling of the top-level page table, not a symbol of its own. See
 #: `X86_64Arch.required_symbol_aliases` for the evidence and for why this is an
@@ -194,6 +209,19 @@ class X86_64Arch(ArchDefinition):
         width = _X86_64_DEFAULT_VA_BITS if va_bits is None else va_bits
         return _X86_64_LINEAR_BASE_BY_VA_BITS.get(width)
 
+    def module_va_range(
+        self,
+        *,
+        va_bits: int | None = None,
+        kernel_version: str | None = None,
+    ) -> tuple[int, int] | None:
+        """`[MODULES_VADDR, MODULES_END)` -- see `_X86_64_MODULES_VA_RANGE`.
+
+        Neither key moves it: the region is the same at both modelled widths,
+        and every release this codebase handles shares the two constants.
+        """
+        return _X86_64_MODULES_VA_RANGE
+
     @property
     def default_stext(self) -> int:
         """Default _stext virtual address without KASLR.
@@ -216,6 +244,11 @@ class X86_64Arch(ArchDefinition):
     @property
     def has_absolute_percpu(self) -> bool:
         return True
+
+    @property
+    def cacheline_alignment_floor(self) -> int:
+        """``CONFIG_X86_L1_CACHE_SHIFT`` is 6 or 7 on x86_64; 128 is a multiple of 64."""
+        return 64
 
     @property
     def boots_from_device_tree(self) -> bool:

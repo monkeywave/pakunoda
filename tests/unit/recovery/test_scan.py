@@ -27,7 +27,7 @@ import pytest
 from pakunoda.arch.base import physical_regions
 from pakunoda.core.memory_dump import ELFCoreFormat, MemoryDump
 from pakunoda.recovery import ksymtab, utsname
-from pakunoda.recovery._scan import UNCAPPED, iter_scan_chunks
+from pakunoda.recovery._scan import UNCAPPED, iter_scan_chunks, iter_window_chunks
 from pakunoda.recovery.utsname import carve_utsname, find_image_anchors
 
 if TYPE_CHECKING:
@@ -108,6 +108,17 @@ class TestScanChunkShortRead:
         dump = _ShortReadDump(span_end=1 << 20, returned=frame_size - 1)
         chunks = list(iter_scan_chunks(dump, frame_size, alignment=8))  # type: ignore[arg-type]
         assert chunks == []
+
+
+class TestScanChunkOutOfBounds:
+    def test_a_refused_read_ends_only_that_segment(self) -> None:
+        # The first segment claims more than the image holds, so its read raises
+        # OutOfBoundsError; the sweep must give up on it and still reach the next.
+        image = bytes(range(256))
+        dump = _BytesDump(image)
+        dump.format = _FakeFormat([(0, 0x1000), (0x80, 0x100)])
+        chunks = list(iter_scan_chunks(dump, frame_size=8, alignment=8))  # type: ignore[arg-type]
+        assert chunks == [(0x80, image[0x80:0x100])]
 
 
 class _SplitViewFormat:
@@ -323,3 +334,25 @@ class TestSweepBounds:
         # `memory.vmem`, 4.0 GB, holds 349 matches. The bound is not a tuning
         # knob fitted to that; it is a memory ceiling far above it.
         assert utsname._MAX_SWEEP_HITS > 1000 * 349
+
+
+class TestIterWindowChunks:
+    """The VA-window sweep shared by `sysctl_root` and `idt_descr`."""
+
+    def test_chunks_overlap_and_clip_to_the_window(self) -> None:
+        reads: list[tuple[int, int]] = []
+
+        def read(va: int, n: int) -> bytes:
+            reads.append((va, n))
+            return bytes(n)
+
+        chunks = list(iter_window_chunks((0x1003, 0x1030), 3, read, 4, chunk=0x10))
+        assert [base for base, _ in chunks] == [0x1004, 0x1014, 0x1024]
+        assert reads == [(0x1004, 0x13), (0x1014, 0x13), (0x1024, 0xC)]
+
+    def test_unreadable_and_empty_chunks_are_skipped(self) -> None:
+        def read(va: int, n: int) -> bytes | None:
+            return {0x0: None, 0x10: b""}.get(va, b"x" * n)
+
+        chunks = list(iter_window_chunks((0, 0x30), 0, read, 1, chunk=0x10))
+        assert [base for base, _ in chunks] == [0x20]

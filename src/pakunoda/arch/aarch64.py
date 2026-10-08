@@ -445,6 +445,11 @@ class AArch64Arch(ArchDefinition):
         return (_ALL_MAPPED_PHYSICAL_MEMORY,)
 
     @property
+    def cacheline_alignment_floor(self) -> int:
+        """``L1_CACHE_SHIFT`` is 6 since v4.15 and was 7 before; 128 is a multiple of 64."""
+        return 64
+
+    @property
     def kernel_text_vaddr_range(self) -> tuple[int, int]:
         # VA_BITS=48 layout
         return (0xFFFF_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
@@ -633,6 +638,49 @@ class AArch64Arch(ArchDefinition):
         one width -- 52 -- that must never be added to it.
         """
         return _AARCH64_LINEAR_BASE_BY_VA_BITS.get(_modelled_width(va_bits))
+
+    def module_va_range(
+        self,
+        *,
+        va_bits: int | None = None,
+        kernel_version: str | None = None,
+    ) -> tuple[int, int] | None:
+        """`[MODULES_VADDR, VMALLOC_END)` for a width this file models.
+
+        **Module space lies below the kernel-image floor here**, which is why
+        a module address must never be judged by `kernel_image_va_range`:
+        `MODULES_VADDR == KIMAGE_VADDR - MODULES_VSIZE`, and every
+        `_KIMAGE_CANDIDATES` entry at one width yields the same
+        `_PAGE_END(VA_BITS_MIN)` for it -- the module-space growth moved
+        `KIMAGE_VADDR`, not `MODULES_VADDR` -- so *kernel_version* changes
+        nothing and is accepted only for the shared signature.
+
+        The ceiling is `VMALLOC_END`, not `MODULES_END`. arm64 has never kept
+        modules inside `[MODULES_VADDR, MODULES_END)`: with
+        `CONFIG_RANDOMIZE_MODULE_REGION_FULL` (pre-6.5) or the PLT fallback of
+        the 6.5 rework a module may sit up to 2 GiB from the *slid* image, so
+        above `KIMAGE_VADDR` -- debian-12's lowest `struct module` is
+        385.5 MiB above its own base. Everything from `MODULES_VADDR` up is
+        vmalloc-backed, so `VMALLOC_END` is the honest ceiling. It is derived
+        from `VMEMMAP_START`, whose formula moved across 5.4, 5.11 and 6.x and
+        is modelled nowhere in this file, so the derived ceiling is the top of
+        the address space: only the floor is asserted. A caller holding
+        vmcoreinfo's `VMALLOC_END` should prefer it.
+
+        The floor is in the running frame, and it is *not* displaced by the
+        image slide -- every module allocator clamps to `MODULES_VADDR`
+        (`max(..., MODULES_VADDR)` in the pre-6.5 `kaslr_init`), which is why
+        a de-shifted module address must be re-shifted before this is asked.
+        """
+        width = _modelled_width(va_bits)
+        floors = {
+            candidate.kimage_vaddr - candidate.modules_vsize
+            for candidate in _KIMAGE_CANDIDATES
+            if candidate.va_bits_min == width
+        }
+        if not floors:
+            return None
+        return (min(floors), _UINT64_MASK)
 
     #: Link bases the *kallsyms scanner* may infer a `relative_base` at:
     #: 0xFFFF_8000_0800_0000 (VA_BITS=48, pre-6.6) and 0xFFFF_8000_8000_0000

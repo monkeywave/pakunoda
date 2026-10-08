@@ -11,6 +11,12 @@ identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/
 identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-24.04_6.8.0-52-generic.lime
 identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-41_6.11.4-301.fc41.x86_64.lime
 identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/alma-9_5.14.0-427.el9.lime
+identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-20.04_5.4.0-216-generic.lime
+
+# BTF + CONFIG_KALLSYMS_ALL=n (real build, not an ablation): running 6.1.0-44-cloud-arm64
+# despite the 6.1.0-28 filename. kallsyms decodes 44,616 entries with one 'D' and no
+# d/b/B/r/R, so data symbols such as tk_core reach the ISF only via the page-cache
+# System.map. Kept 'identical': the current output is the reference; nothing may move.
 identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-12_6.1.0-28-arm64.lime
 
 # Reduced metadata: data-symbol recoveries may add symbols here, never move one.

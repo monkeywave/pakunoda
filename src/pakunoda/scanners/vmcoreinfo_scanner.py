@@ -49,6 +49,10 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.scanners.base import Scanner
+from pakunoda.scanners.kallsyms_regime import (
+    KallsymsRegime,
+    strip_regime_vmcoreinfo_symbols,
+)
 
 if TYPE_CHECKING:
     from pakunoda.core.deadline import Deadline
@@ -133,9 +137,16 @@ class VMCoreinfoScanner(Scanner):
         # in the ARM64 dump, of which 4 are real notes and 14 are source text.
         offsets = dump.scan_pattern(_VMCOREINFO_PATTERN, regions, max_results=64)
 
+        # The simulated kallsyms regime is applied here, at the only parse, so
+        # every consumer of the note -- selection, the merge, the directed
+        # kallsyms decode, the early slide, the types tier -- sees the same
+        # note. All of them read `metadata["symbols"]` off these results; none
+        # re-parses the note text.
         results: list[ScanResult] = []
         for offset in offsets:
-            result = self._parse_vmcoreinfo(dump, offset)
+            result = self._parse_vmcoreinfo(
+                dump, offset, regime=config.kallsyms_regime
+            )
             if result is not None:
                 results.append(result)
 
@@ -143,9 +154,14 @@ class VMCoreinfoScanner(Scanner):
         return results[:3]
 
     def _parse_vmcoreinfo(
-        self, dump: MemoryDump, offset: int
+        self, dump: MemoryDump, offset: int, *, regime: KallsymsRegime
     ) -> ScanResult | None:
-        """Parse vmcoreinfo text block starting near the given offset."""
+        """Parse vmcoreinfo text block starting near the given offset.
+
+        Under the ``none`` kallsyms regime the ``CONFIG_KALLSYMS``-conditional
+        ``SYMBOL()`` lines are dropped before anything below sees them, so the
+        evidence and confidence are those of a note that never printed them.
+        """
         # Read backward a bit to find the start, then forward
         read_start = max(0, offset - 64)
         try:
@@ -185,6 +201,8 @@ class VMCoreinfoScanner(Scanner):
         symbols: dict[str, int] = {}
         for match in _SYMBOL_RE.finditer(text):
             symbols[match.group(1)] = int(match.group(2), 16)
+        if regime == "none":
+            symbols = strip_regime_vmcoreinfo_symbols(symbols)
         if symbols:
             metadata["symbols"] = symbols
             evidence.append("symbols_found")

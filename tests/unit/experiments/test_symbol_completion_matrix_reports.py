@@ -17,6 +17,7 @@ import pytest
 import symbol_completion_matrix as matrix
 
 from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.data_symbols import OPTIONAL_SYNTHESIZABLE_SYMBOLS, SYNTHESIZABLE_SYMBOLS
 from pakunoda.pipeline import (
     COMPLETION_BLINDED_NAMES_KEY,
     KALLSYMS_PRE_MERGE_KEY,
@@ -61,13 +62,64 @@ def _result(*, synthesized: dict[str, int], kallsyms: dict[str, int],
 class TestSymbolSet:
     def test_new_names_are_scored(self) -> None:
         assert set(NEW_NAMES) <= set(matrix.ALL_SYMBOLS)
-        assert len(matrix.ALL_SYMBOLS) == 27
+        assert len(SYNTHESIZABLE_SYMBOLS) == 27
+        # 27 demanded, nine /proc/net seq_ops, and the two-name timekeeper group.
+        assert len(OPTIONAL_SYNTHESIZABLE_SYMBOLS) == 9 + 2
+        assert len(matrix.ALL_SYMBOLS) == 27 + 9 + 2
+
+    def test_optional_seq_ops_are_scored_and_flagged(self, tmp_path: Path) -> None:
+        record = matrix.record_for(_result(synthesized={}, kallsyms={}),
+                                   tmp_path / "d.lime", None, 1.0)
+        assert record.symbols["tcp6_seq_ops"]["optional"] is True
+        assert record.symbols["tcp6_seq_ops"]["verdict"] != "not_applicable"
+        assert record.symbols["init_net"]["optional"] is False
 
     def test_afinfo_names_are_applicable_and_scored_on_x86_64(self, tmp_path: Path) -> None:
         dump = tmp_path / "d.lime"
         record = matrix.record_for(_result(synthesized={}, kallsyms={}), dump, None, 1.0)
         for name in AFINFO:
             assert record.symbols[name]["verdict"] != "not_applicable"
+
+
+class TestTimekeepingGroupIsScoredOnce:
+    """``tk_core``/``timekeeper_data`` name one object; only the oracle's name scores."""
+
+    def test_a_6_17_kernel_scores_timekeeper_data_and_neutralises_tk_core(
+        self, tmp_path: Path,
+    ) -> None:
+        record = matrix.record_for(
+            _result(synthesized={"timekeeper_data": 0xFFFF_FFFF_8388_0000},
+                    kallsyms={"timekeeper_data": 0xFFFF_FFFF_8388_0000},
+                    kernel_version="6.17.0",
+                    # the emitter's tk_core alias, present only in the ISF
+                    emitted={"tk_core": 0xFFFF_FFFF_8388_0000}),
+            tmp_path / "d.lime", None, 1.0)
+        assert record.symbols["timekeeper_data"]["verdict"] == "true_positive"
+        assert record.symbols["tk_core"]["verdict"] == "not_applicable"
+
+    def test_a_pre_6_17_kernel_scores_tk_core_and_neutralises_the_array(
+        self, tmp_path: Path,
+    ) -> None:
+        record = matrix.record_for(
+            _result(synthesized={"tk_core": 0xFFFF_FFFF_8388_6D80},
+                    kallsyms={"tk_core": 0xFFFF_FFFF_8388_6D80}),
+            tmp_path / "d.lime", None, 1.0)
+        assert record.symbols["tk_core"]["verdict"] == "true_positive"
+        assert record.symbols["timekeeper_data"]["verdict"] == "not_applicable"
+
+    def test_an_answer_under_the_sibling_name_stays_visible(self, tmp_path: Path) -> None:
+        record = matrix.record_for(
+            _result(synthesized={"tk_core": 0x1}, kallsyms={"timekeeper_data": 0x2}),
+            tmp_path / "d.lime", None, 1.0)
+        assert record.symbols["tk_core"]["verdict"] == "answered_unverifiable"
+        assert record.symbols["timekeeper_data"]["verdict"] == "missed"
+
+    def test_with_no_oracle_for_either_both_rows_stand(self, tmp_path: Path) -> None:
+        record = matrix.record_for(_result(synthesized={}, kallsyms={}),
+                                   tmp_path / "d.lime", None, 1.0)
+        assert record.symbols["tk_core"]["verdict"] == "abstained_no_oracle"
+        assert record.symbols["timekeeper_data"]["verdict"] == "abstained_no_oracle"
+        assert record.symbols["tk_core"]["optional"] is True
 
 
 class TestGroundTruthFallback:

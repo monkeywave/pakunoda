@@ -1532,3 +1532,34 @@ class TestBootsFromDeviceTree:
             if "boots_from_device_tree" in type(arch).__dict__
         }
         assert owners == {"x86_64", "x86_32"}
+
+
+#: `ArchDefinition.cacheline_alignment_floor`, written down per architecture.
+_CACHELINE_FLOOR_EXPECTATIONS: dict[str, int] = {
+    "x86_64": 64,
+    "x86_32": 1,
+    "aarch64": 64,
+    "arm32": 1,
+    "arm32be": 1,
+    "mips32": 1,
+    "mips32be": 1,
+    "mips64": 1,
+    "mips64be": 1,
+}
+
+
+class TestCachelineAlignmentFloor:
+    """The divisor the timekeeping recovery checks ``____cacheline_aligned`` against."""
+
+    @pytest.mark.parametrize(
+        ("arch_name", "expected"), sorted(_CACHELINE_FLOOR_EXPECTATIONS.items())
+    )
+    def test_each_architecture_declares_its_floor(self, arch_name: str, expected: int) -> None:
+        assert get_arch(arch_name).cacheline_alignment_floor == expected
+
+    def test_every_registered_architecture_is_named_here(self) -> None:
+        assert {arch.name for arch in DISTINCT_ARCHS} == set(_CACHELINE_FLOOR_EXPECTATIONS)
+
+    def test_the_base_class_default_cannot_reject(self) -> None:
+        """Every address is a multiple of 1, so an undeclared arch never refuses on it."""
+        assert _UndeclaredArch().cacheline_alignment_floor == 1

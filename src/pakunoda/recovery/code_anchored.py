@@ -23,18 +23,29 @@ format or an architecture.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from pakunoda.arch.data_refs import DataRefKind, DecodedFunction
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Collection, Iterable, Mapping
 
     #: name -> (code bytes, runtime VA) of a kallsyms text symbol, or None.
     ReadFunction = Callable[[str], tuple[bytes, int] | None]
     #: (code, va) -> decoded data references; `ArchDefinition.decode_data_references`.
     Decode = Callable[[bytes, int], DecodedFunction]
     Selector = Callable[[DecodedFunction], tuple[int, ...]]
+
+
+class DecodingReadFunction(Protocol):
+    """A `ReadFunction` that also carries the `Decode` matching its bodies."""
+
+    def __call__(self, name: str, /) -> tuple[bytes, int] | None:
+        """(code bytes, runtime VA) of the text symbol *name*, or None."""
+
+    def decode(self, code: bytes, va: int, /) -> DecodedFunction:
+        """The data references of *code* loaded at *va*."""
+
 
 #: Smallest log buffer the kernel builds: CONFIG_LOG_BUF_SHIFT has range 12..25.
 _LOG_BUF_LEN_MIN: int = 1 << 12
@@ -49,6 +60,45 @@ AFINFO_FUNCTIONS: dict[str, tuple[str, ...]] = {
     "udp4_seq_afinfo": ("udp4_proc_init_net",),
     "udp6_seq_afinfo": ("udp6_proc_init_net", "udp6_proc_init"),
 }
+
+#: Alternative per-net /proc init functions that pass each seq_ops's address
+#: (``proc_create_net{,_data}(name, mode, net->proc_net, &X_seq_ops, ...)``).
+#: Names follow `proc_net.SEQ_OPS_BY_PROC_NAME`; `tcp6_proc_init` and
+#: `udp6_proc_init` are the pre-rename spellings of the ipv6 init functions.
+SEQ_OPS_FUNCTIONS: dict[str, tuple[str, ...]] = {
+    "tcp4_seq_ops": ("tcp4_proc_init_net",),
+    "tcp6_seq_ops": ("tcp6_proc_init_net", "tcp6_proc_init"),
+    "udp_seq_ops": ("udp4_proc_init_net",),
+    "udp6_seq_ops": ("udp6_proc_init_net", "udp6_proc_init"),
+    "raw_seq_ops": ("raw_init_net",),
+    "raw6_seq_ops": ("raw6_init_net",),
+    "arp_seq_ops": ("arp_net_init",),
+    "unix_seq_ops": ("unix_net_init",),
+    "packet_seq_ops": ("packet_net_init",),
+}
+
+#: Functions whose body takes ``&modules``: they walk the list
+#: (``list_for_each_entry_rcu(mod, &modules, list)``) or search it by name.
+#: Present as text symbols from 2.6 (``kernel/module.c``) through 6.1+
+#: (``kernel/module/{main,kallsyms}.c``); ``find_module_all`` was static before
+#: 6.1 and is skipped where it was inlined. ``m_start``/``m_next`` are left out
+#: on purpose: that name belongs to several unrelated seq_file iterators.
+#: ``__module_address`` is too: it searches ``mod_tree`` since 4.2.
+MODULES_FUNCTIONS: tuple[str, ...] = (
+    "print_modules",
+    "find_module_all",
+    "find_symbol",
+    "module_get_kallsym",
+    "module_kallsyms_lookup_name",
+    "module_kallsyms_on_each_symbol",
+    "lookup_module_symbol_name",
+    "lookup_module_symbol_attrs",
+)
+
+#: Distinct functions that must nominate an *empty* ``modules`` head. A
+#: self-pointing ``list_head`` is structurally indistinguishable from every
+#: other empty list, so code is the only evidence, and one body is not enough.
+MODULES_EMPTY_MIN_NOMINATIONS: int = 2
 
 _ADDRESS_KINDS: frozenset[DataRefKind] = frozenset(
     {DataRefKind.ADDRESS_OF, DataRefKind.IMMEDIATE_ADDRESS},
@@ -82,15 +132,30 @@ def nominate(
     return frozenset(candidates), notes
 
 
+def decode_whole(
+    function: str, read_function: ReadFunction, decode: Decode,
+) -> DecodedFunction | str:
+    """*function*'s decoded body, or why it cannot be trusted whole.
+
+    The reason is ``"not present"`` when *read_function* has no such text
+    symbol and ``"incomplete decode (<stop reason>)"`` when the decoder did not
+    see the body to its end -- which no counting selector may trust.
+    """
+    code = read_function(function)
+    if code is None:
+        return "not present"
+    decoded = decode(*code)
+    if not decoded.complete:
+        return f"incomplete decode ({decoded.stop_reason})"
+    return decoded
+
+
 def _nominate_from(
     function: str, selector: Selector, read_function: ReadFunction, decode: Decode,
 ) -> tuple[set[int], str | None]:
-    code = read_function(function)
-    if code is None:
-        return set(), f"{function}: not present"
-    decoded = decode(*code)
-    if not decoded.complete:
-        return set(), f"{function}: incomplete decode ({decoded.stop_reason})"
+    decoded = decode_whole(function, read_function, decode)
+    if isinstance(decoded, str):
+        return set(), f"{function}: {decoded}"
     targets = set(selector(decoded))
     if not targets:
         return set(), f"{function}: no matching reference"
@@ -185,11 +250,35 @@ def nominate_seq_afinfo(
     """Candidate VAs for each `*_seq_afinfo`: every address its init function builds.
 
     The init function also materialises the seq_ops and the entry name, so this
-    is deliberately a superset; `corroborate_afinfo` disambiguates. Symbols
+    is deliberately a superset; `corroborate_walk_with_nominations` disambiguates. Symbols
     whose functions are all absent get no entry.
     """
+    return _nominate_addresses(AFINFO_FUNCTIONS, read_function=read_function, decode=decode)
+
+
+def nominate_seq_ops(
+    *, read_function: ReadFunction, decode: Decode, symbols: Collection[str] | None = None,
+) -> dict[str, frozenset[int]]:
+    """Candidate VAs for each `*_seq_ops`: every address its init function builds.
+
+    The same functions as `nominate_seq_afinfo` (the seq_ops is the fourth
+    argument of the very call that registers the afinfo), so again a superset
+    for `corroborate_walk_with_nominations` to disambiguate against the walk.
+    *symbols*, when given, limits the nominations (and the bodies decoded) to
+    those seq_ops names.
+    """
+    recipes = SEQ_OPS_FUNCTIONS if symbols is None else {
+        s: f for s, f in SEQ_OPS_FUNCTIONS.items() if s in symbols}
+    return _nominate_addresses(recipes, read_function=read_function, decode=decode)
+
+
+def _nominate_addresses(
+    functions_by_symbol: Mapping[str, tuple[str, ...]],
+    *, read_function: ReadFunction, decode: Decode,
+) -> dict[str, frozenset[int]]:
+    """Address-materialising targets per symbol; symbols with none get no entry."""
     nominations: dict[str, frozenset[int]] = {}
-    for symbol, functions in AFINFO_FUNCTIONS.items():
+    for symbol, functions in functions_by_symbol.items():
         recipe = XrefRecipe(symbol, functions, address_targets)
         candidates, _ = nominate(recipe, read_function=read_function, decode=decode)
         if candidates:
@@ -197,7 +286,7 @@ def nominate_seq_afinfo(
     return nominations
 
 
-def corroborate_afinfo(
+def corroborate_walk_with_nominations(
     walk_answers: Mapping[str, int],
     nominations: Mapping[str, frozenset[int]],
     walk_refusals: Mapping[str, str] | None = None,
@@ -225,6 +314,10 @@ def corroborate_afinfo(
     return found, refused
 
 
+#: The original, afinfo-specific name of `corroborate_walk_with_nominations`.
+corroborate_afinfo = corroborate_walk_with_nominations
+
+
 def _corroborate_one(
     symbol: str, walked: int | None, candidates: frozenset[int],
     walk_refusal: str, validate: Callable[[str, int], bool] | None,
@@ -247,3 +340,81 @@ def _promote_validated(
     if len(passing) == 1:
         return passing[0]
     return f"{walk_refusal}; {len(passing)} of {len(candidates)} nominations validate"
+
+
+def nominate_modules(
+    *, read_function: ReadFunction, decode: Decode, pointer_size: int,
+) -> tuple[dict[int, int], list[str]]:
+    """``{candidate VA: number of distinct functions nominating it}``, plus notes.
+
+    A list walk both materialises ``&modules`` (the loop-end compare) and loads
+    ``modules.next`` (the first entry), so both reference kinds nominate.
+    """
+    selector = _address_or_pointer_load(pointer_size)
+    counts: dict[int, int] = {}
+    notes: list[str] = []
+    for function in MODULES_FUNCTIONS:
+        found, note = _nominate_from(function, selector, read_function, decode)
+        for target in found:
+            counts[target] = counts.get(target, 0) + 1
+        if note is not None:
+            notes.append(note)
+    return counts, notes
+
+
+def _address_or_pointer_load(pointer_size: int) -> Selector:
+    loads = loads_of_width(pointer_size)
+
+    def select(decoded: DecodedFunction) -> tuple[int, ...]:
+        return _distinct((*address_targets(decoded), *loads(decoded)))
+
+    return select
+
+
+@dataclass(frozen=True)
+class ModulesHeadChecks:
+    """How a nominated ``modules`` candidate is read and judged."""
+
+    read_ptr_at_va: Callable[[int], int | None]
+    in_image: Callable[[int], bool]
+    #: Whether the non-empty ring headed at the VA reads as loaded modules.
+    ring_accepts: Callable[[int], bool]
+    pointer_size: int
+    #: ``offsetof(struct list_head, prev)``, resolved by the caller.
+    prev_offset: int
+
+
+def recover_modules_by_xref(
+    *, read_function: ReadFunction, decode: Decode, checks: ModulesHeadChecks,
+) -> tuple[int | None, str]:
+    """The unique confirmed ``modules`` head the module code names, or a reason.
+
+    A candidate is confirmed when it is an image-resident, pointer-aligned
+    ``list_head`` that is either empty (``next == prev == self``) *and*
+    nominated by `MODULES_EMPTY_MIN_NOMINATIONS` functions, or heads a ring
+    `ModulesHeadChecks.ring_accepts` accepts. The empty case is legal only
+    here: no scan can tell one empty list from another.
+    """
+    counts, notes = nominate_modules(
+        read_function=read_function, decode=decode, pointer_size=checks.pointer_size,
+    )
+    if not counts:
+        return None, "no candidate: " + "; ".join(notes)
+    confirmed = sorted(c for c, n in counts.items() if _confirms_modules_head(c, n, checks))
+    if len(confirmed) == 1:
+        return confirmed[0], ""
+    if confirmed:
+        return None, "ambiguous: " + ", ".join(hex(c) for c in confirmed)
+    return None, f"none of {len(counts)} nominated addresses is a confirmed modules head"
+
+
+def _confirms_modules_head(candidate: int, nominations: int, checks: ModulesHeadChecks) -> bool:
+    if candidate % checks.pointer_size or not checks.in_image(candidate):
+        return False
+    head_next = checks.read_ptr_at_va(candidate)
+    head_prev = checks.read_ptr_at_va(candidate + checks.prev_offset)
+    if head_next is None or head_prev is None:
+        return False
+    if head_next == head_prev == candidate:
+        return nominations >= MODULES_EMPTY_MIN_NOMINATIONS
+    return checks.ring_accepts(candidate)

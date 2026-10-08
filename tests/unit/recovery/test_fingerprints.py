@@ -33,7 +33,6 @@ from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 from pakunoda.recovery.fingerprints import (
     _MAX_ANCHOR_HITS,
-    _resolve_entries,
     ARRAY_SIGNATURE_SYMBOLS,
     ARRAY_SIGNATURES,
     EXPECT_NULL,
@@ -41,10 +40,13 @@ from pakunoda.recovery.fingerprints import (
     SYS_CALL_TABLE_X86_64,
     TABLE_SEARCH_SPAN,
     TABLE_SIGNATURES,
+    X86_64_NATIVE_ONLY_SLOTS,
     ArraySignature,
     EntrySignature,
     MemberSignature,
+    SiblingDiscriminator,
     TableSignature,
+    _resolve_entries,
     recover_array_symbols,
     recover_table_symbols,
 )
@@ -664,6 +666,145 @@ class TestArrayAbstention:
         )
         assert recovered == {}
         assert "not a linear image" in refusals["sys_call_table"]
+
+
+#: The not-implemented stub and a stand-in for a real native-only handler.
+#: Placed past every `_handler_va` so neither collides with a signature entry.
+_NI_SYSCALL_VA = _FN_BASE_VA + 0x4000
+_NATIVE_HANDLER_VA = _FN_BASE_VA + 0x5000
+
+
+def _x86_array_with_native_slots(fill: int) -> bytes:
+    """The x86_64 fixture array, extended so every native-only slot holds *fill*.
+
+    *fill* is a real handler for the native table and the stub for an
+    x32-shaped sibling, which otherwise carries the identical twelve entries.
+    """
+    words = list(struct.iter_unpack("<Q", _abi_array_bytes(SYS_CALL_TABLE_X86_64)))
+    padded = [word for word, in words]
+    padded += [0] * (max(X86_64_NATIVE_ONLY_SLOTS.indices) + 1 - len(padded))
+    for index in X86_64_NATIVE_ONLY_SLOTS.indices:
+        padded[index] = fill
+    return b"".join(struct.pack("<Q", word) for word in padded)
+
+
+def _symbols_with_stub(stub_name: str = "__x64_sys_ni_syscall") -> dict[str, int]:
+    """The x86_64 handler symbols plus the ni_syscall stub under *stub_name*."""
+    symbols = _abi_symbols(SYS_CALL_TABLE_X86_64)
+    symbols[stub_name] = _NI_SYSCALL_VA
+    return symbols
+
+
+class TestArraySiblingTieBreak:
+    """``x32_sys_call_table`` matches every entry; only native-only slots differ."""
+
+    def test_native_table_chosen_over_x32_sibling(self, tmp_path: Path) -> None:
+        """Measured shape of ubuntu-20.04 5.4.0-216: two 12-of-12 candidates."""
+        path = _write_dump(
+            tmp_path,
+            (_ARRAY_PHYS, _x86_array_with_native_slots(_NI_SYSCALL_VA)),
+            (_ARRAY_DECOY_PHYS, _x86_array_with_native_slots(_NATIVE_HANDLER_VA)),
+        )
+        recovered, refusals = _recover_array(path, symbols=_symbols_with_stub())
+        assert refusals == {}
+        assert recovered == {"sys_call_table": _va(_ARRAY_DECOY_PHYS)}
+
+    def test_bare_stub_spelling_also_breaks_the_tie(self, tmp_path: Path) -> None:
+        """A pre-4.17 kernel stores bare ``sys_ni_syscall`` in the sibling."""
+        path = _write_dump(
+            tmp_path,
+            (_ARRAY_PHYS, _x86_array_with_native_slots(_NATIVE_HANDLER_VA)),
+            (_ARRAY_DECOY_PHYS, _x86_array_with_native_slots(_NI_SYSCALL_VA)),
+        )
+        recovered, refusals = _recover_array(
+            path, symbols=_symbols_with_stub("sys_ni_syscall"),
+        )
+        assert refusals == {}
+        assert recovered == {"sys_call_table": _va(_ARRAY_PHYS)}
+
+    def test_both_native_shaped_still_refuse(self, tmp_path: Path) -> None:
+        """The tie-break needs exactly one survivor, never the lower address."""
+        payload = _x86_array_with_native_slots(_NATIVE_HANDLER_VA)
+        path = _write_dump(
+            tmp_path, (_ARRAY_PHYS, payload), (_ARRAY_DECOY_PHYS, payload),
+        )
+        recovered, refusals = _recover_array(path, symbols=_symbols_with_stub())
+        assert recovered == {}
+        assert "2 distinct candidates" in refusals["sys_call_table"]
+
+    def test_both_stub_shaped_still_refuse(self, tmp_path: Path) -> None:
+        payload = _x86_array_with_native_slots(_NI_SYSCALL_VA)
+        path = _write_dump(
+            tmp_path, (_ARRAY_PHYS, payload), (_ARRAY_DECOY_PHYS, payload),
+        )
+        recovered, refusals = _recover_array(path, symbols=_symbols_with_stub())
+        assert recovered == {}
+        assert "2 distinct candidates" in refusals["sys_call_table"]
+
+    def test_missing_stub_name_keeps_refusing(self, tmp_path: Path) -> None:
+        """Without the stub's address nothing distinguishes the two tables."""
+        path = _write_dump(
+            tmp_path,
+            (_ARRAY_PHYS, _x86_array_with_native_slots(_NI_SYSCALL_VA)),
+            (_ARRAY_DECOY_PHYS, _x86_array_with_native_slots(_NATIVE_HANDLER_VA)),
+        )
+        recovered, refusals = _recover_array(
+            path, symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
+        )
+        assert recovered == {}
+        assert "2 distinct candidates" in refusals["sys_call_table"]
+
+    def test_single_candidate_is_not_second_guessed(self, tmp_path: Path) -> None:
+        """A lone match is chosen even if a native-only slot reads the stub.
+
+        The discriminator breaks ties; it is not an extra acceptance gate, so
+        it must not cost a recovery the plain signature already made.
+        """
+        path = _write_dump(
+            tmp_path, (_ARRAY_PHYS, _x86_array_with_native_slots(_NI_SYSCALL_VA)),
+        )
+        recovered, refusals = _recover_array(path, symbols=_symbols_with_stub())
+        assert refusals == {}
+        assert recovered == {"sys_call_table": _va(_ARRAY_PHYS)}
+
+    def test_row_without_discriminator_keeps_refusing(self, tmp_path: Path) -> None:
+        row = ArraySignature(
+            symbol="sys_call_table", entries=SYS_CALL_TABLE_X86_64.entries,
+        )
+        path = _write_dump(
+            tmp_path,
+            (_ARRAY_PHYS, _x86_array_with_native_slots(_NI_SYSCALL_VA)),
+            (_ARRAY_DECOY_PHYS, _x86_array_with_native_slots(_NATIVE_HANDLER_VA)),
+        )
+        recovered, refusals = _recover_array(
+            path, symbols=_symbols_with_stub(), signatures=(row,),
+        )
+        assert recovered == {}
+        assert "2 distinct candidates" in refusals["sys_call_table"]
+
+
+class TestSiblingDiscriminatorDefinition:
+    """The discriminator must be able to exclude something."""
+
+    @pytest.mark.parametrize(
+        ("indices", "stubs"),
+        [((), ("sys_ni_syscall",)), ((13,), ())],
+        ids=["no-slots", "no-stub"],
+    )
+    def test_empty_halves_are_rejected(
+        self, indices: tuple[int, ...], stubs: tuple[str, ...],
+    ) -> None:
+        with pytest.raises(ValueError, match="needs slots and a stub"):
+            SiblingDiscriminator(indices=indices, stub_symbols=stubs)
+
+    def test_negative_index_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="cannot be negative"):
+            SiblingDiscriminator(indices=(-1,), stub_symbols=("sys_ni_syscall",))
+
+    def test_native_only_slots_never_overlap_signature_entries(self) -> None:
+        """An entry slot holds a named handler in both tables, so it decides nothing."""
+        entry_indices = {entry.index for entry in SYS_CALL_TABLE_X86_64.entries}
+        assert not entry_indices & set(X86_64_NATIVE_ONLY_SLOTS.indices)
 
 
 class TestArraySignatureDefinitions:

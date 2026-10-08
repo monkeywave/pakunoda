@@ -86,6 +86,8 @@ STAGE_ORDER = (
     "data_symbol_synthesis",
     "system_map",
     "system_map_residue",
+    "proc_net_objects",
+    "timekeeping_objects",
     "isf_generate",
     "contract_config",
     "isf_validate",

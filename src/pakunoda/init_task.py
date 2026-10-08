@@ -11,7 +11,7 @@ import dataclasses
 import logging
 import struct
 from collections import Counter
-from collections.abc import Callable, Mapping, MutableSequence, Sequence
+from collections.abc import Callable, Collection, Mapping, MutableSequence, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -19,11 +19,13 @@ from pakunoda.arch.base import ArchDefinition, ScanRegion
 from pakunoda.core.isf_flatten import flatten_isf_fields, member_offset
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.errors import OutOfBoundsError
+from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFType, BTFTypeTable
 from pakunoda.profile_probe import max_physical_address
 
 if TYPE_CHECKING:
     from pakunoda.core.scan_result import ScanResult
+    from pakunoda.parsers.btf.parser import BTFMember
 
 logger = logging.getLogger(__name__)
 
@@ -485,6 +487,29 @@ class InitTaskResult:
     va_to_pa_delta: int  # runtime_VA - phys (for VA->PA conversion)
 
 
+def btf_named_container(
+    btf_table: BTFTypeTable, name: str, kinds: Collection[BTFKind] = (BTFKind.STRUCT,),
+) -> BTFType | None:
+    """The first type called *name* whose kind is in *kinds* and that has members.
+
+    A forward declaration or an empty definition has no members to look a
+    field up in, so it is skipped rather than returned.
+    """
+    return next(
+        (t for t in btf_table.get_by_name(name) if t.kind in kinds and t.members), None,
+    )
+
+
+def is_anonymous_member(member: BTFMember) -> bool:
+    """Whether *member* contributes no name to a C access path.
+
+    True for an empty name, the parser's ``unnamed*`` placeholders and a
+    member BTF itself marks anonymous -- the members whose own members are
+    reached as if they belonged to the enclosing type.
+    """
+    return not member.name or member.name.startswith("unnamed") or member.is_anonymous
+
+
 def btf_member_offset(
     btf_table: BTFTypeTable, struct_name: str, field_name: str,
 ) -> int | None:
@@ -505,7 +530,7 @@ def btf_member_offset(
 
             # Search inside anonymous inner structs (one level deep).
             for m in t.members:
-                if not m.name or m.name.startswith("unnamed") or m.is_anonymous:
+                if is_anonymous_member(m):
                     inner = btf_table[m.type_id]
                     if inner.kind == BTFKind.STRUCT and inner.members:
                         parent_off = m.bit_offset
@@ -535,14 +560,30 @@ def btf_member_path_offset(
     an intermediate component is not a struct or union -- a pointer in the
     middle of a path is a dereference, which an offset cannot express.
     """
+    container = btf_named_container(btf_table, struct_name, (BTFKind.STRUCT, BTFKind.UNION))
+    if container is None:
+        return None
+    found = btf_member_path_type(btf_table, container, path)
+    return None if found is None else found[0]
+
+
+def btf_member_path_type(
+    btf_table: BTFTypeTable, container: BTFType, path: str,
+) -> tuple[int, int] | None:
+    """``(byte offset, type_id)`` of the dotted member *path* inside *container*.
+
+    The type-based core of `btf_member_path_offset`, for a container that has
+    no name to look it up by (an anonymous ``static struct { ... } tk_core``)
+    or whose member's type the caller needs too. Same rules: anonymous
+    structs and unions are descended, bitfields and a non-container in the
+    middle of the path answer None.
+    """
     from pakunoda.parsers.btf.kinds import BTFKind
 
     containers = (BTFKind.STRUCT, BTFKind.UNION)
-    current = next(
-        (t for t in btf_table.get_by_name(struct_name) if t.kind in containers and t.members),
-        None,
-    )
+    current: BTFType | None = container
     bit_offset = 0
+    type_id = container.id
     for component in path.split("."):
         if current is None:
             return None
@@ -553,7 +594,7 @@ def btf_member_path_offset(
         bit_offset += member_bits
         resolved = btf_table.resolve_type(type_id)
         current = resolved if resolved.kind in containers and resolved.members else None
-    return bit_offset // 8
+    return bit_offset // 8, type_id
 
 
 def _find_member(
@@ -572,7 +613,7 @@ def _find_member(
     if depth <= 0:
         return None
     for m in container.members:
-        if m.name and not m.name.startswith("unnamed") and not m.is_anonymous:
+        if not is_anonymous_member(m):
             continue
         inner = btf_table.resolve_type(m.type_id)
         if inner.kind not in (BTFKind.STRUCT, BTFKind.UNION) or not inner.members:
@@ -851,6 +892,17 @@ def disambiguate_init_task_candidates(
                 f"{selected:#x}."
             )
     return selected
+
+
+#: The ``comm`` prefixes `reads_swapper_comm` accepts, NUL included so a longer
+#: name sharing the prefix cannot pass: ``swapper/0`` once the kernel has
+#: booted, bare ``swapper`` in an image captured before it renamed the task.
+SWAPPER_COMM_PREFIXES: tuple[bytes, ...] = (b"swapper/0\x00", b"swapper\x00")
+
+
+def reads_swapper_comm(comm: bytes) -> bool:
+    """Whether *comm* (a ``task_struct.comm`` read) names init_task."""
+    return comm.startswith(SWAPPER_COMM_PREFIXES)
 
 
 def validate_init_task_at(
@@ -1153,8 +1205,8 @@ def synthesize_init_task_va(
     return None
 
 
-def _text_anchor(
-    symbols: dict[str, int], text_base: int | None,
+def text_anchor(
+    symbols: Mapping[str, int], text_base: int | None,
 ) -> tuple[int, str] | None:
     """The start-of-text VA an ``init_task`` candidate is judged against, named.
 
@@ -1187,6 +1239,10 @@ def _text_anchor(
     return None
 
 
+#: The pre-public spelling, kept so existing importers keep working.
+_text_anchor = text_anchor
+
+
 def _stext_distance(
     de_shifted_va: int,
     symbols: dict[str, int],
@@ -1202,7 +1258,7 @@ def _stext_distance(
     anchor supplied a text anchor -- an absence of evidence, which callers must
     not read as evidence of absence.
     """
-    anchor = _text_anchor(symbols, text_base)
+    anchor = text_anchor(symbols, text_base)
     if anchor is None:
         return None
     return de_shifted_va - anchor[0]
@@ -1264,7 +1320,7 @@ def _implausibility_reason(
     """
     if not arch.is_kernel_va(de_shifted_va):
         return f"{de_shifted_va:#x} is not a kernel virtual address"
-    anchor = _text_anchor(symbols, text_base)
+    anchor = text_anchor(symbols, text_base)
     if anchor is None:
         return (
             "no reason (neither kallsyms nor a hardware anchor supplied a "

@@ -23,28 +23,47 @@ from __future__ import annotations
 
 import struct
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.data_symbols import (
     HARDWARE_ANCHOR_NOT_CARVED_SILENCE,
+    IDT_DESCR_NO_WINDOW_SILENCE,
+    IOMEM_CHILDREN_NO_CANDIDATE_SILENCE,
     SYNTHESIZABLE_SYMBOLS,
     UNEXPLAINED_ABSENCE_WARNING,
     DerivationSource,
     _adopt_recovered,
+    _HardwareAnchorSupply,
+    _idt_descr_derivation,
+    _idt_handler_names,
+    _image_va_for_phys,
+    _iomem_children_derivation,
     _iomem_field_offsets,
     _is_all_ones,
+    _phys_reader,
+    _reconcile_table_routes,
     _recover_hardware_anchor_table,
+    _recover_hardware_table,
     _recover_iomem_resource,
     _RefusalReporter,
+    _resource_tree_offsets,
     _scan_for_iomem_resource,
+    _VaReader,
     synthesize_data_symbols,
 )
 from pakunoda.parsers.btf.parser import BTFKind, BTFMember, BTFType, BTFTypeTable
+from pakunoda.recovery import hardware_anchors
+from pakunoda.recovery._reads import is_printable_text, leading_c_string
 from pakunoda.recovery.fingerprints import ARRAY_SIGNATURE_SYMBOLS
-from pakunoda.recovery.hardware_anchors import HARDWARE_ANCHOR_SYMBOLS, AnchorResult
+from pakunoda.recovery.hardware_anchors import (
+    HARDWARE_ANCHOR_SYMBOLS,
+    AnchorResult,
+    idt_geometry,
+)
 from tests.unit.test_pipeline_pointer_following import _StubDump
 
 if TYPE_CHECKING:
@@ -628,7 +647,7 @@ class TestTheThreeReachTheCaller:
             _dump_with((0x1100, _the_root())), None,
         )
         assert source is None
-        assert "only one of its 2 independent derivations answered" in refusal
+        assert "only one of its 3 independent derivations answered" in refusal
 
     def test_the_hardware_refusal_uses_its_own_sentence(self) -> None:
         """`HARDWARE_TABLE_WITHHELD_WARNING`, not the static-global default.
@@ -650,3 +669,349 @@ class TestTheThreeReachTheCaller:
         assert {"idt_table", "iomem_resource", "sys_call_table"} <= (
             SYNTHESIZABLE_SYMBOLS
         )
+
+
+# ── W3: the idt_descr route reconciled with the page carve ───────────────────
+
+_IDT_VA = 0x3000 + _DELTA
+
+
+def _carved(phys: int = 0x3000) -> AnchorResult:
+    return _anchor(
+        table_symbol="idt_table", table_phys=phys,
+        provenance="hardware_anchor:x86_64_idt",
+    )
+
+
+def _descr(va: int | None, silence: str = "") -> DerivationSource:
+    return DerivationSource("the idt_descr pointer route", va, silence)
+
+
+def _hardware(
+    supply: _HardwareAnchorSupply, descr: DerivationSource | None,
+) -> DerivationSource:
+    return _recover_hardware_table(
+        "idt_table", X86_64Arch(), supply, descr,
+        image_delta=_DELTA, va_to_phys=_va_to_phys,
+    )
+
+
+class TestHardwareAnchorSupply:
+    def test_a_held_anchor_is_returned_without_carving(self) -> None:
+        carve = _HardwareAnchorSupply(_carved(), lambda: pytest.fail("carved"))
+        assert carve.anchor(allow_carve=True) == _carved()
+
+    def test_carves_on_demand_only_when_allowed(self) -> None:
+        calls: list[int] = []
+
+        def carve() -> AnchorResult:
+            calls.append(1)
+            return _carved()
+
+        supply = _HardwareAnchorSupply(None, carve)
+        assert supply.anchor(allow_carve=False) is None
+        assert calls == []
+        assert supply.anchor(allow_carve=True) == _carved()
+        assert calls == [1]
+
+    def test_no_carver_means_no_anchor(self) -> None:
+        assert _HardwareAnchorSupply(None, None).anchor(allow_carve=True) is None
+
+
+class TestRecoverHardwareTable:
+    """The descriptor route first; the sweep only when it is silent."""
+
+    def test_the_descriptor_answer_skips_the_deferred_carve(self) -> None:
+        supply = _HardwareAnchorSupply(None, lambda: pytest.fail("swept"))
+        assert _hardware(supply, _descr(_IDT_VA)).va == _IDT_VA
+
+    def test_a_silent_descriptor_falls_back_to_the_carve(self) -> None:
+        supply = _HardwareAnchorSupply(None, _carved)
+        assert _hardware(supply, _descr(None, "no descriptor")).va == _IDT_VA
+
+    def test_an_inapplicable_route_leaves_the_carve_alone(self) -> None:
+        assert _hardware(_HardwareAnchorSupply(_carved(), None), None).va == _IDT_VA
+
+    def test_a_held_carve_that_disagrees_refuses(self) -> None:
+        source = _hardware(_HardwareAnchorSupply(_carved(0x3000), None),
+                           _descr(0x2000 + _DELTA))
+        assert source.va is None
+        assert "disagree" in source.silence
+
+    def test_both_silent_name_both_reasons(self) -> None:
+        source = _hardware(_HardwareAnchorSupply(None, None), _descr(None, "why-d"))
+        assert source.va is None
+        assert HARDWARE_ANCHOR_NOT_CARVED_SILENCE in source.silence
+        assert "why-d" in source.silence
+
+
+class TestReconcileTableRoutes:
+    def test_agreement_names_both(self) -> None:
+        carve = DerivationSource("the carve", _IDT_VA)
+        merged = _reconcile_table_routes(_descr(_IDT_VA), carve)
+        assert merged.va == _IDT_VA
+        assert "agreeing with the carve" in merged.name
+
+    def test_the_carve_alone_answers(self) -> None:
+        carve = DerivationSource("the carve", _IDT_VA)
+        assert _reconcile_table_routes(_descr(None, "x"), carve) is carve
+
+
+class TestIdtDescrDerivation:
+    @staticmethod
+    def _derive(arch: object, window: tuple[int, int] | None) -> DerivationSource | None:
+        dump = _dump_with()
+        return _idt_descr_derivation(
+            "idt_table", arch, dump,  # type: ignore[arg-type]
+            window=window,
+            reader=_VaReader(dump, X86_64Arch(), _va_to_phys, lambda _p: None),
+            in_image=X86_64Arch().is_kernel_image_va,
+            image_va_for_phys=lambda _p: None,
+            text_names=None,
+        )
+
+    def test_inapplicable_without_an_idt(self) -> None:
+        assert self._derive(AArch64Arch(), (_DELTA, _DELTA + 0x100)) is None
+
+    def test_inapplicable_for_another_symbol(self) -> None:
+        dump = _dump_with()
+        assert _idt_descr_derivation(
+            "iomem_resource", X86_64Arch(), dump, window=None,
+            reader=_VaReader(dump, X86_64Arch(), _va_to_phys, lambda _p: None),
+            in_image=X86_64Arch().is_kernel_image_va,
+            image_va_for_phys=lambda _p: None, text_names=None,
+        ) is None
+
+    def test_no_window_is_a_named_silence(self) -> None:
+        source = self._derive(X86_64Arch(), None)
+        assert source is not None
+        assert source.silence == IDT_DESCR_NO_WINDOW_SILENCE
+
+    def test_an_empty_window_relays_the_module_refusal(self) -> None:
+        source = self._derive(X86_64Arch(), (_DELTA, _DELTA + _DUMP_SIZE))
+        assert source is not None and source.va is None
+        assert "no descriptor" in source.silence
+
+    def test_the_table_name_comes_from_the_strategy(self) -> None:
+        """No architecture's table name is decided in generic code.
+
+        A strategy that calls its IDT something else moves the route with it:
+        that name now applies, and ``idt_table`` no longer does.
+        """
+        fake = _RenamedIdtStrategy()
+        with patch.dict(hardware_anchors._STRATEGIES, {"x86_64": fake}):  # type: ignore[arg-type]
+            renamed = self._derive_named("fake_vector_table", None)
+            assert self._derive_named("idt_table", None) is None
+        assert renamed is not None
+        assert renamed.silence == IDT_DESCR_NO_WINDOW_SILENCE
+
+    @staticmethod
+    def _derive_named(symbol: str, window: tuple[int, int] | None) -> DerivationSource | None:
+        dump = _dump_with()
+        return _idt_descr_derivation(
+            symbol, X86_64Arch(), dump, window=window,
+            reader=_VaReader(dump, X86_64Arch(), _va_to_phys, lambda _p: None),
+            in_image=X86_64Arch().is_kernel_image_va,
+            image_va_for_phys=lambda _p: None, text_names=None,
+        )
+
+
+class _RenamedIdtStrategy:
+    """An IDT-shaped strategy whose table goes by another name."""
+
+    table_symbol = "fake_vector_table"
+    idt_geometry = idt_geometry(X86_64Arch())
+
+    def test_an_answer_carries_the_evidence_in_its_name(self) -> None:
+        with patch(
+            "pakunoda.data_symbols.recover_idt_table_via_descr",
+            return_value=(_IDT_VA, "idt_descr at 0x1 -> alias"),
+        ) as route:
+            source = self._derive(X86_64Arch(), (_DELTA, _DELTA + 0x100))
+        assert source is not None and source.va == _IDT_VA
+        assert "alias" in source.name
+        assert route.call_args.kwargs["translate"] is not None
+
+
+class TestDescrRouteAdapters:
+    def test_phys_reader_swallows_out_of_range(self) -> None:
+        read = _phys_reader(_dump_with())
+        assert read(_PCI_MEM_PHYS, 7) == b"PCI mem"
+        assert read(_DUMP_SIZE, 8) is None
+
+    def test_image_va_for_phys_round_trips_only_in_the_image(self) -> None:
+        translator = MagicMock()
+        translator.in_image_window.side_effect = lambda va: va >= _DELTA
+        translator.translate.side_effect = _va_to_phys
+        image_va = _image_va_for_phys(X86_64Arch(), translator, _DELTA)
+        assert image_va(0x3000) == _IDT_VA
+        assert image_va(_DUMP_SIZE + 0x1000) is None
+        translator.in_image_window.side_effect = lambda va: False
+        assert image_va(0x3000) is None
+
+    def test_handler_names_read_only_the_recipe(self) -> None:
+        symbols = {"asm_exc_page_fault": 0x10, "idt_table": 0x20, "_stext": 0x30}
+        names = _idt_handler_names(X86_64Arch(), symbols, lambda va: va + 1)
+        assert names == {"asm_exc_page_fault": 0x11}
+
+    def test_handler_names_none_without_table_or_idt(self) -> None:
+        assert _idt_handler_names(X86_64Arch(), None, lambda va: va) is None
+        assert _idt_handler_names(AArch64Arch(), {"x": 1}, lambda va: va) is None
+
+    def test_recipe_names_are_never_completion_targets(self) -> None:
+        geometry = idt_geometry(X86_64Arch())
+        assert geometry is not None
+        recipe = {n for _, names in geometry.handler_recipe for n in names}
+        assert not recipe & SYNTHESIZABLE_SYMBOLS
+
+
+# ── W4b: iomem_resource confirmed from its children ──────────────────────────
+
+_ROOT_PHYS = 0x1100
+_ROOT_VA = _ROOT_PHYS + _DELTA
+_NAMES_PHYS = 0x2100
+
+
+def _node(
+    *, parent: int, name_va: int, sibling: int = 0, child: int = 0,
+) -> bytes:
+    """A ``struct resource`` tree node at `_RESOURCE_OFFSETS`."""
+    buf = bytearray(64)
+    struct.pack_into("<Q", buf, _RESOURCE_OFFSETS["name"], name_va)
+    struct.pack_into("<Q", buf, _RESOURCE_OFFSETS["parent"], parent)
+    struct.pack_into("<Q", buf, _RESOURCE_OFFSETS["sibling"], sibling)
+    struct.pack_into("<Q", buf, _RESOURCE_OFFSETS["child"], child)
+    return bytes(buf)
+
+
+def _tree(
+    child_parents: list[int], *, names: bytes = b"System RAM\x00",
+) -> _StubDump:
+    """The root at `_ROOT_PHYS` plus one top-level child per parent value."""
+    child_phys = [0x1200 + 0x40 * i for i in range(len(child_parents))]
+    root = bytearray(_the_root())
+    if child_phys:
+        struct.pack_into("<Q", root, _RESOURCE_OFFSETS["child"], child_phys[0] + _DELTA)
+    placements: list[tuple[int, bytes]] = [(_ROOT_PHYS, bytes(root)),
+                                           (_NAMES_PHYS, names)]
+    for i, (phys, parent) in enumerate(zip(child_phys, child_parents, strict=True)):
+        sibling = child_phys[i + 1] + _DELTA if i + 1 < len(child_phys) else 0
+        placements.append((phys, _node(
+            parent=parent, name_va=_NAMES_PHYS + _DELTA, sibling=sibling,
+        )))
+    return _dump_with(*placements)
+
+
+def _children(dump: _StubDump, root_va: int | None = _ROOT_VA) -> DerivationSource:
+    return _iomem_children_derivation(
+        DerivationSource("the scan", root_va), _resource_btf(),
+        _VaReader(dump, X86_64Arch(), _va_to_phys, lambda _p: None),
+    )
+
+
+class TestIomemChildrenDerivation:
+    def test_two_children_naming_the_root_confirm_it(self) -> None:
+        source = _children(_tree([_ROOT_VA, _ROOT_VA]))
+        assert source.va == _ROOT_VA
+        assert "2 children" in source.name
+
+    def test_one_child_is_too_few(self) -> None:
+        source = _children(_tree([_ROOT_VA]))
+        assert source.va is None
+        assert "at least 2" in source.silence
+
+    def test_a_child_naming_another_parent_breaks_it(self) -> None:
+        source = _children(_tree([_ROOT_VA, _ROOT_VA + 0x40, _ROOT_VA]))
+        assert source.va is None
+        assert "not the candidate" in source.silence
+
+    def test_an_unprintable_child_name_breaks_it(self) -> None:
+        source = _children(_tree([_ROOT_VA, _ROOT_VA], names=b"\x01\x02\x00"))
+        assert source.va is None
+        assert "printable" in source.silence
+
+    def test_no_children_at_all_is_too_few(self) -> None:
+        source = _children(_tree([]))
+        assert source.va is None
+        assert "0 top-level" in source.silence
+
+    def test_a_looping_chain_is_refused(self) -> None:
+        dump = _tree([_ROOT_VA, _ROOT_VA])
+        data = bytearray(dump.data)
+        struct.pack_into("<Q", data, 0x1240 + _RESOURCE_OFFSETS["sibling"],
+                         0x1200 + _DELTA)
+        source = _children(_StubDump(data=bytes(data)))
+        assert source.va is None
+        assert "loops" in source.silence
+
+    def test_an_unreadable_sibling_is_refused(self) -> None:
+        dump = _tree([_ROOT_VA, _ROOT_VA])
+        data = bytearray(dump.data)
+        struct.pack_into("<Q", data, 0x1240 + _RESOURCE_OFFSETS["sibling"],
+                         _DELTA + 0x10_0000)
+        source = _children(_StubDump(data=bytes(data)))
+        assert source.va is None
+        assert "unreadable" in source.silence
+
+    def test_no_candidate_is_its_own_silence(self) -> None:
+        source = _children(_tree([_ROOT_VA, _ROOT_VA]), root_va=None)
+        assert source.silence == IOMEM_CHILDREN_NO_CANDIDATE_SILENCE
+
+    def test_missing_tree_members_are_named(self) -> None:
+        source = _iomem_children_derivation(
+            DerivationSource("the scan", _ROOT_VA), _resource_btf_missing("sibling"),
+            _VaReader(_tree([]), X86_64Arch(), _va_to_phys, lambda _p: None),
+        )
+        assert source.va is None
+        assert "sibling" in source.silence
+
+    def test_tree_offsets_resolve(self) -> None:
+        offsets, missing = _resource_tree_offsets(_resource_btf())
+        assert missing == ""
+        assert offsets == {"name": 16, "parent": 40, "sibling": 48, "child": 56}
+
+
+class TestPrintableResourceLabel:
+    """The iomem child-label rule, now `leading_c_string` + `is_printable_text`."""
+
+    @pytest.mark.parametrize("raw", [b"System RAM\x00", b"Reserved\x00junk"])
+    def test_accepts(self, raw: bytes) -> None:
+        assert leading_c_string(raw, is_printable_text) is not None
+
+    @pytest.mark.parametrize("raw", [b"\x00", b"no terminator", b"bad\x07\x00"])
+    def test_rejects(self, raw: bytes) -> None:
+        assert leading_c_string(raw, is_printable_text) is None
+
+
+class TestIomemCorroboratedWithoutTheSymbolTable:
+    """The blinded regime: the scan and the children agree, nothing else speaks."""
+
+    def test_scan_plus_children_publish_without_a_symbol_table(self) -> None:
+        source, refusal = _corroborated_iomem(_tree([_ROOT_VA, _ROOT_VA]), None)
+        assert refusal == ""
+        assert source == _ROOT_VA
+
+    def test_children_cannot_outvote_a_disagreeing_symbol_table(self) -> None:
+        source, refusal = _corroborated_iomem(
+            _tree([_ROOT_VA, _ROOT_VA]), {"iomem_resource": _ROOT_VA + 0x80},
+        )
+        assert source is None
+        assert "do not agree" in refusal
+
+
+class TestVaReaderNull:
+    """A stored NULL is 0 on every port, never "unreadable"."""
+
+    def test_aarch64_null_is_zero_not_none(self) -> None:
+        """AArch64's tag strip sign-extends 0 to 0xff00..., which is no kernel VA.
+
+        Before the fix every NULL list terminator read as unreadable on arm64,
+        which broke the iomem children walk at its last sibling.
+        """
+        reader = _VaReader(_dump_with(), AArch64Arch(), lambda va: 0x3000, lambda _p: None)
+        assert reader.ptr(0xFFFF_8000_0000_0000) == 0
+
+    def test_a_non_kernel_value_is_still_none(self) -> None:
+        dump = _dump_with((0x3000, struct.pack("<Q", 0x1234)))
+        reader = _VaReader(dump, X86_64Arch(), lambda va: 0x3000, lambda _p: None)
+        assert reader.ptr(_DELTA) is None

@@ -18,14 +18,14 @@ import copy
 import hashlib
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping, Sequence
+    from collections.abc import Collection, Container, Iterable, Sequence
 
     from pakunoda.arch.evidence import ArchClaim, ArchVerdict
 
@@ -106,6 +106,7 @@ from pakunoda.core.symbol_invariants import (
     find_base_disagreements,
     find_layout_anomalies,
     is_percpu_encoded,
+    isf_symbol_addresses,
     omit_anomalous_symbols,
 )
 from pakunoda.core.symbol_merge import adopt_gap_symbols
@@ -125,8 +126,19 @@ from pakunoda.core.vmcoreinfo import (
     select_vmcoreinfo,
 )
 from pakunoda.core.vmcoreinfo_layout import check_vmcoreinfo_layout
-from pakunoda.core.vol3_contract import PLUGIN_CONTRACTS
-from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS, synthesize_data_symbols
+from pakunoda.core.vol3_contract import CHECK_AFINFO_SEQ_OPS, PLUGIN_CONTRACTS
+from pakunoda.data_symbols import (
+    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
+    PROC_NET_OPTIONAL,
+    SYNTHESIZABLE_SYMBOLS,
+    ProcNetAnchors,
+    TranslationFacts,
+    recover_proc_net_symbols,
+    recover_timekeeping_symbols,
+    report_capture_specific,
+    synthesize_data_symbols,
+    timekeeping_group_missing,
+)
 from pakunoda.errors import (
     ArchDetectionError,
     MemoryAccessError,
@@ -135,6 +147,11 @@ from pakunoda.errors import (
     ParseError,
     ScanTimeoutError,
     UnusableDumpError,
+)
+from pakunoda.forced_recovery import (
+    FORCED_RECOVERY_CROSSCHECK_KEY,
+    ForcedRecoveryLedger,
+    disagreement_warnings,
 )
 from pakunoda.generators.isf_generator import ISFGenerator
 from pakunoda.generators.isf_validator import (
@@ -147,9 +164,13 @@ from pakunoda.generators.isf_validator import (
 from pakunoda.generators.vmcoreinfo_types import build_vmcoreinfo_type_store
 from pakunoda.init_task import (
     InitTaskResult,
+    btf_member_offset,
     compute_banner_va,
     find_init_task_blind,
+    reads_swapper_comm,
     synthesize_init_task_va,
+    text_anchor,
+    validate_init_task_at,
 )
 from pakunoda.kallsyms_anchors import merge_kallsyms_anchors
 from pakunoda.parsers.btf.parser import (
@@ -202,6 +223,11 @@ from pakunoda.recovery.module_list import (
 )
 from pakunoda.recovery.module_list import (
     recover_modules_symbol,
+)
+from pakunoda.recovery.proc_net import SEQ_AFINFO_SYMBOLS
+from pakunoda.recovery.proc_net_completion import (
+    CAPTURE_SPECIFIC_PROVENANCE_KEY,
+    capture_specific_warning,
 )
 from pakunoda.recovery.system_map import (
     PROVENANCE as SYSTEM_MAP_PROVENANCE,
@@ -465,6 +491,13 @@ class PipelineResult:
     #: True once that sweep has failed in this run, so a later caller gets the
     #: same None -- and the run the same single warning -- without a re-sweep.
     vmcoreinfo_scan_failed: bool = False
+    #: The post-merge tiers' shared ``init_task`` anchor when the synthesis
+    #: supplied none, memoised by `_post_merge_init_task_anchor` so the
+    #: /proc/net and timekeeping tiers pay at most one ``swapper/0`` sweep.
+    post_merge_anchor: InitTaskResult | None = None
+    #: True once that anchor was computed in this run -- found or not -- so a
+    #: second tier reuses a None too instead of sweeping again.
+    post_merge_anchor_settled: bool = False
 
     @property
     def measured_arch(self) -> str | None:
@@ -477,6 +510,16 @@ class PipelineResult:
         and a fourth defaulted it to ``"unknown"``.
         """
         return self.architecture.name if self.architecture else None
+
+    @property
+    def hardware_anchor_settled(self) -> bool:
+        """Whether this run's hardware-anchor carve has an answer, found or not.
+
+        A held anchor and a sweep that found nothing are equally final (see
+        `hardware_anchor_swept`), so either one means no further carve.
+        """
+        return self.hardware_anchor is not None or self.hardware_anchor_swept
+
     #: The kernel-text anchor carved from a CPU-mandated table (x86-64 IDT or
     #: aarch64 exception vectors), when one validated. Carried only on the
     #: no-BTF branch -- the carve is a full-dump aligned-frame scan and must not
@@ -487,6 +530,12 @@ class PipelineResult:
     #: upper bound published for audit and is deliberately never read as a
     #: slide -- see `AnchorResult.kaslr_slide`.
     hardware_anchor: AnchorResult | None = None
+    #: True once `Pipeline._carve_hardware_anchor` has swept this run, whatever
+    #: it found. The sweep reads every aligned frame of the dump, so an empty
+    #: answer is as final as a carved one: a later caller -- the second gate
+    #: call, or the synthesis' on-demand carver -- gets the same None without
+    #: paying for the sweep again.
+    hardware_anchor_swept: bool = False
     #: The ``__ksymtab`` export table carved from ``.rodata``, when one was
     #: located. Present whenever the carve found the table -- even when it could
     #: not name the entries (a PREL32 table with no image delta yet: existence
@@ -545,6 +594,10 @@ class PipelineResult:
     #: `research_leg_untried` is: the exit code already records the failure,
     #: and the ground-truth artifact compares the payload key set.
     timed_out: bool = False
+    #: Per-tier answers of an ``extract --force-recovery`` run, collected before
+    #: gap-fill and reported under `FORCED_RECOVERY_CROSSCHECK_KEY`. Empty, and
+    #: so a no-op that reports nothing, on every run that forced nothing.
+    forced_recovery: ForcedRecoveryLedger = field(default_factory=ForcedRecoveryLedger)
 
 
 #: ``PipelineResult.metadata`` key holding the architecture cascade's verdict:
@@ -685,6 +738,28 @@ VMCOREINFO_PROVENANCE = "vmcoreinfo"
 #: kallsyms, so both need a name for the tier log line.
 RESEARCH_PROVENANCE = "research"
 POINTER_FOLLOWING_PROVENANCE = "pointer-following"
+
+#: The tier label and ``PipelineResult.metadata`` key of the post-merge
+#: /proc/net tier (`Pipeline._merge_proc_net_objects`): ``{"provenance",
+#: "missing_before", "symbols", "refusals"}``, present only when the tier ran.
+#: Not in `ADOPTED_SYMBOL_KEYS`: it runs after the synthesis and its pre-merge
+#: oracle snapshot, so it cannot contaminate either.
+PROC_NET_PROVENANCE = "proc-net-walk"
+PROC_NET_OBJECTS_KEY = "proc_net_objects_provenance"
+
+#: Recorded under `PROC_NET_OBJECTS_KEY` when the tier was wanted but could
+#: not start.
+PROC_NET_NO_INIT_NET = "the merged table holds no 'init_net' to start the /proc/net walk from"
+PROC_NET_NO_ANCHOR = "no init_task anchor could be computed to translate the walk"
+
+#: The tier label and ``PipelineResult.metadata`` key of the post-merge
+#: timekeeper tier (`Pipeline._merge_timekeeping_objects`): ``{"provenance",
+#: "symbols", "refusals"}`` (plus ``"refusal"`` when it could not start),
+#: present only when the tier ran. Like `PROC_NET_OBJECTS_KEY` it runs after
+#: the synthesis and its oracle snapshot, so it contaminates neither.
+TIMEKEEPING_PROVENANCE = "timekeeping-routes"
+TIMEKEEPING_OBJECTS_KEY = "timekeeping_objects_provenance"
+TIMEKEEPING_NO_ANCHOR = "no init_task anchor could be computed to read the timekeeper"
 
 #: The BTF section that names the per-CPU variables. Every vmlinux built with
 #: `CONFIG_DEBUG_INFO_BTF=y` carries it as a `BTF_KIND_DATASEC` whose secinfo
@@ -995,6 +1070,16 @@ KASLR_PROVENANCE_KEY = "kaslr_shift"
 #: proves no alias has produced no record to write.
 SYNTHETIC_SYMBOL_ALIASES_KEY = "synthetic_symbol_aliases"
 
+#: Key -- in `PipelineResult.metadata` and, verbatim, inside the
+#: `PAKUNODA_PROVENANCE_KEY` block -- holding ``{name: reason}`` for every
+#: size-0 type `ISFGenerator._emit_vol3_compat_tombstones` emitted because the
+#: kernel lacks a type one supported Volatility build demands and another asks
+#: for optionally (``module_sect_attr`` on a ``CONFIG_KALLSYMS=n`` kernel).
+#: Kept apart from `SYNTHETIC_SYMBOL_ALIASES_KEY`: that one is an image-proved
+#: address, this one a type definition the kernel never had. Written only when
+#: something was tombstoned, on the same absence-means-none convention.
+VOL3_COMPAT_TOMBSTONES_KEY = "vol3_compat_tombstones"
+
 
 def _banner_text(banner_bytes: bytes | None) -> str | None:
     """Decode a scanned banner into the string a reader can compare by eye."""
@@ -1203,6 +1288,7 @@ def stamp_selected_donor_provenance(
     pakunoda[DONOR_PROVENANCE_KEY] = provenance
     pakunoda.pop(KASLR_PROVENANCE_KEY, None)
     pakunoda.pop(SYNTHETIC_SYMBOL_ALIASES_KEY, None)
+    pakunoda.pop(VOL3_COMPAT_TOMBSTONES_KEY, None)
     _stamp_kaslr_slide(result, pakunoda)
     _stamp_published_records(result, pakunoda)
 
@@ -1246,7 +1332,8 @@ def stamp_reconstructed_provenance(
     producer = isf.setdefault("metadata", {}).setdefault("producer", producer_metadata())
     pakunoda = producer.setdefault(PAKUNODA_PROVENANCE_KEY, pakunoda_provenance())
     pakunoda[PROFILE_MODE_KEY] = PROFILE_MODE_RECONSTRUCTED
-    _stamp_synthetic_symbol_aliases(result, pakunoda)
+    _stamp_run_record(result, pakunoda, SYNTHETIC_SYMBOL_ALIASES_KEY)
+    _stamp_run_record(result, pakunoda, VOL3_COMPAT_TOMBSTONES_KEY)
     _stamp_kaslr_slide(result, pakunoda)
     _stamp_published_records(result, pakunoda)
 
@@ -1294,20 +1381,31 @@ def _publish_paging_levels(result: PipelineResult) -> None:
         result.warnings.append(warning)
 
 
-def _stamp_synthetic_symbol_aliases(
-    result: PipelineResult, pakunoda: dict[str, Any]
-) -> None:
-    """Record the run's synthetic symbol aliases in a provenance block.
+def _stamp_run_record(result: PipelineResult, pakunoda: dict[str, Any], key: str) -> None:
+    """Copy the run's *key* record into a provenance block, or write nothing.
 
     Reads what the run published rather than re-proving anything, so the
     evidence in the profile is by construction the evidence the emitter acted
-    on. Writes nothing when the run proved no alias -- see
-    `SYNTHETIC_SYMBOL_ALIASES_KEY`.
+    on. An absent or empty record writes nothing -- see
+    `SYNTHETIC_SYMBOL_ALIASES_KEY` and `VOL3_COMPAT_TOMBSTONES_KEY`. Unlike
+    `_stamp_published_records` it never removes a key already in the block.
     """
-    aliases = result.metadata.get(SYNTHETIC_SYMBOL_ALIASES_KEY)
-    if not aliases:
-        return
-    pakunoda[SYNTHETIC_SYMBOL_ALIASES_KEY] = aliases
+    record = result.metadata.get(key)
+    if record:
+        pakunoda[key] = record
+
+
+def _publish_vol3_compat_tombstones(
+    result: PipelineResult, generator: ISFGenerator
+) -> None:
+    """Publish the emitter's tombstones into `result.metadata`, or nothing.
+
+    Copied through `dict` so the record is the run's own, and so an empty
+    record -- including a mocked generator's -- publishes no key.
+    """
+    tombstones = dict(generator.vol3_compat_tombstones)
+    if tombstones:
+        result.metadata[VOL3_COMPAT_TOMBSTONES_KEY] = tombstones
 
 
 #: The gap-fill-only merge every tier below kallsyms uses. The body moved to
@@ -2098,6 +2196,95 @@ def _usable_note_image_delta(
     return image_delta
 
 
+def _image_delta_candidates(
+    result: PipelineResult, arch: ArchDefinition, symbols: Mapping[str, int], kaslr_shift: int,
+) -> list[int]:
+    """Every image VA/PA delta the run already holds, most direct first.
+
+    The ``__ksymtab`` rung's delta, the vmcoreinfo note's (gated by
+    `_usable_note_image_delta`) and the one the settled banner implies against
+    the table's ``linux_banner``. Unverified: callers validate each against the
+    bytes before trusting it.
+    """
+    deltas = [_ksymtab_va_pa_delta(result), _usable_note_image_delta(result, arch, kaslr_shift)]
+    banner_va, banner_phys = symbols.get("linux_banner"), settled_banner_phys(result)
+    if banner_va and banner_phys is not None:
+        deltas.append(arch.mask_pointer(arch.reshift_va(banner_va, kaslr_shift)) - banner_phys)
+    return list(dict.fromkeys(d for d in deltas if d is not None))
+
+
+def _known_init_task_anchor(
+    result: PipelineResult,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    btf_table: BTFTypeTable,
+    kaslr_shift: int,
+) -> InitTaskResult | None:
+    """Anchor on the table's own ``init_task`` instead of sweeping the dump.
+
+    When the merged table already names ``init_task``, the whole-dump
+    ``swapper/0`` sweep in `synthesize_init_task_va` would only rediscover it.
+    Each delta from `_image_delta_candidates` places the struct physically; the
+    first whose ``comm`` reads ``swapper`` and passes `validate_init_task_at`
+    wins. None (the caller falls back to the sweep) when nothing validates.
+    """
+    va = symbols.get("init_task")
+    comm_offset = btf_member_offset(btf_table, "task_struct", "comm")
+    if not va or comm_offset is None:
+        return None
+    runtime_va = arch.mask_pointer(arch.reshift_va(va, kaslr_shift))
+    for delta in _image_delta_candidates(result, arch, symbols, kaslr_shift):
+        comm_phys = runtime_va - delta + comm_offset
+        if _reads_swapper_comm(dump, comm_phys) and validate_init_task_at(
+            dump, comm_phys, arch
+        ) is not None:
+            return InitTaskResult(va=va, phys=runtime_va - delta, va_to_pa_delta=delta)
+    return None
+
+
+def _post_merge_init_task_anchor(
+    result: PipelineResult,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    symbols: dict[str, int],
+    btf_table: BTFTypeTable,
+    kaslr_shift: int,
+    init_task: InitTaskResult | None,
+) -> InitTaskResult | None:
+    """The anchor a post-merge tier translates through: known, table-placed, or swept.
+
+    The synthesis' own anchor when it computed one; else the table's
+    ``init_task`` validated in place (`_known_init_task_anchor`); else the
+    whole-dump ``swapper/0`` sweep. Shared by the /proc/net and timekeeping
+    tiers so both start from the same anchor; the fallback is computed once
+    per run and memoised on *result* (`PipelineResult.post_merge_anchor`).
+    """
+    if init_task is not None:
+        return init_task
+    if not result.post_merge_anchor_settled:
+        result.post_merge_anchor = (
+            _known_init_task_anchor(result, dump, arch, symbols, btf_table, kaslr_shift)
+            or synthesize_init_task_va(
+                dump, arch, kaslr_shift, symbols, btf_table=btf_table,
+                text_base=_hardware_anchor_text_base(result, kaslr_shift),
+            )
+        )
+        result.post_merge_anchor_settled = True
+    return result.post_merge_anchor
+
+
+def _reads_swapper_comm(dump: MemoryDump, comm_phys: int) -> bool:
+    """Whether *comm_phys* holds init_task's ``comm`` (`reads_swapper_comm`)."""
+    if comm_phys < 0:
+        return False
+    try:
+        comm = dump.read(comm_phys, 16)
+    except PakunodaError:
+        return False
+    return reads_swapper_comm(comm)
+
+
 def _symbol_banner_phys_candidates(
     result: PipelineResult,
     kallsyms_results: Sequence[ScanResult],
@@ -2316,7 +2503,10 @@ def _hardware_anchor_text_base(
 
 
 def _synthesizable_here(
-    arch: ArchDefinition | None, *, kernel_version: str | None = None,
+    arch: ArchDefinition | None,
+    *,
+    kernel_version: str | None = None,
+    include_optional: bool = False,
 ) -> frozenset[str]:
     """`SYNTHESIZABLE_SYMBOLS`, minus the names this kernel cannot have.
 
@@ -2348,11 +2538,17 @@ def _synthesizable_here(
     which would skip a recovery Volatility needed. The asymmetry is the same
     one `ArchDefinition.inapplicable_required_symbols` documents, and the safe
     direction is the same.
+
+    *include_optional* adds `OPTIONAL_SYNTHESIZABLE_SYMBOLS` -- the
+    ``*_seq_ops`` the synthesis derives without the demand gate waiting on
+    them -- unnarrowed by either exclusion, for a caller asking "what can the
+    synthesis produce" rather than "what holds the gate open".
     """
     applicable = SYNTHESIZABLE_SYMBOLS
     if arch is not None:
         applicable = applicable - arch.inapplicable_required_symbols
-    return applicable - names_outside_release_window(applicable, kernel_version)
+    applicable = applicable - names_outside_release_window(applicable, kernel_version)
+    return applicable | OPTIONAL_SYNTHESIZABLE_SYMBOLS if include_optional else applicable
 
 
 def _completion_alias_sources(
@@ -2380,11 +2576,12 @@ def _completion_blinded_names(
 ) -> frozenset[str]:
     """The names present in *symbols* that a verification run hides.
 
-    Every synthesizable name plus every alias source that restates one. Only
+    Every synthesizable name -- the optional `*_seq_ops` included, which the
+    synthesis also derives -- plus every alias source that restates one. Only
     names actually present are returned, so the stamped record says what was
     withheld rather than what could have been.
     """
-    targets = _synthesizable_here(arch)
+    targets = _synthesizable_here(arch, include_optional=True)
     return (targets | _completion_alias_sources(targets, arch)) & symbols.keys()
 
 
@@ -2498,6 +2695,355 @@ def _symbols_absent_entirely(
     every dump of that architecture.
     """
     return _synthesizable_here(arch, kernel_version=kernel_version) - symbols.keys()
+
+
+def _proc_net_tier_missing(
+    symbols: Mapping[str, int], kernel_version: str | None,
+) -> frozenset[str]:
+    """The `check_afinfo` seq_ops the merged table lacks on a >= 4.18 kernel.
+
+    The single predicate `Pipeline._merge_proc_net_objects` runs behind, and a
+    cheap one: four membership tests, then the release. ">= 4.18" is read off
+    `SYMBOL_RELEASE_RANGES` -- the release that retired the four
+    ``*_seq_afinfo`` is the one whose Volatility reads ``*_seq_ops`` instead --
+    so an unknown release, which excuses nothing there, runs nothing here.
+    """
+    missing = CHECK_AFINFO_SEQ_OPS - symbols.keys()
+    if not missing or not names_outside_release_window(SEQ_AFINFO_SYMBOLS, kernel_version):
+        return frozenset()
+    return missing
+
+
+def _forces_synthesis(config: PakunodaConfig) -> bool:
+    """Whether the init_task anchor and the synthesis run regardless of demand.
+
+    ``hardware`` counts: its ``idt_descr`` route lives inside the synthesis.
+    """
+    return config.lifts_demand_gate("synthesis") or config.forces("hardware")
+
+
+def _record_forced_anchor(
+    result: PipelineResult, anchor: InitTaskResult | None, symbols: Container[str],
+) -> None:
+    """The init_task anchor is the synthesis tier's first answer."""
+    if anchor is None:
+        result.forced_recovery.record(
+            "synthesis", {}, {"init_task": "anchor synthesis failed"}, present=symbols,
+        )
+    else:
+        result.forced_recovery.record("synthesis", {"init_task": anchor.va}, present=symbols)
+
+
+def _seeks_hardware_tables(
+    result: PipelineResult, arch: ArchDefinition, symbols: Mapping[str, int],
+    config: PakunodaConfig,
+) -> bool:
+    """Whether the synthesis should look for the `HARDWARE_ANCHOR_SYMBOLS` tables.
+
+    True when one is still unsatisfied, or when the ``hardware`` demand gate is
+    lifted -- by ``verify_data_symbol_recovery`` (under verification the table
+    names the unblinded kallsyms, and without the lift the matrix could never
+    measure these routes on a kallsyms-ALL dump) or by ``--force-recovery``.
+    Gates both the ``idt_descr`` window scan and the deferred page carve.
+    """
+    if config.lifts_demand_gate("hardware"):
+        return True
+    return bool(HARDWARE_ANCHOR_SYMBOLS & _unsatisfied_required(result, arch, symbols))
+
+
+def _unsatisfied_required(
+    result: PipelineResult, arch: ArchDefinition, symbols: Mapping[str, int],
+) -> frozenset[str]:
+    """`unsatisfied_required_symbols` for this run's architecture and release.
+
+    Shared by the two hardware-table gates (`_seeks_hardware_tables` and
+    `Pipeline._maybe_carve_hardware_anchor`), so "a CPU-mandated table is
+    still missing" means the same thing at both.
+    """
+    from pakunoda.core.constants import unsatisfied_required_symbols
+
+    return frozenset(unsatisfied_required_symbols(
+        symbols, arch=arch, kernel_version=result.kernel_version
+    ))
+
+
+def _reject_tier(result: PipelineResult, tier: str, message: str) -> None:
+    """A tier that produced nothing: tell the ledger, the operator and the log."""
+    result.forced_recovery.refuse_tier(tier, message)
+    result.warnings.append(message)
+    logger.info("%s", message)
+
+
+def _translation_facts(result: PipelineResult) -> TranslationFacts:
+    """The run's facts a post-merge tier translates link-frame VAs with."""
+    return TranslationFacts(result.vmcoreinfo, inferred_va_bits(result.metadata),
+                            result.kernel_version or None)
+
+
+def _adopt_tier_recovery(
+    result: PipelineResult,
+    symbols: dict[str, int],
+    recovered: Mapping[str, int],
+    refusals: Mapping[str, str],
+    *,
+    ledger_tier: str,
+    provenance: str,
+    record: dict[str, Any],
+) -> list[str]:
+    """Ledger, gap-fill and record one post-merge tier's answer; return what was adopted."""
+    result.forced_recovery.record(ledger_tier, recovered, refusals, present=symbols)
+    adopted = _adopt_gap_symbols(symbols, recovered, provenance)
+    record["symbols"] = sorted(adopted)
+    record["refusals"] = refusals
+    return adopted
+
+
+def _run_timed_tier(
+    result: PipelineResult,
+    record: dict[str, Any],
+    run: Callable[[], str | None],
+    *,
+    metadata_key: str,
+    timing_key: str,
+    ledger_tier: str,
+    failure: str,
+) -> None:
+    """Publish *record*, run a post-merge tier timed, and file a refusal or failure.
+
+    *run* returns why the tier could not start, or None once it ran; a
+    `PakunodaError` is rejected under *ledger_tier* as ``"<failure>: <exc>"``.
+    """
+    result.metadata[metadata_key] = record
+    t0 = time.monotonic()
+    try:
+        refusal = run()
+        if refusal is not None:
+            record["refusal"] = refusal
+    except PakunodaError as exc:
+        _reject_tier(result, ledger_tier, f"{failure}: {exc}")
+    finally:
+        result.timings[timing_key] = time.monotonic() - t0
+
+
+#: The ``hardware`` tier's refusal when its forced carve found no table.
+FORCED_HARDWARE_CARVE_EMPTY = "forced hardware-anchor carve found no CPU-mandated table"
+
+#: Why a carved table is not an answer where no synthesis follows the carve.
+FORCED_HARDWARE_TABLE_UNNAMED = "the table was carved, but no synthesis ran to name it"
+
+
+def _record_forced_hardware_carve(result: PipelineResult, symbols: Container[str]) -> None:
+    """The ``hardware`` tier's entry where no synthesis follows the forced carve.
+
+    The synthesis is what turns the carved page into ``idt_table`` and records
+    it (`_record_forced_synthesis`); without one -- the no-BTF leg, or a BTF run
+    whose init_task anchor failed -- the ledger would report the carve as never
+    run. No-op unless ``hardware`` was forced.
+    """
+    if not result.forced_recovery.wants("hardware"):
+        return
+    anchor = result.hardware_anchor
+    if anchor is None:
+        _reject_tier(result, "hardware", FORCED_HARDWARE_CARVE_EMPTY)
+        return
+    unnamed = {} if anchor.table_symbol is None else {
+        anchor.table_symbol: FORCED_HARDWARE_TABLE_UNNAMED}
+    result.forced_recovery.record("hardware", {}, unnamed, present=symbols)
+
+
+def _record_forced_synthesis(
+    result: PipelineResult,
+    data_syms: Mapping[str, int],
+    refusals: Mapping[str, str],
+    symbols: Container[str],
+) -> None:
+    """Split the synthesis' answers between the ``synthesis`` and ``hardware`` tiers.
+
+    No-op unless one of the two was forced: the split copies both tables.
+    """
+    ledger = result.forced_recovery
+    if not (ledger.wants("synthesis") or ledger.wants("hardware")):
+        return
+
+    def part(table: Mapping[str, Any], hardware: bool) -> dict[str, Any]:
+        return {n: v for n, v in table.items() if (n in HARDWARE_ANCHOR_SYMBOLS) == hardware}
+
+    for tier, hardware in (("synthesis", False), ("hardware", True)):
+        result.forced_recovery.record(
+            tier, part(data_syms, hardware), part(refusals, hardware), present=symbols,
+        )
+
+
+def _record_forced_ksymtab(
+    result: PipelineResult,
+    symbols: Mapping[str, int],
+    exports: Mapping[str, int],
+    percpu: Mapping[str, int],
+) -> None:
+    """The carve's exports, plus the per-CPU names it is about to supply.
+
+    Per-CPU offsets are compared with nothing: a table's per-CPU value can sit
+    in another frame (`_percpu_oracle`), so only the gaps they fill are listed.
+    No-op unless ``ksymtab`` was forced, before the merged copy is built.
+    """
+    if not result.forced_recovery.wants("ksymtab"):
+        return
+    gaps = {name: value for name, value in percpu.items() if name not in symbols}
+    result.forced_recovery.record("ksymtab", {**exports, **gaps}, present=symbols)
+
+
+def _report_forced_recovery(result: PipelineResult) -> None:
+    """Compare every forced tier with the emitted ISF and publish the cross-check."""
+    if not result.forced_recovery.active:
+        return
+    isf_symbols = (result.isf_json or {}).get("symbols", {})
+    report = result.forced_recovery.report(isf_symbol_addresses(isf_symbols))
+    result.metadata[FORCED_RECOVERY_CROSSCHECK_KEY] = report
+    for warning in disagreement_warnings(report):
+        result.warnings.append(warning)
+        logger.warning("%s", warning)
+
+
+#: The page-table root a post-merge tier anchors its verified walker at.
+_WALKER_ROOT = "swapper_pg_dir"
+
+
+#: The link-frame anchors the /proc/net tier reads out of the merged table.
+_PROC_NET_ANCHOR_NAMES: tuple[str, ...] = ("init_net", "modules", _WALKER_ROOT)
+
+
+def _walker_root(symbols: Mapping[str, int]) -> int | None:
+    """The merged table's link-frame ``swapper_pg_dir``, or None.
+
+    Read from the merged table after the synthesis, as a walker anchor only;
+    the timekeeping tier publishes nothing derived from its value.
+    """
+    return symbols.get(_WALKER_ROOT)
+
+
+def _proc_net_anchors(symbols: Mapping[str, int]) -> ProcNetAnchors | None:
+    """``init_net`` (required), ``modules`` and the walker root from the table."""
+    # Read through the name tuple, not by literal key: both names are
+    # completion targets, and this post-merge read is the reviewed one in
+    # `REVIEWED_VARIABLE_KEY_READS`, which `--audit-leaks` holds it to.
+    init_net, modules, root = (symbols.get(name) for name in _PROC_NET_ANCHOR_NAMES)
+    if init_net is None:
+        return None
+    return ProcNetAnchors(init_net=init_net, modules=modules, swapper_pg_dir=root)
+
+
+def _module_resident_classes(
+    metadata: Mapping[str, Any],
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    kaslr_shift: int,
+) -> dict[str, AddressClass]:
+    """`AddressClass.MODULE` for every capture-specific name still at its address.
+
+    Both producers of module-resident addresses -- the synthesis' /proc/net
+    step and the post-merge /proc/net tier -- record them under
+    `CAPTURE_SPECIFIC_PROVENANCE_KEY` with the runtime VA they read, so that
+    record is the one place to learn which names are module-resident. A name
+    is classed only while the table still holds that VA de-shifted by
+    *kaslr_shift*, the frame both producers published in: a name some other
+    tier answered keeps the default class and the image-floor test.
+    """
+    provenance = metadata.get(CAPTURE_SPECIFIC_PROVENANCE_KEY) or {}
+    classes: dict[str, AddressClass] = {}
+    for name, entry in provenance.items():
+        runtime_va = _provenance_runtime_va(entry)
+        held = symbols.get(name)
+        if runtime_va is None or held is None:
+            continue
+        published = arch.mask_pointer(arch.deshift_va(runtime_va, kaslr_shift))
+        if arch.mask_pointer(held) == published:
+            classes[name] = AddressClass.MODULE
+    return classes
+
+
+def _provenance_runtime_va(entry: object) -> int | None:
+    """The ``runtime_va`` hex string of one provenance entry, or None if unreadable."""
+    value = entry.get("runtime_va") if isinstance(entry, Mapping) else None
+    if not isinstance(value, str):
+        return None
+    try:
+        return int(value, 16)
+    except ValueError:
+        return None
+
+
+def _published_module_window(
+    vmcoreinfo: VMCoreinfoFacts | None,
+) -> tuple[int, int] | None:
+    """``[MODULES_VADDR, VMALLOC_END)`` as vmcoreinfo states it, inclusive, or None.
+
+    The measured counterpart of `ArchDefinition.module_va_range`, built the
+    way `core.translate` joins the same two ranges: module space and vmalloc
+    are one page-table-mapped span. Both are required -- `MODULES_END` alone
+    is not a ceiling on arm64, where modules may be placed above it.
+    """
+    if vmcoreinfo is None:
+        return None
+    modules, vmalloc = vmcoreinfo.modules_range, vmcoreinfo.vmalloc_range
+    if modules is None or vmalloc is None:
+        return None
+    return (modules[0], vmalloc[1] - 1)
+
+
+def _forget_omitted_capture_specific(
+    result: PipelineResult, kept: Container[str],
+) -> None:
+    """Drop every capture-specific record of a name the layout check omitted.
+
+    Module-resident /proc/net objects are recorded -- provenance, the warning,
+    `PROC_NET_OBJECTS_KEY` -- when they are adopted, which is before
+    `Pipeline._check_and_omit_layout_anomalies` judges them. Since that check
+    classes them `AddressClass.MODULE` (`_module_resident_classes`) a real
+    module address is no longer convicted, but a genuine conviction still
+    must not leave the record describing an address the profile lacks. The
+    /proc/net tier's own ``symbols`` list is pruned the same way, vmlinux
+    ``*_seq_ops`` included: it names what the tier put in the profile.
+    """
+    record = result.metadata.get(PROC_NET_OBJECTS_KEY)
+    provenance: dict[str, Any] = result.metadata.get(CAPTURE_SPECIFIC_PROVENANCE_KEY) or {}
+    surviving = {n: p for n, p in provenance.items() if n in kept}
+    if len(surviving) != len(provenance):
+        proc_net_adopted = () if record is None else record.get("symbols", ())
+        _rewrite_capture_specific_warning(
+            result.warnings, provenance, proc_net_adopted, surviving,
+        )
+        if surviving:
+            result.metadata[CAPTURE_SPECIFIC_PROVENANCE_KEY] = surviving
+        else:
+            del result.metadata[CAPTURE_SPECIFIC_PROVENANCE_KEY]
+    if record is not None:
+        record["symbols"] = [n for n in record.get("symbols", ()) if n in kept]
+
+
+def _rewrite_capture_specific_warning(
+    warnings: list[str],
+    provenance: Mapping[str, object],
+    proc_net_adopted: Collection[str],
+    surviving: Mapping[str, object],
+) -> None:
+    """Replace every capture-specific warning with one naming *surviving* only.
+
+    The warnings to replace are regenerated, not recognised by their text:
+    each adopting tier emitted `capture_specific_warning` over its own share
+    of *provenance* -- the /proc/net tier over the names it adopted
+    (*proc_net_adopted*), the synthesis over the rest -- so formatting those
+    shares again through the same constant yields exactly the strings it
+    appended. The union is included for a run whose tiers' shares coincide.
+    """
+    proc_net = {n: p for n, p in provenance.items() if n in proc_net_adopted}
+    synthesis = {n: p for n, p in provenance.items() if n not in proc_net}
+    emitted = {
+        capture_specific_warning(share) for share in (provenance, proc_net, synthesis)
+    }
+    warnings[:] = [w for w in warnings if w not in emitted]
+    warning = capture_specific_warning(surviving)
+    if warning is not None:
+        warnings.append(warning)
 
 
 #: (scan_result, type_table, named_struct_count) for one parsed BTF candidate.
@@ -3208,6 +3754,7 @@ class Pipeline:
             config = PakunodaConfig()
 
         result = PipelineResult()
+        result.forced_recovery = ForcedRecoveryLedger(config.force_recovery_tiers)
         total_start = time.monotonic()
 
         try:
@@ -3234,6 +3781,7 @@ class Pipeline:
             result.errors.append(f"Unexpected error: {e}")
             logger.exception("Pipeline crashed")
 
+        _report_forced_recovery(result)
         result.timings["total"] = time.monotonic() - total_start
         return result
 
@@ -3775,7 +4323,8 @@ class Pipeline:
                 # take. The gates inside keep the ordinary BTF+kallsyms dump
                 # from paying for the sweep.
                 self._maybe_carve_hardware_anchor(
-                    dump, arch, result, symbols, kaslr_shift, clock
+                    dump, arch, result, symbols, kaslr_shift, clock,
+                    forced=config.forces("hardware"),
                 )
 
                 # Step 5.4d (Ladder B rung 3 on the BTF branch): carve
@@ -3950,7 +4499,7 @@ class Pipeline:
             if arch is not None and (
                 not init_task_known
                 or absent_data_symbols
-                or config.verify_data_symbol_recovery
+                or _forces_synthesis(config)
             ):
                 clock.begin("init_task_synthesis")
                 t0 = time.monotonic()
@@ -3977,6 +4526,7 @@ class Pipeline:
                         "phys": init_task_result.phys,
                         "va_to_pa_delta": init_task_result.va_to_pa_delta,
                     }
+                _record_forced_anchor(result, init_task_result, symbols)
                 if init_task_known:
                     pass  # kallsyms wins; the anchor is for the recoveries only
                 elif init_task_result is not None:
@@ -4033,7 +4583,7 @@ class Pipeline:
                     symbols, aliased, arch=arch, kernel_version=running_release,
                 )
                 applicable_here = _synthesizable_here(arch)
-                if needed or config.verify_data_symbol_recovery:
+                if needed or _forces_synthesis(config):
                     assert arch is not None  # guaranteed by init_task gate
                     clock.begin("data_symbol_synthesis")
                     t0 = time.monotonic()
@@ -4103,9 +4653,14 @@ class Pipeline:
                     # contaminated: its single oracle entry is
                     # `swapper_pg_dir`, kallsyms' own.
                     supplied = _tier_supplied_names(result)
+                    # The optional completion targets (`*_seq_ops`) join the
+                    # oracle whenever kallsyms itself carries them, so the
+                    # matrix can score their recovery like any other row.
+                    oracle_names = (
+                        applicable_here - needed_any_release
+                    ) | (OPTIONAL_SYNTHESIZABLE_SYMBOLS & symbols.keys())
                     kallsyms_pre_merge = {
-                        name: symbols[name]
-                        for name in applicable_here - needed_any_release - supplied
+                        name: symbols[name] for name in oracle_names - supplied
                     }
                     # The sink carries a symbol the synthesis deliberately
                     # withheld, which the returned dict cannot express -- an
@@ -4153,6 +4708,7 @@ class Pipeline:
                             symbols, arch
                         )
                         result.metadata[COMPLETION_BLINDED_NAMES_KEY] = sorted(hidden)
+                    seek_hardware_tables = _seeks_hardware_tables(result, arch, symbols, config)
                     data_syms = synthesize_data_symbols(
                         dump, arch, init_task_result, kaslr_shift, btf_table,
                         warning_sink=synthesis_warnings,
@@ -4208,7 +4764,19 @@ class Pipeline:
                         # which the synthesis reports as an abstention rather
                         # than a miss.
                         hardware_anchor=result.hardware_anchor,
+                        # The table-only sweep, deferred: the synthesis tries
+                        # the `idt_descr` pointer route first and calls this
+                        # only when that route is silent. None where nothing
+                        # asks for the table -- see `_on_demand_table_carver`.
+                        carve_hardware_anchor=self._on_demand_table_carver(
+                            dump, arch, result, seek_tables=seek_hardware_tables,
+                        ),
+                        seek_hardware_tables=seek_hardware_tables,
+                        metadata_sink=result.metadata,
+                        force_proc_net=config.forces("proc-net"),
+                        force_timekeeping=config.forces("synthesis"),
                     )
+                    _record_forced_synthesis(result, data_syms, symbol_refusals, symbols)
                     result.warnings.extend(synthesis_warnings)
                     result.metadata[SYNTHESIZED_SYMBOLS_KEY] = dict(data_syms)
                     # The two halves are based independently: kallsyms symbols
@@ -4257,6 +4825,10 @@ class Pipeline:
                     result.timings["data_symbol_synthesis"] = (
                         time.monotonic() - t0
                     )
+            else:
+                # No synthesis to name the forced carve's table; see
+                # `_record_forced_hardware_carve`.
+                _record_forced_hardware_carve(result, symbols)
 
             # Synthesize linux_banner VA if kallsyms missed it.
             # Vol3 ARM64 automagic uses linux_banner.address to compute
@@ -4385,6 +4957,23 @@ class Pipeline:
             # would silently leave it stale.
             aliased.update(_apply_symbol_aliases(symbols, arch))
 
+            # Step 5.8b: the /proc/net objects Volatility's check_afinfo reads
+            # on >= 4.18, when the merged table still lacks one -- typically a
+            # CONFIG_KALLSYMS_ALL=y kernel with ipv6 or af_packet as a module,
+            # where the synthesis never runs. Below the alias pass so x86_64's
+            # `swapper_pg_dir` (an alias of `init_top_pgt`) can anchor the walk.
+            assert arch is not None
+            self._merge_proc_net_objects(
+                result, dump, arch, symbols, btf_table, kaslr_shift, init_task_result,
+                forced=config.forces("proc-net"),
+            )
+            # Step 5.8b': the core timekeeper (`linux.boottime`'s anchor) when
+            # the merged table names neither `tk_core` nor `timekeeper_data`
+            # and the synthesis, whose own step decides the group, never ran.
+            self._merge_timekeeping_objects(
+                result, dump, arch, symbols, btf_table, kaslr_shift, init_task_result,
+            )
+
             # Step 5.9: Check the assembled table against the layout each
             # symbol's own class implies, and drop what it convicts.
             #
@@ -4398,6 +4987,7 @@ class Pipeline:
             symbols = self._check_and_omit_layout_anomalies(
                 result, dump, arch, symbols, classes=symbol_classes,
                 percpu_span=None if percpu_datasec is None else percpu_datasec.size,
+                kaslr_shift=kaslr_shift,
             )
 
             # Step 6: Generate ISF (arch guaranteed non-None by _discovery_wave)
@@ -4421,6 +5011,7 @@ class Pipeline:
                 result.metadata[SYNTHETIC_SYMBOL_ALIASES_KEY] = [
                     alias.to_metadata() for alias in generator.symbol_aliases
                 ]
+            _publish_vol3_compat_tombstones(result, generator)
             result.type_store = type_store
             result.timings["isf_generate"] = time.monotonic() - t0
 
@@ -5209,7 +5800,7 @@ class Pipeline:
         missing = unsatisfied_required_symbols(
             symbols, arch=arch, kernel_version=result.kernel_version
         )
-        if not missing:
+        if not missing and not config.forces("page-cache-map"):
             return
 
         t0 = time.monotonic()
@@ -5225,11 +5816,11 @@ class Pipeline:
             result.timings["system_map"] = time.monotonic() - t0
 
         if facts is None:
-            result.warnings.append(f"System.map rejected: {reason}")
-            logger.info("System.map rejected: %s", reason)
+            _reject_tier(result, "page-cache-map", f"System.map rejected: {reason}")
             return
 
         result.system_map = facts
+        result.forced_recovery.record("page-cache-map", facts.symbols, present=symbols)
         adopted = _adopt_gap_symbols(symbols, facts.symbols, SYSTEM_MAP_PROVENANCE)
         # Recorded even when adopted is empty: a map that was accepted but
         # contributed nothing is a distinct, meaningful state from a refused
@@ -5238,6 +5829,147 @@ class Pipeline:
             "provenance": SYSTEM_MAP_PROVENANCE,
             "symbols": sorted(adopted),
         }
+
+    @staticmethod
+    def _merge_proc_net_objects(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        symbols: dict[str, int],
+        btf_table: BTFTypeTable | None,
+        kaslr_shift: int,
+        init_task: InitTaskResult | None,
+        *,
+        forced: bool = False,
+    ) -> None:
+        """Gap-fill the >= 4.18 ``*_seq_ops`` the merged table lacks from /proc/net.
+
+        Runs only when `_proc_net_tier_missing` names a `check_afinfo` seq_ops
+        -- a set check, so every dump with a complete table returns at once --
+        and only when the synthesis did not already walk /proc/net. Module-
+        resident objects are published with their module handlers and the
+        capture-specific warning. Records `PROC_NET_OBJECTS_KEY` when it ran.
+
+        *forced* (``--force-recovery proc-net``) lifts both the demand gate and
+        the "synthesis already walked /proc/net" skip, and asks for every name.
+        """
+        missing = _proc_net_tier_missing(symbols, result.kernel_version or None)
+        skipped = not missing or SYNTHESIZED_SYMBOLS_KEY in result.metadata
+        if btf_table is None or (skipped and not forced):
+            return
+        record: dict[str, Any] = {"provenance": PROC_NET_PROVENANCE,
+                                  "missing_before": sorted(missing), "symbols": []}
+
+        def run() -> str | None:
+            refusal = Pipeline._run_proc_net_tier(result, dump, arch, symbols, btf_table,
+                                                  kaslr_shift, init_task, record, forced=forced)
+            if refusal is not None:
+                result.forced_recovery.refuse_tier("proc-net", refusal)
+            return refusal
+
+        _run_timed_tier(result, record, run, metadata_key=PROC_NET_OBJECTS_KEY,
+                        timing_key="proc_net_objects", ledger_tier="proc-net",
+                        failure="/proc/net object recovery failed")
+
+    @staticmethod
+    def _run_proc_net_tier(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        symbols: dict[str, int],
+        btf_table: BTFTypeTable,
+        kaslr_shift: int,
+        init_task: InitTaskResult | None,
+        record: dict[str, Any],
+        *,
+        forced: bool = False,
+    ) -> str | None:
+        """Anchor, walk and adopt for `_merge_proc_net_objects`, filling *record*.
+
+        Returns why the tier could not start, or None once it ran.
+        """
+        anchors = _proc_net_anchors(symbols)
+        if anchors is None:
+            return PROC_NET_NO_INIT_NET
+        anchor = _post_merge_init_task_anchor(
+            result, dump, arch, symbols, btf_table, kaslr_shift, init_task)
+        if anchor is None:
+            return PROC_NET_NO_ANCHOR
+        recovery = recover_proc_net_symbols(
+            dump, arch, anchor, kaslr_shift, btf_table, symbols, anchors,
+            wanted=frozenset(
+                n for n in PROC_NET_OPTIONAL if forced or n not in symbols
+            ),
+            facts=_translation_facts(result),
+        )
+        adopted = _adopt_tier_recovery(
+            result, symbols, recovery.symbols, recovery.refusals,
+            ledger_tier="proc-net", provenance=PROC_NET_PROVENANCE, record=record,
+        )
+        report_capture_specific(
+            {n: p for n, p in recovery.capture_specific.items() if n in adopted},
+            result.warnings, result.metadata,
+        )
+        return None
+
+    @staticmethod
+    def _merge_timekeeping_objects(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        symbols: dict[str, int],
+        btf_table: BTFTypeTable | None,
+        kaslr_shift: int,
+        init_task: InitTaskResult | None,
+    ) -> None:
+        """Gap-fill ``tk_core``/``timekeeper_data`` when the merged table has neither.
+
+        Runs only when the synthesis did not -- its own step already decided
+        the group -- and only with BTF, which every route's layout comes from.
+        Answers also go to the ``synthesis`` ledger entry (a no-op unless that
+        tier was forced). Records `TIMEKEEPING_OBJECTS_KEY` when it ran.
+        """
+        if (btf_table is None or SYNTHESIZED_SYMBOLS_KEY in result.metadata
+                or not timekeeping_group_missing(symbols.keys())):
+            return
+        record: dict[str, Any] = {"provenance": TIMEKEEPING_PROVENANCE, "symbols": []}
+        _run_timed_tier(
+            result, record,
+            lambda: Pipeline._run_timekeeping_tier(
+                result, dump, arch, symbols, btf_table, kaslr_shift, init_task, record),
+            metadata_key=TIMEKEEPING_OBJECTS_KEY, timing_key="timekeeping_objects",
+            ledger_tier="synthesis", failure="timekeeper recovery failed",
+        )
+
+    @staticmethod
+    def _run_timekeeping_tier(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        symbols: dict[str, int],
+        btf_table: BTFTypeTable,
+        kaslr_shift: int,
+        init_task: InitTaskResult | None,
+        record: dict[str, Any],
+    ) -> str | None:
+        """Anchor, recover and adopt for `_merge_timekeeping_objects`, filling *record*.
+
+        Returns why the tier could not start, or None once it ran.
+        """
+        anchor = _post_merge_init_task_anchor(
+            result, dump, arch, symbols, btf_table, kaslr_shift, init_task)
+        if anchor is None:
+            return TIMEKEEPING_NO_ANCHOR
+        recovery = recover_timekeeping_symbols(
+            dump, arch, anchor, kaslr_shift, btf_table, symbols,
+            swapper_pg_dir=_walker_root(symbols),
+            facts=_translation_facts(result),
+        )
+        _adopt_tier_recovery(
+            result, symbols, recovery.symbols, recovery.refusals,
+            ledger_tier="synthesis", provenance=TIMEKEEPING_PROVENANCE, record=record,
+        )
+        return None
 
     @staticmethod
     def _merge_system_map_residue(
@@ -5263,16 +5995,18 @@ class Pipeline:
         missing = residue_can_supply(unsatisfied_required_symbols(
             symbols, arch=arch, kernel_version=result.kernel_version
         ))
-        if not missing and not config.verify_data_symbol_recovery:
+        if not missing and not config.lifts_demand_gate("residue"):
             return
         types = kallsyms_results[0].metadata.get("symbol_types") if kallsyms_results else None
         window_tier = result.metadata.get(SYSTEM_MAP_ADOPTED_KEY, {}).get("symbols", [])
+        offered: dict[str, int] | None = {} if config.forces("residue") else None
         t0 = time.monotonic()
         try:
             record = adopt_system_map_residue(
                 dump, arch, symbols,
                 symbol_types=types if isinstance(types, dict) else {},
                 kaslr_shift=kaslr_shift, exclude=window_tier,
+                offered_sink=offered,
             )
         except PakunodaError as exc:
             result.warnings.append(f"System.map residue recovery failed: {exc}")
@@ -5280,7 +6014,12 @@ class Pipeline:
         finally:
             result.timings["system_map_residue"] = time.monotonic() - t0
         record["missing_before"] = missing
-        record["forced_by_verify"] = not missing
+        if offered is not None:
+            adopted = set(record["symbols"])
+            result.forced_recovery.record("residue", offered, present={
+                name for name in offered if name in symbols and name not in adopted
+            })
+        record["forced_by_verify"] = not missing and config.verify_data_symbol_recovery
         result.metadata[SYSTEM_MAP_RESIDUE_KEY] = record
 
     @staticmethod
@@ -5487,12 +6226,12 @@ class Pipeline:
         # empty, `KSYMTAB_SUPPLIABLE.intersection([])` is empty with it, and
         # lifting only the cost gate would leave the BTF branch shut on
         # exactly the kallsyms-complete dumps the comparison exists for.
-        verifying = config.verify_data_symbol_recovery
-        if not missing and not verifying:
+        forcing = config.lifts_demand_gate("ksymtab")
+        if not missing and not forcing:
             return
         if (
             require_suppliable
-            and not verifying
+            and not forcing
             and not KSYMTAB_SUPPLIABLE.intersection(missing)
         ):
             logger.debug(
@@ -5529,14 +6268,14 @@ class Pipeline:
             result.timings["ksymtab"] = time.monotonic() - t0
 
         if facts is None:
-            result.warnings.append(f"__ksymtab rejected: {reason}")
-            logger.info("__ksymtab rejected: %s", reason)
+            _reject_tier(result, "ksymtab", f"__ksymtab rejected: {reason}")
             return
 
         result.ksymtab = facts
         # Runtime frame -> link frame, once, so the two frames cannot mix;
         # `deshift_symbols` is the identity when no slide was established.
         link_frame = arch.deshift_symbols(facts.symbols, kaslr_shift)
+        _record_forced_ksymtab(result, symbols, link_frame, facts.percpu_symbols)
         # Taken here, above every line that writes to `symbols`, so "what
         # kallsyms had" is a property of where this sits rather than a claim a
         # later reader has to re-verify. Below the adoptions it would score the
@@ -5618,15 +6357,14 @@ class Pipeline:
         missing = unsatisfied_required_symbols(
             symbols, arch=arch, kernel_version=result.kernel_version
         )
-        if not missing:
+        if not missing and not config.forces("tracepoints"):
             return
 
         delta = _ksymtab_va_pa_delta(result)
         t0 = time.monotonic()
         if delta is None:
             result.timings["tracepoints"] = time.monotonic() - t0
-            result.warnings.append(TRACEPOINTS_SKIPPED_NO_DELTA_WARNING)
-            logger.info("%s", TRACEPOINTS_SKIPPED_NO_DELTA_WARNING)
+            _reject_tier(result, "tracepoints", TRACEPOINTS_SKIPPED_NO_DELTA_WARNING)
             return
         try:
             facts, reason = carve_tracepoint_anchors(
@@ -5642,8 +6380,7 @@ class Pipeline:
             result.timings["tracepoints"] = time.monotonic() - t0
 
         if facts is None:
-            result.warnings.append(f"__tracepoints_ptrs rejected: {reason}")
-            logger.info("__tracepoints_ptrs rejected: %s", reason)
+            _reject_tier(result, "tracepoints", f"__tracepoints_ptrs rejected: {reason}")
             return
 
         result.tracepoints = facts
@@ -5683,6 +6420,7 @@ class Pipeline:
         # Runtime frame -> link frame, once, so the two frames cannot mix;
         # `deshift_symbols` is the identity when no slide was established.
         link_frame = arch.deshift_symbols(adoptable, kaslr_shift)
+        result.forced_recovery.record("tracepoints", link_frame, present=symbols)
         adopted = _adopt_gap_symbols(symbols, link_frame, TRACEPOINTS_PROVENANCE)
         # Recorded even when adopted is empty: a table located but not yet named
         # (a carve with no delta, whose entry_count is still real) is a
@@ -5804,6 +6542,7 @@ class Pipeline:
         package rule when memory does not prove the answer.
         """
         t0 = time.monotonic()
+        result.hardware_anchor_swept = True
         anchor = carve_hardware_anchors(dump, arch)
         result.timings["hardware_anchor"] = time.monotonic() - t0
         if anchor is None:
@@ -5839,6 +6578,8 @@ class Pipeline:
         symbols: dict[str, int],
         kaslr_shift: int,
         clock: _RunClock,
+        *,
+        forced: bool = False,
     ) -> None:
         """Carve the hardware anchor when, and only when, it can pay for itself.
 
@@ -5887,24 +6628,67 @@ class Pipeline:
         its cost and the slide gate stands aside. It cannot re-open on the
         happy path: a kallsyms table names ``idt_table``, so the exception
         tests false exactly where the slide gate used to do the work.
-        """
-        from pakunoda.core.constants import unsatisfied_required_symbols
 
-        if result.hardware_anchor is not None:
+        Since W3 that exception is narrowed to runs with no kallsyms text
+        symbol (``_stext``/``_text``). Where one exists the table alone no
+        longer sweeps here: the synthesis tries the ``idt_descr`` pointer route
+        first and carves on demand only when it is silent
+        (`_on_demand_table_carver`). Where none exists the carve still runs
+        before the synthesis, because its text base is then the only R25 bound
+        `synthesize_init_task_va` has, and the synthesis compares the two
+        routes instead of carving again.
+
+        *forced* (``--force-recovery hardware``) skips both cost gates, so the
+        synthesis compares the ``idt_descr`` route with the carve.
+        """
+        if result.hardware_anchor_settled:
             return
-        unsatisfied = unsatisfied_required_symbols(
-            symbols, arch=arch, kernel_version=result.kernel_version
-        )
+        if forced:
+            clock.begin("hardware_anchor")
+            self._carve_hardware_anchor(dump, arch, result)
+            return
+        unsatisfied = _unsatisfied_required(result, arch, symbols)
         if not unsatisfied:
             return
         needs_slide = (
             self._established_kaslr_slide(kaslr_shift, result.vmcoreinfo) is None
         )
-        needs_table = bool(HARDWARE_ANCHOR_SYMBOLS & set(unsatisfied))
-        if not (needs_slide or needs_table):
+        # The table on its own no longer justifies a sweep *here*: the
+        # synthesis tries the cheap `idt_descr` route first and carves on
+        # demand (`_on_demand_table_carver`). It still does when no kallsyms
+        # text symbol exists, because then the carve's text base is the only
+        # R25 bound `synthesize_init_task_va` gets, and that runs first.
+        needs_table = bool(HARDWARE_ANCHOR_SYMBOLS & unsatisfied)
+        needs_text_base = text_anchor(symbols, None) is None
+        if not (needs_slide or (needs_table and needs_text_base)):
             return
         clock.begin("hardware_anchor")
         self._carve_hardware_anchor(dump, arch, result)
+
+    def _on_demand_table_carver(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        result: PipelineResult,
+        *,
+        seek_tables: bool,
+    ) -> Callable[[], AnchorResult | None] | None:
+        """A deferred hardware-anchor carve for the synthesis, or None.
+
+        Offered only when *seek_tables* (`_seeks_hardware_tables`) and the run
+        has not swept yet: a held anchor is compared rather than re-carved, and
+        a sweep that already found nothing would only find nothing again.
+        """
+        if result.hardware_anchor_settled:
+            return None
+        if not seek_tables:
+            return None
+
+        def carve() -> AnchorResult | None:
+            self._carve_hardware_anchor(dump, arch, result)
+            return result.hardware_anchor
+
+        return carve
 
     @staticmethod
     def _publish_kaslr_slide(result: PipelineResult) -> None:
@@ -6247,6 +7031,7 @@ class Pipeline:
         classes: Mapping[str, AddressClass],
         already_reported: frozenset[str] = frozenset(),
         percpu_span: int | None = None,
+        kaslr_shift: int = 0,
     ) -> dict[str, int]:
         """Judge every symbol against its own class's layout; drop the convicted.
 
@@ -6276,14 +7061,27 @@ class Pipeline:
         `__per_cpu_start`/`__per_cpu_end` pair is absent -- which is every
         `CONFIG_KALLSYMS_ALL=n` kernel, exactly the regime whose per-CPU
         symbols now come from BTF in the first place.
+
+        *kaslr_shift* is the slide *symbols* were de-shifted by. Every
+        capture-specific module address still at its published value is
+        classed `AddressClass.MODULE` here (`_module_resident_classes`), and
+        that class is judged in the running frame, so it needs the slide to
+        get back there. The default 0 is right for a caller whose table holds
+        no module addresses, which is every caller but the BTF leg's step 5.9.
         """
         anomalies = find_layout_anomalies(
             symbols,
             arch,
-            classes=classes,
+            classes={
+                **classes,
+                **_module_resident_classes(result.metadata, arch, symbols, kaslr_shift),
+            },
             physical_ranges=tuple(dump.format.physical_ranges()),
             kernel_version=result.kernel_version or None,
             percpu_span=percpu_span,
+            va_bits=inferred_va_bits(result.metadata),
+            kaslr_shift=kaslr_shift,
+            published_module_window=_published_module_window(result.vmcoreinfo),
         )
         for warning in format_anomaly_warnings(
             tuple(a for a in anomalies if a.symbol not in already_reported)
@@ -6295,6 +7093,7 @@ class Pipeline:
         for warning in format_drop_warnings(dropped):
             result.warnings.append(warning)
             logger.warning("%s", warning)
+        _forget_omitted_capture_specific(result, kept)
         return kept
 
     # ------------------------------------------------------------------
@@ -6639,8 +7438,11 @@ class Pipeline:
         # the ksymtab rung below shares the guard.
         if arch is not None:
             self._maybe_carve_hardware_anchor(
-                dump, arch, result, syms, kaslr_shift, clock
+                dump, arch, result, syms, kaslr_shift, clock,
+                forced=config.forces("hardware"),
             )
+            # This leg runs no synthesis, so nothing else records the carve.
+            _record_forced_hardware_carve(result, syms)
 
             # Ladder B rung 3: carve __ksymtab exports (survives
             # CONFIG_KALLSYMS=n, byte-identical on ARM64) and gap-fill the
@@ -7304,6 +8106,7 @@ class Pipeline:
             kernel_release=result.kernel_version,
         )
         type_store = generator.generate()
+        _publish_vol3_compat_tombstones(result, generator)
         isf_dict = type_store.to_isf_dict()
 
         # Whole-leg, and it now nests `vmcoreinfo` and -- on the corrupt-BTF

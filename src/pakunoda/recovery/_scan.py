@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING
 from pakunoda.errors import OutOfBoundsError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from pakunoda.core.memory_dump import MemoryDump
 
@@ -52,6 +52,9 @@ SCAN_CHUNK = 4 * 1024 * 1024
 #: dump that simply held fewer records. ``memory.vmem`` alone holds 349
 #: ``Linux\0`` hits and a larger image holds more.
 UNCAPPED = sys.maxsize
+
+#: Bytes per step of a VA-window sweep (`iter_window_chunks`).
+WINDOW_CHUNK = 1024 * 1024
 
 
 def iter_scan_chunks(
@@ -84,3 +87,27 @@ def iter_scan_chunks(
             yield base, chunk
             last_frame_off = ((len(chunk) - frame_size) // alignment) * alignment
             base += last_frame_off + alignment
+
+
+def iter_window_chunks(
+    window: tuple[int, int],
+    overlap: int,
+    read_window_bytes: Callable[[int, int], bytes | None],
+    align: int,
+    chunk: int = WINDOW_CHUNK,
+) -> Iterator[tuple[int, bytes]]:
+    """Yield ``(va, bytes)`` chunks over the half-open VA *window*, each overlapping the next.
+
+    The sweep starts at the window start rounded up to *align* and steps by
+    *chunk*; each read runs *overlap* bytes past its step (clipped to the
+    window), so a candidate of ``overlap + 1`` bytes straddling a boundary is
+    whole in the earlier chunk. Unreadable or empty chunks are skipped, and
+    duplicates in the overlap are the caller's to remove.
+    """
+    start, end = window
+    base = -(-start // align) * align
+    while base < end:
+        buf = read_window_bytes(base, min(chunk + overlap, end - base))
+        if buf:
+            yield base, buf
+        base += chunk

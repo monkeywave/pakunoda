@@ -429,6 +429,14 @@ def test_verify_data_symbol_recovery_is_not_exposed() -> None:
     assert "verify_data_symbol_recovery" not in _requirements()
 
 
+def test_force_recovery_is_not_exposed() -> None:
+    """``extract --force-recovery`` is CLI-only for now: a plugin run keeps
+    every recovery gate at its default, and an unset argv still parses to the
+    library default config (no tier forced)."""
+    assert not {"force_recovery", "force_recovery_tiers"} & set(_requirements())
+    assert PakunodaConfig().force_recovery_tiers == frozenset()
+
+
 def test_every_option_is_optional_and_defaults_to_the_library_value() -> None:
     """The invariant behind "setting nothing changes nothing".
 
