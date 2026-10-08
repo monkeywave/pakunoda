@@ -703,6 +703,10 @@ RUNGS: tuple[Rung, ...] = (
     # agreement counts.
     Rung("vmcoreinfo_layout", "vmcoreinfo layout cross-check", "vmcoreinfo_layout"),
     Rung("system_map", "System.map in the page cache", "system_map_adopted", "symbols"),
+    Rung(
+        "system_map_residue", "System.map residue, verified per page",
+        "system_map_residue_provenance", "symbols",
+    ),
     Rung("ksymtab", "__ksymtab exported symbols", "ksymtab_adopted", "symbols"),
     # Two rows over one metadata key, deliberately. The carve produces
     # addresses in two spaces -- a kernel VA and a byte offset into

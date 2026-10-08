@@ -228,6 +228,7 @@ def extract_and_deshift_kallsyms(
     deadline: Deadline | None = None,
     running_kernel: RunningKernelNote | None = None,
     running_anchor_phys: int | None = None,
+    vmcoreinfo_note: RunningKernelNote | None = None,
 ) -> KallsymsExtraction:
     """Extract kallsyms from dump and de-shift KASLR.
 
@@ -276,6 +277,10 @@ def extract_and_deshift_kallsyms(
     *running_kernel* and *running_anchor_phys* are forwarded to the scanner
     unchanged; build them with `running_kernel_hints`. Both default to None,
     which is the search every caller had before they existed.
+
+    *vmcoreinfo_note* is forwarded too: the note whose ``SYMBOL(kallsyms_*)``
+    lines let the scanner decode the table without searching for it. Build it
+    with `vmcoreinfo_note_hint`; None leaves the search as it was.
     """
     ks = KallsymsScanner(
         banner_phys_hints=banner_hints,
@@ -283,6 +288,7 @@ def extract_and_deshift_kallsyms(
         kernel_version=kernel_version,
         running_kernel=running_kernel,
         running_anchor_phys=running_anchor_phys,
+        vmcoreinfo_note=vmcoreinfo_note,
     )
     if not ks.can_run(dump, arch):
         return no_kallsyms()
@@ -1357,6 +1363,7 @@ def _scan_live_kallsyms(
                 kernel_version=getattr(result, "kernel_version", "") or "",
                 link_frame_slide=link_frame_slide,
                 deadline=deadline,
+                vmcoreinfo_note=vmcoreinfo_note_hint(result),
                 **running_kernel_hints(result),
             )
         except ScanTimeoutError:
@@ -1836,6 +1843,16 @@ def running_kernel_hints(result: Any) -> RunningKernelHints:
         running_kernel=note,
         running_anchor_phys=anchor if isinstance(anchor, int) else None,
     )
+
+
+def vmcoreinfo_note_hint(result: Any) -> RunningKernelNote | None:
+    """The note `Pipeline._settle_kallsyms_directing_note` settled, or None.
+
+    ``getattr`` for the same reason as `running_kernel_hints`: stand-in
+    results need not carry the field.
+    """
+    note = getattr(result, "kallsyms_directing_note", None)
+    return note if isinstance(note, RunningKernelNote) else None
 
 
 def settled_banner_phys(result: Any) -> int | None:

@@ -10,6 +10,7 @@ de-shifts the runtime VAs to produce ISF symbol addresses.
 from __future__ import annotations
 
 import logging
+import struct
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -18,22 +19,40 @@ from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.pagetable import PageTableWalker
 from pakunoda.core.symbol_invariants import symbol_span
-from pakunoda.core.translate import VirtualTranslator
+from pakunoda.core.translate import MapRegime, VirtualTranslator
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.init_task import InitTaskResult, btf_member_offset
 from pakunoda.parsers.btf.parser import BTFTypeTable
+from pakunoda.recovery._reads import containing_segment
+from pakunoda.recovery.code_anchored import (
+    corroborate_afinfo,
+    nominate_seq_afinfo,
+    recover_log_buf,
+)
 from pakunoda.recovery.fingerprints import (
     ARRAY_SIGNATURE_SYMBOLS,
     TABLE_SIGNATURES,
     recover_array_symbols,
     recover_table_symbols,
+    search_window_bounds,
 )
 from pakunoda.recovery.hardware_anchors import HARDWARE_ANCHOR_SYMBOLS, AnchorResult
+from pakunoda.recovery.kobject import _SCAN_SPAN as _BSS_SCAN_SPAN
 from pakunoda.recovery.kobject import recover_module_kset
 from pakunoda.recovery.list_sentinels import (
     NET_NAMESPACE_LIST_NO_ANCHOR_WARNING,
+    SUPER_BLOCKS_NO_ANCHOR_WARNING,
     recover_net_namespace_list,
+    recover_super_blocks,
 )
+from pakunoda.recovery.mount_hash import (
+    MOUNT_HASHTABLE,
+    MOUNTPOINT_HASHTABLE,
+    SCAN_NOTE,
+    recover_mount_hashtables,
+)
+from pakunoda.recovery.proc_net import SEQ_AFINFO_SYMBOLS, recover_seq_afinfo
+from pakunoda.recovery.sysctl_root import recover_sysctl_table_root
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -75,7 +94,20 @@ SYNTHESIZABLE_SYMBOLS: frozenset[str] = frozenset(
         # field values only a tree root can hold -- see
         # `_scan_for_iomem_resource`.
         "iomem_resource",
+        # Statics a CONFIG_KALLSYMS_ALL=n kernel leaves unnamed, each reached
+        # by its own evidence: `super_blocks` by walking the superblock ring
+        # out of `init_fs`, `sysctl_table_root` by its self-pointing
+        # initializer, `log_buf`/`log_buf_len` by decoding their getters, and
+        # the two mount hash tables by xref or a value-cluster scan. The four
+        # `*_seq_afinfo` names are walked to from init_net's /proc/net.
+        "super_blocks",
+        "sysctl_table_root",
+        "log_buf",
+        "log_buf_len",
+        MOUNT_HASHTABLE,
+        MOUNTPOINT_HASHTABLE,
     }
+    | frozenset(SEQ_AFINFO_SYMBOLS)
     | {signature.symbol for signature in TABLE_SIGNATURES}
     # Both halves are derived rather than restated, for the reason the comment
     # above gives: a literal here went stale the first time the producing
@@ -1314,9 +1346,13 @@ def synthesize_data_symbols(
         return resident
 
     _adopt_static_global("init_nsproxy", nsproxy_chain.as_source())
-    _adopt_static_global(
+    # Kept, not discarded: its runtime VA anchors the `super_blocks` walk.
+    init_fs_source = _adopt_static_global(
         "init_fs", _init_task_pointer(btf_table, init_task.phys, "fs", _read_ptr),
     )
+    # `init_fs_source` is consumed below, after the verified walker exists:
+    # the superblock ring is slab, reached through the linear map, and on a
+    # CONFIG_RANDOMIZE_MEMORY or LA57 kernel only a walk translates it.
     init_cred_source = _adopt_static_global(
         "init_cred", _init_task_pointer(btf_table, init_task.phys, "cred", _read_ptr),
     )
@@ -1548,6 +1584,40 @@ def synthesize_data_symbols(
                 f"'{fingerprint_symbol}' {FINGERPRINTS_NO_SYMBOLS_WARNING}",
             )
 
+    # --- the CONFIG_KALLSYMS_ALL=n statics: walked, decoded and scanned ---
+    # All read through the walking translator. Every one of them follows a
+    # pointer into the slab (superblocks, /proc/net entries) or into memory
+    # `alloc_large_system_hash` placed (memblock or vmalloc), and on a
+    # CONFIG_RANDOMIZE_MEMORY or LA57 kernel the linear map's base is unproven
+    # arithmetic that only a verified walk replaces. One reader, one
+    # publication point, and one text reader shared by every code-anchored
+    # route, which is disabled -- not faked -- without a symbol table.
+    reader = _VaReader(dump, arch, walking_translator.translate, _read_ptr)
+    in_image = walking_translator.in_image_window
+    publication = _Publication(synthesized, reporter, _de_shift)
+    read_function = (
+        None if symbols is None else _function_reader(symbols, _reshift, reader)
+    )
+    # super_blocks: the one image-resident node of the superblock ring, reached
+    # from init_fs.root.mnt->mnt_sb.
+    _recover_super_blocks_step(init_fs_source, btf_table, reader, in_image, publication)
+    # *_seq_afinfo: init_net's /proc/net entries, cross-checked by code.
+    _recover_seq_afinfo_step(
+        DerivationSource("init_net", init_net_va, init_net_refusal),
+        btf_table, reader, in_image, read_function, publication,
+    )
+    # log_buf/log_buf_len need the getters' text symbols; the mount hash pair
+    # keeps its scan route on a symbol-less run.
+    _recover_log_buf_step(read_function, reader, publication)
+    data_window = _data_window(
+        symbols, arch, kaslr_shift, walking_translator.translate, init_task.phys + delta,
+    )
+    _recover_sysctl_root_step(btf_table, data_window, reader, publication)
+    _recover_mount_hash_step(
+        btf_table, data_window, reader, read_function,
+        _table_pointer_predicate(walking_translator), publication,
+    )
+
     # --- backstop: refusal totality, structurally rather than per-branch ---
     # Every recovery above has the shape `if <precondition>: produce ... else:
     # (nothing)`, and only the ones that got as far as reading memory ever
@@ -1626,6 +1696,335 @@ def _adopt_recovered(
         )
     for name, refusal in refusals.items():
         reporter.refuse(name, refusal)
+
+
+#: Bytes read from the start of a text symbol for the code-anchored decoders.
+#: The getters and per-net init functions they read are tens of bytes long;
+#: 512 covers an inlined `lookup_mountpoint` in `get_mountpoint` with room to
+#: spare, and a decode that does not reach a return in it reports itself
+#: incomplete rather than guessing.
+_FUNCTION_READ_LIMIT = 512
+
+#: Recorded for `sysctl_table_root` and folded into the mount-hash refusals
+#: when no data window could be established for their scans.
+DATA_WINDOW_UNAVAILABLE_WARNING = (
+    "no linearly mapped data window could be established: neither "
+    "[_etext, _etext + 32 MiB) nor the span around init_task translates as "
+    "one contiguous block of the kernel image, so the scan was not run"
+)
+
+#: Recorded for each `*_seq_afinfo` when init_net, its walk's anchor, is unknown.
+SEQ_AFINFO_NO_ANCHOR_WARNING = (
+    "was not attempted: the /proc/net walk starts at init_net, which could "
+    "not be recovered."
+)
+
+#: Recorded for `log_buf`/`log_buf_len` when there is no symbol table at all.
+LOG_BUF_NO_SYMBOLS_WARNING = (
+    "was not attempted: it is read out of its getter's code, and there is no "
+    "symbol table to locate the getter in."
+)
+
+#: The mount-hash names this module publishes. `recover_mount_hashtables` also
+#: names the four shift/mask ints; they are not in `SYNTHESIZABLE_SYMBOLS` and
+#: no plugin requires them, so they are logged rather than published.
+_MOUNT_HASH_PUBLISHED = frozenset({MOUNT_HASHTABLE, MOUNTPOINT_HASHTABLE})
+
+
+@dataclass(frozen=True)
+class _VaReader:
+    """Reads by runtime VA through one translation; every failure is None.
+
+    The new recoveries take their memory access as callables over virtual
+    addresses. Binding the dump, the architecture and a translation here once
+    keeps those adapters identical across the call sites instead of each one
+    restating a translate-then-read ladder.
+    """
+
+    dump: MemoryDump
+    arch: ArchDefinition
+    translate: Callable[[int], int | None]
+    read_ptr_phys: Callable[[int], int | None]
+
+    def raw(self, va: int, length: int) -> bytes | None:
+        """Up to *length* bytes at *va*, clipped at its physical segment's end.
+
+        Contiguous in physical memory, so only sound where the VA range is
+        linearly mapped -- the image and linear regimes every caller here reads.
+        """
+        phys = self.translate(va)
+        segment = None if phys is None else containing_segment(self.dump, phys)
+        if phys is None or segment is None or length <= 0:
+            return None
+        try:
+            return self.dump.read(phys, min(length, segment[1] - phys))
+        except Exception:
+            return None
+
+    def ptr(self, va: int) -> int | None:
+        """The pointer stored at *va*: 0 for NULL, None if unreadable or not kernel.
+
+        NULL is a value here, unlike in `_read_ptr`: the tree and hash-bucket
+        walks these recoveries make read an empty child or bucket as 0 and
+        reserve None for "could not read", so collapsing the two would end a
+        walk at its first empty slot.
+        """
+        width = self.arch.pointer_size
+        raw = self.raw(va, width)
+        if raw is None or len(raw) != width:
+            return None
+        value = self.arch.mask_pointer(
+            int(struct.unpack(self.arch.pointer_format, raw)[0]),
+        )
+        return value if value == 0 or self.arch.is_kernel_va(value) else None
+
+    def u16(self, va: int) -> int | None:
+        """The unsigned 16-bit value at *va*, in the architecture's byte order."""
+        return self._unsigned(va, "H", 2)
+
+    def u32(self, va: int) -> int | None:
+        """The unsigned 32-bit value at *va*, in the architecture's byte order."""
+        return self._unsigned(va, "I", 4)
+
+    def _unsigned(self, va: int, code: str, width: int) -> int | None:
+        raw = self.raw(va, width)
+        if raw is None or len(raw) != width:
+            return None
+        return int(struct.unpack(f"{self.arch.endianness.value}{code}", raw)[0])
+
+
+def _function_reader(
+    symbols: Mapping[str, int],
+    reshift: Callable[[int], int],
+    reader: _VaReader,
+) -> Callable[[str], tuple[bytes, int] | None]:
+    """``name -> (code bytes, runtime VA)`` for a text symbol, or None if absent.
+
+    A completion target is never looked up, whoever asks: the recipes name
+    text symbols only, and refusing the rest structurally is what keeps this
+    reader from ever consulting the kallsyms oracle for an answer it is meant
+    to derive.
+    """
+
+    def read_function(name: str) -> tuple[bytes, int] | None:
+        if name in SYNTHESIZABLE_SYMBOLS:
+            return None
+        link_va = symbols.get(name)
+        if link_va is None:
+            return None
+        runtime_va = reshift(link_va)
+        code = reader.raw(runtime_va, _FUNCTION_READ_LIMIT)
+        return None if not code else (code, runtime_va)
+
+    return read_function
+
+
+def _table_pointer_predicate(translator: VirtualTranslator) -> Callable[[int], bool]:
+    """Whether a value can be a hash-table base: a non-image kernel mapping.
+
+    `alloc_large_system_hash` returns memblock memory (the linear map) or, with
+    ``hashdist``, vmalloc. The translator's live windows decide both rather
+    than an address prefix, which LA57 and arm64 move. Where vmalloc bounds are
+    unpublished `regime` names every non-linear, non-image kernel VA VMALLOC by
+    elimination, so the predicate degrades to "kernel VA outside the image" --
+    still excluding every static object, which is the confusion that matters.
+    """
+
+    def is_table_pointer(va: int) -> bool:
+        if translator.in_image_window(va):
+            return False
+        return translator.regime(va) in (MapRegime.LINEAR, MapRegime.VMALLOC)
+
+    return is_table_pointer
+
+
+def _linear_window(
+    start: int, end: int, va_to_phys: Callable[[int], int | None],
+) -> tuple[int, int] | None:
+    """``(start, end)`` if both ends translate a fixed distance apart, else None."""
+    phys_start = va_to_phys(start)
+    phys_last = va_to_phys(end - 1)
+    if phys_start is None or phys_last is None:
+        return None
+    return (start, end) if phys_last - phys_start == end - 1 - start else None
+
+
+def _data_window(
+    symbols: Mapping[str, int] | None,
+    arch: ArchDefinition,
+    kaslr_shift: int,
+    va_to_phys: Callable[[int], int | None],
+    init_task_va: int,
+) -> tuple[int, int] | None:
+    """The runtime-VA window the data scans read, end exclusive, or None.
+
+    With ``_etext`` it is the fingerprints' own ``[_etext, _etext + 32 MiB)``,
+    which on 6.1 x86_64 holds ``sysctl_table_root`` (+13.8 MiB) and the
+    ``__read_mostly`` mount hash variables (+14.7 MiB). Without a symbol table
+    it is ``[init_task - 8 MiB, init_task + 20 MiB)``: the init_mm scan's
+    radius below -- reaching the ``__ro_after_init`` tail of ``.rodata`` the
+    6.7+ mount hash variables moved into (-6.8 MiB on 6.1) -- and
+    `recover_module_kset`'s default ``.bss`` span above, which covers all of
+    ``.data``. Both reuse measured constants rather than inventing a third.
+    """
+    if symbols is not None and "_etext" in symbols:
+        window = search_window_bounds(symbols, arch, kaslr_shift, va_to_phys)
+        if window is not None:
+            return window
+    return _linear_window(
+        init_task_va - _INIT_MM_SCAN_RADIUS, init_task_va + _BSS_SCAN_SPAN, va_to_phys,
+    )
+
+
+@dataclass(frozen=True)
+class _Publication:
+    """Where a recovery's answer goes: de-shifted into the result, or refused."""
+
+    synthesized: dict[str, int]
+    reporter: _RefusalReporter
+    de_shift: Callable[[int], int]
+
+    def one(self, name: str, runtime_va: int | None, refusal: str) -> None:
+        """Publish *runtime_va* under *name*, or file *refusal* when it is None.
+
+        A non-empty *refusal* beside a published address is a note, not a
+        refusal: the value was accepted with a caveat (a smeared live-capture
+        ring, say) that a reader should see. It is logged and never reaches
+        the refusal channels, so it cannot be mistaken for an abstention.
+        """
+        if runtime_va is not None and refusal:
+            logger.info(refusal)
+        self.adopt({} if runtime_va is None else {name: runtime_va},
+                   {name: refusal} if runtime_va is None else {})
+
+    def adopt(self, recovered: Mapping[str, int], refusals: Mapping[str, str]) -> None:
+        """The ``(found, refused)`` shape every new recovery returns."""
+        _adopt_recovered(
+            recovered, refusals, de_shift=self.de_shift,
+            synthesized=self.synthesized, reporter=self.reporter,
+        )
+
+
+def _recover_super_blocks_step(
+    init_fs: DerivationSource,
+    btf_table: BTFTypeTable,
+    reader: _VaReader,
+    in_image: Callable[[int], bool],
+    out: _Publication,
+) -> None:
+    """Walk the superblock ring from init_fs, or say init_fs was not there."""
+    if init_fs.va is None:
+        out.one("super_blocks", None,
+                f"{SUPER_BLOCKS_NO_ANCHOR_WARNING} init_fs itself was not "
+                f"recovered ({init_fs.name}: {init_fs.silence})")
+        return
+    out.one("super_blocks", *recover_super_blocks(
+        init_fs.va, btf_table=btf_table, read_ptr=reader.read_ptr_phys,
+        va_to_phys=reader.translate, in_image=in_image,
+    ))
+
+
+def _recover_seq_afinfo_step(
+    init_net: DerivationSource,
+    btf_table: BTFTypeTable,
+    reader: _VaReader,
+    in_image: Callable[[int], bool],
+    read_function: Callable[[str], tuple[bytes, int] | None] | None,
+    out: _Publication,
+) -> None:
+    """The /proc/net walk, reconciled with code nominations when text is named."""
+    if init_net.va is None:
+        walked: dict[str, int] = {}
+        walk_refusals = {
+            name: f"'{name}' {SEQ_AFINFO_NO_ANCHOR_WARNING} {init_net.silence}"
+            for name in SEQ_AFINFO_SYMBOLS
+        }
+    else:
+        walked, walk_refusals = recover_seq_afinfo(
+            init_net.va, btf_table=btf_table, read_ptr_at_va=reader.ptr,
+            read_bytes_at_va=reader.raw, read_u16_at_va=reader.u16, in_image=in_image,
+        )
+    if read_function is None:
+        out.adopt(walked, walk_refusals)
+        return
+    nominations = nominate_seq_afinfo(
+        read_function=read_function, decode=reader.arch.decode_data_references,
+    )
+    out.adopt(*corroborate_afinfo(walked, nominations, walk_refusals))
+
+
+def _recover_log_buf_step(
+    read_function: Callable[[str], tuple[bytes, int] | None] | None,
+    reader: _VaReader,
+    out: _Publication,
+) -> None:
+    """Decode the printk getters, or refuse both names for want of a table."""
+    if read_function is None:
+        out.adopt({}, {name: f"'{name}' {LOG_BUF_NO_SYMBOLS_WARNING}"
+                       for name in ("log_buf", "log_buf_len")})
+        return
+    arch = reader.arch
+    out.adopt(*recover_log_buf(
+        read_function=read_function, decode=arch.decode_data_references,
+        read_ptr_at_va=reader.ptr, read_u32_at_va=reader.u32,
+        is_kernel_va=arch.is_kernel_va, pointer_size=arch.pointer_size,
+    ))
+
+
+def _recover_sysctl_root_step(
+    btf_table: BTFTypeTable,
+    window: tuple[int, int] | None,
+    reader: _VaReader,
+    out: _Publication,
+) -> None:
+    """Scan the data window for the self-pointing `ctl_table_root`."""
+    name = "sysctl_table_root"
+    if window is None:
+        out.one(name, None, f"'{name}' was not recovered: {DATA_WINDOW_UNAVAILABLE_WARNING}")
+        return
+    arch = reader.arch
+    out.one(name, *recover_sysctl_table_root(
+        btf_table=btf_table, window=window, read_window_bytes=reader.raw,
+        is_kernel_va=arch.is_kernel_va, pointer_size=arch.pointer_size,
+        byte_order=arch.endianness.value,
+    ))
+
+
+def _recover_mount_hash_step(
+    btf_table: BTFTypeTable,
+    window: tuple[int, int] | None,
+    reader: _VaReader,
+    read_function: Callable[[str], tuple[bytes, int] | None] | None,
+    is_table_pointer: Callable[[int], bool],
+    out: _Publication,
+) -> None:
+    """Xref and/or cluster-scan the mount hash variables; publish the two tables."""
+    arch = reader.arch
+    found, notes = recover_mount_hashtables(
+        btf_table=btf_table, read_function=read_function,
+        decode=None if read_function is None else arch.decode_data_references,
+        read_ptr_at_va=reader.ptr, read_u32_at_va=reader.u32,
+        is_table_pointer=is_table_pointer, scan_window=window,
+        read_window_bytes=reader.raw, pointer_size=arch.pointer_size,
+        byte_order=arch.endianness.value,
+    )
+    logger.debug("mount hash recovery: found %s, notes %s",
+                 {k: hex(v) for k, v in found.items()}, notes)
+    published = {n: va for n, va in found.items() if n in _MOUNT_HASH_PUBLISHED}
+    out.adopt(published, {
+        name: _mount_hash_refusal(name, notes, window)
+        for name in sorted(_MOUNT_HASH_PUBLISHED - published.keys())
+    })
+
+
+def _mount_hash_refusal(
+    name: str, notes: Mapping[str, str], window: tuple[int, int] | None,
+) -> str:
+    """One refusal sentence from the xref note, the scan's report, or its absence."""
+    scan = (f"scan: {notes[SCAN_NOTE]}" if SCAN_NOTE in notes
+            else f"scan: {DATA_WINDOW_UNAVAILABLE_WARNING}" if window is None
+            else "scan: no report")
+    return f"'{name}' was not recovered: {notes.get(name, 'no xref note')}; {scan}"
 
 
 def _recover_modules(
@@ -2096,6 +2495,7 @@ def _reject_on_child_reaper(
     btf_table: BTFTypeTable,
     read_ptr: Callable[[int], int | None],
     va_to_phys: Callable[[int], int | None],
+    regime: Callable[[int], MapRegime | None],
 ) -> str:
     """Reject a candidate namespace whose ``child_reaper`` is not a task.
 
@@ -2105,6 +2505,15 @@ def _reject_on_child_reaper(
     ``task_struct``, which the slab allocator placed wherever it liked; a
     stronger claim would need a second structural recovery to back it and would
     reject honest candidates on dumps whose linear map is partially captured.
+
+    A reaper that does not translate is *no evidence*, not evidence against,
+    whenever *regime* still places it in a kernel mapping -- the same rule
+    `_reject_on_level` applies to a member BTF does not describe. The reaper
+    is slab, reached through the linear map, and on an LA57 kernel without a
+    verified walk that map's base is unknown, so every honest reaper fails to
+    translate: measured, this refused a twice-corroborated ``init_pid_ns`` on
+    all seven LA57 dumps in the corpus. Only a pointer that lies in no kernel
+    mapping at all still refuses.
     """
     reaper_off = btf_member_offset(btf_table, "pid_namespace", "child_reaper")
     if reaper_off is None:
@@ -2115,13 +2524,19 @@ def _reject_on_child_reaper(
             symbol=symbol, value=va,
             detail=f"the field at +{reaper_off} is not a kernel pointer",
         )
-    if va_to_phys(reaper_va) is None:
-        return PID_NAMESPACE_CHILD_REAPER_WARNING.format(
-            symbol=symbol, value=va,
-            detail=f"child_reaper={reaper_va:#x} does not translate to "
-                   f"physical memory",
+    if va_to_phys(reaper_va) is not None:
+        return ""
+    if regime(reaper_va) is not None:
+        logger.debug(
+            "%s: child_reaper=%#x is in a kernel mapping this dump cannot "
+            "translate; the gate has no evidence either way", symbol, reaper_va,
         )
-    return ""
+        return ""
+    return PID_NAMESPACE_CHILD_REAPER_WARNING.format(
+        symbol=symbol, value=va,
+        detail=f"child_reaper={reaper_va:#x} does not translate to "
+               f"physical memory and lies in no kernel mapping",
+    )
 
 
 def _reject_implausible_pid_namespace(
@@ -2132,6 +2547,7 @@ def _reject_implausible_pid_namespace(
     read_ptr: Callable[[int], int | None],
     read_u32: Callable[[int], int | None],
     va_to_phys: Callable[[int], int | None],
+    regime: Callable[[int], MapRegime | None],
 ) -> str:
     """Return ``""`` when *va* reads as the initial pid_namespace, else why not.
 
@@ -2145,7 +2561,9 @@ def _reject_implausible_pid_namespace(
     if phys is None:
         return PID_NAMESPACE_UNREADABLE_WARNING.format(symbol=symbol, value=va)
     return _reject_on_level(symbol, va, phys, btf_table, read_u32) or (
-        _reject_on_child_reaper(symbol, va, phys, btf_table, read_ptr, va_to_phys)
+        _reject_on_child_reaper(
+            symbol, va, phys, btf_table, read_ptr, va_to_phys, regime,
+        )
     )
 
 
@@ -2157,6 +2575,7 @@ def _recover_init_pid_ns(
     read_ptr: Callable[[int], int | None],
     read_u32: Callable[[int], int | None],
     va_to_phys: Callable[[int], int | None],
+    regime: Callable[[int], MapRegime | None],
     image_window: tuple[int, int] | None,
     symbols: Mapping[str, int] | None,
     reshift: Callable[[int], int],
@@ -2199,6 +2618,7 @@ def _recover_init_pid_ns(
     rejection = _reject_implausible_pid_namespace(
         "init_pid_ns", agreed, btf_table=btf_table,
         read_ptr=read_ptr, read_u32=read_u32, va_to_phys=va_to_phys,
+        regime=regime,
     )
     return (None, rejection) if rejection else (agreed, "")
 

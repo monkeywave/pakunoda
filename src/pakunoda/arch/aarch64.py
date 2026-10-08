@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
+from pakunoda.arch import decode_aarch64
 from pakunoda.arch.base import (
     ArchDefinition,
     Endianness,
@@ -13,6 +15,9 @@ from pakunoda.arch.base import (
 )
 from pakunoda.core.pagetable import PagingFormat
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
+
+if TYPE_CHECKING:
+    from pakunoda.arch.data_refs import DecodedFunction
 
 #: The one granule this codebase models. Stated rather than assumed wherever
 #: vmcoreinfo publishes it, and any other value declines the walk instead of
@@ -373,6 +378,10 @@ class AArch64Arch(ArchDefinition):
     @property
     def name(self) -> str:
         return "aarch64"
+
+    def decode_data_references(self, code: bytes, va: int) -> DecodedFunction:
+        """Data references of a function body, via the pure `decode_aarch64` decoder."""
+        return decode_aarch64.decode_data_references(code, va)
 
     @property
     def pointer_size(self) -> int:

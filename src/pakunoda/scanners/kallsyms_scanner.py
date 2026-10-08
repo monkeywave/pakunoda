@@ -124,6 +124,16 @@ from pakunoda.scanners.base import (
     has_min_metadata_value,
     ordered_scan_regions,
 )
+from pakunoda.scanners.kallsyms_directed import (
+    PATH_SCAN,
+    PATH_VMCOREINFO_DIRECTED,
+    TABLE_PROVENANCE_KEY,
+    NoteTableLocation,
+    anchor_disagreement,
+    locate_tables_from_note,
+    provenance,
+    stext_disagreement,
+)
 if TYPE_CHECKING:
     from pakunoda.core.deadline import Deadline
 
@@ -1047,6 +1057,8 @@ class KallsymsScanner(Scanner):
         *,
         running_kernel: RunningKernelNote | None = None,
         running_anchor_phys: int | None = None,
+        vmcoreinfo_note: RunningKernelNote | None = None,
+        vmcoreinfo_directed: bool = True,
     ) -> None:
         #: Banner anchors, taken as offsets and unranked. There is no size or
         #: shape signal that separates one banner copy from another -- which is
@@ -1110,6 +1122,17 @@ class KallsymsScanner(Scanner):
         #: Physical offset of the running kernel's banner; Phase 1 visits the
         #: hints nearest to it first (`hint_visit_order`).
         self._running_anchor_phys = running_anchor_phys
+        #: The note whose ``SYMBOL(kallsyms_*)`` lines direct the decode
+        #: (`_scan_vmcoreinfo_directed`). Separate from *running_kernel*, which
+        #: also re-ranks the search and is set only on multi-release dumps;
+        #: this one only points at tables, so a single-release run may carry
+        #: it without changing anything the search does. Falls back to
+        #: *running_kernel* when not given.
+        self._directing_note = vmcoreinfo_note or running_kernel
+        #: Whether `_scan` tries the note-located tables before searching
+        #: memory. False only to force the search, which is how the two paths
+        #: are compared.
+        self._vmcoreinfo_directed = vmcoreinfo_directed
         #: Scan-loop state, toggled by `_scan` between its strict and
         #: last-resort passes. When False, a table whose stored
         #: `kallsyms_relative_base` is absent or zero is rejected instead of
@@ -1143,6 +1166,133 @@ class KallsymsScanner(Scanner):
         config: PakunodaConfig,
         deadline: Deadline | None = None,
     ) -> list[ScanResult]:
+        """The table the running kernel's note locates, else the searched one.
+
+        The note-directed table is accepted only on the terms
+        `_scan_vmcoreinfo_directed` states; any refusal falls back to
+        `_scan_by_search`, untouched, and the refusal is recorded on every
+        result under `TABLE_PROVENANCE_KEY`.
+        """
+        if arch is None:
+            return []
+        directed = self._directed_or_refusal(dump, arch, config, deadline)
+        if isinstance(directed, ScanResult):
+            logger.info(
+                "Kallsyms table at %#x located through the vmcoreinfo note",
+                directed.offset,
+            )
+            directed.metadata[TABLE_PROVENANCE_KEY] = provenance(
+                PATH_VMCOREINFO_DIRECTED, None
+            )
+            return [directed]
+        logger.info("Kallsyms vmcoreinfo-directed path declined: %s", directed)
+        results = self._scan_by_search(dump, arch, config, deadline)
+        for result in results:
+            result.metadata[TABLE_PROVENANCE_KEY] = provenance(PATH_SCAN, directed)
+        return results
+
+    def _directed_or_refusal(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        deadline: Deadline | None,
+    ) -> ScanResult | str:
+        """`_scan_vmcoreinfo_directed`, or the reason it was not attempted."""
+        if not self._vmcoreinfo_directed:
+            return "disabled"
+        if self._directing_note is None:
+            return "no running-kernel vmcoreinfo note"
+        try:
+            return self._scan_vmcoreinfo_directed(
+                dump, arch, config, self._directing_note, deadline
+            )
+        except (OutOfBoundsError, OSError, struct.error) as exc:
+            return f"note-located tables unreadable ({exc})"
+
+    def _scan_vmcoreinfo_directed(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        note: RunningKernelNote,
+        deadline: Deadline | None,
+    ) -> ScanResult | str:
+        """Decode the table the note locates, or say why it may not stand.
+
+        The token table and index come from the note; everything after that is
+        the search path's own decode (`_try_decode_symbols`), run in its first,
+        no-inferred-base pass. The table is accepted only if every
+        ``kallsyms_*`` table the decode located sits where the note says, its
+        ``_stext`` is the note's, and it is decisive by the search's own test.
+        """
+        location = locate_tables_from_note(note, arch)
+        if isinstance(location, str):
+            return location
+        tokens = self._read_directed_tokens(dump, location, arch)
+        if isinstance(tokens, str):
+            return tokens
+        self._allow_inferred_base = False
+        decoded = self._try_decode_symbols(
+            dump, location.token_table, tokens, arch, config,
+            token_index_phys=location.token_index, deadline=deadline,
+        )
+        if decoded is None or not decoded.symbols:
+            return "decoder declined the note-located table"
+        refusal = anchor_disagreement(
+            location.expected_phys, decoded.anchors.as_symbol_offsets()
+        ) or stext_disagreement(
+            note, decoded.symbols, decoded.base.frame if decoded.base else None
+        )
+        if refusal is not None:
+            return refusal
+        return self._directed_result(location, decoded)
+
+    def _directed_result(
+        self, location: NoteTableLocation, decoded: DecodedTable
+    ) -> ScanResult | str:
+        """*decoded* as a scan result, if the search would also stop on it."""
+        result = self._build_kallsyms_result(
+            location.token_table, decoded,
+            ["vmcoreinfo_directed", "token_index_valid"],
+        )
+        self._record_running_kernel_verdict(result)
+        if not self._is_decisive(result):
+            return "note-located table is not decisive"
+        return result
+
+    def _read_directed_tokens(
+        self, dump: MemoryDump, location: NoteTableLocation, arch: ArchDefinition
+    ) -> list[str] | str:
+        """The 256 tokens between the note's token table and index, or why not.
+
+        Held to the search path's own tests: the index must pass
+        `_is_valid_token_index_fast`, and the tokens `_read_tokens_at` and
+        `_token_steps_agree`.
+        """
+        idx_data = dump.read(location.token_index, KALLSYMS_TOKEN_INDEX_SIZE)
+        valid, values = self._is_valid_token_index_fast(
+            idx_data, 0, arch.endianness.value
+        )
+        if not valid:
+            return "note-located kallsyms_token_index is not a token index"
+        span = location.token_index - location.token_table
+        max_span = values[-1] + _MAX_TOKEN_BYTE_LEN + 1 + _MAX_TOKEN_TABLE_GAP
+        if not 0 < span <= max_span:
+            return "note-located token table and index are not adjacent"
+        data = dump.read(location.token_table, span)
+        tokens = self._read_tokens_at(data, 0, len(data), values)
+        if tokens is None or self._token_steps_agree(tokens, values) is None:
+            return "note-located kallsyms_token_table does not decode"
+        return tokens
+
+    def _scan_by_search(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        deadline: Deadline | None = None,
+    ) -> list[ScanResult]:
         """Locate the kallsyms table, preferring a copy that carries its own base.
 
         A dump routinely contains more than one copy of the kernel image: the
@@ -1169,9 +1319,6 @@ class KallsymsScanner(Scanner):
         behaviour, so a dump whose live copy genuinely cannot be found still
         yields the profile it did before.
         """
-        if arch is None:
-            return []
-
         self._allow_inferred_base = False
         results = self._scan_for_table(dump, arch, config, deadline)
         # A kernel-sized table ends the scan unless the running kernel's note

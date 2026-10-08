@@ -19,7 +19,7 @@ from pakunoda.arch.base import ArchDefinition, ScanRegion
 from pakunoda.core.isf_flatten import flatten_isf_fields, member_offset
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.errors import OutOfBoundsError
-from pakunoda.parsers.btf.parser import BTFTypeTable
+from pakunoda.parsers.btf.parser import BTFType, BTFTypeTable
 from pakunoda.profile_probe import max_physical_address
 
 if TYPE_CHECKING:
@@ -513,6 +513,73 @@ def btf_member_offset(
                             if im.name == field_name and im.bit_size == 0:
                                 return (parent_off + im.bit_offset) // 8
             break  # only check first STRUCT definition
+    return None
+
+
+#: Depth limit for `_find_member`'s descent through anonymous members.
+#: `ctl_table_header.ctl_table` sits two anonymous levels down (a union
+#: wrapping a struct); four leaves room without risking a cyclic BTF loop.
+_MAX_ANONYMOUS_DEPTH = 4
+
+
+def btf_member_path_offset(
+    btf_table: BTFTypeTable, struct_name: str, path: str,
+) -> int | None:
+    """Return the byte offset of the dotted member *path* inside *struct_name*.
+
+    ``btf_member_path_offset(t, "fs_struct", "root.mnt")`` is
+    ``offsetof(struct fs_struct, root.mnt)``. Each component is looked up in
+    the type the previous one resolved to (through typedefs and qualifiers),
+    descending through anonymous structs and unions at any depth up to
+    `_MAX_ANONYMOUS_DEPTH`. None when a component is missing, a bitfield, or
+    an intermediate component is not a struct or union -- a pointer in the
+    middle of a path is a dereference, which an offset cannot express.
+    """
+    from pakunoda.parsers.btf.kinds import BTFKind
+
+    containers = (BTFKind.STRUCT, BTFKind.UNION)
+    current = next(
+        (t for t in btf_table.get_by_name(struct_name) if t.kind in containers and t.members),
+        None,
+    )
+    bit_offset = 0
+    for component in path.split("."):
+        if current is None:
+            return None
+        found = _find_member(btf_table, current, component, _MAX_ANONYMOUS_DEPTH)
+        if found is None:
+            return None
+        member_bits, type_id = found
+        bit_offset += member_bits
+        resolved = btf_table.resolve_type(type_id)
+        current = resolved if resolved.kind in containers and resolved.members else None
+    return bit_offset // 8
+
+
+def _find_member(
+    btf_table: BTFTypeTable, container: BTFType, field_name: str, depth: int,
+) -> tuple[int, int] | None:
+    """Return ``(bit_offset, type_id)`` of *field_name* in *container*, or None.
+
+    Named members win over anything reachable through an anonymous member;
+    bitfields are never returned (their byte offset is not addressable).
+    """
+    from pakunoda.parsers.btf.kinds import BTFKind
+
+    for m in container.members:
+        if m.name == field_name and m.bit_size == 0:
+            return m.bit_offset, m.type_id
+    if depth <= 0:
+        return None
+    for m in container.members:
+        if m.name and not m.name.startswith("unnamed") and not m.is_anonymous:
+            continue
+        inner = btf_table.resolve_type(m.type_id)
+        if inner.kind not in (BTFKind.STRUCT, BTFKind.UNION) or not inner.members:
+            continue
+        found = _find_member(btf_table, inner, field_name, depth - 1)
+        if found is not None:
+            return m.bit_offset + found[0], found[1]
     return None
 
 

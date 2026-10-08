@@ -25,6 +25,12 @@ holds here because exactly one `struct net` is static, and a different ring
 would need its own argument for why its sentinel stands out.  Turning this into
 a table before that argument exists would hide the part that has to be made
 again.
+
+`super_blocks` is the second ring, and it brings its own argument: every
+`struct super_block` comes from `alloc_super`'s slab allocation, so the static
+`LIST_HEAD` in fs/super.c is the only image-resident node -- there is no static
+member to exclude at all. It is reached from `init_fs.root.mnt->mnt_sb`, the
+root filesystem's superblock, rather than from a static member of the ring.
 """
 
 from __future__ import annotations
@@ -32,7 +38,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from pakunoda.init_task import btf_member_offset
+from pakunoda.init_task import btf_member_offset, btf_member_path_offset
 from pakunoda.recovery._reads import read_ptr_at_va
 
 if TYPE_CHECKING:
@@ -100,6 +106,192 @@ NET_NAMESPACE_LIST_AMBIGUOUS_WARNING = (
 )
 
 
+#: Ceiling on the superblock ring walk.
+#:
+#: Every mounted filesystem instance -- including the pseudo-filesystems
+#: (proc, sysfs, cgroup2, tmpfs per /run and /dev/shm, one per container's
+#: overlay) -- holds a `super_block` on this ring. Thirty-eight were measured on
+#: a 6.1 x86_64 dump; a systemd host with containers mounts dozens to hundreds.
+#: 4096 is an order of magnitude past that and still a bounded, sub-second walk
+#: if the ring never closes.
+_MAX_SUPER_BLOCKS: int = 4096
+
+#: Back-pointer mismatches tolerated on the superblock ring, as a floor and as
+#: a fraction of the ring, whichever allows more.
+#:
+#: A live capture (AVML, LiME) reads pages at different instants, so a
+#: `list_add_tail` or `list_del_init` that runs between two page reads leaves
+#: one hop whose ``next(n).prev != n``. Measured on
+#: ``ubuntu-22.04_6.1.128-pakunoda-kallsymsn.lime``: one mismatch on a
+#: 38-node ring, at the sentinel itself, whose ``prev`` names a self-linked
+#: (detached) superblock. One in-flight list operation per ring is what a
+#: smear produces; two is a margin for a second, and 5% scales that margin
+#: on a busy host. Anything past it is not a smear but a different ring.
+_MAX_SMEARED_LINKS_FLOOR: int = 2
+_MAX_SMEARED_LINKS_FRACTION: float = 0.05
+
+#: Recorded when BTF does not describe one of the members the walk needs.
+SUPER_BLOCKS_NO_BTF_WARNING = (
+    "'super_blocks' was not recovered: BTF does not describe one of "
+    "'fs_struct.root.mnt', 'vfsmount.mnt_sb', 'super_block.s_list' or "
+    "'list_head.prev', so the superblock ring cannot be reached from init_fs."
+)
+
+#: Recorded when a pointer on the way from init_fs to the ring is unreadable.
+SUPER_BLOCKS_NO_ANCHOR_WARNING = (
+    "'super_blocks' was not recovered: init_fs.root.mnt->mnt_sb could not be "
+    "read, so there is no superblock to start the ring walk from."
+)
+
+#: Recorded when the pointers out of the root superblock do not close a ring.
+SUPER_BLOCKS_UNREACHABLE_WARNING = (
+    "'super_blocks' was not recovered: the superblock ring could not be "
+    "walked from the root filesystem's super_block. Either the pointers out "
+    "of it do not close a doubly-linked ring, or the ring is longer than the "
+    "walk's ceiling."
+)
+
+#: Recorded when the ring was walked but the sentinel was not singled out.
+SUPER_BLOCKS_AMBIGUOUS_WARNING = (
+    "'super_blocks' was withheld, not merely absent: the superblock ring "
+    "walked cleanly over {} nodes, but {} of them are kernel-image resident "
+    "rather than the expected one. Every 'struct super_block' comes from the "
+    "slab, so the static LIST_HEAD in fs/super.c must be the only "
+    "image-resident node."
+)
+
+#: Recorded when the `next` chain closes but too many back-pointers disagree.
+SUPER_BLOCKS_SMEARED_WARNING = (
+    "'super_blocks' was not recovered: the superblock ring's next chain closes "
+    "over {} nodes, but {} back-pointers disagree with it (at most {} are "
+    "tolerated as a live-capture smear), so the ring is not trusted."
+)
+
+#: Recorded when a disagreeing back-pointer is not explained by a smear.
+SUPER_BLOCKS_STRAY_PREV_WARNING = (
+    "'super_blocks' was not recovered: the superblock ring's next chain closes "
+    "over {} nodes, but a back-pointer names {:#x}, which is neither on the "
+    "ring nor a detached (self-linked) list_head -- the state a node is in "
+    "mid-insertion or mid-removal -- so the disagreement is not a smear."
+)
+
+#: Logged, not refused, when the ring was accepted despite a smear.
+SUPER_BLOCKS_SMEAR_NOTE = (
+    "'super_blocks' recovered from a superblock ring with {} back-pointer "
+    "mismatch(es) over {} nodes, each pointing at a ring member or a detached "
+    "list_head: consistent with a list operation caught mid-update by a live "
+    "capture."
+)
+
+
+def recover_super_blocks(
+    init_fs_va: int,
+    *,
+    btf_table: BTFTypeTable,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+    in_image: Callable[[int], bool],
+) -> tuple[int | None, str]:
+    """Return `super_blocks`' runtime VA, or None and the reason it was refused.
+
+    The walk starts from the root filesystem's superblock,
+    ``init_fs.root.mnt->mnt_sb``, and follows ``super_block.s_list``. Unlike
+    `net_namespace_list` there is no static member to exclude: every
+    `super_block` is allocated by `alloc_super` from the slab, so the static
+    `LIST_HEAD(super_blocks)` is the one image-resident node, and the start
+    node is never the answer. *in_image* has the same meaning as in
+    `recover_net_namespace_list`.
+    """
+    start = _root_super_block_node(init_fs_va, btf_table, read_ptr, va_to_phys)
+    if isinstance(start, str):
+        return None, start
+    start_node, prev_off = start
+    walk = _ring_nodes_tolerant(
+        start_node, prev_off, read_ptr, va_to_phys, max_nodes=_MAX_SUPER_BLOCKS,
+    )
+    if walk is None:
+        return None, SUPER_BLOCKS_UNREACHABLE_WARNING
+    nodes, strays = walk
+    smear = _smear_verdict(nodes, strays, prev_off, read_ptr, va_to_phys)
+    if smear is not None:
+        return None, smear
+    static = [node for node in nodes if node != start_node and in_image(node)]
+    if len(static) != 1:
+        return None, SUPER_BLOCKS_AMBIGUOUS_WARNING.format(len(nodes), len(static))
+    logger.debug(
+        "super_blocks=%#x, the one static node of a %d-superblock ring",
+        static[0], len(nodes) - 1,
+    )
+    note = SUPER_BLOCKS_SMEAR_NOTE.format(len(strays), len(nodes)) if strays else ""
+    return static[0], note
+
+
+def _smear_verdict(
+    nodes: tuple[int, ...],
+    strays: tuple[int, ...],
+    prev_off: int,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+) -> str | None:
+    """Refuse a ring whose back-pointer mismatches a smear does not explain.
+
+    Two conditions, both needed. The count is bounded, because a smear is one
+    or two list operations in flight, not a ring. And every stray ``prev``
+    must name a node a smear can produce: a ring member (a removal or
+    insertion seen from one side) or a detached, self-linked list_head
+    (``INIT_LIST_HEAD`` before `list_add_tail`, or `list_del_init` after).
+    The second is the weak form of ``next(n).prev == n`` that survives the
+    smear; the sentinel's own ``prev`` on the measured dump is the detached
+    case, so "must be a ring member" would refuse the very ring it targets.
+    """
+    bound = _smear_bound(len(nodes))
+    if len(strays) > bound:
+        return SUPER_BLOCKS_SMEARED_WARNING.format(len(nodes), len(strays), bound)
+    members = set(nodes)
+    for stray in strays:
+        if stray not in members and not _is_detached(stray, prev_off, read_ptr, va_to_phys):
+            return SUPER_BLOCKS_STRAY_PREV_WARNING.format(len(nodes), stray)
+    return None
+
+
+def _smear_bound(ring_size: int) -> int:
+    """How many back-pointer mismatches a ring of *ring_size* may carry."""
+    return max(_MAX_SMEARED_LINKS_FLOOR, int(ring_size * _MAX_SMEARED_LINKS_FRACTION))
+
+
+def _is_detached(
+    node: int,
+    prev_off: int,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+) -> bool:
+    """Whether the list_head at *node* points at itself both ways."""
+    return (
+        read_ptr_at_va(node, read_ptr, va_to_phys) == node
+        and read_ptr_at_va(node + prev_off, read_ptr, va_to_phys) == node
+    )
+
+
+def _root_super_block_node(
+    init_fs_va: int,
+    btf_table: BTFTypeTable,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+) -> tuple[int, int] | str:
+    """Return ``(root sb's s_list VA, list_head.prev offset)`` or a refusal."""
+    mnt_off = btf_member_path_offset(btf_table, "fs_struct", "root.mnt")
+    sb_off = btf_member_path_offset(btf_table, "vfsmount", "mnt_sb")
+    s_list_off = btf_member_path_offset(btf_table, "super_block", "s_list")
+    prev_off = btf_member_path_offset(btf_table, "list_head", "prev")
+    if mnt_off is None or sb_off is None or s_list_off is None or prev_off is None:
+        return SUPER_BLOCKS_NO_BTF_WARNING
+    mnt = read_ptr_at_va(init_fs_va + mnt_off, read_ptr, va_to_phys)
+    sb = None if not mnt else read_ptr_at_va(mnt + sb_off, read_ptr, va_to_phys)
+    if not sb:
+        return SUPER_BLOCKS_NO_ANCHOR_WARNING
+    return sb + s_list_off, prev_off
+
+
 def recover_net_namespace_list(
     init_net_va: int,
     *,
@@ -149,6 +341,8 @@ def _ring_nodes(
     prev_off: int,
     read_ptr: Callable[[int], int | None],
     va_to_phys: Callable[[int], int | None],
+    *,
+    max_nodes: int = _MAX_RING_NODES,
 ) -> tuple[int, ...] | None:
     """Walk the ring from *start*, or return None if it is not one.
 
@@ -157,11 +351,13 @@ def _ring_nodes(
     accepted a `trace_event_call` as the module list; requiring
     ``next(n).prev == n`` makes each step prove itself against the kernel's own
     redundancy. *prev_off* comes from BTF for the same reason every other
-    offset here does -- a literal 8 is right until it is not.
+    offset here does -- a literal 8 is right until it is not. *max_nodes* is
+    the per-ring ceiling; each ring states its own, because what is "far past
+    plausible" depends on what the ring holds.
     """
     nodes: list[int] = []
     node = start
-    for _ in range(_MAX_RING_NODES):
+    for _ in range(max_nodes):
         nodes.append(node)
         nxt = read_ptr_at_va(node, read_ptr, va_to_phys)
         if nxt is None or read_ptr_at_va(nxt + prev_off, read_ptr, va_to_phys) != node:
@@ -171,3 +367,38 @@ def _ring_nodes(
         node = nxt
     return None
 
+
+
+def _ring_nodes_tolerant(
+    start: int,
+    prev_off: int,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+    *,
+    max_nodes: int,
+) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
+    """Walk the ring by `next`, returning its nodes and the stray back-pointers.
+
+    `_ring_nodes`' contract with one clause relaxed, for live captures. The
+    `next` chain must still close on *start* within *max_nodes*, never revisit
+    another node (a cycle that misses *start* is not this ring), and every
+    `next` and `prev` must be readable. What is no longer fatal is
+    ``next(n).prev != n``: each such ``prev`` is collected instead, in walk
+    order, for the caller to judge. `_ring_nodes` stays strict because
+    `net_namespace_list` has no reason to forgive anything.
+    """
+    nodes: dict[int, None] = {}
+    strays: list[int] = []
+    node = start
+    for _ in range(max_nodes):
+        nodes[node] = None
+        nxt = read_ptr_at_va(node, read_ptr, va_to_phys)
+        back = None if nxt is None else read_ptr_at_va(nxt + prev_off, read_ptr, va_to_phys)
+        if nxt is None or back is None or (nxt != start and nxt in nodes):
+            return None
+        if back != node:
+            strays.append(back)
+        if nxt == start:
+            return tuple(nodes), tuple(strays)
+        node = nxt
+    return None

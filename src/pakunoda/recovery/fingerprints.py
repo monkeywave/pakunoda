@@ -822,6 +822,23 @@ def _search_window(
     return _Window(va_start=va_start, phys_start=phys_start, span=TABLE_SEARCH_SPAN)
 
 
+def search_window_bounds(
+    symbols: Mapping[str, int],
+    arch: ArchDefinition,
+    kaslr_shift: int,
+    va_to_phys: Callable[[int], int | None],
+) -> tuple[int, int] | None:
+    """The ``[_etext, _etext + span)`` runtime-VA window, end exclusive, or None.
+
+    The public face of `_search_window` for recoveries outside this module
+    that scan the same post-text data (``sysctl_table_root``, the mount hash
+    variables). Sharing it keeps one definition of "the data past text" and
+    of the linearity check that licenses reading it as one block.
+    """
+    window = _search_window(symbols, arch, kaslr_shift, va_to_phys)
+    return None if window is None else (window.va_start, window.va_start + window.span)
+
+
 def _anchor_hits(
     dump: MemoryDump,
     arch: ArchDefinition,

@@ -437,6 +437,12 @@ class RunningKernelNote:
     kernel_offset: int | None
     symbols: Mapping[str, int]
     note_phys: int
+    #: The note's raw ``NUMBER()`` map, unfiltered. Carried so a consumer can
+    #: ask the architecture for the kernel-image delta it states
+    #: (`core.translate.published_image_delta` reads exactly this attribute),
+    #: which is what turns a runtime ``SYMBOL()`` address into a physical one
+    #: before any kallsyms table exists. Empty when the note printed none.
+    numbers: Mapping[str, int] = field(default_factory=lambda: _EMPTY_MAPPING)
 
 
 def running_kernel_note(
@@ -481,6 +487,7 @@ def running_kernel_note(
     note = notes[0]
     osrelease = str(note.metadata["osrelease"])
     raw_symbols = note.metadata.get("symbols")
+    raw_numbers = note.metadata.get("numbers")
     stated = note.metadata.get("kernel_offset")
     return RunningKernelNote(
         osrelease=osrelease,
@@ -491,6 +498,9 @@ def running_kernel_note(
             kernel_release=osrelease,
         )),
         note_phys=note.offset,
+        numbers=MappingProxyType(
+            dict(raw_numbers) if isinstance(raw_numbers, dict) else {}
+        ),
     )
 
 

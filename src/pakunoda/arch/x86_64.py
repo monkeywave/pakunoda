@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from pakunoda.arch import decode_x86_64
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
 from pakunoda.core.pagetable import PagingFormat
 from pakunoda.core.translate import (
@@ -17,6 +18,8 @@ from pakunoda.core.translate import (
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from pakunoda.arch.data_refs import DecodedFunction
 
 #: x86_64 has one page size for the top of the hierarchy; 2 MiB and 1 GiB
 #: mappings are large *pages*, resolved by stopping the walk early rather than
@@ -64,6 +67,10 @@ class X86_64Arch(ArchDefinition):
     @property
     def name(self) -> str:
         return "x86_64"
+
+    def decode_data_references(self, code: bytes, va: int) -> DecodedFunction:
+        """Data references of a function body, via the pure `decode_x86_64` decoder."""
+        return decode_x86_64.decode_data_references(code, va)
 
     @property
     def pointer_size(self) -> int:

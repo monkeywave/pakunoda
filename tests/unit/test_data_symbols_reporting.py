@@ -135,16 +135,21 @@ class TestSynthesizableSymbols:
         assert "init_pid_ns" in SYNTHESIZABLE_SYMBOLS
         assert "init_pid_ns" in VOL3_REQUIRED_SYMBOLS
 
-    def test_the_set_is_exactly_these_seventeen(self) -> None:
+    def test_the_set_is_exactly_these_twenty_seven(self) -> None:
         """The paper prints this number, and nothing else pins it.
 
         Every other assertion here is a set *relation*, so the cardinality is
         free to drift: it was eight at `d096a86` (2026-08-10), nine four days
         later when `module_kset` landed, fourteen once the namespace and
         credential family was wired -- `init_nsproxy`, `init_fs`, `init_cred`,
-        `init_pid_ns` and `init_user_ns` -- and seventeen with the three names
-        below. One more `TableSignature` is all it takes to move it again, and
-        that would silently falsify a published figure. Changing this test is
+        `init_pid_ns` and `init_user_ns` -- seventeen with the three names
+        below, and twenty-seven once the CONFIG_KALLSYMS_ALL=n statics were
+        wired: `super_blocks` (ring walk from `init_fs`), `sysctl_table_root`
+        (self-pointer scan), `log_buf`/`log_buf_len` (getter xrefs), the two
+        mount hash tables (xref + cluster scan) and the four `*_seq_afinfo`
+        (init_net's /proc/net walk, corroborated by code). One more
+        `TableSignature` is all it takes to move it again, and that would
+        silently falsify a published figure. Changing this test is
         therefore a deliberate act that comes with a paper edit.
 
         The three that took it from fourteen to seventeen are each a different
@@ -171,13 +176,23 @@ class TestSynthesizableSymbols:
             "init_pid_ns",
             "init_user_ns",
             "iomem_resource",
+            "log_buf",
+            "log_buf_len",
             "module_kset",
             "modules",
+            "mount_hashtable",
+            "mountpoint_hashtable",
             "net_namespace_list",
             "socket_file_ops",
             "sockfs_dentry_operations",
+            "super_blocks",
             "swapper_pg_dir",
             "sys_call_table",
+            "sysctl_table_root",
+            "tcp4_seq_afinfo",
+            "tcp6_seq_afinfo",
+            "udp4_seq_afinfo",
+            "udp6_seq_afinfo",
         } == SYNTHESIZABLE_SYMBOLS
 
     @pytest.mark.parametrize("symbol", sorted(ARRAY_SIGNATURE_SYMBOLS))

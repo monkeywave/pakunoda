@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import struct
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -36,7 +37,7 @@ from pakunoda.parsers.btf.shape import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +167,28 @@ def _build_datasecs(types: list[BTFType]) -> dict[str, BTFDataSec]:
             name=section.name, size=section.size, variables=variables
         )
     return datasecs
+
+
+def ambiguous_datasec_vars(types: Iterable[BTFType]) -> dict[str, frozenset[str]]:
+    """Name every VAR that a DATASEC lists more than once, per section.
+
+    `_build_datasecs` keeps the first definition of a repeated name, which is
+    harmless for `.data..percpu` (no duplicates measured) but not for a
+    whole-image section, where two translation units may each define a
+    `static` of the same name.  A caller turning offsets into addresses needs
+    to know which names that first-wins choice may have answered wrongly.
+    Only sections with at least one duplicate appear in the result.
+    """
+    table = list(types)
+    ambiguous: dict[str, frozenset[str]] = {}
+    for section in table:
+        if section.kind != BTFKind.DATASEC or not section.name:
+            continue
+        names = [_named_var_name(table, tid) for tid, _off, _sz in section.var_secinfo]
+        repeated = {n for n, count in Counter(names).items() if n and count > 1}
+        if repeated:
+            ambiguous[section.name] = frozenset(repeated)
+    return ambiguous
 
 
 class BTFTypeTable:

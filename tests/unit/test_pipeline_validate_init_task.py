@@ -30,6 +30,7 @@ from pakunoda.init_task import (
     _implausibility_reason,
     _is_plausible_init_task_va,
     btf_member_offset,
+    btf_member_path_offset,
     compute_banner_va,
     disambiguate_init_task_candidates,
     find_init_task_blind,
@@ -1739,3 +1740,63 @@ class TestSweepWindow:
     def test_a_window_that_runs_backwards_is_declined(self) -> None:
         """`comm` below the validated base: the other half of the same guard."""
         assert sweep_window(0x2_0000, 1000, X86_64Arch()) is None
+
+
+# ---------------------------------------------------------------------------
+# btf_member_path_offset tests
+# ---------------------------------------------------------------------------
+
+
+def _path_offset_table() -> BTFTypeTable:
+    """``struct outer { long pad; path_t root; union { struct { long a; long deep; }; }; }``.
+
+    ``path`` is reached through a TYPEDEF to prove qualifier chasing; ``deep``
+    sits two anonymous levels down (a union wrapping a struct), the
+    ``ctl_table_header.ctl_table`` shape.
+    """
+    void = BTFType(id=0, kind=BTFKind.VOID, name="")
+    long_t = BTFType(id=1, kind=BTFKind.INT, name="long", size=8)
+    path = BTFType(id=2, kind=BTFKind.STRUCT, name="path", size=16, members=[
+        BTFMember(name="mnt", type_id=1, bit_offset=0),
+        BTFMember(name="dentry", type_id=1, bit_offset=64),
+    ])
+    path_td = BTFType(id=3, kind=BTFKind.TYPEDEF, name="path_t", type_id=2)
+    inner = BTFType(id=4, kind=BTFKind.STRUCT, name="", size=16, members=[
+        BTFMember(name="a", type_id=1, bit_offset=0),
+        BTFMember(name="deep", type_id=1, bit_offset=64),
+    ])
+    anon_union = BTFType(id=5, kind=BTFKind.UNION, name="", size=16, members=[
+        BTFMember(name="", type_id=4, bit_offset=0),
+    ])
+    outer = BTFType(id=6, kind=BTFKind.STRUCT, name="outer", size=48, members=[
+        BTFMember(name="pad", type_id=1, bit_offset=0),
+        BTFMember(name="root", type_id=3, bit_offset=64),
+        BTFMember(name="", type_id=5, bit_offset=192),
+        BTFMember(name="flags", type_id=1, bit_offset=320, bit_size=3),
+    ])
+    return _make_btf_table([void, long_t, path, path_td, inner, anon_union, outer])
+
+
+class TestBtfMemberPathOffset:
+    """Dotted-path offsets: nesting, typedefs, anonymous depth, refusals."""
+
+    def test_single_component_matches_member_offset(self) -> None:
+        assert btf_member_path_offset(_path_offset_table(), "outer", "root") == 8
+
+    def test_nested_component_through_typedef(self) -> None:
+        assert btf_member_path_offset(_path_offset_table(), "outer", "root.dentry") == 16
+
+    def test_member_two_anonymous_levels_down(self) -> None:
+        assert btf_member_path_offset(_path_offset_table(), "outer", "deep") == 32
+
+    def test_missing_component_is_none(self) -> None:
+        assert btf_member_path_offset(_path_offset_table(), "outer", "root.nope") is None
+
+    def test_scalar_in_middle_of_path_is_none(self) -> None:
+        assert btf_member_path_offset(_path_offset_table(), "outer", "pad.x") is None
+
+    def test_bitfield_is_none(self) -> None:
+        assert btf_member_path_offset(_path_offset_table(), "outer", "flags") is None
+
+    def test_unknown_struct_is_none(self) -> None:
+        assert btf_member_path_offset(_path_offset_table(), "nope", "root") is None

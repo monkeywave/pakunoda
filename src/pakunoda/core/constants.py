@@ -14,7 +14,7 @@ from pakunoda.core.version_utils import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Container, Mapping
+    from collections.abc import Container, Iterable, Mapping
 
     from pakunoda.arch.base import ArchDefinition
 
@@ -497,6 +497,20 @@ def unsatisfied_required_symbols(
             continue
         unsatisfied.append(name)
     return sorted(unsatisfied)
+
+
+def names_outside_release_window(
+    names: Iterable[str], kernel_version: str | None,
+) -> frozenset[str]:
+    """The subset of *names* the release *kernel_version* is known not to have.
+
+    The same `SYMBOL_RELEASE_RANGES` test `unsatisfied_required_symbols`
+    applies, offered to callers that gate on a different name set -- the
+    pipeline's data-symbol demand gate. Fails closed in the same direction: an
+    absent or unparseable release excuses nothing.
+    """
+    release = parse_kernel_version(kernel_version or "")
+    return frozenset(n for n in names if _is_outside_release_window(n, release))
 
 
 def _is_outside_release_window(name: str, release: Release) -> bool:

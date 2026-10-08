@@ -1,0 +1,328 @@
+"""Tests for the oracle-leak guards in experiments/symbol_completion_matrix.py.
+
+The matrix scores data-symbol completion against kallsyms' own answers, so it
+is only a measurement while the recoveries cannot read those answers. The
+original static audit matched string-literal keys only and missed
+`_published_derivation`'s ``symbols.get(symbol)``. These tests pin the three
+guards added for that: the runtime recorder (records a read however the key is
+spelled), the variable-key audit and its allowlist, and the handling of
+records written before the blinding existed. No dump is needed.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import symbol_completion_matrix as matrix
+
+from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS
+
+TABLE = {"init_pid_ns": 0x1000, "iomem_resource": 0x2000, "_etext": 0x3000}
+WATCHED = frozenset({"init_pid_ns", "iomem_resource"})
+
+
+def _recorder(table: Mapping[str, int] = TABLE) -> Any:
+    return matrix.OracleReadRecorder(table, WATCHED)
+
+
+# --------------------------------------------------------------------------
+# OracleReadRecorder
+# --------------------------------------------------------------------------
+class TestOracleReadRecorder:
+    def test_records_subscript_read_of_target(self) -> None:
+        rec = _recorder()
+        assert rec["init_pid_ns"] == 0x1000
+        assert rec.reads == {"init_pid_ns"}
+
+    def test_records_get_with_variable_key(self) -> None:
+        rec = _recorder()
+        key = "iomem_resource"
+        assert rec.get(key) == 0x2000
+        assert rec.reads == {"iomem_resource"}
+
+    def test_ignores_non_target_read(self) -> None:
+        rec = _recorder()
+        assert rec["_etext"] == 0x3000
+        assert rec.get("_etext") == 0x3000
+        assert rec.reads == set()
+
+    def test_missing_key_is_not_recorded(self) -> None:
+        rec = _recorder({"_etext": 1})
+        assert rec.get("init_pid_ns") is None
+        assert rec.get("init_pid_ns", 7) == 7
+        with pytest.raises(KeyError):
+            rec["init_pid_ns"]
+        assert rec.reads == set()
+
+    def test_membership_and_keys_are_not_reads(self) -> None:
+        rec = _recorder()
+        assert "init_pid_ns" in rec
+        assert "nope" not in rec
+        assert set(rec.keys()) == set(TABLE)
+        assert rec.reads == set()
+
+    def test_value_iteration_records_every_watched_name(self) -> None:
+        for expose in (lambda r: list(r.items()), lambda r: list(r.values()),
+                       lambda r: dict(r), lambda r: {**r}):
+            rec = _recorder()
+            expose(rec)
+            assert rec.reads == WATCHED
+
+    def test_behaves_as_read_only_mapping(self) -> None:
+        rec = _recorder()
+        assert isinstance(rec, Mapping)
+        assert len(rec) == len(TABLE)
+        assert sorted(rec) == sorted(TABLE)
+        assert rec == TABLE
+        assert not hasattr(rec, "__setitem__")
+
+    def test_records_the_real_published_derivation(self) -> None:
+        """The leak itself: `_published_derivation` reads the target by variable."""
+        from pakunoda.data_symbols import _published_derivation
+
+        rec = _recorder()
+        source = _published_derivation("init_pid_ns", rec, lambda va: va)
+        assert source.va == 0x1000
+        assert rec.reads == {"init_pid_ns"}
+
+    def test_blinded_table_leaves_published_derivation_nothing_to_read(self) -> None:
+        from pakunoda.data_symbols import _published_derivation
+        from pakunoda.pipeline import _blind_to_completion_targets
+
+        blinded, _ = _blind_to_completion_targets(TABLE, None)
+        rec = matrix.OracleReadRecorder(blinded, matrix.tripwire_watched_names(None))
+        source = _published_derivation("init_pid_ns", rec, lambda va: va)
+        assert source.va is None
+        assert rec.reads == set()
+
+
+# --------------------------------------------------------------------------
+# tripwire installation
+# --------------------------------------------------------------------------
+def _pipeline_synthesis() -> Any:
+    """The name the pipeline calls, as currently bound (untyped: tests pass stubs)."""
+    from pakunoda import pipeline
+
+    return vars(pipeline)["synthesize_data_symbols"]
+
+
+class TestTripwire:
+    def test_watched_names_include_targets_and_alias_sources(self) -> None:
+        arch = SimpleNamespace(required_symbol_aliases={
+            "swapper_pg_dir": ("init_top_pgt", "init_level4_pgt"),
+            "not_a_target": ("ignored_source",),
+        })
+        watched = matrix.tripwire_watched_names(arch)
+        assert watched >= SYNTHESIZABLE_SYMBOLS
+        assert {"init_top_pgt", "init_level4_pgt"} <= watched
+        assert "ignored_source" not in watched
+
+    def test_watched_names_without_arch(self) -> None:
+        assert matrix.tripwire_watched_names(None) == frozenset(SYNTHESIZABLE_SYMBOLS)
+
+    def test_wrapper_records_reads_through_the_pipeline_name(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from pakunoda import pipeline
+
+        seen: dict[str, Any] = {}
+
+        def fake_synthesis(
+            dump: Any, arch: Any, *rest: Any, symbols: Any = None, **kwargs: Any,
+        ) -> dict[str, int]:
+            seen["symbols"] = symbols
+            name = "init_user_ns"
+            symbols.get(name)
+            symbols.get("_etext")
+            return {}
+
+        monkeypatch.setattr(pipeline, "synthesize_data_symbols", fake_synthesis)
+        reads = matrix.install_oracle_read_tripwire()
+        _pipeline_synthesis()(
+            None, None, None, 0, None, symbols={"init_user_ns": 5, "_etext": 6})
+        assert isinstance(seen["symbols"], matrix.OracleReadRecorder)
+        assert reads == {"init_user_ns"}
+
+    def test_wrapper_binds_a_positional_arch(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The arch is found by binding, so its alias sources are watched."""
+        from pakunoda import pipeline
+        from pakunoda.arch.x86_64 import X86_64Arch
+
+        def fake_synthesis(
+            dump: Any, arch: Any, *rest: Any, symbols: Any = None, **kwargs: Any,
+        ) -> dict[str, int]:
+            symbols.get("init_top_pgt")
+            return {}
+
+        monkeypatch.setattr(pipeline, "synthesize_data_symbols", fake_synthesis)
+        reads = matrix.install_oracle_read_tripwire()
+        _pipeline_synthesis()(None, X86_64Arch(), symbols={"init_top_pgt": 5})
+        assert reads == {"init_top_pgt"}
+
+    def test_wrapper_passes_none_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from pakunoda import pipeline
+
+        seen: dict[str, Any] = {}
+
+        def fake_synthesis(*args: Any, symbols: Any = None, **kwargs: Any) -> dict[str, int]:
+            seen["symbols"] = symbols
+            return {}
+
+        monkeypatch.setattr(pipeline, "synthesize_data_symbols", fake_synthesis)
+        reads = matrix.install_oracle_read_tripwire()
+        _pipeline_synthesis()(None, None, symbols=None)
+        assert seen["symbols"] is None
+        assert reads == set()
+
+    def test_wrapper_keeps_reads_when_synthesis_raises(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from pakunoda import pipeline
+
+        def failing(*args: Any, symbols: Any = None, **kwargs: Any) -> dict[str, int]:
+            symbols["init_mm"]
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(pipeline, "synthesize_data_symbols", failing)
+        reads = matrix.install_oracle_read_tripwire()
+        with pytest.raises(RuntimeError):
+            _pipeline_synthesis()(None, None, symbols={"init_mm": 1})
+        assert reads == {"init_mm"}
+
+
+# --------------------------------------------------------------------------
+# variable-key audit
+# --------------------------------------------------------------------------
+SOURCE = '''
+def outer(symbols, name):
+    # symbols.get(commented) must not count
+    a = symbols.get(name)
+    b = symbols["init_mm"]
+    symbols[name] = 1
+    def inner():
+        return symbols[name]
+    return a, b
+'''
+
+
+class TestVariableKeyAudit:
+    def test_finds_variable_key_reads_only(self) -> None:
+        reads = matrix.variable_key_reads_in_source(SOURCE, "m.py")
+        assert [(r.function, r.key) for r in reads] == [("outer", "name"), ("inner", "name")]
+        assert reads[0].lineno == 4
+
+    def test_allowlist_by_function_and_by_module(self) -> None:
+        reads = matrix.variable_key_reads_in_source(SOURCE, "m.py")
+        assert matrix.unreviewed_reads(reads, {("m.py", "outer"): "ok"}) == [reads[1]]
+        assert matrix.unreviewed_reads(reads, {("m.py", matrix.ANY_FUNCTION): "ok"}) == []
+        assert matrix.unreviewed_reads(reads, {}) == reads
+
+    def test_stale_reviews_are_reported(self) -> None:
+        reads = matrix.variable_key_reads_in_source(SOURCE, "m.py")
+        reviewed = {("m.py", "outer"): "ok", ("gone.py", "f"): "old"}
+        assert matrix.stale_reviews(reads, reviewed) == [("gone.py", "f")]
+
+    def test_live_source_has_no_unreviewed_read(self) -> None:
+        reads = matrix.audit_variable_key_reads()
+        assert matrix.unreviewed_reads(reads, matrix.REVIEWED_VARIABLE_KEY_READS) == []
+
+    def test_live_audit_sees_the_published_derivation_leak(self) -> None:
+        """The read the literal-keyed audit missed must be visible to this one."""
+        reads = matrix.audit_variable_key_reads()
+        assert any(r.module == "src/pakunoda/data_symbols.py"
+                   and r.function == "_published_derivation" for r in reads)
+
+    def test_fingerprint_handlers_are_not_targets(self) -> None:
+        """Backs the allowlist reason for `recovery/fingerprints._expected_value`."""
+        from pakunoda.recovery.fingerprints import ARRAY_SIGNATURES, TABLE_SIGNATURES
+
+        names = {n for sig in TABLE_SIGNATURES for m in sig.members for n in m.symbols}
+        names |= {n for sig in ARRAY_SIGNATURES for e in sig.entries for n in e.symbols}
+        assert names
+        assert not names & SYNTHESIZABLE_SYMBOLS
+
+
+# --------------------------------------------------------------------------
+# soundness of records, resume
+# --------------------------------------------------------------------------
+def _record(**overrides: Any) -> Any:
+    fields: dict[str, Any] = {
+        "dump_id": "d",
+        "path": "/d.lime",
+        "recovery_ran": True,
+        "symbols": {"init_pid_ns": {"verdict": "true_positive", "kallsyms": 1,
+                                    "recovered": 1}},
+        "oracle_reads": [],
+        "blinded": True,
+        "blinded_names": ["init_pid_ns"],
+    }
+    fields.update(overrides)
+    return matrix.DumpRecord(**fields)
+
+
+class TestSoundness:
+    def test_clean_record_is_sound(self) -> None:
+        assert matrix.soundness_problems(_record()) == []
+
+    def test_oracle_read_is_unsound(self) -> None:
+        problems = matrix.soundness_problems(_record(oracle_reads=["init_pid_ns"]))
+        assert any("oracle read" in p for p in problems)
+
+    def test_unblinded_record_with_oracle_is_unsound(self) -> None:
+        problems = matrix.soundness_problems(_record(blinded=False, blinded_names=[]))
+        assert any("unblinded" in p for p in problems)
+
+    def test_unknown_blinding_is_unsound(self) -> None:
+        problems = matrix.soundness_problems(_record(blinded=None, oracle_reads=None))
+        assert any("unblinded" in p for p in problems)
+        assert any("tripwire" in p for p in problems)
+
+    def test_oracle_name_missing_from_blinded_names_is_unsound(self) -> None:
+        problems = matrix.soundness_problems(_record(blinded_names=[]))
+        assert any("not withheld" in p for p in problems)
+
+    def test_no_oracle_means_nothing_to_leak(self) -> None:
+        record = _record(blinded=False, symbols={"init_pid_ns": {"verdict": "missed",
+                                                                 "kallsyms": None}})
+        assert matrix.soundness_problems(record) == []
+
+    def test_recovery_not_run_is_sound(self) -> None:
+        record = _record(recovery_ran=False, blinded=None, oracle_reads=None)
+        assert matrix.soundness_problems(record) == []
+
+    def test_summarise_excludes_unsound_from_rates(self) -> None:
+        sound = _record(dump_id="a")
+        leaky = _record(dump_id="b", oracle_reads=["init_pid_ns"],
+                        symbols={"init_pid_ns": {"verdict": "false_positive", "kallsyms": 1}})
+        summary = matrix.summarise([sound, leaky])
+        assert summary["dumps_unsound"] == 1
+        assert "b" in summary["unsound"]
+        assert summary["per_symbol"]["init_pid_ns"]["counts"] == {"true_positive": 1}
+
+
+class TestResume:
+    def test_pre_blinding_record_with_recovery_is_stale(self) -> None:
+        assert matrix.is_stale_resume_record({"dump_id": "x", "recovery_ran": True})
+
+    def test_record_without_recovery_is_not_stale(self) -> None:
+        assert not matrix.is_stale_resume_record({"dump_id": "x", "recovery_ran": False})
+
+    def test_record_with_one_field_only_is_stale(self) -> None:
+        assert matrix.is_stale_resume_record(
+            {"dump_id": "x", "recovery_ran": True, "blinded": True})
+
+    def test_current_record_is_reusable(self) -> None:
+        assert not matrix.is_stale_resume_record(
+            {"dump_id": "x", "recovery_ran": True, "blinded": True, "oracle_reads": []})
+
+    def test_partition_drops_stale_records(self) -> None:
+        stored: list[Mapping[str, Any]] = [
+            {"dump_id": "old", "recovery_ran": True},
+            {"dump_id": "new", "recovery_ran": True, "blinded": True, "oracle_reads": []},
+            {"dump_id": "absent", "recovery_ran": False},
+        ]
+        reusable, stale = matrix.partition_resume_records(stored)
+        assert set(reusable) == {"new", "absent"}
+        assert stale == ["old"]

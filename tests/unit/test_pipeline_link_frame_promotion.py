@@ -767,6 +767,14 @@ def _drive_btf_branch(
                     Pipeline, "_scan_vmcoreinfo", MagicMock(return_value=None)
                 )
             )
+            # The kallsyms directing-note step is the other early caller. Its
+            # sweep is the memoised one (pinned by
+            # `test_the_whole_dump_sweep_happens_exactly_once`), but a mocked
+            # `_scan_vmcoreinfo` memoises nothing, so it is stubbed here to keep
+            # the count attributable to step 5.4a alone.
+            stack.enter_context(
+                patch.object(Pipeline, "_settle_kallsyms_directing_note", MagicMock())
+            )
         run.vmcoreinfo_scanner = mocks["VMCoreinfoScanner"]
         run.result = Pipeline().run(
             Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")

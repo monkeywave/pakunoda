@@ -267,6 +267,22 @@ class TestDefaultBehaviourIsUnchanged:
         assert synthesis.calls == []
         assert not anchor.called
 
+    def test_names_the_release_never_has_do_not_open_the_gate(self) -> None:
+        """A modern KALLSYMS_ALL=y table lacks the four ``*_seq_afinfo`` names.
+
+        Vol3 asks for them only before 4.18 (`SYMBOL_RELEASE_RANGES`), and the
+        stub banner says 6.1.0. Were the gate release-blind, every such dump
+        would pay the anchor sweep and all the new scans for names nobody asks
+        for -- the performance rule the release scoping exists to keep.
+        """
+        symbols = _complete_kallsyms_table()
+        for name in ("tcp4_seq_afinfo", "tcp6_seq_afinfo",
+                     "udp4_seq_afinfo", "udp6_seq_afinfo"):
+            del symbols[name]
+        _, synthesis, anchor, _ = _run(verify=False, symbols=symbols)
+        assert synthesis.calls == []
+        assert not anchor.called
+
     def test_the_pre_existing_trigger_still_works(self) -> None:
         """Both gates open: no `init_task`, and something else missing too."""
         symbols = _complete_kallsyms_table()

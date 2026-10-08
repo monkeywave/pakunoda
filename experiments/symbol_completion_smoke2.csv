@@ -1,0 +1,18 @@
+dump_id,architecture,kernel_version,symbol,verdict,recovered,kallsyms,ground_truth,refusal
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,idt_table,not_applicable,,,,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,init_cred,true_positive,0xffff800009830a18,,0xffff800009830a18,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,init_files,true_positive,0xffff8000098ec8c0,,0xffff8000098ec8c0,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,init_fs,true_positive,0xffff8000098f4248,,0xffff8000098f4248,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,init_mm,true_positive,0xffff8000098dc448,,0xffff8000098dc448,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,init_net,true_positive,0xffff800009a83500,,0xffff800009a83500,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,init_nsproxy,true_positive,0xffff800009830830,,0xffff800009830830,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,init_pid_ns,true_positive,0xffff800009830210,,0xffff800009830210,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,init_user_ns,true_positive,0xffff800009829eb0,,0xffff800009829eb0,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,iomem_resource,missed,,,0xffff8000098282f0,"'iomem_resource' was withheld, not merely absent: only one of its 2 independent derivations answered (the .data scan for the root of the I/O memory tree = 0xffff8000098682f0), and one reading is not a recovery -- nothing here could contradict a wrong BTF offset or a stale pointer. the symbol table's 'iomem_resource': 'iomem_resource' is not among the symbols this dump yielded."
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,module_kset,true_positive,0xffff800009a09958,,0xffff800009a09958,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,modules,true_positive,0xffff8000098ac610,,0xffff8000098ac610,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,net_namespace_list,true_positive,0xffff800009998038,,0xffff800009998038,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,socket_file_ops,true_positive,0xffff800008d01f80,,0xffff800008d01f80,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,sockfs_dentry_operations,true_positive,0xffff800008d02280,,0xffff800008d02280,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,swapper_pg_dir,true_positive,0xffff80000937a000,,0xffff80000937a000,
+debian-12_6.1.0-28-arm64,aarch64,6.1.0-44-cloud-arm64,sys_call_table,true_positive,0xffff800008bd09f0,,0xffff800008bd09f0,

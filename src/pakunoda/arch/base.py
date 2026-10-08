@@ -17,6 +17,12 @@ from enum import Enum, IntEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+# Re-exported (the `X as X` form) so callers can take the decoder vocabulary
+# from the same module as `ArchDefinition.decode_data_references`.
+from pakunoda.arch.data_refs import DataReference as DataReference
+from pakunoda.arch.data_refs import DataRefKind as DataRefKind
+from pakunoda.arch.data_refs import DecodedFunction, no_decoder
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -1063,6 +1069,16 @@ class ArchDefinition(ABC):
         return {
             name: self.deshift_va(va, kaslr_shift) for name, va in symbols.items()
         }
+
+    def decode_data_references(self, code: bytes, va: int) -> DecodedFunction:
+        """Data addresses the function body ``code`` (linked/loaded at ``va``) refers to.
+
+        Pure and dump-independent. An architecture without a decoder answers
+        an empty, incomplete result rather than raising, so a caller can ask
+        every architecture the same question and read the stop reason.
+        """
+        del code, va
+        return no_decoder(self.name)
 
     def btf_magic_bytes(self) -> bytes:
         """BTF magic (0xEB9F) in this architecture's byte order."""

@@ -1,0 +1,2768 @@
+{
+  "summary": {
+    "dumps": 23,
+    "dumps_errored": 0,
+    "symbols": 17,
+    "cells": 391,
+    "verdict_totals": {
+      "missed": 32,
+      "not_attempted": 51,
+      "not_available": 68,
+      "not_applicable": 3,
+      "true_positive": 224,
+      "answered_unverifiable": 13
+    },
+    "micro_precision": 1.0,
+    "micro_recall": 0.875,
+    "per_symbol": {
+      "idt_table": {
+        "counts": {
+          "missed": 11,
+          "not_attempted": 3,
+          "not_available": 4,
+          "not_applicable": 3,
+          "true_positive": 2
+        },
+        "scored": 13,
+        "precision": 1.0,
+        "recall": 0.1538,
+        "refusal_reasons": {
+          "'idt_table' was not recovered from hardware geometry: the CPU-mandated table carve -- no C": 11
+        }
+      },
+      "init_cred": {
+        "counts": {
+          "true_positive": 16,
+          "not_attempted": 3,
+          "not_available": 4
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 1.0,
+        "refusal_reasons": {}
+      },
+      "init_files": {
+        "counts": {
+          "true_positive": 16,
+          "not_attempted": 3,
+          "not_available": 4
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 1.0,
+        "refusal_reasons": {}
+      },
+      "init_fs": {
+        "counts": {
+          "true_positive": 16,
+          "not_attempted": 3,
+          "not_available": 4
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 1.0,
+        "refusal_reasons": {}
+      },
+      "init_mm": {
+        "counts": {
+          "true_positive": 16,
+          "not_attempted": 3,
+          "not_available": 4
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 1.0,
+        "refusal_reasons": {}
+      },
+      "init_net": {
+        "counts": {
+          "true_positive": 16,
+          "not_attempted": 3,
+          "not_available": 4
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 1.0,
+        "refusal_reasons": {}
+      },
+      "init_nsproxy": {
+        "counts": {
+          "true_positive": 16,
+          "not_attempted": 3,
+          "not_available": 4
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 1.0,
+        "refusal_reasons": {}
+      },
+      "init_pid_ns": {
+        "counts": {
+          "true_positive": 9,
+          "missed": 7,
+          "not_attempted": 3,
+          "not_available": 4
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 0.5625,
+        "refusal_reasons": {
+          "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffffbde58e80 has": 1,
+          "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffff9e0596c0 has": 1,
+          "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffff9345d200 has": 1,
+          "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffff86c58e00 has": 1,
+          "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffffa9651640 has": 1,
+          "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffffb9051640 has": 1,
+          "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffff8ee51640 has": 1
+        }
+      },
+      "init_user_ns": {
+        "counts": {
+          "true_positive": 16,
+          "not_attempted": 3,
+          "not_available": 4
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 1.0,
+        "refusal_reasons": {}
+      },
+      "iomem_resource": {
+        "counts": {
+          "true_positive": 15,
+          "not_attempted": 3,
+          "not_available": 4,
+          "missed": 1
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 0.9375,
+        "refusal_reasons": {
+          "'iomem_resource' was withheld, not merely absent: only one of its 2 independent derivation": 1
+        }
+      },
+      "module_kset": {
+        "counts": {
+          "true_positive": 16,
+          "not_attempted": 3,
+          "not_available": 4
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 1.0,
+        "refusal_reasons": {}
+      },
+      "modules": {
+        "counts": {
+          "missed": 6,
+          "not_attempted": 3,
+          "not_available": 4,
+          "true_positive": 10
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 0.625,
+        "refusal_reasons": {
+          "'modules' was withheld, not merely absent: the ": 6
+        }
+      },
+      "net_namespace_list": {
+        "counts": {
+          "true_positive": 13,
+          "missed": 3,
+          "not_attempted": 3,
+          "not_available": 4
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 0.8125,
+        "refusal_reasons": {
+          "'net_namespace_list' was not recovered: the network-namespace ring could not be walked fro": 3
+        }
+      },
+      "socket_file_ops": {
+        "counts": {
+          "true_positive": 15,
+          "not_attempted": 3,
+          "not_available": 4,
+          "missed": 1
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 0.9375,
+        "refusal_reasons": {
+          "'socket_file_ops' was not looked for: the kernel-image search window could not be establis": 1
+        }
+      },
+      "sockfs_dentry_operations": {
+        "counts": {
+          "true_positive": 15,
+          "not_attempted": 3,
+          "not_available": 4,
+          "missed": 1
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 0.9375,
+        "refusal_reasons": {
+          "'sockfs_dentry_operations' was not looked for: the kernel-image search window could not be": 1
+        }
+      },
+      "swapper_pg_dir": {
+        "counts": {
+          "answered_unverifiable": 13,
+          "not_attempted": 3,
+          "not_available": 4,
+          "true_positive": 3
+        },
+        "scored": 3,
+        "precision": 1.0,
+        "recall": 1.0,
+        "refusal_reasons": {}
+      },
+      "sys_call_table": {
+        "counts": {
+          "true_positive": 14,
+          "not_attempted": 3,
+          "not_available": 4,
+          "missed": 2
+        },
+        "scored": 16,
+        "precision": 1.0,
+        "recall": 0.875,
+        "refusal_reasons": {
+          "'sys_call_table' was withheld, not merely absent: 2 distinct candidates in the window each": 1,
+          "'sys_call_table' was not looked for: the kernel-image search window could not be establish": 1
+        }
+      }
+    }
+  },
+  "coverage": {
+    "manifest_source": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/symbol_completion_corpus.txt",
+    "named": 23,
+    "not_available": [
+      "cumulus-5.10.0_6.1.0-cl-1-amd64",
+      "debian-12_6.1.0-50-686-pae",
+      "openwrt-25.12_6.12.94",
+      "ubuntu-24.04-arm64_6.8.0-106-generic"
+    ],
+    "skipped_not_in_manifest": [
+      "arch_6.19.10-arch1-1.lime",
+      "arista-eos-4.36.1F_5.10.165.Ar-48367454.4361F.lime",
+      "arista-eos-4.36.1F_5.10.165.Ar-48367454.4361F_lemon.lime",
+      "arista-eos-4.36.1F_5.10.165.Ar-48367454.4361F_lemon-replicate.lime",
+      "buildroot-2020.02_4.19.91-i386-pae.lime",
+      "cumulus-5.10.0_6.1.0-cl-1-amd64_lemon-4level.lime",
+      "cumulus-5.10.0_6.1.0-cl-1-amd64_lemon-la57.lime",
+      "my-webserver-new.lime",
+      "opensuse-leap-15.6_6.4.0-150600.23-default.lime",
+      "opensuse-tumbleweed_6.14.0-1-default.lime",
+      "pixel7-android17_restricted.lime",
+      "pixel7-android17_unrestricted.lime",
+      "pixel7_android16_kernel6_1.lime",
+      "sonic-master_6.1.0-29-2-arm64_lemon.lime",
+      "ubuntu-22.04-x86_5.15.0-173-generic_lime.lime",
+      "ubuntu-24.04-arm64_6.8.0-106-generic_lime.lime",
+      "ubuntu-26.04_x86_64__lemon.lime"
+    ],
+    "ambiguous": {}
+  },
+  "mode": {
+    "suppress_vmcoreinfo_pgd": false,
+    "per_dump_timeout_s": 600.0
+  },
+  "symbol_set": [
+    "idt_table",
+    "init_cred",
+    "init_files",
+    "init_fs",
+    "init_mm",
+    "init_net",
+    "init_nsproxy",
+    "init_pid_ns",
+    "init_user_ns",
+    "iomem_resource",
+    "module_kset",
+    "modules",
+    "net_namespace_list",
+    "socket_file_ops",
+    "sockfs_dentry_operations",
+    "swapper_pg_dir",
+    "sys_call_table"
+  ],
+  "dumps": [
+    {
+      "dump_id": "alma-8_4.18.0-553.16.1.el8_10",
+      "path": "../pakunoda_spielwiese/dumps/alma8_x86_64_4_18_0-553_16_1_el8_10/alma-8_4.18.0-553.16.1.el8_10.lime",
+      "architecture": "x86_64",
+      "kernel_version": "4.18.0-553.16.1.el8_10.x86_64",
+      "recovery_ran": true,
+      "seconds": 123.89,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": 18446744071619256320,
+          "ground_truth": 18446744071619256320,
+          "verdict": "missed",
+          "refusal": "'idt_table' was not recovered from hardware geometry: the CPU-mandated table carve -- no CPU-mandated table was carved from this dump, so the geometry that locates one without symbols or BTF never ran or never validated a frame."
+        },
+        "init_cred": {
+          "recovered": 18446744071606487168,
+          "kallsyms": 18446744071606487168,
+          "ground_truth": 18446744071606487168,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071610826688,
+          "kallsyms": 18446744071610826688,
+          "ground_truth": 18446744071610826688,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071610854624,
+          "kallsyms": 18446744071610854624,
+          "ground_truth": 18446744071610854624,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071610710848,
+          "kallsyms": 18446744071610710848,
+          "ground_truth": 18446744071610710848,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071611614464,
+          "kallsyms": 18446744071611614464,
+          "ground_truth": 18446744071611614464,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071606486624,
+          "kallsyms": 18446744071606486624,
+          "ground_truth": 18446744071606486624,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": 18446744071606485632,
+          "kallsyms": 18446744071606485632,
+          "ground_truth": 18446744071606485632,
+          "verdict": "true_positive"
+        },
+        "init_user_ns": {
+          "recovered": 18446744071606456576,
+          "kallsyms": 18446744071606456576,
+          "ground_truth": 18446744071606456576,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071606442624,
+          "kallsyms": 18446744071606442624,
+          "ground_truth": 18446744071606442624,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071619728360,
+          "kallsyms": 18446744071619728360,
+          "ground_truth": 18446744071619728360,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": null,
+          "kallsyms": 18446744071610525488,
+          "ground_truth": 18446744071610525488,
+          "verdict": "missed",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense."
+        },
+        "net_namespace_list": {
+          "recovered": 18446744071611622576,
+          "kallsyms": 18446744071611622576,
+          "ground_truth": 18446744071611622576,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": 18446744071596624000,
+          "kallsyms": 18446744071596624000,
+          "ground_truth": 18446744071596624000,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446744071596623552,
+          "kallsyms": 18446744071596623552,
+          "ground_truth": 18446744071596623552,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071606173696,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": 18446744071595623040,
+          "kallsyms": 18446744071595623040,
+          "ground_truth": 18446744071595623040,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "alma-9_5.14.0-427.el9",
+      "path": "../pakunoda_spielwiese/dumps/alma9_x86_64_5_14_0-611_45_1_el9_7/alma-9_5.14.0-427.el9.lime",
+      "architecture": "x86_64",
+      "kernel_version": "5.14.0-611.45.1.el9_7.x86_64",
+      "recovery_ran": true,
+      "seconds": 34.12,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": 18446744071625900032,
+          "ground_truth": 18446744071625900032,
+          "verdict": "missed",
+          "refusal": "'idt_table' was not recovered from hardware geometry: the CPU-mandated table carve -- no CPU-mandated table was carved from this dump, so the geometry that locates one without symbols or BTF never ran or never validated a frame."
+        },
+        "init_cred": {
+          "recovered": 18446744071610668032,
+          "kallsyms": 18446744071610668032,
+          "ground_truth": 18446744071610668032,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071615099008,
+          "kallsyms": 18446744071615099008,
+          "ground_truth": 18446744071615099008,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071615133952,
+          "kallsyms": 18446744071615133952,
+          "ground_truth": 18446744071615133952,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071615007648,
+          "kallsyms": 18446744071615007648,
+          "ground_truth": 18446744071615007648,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071629272960,
+          "kallsyms": 18446744071629272960,
+          "ground_truth": 18446744071629272960,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071610667456,
+          "kallsyms": 18446744071610667456,
+          "ground_truth": 18446744071610667456,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": null,
+          "kallsyms": 18446744071610666624,
+          "ground_truth": 18446744071610666624,
+          "verdict": "missed",
+          "refusal": "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffffbde58e80 has a child_reaper that does not read as a task_struct (child_reaper=0xff424db6c0248000 does not translate to physical memory). Every live pid_namespace has one."
+        },
+        "init_user_ns": {
+          "recovered": 18446744071610635456,
+          "kallsyms": 18446744071610635456,
+          "ground_truth": 18446744071610635456,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071610628416,
+          "kallsyms": 18446744071610628416,
+          "ground_truth": 18446744071610628416,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071626363136,
+          "kallsyms": 18446744071626363136,
+          "ground_truth": 18446744071626363136,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": null,
+          "kallsyms": 18446744071614784128,
+          "ground_truth": 18446744071614784128,
+          "verdict": "missed",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense."
+        },
+        "net_namespace_list": {
+          "recovered": null,
+          "kallsyms": 18446744071615696432,
+          "ground_truth": 18446744071615696432,
+          "verdict": "missed",
+          "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+        },
+        "socket_file_ops": {
+          "recovered": 18446744071597580832,
+          "kallsyms": 18446744071597580832,
+          "ground_truth": 18446744071597580832,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446744071597580096,
+          "kallsyms": 18446744071597580096,
+          "ground_truth": 18446744071597580096,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071610368000,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": 18446744071595630848,
+          "kallsyms": 18446744071595630848,
+          "ground_truth": 18446744071595630848,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "centos-7_3.10.0-1160.el7",
+      "path": "../pakunoda_spielwiese/dumps/centos7_x86_64_3_10_0-1160_el7/centos-7_3.10.0-1160.el7.lime",
+      "architecture": "x86_64",
+      "kernel_version": "3.10.0-1160.el7.x86_64",
+      "recovery_ran": false,
+      "seconds": 285.8,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071594999808,
+          "verdict": "not_attempted"
+        },
+        "init_cred": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071591786432,
+          "verdict": "not_attempted"
+        },
+        "init_files": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071592124544,
+          "verdict": "not_attempted"
+        },
+        "init_fs": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071592147296,
+          "verdict": "not_attempted"
+        },
+        "init_mm": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071592073152,
+          "verdict": "not_attempted"
+        },
+        "init_net": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071592566336,
+          "verdict": "not_attempted"
+        },
+        "init_nsproxy": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071591785824,
+          "verdict": "not_attempted"
+        },
+        "init_pid_ns": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071591776896,
+          "verdict": "not_attempted"
+        },
+        "init_user_ns": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071591747776,
+          "verdict": "not_attempted"
+        },
+        "iomem_resource": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071591730784,
+          "verdict": "not_attempted"
+        },
+        "module_kset": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071596701064,
+          "verdict": "not_attempted"
+        },
+        "modules": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071591827920,
+          "verdict": "not_attempted"
+        },
+        "net_namespace_list": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071592571584,
+          "verdict": "not_attempted"
+        },
+        "socket_file_ops": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071587880000,
+          "verdict": "not_attempted"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071587879680,
+          "verdict": "not_attempted"
+        },
+        "swapper_pg_dir": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "not_attempted"
+        },
+        "sys_call_table": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071587245504,
+          "verdict": "not_attempted"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "cumulus-5.10.0_6.1.0-cl-1-amd64",
+      "path": "",
+      "architecture": null,
+      "kernel_version": null,
+      "recovery_ran": false,
+      "seconds": 0.0,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "verdict": "not_available"
+        },
+        "init_cred": {
+          "verdict": "not_available"
+        },
+        "init_files": {
+          "verdict": "not_available"
+        },
+        "init_fs": {
+          "verdict": "not_available"
+        },
+        "init_mm": {
+          "verdict": "not_available"
+        },
+        "init_net": {
+          "verdict": "not_available"
+        },
+        "init_nsproxy": {
+          "verdict": "not_available"
+        },
+        "init_pid_ns": {
+          "verdict": "not_available"
+        },
+        "init_user_ns": {
+          "verdict": "not_available"
+        },
+        "iomem_resource": {
+          "verdict": "not_available"
+        },
+        "module_kset": {
+          "verdict": "not_available"
+        },
+        "modules": {
+          "verdict": "not_available"
+        },
+        "net_namespace_list": {
+          "verdict": "not_available"
+        },
+        "socket_file_ops": {
+          "verdict": "not_available"
+        },
+        "sockfs_dentry_operations": {
+          "verdict": "not_available"
+        },
+        "swapper_pg_dir": {
+          "verdict": "not_available"
+        },
+        "sys_call_table": {
+          "verdict": "not_available"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "cumulus-5.10.0_6.1.0-cl-1-amd64_avml",
+      "path": "../pakunoda_spielwiese/dumps/cumulus510_x86_64_6_1_0-cl-1-amd64_avml/cumulus-5.10.0_6.1.0-cl-1-amd64_avml.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.1.0-cl-1-amd64",
+      "recovery_ran": true,
+      "seconds": 54.13,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": 18446744071615582208,
+          "ground_truth": 18446744071615582208,
+          "verdict": "missed",
+          "refusal": "'idt_table' was not recovered from hardware geometry: the CPU-mandated table carve -- no CPU-mandated table was carved from this dump, so the geometry that locates one without symbols or BTF never ran or never validated a frame."
+        },
+        "init_cred": {
+          "recovered": 18446744071606445088,
+          "kallsyms": 18446744071606445088,
+          "ground_truth": 18446744071606445088,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071607252032,
+          "kallsyms": 18446744071607252032,
+          "ground_truth": 18446744071607252032,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071607288224,
+          "kallsyms": 18446744071607288224,
+          "ground_truth": 18446744071607288224,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071607175776,
+          "kallsyms": 18446744071607175776,
+          "ground_truth": 18446744071607175776,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071629454336,
+          "kallsyms": 18446744071629454336,
+          "ground_truth": 18446744071629454336,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071606444544,
+          "kallsyms": 18446744071606444544,
+          "ground_truth": 18446744071606444544,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": 18446744071606443680,
+          "kallsyms": 18446744071606443680,
+          "ground_truth": 18446744071606443680,
+          "verdict": "true_positive"
+        },
+        "init_user_ns": {
+          "recovered": 18446744071606412384,
+          "kallsyms": 18446744071606412384,
+          "ground_truth": 18446744071606412384,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071606404704,
+          "kallsyms": 18446744071606404704,
+          "ground_truth": 18446744071606404704,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071628466872,
+          "kallsyms": 18446744071628466872,
+          "ground_truth": 18446744071628466872,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": 18446744071606964256,
+          "kallsyms": 18446744071606964256,
+          "ground_truth": 18446744071606964256,
+          "verdict": "true_positive"
+        },
+        "net_namespace_list": {
+          "recovered": null,
+          "kallsyms": 18446744071607781552,
+          "ground_truth": 18446744071607781552,
+          "verdict": "missed",
+          "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+        },
+        "socket_file_ops": {
+          "recovered": 18446744071596873760,
+          "kallsyms": 18446744071596873760,
+          "ground_truth": 18446744071596873760,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446744071596873024,
+          "kallsyms": 18446744071596873024,
+          "ground_truth": 18446744071596873024,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071606173696,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": 18446744071595623232,
+          "kallsyms": 18446744071595623232,
+          "ground_truth": 18446744071595623232,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "debian-10_4.19.0-27-amd64",
+      "path": "../pakunoda_spielwiese/dumps/debian10_x86_64_4_19_0-27-cloud-amd64/debian-10_4.19.0-27-amd64.lime",
+      "architecture": "x86_64",
+      "kernel_version": "4.19.0-27-cloud-amd64",
+      "recovery_ran": false,
+      "seconds": 46.26,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071601119232,
+          "verdict": "not_attempted"
+        },
+        "init_cred": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071595902176,
+          "verdict": "not_attempted"
+        },
+        "init_files": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071596184384,
+          "verdict": "not_attempted"
+        },
+        "init_fs": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071596209408,
+          "verdict": "not_attempted"
+        },
+        "init_mm": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071596122496,
+          "verdict": "not_attempted"
+        },
+        "init_net": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071596435072,
+          "verdict": "not_attempted"
+        },
+        "init_nsproxy": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071595901664,
+          "verdict": "not_attempted"
+        },
+        "init_pid_ns": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071595900768,
+          "verdict": "not_attempted"
+        },
+        "init_user_ns": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071595872768,
+          "verdict": "not_attempted"
+        },
+        "iomem_resource": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071595859680,
+          "verdict": "not_attempted"
+        },
+        "module_kset": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071601222408,
+          "verdict": "not_attempted"
+        },
+        "modules": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071596005424,
+          "verdict": "not_attempted"
+        },
+        "net_namespace_list": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071596440688,
+          "verdict": "not_attempted"
+        },
+        "socket_file_ops": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071592011808,
+          "verdict": "not_attempted"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071592011456,
+          "verdict": "not_attempted"
+        },
+        "swapper_pg_dir": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "not_attempted"
+        },
+        "sys_call_table": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071591428672,
+          "verdict": "not_attempted"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "debian-11_5.10.0-36-amd64",
+      "path": "../pakunoda_spielwiese/dumps/debian11_x86_64_5_10_0-39-cloud-amd64/debian-11_5.10.0-36-amd64.lime",
+      "architecture": "x86_64",
+      "kernel_version": "5.10.0-39-cloud-amd64",
+      "recovery_ran": true,
+      "seconds": 61.62,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": 18446744071610744832,
+          "ground_truth": 18446744071610744832,
+          "verdict": "missed",
+          "refusal": "'idt_table' was not recovered from hardware geometry: the CPU-mandated table carve -- no CPU-mandated table was carved from this dump, so the geometry that locates one without symbols or BTF never ran or never validated a frame."
+        },
+        "init_cred": {
+          "recovered": 18446744071602251328,
+          "kallsyms": 18446744071602251328,
+          "ground_truth": 18446744071602251328,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071603366016,
+          "kallsyms": 18446744071603366016,
+          "ground_truth": 18446744071603366016,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071603400768,
+          "kallsyms": 18446744071603400768,
+          "ground_truth": 18446744071603400768,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071603250432,
+          "kallsyms": 18446744071603250432,
+          "ground_truth": 18446744071603250432,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071604118720,
+          "kallsyms": 18446744071604118720,
+          "ground_truth": 18446744071604118720,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071602250784,
+          "kallsyms": 18446744071602250784,
+          "ground_truth": 18446744071602250784,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": 18446744071602249888,
+          "kallsyms": 18446744071602249888,
+          "ground_truth": 18446744071602249888,
+          "verdict": "true_positive"
+        },
+        "init_user_ns": {
+          "recovered": 18446744071602218976,
+          "kallsyms": 18446744071602218976,
+          "ground_truth": 18446744071602218976,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071602205632,
+          "kallsyms": 18446744071602205632,
+          "ground_truth": 18446744071602205632,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071610987528,
+          "kallsyms": 18446744071610987528,
+          "ground_truth": 18446744071610987528,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": 18446744071603055392,
+          "kallsyms": 18446744071603055392,
+          "ground_truth": 18446744071603055392,
+          "verdict": "true_positive"
+        },
+        "net_namespace_list": {
+          "recovered": 18446744071604123344,
+          "kallsyms": 18446744071604123344,
+          "ground_truth": 18446744071604123344,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": 18446744071594351200,
+          "kallsyms": 18446744071594351200,
+          "ground_truth": 18446744071594351200,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446744071594350848,
+          "kallsyms": 18446744071594350848,
+          "ground_truth": 18446744071594350848,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071601954816,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": 18446744071593525984,
+          "kallsyms": 18446744071593525984,
+          "ground_truth": 18446744071593525984,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "debian-12_6.1.0-28-amd64",
+      "path": "../pakunoda_spielwiese/dumps/debian12_x86_64_6_1_0-44-cloud-amd64/debian-12_6.1.0-28-amd64.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.1.0-44-cloud-amd64",
+      "recovery_ran": true,
+      "seconds": 35.71,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": 18446744071615209472,
+          "ground_truth": 18446744071615209472,
+          "verdict": "missed",
+          "refusal": "'idt_table' was not recovered from hardware geometry: the CPU-mandated table carve -- no CPU-mandated table was carved from this dump, so the geometry that locates one without symbols or BTF never ran or never validated a frame."
+        },
+        "init_cred": {
+          "recovered": 18446744071606475840,
+          "kallsyms": 18446744071606475840,
+          "ground_truth": 18446744071606475840,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071607603776,
+          "kallsyms": 18446744071607603776,
+          "ground_truth": 18446744071607603776,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071607639968,
+          "kallsyms": 18446744071607639968,
+          "ground_truth": 18446744071607639968,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071607527680,
+          "kallsyms": 18446744071607527680,
+          "ground_truth": 18446744071607527680,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071616608704,
+          "kallsyms": 18446744071616608704,
+          "ground_truth": 18446744071616608704,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071606475296,
+          "kallsyms": 18446744071606475296,
+          "ground_truth": 18446744071606475296,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": null,
+          "kallsyms": 18446744071606474432,
+          "ground_truth": 18446744071606474432,
+          "verdict": "missed",
+          "refusal": "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffff9e0596c0 has a child_reaper that does not read as a task_struct (child_reaper=0xff1eb3fdc01da0c0 does not translate to physical memory). Every live pid_namespace has one."
+        },
+        "init_user_ns": {
+          "recovered": 18446744071606443136,
+          "kallsyms": 18446744071606443136,
+          "ground_truth": 18446744071606443136,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071606435584,
+          "kallsyms": 18446744071606435584,
+          "ground_truth": 18446744071606435584,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071615453928,
+          "kallsyms": 18446744071615453928,
+          "ground_truth": 18446744071615453928,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": 18446744071607317472,
+          "kallsyms": 18446744071607317472,
+          "ground_truth": 18446744071607317472,
+          "verdict": "true_positive"
+        },
+        "net_namespace_list": {
+          "recovered": 18446744071608074096,
+          "kallsyms": 18446744071608074096,
+          "ground_truth": 18446744071608074096,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": 18446744071596632800,
+          "kallsyms": 18446744071596632800,
+          "ground_truth": 18446744071596632800,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446744071596632064,
+          "kallsyms": 18446744071596632064,
+          "ground_truth": 18446744071596632064,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071606173696,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": 18446744071595623264,
+          "kallsyms": 18446744071595623264,
+          "ground_truth": 18446744071595623264,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "debian-12_6.1.0-28-arm64",
+      "path": "../pakunoda_spielwiese/dumps/debian12_aarch64_6_1_0-44-cloud-arm64/debian-12_6.1.0-28-arm64.lime",
+      "architecture": "aarch64",
+      "kernel_version": "6.1.0-44-cloud-arm64",
+      "recovery_ran": true,
+      "seconds": 45.47,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "not_applicable"
+        },
+        "init_cred": {
+          "recovered": 18446603336380779032,
+          "kallsyms": null,
+          "ground_truth": 18446603336380779032,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446603336381548736,
+          "kallsyms": null,
+          "ground_truth": 18446603336381548736,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446603336381579848,
+          "kallsyms": null,
+          "ground_truth": 18446603336381579848,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446603336381482056,
+          "kallsyms": null,
+          "ground_truth": 18446603336381482056,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446603336383214848,
+          "kallsyms": null,
+          "ground_truth": 18446603336383214848,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446603336380778544,
+          "kallsyms": null,
+          "ground_truth": 18446603336380778544,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": 18446603336380776976,
+          "kallsyms": null,
+          "ground_truth": 18446603336380776976,
+          "verdict": "true_positive"
+        },
+        "init_user_ns": {
+          "recovered": 18446603336380751536,
+          "kallsyms": null,
+          "ground_truth": 18446603336380751536,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446603336380744432,
+          "verdict": "missed",
+          "refusal": "'iomem_resource' was withheld, not merely absent: only one of its 2 independent derivations answered (the .data scan for the root of the I/O memory tree = 0xffff8000098682f0), and one reading is not a recovery -- nothing here could contradict a wrong BTF offset or a stale pointer. the symbol table's 'iomem_resource': 'iomem_resource' is not among the symbols this dump yielded."
+        },
+        "module_kset": {
+          "recovered": 18446603336382716248,
+          "kallsyms": null,
+          "ground_truth": 18446603336382716248,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": 18446603336381285904,
+          "kallsyms": null,
+          "ground_truth": 18446603336381285904,
+          "verdict": "true_positive"
+        },
+        "net_namespace_list": {
+          "recovered": 18446603336382251064,
+          "kallsyms": null,
+          "ground_truth": 18446603336382251064,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": 18446603336369053568,
+          "kallsyms": null,
+          "ground_truth": 18446603336369053568,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446603336369054336,
+          "kallsyms": null,
+          "ground_truth": 18446603336369054336,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446603336375836672,
+          "kallsyms": null,
+          "ground_truth": 18446603336375836672,
+          "verdict": "true_positive"
+        },
+        "sys_call_table": {
+          "recovered": 18446603336367802864,
+          "kallsyms": null,
+          "ground_truth": 18446603336367802864,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "debian-12_6.1.0-50-686-pae",
+      "path": "",
+      "architecture": null,
+      "kernel_version": null,
+      "recovery_ran": false,
+      "seconds": 0.0,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "verdict": "not_available"
+        },
+        "init_cred": {
+          "verdict": "not_available"
+        },
+        "init_files": {
+          "verdict": "not_available"
+        },
+        "init_fs": {
+          "verdict": "not_available"
+        },
+        "init_mm": {
+          "verdict": "not_available"
+        },
+        "init_net": {
+          "verdict": "not_available"
+        },
+        "init_nsproxy": {
+          "verdict": "not_available"
+        },
+        "init_pid_ns": {
+          "verdict": "not_available"
+        },
+        "init_user_ns": {
+          "verdict": "not_available"
+        },
+        "iomem_resource": {
+          "verdict": "not_available"
+        },
+        "module_kset": {
+          "verdict": "not_available"
+        },
+        "modules": {
+          "verdict": "not_available"
+        },
+        "net_namespace_list": {
+          "verdict": "not_available"
+        },
+        "socket_file_ops": {
+          "verdict": "not_available"
+        },
+        "sockfs_dentry_operations": {
+          "verdict": "not_available"
+        },
+        "swapper_pg_dir": {
+          "verdict": "not_available"
+        },
+        "sys_call_table": {
+          "verdict": "not_available"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "fedora-40_6.8.5-301.fc40.aarch64",
+      "path": "../pakunoda_spielwiese/dumps/fedora40_aarch64_6_8_5-301_fc40/fedora-40_6.8.5-301.fc40.aarch64.lime",
+      "architecture": "aarch64",
+      "kernel_version": "6.8.5-301.fc40.aarch64",
+      "recovery_ran": true,
+      "seconds": 41.09,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "not_applicable"
+        },
+        "init_cred": {
+          "recovered": 18446603338415892592,
+          "kallsyms": 18446603338415892592,
+          "ground_truth": 18446603338415892592,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446603338417310080,
+          "kallsyms": 18446603338417310080,
+          "ground_truth": 18446603338417310080,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446603338417340680,
+          "kallsyms": 18446603338417340680,
+          "ground_truth": 18446603338417340680,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446603338417229824,
+          "kallsyms": 18446603338417229824,
+          "ground_truth": 18446603338417229824,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446603338430837056,
+          "kallsyms": 18446603338430837056,
+          "ground_truth": 18446603338430837056,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446603338415891488,
+          "kallsyms": 18446603338415891488,
+          "ground_truth": 18446603338415891488,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": 18446603338415890056,
+          "kallsyms": 18446603338415890056,
+          "ground_truth": 18446603338415890056,
+          "verdict": "true_positive"
+        },
+        "init_user_ns": {
+          "recovered": 18446603338415865560,
+          "kallsyms": 18446603338415865560,
+          "ground_truth": 18446603338415865560,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446603338415860656,
+          "kallsyms": 18446603338415860656,
+          "ground_truth": 18446603338415860656,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446603338420627104,
+          "kallsyms": 18446603338420627104,
+          "ground_truth": 18446603338420627104,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": 18446603338417018432,
+          "kallsyms": 18446603338417018432,
+          "ground_truth": 18446603338417018432,
+          "verdict": "true_positive"
+        },
+        "net_namespace_list": {
+          "recovered": 18446603338419484192,
+          "kallsyms": 18446603338419484192,
+          "ground_truth": 18446603338419484192,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": 18446603338391399168,
+          "kallsyms": 18446603338391399168,
+          "ground_truth": 18446603338391399168,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446603338391400384,
+          "kallsyms": 18446603338391400384,
+          "ground_truth": 18446603338391400384,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446603338404634624,
+          "kallsyms": 18446603338404634624,
+          "ground_truth": 18446603338404634624,
+          "verdict": "true_positive"
+        },
+        "sys_call_table": {
+          "recovered": 18446603338387955968,
+          "kallsyms": 18446603338387955968,
+          "ground_truth": 18446603338387955968,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "fedora-40_6.8.5-301.fc40.x86_64",
+      "path": "../pakunoda_spielwiese/dumps/fedora40_x86_64_6_8_5-301_fc40/fedora-40_6.8.5-301.fc40.x86_64.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.8.5-301.fc40.x86_64",
+      "recovery_ran": true,
+      "seconds": 32.55,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": 18446744071630589952,
+          "ground_truth": 18446744071630589952,
+          "verdict": "missed",
+          "refusal": "'idt_table' was not recovered from hardware geometry: the CPU-mandated table carve -- no CPU-mandated table was carved from this dump, so the geometry that locates one without symbols or BTF never ran or never validated a frame."
+        },
+        "init_cred": {
+          "recovered": 18446744071616977376,
+          "kallsyms": 18446744071616977376,
+          "ground_truth": 18446744071616977376,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071618582080,
+          "kallsyms": 18446744071618582080,
+          "ground_truth": 18446744071618582080,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071618615488,
+          "kallsyms": 18446744071618615488,
+          "ground_truth": 18446744071618615488,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071618494976,
+          "kallsyms": 18446744071618494976,
+          "ground_truth": 18446744071618494976,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071632723392,
+          "kallsyms": 18446744071632723392,
+          "ground_truth": 18446744071632723392,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071616976128,
+          "kallsyms": 18446744071616976128,
+          "ground_truth": 18446744071616976128,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": null,
+          "kallsyms": 18446744071616975360,
+          "ground_truth": 18446744071616975360,
+          "verdict": "missed",
+          "refusal": "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffff9345d200 has a child_reaper that does not read as a task_struct (child_reaper=0xff4a5bae402f0000 does not translate to physical memory). Every live pid_namespace has one."
+        },
+        "init_user_ns": {
+          "recovered": 18446744071616948000,
+          "kallsyms": 18446744071616948000,
+          "ground_truth": 18446744071616948000,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071616942688,
+          "kallsyms": 18446744071616942688,
+          "ground_truth": 18446744071616942688,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071631058176,
+          "kallsyms": 18446744071631058176,
+          "ground_truth": 18446744071631058176,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": 18446744071618279008,
+          "kallsyms": 18446744071618279008,
+          "ground_truth": 18446744071618279008,
+          "verdict": "true_positive"
+        },
+        "net_namespace_list": {
+          "recovered": 18446744071619367088,
+          "kallsyms": 18446744071619367088,
+          "ground_truth": 18446744071619367088,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": 18446744071602301792,
+          "kallsyms": 18446744071602301792,
+          "ground_truth": 18446744071602301792,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446744071602301056,
+          "kallsyms": 18446744071602301056,
+          "ground_truth": 18446744071602301056,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071616733184,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": 18446744071599822848,
+          "kallsyms": 18446744071599822848,
+          "ground_truth": 18446744071599822848,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "fedora-41_6.11.4-301.fc41.x86_64",
+      "path": "../pakunoda_spielwiese/dumps/fedora41_x86_64_6_11_4-301_fc41/fedora-41_6.11.4-301.fc41.x86_64.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.11.4-301.fc41.x86_64",
+      "recovery_ran": true,
+      "seconds": 40.54,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": 18446744071632351232,
+          "ground_truth": 18446744071632351232,
+          "verdict": "missed",
+          "refusal": "'idt_table' was not recovered from hardware geometry: the CPU-mandated table carve -- no CPU-mandated table was carved from this dump, so the geometry that locates one without symbols or BTF never ran or never validated a frame."
+        },
+        "init_cred": {
+          "recovered": 18446744071617064288,
+          "kallsyms": 18446744071617064288,
+          "ground_truth": 18446744071617064288,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071618980800,
+          "kallsyms": 18446744071618980800,
+          "ground_truth": 18446744071618980800,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071619015776,
+          "kallsyms": 18446744071619015776,
+          "ground_truth": 18446744071619015776,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071618851392,
+          "kallsyms": 18446744071618851392,
+          "ground_truth": 18446744071618851392,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071634440192,
+          "kallsyms": 18446744071634440192,
+          "ground_truth": 18446744071634440192,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071617063008,
+          "kallsyms": 18446744071617063008,
+          "ground_truth": 18446744071617063008,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": 18446744071617061728,
+          "kallsyms": 18446744071617061728,
+          "ground_truth": 18446744071617061728,
+          "verdict": "true_positive"
+        },
+        "init_user_ns": {
+          "recovered": 18446744071617028768,
+          "kallsyms": 18446744071617028768,
+          "ground_truth": 18446744071617028768,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071617023840,
+          "kallsyms": 18446744071617023840,
+          "ground_truth": 18446744071617023840,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071632815680,
+          "kallsyms": 18446744071632815680,
+          "ground_truth": 18446744071632815680,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": 18446744071618449344,
+          "kallsyms": 18446744071618449344,
+          "ground_truth": 18446744071618449344,
+          "verdict": "true_positive"
+        },
+        "net_namespace_list": {
+          "recovered": 18446744071620318512,
+          "kallsyms": 18446744071620318512,
+          "ground_truth": 18446744071620318512,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": 18446744071602398112,
+          "kallsyms": 18446744071602398112,
+          "ground_truth": 18446744071602398112,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446744071602397376,
+          "kallsyms": 18446744071602397376,
+          "ground_truth": 18446744071602397376,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071616765952,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": 18446744071599825344,
+          "kallsyms": 18446744071599825344,
+          "ground_truth": 18446744071599825344,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "openwrt-25.12_6.12.94",
+      "path": "",
+      "architecture": null,
+      "kernel_version": null,
+      "recovery_ran": false,
+      "seconds": 0.0,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "verdict": "not_available"
+        },
+        "init_cred": {
+          "verdict": "not_available"
+        },
+        "init_files": {
+          "verdict": "not_available"
+        },
+        "init_fs": {
+          "verdict": "not_available"
+        },
+        "init_mm": {
+          "verdict": "not_available"
+        },
+        "init_net": {
+          "verdict": "not_available"
+        },
+        "init_nsproxy": {
+          "verdict": "not_available"
+        },
+        "init_pid_ns": {
+          "verdict": "not_available"
+        },
+        "init_user_ns": {
+          "verdict": "not_available"
+        },
+        "iomem_resource": {
+          "verdict": "not_available"
+        },
+        "module_kset": {
+          "verdict": "not_available"
+        },
+        "modules": {
+          "verdict": "not_available"
+        },
+        "net_namespace_list": {
+          "verdict": "not_available"
+        },
+        "socket_file_ops": {
+          "verdict": "not_available"
+        },
+        "sockfs_dentry_operations": {
+          "verdict": "not_available"
+        },
+        "swapper_pg_dir": {
+          "verdict": "not_available"
+        },
+        "sys_call_table": {
+          "verdict": "not_available"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "rocky-9_5.14.0-427.el9",
+      "path": "../pakunoda_spielwiese/dumps/rocky9_x86_64_5_14_0-611_5_1_el9_7/rocky-9_5.14.0-427.el9.lime",
+      "architecture": "x86_64",
+      "kernel_version": "5.14.0-611.5.1.el9_7.x86_64",
+      "recovery_ran": true,
+      "seconds": 121.58,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": 18446744071625887744,
+          "ground_truth": 18446744071625887744,
+          "verdict": "missed",
+          "refusal": "'idt_table' was not recovered from hardware geometry: the CPU-mandated table carve -- no CPU-mandated table was carved from this dump, so the geometry that locates one without symbols or BTF never ran or never validated a frame."
+        },
+        "init_cred": {
+          "recovered": 18446744071610667904,
+          "kallsyms": 18446744071610667904,
+          "ground_truth": 18446744071610667904,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071615098752,
+          "kallsyms": 18446744071615098752,
+          "ground_truth": 18446744071615098752,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071615133696,
+          "kallsyms": 18446744071615133696,
+          "ground_truth": 18446744071615133696,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071615007520,
+          "kallsyms": 18446744071615007520,
+          "ground_truth": 18446744071615007520,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071629251200,
+          "kallsyms": 18446744071629251200,
+          "ground_truth": 18446744071629251200,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071610667328,
+          "kallsyms": 18446744071610667328,
+          "ground_truth": 18446744071610667328,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": null,
+          "kallsyms": 18446744071610666496,
+          "ground_truth": 18446744071610666496,
+          "verdict": "missed",
+          "refusal": "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffff86c58e00 has a child_reaper that does not read as a task_struct (child_reaper=0xff1eabbb4024a440 does not translate to physical memory). Every live pid_namespace has one."
+        },
+        "init_user_ns": {
+          "recovered": 18446744071610635328,
+          "kallsyms": 18446744071610635328,
+          "ground_truth": 18446744071610635328,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071610628288,
+          "kallsyms": 18446744071610628288,
+          "ground_truth": 18446744071610628288,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071626347616,
+          "kallsyms": 18446744071626347616,
+          "ground_truth": 18446744071626347616,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": null,
+          "kallsyms": 18446744071614784000,
+          "ground_truth": 18446744071614784000,
+          "verdict": "missed",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense."
+        },
+        "net_namespace_list": {
+          "recovered": null,
+          "kallsyms": 18446744071615696176,
+          "ground_truth": 18446744071615696176,
+          "verdict": "missed",
+          "refusal": "'net_namespace_list' was not recovered: the network-namespace ring could not be walked from init_net. Either BTF does not describe 'struct net.list', init_net itself is unknown, or the pointers out of it do not close a doubly-linked ring. Vol3 sockstat and netstat abort on the first socket they find without this symbol."
+        },
+        "socket_file_ops": {
+          "recovered": 18446744071597576352,
+          "kallsyms": 18446744071597576352,
+          "ground_truth": 18446744071597576352,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446744071597575616,
+          "kallsyms": 18446744071597575616,
+          "ground_truth": 18446744071597575616,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071610368000,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": 18446744071595630880,
+          "kallsyms": 18446744071595630880,
+          "ground_truth": 18446744071595630880,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "ubuntu-18.04_4.15.0-213-generic",
+      "path": "../pakunoda_spielwiese/dumps/ubuntu1804_x86_64_4_15_0-212-generic/ubuntu-18.04_4.15.0-213-generic.lime",
+      "architecture": "x86_64",
+      "kernel_version": "4.15.0-212-generic",
+      "recovery_ran": false,
+      "seconds": 53.69,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071605035008,
+          "verdict": "not_attempted"
+        },
+        "init_cred": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071600191296,
+          "verdict": "not_attempted"
+        },
+        "init_files": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071601011200,
+          "verdict": "not_attempted"
+        },
+        "init_fs": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071601035808,
+          "verdict": "not_attempted"
+        },
+        "init_mm": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071600898016,
+          "verdict": "not_attempted"
+        },
+        "init_net": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071601802624,
+          "verdict": "not_attempted"
+        },
+        "init_nsproxy": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071600190752,
+          "verdict": "not_attempted"
+        },
+        "init_pid_ns": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071600189888,
+          "verdict": "not_attempted"
+        },
+        "init_user_ns": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071600161888,
+          "verdict": "not_attempted"
+        },
+        "iomem_resource": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071600148512,
+          "verdict": "not_attempted"
+        },
+        "module_kset": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071605469720,
+          "verdict": "not_attempted"
+        },
+        "modules": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071600779056,
+          "verdict": "not_attempted"
+        },
+        "net_namespace_list": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071601809536,
+          "verdict": "not_attempted"
+        },
+        "socket_file_ops": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071594638048,
+          "verdict": "not_attempted"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071594637696,
+          "verdict": "not_attempted"
+        },
+        "swapper_pg_dir": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "not_attempted"
+        },
+        "sys_call_table": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071593525856,
+          "verdict": "not_attempted"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "ubuntu-20.04_5.4.0-216-generic",
+      "path": "../pakunoda_spielwiese/dumps/ubuntu2004_x86_64_5_4_0-216-generic/ubuntu-20.04_5.4.0-216-generic.lime",
+      "architecture": "x86_64",
+      "kernel_version": "5.4.0-216-generic",
+      "recovery_ran": true,
+      "seconds": 142.14,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": 18446744071611564032,
+          "ground_truth": 18446744071611564032,
+          "verdict": "missed",
+          "refusal": "'idt_table' was not recovered from hardware geometry: the CPU-mandated table carve -- no CPU-mandated table was carved from this dump, so the geometry that locates one without symbols or BTF never ran or never validated a frame."
+        },
+        "init_cred": {
+          "recovered": 18446744071606498048,
+          "kallsyms": 18446744071606498048,
+          "ground_truth": 18446744071606498048,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071607179136,
+          "kallsyms": 18446744071607179136,
+          "ground_truth": 18446744071607179136,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071607208800,
+          "kallsyms": 18446744071607208800,
+          "ground_truth": 18446744071607208800,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071607065664,
+          "kallsyms": 18446744071607065664,
+          "ground_truth": 18446744071607065664,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071608084224,
+          "kallsyms": 18446744071608084224,
+          "ground_truth": 18446744071608084224,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071606497504,
+          "kallsyms": 18446744071606497504,
+          "ground_truth": 18446744071606497504,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": 18446744071606496576,
+          "kallsyms": 18446744071606496576,
+          "ground_truth": 18446744071606496576,
+          "verdict": "true_positive"
+        },
+        "init_user_ns": {
+          "recovered": 18446744071606467104,
+          "kallsyms": 18446744071606467104,
+          "ground_truth": 18446744071606467104,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071606453248,
+          "kallsyms": 18446744071606453248,
+          "ground_truth": 18446744071606453248,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071624564728,
+          "kallsyms": 18446744071624564728,
+          "ground_truth": 18446744071624564728,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": 18446744071606886912,
+          "kallsyms": 18446744071606886912,
+          "ground_truth": 18446744071606886912,
+          "verdict": "true_positive"
+        },
+        "net_namespace_list": {
+          "recovered": 18446744071608089104,
+          "kallsyms": 18446744071608089104,
+          "ground_truth": 18446744071608089104,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": 18446744071596812512,
+          "kallsyms": 18446744071596812512,
+          "ground_truth": 18446744071596812512,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446744071596812160,
+          "kallsyms": 18446744071596812160,
+          "ground_truth": 18446744071596812160,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071606149120,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": null,
+          "kallsyms": 18446744071595627456,
+          "ground_truth": 18446744071595627456,
+          "verdict": "missed",
+          "refusal": "'sys_call_table' was withheld, not merely absent: 2 distinct candidates in the window each carried at least 8 entries at their ABI indices, anchored on 'index 0'. A signature that matches twice has not identified anything."
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "ubuntu-22.04_5.15.0-131-generic",
+      "path": "../pakunoda_spielwiese/dumps/ubuntu2204_aarch64_5_15_0-173-generic/ubuntu-22.04_5.15.0-131-generic.lime",
+      "architecture": "aarch64",
+      "kernel_version": "5.15.0-173-generic",
+      "recovery_ran": true,
+      "seconds": 191.0,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "not_applicable"
+        },
+        "init_cred": {
+          "recovered": 18446603336398070520,
+          "kallsyms": 18446603336398070520,
+          "ground_truth": 18446603336398070520,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446603336399474880,
+          "kallsyms": 18446603336399474880,
+          "ground_truth": 18446603336399474880,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446603336399507248,
+          "kallsyms": 18446603336399507248,
+          "ground_truth": 18446603336399507248,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446603336399379664,
+          "kallsyms": 18446603336399379664,
+          "ground_truth": 18446603336399379664,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446603336403709376,
+          "kallsyms": 18446603336403709376,
+          "ground_truth": 18446603336403709376,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446603336398069992,
+          "kallsyms": 18446603336398069992,
+          "ground_truth": 18446603336398069992,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": 18446603336398067600,
+          "kallsyms": 18446603336398067600,
+          "ground_truth": 18446603336398067600,
+          "verdict": "true_positive"
+        },
+        "init_user_ns": {
+          "recovered": 18446603336398037504,
+          "kallsyms": 18446603336398037504,
+          "ground_truth": 18446603336398037504,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446603336398024640,
+          "kallsyms": 18446603336398024640,
+          "ground_truth": 18446603336398024640,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446603336402595072,
+          "kallsyms": 18446603336402595072,
+          "ground_truth": 18446603336402595072,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": 18446603336399117864,
+          "kallsyms": 18446603336399117864,
+          "ground_truth": 18446603336399117864,
+          "verdict": "true_positive"
+        },
+        "net_namespace_list": {
+          "recovered": 18446603336401904696,
+          "kallsyms": 18446603336401904696,
+          "ground_truth": 18446603336401904696,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": 18446603336375974912,
+          "kallsyms": 18446603336375974912,
+          "ground_truth": 18446603336375974912,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446603336375975680,
+          "kallsyms": 18446603336375975680,
+          "ground_truth": 18446603336375975680,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446603336387915776,
+          "kallsyms": 18446603336387915776,
+          "ground_truth": 18446603336387915776,
+          "verdict": "true_positive"
+        },
+        "sys_call_table": {
+          "recovered": 18446603336373442432,
+          "kallsyms": 18446603336373442432,
+          "ground_truth": 18446603336373442432,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "ubuntu-22.04_6.1.128-pakunoda-kallsymsall",
+      "path": "../pakunoda_spielwiese/dumps/ubuntu2204_x86_64_6_1_128-pakunoda-kallsymsall/ubuntu-22.04_6.1.128-pakunoda-kallsymsall.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.1.128-pakunoda-kallsymsall",
+      "recovery_ran": true,
+      "seconds": 41.68,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": 18446744071620161536,
+          "ground_truth": 18446744071620161536,
+          "verdict": "missed",
+          "refusal": "'idt_table' was not recovered from hardware geometry: the CPU-mandated table carve -- no CPU-mandated table was carved from this dump, so the geometry that locates one without symbols or BTF never ran or never validated a frame."
+        },
+        "init_cred": {
+          "recovered": 18446744071610636832,
+          "kallsyms": 18446744071610636832,
+          "ground_truth": 18446744071610636832,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071611773120,
+          "kallsyms": 18446744071611773120,
+          "ground_truth": 18446744071611773120,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071611789376,
+          "kallsyms": 18446744071611789376,
+          "ground_truth": 18446744071611789376,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071611766176,
+          "kallsyms": 18446744071611766176,
+          "ground_truth": 18446744071611766176,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071621586496,
+          "kallsyms": 18446744071621586496,
+          "ground_truth": 18446744071621586496,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071610636288,
+          "kallsyms": 18446744071610636288,
+          "ground_truth": 18446744071610636288,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": null,
+          "kallsyms": 18446744071610635840,
+          "ground_truth": 18446744071610635840,
+          "verdict": "missed",
+          "refusal": "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffffa9651640 has a child_reaper that does not read as a task_struct (child_reaper=0xff297abb40180000 does not translate to physical memory). Every live pid_namespace has one."
+        },
+        "init_user_ns": {
+          "recovered": 18446744071610631104,
+          "kallsyms": 18446744071610631104,
+          "ground_truth": 18446744071610631104,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071610625184,
+          "kallsyms": 18446744071610625184,
+          "ground_truth": 18446744071610625184,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071621052008,
+          "kallsyms": 18446744071621052008,
+          "ground_truth": 18446744071621052008,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": null,
+          "kallsyms": 18446744071611603584,
+          "ground_truth": 18446744071611603584,
+          "verdict": "missed",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense."
+        },
+        "net_namespace_list": {
+          "recovered": 18446744071612484272,
+          "kallsyms": 18446744071612484272,
+          "ground_truth": 18446744071612484272,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": 18446744071598905248,
+          "kallsyms": 18446744071598905248,
+          "ground_truth": 18446744071598905248,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446744071598904512,
+          "kallsyms": 18446744071598904512,
+          "ground_truth": 18446744071598904512,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071610351616,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": 18446744071597720256,
+          "kallsyms": 18446744071597720256,
+          "ground_truth": 18446744071597720256,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "ubuntu-22.04_6.1.128-pakunoda-kallsymsn",
+      "path": "../pakunoda_spielwiese/dumps/ubuntu2204_x86_64_6_1_128-pakunoda-kallsymsn/ubuntu-22.04_6.1.128-pakunoda-kallsymsn.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.1.128-pakunoda-kallsymsn",
+      "recovery_ran": true,
+      "seconds": 42.13,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": 18446744071618064384,
+          "kallsyms": null,
+          "ground_truth": 18446744071618064384,
+          "verdict": "true_positive"
+        },
+        "init_cred": {
+          "recovered": 18446744071608539680,
+          "kallsyms": null,
+          "ground_truth": 18446744071608539680,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071609675968,
+          "kallsyms": null,
+          "ground_truth": 18446744071609675968,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071609692224,
+          "kallsyms": null,
+          "ground_truth": 18446744071609692224,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071609669024,
+          "kallsyms": null,
+          "ground_truth": 18446744071609669024,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071619489344,
+          "kallsyms": null,
+          "ground_truth": 18446744071619489344,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071608539136,
+          "kallsyms": null,
+          "ground_truth": 18446744071608539136,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071608538688,
+          "verdict": "missed",
+          "refusal": "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffffb9051640 has a child_reaper that does not read as a task_struct (child_reaper=0xff308fef80180000 does not translate to physical memory). Every live pid_namespace has one."
+        },
+        "init_user_ns": {
+          "recovered": 18446744071608533952,
+          "kallsyms": null,
+          "ground_truth": 18446744071608533952,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071608528032,
+          "kallsyms": null,
+          "ground_truth": 18446744071608528032,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071618954856,
+          "kallsyms": null,
+          "ground_truth": 18446744071618954856,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071609506432,
+          "verdict": "missed",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense."
+        },
+        "net_namespace_list": {
+          "recovered": 18446744071610387120,
+          "kallsyms": null,
+          "ground_truth": 18446744071610387120,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": 18446744071598905248,
+          "kallsyms": null,
+          "ground_truth": 18446744071598905248,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446744071598904512,
+          "kallsyms": null,
+          "ground_truth": 18446744071598904512,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071608254464,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": 18446744071597720256,
+          "kallsyms": null,
+          "ground_truth": 18446744071597720256,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "ubuntu-22.04_6.1.128-pakunoda-nokallsyms",
+      "path": "../pakunoda_spielwiese/dumps/ubuntu2204_x86_64_6_1_128-pakunoda-nokallsyms/ubuntu-22.04_6.1.128-pakunoda-nokallsyms.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.1.128-pakunoda-nokallsyms",
+      "recovery_ran": true,
+      "seconds": 139.7,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": 18446744071618064384,
+          "kallsyms": null,
+          "ground_truth": 18446744071618064384,
+          "verdict": "true_positive"
+        },
+        "init_cred": {
+          "recovered": 18446744071608539680,
+          "kallsyms": null,
+          "ground_truth": 18446744071608539680,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071609675904,
+          "kallsyms": null,
+          "ground_truth": 18446744071609675904,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071609692160,
+          "kallsyms": null,
+          "ground_truth": 18446744071609692160,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071609668928,
+          "kallsyms": null,
+          "ground_truth": 18446744071609668928,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071619489344,
+          "kallsyms": null,
+          "ground_truth": 18446744071619489344,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071608539136,
+          "kallsyms": null,
+          "ground_truth": 18446744071608539136,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071608538688,
+          "verdict": "missed",
+          "refusal": "'init_pid_ns' was withheld, not merely absent: the pid_namespace at 0xffffffff8ee51640 has a child_reaper that does not read as a task_struct (child_reaper=0xff4fb29d00180000 does not translate to physical memory). Every live pid_namespace has one."
+        },
+        "init_user_ns": {
+          "recovered": 18446744071608533952,
+          "kallsyms": null,
+          "ground_truth": 18446744071608533952,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071608528032,
+          "kallsyms": null,
+          "ground_truth": 18446744071608528032,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071618954856,
+          "kallsyms": null,
+          "ground_truth": 18446744071618954856,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071609506432,
+          "verdict": "missed",
+          "refusal": "'modules' was withheld, not merely absent: the .data scan near init_task found no list_head whose whole ring reads as loaded modules, even though the page-table walk could reach the vmalloc allocations they live in. Vol3 lsmod/check_modules will report no modules rather than walk an unproven list and print confident nonsense."
+        },
+        "net_namespace_list": {
+          "recovered": 18446744071610387056,
+          "kallsyms": null,
+          "ground_truth": 18446744071610387056,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071598904992,
+          "verdict": "missed",
+          "refusal": "'socket_file_ops' was not looked for: the kernel-image search window could not be established. '_etext' is absent from the recovered symbol table, or the 32 MiB past it is not a linear image of a single physical range, so there is no bounded region to fingerprint and a whole-dump scan is refused."
+        },
+        "sockfs_dentry_operations": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071598904256,
+          "verdict": "missed",
+          "refusal": "'sockfs_dentry_operations' was not looked for: the kernel-image search window could not be established. '_etext' is absent from the recovered symbol table, or the 32 MiB past it is not a linear image of a single physical range, so there is no bounded region to fingerprint and a whole-dump scan is refused."
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071608254464,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": null,
+          "kallsyms": null,
+          "ground_truth": 18446744071597720224,
+          "verdict": "missed",
+          "refusal": "'sys_call_table' was not looked for: the kernel-image search window could not be established. '_etext' is absent from the recovered symbol table, or the 32 MiB past it is not a linear image of a single physical range, so there is no bounded region to fingerprint and a whole-dump scan is refused."
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "ubuntu-24.04-arm64_6.8.0-106-generic",
+      "path": "",
+      "architecture": null,
+      "kernel_version": null,
+      "recovery_ran": false,
+      "seconds": 0.0,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "verdict": "not_available"
+        },
+        "init_cred": {
+          "verdict": "not_available"
+        },
+        "init_files": {
+          "verdict": "not_available"
+        },
+        "init_fs": {
+          "verdict": "not_available"
+        },
+        "init_mm": {
+          "verdict": "not_available"
+        },
+        "init_net": {
+          "verdict": "not_available"
+        },
+        "init_nsproxy": {
+          "verdict": "not_available"
+        },
+        "init_pid_ns": {
+          "verdict": "not_available"
+        },
+        "init_user_ns": {
+          "verdict": "not_available"
+        },
+        "iomem_resource": {
+          "verdict": "not_available"
+        },
+        "module_kset": {
+          "verdict": "not_available"
+        },
+        "modules": {
+          "verdict": "not_available"
+        },
+        "net_namespace_list": {
+          "verdict": "not_available"
+        },
+        "socket_file_ops": {
+          "verdict": "not_available"
+        },
+        "sockfs_dentry_operations": {
+          "verdict": "not_available"
+        },
+        "swapper_pg_dir": {
+          "verdict": "not_available"
+        },
+        "sys_call_table": {
+          "verdict": "not_available"
+        }
+      },
+      "base_disagreement_warnings": []
+    },
+    {
+      "dump_id": "ubuntu-24.04_6.8.0-52-generic",
+      "path": "../pakunoda_spielwiese/dumps/ubuntu2404_x86_64_6_8_0-106-generic/ubuntu-24.04_6.8.0-52-generic.lime",
+      "architecture": "x86_64",
+      "kernel_version": "6.8.0-106-generic",
+      "recovery_ran": true,
+      "seconds": 37.1,
+      "error": null,
+      "timed_out": false,
+      "symbols": {
+        "idt_table": {
+          "recovered": null,
+          "kallsyms": 18446744071628476416,
+          "ground_truth": 18446744071628476416,
+          "verdict": "missed",
+          "refusal": "'idt_table' was not recovered from hardware geometry: the CPU-mandated table carve -- no CPU-mandated table was carved from this dump, so the geometry that locates one without symbols or BTF never ran or never validated a frame."
+        },
+        "init_cred": {
+          "recovered": 18446744071619282624,
+          "kallsyms": 18446744071619282624,
+          "ground_truth": 18446744071619282624,
+          "verdict": "true_positive"
+        },
+        "init_files": {
+          "recovered": 18446744071621161984,
+          "kallsyms": 18446744071621161984,
+          "ground_truth": 18446744071621161984,
+          "verdict": "true_positive"
+        },
+        "init_fs": {
+          "recovered": 18446744071621197248,
+          "kallsyms": 18446744071621197248,
+          "ground_truth": 18446744071621197248,
+          "verdict": "true_positive"
+        },
+        "init_mm": {
+          "recovered": 18446744071621045184,
+          "kallsyms": 18446744071621045184,
+          "ground_truth": 18446744071621045184,
+          "verdict": "true_positive"
+        },
+        "init_net": {
+          "recovered": 18446744071630683200,
+          "kallsyms": 18446744071630683200,
+          "ground_truth": 18446744071630683200,
+          "verdict": "true_positive"
+        },
+        "init_nsproxy": {
+          "recovered": 18446744071619281344,
+          "kallsyms": 18446744071619281344,
+          "ground_truth": 18446744071619281344,
+          "verdict": "true_positive"
+        },
+        "init_pid_ns": {
+          "recovered": 18446744071619279840,
+          "kallsyms": 18446744071619279840,
+          "ground_truth": 18446744071619279840,
+          "verdict": "true_positive"
+        },
+        "init_user_ns": {
+          "recovered": 18446744071619245920,
+          "kallsyms": 18446744071619245920,
+          "ground_truth": 18446744071619245920,
+          "verdict": "true_positive"
+        },
+        "iomem_resource": {
+          "recovered": 18446744071619239744,
+          "kallsyms": 18446744071619239744,
+          "ground_truth": 18446744071619239744,
+          "verdict": "true_positive"
+        },
+        "module_kset": {
+          "recovered": 18446744071628946112,
+          "kallsyms": 18446744071628946112,
+          "ground_truth": 18446744071628946112,
+          "verdict": "true_positive"
+        },
+        "modules": {
+          "recovered": 18446744071620647808,
+          "kallsyms": 18446744071620647808,
+          "ground_truth": 18446744071620647808,
+          "verdict": "true_positive"
+        },
+        "net_namespace_list": {
+          "recovered": 18446744071622522608,
+          "kallsyms": 18446744071622522608,
+          "ground_truth": 18446744071622522608,
+          "verdict": "true_positive"
+        },
+        "socket_file_ops": {
+          "recovered": 18446744071603425696,
+          "kallsyms": 18446744071603425696,
+          "ground_truth": 18446744071603425696,
+          "verdict": "true_positive"
+        },
+        "sockfs_dentry_operations": {
+          "recovered": 18446744071603424960,
+          "kallsyms": 18446744071603424960,
+          "ground_truth": 18446744071603424960,
+          "verdict": "true_positive"
+        },
+        "swapper_pg_dir": {
+          "recovered": 18446744071618936832,
+          "kallsyms": null,
+          "ground_truth": null,
+          "verdict": "answered_unverifiable"
+        },
+        "sys_call_table": {
+          "recovered": 18446744071601914656,
+          "kallsyms": 18446744071601914656,
+          "ground_truth": 18446744071601914656,
+          "verdict": "true_positive"
+        }
+      },
+      "base_disagreement_warnings": []
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+# Non-regression guard dump list (experiments/nonregression_guard.py).
+# Format: <class><TAB><path>.  Classes:
+#   identical       no symbol / type / metadata diffs (outside the named allowlist)
+#   additions_only  no removed or changed symbols; added symbols allowed and listed
+#   declines        both runs exit with the same nonzero code and write no ISF
+# Paths under experiments/dumps/acquired/ are symlinks into ../pakunoda_spielwiese/dumps/.
+
+# BTF + CONFIG_KALLSYMS_ALL=y: the pipeline already has everything; nothing may move.
+identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04_6.1.128-pakunoda-kallsymsall.lime
+identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-12_6.1.0-28-amd64.lime
+identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-24.04_6.8.0-52-generic.lime
+identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/fedora-41_6.11.4-301.fc41.x86_64.lime
+identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/alma-9_5.14.0-427.el9.lime
+identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-12_6.1.0-28-arm64.lime
+
+# Reduced metadata: data-symbol recoveries may add symbols here, never move one.
+additions_only	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04_6.1.128-pakunoda-kallsymsn.lime
+additions_only	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04_6.1.128-pakunoda-nokallsyms.lime
+additions_only	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/centos-7_3.10.0-1160.el7.lime
+
+# Windows negative control: must decline.
+declines	~/Downloads/mem.raw

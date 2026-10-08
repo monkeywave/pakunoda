@@ -1,0 +1,27 @@
+# Dumps forming the symbol-completion corpus, one stem per line.
+# Generated from the ground-truth ISFs in /Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired.
+# Edit freely: this file, not the contents of a dump folder,
+# defines what the published numbers are computed over.
+alma-8_4.18.0-553.16.1.el8_10
+alma-9_5.14.0-427.el9
+centos-7_3.10.0-1160.el7
+cumulus-5.10.0_6.1.0-cl-1-amd64
+cumulus-5.10.0_6.1.0-cl-1-amd64_avml
+debian-10_4.19.0-27-amd64
+debian-11_5.10.0-36-amd64
+debian-12_6.1.0-28-amd64
+debian-12_6.1.0-28-arm64
+debian-12_6.1.0-50-686-pae
+fedora-40_6.8.5-301.fc40.aarch64
+fedora-40_6.8.5-301.fc40.x86_64
+fedora-41_6.11.4-301.fc41.x86_64
+openwrt-25.12_6.12.94
+rocky-9_5.14.0-427.el9
+ubuntu-18.04_4.15.0-213-generic
+ubuntu-20.04_5.4.0-216-generic
+ubuntu-22.04_5.15.0-131-generic
+ubuntu-22.04_6.1.128-pakunoda-kallsymsall
+ubuntu-22.04_6.1.128-pakunoda-kallsymsn
+ubuntu-22.04_6.1.128-pakunoda-nokallsyms
+ubuntu-24.04-arm64_6.8.0-106-generic
+ubuntu-24.04_6.8.0-52-generic

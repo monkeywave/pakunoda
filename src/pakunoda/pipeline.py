@@ -25,7 +25,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
 
     from pakunoda.arch.evidence import ArchClaim, ArchVerdict
 
@@ -62,8 +62,15 @@ from pakunoda.core.constants import (
     PROFILE_MODE_KEY,
     PROFILE_MODE_RECONSTRUCTED,
     PROFILE_MODE_SELECTED,
+    names_outside_release_window,
     pakunoda_provenance,
     producer_metadata,
+)
+from pakunoda.core.datasec_globals import (
+    adopt_datasec_globals,
+    adopted_counts,
+    anchor_datasec_bases,
+    candidate_datasecs,
 )
 from pakunoda.core.deshift import (
     KALLSYMS_BASE_FRAME_KEY,
@@ -145,7 +152,12 @@ from pakunoda.init_task import (
     synthesize_init_task_va,
 )
 from pakunoda.kallsyms_anchors import merge_kallsyms_anchors
-from pakunoda.parsers.btf.parser import BTFDataSec, BTFParser, BTFTypeTable
+from pakunoda.parsers.btf.parser import (
+    BTFDataSec,
+    BTFParser,
+    BTFTypeTable,
+    ambiguous_datasec_vars,
+)
 from pakunoda.profile_probe import probe_profile
 from pakunoda.profile_selector import (
     PROFILE_FETCHED_SHA256_KEY,
@@ -158,6 +170,7 @@ from pakunoda.profile_selector import (
     no_btf_fallback,
     resolve_profile_isf_path,
     running_kernel_hints,
+    vmcoreinfo_note_hint,
     settled_banner_phys,
 )
 from pakunoda.recovery.hardware_anchors import (
@@ -197,10 +210,17 @@ from pakunoda.recovery.system_map import (
     SystemMapFacts,
     recover_page_cache_system_map,
 )
+from pakunoda.recovery.system_map_residue import (
+    adopt_system_map_residue,
+    residue_can_supply,
+)
 from pakunoda.recovery.utsname import carve_utsname
 from pakunoda.research.base import ResearchContext, ResearchResult
 from pakunoda.scanners.btf_scanner import BTFScanner, has_kernel_sized_btf
 from pakunoda.scanners.dtb_scanner import DTBScanner
+from pakunoda.scanners.kallsyms_directed import (
+    TABLE_PROVENANCE_KEY as KALLSYMS_TABLE_PROVENANCE_KEY,
+)
 from pakunoda.scanners.kallsyms_scanner import (
     ANCHOR_PHYS_KEY,
     CONTRADICTS_RUNNING_KERNEL_KEY,
@@ -433,6 +453,12 @@ class PipelineResult:
     #: the running kernel. None on every single-release dump. See
     #: `Pipeline._settle_running_kernel`.
     running_kernel: RunningKernelNote | None = None
+    #: The note whose ``SYMBOL(kallsyms_*)`` lines let the kallsyms scanner
+    #: decode the table without searching for it. Unlike `running_kernel` it
+    #: is settled on single-release dumps too, because it only points the
+    #: scanner at tables and never re-ranks its search. See
+    #: `Pipeline._settle_kallsyms_directing_note`.
+    kallsyms_directing_note: RunningKernelNote | None = None
     #: The vmcoreinfo sweep's candidates, memoised by `Pipeline._scan_vmcoreinfo`
     #: so the running-kernel step and the later merge share one sweep.
     vmcoreinfo_candidates: list[ScanResult] | None = None
@@ -608,6 +634,14 @@ KALLSYMS_PRE_MERGE_KEY = "kallsyms_symbols_pre_merge"
 #: a claim someone has to re-derive by hand from two other metadata blocks.
 PRE_MERGE_TIER_SUPPLIED_KEY = "pre_merge_tier_supplied"
 
+#: ``PipelineResult.metadata`` key holding the sorted names withheld from the
+#: symbol table handed to `synthesize_data_symbols` -- see
+#: `_blind_to_completion_targets`. Written only under
+#: `PakunodaConfig.verify_data_symbol_recovery`, so its presence is the record
+#: that a verification run's recoveries ran blind; a result without it predates
+#: the blinding and its corroborated symbols may have voted with the oracle.
+COMPLETION_BLINDED_NAMES_KEY = "completion_blinded_names"
+
 #: ``PipelineResult.metadata`` key holding what `synthesize_init_task_va`
 #: produced: ``{"va", "phys", "va_to_pa_delta"}``.
 #:
@@ -629,6 +663,12 @@ INIT_TASK_ANCHOR_KEY = "init_task_anchor"
 #: both end up at the same address in the emitted profile, and only this key
 #: says which recovery actually supplied it.
 SYSTEM_MAP_ADOPTED_KEY = "system_map_adopted"
+
+#: ``PipelineResult.metadata`` key for the per-page-verified System.map residue
+#: tier (`recovery.system_map_residue`): its ``symbols`` are the names adopted,
+#: the rest is the carve's account (pages scanned / validated / rejected as
+#: another build, refusals, seconds). Present only when the tier ran.
+SYSTEM_MAP_RESIDUE_KEY = "system_map_residue_provenance"
 
 #: The provenance label `_adopt_gap_symbols` logs and `VMCOREINFO_ADOPTED_KEY`
 #: records for the vmcoreinfo tier. A named constant rather than a literal at
@@ -660,6 +700,14 @@ PERCPU_DATASEC_NAME = ".data..percpu"
 #: on a stripped kernel BTF is the only place it comes from.
 BTF_PERCPU_PROVENANCE = "btf-percpu-datasec"
 BTF_PERCPU_ADOPTED_KEY = "btf_percpu_adopted"
+
+#: The tier label for globals placed through a whole-image DATASEC (pahole's
+#: non-default ``global_var`` feature), and the ``PipelineResult.metadata`` key
+#: recording, per section, the anchored base or the refusal. Written only when
+#: the BTF carries such a section -- no shipped kernel does -- so every existing
+#: profile stays byte-identical. See `core.datasec_globals`.
+BTF_DATASEC_GLOBALS_PROVENANCE = "btf-datasec-globals"
+BTF_DATASEC_GLOBALS_PROVENANCE_KEY = "datasec_globals_provenance"
 
 #: The tier label for the per-CPU *exports* the ``__ksymtab`` carve names, as
 #: distinct from `KSYMTAB_PROVENANCE` for the ordinary ones. Its own label
@@ -807,6 +855,7 @@ _VERIFY_SAMPLE = 64
 ADOPTED_SYMBOL_KEYS: tuple[tuple[str, str], ...] = (
     (VMCOREINFO_ADOPTED_KEY, "symbols"),
     (SYSTEM_MAP_ADOPTED_KEY, "symbols"),
+    (SYSTEM_MAP_RESIDUE_KEY, "symbols"),
     (KSYMTAB_ADOPTED_KEY, "symbols"),
     (KSYMTAB_ADOPTED_KEY, "percpu_symbols"),
     (BTF_PERCPU_ADOPTED_KEY, "symbols"),
@@ -1489,6 +1538,39 @@ def _merge_percpu_datasec(
         "section_size": datasec.size,
         "variables": len(datasec.variables),
         "symbols": sorted(adopted),
+    }
+
+
+def _merge_datasec_globals(
+    result: PipelineResult,
+    symbols: dict[str, int],
+    classes: Mapping[str, AddressClass],
+    btf_table: object | None,
+) -> None:
+    """Place every global a whole-image BTF DATASEC lists, filling gaps only.
+
+    A no-op beyond one dict pass unless the BTF carries a DATASEC other than
+    `.data..percpu` with variables. Bases come from names *symbols* already
+    holds (link frame); per-CPU offsets are not VAs and never anchor.
+    """
+    datasecs = candidate_datasecs(getattr(btf_table, "datasecs", None) or {})
+    if not datasecs:
+        return
+    ambiguous = ambiguous_datasec_vars(getattr(btf_table, "types", ()))
+    known = {
+        n: a for n, a in symbols.items()
+        if classes.get(n) is not AddressClass.PERCPU_OFFSET
+    }
+    bases = anchor_datasec_bases(datasecs, known, ambiguous=ambiguous)
+    placed = adopt_datasec_globals(datasecs, bases, known, ambiguous=ambiguous)
+    adopted = _adopt_gap_symbols(symbols, placed, BTF_DATASEC_GLOBALS_PROVENANCE)
+    counts = adopted_counts(bases, datasecs, set(adopted))
+    result.metadata[BTF_DATASEC_GLOBALS_PROVENANCE_KEY] = {
+        "provenance": BTF_DATASEC_GLOBALS_PROVENANCE,
+        "sections": {
+            name: verdict.as_record(counts.get(name, 0))
+            for name, verdict in sorted(bases.items())
+        },
     }
 
 
@@ -2233,8 +2315,19 @@ def _hardware_anchor_text_base(
     return anchor.text_base - kaslr_shift
 
 
-def _synthesizable_here(arch: ArchDefinition | None) -> frozenset[str]:
-    """`SYNTHESIZABLE_SYMBOLS`, minus the names this architecture cannot have.
+def _synthesizable_here(
+    arch: ArchDefinition | None, *, kernel_version: str | None = None,
+) -> frozenset[str]:
+    """`SYNTHESIZABLE_SYMBOLS`, minus the names this kernel cannot have.
+
+    Two exclusions, from two `ArchDefinition`/constants facts. The architecture
+    one is described below. The release one is *kernel_version*'s: a name
+    outside its `SYMBOL_RELEASE_RANGES` window -- the four ``*_seq_afinfo``
+    names from 4.18 on -- is not something Volatility asks for there, so it
+    must not hold the demand gate open on every modern dump. None (the
+    default, and an unparseable release) excuses nothing, preserving the
+    behaviour of every caller that does not pass it. The synthesis itself is
+    not narrowed: whatever it recovers is still published.
 
     The same correction `unsatisfied_required_symbols` makes, applied to the
     recovery gate, and it became necessary the moment ``idt_table`` joined the
@@ -2256,9 +2349,67 @@ def _synthesizable_here(arch: ArchDefinition | None) -> frozenset[str]:
     one `ArchDefinition.inapplicable_required_symbols` documents, and the safe
     direction is the same.
     """
+    applicable = SYNTHESIZABLE_SYMBOLS
+    if arch is not None:
+        applicable = applicable - arch.inapplicable_required_symbols
+    return applicable - names_outside_release_window(applicable, kernel_version)
+
+
+def _completion_alias_sources(
+    targets: Collection[str], arch: ArchDefinition | None,
+) -> frozenset[str]:
+    """Alias source names that restate one of *targets* under another spelling.
+
+    On x86_64 ``init_top_pgt``/``init_level4_pgt`` carry ``swapper_pg_dir``'s
+    address, so hiding a target alone leaves its value one lookup away. Shared
+    with the verification harness's oracle-read tripwire, so what the pipeline
+    withholds and what the harness watches cannot drift apart.
+    """
     if arch is None:
-        return SYNTHESIZABLE_SYMBOLS
-    return SYNTHESIZABLE_SYMBOLS - arch.inapplicable_required_symbols
+        return frozenset()
+    return frozenset(
+        source
+        for target, sources in arch.required_symbol_aliases.items()
+        if target in targets
+        for source in sources
+    )
+
+
+def _completion_blinded_names(
+    symbols: Mapping[str, int], arch: ArchDefinition | None,
+) -> frozenset[str]:
+    """The names present in *symbols* that a verification run hides.
+
+    Every synthesizable name plus every alias source that restates one. Only
+    names actually present are returned, so the stamped record says what was
+    withheld rather than what could have been.
+    """
+    targets = _synthesizable_here(arch)
+    return (targets | _completion_alias_sources(targets, arch)) & symbols.keys()
+
+
+def _blind_to_completion_targets(
+    symbols: Mapping[str, int], arch: ArchDefinition | None,
+) -> tuple[dict[str, int], frozenset[str]]:
+    """*symbols* without the completion targets, and the names withheld.
+
+    The hold-back that makes ``verify_data_symbol_recovery`` a measurement.
+    That mode keeps kallsyms' answers in the shared table as the oracle, but
+    `synthesize_data_symbols` also reads its *symbols* argument --
+    `_published_derivation` turns ``symbols.get(target)`` into a corroborating
+    source for ``init_pid_ns``, ``init_user_ns`` and ``iomem_resource``. Handed
+    the full table, the oracle votes on the answer it later scores.
+
+    Only the argument is blinded: the shared table, the demand gate, the alias
+    pass and the merge still see every name, so the measured control flow is
+    the production one. Text symbols (``_etext``, ``sock_*``) are not targets
+    and stay visible, as they do on a ``CONFIG_KALLSYMS_ALL=n`` kernel. The
+    withheld set is returned beside the view so the stamp recording it is the
+    set that was actually applied.
+    """
+    hidden = _completion_blinded_names(symbols, arch)
+    view = {name: va for name, va in symbols.items() if name not in hidden}
+    return view, hidden
 
 
 def _symbols_needing_recovery(
@@ -2266,6 +2417,7 @@ def _symbols_needing_recovery(
     aliased: Mapping[str, str],
     *,
     arch: ArchDefinition | None = None,
+    kernel_version: str | None = None,
 ) -> frozenset[str]:
     """Which `SYNTHESIZABLE_SYMBOLS` still want an independent derivation.
 
@@ -2285,11 +2437,15 @@ def _symbols_needing_recovery(
     `_synthesizable_here`. This is the *reporting* half of that correction: a
     name left in here is one `data_symbols.py` is allowed to warn about.
     """
-    return _synthesizable_here(arch) - (symbols.keys() - aliased.keys())
+    applicable = _synthesizable_here(arch, kernel_version=kernel_version)
+    return applicable - (symbols.keys() - aliased.keys())
 
 
 def _symbols_absent_entirely(
-    symbols: Mapping[str, int], *, arch: ArchDefinition | None = None,
+    symbols: Mapping[str, int],
+    *,
+    arch: ArchDefinition | None = None,
+    kernel_version: str | None = None,
 ) -> frozenset[str]:
     """Which `SYNTHESIZABLE_SYMBOLS` the run holds no value for, under any name.
 
@@ -2341,7 +2497,7 @@ def _symbols_absent_entirely(
     expensive one: a name that can never be present keeps the gate open on
     every dump of that architecture.
     """
-    return _synthesizable_here(arch) - symbols.keys()
+    return _synthesizable_here(arch, kernel_version=kernel_version) - symbols.keys()
 
 
 #: (scan_result, type_table, named_struct_count) for one parsed BTF candidate.
@@ -3308,6 +3464,10 @@ class Pipeline:
                     return
 
             # Step 5: Scan for kallsyms
+            if arch is not None:
+                self._settle_kallsyms_directing_note(
+                    result, dump, arch, config, clock
+                )
             clock.begin("kallsyms")
             # Pass banner locations per unique kernel version so the scanner
             # searches near the actual kernel load address, which may be
@@ -3382,6 +3542,7 @@ class Pipeline:
                     # in `base_kernel_version` rather than leaving it to be
                     # re-derived from `result.kernel_version` afterwards.
                     kernel_version=result.kernel_version,
+                    vmcoreinfo_note=vmcoreinfo_note_hint(result),
                     **running_kernel_hints(result),
                 )
                 if kallsyms_scanner.can_run(dump, arch):
@@ -3390,6 +3551,11 @@ class Pipeline:
                     if kallsyms_results:
                         best = kallsyms_results[0]
                         _warn_if_not_running_kernel_table(result, best)
+                        # Which path located the table: the vmcoreinfo note
+                        # or the memory search (and why not the note).
+                        result.metadata[KALLSYMS_TABLE_PROVENANCE_KEY] = (
+                            best.metadata.get(KALLSYMS_TABLE_PROVENANCE_KEY)
+                        )
                         syms = best.metadata.get("symbols", {})
                         if isinstance(syms, dict):
                             # Copied, not aliased. `syms` *is* the scan
@@ -3676,6 +3842,12 @@ class Pipeline:
                     verify=config.verify_data_symbol_recovery,
                 )
 
+            # Step 5.4f: place whole-image DATASEC globals (pahole
+            # `global_var`), anchored on the names gathered above. After the
+            # per-CPU tier so its offsets are classed and kept out of the
+            # anchors; a dict check and nothing more on every current kernel.
+            _merge_datasec_globals(result, symbols, symbol_classes, btf_table)
+
             # Step 5.5 (A10): Revalidate banner against BTF/kallsyms anchors.
             # On ARM64 or when stale banners are in page cache, the
             # highest-confidence banner may be >128 MB from .rodata
@@ -3746,7 +3918,12 @@ class Pipeline:
             # behind. See `_symbols_absent_entirely` for the measurement that
             # chose this predicate over `_symbols_needing_recovery`, and for
             # why the naive choice would fire on every x86_64 dump.
-            absent_data_symbols = _symbols_absent_entirely(symbols, arch=arch)
+            # Release-scoped too, so a name the running kernel never asks for
+            # (the `*_seq_afinfo` four on >= 4.18) cannot hold the gate open.
+            running_release = result.kernel_version or None
+            absent_data_symbols = _symbols_absent_entirely(
+                symbols, arch=arch, kernel_version=running_release,
+            )
             # Whether the run holds a symbol table at all, distinct from
             # whether it holds these nine. `synthesize_data_symbols` refuses
             # the table fingerprints outright without one -- they need
@@ -3842,7 +4019,20 @@ class Pipeline:
                 # `KALLSYMS_PRE_MERGE_KEY` ("what kallsyms already had")
                 # honest: recording an alias there would invert the provenance
                 # that stamp exists to make legible.
-                needed = _symbols_needing_recovery(symbols, aliased, arch=arch)
+                # Two scopes, deliberately. `needed` is release-scoped: it
+                # opens the synthesis and filters operator warnings, and a
+                # name the running release never asks for (`*_seq_afinfo` on
+                # >= 4.18) must do neither. The pre-merge provenance stamp
+                # below stays release-blind: it records what kallsyms *had*,
+                # and dropping a name kallsyms did carry would later read as
+                # "no oracle" -- the provenance inversion that stamp prevents.
+                needed_any_release = _symbols_needing_recovery(
+                    symbols, aliased, arch=arch,
+                )
+                needed = _symbols_needing_recovery(
+                    symbols, aliased, arch=arch, kernel_version=running_release,
+                )
+                applicable_here = _synthesizable_here(arch)
                 if needed or config.verify_data_symbol_recovery:
                     assert arch is not None  # guaranteed by init_task gate
                     clock.begin("data_symbol_synthesis")
@@ -3915,7 +4105,7 @@ class Pipeline:
                     supplied = _tier_supplied_names(result)
                     kallsyms_pre_merge = {
                         name: symbols[name]
-                        for name in _synthesizable_here(arch) - needed - supplied
+                        for name in applicable_here - needed_any_release - supplied
                     }
                     # The sink carries a symbol the synthesis deliberately
                     # withheld, which the returned dict cannot express -- an
@@ -3946,8 +4136,23 @@ class Pipeline:
                     # the exclusion is measurable instead of asserted. See
                     # `PRE_MERGE_TIER_SUPPLIED_KEY`.
                     result.metadata[PRE_MERGE_TIER_SUPPLIED_KEY] = sorted(
-                        (_synthesizable_here(arch) - needed) & supplied
+                        (applicable_here - needed_any_release) & supplied
                     )
+                    # The recoveries' view of the table. Production passes it
+                    # whole; a verification run withholds every target so the
+                    # oracle cannot vote on its own score -- see
+                    # `_blind_to_completion_targets`.
+                    synthesis_symbols: Mapping[str, int] | None = (
+                        symbols if symbol_table_present else None
+                    )
+                    if (
+                        synthesis_symbols is not None
+                        and config.verify_data_symbol_recovery
+                    ):
+                        synthesis_symbols, hidden = _blind_to_completion_targets(
+                            symbols, arch
+                        )
+                        result.metadata[COMPLETION_BLINDED_NAMES_KEY] = sorted(hidden)
                     data_syms = synthesize_data_symbols(
                         dump, arch, init_task_result, kaslr_shift, btf_table,
                         warning_sink=synthesis_warnings,
@@ -3981,7 +4186,7 @@ class Pipeline:
                         # rather than `bool(symbols)` because by this point the
                         # init_task synthesis above may have written the one
                         # key that makes an empty table look populated.
-                        symbols=symbols if symbol_table_present else None,
+                        symbols=synthesis_symbols,
                         # The width the de-shift's winning link base implied,
                         # published by `apply_report` above. Read back out of
                         # metadata rather than from the report itself, which is
@@ -4151,6 +4356,13 @@ class Pipeline:
                 clock.begin("system_map")
                 self._merge_page_cache_system_map(
                     result, dump, arch, config, symbols
+                )
+                # Step 5.8d: the per-page-verified residue tier, last of all so
+                # it only fills what every verified recovery above left open.
+                clock.begin("system_map_residue")
+                self._merge_system_map_residue(
+                    result, dump, arch, config, symbols,
+                    kallsyms_results, kaslr_shift,
                 )
 
             # Not redundant with the call inside the kallsyms branch above,
@@ -4698,6 +4910,32 @@ class Pipeline:
         return _arch_for_adopted_banner(result, arch, config, set_aside, chosen)
 
     @staticmethod
+    def _settle_kallsyms_directing_note(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        clock: _RunClock,
+    ) -> None:
+        """Settle the note the kallsyms scanner may decode its table from.
+
+        `running_kernel` when Step 2.1 found one; otherwise the note naming the
+        single release the banner reports. The vmcoreinfo sweep this needs is
+        the one both legs run unconditionally after kallsyms anyway, memoised
+        by `_scan_vmcoreinfo`, so pulling it forward costs nothing in total.
+        """
+        if result.running_kernel is not None:
+            result.kallsyms_directing_note = result.running_kernel
+            return
+        if not result.kernel_version:
+            return
+        clock.begin("vmcoreinfo")
+        candidates = Pipeline._scan_vmcoreinfo(result, dump, arch, config, clock)
+        result.kallsyms_directing_note = running_kernel_note(
+            candidates or [], arch=arch, releases={result.kernel_version}
+        )
+
+    @staticmethod
     def _early_note_slide(
         result: PipelineResult,
         dump: MemoryDump,
@@ -5000,6 +5238,50 @@ class Pipeline:
             "provenance": SYSTEM_MAP_PROVENANCE,
             "symbols": sorted(adopted),
         }
+
+    @staticmethod
+    def _merge_system_map_residue(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        symbols: dict[str, int],
+        kallsyms_results: Sequence[ScanResult],
+        kaslr_shift: int,
+    ) -> None:
+        """Gap-fill *symbols* from build-verified ``System.map`` residue pages.
+
+        Demand-gated like `_merge_page_cache_system_map`: the sweep runs only
+        while a required symbol is still unsatisfied, or when
+        ``verify_data_symbol_recovery`` asks every recovery to run so it can
+        be compared with kallsyms. The window-based tier's adoptions are kept
+        out of the oracle -- they read the same kind of residue and must not
+        vouch for it. Records `SYSTEM_MAP_RESIDUE_KEY` only when it ran.
+        """
+        from pakunoda.core.constants import unsatisfied_required_symbols
+
+        missing = residue_can_supply(unsatisfied_required_symbols(
+            symbols, arch=arch, kernel_version=result.kernel_version
+        ))
+        if not missing and not config.verify_data_symbol_recovery:
+            return
+        types = kallsyms_results[0].metadata.get("symbol_types") if kallsyms_results else None
+        window_tier = result.metadata.get(SYSTEM_MAP_ADOPTED_KEY, {}).get("symbols", [])
+        t0 = time.monotonic()
+        try:
+            record = adopt_system_map_residue(
+                dump, arch, symbols,
+                symbol_types=types if isinstance(types, dict) else {},
+                kaslr_shift=kaslr_shift, exclude=window_tier,
+            )
+        except PakunodaError as exc:
+            result.warnings.append(f"System.map residue recovery failed: {exc}")
+            return
+        finally:
+            result.timings["system_map_residue"] = time.monotonic() - t0
+        record["missing_before"] = missing
+        record["forced_by_verify"] = not missing
+        result.metadata[SYSTEM_MAP_RESIDUE_KEY] = record
 
     @staticmethod
     def _record_ksymtab_verification(
@@ -6332,6 +6614,8 @@ class Pipeline:
         # it: the BTF leg's Step 5 boundary is called "kallsyms" too,
         # and the two legs are mutually exclusive, so one name cannot
         # appear twice in a run.
+        if arch is not None:
+            self._settle_kallsyms_directing_note(result, dump, arch, config, clock)
         clock.begin("kallsyms")
         syms, kaslr_shift = _scan_live_kallsyms(
             dump, arch, config, result, report_sink=ks_reports,
@@ -6751,6 +7035,7 @@ class Pipeline:
                 ],
                 kernel_version=result.kernel_version or "",
                 deadline=deadline,
+                vmcoreinfo_note=vmcoreinfo_note_hint(result),
                 **running_kernel_hints(result),
             )
         except ScanTimeoutError:

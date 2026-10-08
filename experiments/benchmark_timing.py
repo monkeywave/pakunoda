@@ -85,6 +85,7 @@ STAGE_ORDER = (
     "init_task_synthesis",
     "data_symbol_synthesis",
     "system_map",
+    "system_map_residue",
     "isf_generate",
     "contract_config",
     "isf_validate",
