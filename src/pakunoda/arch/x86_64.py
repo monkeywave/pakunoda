@@ -266,6 +266,17 @@ class X86_64Arch(ArchDefinition):
         return True
 
     @property
+    def percpu_symbols_zero_based(self) -> bool:
+        """``.data..percpu`` is linked at zero, so a per-CPU symbol is an offset.
+
+        True of every x86_64 build from 3.10 through 6.8 in the corpus. Newer
+        builds that link the section at a kernel VA say so with a kernel-VA
+        ``__per_cpu_start``, which the pipeline's existing frame guard reads and
+        declines on; that path is unchanged by this property.
+        """
+        return True
+
+    @property
     def cacheline_alignment_floor(self) -> int:
         """``CONFIG_X86_L1_CACHE_SHIFT`` is 6 or 7 on x86_64; 128 is a multiple of 64."""
         return 64

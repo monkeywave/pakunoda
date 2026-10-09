@@ -348,6 +348,11 @@ REVIEWED_VARIABLE_KEY_READS: dict[tuple[str, str], str] = {
         "donor/profile merge; never receives the synthesis's argument.",
     ("src/pakunoda/donor_data_symbols.py", ANY_FUNCTION):
         "donor carry; never receives the synthesis's argument.",
+    ("src/pakunoda/core/percpu_frame.py", "_placed_at_kernel_va"):
+        "the keys are BTF .data..percpu variable names and __per_cpu_start, "
+        "read by the per-CPU tiers (steps 5.4d/5.4e) to establish the link "
+        "base; called only from the pipeline, never with the synthesis's "
+        "argument.",
 }
 
 

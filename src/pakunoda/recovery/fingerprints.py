@@ -575,12 +575,28 @@ class NeverAssignedSignature:
     *stub_return* is what N must return: ``-ENOSYS``, which the asm-generic
     and x86 errno tables both number 38. It is row data, not an assumption of
     the validator, so an ABI that numbers ``ENOSYS`` differently says so here.
+
+    *optional* marks a table a kernel may simply not be built with
+    (``CONFIG_IA32_EMULATION``, ``CONFIG_X86_X32_ABI``, or the 6.9 switch
+    dispatch that replaced both arrays and was backported to 5.15.y/6.1.y).
+    Its absence is the normal state of such a kernel, so it says nothing
+    about the regime: an optional row neither opens the name-free route --
+    only a missing required row does -- nor files a refusal when it finds no
+    table. It is searched alongside the required rows and published only on
+    a unique match, like any other.
+
+    *max_slots* bounds a table whose size the ABI fixes, so a table the linker
+    placed directly before another text-pointer array is not read as one with
+    it (its length is otherwise the first slot that is not text); None leaves
+    the validator's own bound.
     """
 
     symbol: str
     generations: tuple[PinnedSlots, ...]
     stub_return: int
     native_only: tuple[int, ...] = ()
+    optional: bool = False
+    max_slots: int | None = None
 
     def __post_init__(self) -> None:
         """Reject a row with no floor, unordered generations, or a pinned native slot."""
@@ -637,12 +653,79 @@ NI_SYS_CALL_TABLE_AARCH64 = NeverAssignedSignature(
     stub_return=-38,
 )
 
+#: x86_64 ``ia32_sys_call_table`` (``CONFIG_IA32_EMULATION``), the one compat
+#: table ``linux.check_syscall`` reads (guarded: absent means one table, not
+#: an error). Measured by ``experiments/derive_ni_slots.py`` (``compat`` key)
+#: on 5.4.0-216 and 5.10.0-36: 31 slots on both, 149 (``_sysctl``) from 5.10;
+#: the i386 numbering reassigned none of them. 6.1.128, 6.8.0-52 and 6.11.4
+#: carry no table at all (the 6.9 ``ia32_sys_call()`` switch, backported), so
+#: the row is optional and must find nothing there. Its longest pinned block
+#: is six slots (387-392), so its stub runs are short; *native_only* is every
+#: slot the ia32 table assigns on both kernels while ``sys_call_table`` or
+#: ``x32_sys_call_table`` always leaves it to the shared stub. Against those
+#: two the pinned set scores 7/32 and 10/31 with 97-131 forbidden slots held.
+NI_IA32_SYS_CALL_TABLE = NeverAssignedSignature(
+    symbol="ia32_sys_call_table",
+    generations=(
+        PinnedSlots((5, 4), slot_set(
+            "17,31-32,35,44,53,56,58,98,112-113,127,130,137,166-167,169,188-189,"
+            "222-223,251,273,285,387-392,415",
+        )),
+        PinnedSlots((5, 10), slot_set("149")),
+    ),
+    stub_return=-38,
+    native_only=tuple(sorted(slot_set(
+        "13,15-16,19-20,45-47,54-55,59,101,128-129,131,134,156,174,177-178,180-185,"
+        "205-206,209,211,214-215,236,244,246-247,274,278-279,295-297,299,307,310-311,"
+        "322,327-328,335-386,393-414,416-423",
+    ))),
+    optional=True,
+)
+
+#: x86_64 ``x32_sys_call_table`` (``CONFIG_X86_X32_ABI``), measured on the one
+#: kernel that has it, 5.4.0-216 (548 entries): 140 slots. It shares the native
+#: numbering and stub, so it is the native table's twin from the other side:
+#: it holds the stub in all 104 of the native holes plus the 36 slots whose
+#: 64-bit handler x32 moved to 512+ (13, 15, 16, 19, 20, 59, 101, ...), which
+#: every native table assigns -- native scores 103-104/140 and fails there.
+#: Pinned only below 436, the shortest table of the numbering (new common
+#: calls land above it), and never at 335 (native reassigned it in 6.11).
+#: *native_only* is the ia32 table's always-stub slots that x32 assigns.
+#: *max_slots* is 548: the x32-only calls fill 512-547, a range the ABI froze,
+#: and on 5.4 the linker puts ``sys_call_table`` directly after it, so without
+#: the bound the two read as one 984-slot table whose handlers repeat.
+#: No Volatility plugin reads it; it is recovered for the profile's sake.
+NI_X32_SYS_CALL_TABLE = NeverAssignedSignature(
+    symbol="x32_sys_call_table",
+    generations=(
+        PinnedSlots((5, 4), slot_set(
+            "13,15-16,19-20,45-47,54-55,59,101,127-129,131,134,156,174,177-178,"
+            "180-185,205-206,209,211,214-215,222,236,244,246-247,273-274,278-279,"
+            "295-297,299,307,310-311,322,327-328,336-423",
+        )),
+    ),
+    stub_return=-38,
+    native_only=tuple(sorted(slot_set(
+        "17,31-32,35,44,53,56,58,98,112-113,130,137,166-167,169,188-189,223,251,285",
+    ))),
+    optional=True,
+    max_slots=548,
+)
+
 #: The name-free rows, competing exactly as `ARRAY_SIGNATURES` rows do: every
 #: row is scored and the group must agree on one base, so the wrong ABI's row
 #: starves on evidence rather than being deselected by architecture.
+#:
+#: aarch64 ``compat_sys_call_table`` has clean measured data (52 slots from
+#: 5.15, 249 from 6.8; native scores 5-7/53) but no row: no Volatility
+#: checkout reads it, and its longest pinned block is three slots, so the
+#: stub-run scan would sample every word of the window for a symbol nothing
+#: consumes.
 NEVER_ASSIGNED_SIGNATURES: tuple[NeverAssignedSignature, ...] = (
     NI_SYS_CALL_TABLE_X86_64,
     NI_SYS_CALL_TABLE_AARCH64,
+    NI_IA32_SYS_CALL_TABLE,
+    NI_X32_SYS_CALL_TABLE,
 )
 
 

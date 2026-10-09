@@ -26,8 +26,10 @@ address-sorted, contradict no oracle, are bracketed in one frame by validated
 evidence below and above them (validated pages, or the oracle's own addresses
 as points -- ``System.map`` is sorted, so a page of the same file sits between
 its neighbours), and every name they carry agrees with every other carved
-copy of that name. Once any page is shown to belong to another build, no
-data-only page is adopted at all: such a page names no build, and an older
+copy of that name. A frame brackets nothing until some page has validated in
+it: the frame is measured from the residue, never assumed from the oracle.
+Once any page is shown to belong to another build, no data-only page is
+adopted at all: such a page names no build, and an older
 kernel's ``.data`` page looks exactly like the running one's. Names that are
 compiler-generated clones (``lock.1``) or that also name a text symbol are
 refused outright; both recur within one map.
@@ -75,6 +77,14 @@ PROVENANCE = "page-cache System.map residue"
 #: ``V``/``v`` (weak objects) are left out: a weak definition may be overridden
 #: at link time, and the residue cannot say which definition won.
 DATA_TYPE_LETTERS = frozenset("dDbBrR")
+
+#: Letters whose lines vote in the conflict check without ever being offered:
+#: the data letters plus the weak objects left out of them. A weak ``V`` line
+#: is another definition under the same name, so a ``d`` copy elsewhere is
+#: ambiguous -- measured on ``debian-12_6.1.0-28-arm64``,
+#: ``bpf_seq_printf_btf_proto`` is a static ``d`` in one unit and the weak
+#: ``V`` the profile resolves in another.
+VOTING_TYPE_LETTERS = DATA_TYPE_LETTERS | frozenset("Vv")
 
 #: Required names the residue can never supply: section markers that System.map
 #: types as text (``T``/``t``), which `DATA_TYPE_LETTERS` never offers. A demand
@@ -398,13 +408,35 @@ def validated_envelope(
     them nothing could bracket the ``.bss`` pages that follow the last text
     section -- measured on ``debian-12_6.1.0-28-amd64``, 165 of the 186
     otherwise-unplaced pages lie above the last text-validated page.
+
+    ``None`` when no page validated in *frame*: the points then say only where
+    the oracle would sit *if* the residue were in that frame, which is the
+    question, not evidence for an answer. Without this the live frame -- the
+    oracle shifted up by ``kaslr_shift`` -- always reached ``kaslr_shift``
+    above the link frame's top, so every link-frame ``.bss`` page in that gap
+    was bracketed in the live frame alone and offered ``kaslr_shift`` too low
+    (R219: 1,052 offers ``0x40000`` below ground truth on
+    ``debian-12_6.1.0-28-arm64`` with a sparse oracle, no live-validated page).
+    """
+    if not _validated_spans(judged, frame):
+        return None
+    return reach_envelope(judged, frame, oracle)
+
+
+def reach_envelope(
+    judged: Sequence[JudgedPage], frame: PageFrame, oracle: Oracle,
+) -> Envelope | None:
+    """`validated_envelope` without the measured-frame requirement, for voting only.
+
+    A conflict witness can only refuse a name, never supply one, so letting it
+    vote in a frame nothing validated in errs towards refusal. Narrowing this
+    to measured frames would silence the witnesses above the top of the link
+    frame's evidence -- measured on ``debian-12_6.1.0-28-arm64``, that let two
+    duplicate local names (``hp_online``, ``debug``) through at the wrong copy.
     """
     shift = oracle.kaslr_shift if frame is PageFrame.LIVE else 0
     points = [p + shift for p in (*oracle.text_table.values(), *oracle.anchors.values())]
-    spans = [
-        (j.page.first, j.page.last) for j in judged
-        if j.frame is frame and j.verdict is not PageVerdict.UNJUDGED
-    ] + [(p, p) for p in points]
+    spans = _validated_spans(judged, frame) + [(p, p) for p in points]
     if not spans:
         return None
     return Envelope(
@@ -413,6 +445,13 @@ def validated_envelope(
         low=min(first for first, _ in spans),
         high=max(last for _, last in spans),
     )
+
+
+def _validated_spans(judged: Sequence[JudgedPage], frame: PageFrame) -> list[tuple[int, int]]:
+    return [
+        (j.page.first, j.page.last) for j in judged
+        if j.frame is frame and j.verdict is not PageVerdict.UNJUDGED
+    ]
 
 
 def _frames_where(
@@ -466,9 +505,12 @@ def place_unjudged(judged: Sequence[JudgedPage], oracle: Oracle) -> Placement:
     """Give each unjudged page the one frame that brackets it, or keep it as a witness.
 
     A page bracketed in both frames is not placed: which frame it is in is
-    exactly what its addresses would have to say, and they do not.
+    exactly what its addresses would have to say, and they do not. Placement
+    brackets only in frames some page validated in (`validated_envelope`);
+    witnesses vote wherever the oracle reaches (`reach_envelope`).
     """
     envelopes = {f: validated_envelope(judged, f, oracle) for f in _frames(oracle)}
+    reach = {f: reach_envelope(judged, f, oracle) for f in _frames(oracle)}
     placed: list[JudgedPage] = []
     witnesses: list[JudgedPage] = []
     unplaced = 0
@@ -480,7 +522,7 @@ def place_unjudged(judged: Sequence[JudgedPage], oracle: Oracle) -> Placement:
             placed.append(JudgedPage(entry.page, PageVerdict.UNJUDGED, fits[0]))
             continue
         unplaced += 1
-        overlaps = _frames_where(entry.page, envelopes, oracle, Envelope.overlaps)
+        overlaps = _frames_where(entry.page, reach, oracle, Envelope.overlaps)
         if overlaps:
             witnesses.append(JudgedPage(entry.page, PageVerdict.UNJUDGED, overlaps[0]))
     return Placement(placed=placed, witnesses=witnesses, unplaced=unplaced)
@@ -488,13 +530,14 @@ def place_unjudged(judged: Sequence[JudgedPage], oracle: Oracle) -> Placement:
 
 def _link_addresses(
     pages: Iterable[JudgedPage], oracle: Oracle,
+    letters: frozenset[str] = DATA_TYPE_LETTERS,
 ) -> dict[str, set[tuple[int, str]]]:
-    """Every data name's link-frame (address, letter) set across *pages*."""
+    """Every name's link-frame (address, letter) set across *pages*, for *letters*."""
     seen: dict[str, set[tuple[int, str]]] = {}
     for entry in pages:
         assert entry.frame is not None
         for line in entry.page.lines:
-            if line.letter in DATA_TYPE_LETTERS:
+            if line.letter in letters:
                 link = _to_link(line.address, entry.frame, oracle)
                 seen.setdefault(line.name, set()).add((link, line.letter))
     return seen
@@ -555,9 +598,11 @@ def resolve_names(
     *pages* supply names; *witnesses* only vote. A name a witness places at a
     different address is refused even though the witness itself is never
     adopted from -- a disagreement is evidence whichever copy is wrong.
+    Weak-object lines on either vote too (`VOTING_TYPE_LETTERS`).
     *collisions* are names that are also text symbols (see `text_names`).
     """
-    witnessed = _link_addresses(witnesses, oracle)
+    pages = list(pages)
+    witnessed = _link_addresses([*witnesses, *pages], oracle, VOTING_TYPE_LETTERS)
     resolved: dict[str, tuple[int, str]] = {}
     refused: dict[str, list[str]] = {
         "conflicting": [], "text_collisions": [], "compiler_local": [],

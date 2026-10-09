@@ -1,4 +1,4 @@
-"""Recover ``sys_call_table`` on a kernel that names no system-call handler.
+"""Recover ``sys_call_table`` (and its compat twins) on a kernel that names no handler.
 
 `fingerprints.recover_array_symbols` identifies the array by the handlers it
 holds, which needs their names. Under ``CONFIG_KALLSYMS=n`` none survive -- no
@@ -9,7 +9,9 @@ points at one stub, N, and N's own code returns ``-ENOSYS``. So:
 
 1. **Prefilter.** In the 32 MiB after the page-table text extent
    (`text_extent.window_after_text`, runtime frame), find runs of at least
-   `MIN_STUB_RUN` identical words whose value lies inside the extent.
+   `MIN_STUB_RUN` identical words whose value lies inside the extent -- or of
+   a symbol's shortest longest-pinned-block, when that is shorter (the
+   ``ia32_sys_call_table`` holes run six slots at most).
 2. **Score.** For each run, every base that puts a row's longest pinned block
    inside it is scored: all pinned slots hold N; N is text and passes the stub
    witness (`returns_constant` is the row's ``stub_return``, ``-ENOSYS``); no
@@ -17,8 +19,9 @@ points at one stub, N, and N's own code returns ``-ENOSYS``. So:
    the table's length is read from content -- the first slot that is not a
    text pointer -- and passes the highest pinned slot; and at least
    `MIN_DISTINCT_FRACTION` of the non-N slots are distinct.
-3. **Uniqueness.** Exactly one base across all rows publishes; anything else
-   is refused.
+3. **Uniqueness.** Exactly one base across all rows of one symbol publishes;
+   anything else is refused -- silently for an *optional* row's symbol, whose
+   absence is the normal state of a kernel built without it.
 
 Everything is in the **runtime** frame and the result is a runtime VA, the
 convention `recover_array_symbols` returns, so the caller de-shifts it once
@@ -30,7 +33,9 @@ from __future__ import annotations
 
 import logging
 import struct
+import sys
 import time
+from array import array
 from dataclasses import dataclass
 from functools import cache, partial
 from typing import TYPE_CHECKING
@@ -170,21 +175,29 @@ def with_name_free_tables(
 ) -> tuple[dict[str, int], dict[str, str]]:
     """`recover_array_symbols`'s result, with the name-free route tried where it applies.
 
-    Runs for each row symbol absent from *recovered*, and only when the text
-    extent thunk yields an extent; otherwise the pair passes through
-    unchanged, so a kernel with ``_etext`` -- or without a measured extent --
-    gets no new warning. A name-free find replaces the named refusal; a
-    name-free refusal is appended to it, or stands alone when there was none.
+    Opens only when some *required* row's symbol is absent from *recovered*
+    and the text extent thunk yields an extent; otherwise the pair passes
+    through unchanged, so a kernel with ``_etext`` -- or without a measured
+    extent -- gets no new warning. Once open, every absent row symbol is
+    searched, the optional ones too, over one shared read of the window. A
+    name-free find replaces the named refusal; a name-free refusal is appended
+    to it, or stands alone when there was none -- except for an optional
+    symbol, whose miss is logged and not filed.
     """
     found, reasons = dict(recovered), dict(refusals)
     missing = [name for name in dict.fromkeys(row.symbol for row in signatures)
                if name not in found]
-    extent = inputs.text_extent() if missing else None
+    groups = {name: tuple(row for row in signatures if row.symbol == name) for name in missing}
+    opens = any(not row.optional for rows in groups.values() for row in rows)
+    extent = inputs.text_extent() if opens else None
     if extent is None:
         return found, reasons
-    for name in missing:
-        rows = tuple(row for row in signatures if row.symbol == name)
-        base, reason = _timed_recover(name, rows, extent, inputs)
+    read_words = cache(partial(_read_window, extent, inputs))  # one read for every symbol
+    for name, rows in groups.items():
+        base, reason = _timed_recover(name, rows, extent, inputs, read_words)
+        if base is None and all(row.optional for row in rows):
+            logger.debug("%s name-free validator: optional, not filed: %s", name, reason)
+            continue
         _record(name, base, reason, found, reasons)
     return found, reasons
 
@@ -194,10 +207,11 @@ def _timed_recover(
     rows: Sequence[NeverAssignedSignature],
     extent: TextExtent,
     inputs: NameFreeInputs,
+    read_words: Callable[[], _Words | None],
 ) -> tuple[int | None, str]:
     """`recover_never_assigned`, its duration logged at debug level."""
     started = time.perf_counter()
-    base, reason = recover_never_assigned(rows, extent, inputs)
+    base, reason = _recover(name, rows, extent, inputs, read_words)
     logger.debug(
         "%s name-free validator: %s in %.3f s", name,
         "found" if base is not None else "refused", time.perf_counter() - started,
@@ -233,6 +247,8 @@ class _Row:
     #: The highest pinned slot: a table must reach past it.
     highest: int
     stub_return: int
+    #: The row's ABI-fixed table size, or None to read the length off content.
+    max_slots: int | None = None
 
 
 @dataclass(frozen=True)
@@ -253,6 +269,16 @@ class _Words:
             return None
         return int(self.word.unpack_from(self.data, index * self.word.size)[0])
 
+    def sampled(self, stride: int) -> array[int]:
+        """Every *stride*-th word from index 0, unpacked in one pass."""
+        typecode = next(code for code in "BHILQ" if array(code).itemsize == self.word.size)
+        values = array(typecode, self.data[: self.count * self.word.size])
+        order = self.word.format[0]
+        byte_order = {"<": "little", ">": "big", "!": "big"}.get(order, sys.byteorder)
+        if byte_order != sys.byteorder:
+            values.byteswap()
+        return values[::stride]
+
     def slice(self, first: int, count: int) -> tuple[int, ...]:
         """Up to *count* words from index *first* (fewer at the window's end)."""
         available = max(0, min(count, self.count - first))
@@ -266,6 +292,18 @@ def recover_never_assigned(
     inputs: NameFreeInputs,
 ) -> tuple[int | None, str]:
     """The array's runtime VA by its never-assigned slots, or None and why not."""
+    name = rows[0].symbol if rows else ""
+    return _recover(name, rows, extent, inputs, partial(_read_window, extent, inputs))
+
+
+def _recover(
+    name: str,
+    rows: Sequence[NeverAssignedSignature],
+    extent: TextExtent,
+    inputs: NameFreeInputs,
+    read_words: Callable[[], _Words | None],
+) -> tuple[int | None, str]:
+    """`recover_never_assigned`, with the window read supplied (and shareable)."""
     release = parse_kernel_version(inputs.release or "")
     if release == VERSION_UNAVAILABLE:
         return None, NAME_FREE_NO_RELEASE_WARNING
@@ -273,10 +311,10 @@ def recover_never_assigned(
     if not applicable:
         floors = ", ".join(spell_release(row.floor) for row in rows)
         return None, NAME_FREE_BELOW_FLOOR_WARNING.format(spell_release(release), floors)
-    words = _read_window(extent, inputs)
+    words = read_words()
     if words is None:
         return None, NAME_FREE_NO_WINDOW_WARNING.format(TABLE_SEARCH_SPAN >> 20, extent.end)
-    return _unique_base(applicable, words, extent, inputs)
+    return _unique_base(name, applicable, words, extent, inputs)
 
 
 def _resolve_rows(
@@ -289,6 +327,7 @@ def _resolve_rows(
         if pinned:
             resolved.append(_Row(
                 pinned, row.native_only, _longest_block(pinned), max(pinned), row.stub_return,
+                row.max_slots,
             ))
     return tuple(resolved)
 
@@ -319,13 +358,15 @@ def _read_window(extent: TextExtent, inputs: NameFreeInputs) -> _Words | None:
 
 
 def _unique_base(
+    name: str,
     rows: tuple[_Row, ...],
     words: _Words,
     extent: TextExtent,
     inputs: NameFreeInputs,
 ) -> tuple[int | None, str]:
     """Score every candidate base of every run; publish only a single survivor."""
-    runs = _stub_runs(words, extent)
+    min_run = _min_run(rows)
+    runs = _stub_runs(words, extent, min_run)
     constant_of = cache(partial(returns_constant, read_code=inputs.read_code, arch=inputs.arch))
     scored = 0
     bases: set[int] = set()
@@ -339,41 +380,53 @@ def _unique_base(
                     scored += 1
                     if _accepts(row, words, base, value, extent):
                         bases.add(base_va)
-    return _verdict(bases, len(runs), scored, len(rows))
+    return _verdict(name, bases, (len(runs), min_run), scored, len(rows))
 
 
-def _verdict(bases: set[int], runs: int, scored: int, rows: int) -> tuple[int | None, str]:
-    """The single accepted base, or the refusal that says why there is none."""
+def _min_run(rows: Sequence[_Row]) -> int:
+    """The shortest stub run that can still hold every row's longest pinned block."""
+    return min([MIN_STUB_RUN, *(row.block[1] - row.block[0] + 1 for row in rows)])
+
+
+def _verdict(
+    name: str, bases: set[int], runs: tuple[int, int], scored: int, rows: int,
+) -> tuple[int | None, str]:
+    """The single accepted base, or the refusal that says why there is none.
+
+    *runs* is ``(runs found, the run length searched for)``.
+    """
     if len(bases) == 1:
         base_va = next(iter(bases))
-        logger.debug("sys_call_table name-free at runtime VA %#x", base_va)
+        logger.debug("%s name-free at runtime VA %#x", name, base_va)
         return base_va, ""
     if bases:
         return None, NAME_FREE_AMBIGUOUS_WARNING.format(len(bases))
     return None, NAME_FREE_NO_MATCH_WARNING.format(
-        runs, MIN_STUB_RUN, TABLE_SEARCH_SPAN >> 20, scored, rows,
+        runs[0], runs[1], TABLE_SEARCH_SPAN >> 20, scored, rows,
     )
 
 
-def _stub_runs(words: _Words, extent: TextExtent) -> list[tuple[int, int, int]]:
-    """``(value, first, last)`` word indices of every run of >= `MIN_STUB_RUN` text words.
+def _stub_runs(
+    words: _Words, extent: TextExtent, min_run: int = MIN_STUB_RUN,
+) -> list[tuple[int, int, int]]:
+    """``(value, first, last)`` word indices of every run of >= *min_run* text words.
 
-    Samples every ``MIN_STUB_RUN // 2``-th word: a run that long contains two
-    consecutive samples, so only an equal, in-text sample pair is expanded
-    word by word. The in-text test keeps zero and padding runs from costing
+    Samples every ``min_run // 2``-th word (every word below a run of two): a
+    run that long contains two consecutive samples, so only an equal, in-text
+    sample pair is expanded word by word. The samples are unpacked in one
+    pass, and the in-text test keeps zero and padding runs from costing
     anything.
     """
-    stride = MIN_STUB_RUN // 2
+    stride = max(1, min_run // 2)
     runs: list[tuple[int, int, int]] = []
     resume = 0
-    for sample in range(0, words.count - stride, stride):
-        if sample < resume:
-            continue
-        value = words.at(sample)
-        if value is None or not _in_text(value, extent) or words.at(sample + stride) != value:
+    samples = words.sampled(stride)
+    for index, (value, following) in enumerate(zip(samples[:-1], samples[1:], strict=True)):
+        sample = index * stride
+        if value != following or sample < resume or not _in_text(value, extent):
             continue
         first, last = _expand_run(words, sample, value, floor=resume)
-        if last - first + 1 >= MIN_STUB_RUN:
+        if last - first + 1 >= min_run:
             runs.append((value, first, last))
         resume = last + 1
     return runs
@@ -406,8 +459,10 @@ def _accepts(row: _Row, words: _Words, base: int, stub: int, extent: TextExtent)
         return False
     if any(words.at(base + slot) == stub for slot in row.native_only):
         return False
-    table = words.slice(base, MAX_TABLE_SLOTS)
+    table = words.slice(base, row.max_slots or MAX_TABLE_SLOTS)
     length = next((i for i, word in enumerate(table) if not _in_text(word, extent)), None)
+    if length is None and row.max_slots is not None and len(table) == row.max_slots:
+        length = row.max_slots  # all text up to the ABI's size: the next table abuts it
     if length is None or length <= row.highest:
         return False
     assigned = [word for word in table[:length] if word != stub]

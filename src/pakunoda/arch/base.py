@@ -693,6 +693,27 @@ class ArchDefinition(ABC):
         return False
 
     @property
+    def percpu_symbols_zero_based(self) -> bool:
+        """Whether a profile addresses per-CPU variables by section offset.
+
+        The convention a Volatility ISF follows for the symbols inside
+        ``.data..percpu``, which is the linker's: x86_64 SMP links the section
+        at virtual zero, so ``runqueues`` *is* its byte offset and
+        ``__per_cpu_start`` is 0. Every other Linux port places the section
+        with the generic ``PERCPU_SECTION`` macro, at a page-aligned kernel VA
+        inside the image, so the value is ``__per_cpu_start`` plus the offset
+        -- measured on every aarch64 ground-truth profile in the corpus.
+
+        False is the default because it is the generic linker behaviour, and it
+        is also the safe one: the absolute convention needs a link base to be
+        *established* before anything is emitted, so a port that has never been
+        measured adopts nothing rather than offsets in the wrong frame. Distinct
+        from `has_absolute_percpu`, which is how kallsyms *encodes* the table,
+        not where the linker put the section.
+        """
+        return False
+
+    @property
     def max_kernel_text_span(self) -> int | None:
         """Largest ``_etext - _stext`` a page-table text extent may report, in bytes.
 
