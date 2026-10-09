@@ -301,6 +301,15 @@ class VirtualTranslator:
     #: because an unverified walk returning a plausible wrong address is the
     #: failure mode this module exists to prevent.
     walker: PageTableWalker | None = None
+    #: The measured KASLR slide of the running image, where one is known. The
+    #: image window is tested against *runtime* addresses, so both the derived
+    #: window and a vmcoreinfo-anchored one are moved by it -- through
+    #: `ArchDefinition.runtime_kernel_image_va_range`, which applies it only on
+    #: an architecture whose link-frame window is narrower than its KASLR range
+    #: and only for a slide under `max_kaslr_offset`. None is the link-frame
+    #: window every translator had before (R233: sonic-master 6.1 arm64 runs
+    #: 0x20aa5ae00000 above it, and every image pointer read as off-image).
+    kaslr_shift: int | None = None
     #: The architecture's linear-map window for *this* translator's `va_bits`,
     #: resolved once at construction. Derived, never passed: it is the single
     #: answer `arch.linear_map_va_range(va_bits=...)` gives, cached because
@@ -361,8 +370,8 @@ class VirtualTranslator:
         object.__setattr__(
             self,
             "derived_image_window",
-            self.arch.kernel_image_va_range(
-                va_bits=self.va_bits, kernel_version=self.kernel_version
+            self.arch.runtime_kernel_image_va_range(
+                self.kaslr_shift, va_bits=self.va_bits, kernel_version=self.kernel_version
             ),
         )
 
@@ -376,6 +385,7 @@ class VirtualTranslator:
         vmcoreinfo: object | None = None,
         inferred_va_bits: int | None = None,
         kernel_version: str | None = None,
+        kaslr_shift: int | None = None,
     ) -> VirtualTranslator:
         """Build a translator, preferring what the kernel says about itself.
 
@@ -409,6 +419,10 @@ class VirtualTranslator:
         module region avoids it whatever the release says, because the
         anchoring below draws the window from the measured `MODULES_END`
         instead; a note without one does not.
+
+        *kaslr_shift* is the measured image slide; it is stored on the
+        translator and moves both the anchored and the derived image window
+        onto the running image (see the field).
         """
         # The width is read first because the linear-map default depends on it:
         # x86_64's link-time `page_offset_base` is a 4-level answer, and an LA57
@@ -451,7 +465,10 @@ class VirtualTranslator:
                 # the image regime by arithmetic instead of preferring the walk.
                 # Leaving the field None instead falls through to the derived
                 # window, which is the same answer the decline describes.
-                anchored_window = arch.kernel_image_va_range(
+                # `MODULES_END` is a link-time constant, so the anchored
+                # window is moved by the slide exactly as the derived one is.
+                anchored_window = arch.runtime_kernel_image_va_range(
+                    kaslr_shift,
                     va_bits=va_bits,
                     kernel_version=kernel_version,
                     image_base=modules_range[1],
@@ -483,6 +500,7 @@ class VirtualTranslator:
             va_bits=va_bits,
             va_bits_conflict=va_bits_conflict,
             kernel_version=kernel_version,
+            kaslr_shift=kaslr_shift,
         )
 
     @property

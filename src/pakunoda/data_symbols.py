@@ -13,7 +13,7 @@ import logging
 import struct
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cache, cached_property
 from itertools import compress
 from operator import and_
 from typing import TYPE_CHECKING, Any
@@ -31,16 +31,21 @@ from pakunoda.recovery._reads import (
     SegmentIndex,
     decode_pointer,
     is_printable_text,
+    linear_window,
     read_c_string,
     read_phys_or_none,
 )
 from pakunoda.recovery.code_anchored import (
+    LabelledBody,
     ModulesHeadChecks,
+    named_modules_functions_absent,
     recover_log_buf,
     recover_modules_by_xref,
+    recover_symbol_get_bodies,
 )
 from pakunoda.recovery.fingerprints import (
     ARRAY_SIGNATURE_SYMBOLS,
+    TABLE_SEARCH_SPAN,
     TABLE_SIGNATURES,
     recover_array_symbols,
     recover_table_symbols,
@@ -65,8 +70,11 @@ from pakunoda.recovery.mount_hash import (
     MOUNT_HASHTABLE,
     MOUNTPOINT_HASHTABLE,
     SCAN_NOTE,
+    MembershipInputs,
     recover_mount_hashtables,
 )
+from pakunoda.recovery.mount_namespace import mount_hash_nodes
+from pakunoda.recovery.proc_modules import ProcModulesReads, recover_proc_modules_bodies
 from pakunoda.recovery.proc_net import SEQ_AFINFO_SYMBOLS, SEQ_OPS_SYMBOLS
 from pakunoda.recovery.proc_net_completion import (
     CAPTURE_SPECIFIC_PROVENANCE_KEY,
@@ -76,7 +84,12 @@ from pakunoda.recovery.proc_net_completion import (
     missing_names,
     resolve_proc_net,
 )
+from pakunoda.recovery.sys_call_table_name_free import (
+    NameFreeInputs,
+    with_name_free_tables,
+)
 from pakunoda.recovery.sysctl_root import recover_sysctl_table_root
+from pakunoda.recovery.text_extent import TextExtent, kernel_text_extent, window_after_text
 from pakunoda.recovery.timekeeping import (
     TimekeeperLayout,
     TimekeepingResult,
@@ -440,6 +453,14 @@ MODULES_XREF_OUTSIDE_RIVALS_NOTE = (
     "confirms {:#x}, which is not one of the rival heads the .data scan "
     "validated, so it does not resolve the ambiguity"
 )
+
+#: Prefix of the note recording why the /proc/modules chain yielded no or
+#: partial bodies, appended to the code-xref part of a ``modules`` refusal.
+MODULES_PROC_CHAIN_NOTE = "/proc/modules chain: {}"
+
+#: Prefix of the note recording why the ``__symbol_get`` -> callee chain
+#: yielded no or partial bodies, in the style of `MODULES_PROC_CHAIN_NOTE`.
+MODULES_SYMBOL_GET_CHAIN_NOTE = "__symbol_get chain: {}"
 
 
 #: Recorded when the ``modules`` scan could not be attempted at all.
@@ -908,6 +929,8 @@ def synthesize_data_symbols(
     force_proc_net: bool = False,
     force_timekeeping: bool = False,
     seek_hardware_tables: bool = True,
+    ksymtab_values: Collection[int] | None = None,
+    ksymtab_table_va: int | None = None,
 ) -> dict[str, int]:
     """Follow pointers from init_task to synthesize missing data symbols.
 
@@ -1067,6 +1090,11 @@ def synthesize_data_symbols(
     *seek_hardware_tables* False skips the ``idt_descr`` window scan: the caller
     holds every hardware table already and nothing forces the route
     (`pipeline._seeks_hardware_tables`, the same gate as the deferred carve).
+
+    *ksymtab_values* and *ksymtab_table_va* are the carved ``__ksymtab``'s
+    export VAs and the table's own VA, both in the **runtime** frame, and None
+    where no carve named anything. They only sanity-check the page-table
+    ``.text`` extent (`kernel_text_extent`); nothing is adopted from them here.
     """
     import struct as _struct
 
@@ -1104,7 +1132,7 @@ def synthesize_data_symbols(
     release = _settled_release(kernel_version, vmcoreinfo)
     translator = _dump_translator(
         dump, arch, delta, vmcoreinfo=vmcoreinfo,
-        inferred_va_bits=inferred_va_bits, release=release,
+        inferred_va_bits=inferred_va_bits, release=release, kaslr_shift=kaslr_shift,
     )
     # Reported, not resolved. `for_dump` prefers vmcoreinfo, but a translator
     # built on two sources that contradict each other is a fact the caller has
@@ -1211,9 +1239,12 @@ def synthesize_data_symbols(
     # the image at this width; the branch below then falls through to the .data
     # scan, which is the fail-closed reading -- adopting a pgd the architecture
     # cannot place would name `swapper_pg_dir` from whichever mapping happened
-    # to sit above a floor.
-    image_window = arch.kernel_image_va_range(
-        va_bits=translator.va_bits, kernel_version=release
+    # to sit above a floor. Every address tested against it is read out of live
+    # memory, so it is the runtime window: the link one moved by the slide
+    # (R233 -- on sonic-master's 0x20aa5ae00000 slide the link window refused
+    # every pointer into the running image).
+    image_window = arch.runtime_kernel_image_va_range(
+        kaslr_shift, va_bits=translator.va_bits, kernel_version=release
     )
 
     if mm_va is not None and pgd_off is not None:
@@ -1313,6 +1344,7 @@ def synthesize_data_symbols(
             # window and reject every real candidate.
             va_bits=translator.va_bits,
             kernel_version=release,
+            kaslr_shift=kaslr_shift,
         )
         if candidate is not None and candidate.confirmed:
             swapper_pgd_va = candidate.pgd_va
@@ -1493,6 +1525,16 @@ def synthesize_data_symbols(
     )
     walker = translator.walker
     publication = _Publication(synthesized, reporter, _de_shift)
+    # Runtime frame. A memoised thunk for the CONFIG_KALLSYMS=n recoveries
+    # that need a text bound and have no `_etext`: the walk runs at most once,
+    # and only when one of them asks. Deliberately *not* fed to
+    # `_search_window`, `_data_window` or `_kernel_text_predicate`, which are
+    # shared and keep reading `_etext` alone. Never emitted into the ISF: it
+    # is a page bound, not `_etext`.
+    text_extent = _measure_text_extent(
+        walker, vmcoreinfo, symbols, arch, _reshift,
+        ksymtab_values=ksymtab_values, ksymtab_table_va=ksymtab_table_va,
+    )
 
     # --- the namespace family that follows slab pointers ---
     # Read through the walking translator, like `super_blocks` below: netns
@@ -1592,6 +1634,18 @@ def synthesize_data_symbols(
     if mod_list_off is None or mod_name_off is None:
         reporter.refuse("modules", MODULES_NO_BTF_WARNING)
     else:
+        # Bodies reached by address (/proc/modules -> modules_op.start/.next,
+        # __symbol_get -> find_symbol), asked for only when no named modules
+        # function reads at all.
+        extra_bodies = _gated_extra_bodies(
+            read_function,
+            lambda functions: _proc_modules_bodies(
+                init_net_source, btf_table, reader, functions,
+                in_image, lambda: _kernel_text_predicate(symbols, _reshift, in_image, arch),
+                text_extent,
+            ),
+            _symbol_get_bodies,
+        )
         modules_va, refusal = _recover_modules(
             dump, arch, init_task, translator,
             mod_list_off=mod_list_off,
@@ -1600,6 +1654,7 @@ def synthesize_data_symbols(
             data_window=data_window,
             read_function=read_function,
             list_prev_off=btf_member_offset(btf_table, "list_head", "prev"),
+            extra_bodies=extra_bodies,
         )
         modules_head = modules_va if modules_va is not None else refusal
         if modules_va is not None:
@@ -1674,12 +1729,15 @@ def synthesize_data_symbols(
             synthesized=synthesized,
             reporter=reporter,
         )
-        _adopt_recovered(
-            *recover_array_symbols(
-                dump, arch,
-                symbols=symbols,
-                kaslr_shift=kaslr_shift,
-                va_to_phys=_va_to_phys,
+        _array_tables(
+            symbols, kaslr_shift, _va_to_phys,
+            NameFreeInputs(
+                dump=dump,
+                arch=arch,
+                release=release,
+                text_extent=text_extent,
+                read_code=reader.raw,
+                va_to_phys=reader.translate,
             ),
             de_shift=_de_shift,
             synthesized=synthesized,
@@ -1735,6 +1793,11 @@ def synthesize_data_symbols(
     _recover_mount_hash_step(
         btf_table, data_window, reader, read_function,
         _table_pointer_predicate(translator), publication,
+        membership=_mount_membership_for(
+            btf_table, reader, text_extent, synthesized, _reshift,
+            nsproxy=nsproxy_chain.nsproxy_va,
+            page_size=None if vmcoreinfo is None else vmcoreinfo.page_size,
+        ),
     )
 
     # --- backstop: refusal totality, structurally rather than per-branch ---
@@ -1753,6 +1816,68 @@ def synthesize_data_symbols(
         reporter.refuse_if_unexplained(name, UNEXPLAINED_ABSENCE_WARNING.format(name))
 
     return synthesized
+
+
+def _measure_text_extent(
+    walker: PageTableWalker | None,
+    vmcoreinfo: VMCoreinfoFacts | None,
+    symbols: Mapping[str, int] | None,
+    arch: ArchDefinition,
+    reshift: Callable[[int], int],
+    *,
+    ksymtab_values: Collection[int] | None = None,
+    ksymtab_table_va: int | None = None,
+) -> Callable[[], TextExtent | None]:
+    """A memoised thunk for the page-table ``.text`` extent, when nothing better bounds text.
+
+    Building it reads nothing; the walk happens on the first call, at most
+    once. The extent is measured only when the table lacks ``_etext`` -- with
+    it, every consumer already has the exact bound -- and only through a
+    verified walker; otherwise the thunk answers None without walking. The
+    start is VMCOREINFO's ``SYMBOL(_stext)``, which the note parser holds in
+    the **link** frame; *reshift* moves it into the runtime frame the walk
+    reads, and the extent comes back in that runtime frame. Logged, not
+    recorded in metadata: it is a diagnostic, and the run payload is compared.
+
+    *ksymtab_values* and *ksymtab_table_va* (runtime frame, like the walk) are
+    handed through to `kernel_text_extent` as its ``__ksymtab`` sanity gate;
+    None, the default, keeps the extent ungated.
+    """
+    if walker is None or (symbols is not None and "_etext" in symbols):
+        return lambda: None
+    verified_walker = walker
+
+    @cache
+    def measure() -> TextExtent | None:
+        stext_link = None if vmcoreinfo is None else vmcoreinfo.symbols.get("_stext")
+        if stext_link is None:
+            logger.debug("kernel text extent not measured: no VMCOREINFO _stext")
+            return None
+        return _logged_text_extent(
+            *kernel_text_extent(
+                verified_walker, reshift(stext_link), arch,
+                ksymtab_values=ksymtab_values, ksymtab_table_va=ksymtab_table_va,
+            ),
+            ksymtab_gated=bool(ksymtab_values) or ksymtab_table_va is not None,
+        )
+
+    return measure
+
+
+def _logged_text_extent(
+    extent: TextExtent | None, refusal: str | None, *, ksymtab_gated: bool = False,
+) -> TextExtent | None:
+    """*extent*, after logging it or the *refusal* that stands in for it."""
+    if extent is None:
+        logger.debug("%s", refusal)
+    else:
+        logger.debug(
+            "kernel text extent [%#x, %#x) runtime, %#x bytes, via %s, "
+            "__ksymtab gate %s",
+            extent.start, extent.end, extent.size, extent.provenance,
+            "applied" if ksymtab_gated else "not applied",
+        )
+    return extent
 
 
 @dataclass(frozen=True)
@@ -1801,6 +1926,7 @@ def _dump_translator(
     vmcoreinfo: VMCoreinfoFacts | None,
     inferred_va_bits: int | None,
     release: str | None,
+    kaslr_shift: int | None = None,
 ) -> VirtualTranslator:
     """The kernel-VA translator every recovery here reads through (no walker yet).
 
@@ -1828,7 +1954,42 @@ def _dump_translator(
         # is 1.875 GiB below where its image actually is -- 0x78000000, the
         # growth in MODULES_VSIZE from 128 MiB to 2 GiB.
         kernel_version=release,
+        # Its image window is tested against runtime addresses (R233).
+        kaslr_shift=kaslr_shift,
     ).with_image_delta(image_delta)
+
+
+def _array_tables(
+    symbols: Mapping[str, int],
+    kaslr_shift: int,
+    va_to_phys: Callable[[int], int | None],
+    name_free: NameFreeInputs,
+    *,
+    de_shift: Callable[[int], int],
+    synthesized: dict[str, int],
+    reporter: _RefusalReporter,
+) -> None:
+    """Recover the ABI-indexed arrays (``sys_call_table``) and adopt the result.
+
+    The name-free route only fills in a symbol the named one left unrecovered,
+    and only where a page-table text extent exists (no `_etext`); everywhere
+    else the pair passes through untouched. *va_to_phys* and
+    ``name_free.va_to_phys`` are one translation: the synthesis's
+    ``_va_to_phys`` closes over the walker-rebound ``translator`` and the
+    reader holds that same ``translator.translate``.
+    """
+    array_symbols, array_refusals = recover_array_symbols(
+        name_free.dump, name_free.arch,
+        symbols=symbols,
+        kaslr_shift=kaslr_shift,
+        va_to_phys=va_to_phys,
+    )
+    _adopt_recovered(
+        *with_name_free_tables(array_symbols, array_refusals, name_free),
+        de_shift=de_shift,
+        synthesized=synthesized,
+        reporter=reporter,
+    )
 
 
 def _fingerprint_tables(
@@ -2147,16 +2308,21 @@ def _function_reader(
     """
 
     def read_function(name: str) -> tuple[bytes, int] | None:
+        # The guard is by name, and only names can reach the oracle: a body
+        # read by address (`_KernelFunctions.at`) has its address from code or
+        # a pointer the dump holds, never from the symbol table, so it cannot.
         if name in COMPLETION_TARGETS:
             return None
         link_va = symbols.get(name)
         if link_va is None:
             return None
-        runtime_va = reshift(link_va)
+        return read_at(reshift(link_va))
+
+    def read_at(runtime_va: int) -> tuple[bytes, int] | None:
         code = reader.raw(runtime_va, _FUNCTION_READ_LIMIT)
         return None if not code else (code, runtime_va)
 
-    return _KernelFunctions(read_function, reader.arch.decode_data_references)
+    return _KernelFunctions(read_function, reader.arch.decode_data_references, read_at)
 
 
 class _KernelFunctions:
@@ -2172,16 +2338,38 @@ class _KernelFunctions:
         self,
         read_code: Callable[[str], tuple[bytes, int] | None],
         decode_code: Callable[[bytes, int], DecodedFunction],
+        read_code_at: Callable[[int], tuple[bytes, int] | None] | None = None,
     ) -> None:
         self._read_code = read_code
         self._decode_code = decode_code
-        self._code: dict[str, tuple[bytes, int] | None] = {}
+        self._read_code_at = read_code_at
+        # One body cache, keyed by runtime VA; names only map to a VA, so a
+        # body reached by name and again by address is read once.
+        self._va_of: dict[str, int | None] = {}
+        self._code_at: dict[int, tuple[bytes, int] | None] = {}
         self._decoded: dict[tuple[int, int], DecodedFunction] = {}
 
     def __call__(self, name: str) -> tuple[bytes, int] | None:
-        if name not in self._code:
-            self._code[name] = self._read_code(name)
-        return self._code[name]
+        if name not in self._va_of:
+            body = self._read_code(name)
+            self._va_of[name] = None if body is None else body[1]
+            if body is not None and self._code_at.get(body[1]) is None:
+                self._code_at[body[1]] = body
+        va = self._va_of[name]
+        return None if va is None else self._code_at[va]
+
+    def at(self, va: int) -> tuple[bytes, int] | None:
+        """(code bytes, *va*) of the body at runtime VA *va*, read by address.
+
+        For a function reached through a pointer or a decoded reference rather
+        than a name. None when unreadable, or when this reader was built
+        without an address reader and no name has read the body yet.
+        """
+        if va not in self._code_at:
+            if self._read_code_at is None:
+                return None
+            self._code_at[va] = self._read_code_at(va)
+        return self._code_at[va]
 
     def decode(self, code: bytes, va: int) -> DecodedFunction:
         """`ArchDefinition.decode_data_references`, memoized per ``(va, len(code))``."""
@@ -2210,15 +2398,10 @@ def _table_pointer_predicate(translator: VirtualTranslator) -> Callable[[int], b
     return is_table_pointer
 
 
-def _linear_window(
-    start: int, end: int, va_to_phys: Callable[[int], int | None],
-) -> tuple[int, int] | None:
-    """``(start, end)`` if both ends translate a fixed distance apart, else None."""
-    phys_start = va_to_phys(start)
-    phys_last = va_to_phys(end - 1)
-    if phys_start is None or phys_last is None:
-        return None
-    return (start, end) if phys_last - phys_start == end - 1 - start else None
+#: ``(start, end)`` if both ends translate a fixed distance apart, else None.
+#: Moved to `recovery._reads.linear_window` so `text_extent.window_after_text`
+#: shares it; kept under its old name for the callers here.
+_linear_window = linear_window
 
 
 def _data_window(
@@ -2746,7 +2929,7 @@ def _post_merge_reader(
     """
     frame = _KaslrFrame(arch, kaslr_shift)
     translator = _walking_translator(dump, arch, init_task, facts or TranslationFacts(),
-                                     swapper_pg_dir, frame.reshift)
+                                     swapper_pg_dir, frame.reshift, kaslr_shift=kaslr_shift)
     reader = _VaReader(dump, arch, translator.translate, _no_phys_pointer,
                        page_memo=_PageMemo(arch.page_size))
     return frame, translator, reader
@@ -2759,16 +2942,20 @@ def _walking_translator(
     facts: TranslationFacts,
     swapper_pg_dir: int | None,
     reshift: Callable[[int], int],
+    *,
+    kaslr_shift: int | None = None,
 ) -> VirtualTranslator:
     """`_dump_translator` with the verified walker attached when one can be built.
 
     *swapper_pg_dir* is the link-frame page-table root the walker is anchored
-    at, or None to try without one.
+    at, or None to try without one. *kaslr_shift* is the slide *reshift*
+    applies, handed to the translator for its runtime image window.
     """
     release = _settled_release(facts.kernel_version, facts.vmcoreinfo)
     translator = _dump_translator(dump, arch, init_task.va_to_pa_delta,
                                   vmcoreinfo=facts.vmcoreinfo,
-                                  inferred_va_bits=facts.inferred_va_bits, release=release)
+                                  inferred_va_bits=facts.inferred_va_bits, release=release,
+                                  kaslr_shift=kaslr_shift)
     pgd = None if swapper_pg_dir is None else reshift(swapper_pg_dir)
     return _attach_verified_walker(dump, translator, init_task, pgd, arch,
                                    vmcoreinfo=facts.vmcoreinfo)
@@ -2852,6 +3039,7 @@ def _recover_mount_hash_step(
     read_function: _KernelFunctions | None,
     is_table_pointer: Callable[[int], bool],
     out: _Publication,
+    membership: MembershipInputs | None = None,
 ) -> None:
     """Xref and/or cluster-scan the mount hash variables; publish the two tables."""
     arch = reader.arch
@@ -2861,7 +3049,7 @@ def _recover_mount_hash_step(
         read_ptr_at_va=reader.ptr, read_u32_at_va=reader.u32,
         is_table_pointer=is_table_pointer, scan_window=window,
         read_window_bytes=reader.raw, pointer_size=arch.pointer_size,
-        byte_order=arch.endianness.value,
+        byte_order=arch.endianness.value, membership=membership,
     )
     logger.debug("mount hash recovery: found %s, notes %s",
                  {k: hex(v) for k, v in found.items()}, notes)
@@ -2870,6 +3058,63 @@ def _recover_mount_hash_step(
         name: _mount_hash_refusal(name, notes, window)
         for name in sorted(_MOUNT_HASH_PUBLISHED - published.keys())
     })
+
+
+def _mount_membership_for(
+    btf_table: BTFTypeTable,
+    reader: _VaReader,
+    text_extent: Callable[[], TextExtent | None],
+    synthesized: Mapping[str, int],
+    reshift: Callable[[int], int],
+    *,
+    nsproxy: int | None,
+    page_size: int | None,
+) -> MembershipInputs:
+    """`_mount_membership_inputs` fed from what the synthesis has published so far.
+
+    The membership witness enumerates mounts from the `super_blocks` ring
+    published just before it (back in the runtime frame), else from
+    init_task.nsproxy; both are only walked once its gate lets it run.
+    """
+    super_blocks_link = synthesized.get("super_blocks")
+    return _mount_membership_inputs(
+        btf_table, reader, text_extent,
+        super_blocks_head=None if super_blocks_link is None else reshift(super_blocks_link),
+        nsproxy=nsproxy,
+        page_size=page_size,
+    )
+
+
+def _mount_membership_inputs(
+    btf_table: BTFTypeTable,
+    reader: _VaReader,
+    text_extent: Callable[[], TextExtent | None],
+    *,
+    super_blocks_head: int | None,
+    nsproxy: int | None,
+    page_size: int | None = None,
+) -> MembershipInputs:
+    """The membership witness's lazy inputs: the mount walk and the past-text window.
+
+    Runtime frame throughout. Nothing is read until `recover_mount_hashtables`
+    gates the witness in, so a table that names ``__lookup_mnt`` measures no
+    text extent and walks no mount on its account. *page_size* is the
+    VMCOREINFO ``PAGESIZE`` when the note carried one (as `_build_verified_walker`
+    takes it), else the architecture's default.
+    """
+
+    def text_window() -> tuple[int, int] | None:
+        extent = text_extent()
+        return None if extent is None else window_after_text(
+            extent, TABLE_SEARCH_SPAN, reader.translate)
+
+    return MembershipInputs(
+        hashed_nodes=lambda: mount_hash_nodes(
+            btf_table, reader.ptr, super_blocks_head=super_blocks_head, nsproxy=nsproxy),
+        text_window=text_window,
+        mask_pointer=reader.arch.mask_pointer,
+        page_size=reader.arch.page_size if page_size is None else page_size,
+    )
 
 
 def _mount_hash_refusal(
@@ -2894,6 +3139,7 @@ def _recover_modules(
     data_window: tuple[int, int] | None = None,
     read_function: _KernelFunctions | None = None,
     list_prev_off: int | None = None,
+    extra_bodies: _ExtraModulesBodies | None = None,
 ) -> tuple[int | None, str]:
     """Return the ``modules`` sentinel VA, or None and the reason it was refused.
 
@@ -2957,7 +3203,7 @@ def _recover_modules(
         prev_off=_list_prev_off(arch, list_prev_off),
     )
     xref_va, xref_note = _modules_by_xref(
-        probe, read_function, scan_heads=frozenset(scan_heads),
+        probe, read_function, scan_heads=frozenset(scan_heads), extra_bodies=extra_bodies,
     )
     if scan_causes:
         return _settle_ambiguous_modules_scan(scan_heads, xref_va, refusal, xref_note)
@@ -2976,20 +3222,120 @@ def _modules_scan_refusal(walking_translator: VirtualTranslator) -> str:
 
 def _modules_by_xref(
     probe: _ModuleRingProbe, read_function: _KernelFunctions, *, scan_heads: frozenset[int],
+    extra_bodies: _ExtraModulesBodies | None = None,
 ) -> tuple[int | None, str]:
-    """`recover_modules_by_xref` judged by *probe*, reusing the scan's verdicts."""
+    """`recover_modules_by_xref` judged by *probe*, reusing the scan's verdicts.
+
+    *extra_bodies* are nominators reached by address; when they were sought
+    and their chain fell short, its note is appended to a refusal.
+    """
     def ring_accepts(head_va: int) -> bool:
         # The scan already walked and accepted every one of its own heads' rings.
         return head_va in scan_heads or probe.accepts_head(head_va)
 
-    return recover_modules_by_xref(
+    extras = extra_bodies or _ExtraModulesBodies()
+    found, note = recover_modules_by_xref(
         read_function=read_function, decode=read_function.decode,
         checks=ModulesHeadChecks(
             read_ptr_at_va=probe.read_ptr_at_va, in_image=probe.in_image,
             ring_accepts=ring_accepts, pointer_size=probe.arch.pointer_size,
             prev_offset=probe.prev_off,
         ),
+        extra_bodies=extras.bodies,
     )
+    if found is None and extras.note:
+        note = f"{note}; {extras.note}"
+    return found, note
+
+
+@dataclass(frozen=True)
+class _ExtraModulesBodies:
+    """Nominating bodies reached by address, and why the chain fell short (if it did)."""
+
+    bodies: tuple[LabelledBody, ...] = ()
+    note: str = ""
+
+
+def _proc_modules_bodies(
+    init_net: DerivationSource,
+    btf_table: BTFTypeTable,
+    reader: _VaReader,
+    read_function: _KernelFunctions,
+    in_image: Callable[[int], bool],
+    kernel_text: Callable[[], Callable[[int], bool]],
+    text_extent: Callable[[], TextExtent | None] = lambda: None,
+) -> _ExtraModulesBodies:
+    """The /proc/modules iterator bodies; called only past `_gated_extra_bodies`' gate.
+
+    Only here, so a gated-out table builds neither, *kernel_text* yields the
+    coarse text predicate, and a measured page-table *text_extent* narrows
+    it: a ``modules_op`` callback must lie in the mapped text itself as well
+    as in the architecture-wide fallback.
+    """
+    if init_net.va is None:
+        return _ExtraModulesBodies(note=MODULES_PROC_CHAIN_NOTE.format(
+            f"no init_net ({init_net.silence})"))
+    reads = ProcModulesReads(
+        ptr=reader.ptr, raw=reader.raw, in_image=in_image,
+        is_kernel_text=_within_text_extent(text_extent(), kernel_text()),
+        code_at=read_function.at,
+        decode=read_function.decode,
+    )
+    bodies, why = recover_proc_modules_bodies(
+        init_net.va, btf_table=btf_table, reads=reads, arg_registers=reader.arch.arg_registers,
+    )
+    return _chain_result("/proc/modules", MODULES_PROC_CHAIN_NOTE, bodies, why)
+
+
+def _symbol_get_bodies(read_function: _KernelFunctions) -> _ExtraModulesBodies:
+    """The ``__symbol_get``/``__symbol_put`` callee bodies; called only past the gate."""
+    bodies, why = recover_symbol_get_bodies(
+        read_function=read_function, read_at=read_function.at, decode=read_function.decode,
+    )
+    return _chain_result("__symbol_get", MODULES_SYMBOL_GET_CHAIN_NOTE, bodies, why)
+
+
+def _chain_result(
+    label: str, note_fmt: str, bodies: tuple[LabelledBody, ...], why: str,
+) -> _ExtraModulesBodies:
+    """*bodies*, with *why* (if any) formatted into *note_fmt*; logged under *label*."""
+    logger.debug("modules: %s chain gave %d bodies (%s)", label, len(bodies), why or "ok")
+    return _ExtraModulesBodies(bodies, note_fmt.format(why) if why else "")
+
+
+def _gated_extra_bodies(
+    read_function: _KernelFunctions | None,
+    *chains: Callable[[_KernelFunctions], _ExtraModulesBodies],
+) -> _ExtraModulesBodies:
+    """Every chain's bodies merged, sought only when no named modules function reads.
+
+    The gate keeps every table that names even one `MODULES_FUNCTIONS` entry
+    (CONFIG_KALLSYMS_ALL=n, or a full table) on exactly its old evidence, and
+    a gated-out table runs none of *chains*.
+    """
+    if read_function is None or not named_modules_functions_absent(read_function):
+        return _ExtraModulesBodies()
+    return _merged_extra_bodies(*(chain(read_function) for chain in chains))
+
+
+def _merged_extra_bodies(*parts: _ExtraModulesBodies) -> _ExtraModulesBodies:
+    """Every part's bodies in order, and their non-empty notes joined."""
+    bodies = tuple(body for part in parts for body in part.bodies)
+    return _ExtraModulesBodies(bodies, "; ".join(part.note for part in parts if part.note))
+
+
+def _within_text_extent(
+    extent: TextExtent | None, fallback: Callable[[int], bool],
+) -> Callable[[int], bool]:
+    """*fallback*, narrowed to ``[extent.start, extent.end)`` when *extent* was measured.
+
+    Narrowed, never replaced: the measured extent can only remove VAs the
+    fallback accepts, so a mis-measured extent cannot admit what the coarse
+    window already refuses.
+    """
+    if extent is None:
+        return fallback
+    return lambda va: extent.start <= va < extent.end and fallback(va)
 
 
 def _settle_ambiguous_modules_scan(
@@ -4328,6 +4674,7 @@ def _scan_for_init_mm(
     va_bits: int | None = None,
     kernel_version: str | None = None,
     read_ptr_at_va: Callable[[int], int | None] | None = None,
+    kaslr_shift: int | None = None,
 ) -> InitMmCandidate | None:
     """Find ``init_mm`` by scanning ``.data`` near ``init_task``.
 
@@ -4396,6 +4743,11 @@ def _scan_for_init_mm(
     where it cannot place the image at that width at all it answers None, and
     this function refuses rather than scanning with no upper bound.
 
+    *kaslr_shift* is the measured image slide, the third half of that key: the
+    ``pgd`` slots hold runtime pointers, so the window is
+    `ArchDefinition.runtime_kernel_image_va_range`. None leaves the link-frame
+    window this scan always used (R233).
+
     *refusal_sink*, when given, receives the specific reason whenever this
     function declines to *identify* a candidate -- one of
     :data:`INIT_MM_SCAN_UNREADABLE_WARNING`,
@@ -4451,9 +4803,11 @@ def _scan_for_init_mm(
     # The cause is filed as the no-candidate one rather than under a fifth
     # constant, because that is precisely what happened -- the window admitted
     # nothing -- and a caller composing a refusal needs the outcome, not the
-    # internal reason the bound was unavailable.
-    image_window = arch.kernel_image_va_range(
-        va_bits=va_bits, kernel_version=kernel_version
+    # internal reason the bound was unavailable. The slots hold runtime
+    # pointers, so the window is moved by *kaslr_shift* when the architecture
+    # admits it (`runtime_kernel_image_va_range`); None keeps the link window.
+    image_window = arch.runtime_kernel_image_va_range(
+        kaslr_shift, va_bits=va_bits, kernel_version=kernel_version
     )
     if image_window is None:
         if refusal_sink is not None:

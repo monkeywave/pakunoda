@@ -21,6 +21,13 @@ A per-register value tracker carries what the decoder can know without a dump:
 ``brk`` end the body. ``bl``/``blr`` clobber the caller-saved registers
 ``x0``-``x18`` and ``x30``. Hint-space instructions (``nop``, ``paciasp``,
 ``autiasp``, ``bti``) are ignored.
+
+A ``bl`` destination (``pc + sext(imm26) << 2``) is recorded as
+`DecodedFunction.call_targets`, except the patched ftrace entry slot that
+`entry_preamble_end` delimits: a ``bl`` right after ``mov x9, x30`` when only
+hints (``bti``, ``paciasp``) precede that ``mov``. The destination of a
+terminating ``b`` is `DecodedFunction.tail_target` when it lies outside the
+decoded range -- a real tail call, not a branch within the function.
 """
 
 from __future__ import annotations
@@ -41,6 +48,15 @@ _KERNEL_CEILING = 0xFFFF_FFFF_FFFF_F000
 _CALL_CLOBBERED = (*range(19), 30)
 _ZR_OR_SP = 31
 _FP_PREFIX = ("b", "h", "s", "d", "q")
+#: ``mov x9, x30``: the first half of a patched ftrace entry (``bl`` follows).
+_FTRACE_SAVE_LR = 0xAA1E03E9
+#: ``nop``: the other half of a patched-out ftrace slot.
+_NOP = 0xD503201F
+#: ``str x30, [x18], #8``: the shadow-call-stack push.
+_SCS_PUSH = 0xF800865E
+_HINT_MASK, _HINT_VALUE = 0xFFFFF01F, 0xD503201F
+_B_MASK, _B_VALUE = 0xFC000000, 0x14000000
+_BL_MASK, _BL_VALUE = 0xFC000000, 0x94000000
 
 
 def _sext(value: int, bits: int) -> int:
@@ -52,14 +68,62 @@ def _is_kernel_address(value: int) -> bool:
     return _KERNEL_FLOOR <= value < _KERNEL_CEILING
 
 
+def _is_hint(word: int | None) -> bool:
+    return word is not None and word & _HINT_MASK == _HINT_VALUE
+
+
+def _is_ftrace_call(word: int | None) -> bool:
+    """The second word of the ftrace slot: ``bl`` when patched in, ``nop`` when out."""
+    return word is not None and (word == _NOP or word & _BL_MASK == _BL_VALUE)
+
+
+def _word_at(code: bytes, off: int) -> int | None:
+    if off + _WORD > len(code):
+        return None
+    return int.from_bytes(code[off : off + _WORD], "little")
+
+
+def _past_hints(code: bytes, off: int) -> int:
+    while _is_hint(_word_at(code, off)):
+        off += _WORD
+    return off
+
+
+def entry_preamble_end(code: bytes) -> int:
+    """Byte offset just past the entry preamble of the function body *code*.
+
+    The preamble is leading hints (``bti c``, ``paciasp``), then the ftrace
+    slot -- ``mov x9, x30`` and its ``bl`` (or ``nop``) -- then further hints
+    and a shadow-call-stack push ``str x30, [x18], #8``. Every part is optional.
+    """
+    off = _past_hints(code, 0)
+    if _word_at(code, off) == _FTRACE_SAVE_LR and _is_ftrace_call(_word_at(code, off + _WORD)):
+        off = _past_hints(code, off + 2 * _WORD)
+    if _word_at(code, off) == _SCS_PUSH:
+        off += _WORD
+    return off
+
+
+def _branch_target(word: int, pc: int) -> int:
+    """``pc + sext(imm26) << 2`` of a ``b``/``bl``."""
+    return (pc + (_sext(word & 0x3FFFFFF, 26) << 2)) & _MASK64
+
+
 class _Tracker:
     """Mutable decode state: known register values, open mov chains, refs."""
 
-    def __init__(self) -> None:
+    def __init__(self, va: int, preamble_end: int) -> None:
         self.values: dict[int, int] = {}
         #: Register -> (va of the last movz/movn/movk, value built so far).
         self.chains: dict[int, tuple[int, int]] = {}
         self.refs: list[DataReference] = []
+        self.calls: list[int] = []
+        self.va = va
+        #: `entry_preamble_end` of the body: a ``bl`` before it is the ftrace slot.
+        self.preamble_end = preamble_end
+
+    def in_preamble(self, pc: int) -> bool:
+        return (pc - self.va) & _MASK64 < self.preamble_end
 
     def set(self, reg: int, value: int) -> None:
         if reg != _ZR_OR_SP:
@@ -118,20 +182,35 @@ def _add_imm(word: int, pc: int, state: _Tracker) -> None:
     state.emit(pc, base + imm, DataRefKind.ADDRESS_OF, None, f"x{rd}")
 
 
-def _move_wide(word: int, pc: int, state: _Tracker) -> None:
-    rd, shift = word & 31, ((word >> 21) & 3) * 16
-    field = ((word >> 5) & 0xFFFF) << shift
+def _move_wide_field(word: int) -> tuple[int, int]:
+    """``(shift, imm16 << shift)`` of a 64-bit ``movz``/``movn``/``movk``."""
+    shift = ((word >> 21) & 3) * 16
+    return shift, ((word >> 5) & 0xFFFF) << shift
+
+
+def _move_wide_value(word: int) -> int | None:
+    """The unsigned 64-bit value a ``movz``/``movn`` sets; None for ``movk`` and opc 1.
+
+    ``movk`` merges into the register's previous value, so it has no value of
+    its own; the unallocated opc has none at all.
+    """
     opc = (word >> 29) & 3
+    field = _move_wide_field(word)[1]
+    if opc == 0:
+        return ~field & _MASK64
+    return field if opc == 2 else None
+
+
+def _move_wide(word: int, pc: int, state: _Tracker) -> None:
+    rd, opc = word & 31, (word >> 29) & 3
     previous = state.base(rd)
     if opc != 3:
         state.close_chain(rd)  # movz/movn start a new value
-    if opc == 0:
-        value = ~field & _MASK64
-    elif opc == 2:
-        value = field
-    elif opc == 3 and previous is not None:
+    value = _move_wide_value(word)
+    if value is None and opc == 3 and previous is not None:
+        shift, field = _move_wide_field(word)
         value = (previous & ~(0xFFFF << shift)) | field
-    else:  # movk onto an unknown value, or the unallocated opc
+    if value is None:  # movk onto an unknown value, or the unallocated opc
         state.chains.pop(rd, None)
         state.forget(rd)
         return
@@ -241,8 +320,15 @@ def _pair_scale(opc: int, vector: int) -> int:
     return 2 + opc if vector else (3 if opc == 2 else 2)
 
 
+#: ``opc`` value that is unallocated for SIMD&FP load/store pair (no 256-bit pair).
+_RESERVED_VECTOR_PAIR_OPC = 3
+
+
 def _load_store_pair(word: int, pc: int, state: _Tracker) -> None:
     opc, vector, load = word >> 30, (word >> 26) & 1, bool((word >> 22) & 1)
+    if vector and opc == _RESERVED_VECTOR_PAIR_OPC:
+        _unknown(word, pc, state)
+        return
     mode, rn = (word >> 23) & 3, (word >> 5) & 31
     rt, rt2 = word & 31, (word >> 10) & 31
     scale = _pair_scale(opc, vector)
@@ -288,6 +374,13 @@ def _call(word: int, pc: int, state: _Tracker) -> None:
     state.forget(*_CALL_CLOBBERED)
 
 
+def _branch_link(word: int, pc: int, state: _Tracker) -> None:
+    """``bl``: a call that clobbers, and whose destination is recorded."""
+    if not state.in_preamble(pc):
+        state.calls.append(_branch_target(word, pc))
+    _call(word, pc, state)
+
+
 def _unknown(word: int, pc: int, state: _Tracker) -> None:
     del pc
     state.forget(word & 31)
@@ -298,16 +391,16 @@ _TERMINATORS: tuple[tuple[int, int, str], ...] = (
     (0xFFFFFC1F, 0xD65F0000, "ret"),
     (0xFFFFFBFF, 0xD65F0BFF, "ret (pointer-authenticated)"),
     (0xFFFFFC1F, 0xD61F0000, "br (tail)"),
-    (0xFC000000, 0x14000000, "b (tail)"),
+    (_B_MASK, _B_VALUE, "b (tail)"),
     (0xFFE0001F, 0xD4200000, "brk"),
 )
 
 #: (mask, value, handler), first match wins.
 _HANDLERS: tuple[tuple[int, int, _Handler], ...] = (
-    (0xFFFFF01F, 0xD503201F, _ignore),  # hint space: nop, paciasp, autiasp, bti
+    (_HINT_MASK, _HINT_VALUE, _ignore),  # hint space: nop, paciasp, autiasp, bti
     (0xFF000010, 0x54000000, _ignore),  # b.cond
     (0x7C000000, 0x34000000, _ignore),  # cbz/cbnz/tbz/tbnz read their register
-    (0xFC000000, 0x94000000, _call),  # bl
+    (_BL_MASK, _BL_VALUE, _branch_link),  # bl
     (0xFFFFFC1F, 0xD63F0000, _call),  # blr
     (0xFEFFF800, 0xD63F0800, _call),  # blraa/blrab(z)
     (0x1F000000, 0x10000000, _adr),  # adr/adrp
@@ -343,6 +436,14 @@ def _step(word: int, pc: int, state: _Tracker) -> None:
     handler(word, pc, state)
 
 
+def _tail_target(word: int, pc: int, va: int) -> int | None:
+    """A terminating ``b``'s destination, if it leaves ``[va, pc]``."""
+    if word & _B_MASK != _B_VALUE:
+        return None
+    target = _branch_target(word, pc)
+    return None if va <= target <= pc else target
+
+
 def decode_data_references(code: bytes, va: int) -> DecodedFunction:
     """Decode ``code`` (the body of a function at ``va``) for data references.
 
@@ -350,17 +451,22 @@ def decode_data_references(code: bytes, va: int) -> DecodedFunction:
     through `DecodedFunction.complete` and `DecodedFunction.stop_reason`.
     """
     window = code[:MAX_FUNCTION_BYTES]
-    state = _Tracker()
+    state = _Tracker(va, entry_preamble_end(window))
     for off in range(0, len(window) - _WORD + 1, _WORD):
         pc = (va + off) & _MASK64
         word = int.from_bytes(window[off : off + _WORD], "little")
         reason = _terminator(word)
         if reason is not None:
-            state.flush_chains()
-            return DecodedFunction(tuple(state.refs), True, f"{reason} at {pc:#x}")
+            return _result(state, True, f"{reason} at {pc:#x}", _tail_target(word, pc, va))
         _step(word, pc, state)
+    return _result(state, False, _unterminated_reason(code))
+
+
+def _result(
+    state: _Tracker, complete: bool, reason: str, tail: int | None = None,
+) -> DecodedFunction:
     state.flush_chains()
-    return DecodedFunction(tuple(state.refs), False, _unterminated_reason(code))
+    return DecodedFunction(tuple(state.refs), complete, reason, tuple(state.calls), tail)
 
 
 def _unterminated_reason(code: bytes) -> str:
@@ -371,3 +477,55 @@ def _unterminated_reason(code: bytes) -> str:
     if len(code) % _WORD:
         return f"truncated instruction: {len(code) % _WORD} trailing byte(s)"
     return "end of buffer without a terminating instruction"
+
+
+# --------------------------------------------------------------------------
+# Constant-return stubs
+# --------------------------------------------------------------------------
+
+#: ``ldr x30, [x18, #-8]!``: the shadow-call-stack pop, neutral to a return value.
+_SCS_POP = 0xF85F8E5E
+#: ``ret``, ``retaa``, ``retab``: the returns a stub may end on (``ret`` via x30 only).
+_STUB_RETURNS = frozenset({0xD65F03C0, 0xD65F0BFF, 0xD65F0FFF})
+#: ``movz``/``movn`` of a 64-bit ``x0``: (mask, value) with ``hw``/``imm16`` free.
+_MOVE_WIDE_X0_MASK = 0xFF80001F
+_MOVZ_X0, _MOVN_X0 = 0xD2800000, 0x92800000
+#: A stub is a handful of words; anything longer is not one.
+_MAX_STUB_WORDS = 8
+
+
+def constant_return(code: bytes) -> int | None:
+    """The constant the function body *code* returns, or None if it is not such a stub.
+
+    Accepts the entry preamble, then only hints (``paciasp``, ``autiasp``,
+    ``bti``, ``nop``) and the shadow-call-stack pop around exactly one
+    ``movz``/``movn x0`` (``mov x0, #-38`` is ``movn x0, #0x25``), ended by
+    ``ret``/``retaa``/``retab``. Measured on 5.15-6.8: ``sys_ni_syscall`` is
+    ``[mov x9, x30; nop;] mov x0, #-38; ret``, with ``paciasp``/``autiasp``
+    where pointer authentication is built in. The value is signed.
+    """
+    off = entry_preamble_end(code)
+    value: int | None = None
+    for _ in range(_MAX_STUB_WORDS):
+        word = _word_at(code, off)
+        if word is None:
+            return None
+        off += _WORD
+        if _is_hint(word) or word == _SCS_POP:
+            continue
+        if word in _STUB_RETURNS:
+            return value
+        if value is not None:
+            return None
+        value = _x0_immediate(word)
+        if value is None:
+            return None
+    return None
+
+
+def _x0_immediate(word: int) -> int | None:
+    """The signed value a 64-bit ``movz``/``movn x0`` leaves in ``x0``, or None."""
+    if word & _MOVE_WIDE_X0_MASK not in (_MOVZ_X0, _MOVN_X0):
+        return None
+    value = _move_wide_value(word)
+    return None if value is None else _sext(value, 64)

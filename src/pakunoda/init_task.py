@@ -567,6 +567,23 @@ def btf_member_path_offset(
     return None if found is None else found[0]
 
 
+def btf_member_path_offsets(
+    btf_table: BTFTypeTable, wanted: Sequence[tuple[str, str]],
+) -> list[int] | None:
+    """`btf_member_path_offset` of every ``(struct, path)`` in *wanted*, all or nothing.
+
+    The offsets in *wanted*'s order, or None as soon as any one is missing --
+    for a layout that is only usable whole.
+    """
+    offsets: list[int] = []
+    for struct_name, path in wanted:
+        offset = btf_member_path_offset(btf_table, struct_name, path)
+        if offset is None:
+            return None
+        offsets.append(offset)
+    return offsets
+
+
 def btf_member_path_type(
     btf_table: BTFTypeTable, container: BTFType, path: str,
 ) -> tuple[int, int] | None:
@@ -1570,9 +1587,11 @@ def compute_banner_va(
         return 0
 
     # Resolved once, outside the loop: it is the same window for every candidate
-    # copy, and the loop runs over every banner hit in the dump.
-    image_window = arch.kernel_image_va_range(
-        va_bits=va_bits, kernel_version=kernel_version
+    # copy, and the loop runs over every banner hit in the dump. Each candidate
+    # is a runtime VA (de-shifted only after the test), so the window is moved
+    # by the slide where the architecture admits it (R233).
+    image_window = arch.runtime_kernel_image_va_range(
+        kaslr_shift, va_bits=va_bits, kernel_version=kernel_version
     )
 
     delta = init_task_result.va_to_pa_delta

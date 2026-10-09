@@ -24,6 +24,13 @@ if TYPE_CHECKING:
 #: approximating it -- see `AArch64Arch.paging_format` for why the granule is a
 #: precondition here rather than a second table key.
 _AARCH64_4K_GRANULE = 4096
+#: PXN, privileged execute-never, in a page or block descriptor.
+_AARCH64_PXN_BIT = 1 << 53
+#: PXNTable, in a table descriptor; it overrides every entry beneath it.
+_AARCH64_PXN_TABLE_BIT = 1 << 59
+#: Upper bound on ``_etext - _stext`` the PTE text extent will accept; see
+#: `_X86_64_MAX_KERNEL_TEXT_SPAN`, whose reasoning applies unchanged.
+_AARCH64_MAX_KERNEL_TEXT_SPAN = 64 << 20
 #: The width assumed when nothing states one. Silence is not another width: it
 #: is the whole measured corpus, every ARM64 dump of which publishes
 #: `NUMBER(VA_BITS)=48`.
@@ -383,6 +390,19 @@ class AArch64Arch(ArchDefinition):
         """Data references of a function body, via the pure `decode_aarch64` decoder."""
         return decode_aarch64.decode_data_references(code, va)
 
+    def entry_preamble_end(self, code: bytes) -> int:
+        """The entry preamble's end, via the pure `decode_aarch64` decoder."""
+        return decode_aarch64.entry_preamble_end(code)
+
+    def constant_return(self, code: bytes) -> int | None:
+        """The stub's returned constant, via the pure `decode_aarch64` decoder."""
+        return decode_aarch64.constant_return(code)
+
+    @property
+    def arg_registers(self) -> tuple[str, ...]:
+        """AAPCS64: ``x0``-``x7``, as `decode_aarch64` names 64-bit destinations."""
+        return tuple(f"x{n}" for n in range(8))
+
     @property
     def pointer_size(self) -> int:
         return 8
@@ -448,6 +468,11 @@ class AArch64Arch(ArchDefinition):
     def cacheline_alignment_floor(self) -> int:
         """``L1_CACHE_SHIFT`` is 6 since v4.15 and was 7 before; 128 is a multiple of 64."""
         return 64
+
+    @property
+    def max_kernel_text_span(self) -> int | None:
+        """64 MiB, the same bound as x86_64 and for the same reason."""
+        return _AARCH64_MAX_KERNEL_TEXT_SPAN
 
     @property
     def kernel_text_vaddr_range(self) -> tuple[int, int]:
@@ -518,6 +543,11 @@ class AArch64Arch(ArchDefinition):
             leaf_flag_mask=0b10,
             leaf_when_set=False,
             leaf_required_bits=0b10,
+            # Privileged execute-never is spelled differently by level: PXN
+            # (bit 53) in a page or block descriptor, PXNTable (bit 59) in a
+            # table descriptor, where it overrides every entry beneath it.
+            nx_leaf_mask=_AARCH64_PXN_BIT,
+            nx_table_mask=_AARCH64_PXN_TABLE_BIT,
         )
 
     def kernel_image_va_range(
@@ -781,6 +811,20 @@ class AArch64Arch(ArchDefinition):
     def default_stext(self) -> int:
         """Default _stext for VA_BITS=48, post-6.6 kernel (most common)."""
         return 0xFFFF_8000_8001_0000
+
+    def max_kaslr_offset(self, *, va_bits: int | None = None) -> int | None:
+        """`KimageCandidate.kaslr_ceiling` at the modelled width: 96 TiB at 48, 192 GiB at 39.
+
+        The image window is 128 MiB of link frame, and arm64 KASLR moves the
+        image up to ``3 << (VA_BITS_MIN - 3)`` above it -- measured on
+        sonic-master 6.1 at a slide of 0x20aa5ae00000, 32.7 TiB. Every
+        candidate at one width carries the same ceiling, because the ceiling is
+        a function of the width alone; a width this file does not model has no
+        candidate and answers None, like `kernel_image_va_range` does.
+        """
+        width = _modelled_width(va_bits)
+        ceilings = {c.kaslr_ceiling for c in _KIMAGE_CANDIDATES if c.va_bits_min == width}
+        return ceilings.pop() if len(ceilings) == 1 else None
 
     @property
     def kaslr_alignment(self) -> int:

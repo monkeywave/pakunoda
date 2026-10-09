@@ -59,11 +59,22 @@ class DecodedFunction:
     the function (a return, a tail jump, a trap). Anything else -- a truncated
     buffer, an unsupported encoding, the length cap -- leaves it False, and
     ``stop_reason`` says which.
+
+    ``call_targets`` are the destinations of the direct calls (x86 ``E8``,
+    arm64 ``bl``) among the instructions decoded, in instruction order; an
+    entry-slot ftrace call (``call __fentry__``, arm64 ``mov x9, x30; bl``) is
+    left out, since it names the tracer rather than a callee. ``tail_target``
+    is the destination of the direct jump (x86 ``E9``/``EB``, arm64 ``b``)
+    that ended a complete decode, if that is how it ended. Both cover only
+    what was decoded -- a prefix, when ``complete`` is False -- and neither is
+    a data reference, so ``refs`` is unchanged by them.
     """
 
     refs: tuple[DataReference, ...]
     complete: bool
     stop_reason: str
+    call_targets: tuple[int, ...] = ()
+    tail_target: int | None = None
 
 
 def no_decoder(arch_name: str) -> DecodedFunction:

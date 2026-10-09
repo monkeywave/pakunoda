@@ -22,6 +22,14 @@ What is reported, and how:
 Decoding is linear and stops at the first ``ret``, unconditional ``jmp`` (a tail
 call -- ``jmp __x86_return_thunk`` is an ``E9``), ``ud2`` or ``int3``.
 Conditional branches are stepped over, not followed.
+
+Direct ``call rel32`` (``E8``) destinations are recorded as
+`DecodedFunction.call_targets`, except the ftrace entry slot that
+`entry_preamble_end` delimits: an ``E8`` that is the first instruction, or the
+first after ``endbr64``, is ``call __fentry__`` (patched to a 5-byte nop when
+tracing is off). The destination of a terminating direct ``jmp`` is
+`DecodedFunction.tail_target` when it lies outside the decoded range -- a real
+tail call, not a jump within the function.
 """
 
 from __future__ import annotations
@@ -45,6 +53,20 @@ _KERNEL_HALF_FLOOR = 0xFF00_0000_0000_0000
 #: Values at or above this are small negative numbers (``-errno``, page masks,
 #: ``-1``) far more often than addresses, so an immediate there is not one.
 _KERNEL_CEILING = 0xFFFF_FFFF_FF00_0000
+
+#: ``endbr64``: the only instruction allowed before the ftrace entry slot.
+_ENDBR64 = bytes.fromhex("f30f1efa")
+#: The 5-byte nop ``call __fentry__`` is patched to when tracing is off.
+_NOP5 = bytes.fromhex("0f1f440000")
+#: The K8 5-byte nop older kernels patch the same slot to. Measured on
+#: 5.4.0-216, whose ``sys_ni_syscall`` opens with it.
+_K8_NOP5 = bytes.fromhex("6666666690")
+#: Either nop that may stand in the ftrace entry slot.
+_FTRACE_NOPS = frozenset({_NOP5, _K8_NOP5})
+_FTRACE_SLOT_LEN = 5
+_CALL_REL32 = 0xE8
+#: ``jmp rel32`` / ``jmp rel8``: they end the body, and may be a tail call.
+_DIRECT_JUMPS = frozenset({0xE9, 0xEB})
 
 _GPR64 = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi")
 _GPR32 = ("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi")
@@ -192,6 +214,11 @@ class _Insn:
 # --------------------------------------------------------------------------
 # Length decoding
 # --------------------------------------------------------------------------
+
+
+def _sext(value: int, bits: int) -> int:
+    sign = 1 << (bits - 1)
+    return (value & (sign - 1)) - (value & sign)
 
 
 def _byte(code: bytes, pos: int) -> int:
@@ -515,8 +542,8 @@ def _immediate_dest(insn: _Insn) -> tuple[int, int] | None:
     modrm = insn.modrm
     if insn.opcode == 0xC7 and modrm is not None and modrm.mem is None and modrm.reg & 7 == 0:
         value = insn.imm
-        if insn.prefixes.rex_w and insn.imm_size == 4 and value & 0x8000_0000:
-            value |= 0xFFFF_FFFF_0000_0000
+        if insn.prefixes.rex_w and insn.imm_size == 4:
+            value = _sext(value, 32) & _MASK64
         return modrm.rm, value
     return None
 
@@ -581,11 +608,11 @@ def _track_materialised(insn: _Insn, ref: DataReference, tracked: dict[int, int]
 
 def _terminator(insn: _Insn) -> str | None:
     """Why this instruction ends the function body, or None if it does not."""
+    if insn.opcode in _DIRECT_JUMPS:
+        return "jmp (tail)"
     match insn.opcode:
         case 0xC3 | 0xC2 | 0xCB | 0xCA:
             return "ret"
-        case 0xE9 | 0xEB:
-            return "jmp (tail)"
         case 0xFF if insn.group_reg in (4, 5):
             return "jmp (indirect)"
         case 0x0F0B:
@@ -602,6 +629,40 @@ def _step(insn: _Insn, tracked: dict[int, int]) -> list[DataReference]:
     return refs
 
 
+def entry_preamble_end(code: bytes) -> int:
+    """Byte offset just past the entry preamble of the function body *code*.
+
+    The preamble is an optional ``endbr64`` followed by the ftrace slot: a
+    5-byte ``call __fentry__`` or a nop it is patched to (`_FTRACE_NOPS`).
+    Without a slot it ends after ``endbr64``, or at 0.
+    """
+    off = len(_ENDBR64) if code.startswith(_ENDBR64) else 0
+    slot = code[off : off + _FTRACE_SLOT_LEN]
+    if len(slot) == _FTRACE_SLOT_LEN and (slot[0] == _CALL_REL32 or slot in _FTRACE_NOPS):
+        return off + _FTRACE_SLOT_LEN
+    return off
+
+
+def _branch_target(insn: _Insn) -> int:
+    """``next_va + rel``, the relative immediate sign-extended to its size."""
+    return (insn.next_va + _sext(insn.imm, insn.imm_size * 8)) & _MASK64
+
+
+def _call_target(insn: _Insn, off: int, preamble_end: int) -> int | None:
+    """The destination of a direct call that is not the ftrace entry slot."""
+    if insn.opcode != _CALL_REL32 or off < preamble_end:
+        return None
+    return _branch_target(insn)
+
+
+def _tail_target(insn: _Insn, va: int) -> int | None:
+    """A terminating direct jump's destination, if it leaves ``[va, insn.va]``."""
+    if insn.opcode not in _DIRECT_JUMPS:
+        return None
+    target = _branch_target(insn)
+    return None if va <= target <= insn.va else target
+
+
 def decode_data_references(code: bytes, va: int) -> DecodedFunction:
     """Decode ``code`` (the body of a function at ``va``) for data references.
 
@@ -610,7 +671,9 @@ def decode_data_references(code: bytes, va: int) -> DecodedFunction:
     """
     window = code[:MAX_FUNCTION_BYTES]
     refs: list[DataReference] = []
+    calls: list[int] = []
     tracked: dict[int, int] = {}
+    preamble_end = entry_preamble_end(window)
     off = 0
     while off < len(window):
         insn_va = (va + off) & _MASK64
@@ -619,15 +682,25 @@ def decode_data_references(code: bytes, va: int) -> DecodedFunction:
         except _TruncatedError as stop:
             capped = len(code) > MAX_FUNCTION_BYTES
             reason = f"decode limit of {MAX_FUNCTION_BYTES} bytes" if capped else str(stop)
-            return DecodedFunction(tuple(refs), False, reason)
+            return _result(refs, calls, False, reason)
         except _DecodeError as stop:
-            return DecodedFunction(tuple(refs), False, str(stop))
+            return _result(refs, calls, False, str(stop))
         refs.extend(_step(insn, tracked))
+        call = _call_target(insn, off, preamble_end)
+        if call is not None:
+            calls.append(call)
         end = _terminator(insn)
         if end is not None:
-            return DecodedFunction(tuple(refs), True, f"{end} at {insn_va:#x}")
+            return _result(refs, calls, True, f"{end} at {insn_va:#x}", _tail_target(insn, va))
         off += insn.length
-    return DecodedFunction(tuple(refs), False, _unterminated_reason(code))
+    return _result(refs, calls, False, _unterminated_reason(code))
+
+
+def _result(
+    refs: list[DataReference], calls: list[int], complete: bool, reason: str,
+    tail: int | None = None,
+) -> DecodedFunction:
+    return DecodedFunction(tuple(refs), complete, reason, tuple(calls), tail)
 
 
 def _unterminated_reason(code: bytes) -> str:
@@ -636,3 +709,76 @@ def _unterminated_reason(code: bytes) -> str:
     if len(code) > MAX_FUNCTION_BYTES:
         return f"decode limit of {MAX_FUNCTION_BYTES} bytes"
     return "end of buffer without a terminating instruction"
+
+
+# --------------------------------------------------------------------------
+# Constant-return stubs
+# --------------------------------------------------------------------------
+
+#: Instructions a constant-return stub may carry around its one ``mov``
+#: without changing what it returns: the frame-pointer prologue and epilogue
+#: (``push rbp``, ``mov rbp, rsp``, ``pop rbp``). Measured on 5.4.0-216:
+#: ``sys_ni_syscall`` is ``66 66 66 66 90; 55; 48 c7 c0 da ff ff ff; 48 89 e5;
+#: 5d; c3`` -- the K8 nop is the ftrace slot `entry_preamble_end` skips.
+_STUB_NEUTRAL = frozenset({b"\x55", bytes.fromhex("4889e5"), b"\x5d"})
+_RET = 0xC3
+#: A stub is a handful of instructions; anything longer is not one.
+_MAX_STUB_INSNS = 8
+
+
+def constant_return(code: bytes) -> int | None:
+    """The constant the function body *code* returns, or None if it is not such a stub.
+
+    Accepts the entry preamble, then only `_STUB_NEUTRAL` instructions around
+    exactly one ``mov rax, imm32`` / ``mov eax, imm32``, ended by ``ret`` or by
+    a direct ``jmp rel32``. The ``jmp`` is accepted as the retpoline-era return
+    thunk (``jmp __x86_return_thunk``), which is how a ``ret`` is spelled under
+    ``CONFIG_RETHUNK``; its destination is not followed, so a ``mov`` followed
+    by a genuine tail call would also be read as a constant -- the callers that
+    act on the value corroborate it structurally. ``rax`` is sign-extended from
+    32 bits, ``eax`` zero-extended, as the CPU does.
+    """
+    off = entry_preamble_end(code)
+    value: int | None = None
+    for _ in range(_MAX_STUB_INSNS):
+        insn = _decode_or_none(code, off)
+        if insn is None:
+            return None
+        encoding, off = code[off : off + insn.length], off + insn.length
+        if encoding in _STUB_NEUTRAL:
+            continue
+        if _is_stub_return(insn):
+            return value
+        if value is not None:
+            return None
+        value = _rax_immediate(insn)
+        if value is None:
+            return None
+    return None
+
+
+def _decode_or_none(code: bytes, off: int) -> _Insn | None:
+    """The instruction at *off* (its VA is irrelevant to a stub), or None."""
+    try:
+        return _decode_insn(code, off, off)
+    except _DecodeError:
+        return None
+
+
+def _is_stub_return(insn: _Insn) -> bool:
+    """``ret``, or a direct ``jmp rel32`` (the return thunk)."""
+    return insn.opcode == _RET or (insn.opcode in _DIRECT_JUMPS and insn.imm_size == 4)
+
+
+def _rax_immediate(insn: _Insn) -> int | None:
+    """The signed value a ``mov rax|eax, imm32`` leaves in ``rax``, or None.
+
+    `_immediate_dest` already widens as the CPU does -- ``REX.W C7 /0``
+    sign-extends, ``B8``/``C7 /0`` without ``REX.W`` zero-extends -- so only the
+    destination and the immediate width are checked here; ``movabs`` (imm64)
+    and 16-bit forms are not stubs.
+    """
+    dest = _immediate_dest(insn)
+    if dest is None or dest[0] != 0 or insn.imm_size != 4:
+        return None
+    return _sext(dest[1], 64)

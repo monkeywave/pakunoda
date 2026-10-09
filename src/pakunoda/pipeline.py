@@ -4775,6 +4775,19 @@ class Pipeline:
                         metadata_sink=result.metadata,
                         force_proc_net=config.forces("proc-net"),
                         force_timekeeping=config.forces("synthesis"),
+                        # Runtime frame, both: `facts.symbols` is the carve's
+                        # pre-de-shift reading (`_merge_ksymtab` de-shifts a
+                        # copy for adoption), and the table VA is its physical
+                        # start plus the same image delta. They only gate the
+                        # page-table text extent; None without a named carve.
+                        ksymtab_values=(
+                            None if result.ksymtab is None
+                            else tuple(result.ksymtab.symbols.values())
+                        ),
+                        ksymtab_table_va=(
+                            None if result.ksymtab is None
+                            else result.ksymtab.runtime_table_va
+                        ),
                     )
                     _record_forced_synthesis(result, data_syms, symbol_refusals, symbols)
                     result.warnings.extend(synthesis_warnings)
@@ -6256,6 +6269,9 @@ class Pipeline:
                 dump, arch, config, va_pa_delta=image_delta,
                 va_bits=inferred_va_bits(result.metadata),
                 version_hint=result.kernel_version or None,
+                # The value gates test runtime addresses, so the image window
+                # has to sit where this slide put the image (R233).
+                kaslr_shift=kaslr_shift,
                 banner_phys_hints=() if banner_phys is None else (banner_phys,),
                 percpu_span=None if percpu is None else percpu.size,
                 percpu_vars=None if percpu is None else percpu.variables,

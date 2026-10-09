@@ -693,6 +693,19 @@ class ArchDefinition(ABC):
         return False
 
     @property
+    def max_kernel_text_span(self) -> int | None:
+        """Largest ``_etext - _stext`` a page-table text extent may report, in bytes.
+
+        The ceiling `recovery.text_extent.kernel_text_extent` holds an extent
+        to, so a walk that runs past the end of ``.text`` -- into executable
+        module space, or through a mis-read table -- is refused rather than
+        published as a bound. None, the default, declines the extent entirely:
+        an architecture that has not measured its text size has no ceiling to
+        hold a walk to, and an unbounded one would be believed.
+        """
+        return None
+
+    @property
     def cacheline_alignment_floor(self) -> int:
         """A divisor of every ``____cacheline_aligned`` object's address, in bytes.
 
@@ -949,6 +962,50 @@ class ArchDefinition(ABC):
         """KASLR randomization alignment in bytes (default 2 MB)."""
         return 2 * 1024 * 1024
 
+    def max_kaslr_offset(self, *, va_bits: int | None = None) -> int | None:
+        """One past the largest image slide KASLR can produce at this width, or None.
+
+        None, the default, states that `kernel_image_va_range` is already drawn
+        wide enough to hold the image at every slide -- true of x86_64, whose
+        1 GiB text window *is* its KASLR range -- so the runtime image needs no
+        window of its own. An architecture whose image window is a link-frame
+        window narrower than its KASLR range (arm64: 128 MiB against up to
+        96 TiB) declares the ceiling, and `runtime_kernel_image_va_range` then
+        moves the window by a measured slide that stays under it.
+        """
+        del va_bits
+        return None
+
+    def runtime_kernel_image_va_range(
+        self,
+        kaslr_shift: int | None,
+        *,
+        va_bits: int | None = None,
+        kernel_version: str | None = None,
+        image_base: int | None = None,
+    ) -> tuple[int, int] | None:
+        """`kernel_image_va_range` moved to where a measured slide put the image.
+
+        For a consumer that tests *runtime* virtual addresses -- a value read
+        out of memory, or ``phys + va_pa_delta`` -- against the image window.
+        The link-frame window is returned unchanged unless the architecture
+        declares `max_kaslr_offset` and *kaslr_shift* is a positive,
+        `kaslr_alignment`-aligned slide strictly below it; a slide outside what
+        the kernel can produce is not evidence, so it leaves the window where
+        every caller had it. None (no window at this width) stays None.
+        *image_base* is passed through and must be a link-frame base, such as
+        arm64's published ``MODULES_END``.
+        """
+        window = self.kernel_image_va_range(
+            va_bits=va_bits, kernel_version=kernel_version, image_base=image_base
+        )
+        ceiling = self.max_kaslr_offset(va_bits=va_bits)
+        if window is None or ceiling is None or kaslr_shift is None:
+            return window
+        if not 0 < kaslr_shift < ceiling or kaslr_shift % self.kaslr_alignment:
+            return window
+        return (window[0] + kaslr_shift, window[1] + kaslr_shift)
+
     @property
     def kimage_vaddr_candidates(self) -> tuple[int, ...]:
         """Known link-time kernel image bases, i.e. `_text` without KASLR.
@@ -1107,6 +1164,18 @@ class ArchDefinition(ABC):
             name: self.deshift_va(va, kaslr_shift) for name, va in symbols.items()
         }
 
+    @property
+    def arg_registers(self) -> tuple[str, ...]:
+        """The integer argument registers of the kernel calling convention, in order.
+
+        Spelled as `decode_data_references` names a `DataReference.dest_reg`,
+        so a consumer can ask which address was materialised into "the second
+        argument" (``seq_open(file, &modules_op)``) without knowing the ABI.
+        The default, empty, declines every such route: an architecture whose
+        decoder does not name registers has no argument to point at.
+        """
+        return ()
+
     def decode_data_references(self, code: bytes, va: int) -> DecodedFunction:
         """Data addresses the function body ``code`` (linked/loaded at ``va``) refers to.
 
@@ -1116,6 +1185,32 @@ class ArchDefinition(ABC):
         """
         del code, va
         return no_decoder(self.name)
+
+    def entry_preamble_end(self, code: bytes) -> int:
+        """Byte offset just past the entry preamble (incl. the ftrace slot) of *code*.
+
+        What precedes a function's own first instruction -- branch-target and
+        pointer-authentication hints, the patched ftrace call or its nop, a
+        shadow-call-stack push -- so a direct call inside it names the tracer,
+        not a callee. The default, 0, claims no preamble: an architecture
+        without a decoder has no encoding to recognise.
+        """
+        del code
+        return 0
+
+    def constant_return(self, code: bytes) -> int | None:
+        """The constant the function body *code* returns, if it is a constant-return stub.
+
+        A stub is the entry preamble, a single move of an immediate into the
+        return register and a return -- ``sys_ni_syscall`` returning
+        ``-ENOSYS`` is the one that matters. The value is signed. Pure and
+        dump-independent; it never follows a call (a caller that wants one
+        level of wrapper looks through it with the decoder's call targets).
+        The default, None, declines: an architecture without a decoder cannot
+        recognise the stub.
+        """
+        del code
+        return None
 
     def btf_magic_bytes(self) -> bytes:
         """BTF magic (0xEB9F) in this architecture's byte order."""

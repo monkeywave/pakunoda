@@ -25,6 +25,13 @@ if TYPE_CHECKING:
 #: mappings are large *pages*, resolved by stopping the walk early rather than
 #: by a different granule.
 _X86_64_PAGE_SIZE = 4096
+#: NX, the execute-disable bit of every x86_64 paging-structure entry.
+_X86_64_NX_BIT = 1 << 63
+#: Upper bound on ``_etext - _stext`` the PTE text extent will accept. Measured
+#: x86_64 text is 16-32 MiB (6.1 nokallsyms: ``0x1003142``); twice the largest
+#: still leaves a wrong extent -- one that ran on into executable modules or a
+#: mis-walked region -- visibly out of range.
+_X86_64_MAX_KERNEL_TEXT_SPAN = 64 << 20
 #: LA57 restated as what it actually is -- a wider virtual address.
 _X86_64_LEVELS_BY_VA_BITS = {48: 4, 57: 5}
 _X86_64_DEFAULT_VA_BITS = 48
@@ -86,6 +93,19 @@ class X86_64Arch(ArchDefinition):
     def decode_data_references(self, code: bytes, va: int) -> DecodedFunction:
         """Data references of a function body, via the pure `decode_x86_64` decoder."""
         return decode_x86_64.decode_data_references(code, va)
+
+    def entry_preamble_end(self, code: bytes) -> int:
+        """The entry preamble's end, via the pure `decode_x86_64` decoder."""
+        return decode_x86_64.entry_preamble_end(code)
+
+    def constant_return(self, code: bytes) -> int | None:
+        """The stub's returned constant, via the pure `decode_x86_64` decoder."""
+        return decode_x86_64.constant_return(code)
+
+    @property
+    def arg_registers(self) -> tuple[str, ...]:
+        """The System V AMD64 order the kernel follows, ``rdi`` first."""
+        return ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 
     @property
     def pointer_size(self) -> int:
@@ -251,6 +271,11 @@ class X86_64Arch(ArchDefinition):
         return 64
 
     @property
+    def max_kernel_text_span(self) -> int | None:
+        """64 MiB: twice the largest measured x86_64 ``.text``."""
+        return _X86_64_MAX_KERNEL_TEXT_SPAN
+
+    @property
     def boots_from_device_tree(self) -> bool:
         """ACPI, not FDT: x86_64 firmware leaves no device tree in memory."""
         return False
@@ -363,4 +388,9 @@ class X86_64Arch(ArchDefinition):
             pa_mask=0x000F_FFFF_FFFF_F000,
             leaf_flag_mask=0x80,
             leaf_when_set=True,
+            # NX (bit 63) means the same thing at every level, leaf or table,
+            # and is honoured hierarchically: set on any entry, it forbids
+            # execution of everything beneath it.
+            nx_leaf_mask=_X86_64_NX_BIT,
+            nx_table_mask=_X86_64_NX_BIT,
         )

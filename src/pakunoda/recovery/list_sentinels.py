@@ -402,3 +402,33 @@ def _ring_nodes_tolerant(
             return tuple(nodes), tuple(strays)
         node = nxt
     return None
+
+
+def walk_ring_tolerant(
+    start: int,
+    prev_off: int,
+    read_ptr_va: Callable[[int], int | None],
+    *,
+    max_nodes: int,
+) -> tuple[int, ...] | None:
+    """The ring's nodes from *start* (included), read by runtime VA, smear-tolerant.
+
+    `_ring_nodes_tolerant` judged by `_smear_verdict`, exactly as
+    `recover_super_blocks` judges its ring, for callers whose reader already
+    takes VAs (`read_ptr_va` is used for both halves of `read_ptr_at_va`, with
+    the identity as translation). None when the ``next`` chain does not close
+    or the back-pointer mismatches are more, or stranger, than a live capture
+    caught mid-update explains.
+    """
+    walk = _ring_nodes_tolerant(start, prev_off, read_ptr_va, _same_va, max_nodes=max_nodes)
+    if walk is None:
+        return None
+    nodes, strays = walk
+    if _smear_verdict(nodes, strays, prev_off, read_ptr_va, _same_va) is not None:
+        return None
+    return nodes
+
+
+def _same_va(va: int) -> int:
+    """The identity translation, for a reader that already takes runtime VAs."""
+    return va

@@ -32,6 +32,8 @@ if TYPE_CHECKING:
 
     #: name -> (code bytes, runtime VA) of a kallsyms text symbol, or None.
     ReadFunction = Callable[[str], tuple[bytes, int] | None]
+    #: runtime VA -> (code bytes, VA) of the function body there, or None.
+    ReadFunctionAt = Callable[[int], tuple[bytes, int] | None]
     #: (code, va) -> decoded data references; `ArchDefinition.decode_data_references`.
     Decode = Callable[[bytes, int], DecodedFunction]
     Selector = Callable[[DecodedFunction], tuple[int, ...]]
@@ -84,6 +86,17 @@ SEQ_OPS_FUNCTIONS: dict[str, tuple[str, ...]] = {
 #: 6.1 and is skipped where it was inlined. ``m_start``/``m_next`` are left out
 #: on purpose: that name belongs to several unrelated seq_file iterators.
 #: ``__module_address`` is too: it searches ``mod_tree`` since 4.2.
+#:
+#: The by-name exclusion is about the *name*, not the bodies. Reached by
+#: address -- ``proc_root`` -> "modules" -> ``proc_open`` -> the
+#: ``seq_operations`` it hands to ``seq_open`` -> ``.start``/``.next``
+#: (`recovery.proc_modules`) -- there is no name to confuse, and the bodies
+#: are exactly kernel/module's iterators. They arrive as `LabelledBody`
+#: extras, and what they nominate is still only nominated: ``m_start`` also
+#: takes ``&module_mutex`` (``modules + 0x20`` on 6.1), which
+#: `_confirms_modules_head` rejects because a mutex is no list_head of
+#: modules -- as it rejects arm64's ``module_notify_list`` (a notifier head,
+#: an address-of neighbour in the same code) and any other non-ring target.
 MODULES_FUNCTIONS: tuple[str, ...] = (
     "print_modules",
     "find_module_all",
@@ -100,9 +113,53 @@ MODULES_FUNCTIONS: tuple[str, ...] = (
 #: other empty list, so code is the only evidence, and one body is not enough.
 MODULES_EMPTY_MIN_NOMINATIONS: int = 2
 
+#: Chain labels of `LabelledBody` extras: the /proc/modules seq_ops bodies
+#: (`recovery.proc_modules`) and ``__symbol_get`` -> ``find_symbol``.
+PROC_MODULES_CHAIN: str = "proc_modules"
+SYMBOL_GET_CHAIN: str = "symbol_get"
+
+#: An *empty* head nominated only by address-reached bodies needs one body
+#: from every one of these chains. Two independent code paths that both name
+#: the same self-pointing list_head stand in for the two named functions
+#: `MODULES_EMPTY_MIN_NOMINATIONS` asks for; one chain alone never does.
+#: `recovery.proc_modules` builds the first, `recover_symbol_get_bodies` the
+#: second.
+REQUIRED_EMPTY_HEAD_CHAINS: tuple[str, ...] = (PROC_MODULES_CHAIN, SYMBOL_GET_CHAIN)
+
+#: Appended to the xref note when an empty head was nominated by extra bodies
+#: but not by every chain `REQUIRED_EMPTY_HEAD_CHAINS` names.
+MODULES_CHAINS_MISSING_NOTE: str = (
+    "the empty list_head at {va:#x} is nominated by chain(s) {present} only; an "
+    "empty head reached by address needs a body from every chain ({required}), "
+    "and {missing} is missing"
+)
+
+#: Exported (``__ksymtab``) functions that call ``find_symbol``, which walks
+#: ``list_for_each_entry_rcu(mod, &modules, list)``. Being exports, they read
+#: by name even under CONFIG_KALLSYMS=n; ``find_symbol`` itself is static to
+#: kernel/module, so it is reached as one of their direct callees.
+EXPORTED_MODULES_ENTRYPOINTS: tuple[str, ...] = ("__symbol_get", "__symbol_put")
+
+#: At most this many distinct callees of one entry point are followed; the
+#: rest are dropped with a note. ``__symbol_get`` calls about half a dozen.
+MAX_CALLEES_PER_ENTRYPOINT: int = 16
+
 _ADDRESS_KINDS: frozenset[DataRefKind] = frozenset(
     {DataRefKind.ADDRESS_OF, DataRefKind.IMMEDIATE_ADDRESS},
 )
+
+
+@dataclass(frozen=True)
+class LabelledBody:
+    """A function body reached by address, not by name, and the chain that reached it.
+
+    ``va`` is the body's runtime VA (the dedupe key: two chains reaching one
+    function contribute one body), ``decoded`` its complete or incomplete decode.
+    """
+
+    chain: str
+    va: int
+    decoded: DecodedFunction
 
 
 @dataclass(frozen=True)
@@ -144,10 +201,27 @@ def decode_whole(
     code = read_function(function)
     if code is None:
         return "not present"
+    return decode_whole_code(code, decode)
+
+
+def decode_whole_code(code: tuple[bytes, int], decode: Decode) -> DecodedFunction | str:
+    """*code*'s decoded body, or ``"incomplete decode (<stop reason>)"``.
+
+    The by-code core of `decode_whole`, for a body read by address rather
+    than by name.
+    """
     decoded = decode(*code)
     if not decoded.complete:
         return f"incomplete decode ({decoded.stop_reason})"
     return decoded
+
+
+def decode_whole_at(va: int, read_at: ReadFunctionAt, decode: Decode) -> DecodedFunction | str:
+    """The decoded body at runtime VA *va*, or ``"unreadable"`` / `decode_whole_code`'s reason."""
+    code = read_at(va)
+    if code is None:
+        return "unreadable"
+    return decode_whole_code(code, decode)
 
 
 def _nominate_from(
@@ -175,6 +249,13 @@ def loads_of_width(width: int) -> Selector:
 def address_targets(decoded: DecodedFunction) -> tuple[int, ...]:
     """Selector: distinct targets of every address-materialising reference."""
     return _distinct(r.target for r in decoded.refs if r.kind in _ADDRESS_KINDS)
+
+
+def address_targets_into(decoded: DecodedFunction, register: str) -> tuple[int, ...]:
+    """Distinct addresses *decoded* materialises into *register*, loads excluded."""
+    return _distinct(
+        r.target for r in decoded.refs if r.dest_reg == register and r.kind in _ADDRESS_KINDS
+    )
 
 
 def _distinct(targets: Iterable[int]) -> tuple[int, ...]:
@@ -384,37 +465,202 @@ class ModulesHeadChecks:
     prev_offset: int
 
 
+def named_modules_functions_absent(read_function: ReadFunction) -> bool:
+    """True when no `MODULES_FUNCTIONS` name reads at all -- the extra-body gate.
+
+    Bodies reached by address are consulted only then (CONFIG_KALLSYMS=n,
+    where only ``__ksymtab`` names survive), so a table that names even one
+    of them keeps exactly the evidence it had before.
+    """
+    return all(read_function(name) is None for name in MODULES_FUNCTIONS)
+
+
+def nominate_modules_from_bodies(
+    bodies: Iterable[LabelledBody], pointer_size: int,
+) -> dict[int, frozenset[str]]:
+    """``{candidate VA: chains whose bodies nominate it}`` over complete *bodies*.
+
+    The same selector as `nominate_modules`; one body per VA (the first seen),
+    and an incomplete decode nominates nothing, as for a named function.
+    """
+    selector = _address_or_pointer_load(pointer_size)
+    chains: dict[int, set[str]] = {}
+    for body in _distinct_bodies(bodies):
+        if not body.decoded.complete:
+            continue
+        for target in selector(body.decoded):
+            chains.setdefault(target, set()).add(body.chain)
+    return {target: frozenset(found) for target, found in chains.items()}
+
+
+def _distinct_bodies(bodies: Iterable[LabelledBody]) -> tuple[LabelledBody, ...]:
+    """*bodies* with one entry per VA, the first one seen."""
+    by_va: dict[int, LabelledBody] = {}
+    for body in bodies:
+        by_va.setdefault(body.va, body)
+    return tuple(by_va.values())
+
+
+def missing_chains(chains: Collection[str]) -> tuple[str, ...]:
+    """The `REQUIRED_EMPTY_HEAD_CHAINS` not in *chains*, in their stated order."""
+    return tuple(chain for chain in REQUIRED_EMPTY_HEAD_CHAINS if chain not in chains)
+
+
+def direct_callees(decoded: DecodedFunction) -> tuple[int, ...]:
+    """Distinct direct call destinations of *decoded*, then its tail target.
+
+    Valid on an incomplete decode too: every target comes from an
+    instruction that was decoded, so a prefix names real callees.
+    """
+    tail = () if decoded.tail_target is None else (decoded.tail_target,)
+    return _distinct((*decoded.call_targets, *tail))
+
+
+def recover_symbol_get_bodies(
+    *, read_function: ReadFunction, read_at: ReadFunctionAt, decode: Decode,
+) -> tuple[tuple[LabelledBody, ...], str]:
+    """The complete callee bodies of `EXPORTED_MODULES_ENTRYPOINTS`, plus notes.
+
+    `callee_bodies` labelled `SYMBOL_GET_CHAIN`, so the ``find_symbol`` both
+    entry points call is one body. What the callees nominate besides
+    ``modules`` -- the ``__start___ksymtab`` bounds, a preempt counter -- is
+    left to `_confirms_modules_head`, which no non-list target passes.
+    """
+    return callee_bodies(
+        EXPORTED_MODULES_ENTRYPOINTS, chain=SYMBOL_GET_CHAIN,
+        read_function=read_function, read_at=read_at, decode=decode,
+    )
+
+
+def callee_bodies(
+    entries: Iterable[str],
+    *,
+    chain: str,
+    read_function: ReadFunction,
+    read_at: ReadFunctionAt,
+    decode: Decode,
+    cap: int = MAX_CALLEES_PER_ENTRYPOINT,
+) -> tuple[tuple[LabelledBody, ...], str]:
+    """The complete direct-callee bodies of the named *entries*, labelled *chain*, plus notes.
+
+    One level deep: each entry is read by name and decoded, and every direct
+    callee (`direct_callees`, at most *cap* per entry) is read by address and
+    kept only when it decodes whole. Bodies are deduplicated by VA, so a
+    callee several entries share is one body.
+    """
+    notes: list[str] = []
+    callees: dict[int, None] = {}
+    for entry in entries:
+        found, note = _entrypoint_callees(entry, read_function, decode, cap)
+        callees.update(dict.fromkeys(found))
+        if note:
+            notes.append(note)
+    bodies: list[LabelledBody] = []
+    for va in callees:
+        body = _whole_body_at(va, chain, read_at, decode)
+        if isinstance(body, str):
+            notes.append(body)
+        else:
+            bodies.append(body)
+    return tuple(bodies), "; ".join(notes)
+
+
+def _entrypoint_callees(
+    entry: str, read_function: ReadFunction, decode: Decode, cap: int,
+) -> tuple[tuple[int, ...], str]:
+    """At most *cap* callees of *entry*, and a note if any were lost."""
+    code = read_function(entry)
+    if code is None:
+        return (), f"{entry}: not present"
+    callees = direct_callees(decode(*code))
+    if not callees:
+        return (), f"{entry}: no direct call decoded"
+    if len(callees) > cap:
+        return callees[:cap], f"{entry}: {len(callees) - cap} callee(s) past the cap"
+    return callees, ""
+
+
+def _whole_body_at(
+    va: int, chain: str, read_at: ReadFunctionAt, decode: Decode,
+) -> LabelledBody | str:
+    """The *chain* body at *va*, or why it is not usable whole."""
+    decoded = decode_whole_at(va, read_at, decode)
+    if isinstance(decoded, str):
+        return f"callee {va:#x}: {decoded}"
+    return LabelledBody(chain, va, decoded)
+
+
 def recover_modules_by_xref(
     *, read_function: ReadFunction, decode: Decode, checks: ModulesHeadChecks,
+    extra_bodies: tuple[LabelledBody, ...] = (),
 ) -> tuple[int | None, str]:
     """The unique confirmed ``modules`` head the module code names, or a reason.
 
     A candidate is confirmed when it is an image-resident, pointer-aligned
     ``list_head`` that is either empty (``next == prev == self``) *and*
-    nominated by `MODULES_EMPTY_MIN_NOMINATIONS` functions, or heads a ring
+    nominated by `MODULES_EMPTY_MIN_NOMINATIONS` functions -- or, nominated by
+    *extra_bodies* reached by address, by a body from every chain in
+    `REQUIRED_EMPTY_HEAD_CHAINS` -- or heads a ring
     `ModulesHeadChecks.ring_accepts` accepts. The empty case is legal only
     here: no scan can tell one empty list from another.
     """
     counts, notes = nominate_modules(
         read_function=read_function, decode=decode, pointer_size=checks.pointer_size,
     )
-    if not counts:
+    chains = nominate_modules_from_bodies(extra_bodies, checks.pointer_size)
+    candidates = sorted(set(counts) | set(chains))
+    if not candidates:
         return None, "no candidate: " + "; ".join(notes)
-    confirmed = sorted(c for c, n in counts.items() if _confirms_modules_head(c, n, checks))
+    heads = {c: _read_head(c, checks) for c in candidates}
+    confirmed = [c for c in candidates if _confirms_modules_head(
+        c, heads[c], counts.get(c, 0), checks, chains.get(c, frozenset()))]
     if len(confirmed) == 1:
         return confirmed[0], ""
     if confirmed:
         return None, "ambiguous: " + ", ".join(hex(c) for c in confirmed)
-    return None, f"none of {len(counts)} nominated addresses is a confirmed modules head"
+    refusal = f"none of {len(candidates)} nominated addresses is a confirmed modules head"
+    return None, "; ".join((refusal, *_chain_shortfalls(chains, counts, heads)))
 
 
-def _confirms_modules_head(candidate: int, nominations: int, checks: ModulesHeadChecks) -> bool:
-    if candidate % checks.pointer_size or not checks.in_image(candidate):
+def _chain_shortfalls(
+    chains: Mapping[int, frozenset[str]],
+    counts: Mapping[int, int],
+    heads: Mapping[int, tuple[int, int] | None],
+) -> tuple[str, ...]:
+    """A `MODULES_CHAINS_MISSING_NOTE` per empty head the chain rule alone refused.
+
+    *heads* is each candidate's `_read_head`, read once by the caller.
+    """
+    return tuple(
+        MODULES_CHAINS_MISSING_NOTE.format(
+            va=va, present=", ".join(sorted(present)),
+            required=", ".join(REQUIRED_EMPTY_HEAD_CHAINS),
+            missing=", ".join(missing_chains(present)),
+        )
+        for va, present in sorted(chains.items())
+        if counts.get(va, 0) < MODULES_EMPTY_MIN_NOMINATIONS
+        and heads.get(va) == (va, va)
+    )
+
+
+def _confirms_modules_head(
+    candidate: int, head: tuple[int, int] | None, nominations: int,
+    checks: ModulesHeadChecks, chains: frozenset[str] = frozenset(),
+) -> bool:
+    """Whether *candidate*, whose list_head reads as *head*, is the ``modules`` head."""
+    if head is None:
         return False
+    if head == (candidate, candidate):
+        return nominations >= MODULES_EMPTY_MIN_NOMINATIONS or not missing_chains(chains)
+    return checks.ring_accepts(candidate)
+
+
+def _read_head(candidate: int, checks: ModulesHeadChecks) -> tuple[int, int] | None:
+    """``(next, prev)`` of an aligned, image-resident list_head, else None."""
+    if candidate % checks.pointer_size or not checks.in_image(candidate):
+        return None
     head_next = checks.read_ptr_at_va(candidate)
     head_prev = checks.read_ptr_at_va(candidate + checks.prev_offset)
     if head_next is None or head_prev is None:
-        return False
-    if head_next == head_prev == candidate:
-        return nominations >= MODULES_EMPTY_MIN_NOMINATIONS
-    return checks.ring_accepts(candidate)
+        return None
+    return head_next, head_prev

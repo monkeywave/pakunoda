@@ -60,6 +60,23 @@ class PagingFormat:
     encoding, not a page -- and honouring it is the difference between declining
     and returning an address computed from a descriptor the hardware would have
     faulted on. x86_64 has no such requirement and passes zero.
+
+    *nx_leaf_mask* and *nx_table_mask* are the bits that forbid the kernel from
+    executing a mapping: the first in a leaf (page or block) descriptor, the
+    second in a table descriptor on the way to it. Both are hierarchical -- a
+    set bit at *any* level makes everything beneath it non-executable -- which
+    is why they are separate fields: AArch64 spells the leaf bit ``PXN`` (53)
+    and the table bit ``PXNTable`` (59), while x86_64 uses ``NX`` (63) for
+    both. ``None`` means the format does not state where the bit lives, and
+    :meth:`PageTableWalker.walk_with_permissions` then refuses (ValueError)
+    rather than report every page executable. x86-32 without PAE has no NX bit
+    at all, so its format leaves both unset.
+
+    Both masks have *deny* polarity: a set bit forbids execution. A format
+    whose execute bit has *allow* polarity -- RISC-V's leaf ``X`` bit, set to
+    permit -- cannot be expressed through them and must leave both unset, so
+    it declines like the x86-32 one; naming its bit as a mask here would read
+    every leaf's permission backwards.
     """
 
     levels: int
@@ -70,6 +87,13 @@ class PagingFormat:
     leaf_flag_mask: int
     leaf_when_set: bool
     leaf_required_bits: int = 0
+    nx_leaf_mask: int | None = None
+    nx_table_mask: int | None = None
+
+    @property
+    def states_execute_permission(self) -> bool:
+        """Whether both no-execute bits are declared, so a walk can fold them."""
+        return self.nx_leaf_mask is not None and self.nx_table_mask is not None
 
     def __post_init__(self) -> None:
         """Reject constants the walker would silently misread.
@@ -210,6 +234,19 @@ class PagingFormat:
 
 
 @dataclass(frozen=True)
+class PermissionedMapping:
+    """Where one virtual address maps, and whether the kernel may execute it.
+
+    *leaf_size* is the size of the page or block that maps it, so a scan can
+    advance to the next leaf boundary instead of probing every 4 KiB.
+    """
+
+    phys: int
+    executable: bool
+    leaf_size: int
+
+
+@dataclass(frozen=True)
 class PageTableWalker:
     """Resolve virtual addresses through one page-table hierarchy.
 
@@ -244,6 +281,45 @@ class PageTableWalker:
                 return None
             if self.fmt.is_leaf(descriptor, level):
                 return self._leaf_address(descriptor, va, level)
+            table = descriptor & self.fmt.pa_mask
+        return None
+
+    def walk_with_permissions(self, va: int) -> PermissionedMapping | None:
+        """Resolve *va* and say whether the kernel may execute it.
+
+        The no-execute bits are folded over **every** descriptor on the path,
+        not read off the leaf alone: a table descriptor's ``PXNTable`` (AArch64)
+        or ``NX`` (x86_64) overrides whatever the entries beneath it say, so a
+        leaf-only reading would call a page executable that the hardware
+        refuses to fetch from. The leaf size reports how much address space the
+        leaf covers -- 4 KiB, or a 2 MiB / 1 GiB block or large page -- so a
+        caller stepping through a region can skip a whole block at once.
+
+        None means only that *va* does not resolve, exactly as :meth:`walk`
+        declines. A format that does not state its no-execute bits is a
+        different answer -- an unknown bit position is not evidence that every
+        page is executable -- so it raises ValueError instead; callers check
+        ``fmt.states_execute_permission`` first. The descent repeats
+        :meth:`walk`'s loop rather than sharing it so that the hot path there
+        stays allocation-free; the Hypothesis guard in the tests holds the two
+        to the same physical answer.
+        """
+        if not self.fmt.states_execute_permission:
+            raise ValueError("paging format does not state its no-execute bits")
+        nx_leaf, nx_table = self.fmt.nx_leaf_mask or 0, self.fmt.nx_table_mask or 0
+        table, table_bits = self.pgd_phys, 0
+        for level in range(self.fmt.levels):
+            descriptor = self._read_descriptor(table, va, level)
+            if descriptor is None or not descriptor & _VALID_BIT:
+                return None
+            if self.fmt.is_leaf(descriptor, level):
+                phys = self._leaf_address(descriptor, va, level)
+                if phys is None:
+                    return None
+                forbidden = bool(descriptor & nx_leaf or table_bits & nx_table)
+                leaf_size = 1 << self.fmt.level_shift(level)
+                return PermissionedMapping(phys, not forbidden, leaf_size)
+            table_bits |= descriptor
             table = descriptor & self.fmt.pa_mask
         return None
 

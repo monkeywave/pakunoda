@@ -538,6 +538,114 @@ ARRAY_SIGNATURE_SYMBOLS: frozenset[str] = frozenset(
 )
 
 
+
+def slot_set(spec: str) -> frozenset[int]:
+    """``"134,177-178"`` as ``{134, 177, 178}``: measured slot lists, written compactly."""
+    slots: set[int] = set()
+    for part in spec.split(","):
+        low, _, high = part.partition("-")
+        slots.update(range(int(low), int(high or low) + 1))
+    return frozenset(slots)
+
+
+@dataclass(frozen=True)
+class PinnedSlots:
+    """System-call slots no kernel at or above *since* assigns, as measured."""
+
+    since: tuple[int, int]
+    slots: frozenset[int]
+
+
+@dataclass(frozen=True)
+class NeverAssignedSignature:
+    """A system-call array recognised without a single handler name.
+
+    The counterpart of `ArraySignature` for a kernel that exports no
+    ``__x64_sys_*`` / ``__arm64_sys_*`` at all (``CONFIG_KALLSYMS=n``): what
+    survives is the ABI's *holes*. A number that was never assigned, or was
+    retired, holds the not-implemented stub in every kernel of the ABI, so a
+    table is identified by one value N standing in all of those slots, N
+    returning ``-ENOSYS``, and every other slot holding distinct text.
+
+    *generations* are cumulative: each adds the slots retired by its
+    ``since`` release, and the first one's ``since`` is the measured floor --
+    below it nothing was measured and the signature abstains. *native_only*
+    are slots that must **not** hold N, the x32-twin discriminator of
+    `X86_64_NATIVE_ONLY_SLOTS`; empty for an ABI without such a sibling.
+    *stub_return* is what N must return: ``-ENOSYS``, which the asm-generic
+    and x86 errno tables both number 38. It is row data, not an assumption of
+    the validator, so an ABI that numbers ``ENOSYS`` differently says so here.
+    """
+
+    symbol: str
+    generations: tuple[PinnedSlots, ...]
+    stub_return: int
+    native_only: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Reject a row with no floor, unordered generations, or a pinned native slot."""
+        if not self.generations:
+            raise ValueError(f"{self.symbol}: a never-assigned row needs a floor")
+        releases = [generation.since for generation in self.generations]
+        if releases != sorted(releases):
+            raise ValueError(f"{self.symbol}: generations must ascend by release")
+        if set(self.native_only) & self.pinned_at(releases[-1]):
+            raise ValueError(f"{self.symbol}: a native-only slot cannot be pinned")
+
+    @property
+    def floor(self) -> tuple[int, int]:
+        """The lowest release the pinned slots were measured on."""
+        return self.generations[0].since
+
+    def pinned_at(self, release: tuple[int, int]) -> frozenset[int]:
+        """The slots pinned to the stub on *release*; empty below the floor."""
+        pinned: frozenset[int] = frozenset()
+        for generation in self.generations:
+            if release >= generation.since:
+                pinned |= generation.slots
+        return pinned
+
+
+#: x86_64 ``sys_call_table``'s never-assigned slots, measured by
+#: ``experiments/derive_ni_slots.py`` on 5.4.0-216, 5.10.0-36, 6.1.128,
+#: 6.8.0-52 and 6.11.4: 103 slots on all five, 156 (``_sysctl``) from 5.10 and
+#: 212 (``lookup_dcookie``) from 6.8. Slot 335 is deliberately absent: it is
+#: the stub up to 6.10 and a real handler on 6.11. The x32 twin on 5.4 holds
+#: the stub in all 103 too, which `X86_64_NATIVE_ONLY_SLOTS` rejects;
+#: ``ia32_sys_call_table`` matches 7 of them.
+NI_SYS_CALL_TABLE_X86_64 = NeverAssignedSignature(
+    symbol="sys_call_table",
+    generations=(
+        PinnedSlots((5, 4), slot_set("134,174,177-178,180-185,205,211,214-215,236,336-423")),
+        PinnedSlots((5, 10), slot_set("156")),
+        PinnedSlots((6, 8), slot_set("212")),
+    ),
+    stub_return=-38,
+    native_only=X86_64_NATIVE_ONLY_SLOTS.indices,
+)
+
+#: aarch64 ``sys_call_table``'s never-assigned slots, measured on 5.15.0-131,
+#: 6.1.0-28, 6.8.5 and 6.8.0-106: 146 slots on all four, 18
+#: (``lookup_dcookie``) from 6.8. ``compat_sys_call_table`` holds the same
+#: stub but in only 5-6 of them.
+NI_SYS_CALL_TABLE_AARCH64 = NeverAssignedSignature(
+    symbol="sys_call_table",
+    generations=(
+        PinnedSlots((5, 15), slot_set("42,244-259,295-423")),
+        PinnedSlots((6, 8), slot_set("18")),
+    ),
+    stub_return=-38,
+)
+
+#: The name-free rows, competing exactly as `ARRAY_SIGNATURES` rows do: every
+#: row is scored and the group must agree on one base, so the wrong ABI's row
+#: starves on evidence rather than being deselected by architecture.
+NEVER_ASSIGNED_SIGNATURES: tuple[NeverAssignedSignature, ...] = (
+    NI_SYS_CALL_TABLE_X86_64,
+    NI_SYS_CALL_TABLE_AARCH64,
+)
+
+
 # ---------------------------------------------------------------------------
 # Recovery
 # ---------------------------------------------------------------------------

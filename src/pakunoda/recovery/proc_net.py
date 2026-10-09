@@ -121,6 +121,12 @@ class _ProcLayout:
     rb_right: int
 
 
+#: The public name for `_ProcLayout`, for modules outside this one that walk a
+#: proc directory through it (`proc_dir_layout`, `children_of_pde`). An alias,
+#: not a rename, so every existing reference to the private name keeps working.
+ProcDirLayout = _ProcLayout
+
+
 @dataclass(frozen=True)
 class _Reads:
     """The caller's injected memory accessors, bundled for internal helpers."""
@@ -215,6 +221,10 @@ SEQ_OPS_OUTSIDE_IMAGE_REFUSAL = (
     "(module-resident, e.g. ipv6 or af_packet built as a module)"
 )
 SEQ_OPS_CALLBACK_REFUSAL = "/proc/net/{name} seq_ops {va:#x}: .{member} {reason}"
+#: The same two refusals keyed by a full display path (``/proc/modules``),
+#: derived so the /proc/net wording cannot drift from them.
+_SEQ_OPS_OUTSIDE_IMAGE_AT = SEQ_OPS_OUTSIDE_IMAGE_REFUSAL.replace("/proc/net/{name}", "{path}")
+_SEQ_OPS_CALLBACK_AT = SEQ_OPS_CALLBACK_REFUSAL.replace("/proc/net/{name}", "{path}")
 
 
 # --- Shared walk -------------------------------------------------------------
@@ -357,6 +367,11 @@ def _subdir_is_rb_root(btf_table: BTFTypeTable) -> bool:
     return resolved.kind == BTFKind.STRUCT and resolved.name == "rb_root"
 
 
+def proc_dir_layout(btf_table: BTFTypeTable) -> _ProcLayout | str:
+    """The BTF offsets `children_of_pde` walks with, or the refusal naming what is missing."""
+    return _resolve_layout(btf_table)
+
+
 def _resolve_layout(btf_table: BTFTypeTable) -> _ProcLayout | str:
     """All offsets from BTF, or the refusal explaining which part is missing."""
     if _direct_member(btf_table, "proc_dir_entry", "subdir") is not None \
@@ -393,8 +408,22 @@ def _proc_net_children(
     proc_net = read_ptr(init_net_va + layout.proc_net)
     if not proc_net:
         return None
+    return children_of_pde(proc_net, layout, read_ptr, read_bytes)
+
+
+def children_of_pde(
+    pde_va: int,
+    layout: _ProcLayout,
+    read_ptr: Callable[[int], int | None],
+    read_bytes: Callable[[int, int], bytes | None],
+) -> dict[str, tuple[int, ...]] | None:
+    """Each readable child name of the directory *pde_va* -> its entry VAs; None on a bad walk.
+
+    Any `proc_dir_entry` directory, not only /proc/net: `proc_modules` walks
+    ``proc_root`` with it. *layout* is `proc_dir_layout`.
+    """
     nodes = walk_rbtree(
-        read_ptr(proc_net + layout.subdir + layout.rb_root_node),
+        read_ptr(pde_va + layout.subdir + layout.rb_root_node),
         read_ptr_at=read_ptr, left_off=layout.rb_left, right_off=layout.rb_right,
         max_nodes=_MAX_PROC_NET_CHILDREN,
     )
@@ -593,13 +622,41 @@ def _validate_seq_ops(
     proc_name: str, ops: int, layout: _SeqOpsLayout, check: _TextCheck,
 ) -> str:
     """Empty when *ops* is an in-image seq_operations of text callbacks, else why not."""
+    return _validate_callbacks(f"/proc/net/{proc_name}", ops, layout.callbacks, check)
+
+
+def seq_operations_refusal(
+    path: str,
+    ops: int,
+    callbacks: tuple[tuple[str, int], ...],
+    *,
+    read_ptr: Callable[[int], int | None],
+    in_image: Callable[[int], bool],
+    is_kernel_text: Callable[[int], bool],
+) -> str:
+    """Empty when *ops* is an in-image seq_operations of text callbacks, else why not.
+
+    The `resolve_seq_ops` check for a seq_operations reached some other way
+    than through `proc_dir_entry.seq_ops`. *path* is the full /proc path the
+    reason names (``"/proc/modules"``), and *callbacks* is
+    `seq_operations_offsets`. No symbol-start test: the caller
+    has no table that would name the callbacks.
+    """
+    check = _TextCheck(read_ptr, in_image, is_kernel_text, None)
+    return _validate_callbacks(path, ops, callbacks, check)
+
+
+def _validate_callbacks(
+    path: str, ops: int, callbacks: tuple[tuple[str, int], ...], check: _TextCheck,
+) -> str:
+    """`_validate_seq_ops` over explicit *callbacks* offsets; *path* is the full /proc path."""
     if not check.in_image(ops):
-        return SEQ_OPS_OUTSIDE_IMAGE_REFUSAL.format(name=proc_name, va=ops)
-    for member, offset in layout.callbacks:
+        return _SEQ_OPS_OUTSIDE_IMAGE_AT.format(path=path, va=ops)
+    for member, offset in callbacks:
         reason = _callback_refusal(check.ptr(ops + offset), check)
         if reason:
-            return SEQ_OPS_CALLBACK_REFUSAL.format(
-                name=proc_name, va=ops, member=member, reason=reason,
+            return _SEQ_OPS_CALLBACK_AT.format(
+                path=path, va=ops, member=member, reason=reason,
             )
     return ""
 

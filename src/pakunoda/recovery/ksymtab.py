@@ -119,6 +119,7 @@ from __future__ import annotations
 
 import logging
 import re
+from array import array
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
@@ -166,10 +167,28 @@ _STRINGS_ANCHORS = (
     b"\x00module_layout\x00",
 )
 
+#: The literal every ``linux_banner`` opens with; `_best_image_local_table`
+#: seeds its banner-local tiers with the copies inside the running image.
+_BANNER_PREFIX = b"Linux version "
+
 #: The bytes a ``__ksymtab_strings`` token is built from: C identifier
-#: characters plus the dot that appears in names like ``.text``. NUL separates
-#: tokens; two in a row ends the blob.
-_TOKEN_BYTE = rb"[A-Za-z0-9_.]"
+#: characters, the dot that appears in names like ``.text``, and the colon of a
+#: ``module:<name>`` symbol namespace. NUL separates tokens; two in a row ends
+#: the blob.
+#:
+#: The colon is there because the blob holds namespaces as well as names: from
+#: 5.4 (``EXPORT_SYMBOL_NS``) each entry's third PREL32 field points at its
+#: namespace string, emitted into this same section beside the name. Most
+#: namespaces are identifiers (``CXL``, ``DMA_BUF``), but a module-scoped one is
+#: spelled ``module:kvm``, and without the colon the regex cut the blob there.
+#: Measured on ubuntu-24.04 6.8.0-106, x86_64 and arm64 alike: the blob ended at
+#: the first ``module:kvm`` and the carve named 54 exports instead of 14,996
+#: and 14,338. Measured on the nine ``prel32_v3`` images of the corpus, every
+#: export name stays inside the set above and the colon is the only byte any
+#: namespace string adds to it. A namespace token is never
+#: adopted as a *name*: only the second field is decoded as one, and
+#: `_is_token` refuses the colon on every name read back.
+_TOKEN_BYTE = rb"[A-Za-z0-9_.:]"
 
 #: One maximal dense run of ``token\x00`` pairs -- a ``__ksymtab_strings`` blob.
 _BLOB_RE = re.compile(rb"(?:" + _TOKEN_BYTE + rb"+\x00)+")
@@ -433,6 +452,18 @@ class KsymtabFacts:
     # as though the bare form were merely a style choice. It is not.
     percpu_symbols: Mapping[str, int] = field(default_factory=lambda: _NO_PERCPU)
 
+    @property
+    def runtime_table_va(self) -> int | None:
+        """``table_start`` as a **runtime**-frame VA, or None when it is not known.
+
+        Only when the carve *named* exports: an empty ``symbols`` beside a set
+        ``va_pa_delta`` is a refused delta echoed back, not an endorsed one, so
+        the table's VA is withheld exactly as its names were.
+        """
+        if not self.symbols or self.va_pa_delta is None:
+            return None
+        return self.table_start + self.va_pa_delta
+
 
 #: Recorded when no ``__ksymtab_strings`` blob was found to anchor the carve.
 KSYMTAB_NO_STRINGS_WARNING = (
@@ -556,6 +587,7 @@ def carve_ksymtab(
     va_pa_delta: int | None = None,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    kaslr_shift: int | None = None,
     banner_phys_hints: Sequence[int] = (),
     percpu_span: int | None = None,
     percpu_vars: Mapping[str, int] | None = None,
@@ -608,6 +640,17 @@ def carve_ksymtab(
     measured `MODULES_END`. It bites on a dump that publishes neither, an
     Android GKI build being the case that actually exists.
 
+    *kaslr_shift* is the measured image slide (vmcoreinfo ``KERNELOFFSET`` or
+    the kallsyms-derived shift), the third half of that key. A value gate tests
+    *runtime* addresses -- ``phys + delta`` or a raw ``abs64`` pointer -- and on
+    arm64 KASLR moves the image up to 96 TiB above the 128 MiB link-frame
+    window: sonic-master 6.1 runs at a slide of 0x20aa5ae00000, where every
+    genuine export failed the gate and the carve declined. The window is read
+    through `ArchDefinition.runtime_kernel_image_va_range`, which moves it only
+    by a slide the architecture's `max_kaslr_offset` admits; None, or an
+    architecture whose window already spans its KASLR range (x86_64), leaves
+    the link-frame window every caller had before this parameter existed.
+
     *banner_phys_hints* are physical addresses of ``linux_banner`` copies the
     caller has already located, and they make the carve cheaper without making
     it weaker. ``__ksymtab_strings`` shares ``.rodata`` with the banner, so the
@@ -645,7 +688,10 @@ def carve_ksymtab(
 
     located = _best_blob_with_a_table(
         dump, arch, candidates, va_pa_delta,
-        va_bits=va_bits, version_hint=version_hint,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+    ) or _best_image_local_table(
+        dump, arch, candidates, va_pa_delta,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
     )
     if located is None:
         return None, KSYMTAB_NO_TABLE_WARNING.format(_MIN_RUN)
@@ -667,7 +713,7 @@ def carve_ksymtab(
         )
     match, symbols, percpu_symbols = _extend_by_name_order(
         dump, arch, blob, match, symbols,
-        va_bits=va_bits, version_hint=version_hint,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
         percpu=_percpu_decode(match.layout, percpu_span, percpu_vars),
     )
     logger.debug(
@@ -687,6 +733,7 @@ def _best_blob_with_a_table(
     *,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    kaslr_shift: int | None = None,
 ) -> tuple[_StringsBlob, _TableMatch] | None:
     """The candidate with the longest export table before it, or None.
 
@@ -714,7 +761,7 @@ def _best_blob_with_a_table(
     for rank, blob in enumerate(candidates[:_MAX_TABLE_CANDIDATES]):
         match = _locate_table(
             dump, arch, blob, containing_segment(dump, blob.start), va_pa_delta,
-            va_bits=va_bits, version_hint=version_hint,
+            va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
         )
         logger.debug(
             "__ksymtab_strings candidate %d of %d: %d tokens at phys %#x -> %s",
@@ -726,6 +773,89 @@ def _best_blob_with_a_table(
         if match is not None and (best is None or match.entry_count > best[1].entry_count):
             best = (blob, match)
     return best
+
+
+def _best_image_local_table(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    tried: Sequence[_StringsBlob],
+    va_pa_delta: int | None,
+    *,
+    va_bits: int | None = None,
+    version_hint: str | None = None,
+    kaslr_shift: int | None = None,
+) -> tuple[_StringsBlob, _TableMatch] | None:
+    """Retry the table walk inside the image the supplied delta places, or None.
+
+    A second chance, taken only after the ranked candidates all came back
+    without a table, so a carve that already finds one is untouched by it. It
+    exists because a dump can hold more than one copy of the kernel image and
+    the banner the caller verified need not sit in the copy that is running.
+    Measured on two arm64 captures under ``kallsyms_regime="none"``: fedora-40
+    6.8.5 holds three byte-identical images and debian-12 6.1 at least two;
+    on both the banner hint sat in a stale copy (phys ``0xb0c32e10`` and
+    ``0x130a899b8``) while the vmcoreinfo-derived delta placed the running
+    image at ``0x232600000`` and ``0x1d3c00000``. The banner-local tier then
+    ends the search on the stale copy's blob, whose genuine-looking table fails
+    every value gate because the delta is right about a different copy.
+
+    The delta is the evidence here, not a guess: ``kernel_image_va_range``
+    minus it is exactly the physical span the running image can occupy, and
+    ``.rodata`` -- hence ``__ksymtab_strings`` -- is inside it. Inside that
+    span the same banner-local tiers run first, seeded by the banners the span
+    itself holds, because the whole span also holds ``.BTF``'s string section
+    and walking that costs more than the rest of the carve (measured on
+    fedora-40, both on a loaded host: the whole span walked four candidates
+    and the carve took 99.6 s; banner-seeded it walked one and took 62.4 s,
+    for the same 13,819 names). Blobs
+    already tried are skipped, since walking one twice can only repeat its
+    answer. No delta, or an architecture that cannot place its image, leaves
+    nothing to retry against.
+    """
+    regions = _image_local_regions(
+        dump, arch, va_pa_delta, va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift
+    )
+    if not regions:
+        return None
+    banners = dump.scan_patterns((_BANNER_PREFIX,), regions)
+    ranked = _banner_local_blobs(dump, banners) or _ranked_blobs(dump, regions)
+    tried_starts = {blob.start for blob in tried}
+    fresh = [b for b in ranked if b.start not in tried_starts]
+    logger.debug(
+        "__ksymtab: retrying %d untried blobs inside the delta-implied image",
+        len(fresh),
+    )
+    return _best_blob_with_a_table(
+        dump, arch, fresh, va_pa_delta,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+    )
+
+
+def _image_local_regions(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    va_pa_delta: int | None,
+    *,
+    va_bits: int | None = None,
+    version_hint: str | None = None,
+    kaslr_shift: int | None = None,
+) -> tuple[ScanRegion, ...]:
+    """The physical span ``kernel_image_va_range - va_pa_delta``, as scan regions."""
+    if va_pa_delta is None:
+        return ()
+    window = arch.runtime_kernel_image_va_range(
+        kaslr_shift, va_bits=va_bits, kernel_version=version_hint
+    )
+    if window is None:
+        return ()
+    phys_lo, phys_hi = window[0] - va_pa_delta, window[1] - va_pa_delta
+    if phys_lo < 0 or phys_hi < phys_lo:
+        return ()
+    half = (phys_hi - phys_lo + 1) // 2
+    return hint_local_regions(
+        dump, (phys_lo + half,), half,
+        alignment=1, description="ksymtab_strings (image-local)",
+    )
 
 
 def _decline_naming(
@@ -1067,6 +1197,7 @@ def _locate_table(
     *,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    kaslr_shift: int | None = None,
 ) -> _TableMatch | None:
     """Find the ``__ksymtab`` array before *blob*, best layout by longest run.
 
@@ -1085,7 +1216,7 @@ def _locate_table(
     best: _TableMatch | None = None
     for match in _candidate_tables(
         arch, buf, search_start, blob, segment, va_pa_delta,
-        va_bits=va_bits, version_hint=version_hint,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
     ):
         if best is None or match.entry_count > best.entry_count:
             best = match
@@ -1124,6 +1255,7 @@ def _candidate_tables(
     *,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    kaslr_shift: int | None = None,
 ) -> list[_TableMatch]:
     """Best ``_TableMatch`` for each of the three layouts, where one validated."""
     i32 = Struct(arch.struct_format("i"))
@@ -1131,15 +1263,15 @@ def _candidate_tables(
     candidates = (
         _best_prel32(
             LAYOUT_PREL32_V3, 12, arch, i32, buf, base, blob, segment, va_pa_delta,
-            va_bits=va_bits, version_hint=version_hint,
+            va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
         ),
         _best_prel32(
             LAYOUT_PREL32_V2, 8, arch, i32, buf, base, blob, segment, va_pa_delta,
-            va_bits=va_bits, version_hint=version_hint,
+            va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
         ),
         _best_abs64(
             arch, ptr, buf, base, blob, segment, va_pa_delta,
-            va_bits=va_bits, version_hint=version_hint,
+            va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
         ),
     )
     return [match for match in candidates if match is not None]
@@ -1158,11 +1290,12 @@ def _best_prel32(
     *,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    kaslr_shift: int | None = None,
 ) -> _TableMatch | None:
     """Longest validated run for a PREL32 layout, swept over aligned starts."""
     decode = _prel32_decoder(i32, buf, base, delta)
     value_ok = _value_gate(
-        segment, arch, blob, va_bits=va_bits, version_hint=version_hint
+        segment, arch, blob, va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift
     )
     merged = _kernels_merge_name_tails(layout)
     return _sweep(
@@ -1185,13 +1318,14 @@ def _best_abs64(
     *,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    kaslr_shift: int | None = None,
 ) -> _TableMatch | None:
     """Longest validated ``abs64`` run, using a passed or self-derived delta."""
     entry_size = arch.pointer_size * 2
     if delta is not None:
         decode = _abs64_decoder(ptr, buf, base, delta)
         value_ok = _value_gate(
-            segment, arch, blob, va_bits=va_bits, version_hint=version_hint
+            segment, arch, blob, va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift
         )
         return _sweep(
             buf, base, entry_size, arch.pointer_size, LAYOUT_ABS64,
@@ -1199,7 +1333,7 @@ def _best_abs64(
         )
     return _abs64_self_derive(
         arch, ptr, buf, base, blob, segment, entry_size,
-        va_bits=va_bits, version_hint=version_hint,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
     )
 
 
@@ -1233,15 +1367,66 @@ def _sweep(
     derives its own delta nor merges its names.
     """
     best: _TableMatch | None = None
-    for offset in range(0, len(buf) - entry_size + 1, step):
+    runs = _run_lengths(len(buf), base, entry_size, step, decode, value_ok, name_ok)
+    for index, offset in enumerate(range(0, len(buf) - entry_size + 1, step)):
         start_p = base + offset
-        count = _count_run(start_p, entry_size, decode, value_ok, name_ok)
+        count = runs[index]
         if count < _MIN_RUN or (best is not None and count <= best.entry_count):
             continue
         if run_ok is not None and not run_ok(start_p, count):
             continue
         best = _TableMatch(start_p, layout, entry_size, count, delta)
     return best
+
+
+def _run_lengths(
+    buf_len: int,
+    base: int,
+    entry_size: int,
+    step: int,
+    decode: _Decoder,
+    value_ok: _ValueGate,
+    name_ok: _NameGate,
+) -> array[int]:
+    """`_count_run` from every *step*-aligned offset of the buffer, in one pass.
+
+    Index ``i`` holds the run length from ``base + i * step``. Counting each
+    start independently re-walks the rest of a run from every offset inside
+    it, which is quadratic in the table's length: measured on ubuntu-24.04
+    arm64, once the colon let the carve see the whole 14,338-entry table, the
+    three sweeps spent 111 M entry decodes over 10.5 M starts and the carve
+    went from 4.6 s to 68 s; one pass brings it back to 5.3 s with identical
+    output. A run from ``p`` is the entry at ``p`` plus the run from
+    ``p + entry_size``, so walking the offsets backwards validates each entry
+    exactly once and gives every start the same count `_count_run` would. The
+    array is padded by one stride, so the entry past the last offset reads as
+    the zero-length run it is. The grid covers every offset a decode can
+    reach, not just every sweep start, because a run started early may step
+    into the buffer's tail where a shorter read than one whole entry decodes.
+    """
+    if entry_size % step:
+        return array("I", (
+            _count_run(base + offset, entry_size, decode, value_ok, name_ok)
+            for offset in range(0, buf_len, step)
+        ))
+    stride = entry_size // step
+    n_offsets = -(-buf_len // step)
+    runs = array("I", [0]) * (n_offsets + stride)
+    for index in range(n_offsets - 1, -1, -1):
+        if _entry_validates(base + index * step, decode, value_ok, name_ok):
+            runs[index] = runs[index + stride] + 1
+    return runs
+
+
+def _entry_validates(
+    p: int, decode: _Decoder, value_ok: _ValueGate, name_ok: _NameGate
+) -> bool:
+    """Whether the entry at *p* decodes and passes both the name and value gate."""
+    decoded = decode(p)
+    if decoded is None:
+        return False
+    name_phys, value_phys, value_va = decoded
+    return name_ok(name_phys) and value_ok(value_phys, value_va)
 
 
 def _count_run(
@@ -1254,13 +1439,7 @@ def _count_run(
     """Count consecutive entries from *start_p* whose name and value validate."""
     count = 0
     p = start_p
-    while True:
-        decoded = decode(p)
-        if decoded is None:
-            break
-        name_phys, value_phys, value_va = decoded
-        if not name_ok(name_phys) or not value_ok(value_phys, value_va):
-            break
+    while _entry_validates(p, decode, value_ok, name_ok):
         count += 1
         p += entry_size
     return count
@@ -1477,6 +1656,7 @@ def _value_gate(
     *,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    kaslr_shift: int | None = None,
 ) -> _ValueGate:
     """Return the value-plausibility test, applying every constraint available.
 
@@ -1531,8 +1711,8 @@ def _value_gate(
     seg_start, seg_end = segment
     strings_start, strings_end = blob.start, blob.end
     mask_pointer = arch.mask_pointer
-    window = arch.kernel_image_va_range(
-        va_bits=va_bits, kernel_version=version_hint
+    window = arch.runtime_kernel_image_va_range(
+        kaslr_shift, va_bits=va_bits, kernel_version=version_hint
     )
     # An architecture that cannot place its image refuses every virtual value,
     # which is what `is_kernel_image_va` answers on the same None. An empty
@@ -1564,6 +1744,7 @@ def _abs64_self_derive(
     *,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    kaslr_shift: int | None = None,
 ) -> _TableMatch | None:
     """Find an ``abs64`` table and its delta together, with no delta supplied.
 
@@ -1595,10 +1776,11 @@ def _abs64_self_derive(
     a width mismatch exactly as it is of a release mismatch.
     """
     value_ok = _value_gate(
-        segment, arch, blob, va_bits=va_bits, version_hint=version_hint
+        segment, arch, blob, va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift
     )
     offsets = _abs64_candidate_offsets(
-        arch, ptr, buf, entry_size, va_bits=va_bits, version_hint=version_hint
+        arch, ptr, buf, entry_size,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
     )
     best: _TableMatch | None = None
     for delta in _sample_deltas(ptr, buf, base, blob, value_ok, entry_size, offsets):
@@ -1621,6 +1803,7 @@ def _abs64_candidate_offsets(
     *,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    kaslr_shift: int | None = None,
 ) -> list[int]:
     """Buffer offsets whose first ``abs64`` entry is shaped like a real one.
 
@@ -1651,8 +1834,8 @@ def _abs64_candidate_offsets(
     re-deriving a constant. The masking `is_kernel_image_va` would have applied
     is applied here instead, for the same reason and with the same care.
     """
-    window = arch.kernel_image_va_range(
-        va_bits=va_bits, kernel_version=version_hint
+    window = arch.runtime_kernel_image_va_range(
+        kaslr_shift, va_bits=va_bits, kernel_version=version_hint
     )
     if window is None:
         # The architecture cannot place its image at this width, so every value
@@ -2016,6 +2199,7 @@ def _extend_by_name_order(
     *,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    kaslr_shift: int | None = None,
     percpu: _PercpuDecode | None = None,
 ) -> tuple[_TableMatch, dict[str, int], dict[str, int]]:
     """Grow *match* outward over the entries the linker's own sort vouches for.
@@ -2085,7 +2269,7 @@ def _extend_by_name_order(
     base, buf = searched
     probe = _entry_prober(
         dump, arch, blob, segment, match, buf, base,
-        va_bits=va_bits, version_hint=version_hint, percpu=percpu,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift, percpu=percpu,
     )
     forward, backward = _walk_both_ways(
         match, names, resets, probe, (base, blob.start)
@@ -2153,6 +2337,7 @@ def _entry_prober(
     *,
     va_bits: int | None = None,
     version_hint: str | None = None,
+    kaslr_shift: int | None = None,
     percpu: _PercpuDecode | None = None,
 ) -> _Prober:
     """A one-entry test over the whole searched window, or None if unreadable.
@@ -2173,7 +2358,7 @@ def _entry_prober(
     decode = _decoder_over(arch, buf, base, match)
     name_ok = _name_gate(blob, match.layout)
     value_ok = _value_gate(
-        segment, arch, blob, va_bits=va_bits, version_hint=version_hint
+        segment, arch, blob, va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift
     )
 
     def probe(p: int) -> _ProbedEntry | None:

@@ -209,3 +209,20 @@ def read_c_string(
 ) -> str | None:
     """`leading_c_string` of at most *max_len* bytes read at *va* by *read_bytes*."""
     return leading_c_string(read_bytes(va, max_len), is_valid)
+
+
+def linear_window(
+    start: int, end: int, va_to_phys: Callable[[int], int | None],
+) -> tuple[int, int] | None:
+    """``(start, end)`` if both ends translate a fixed distance apart, else None.
+
+    The linearity proof the VA windows share: the first and last byte must
+    translate and lie exactly ``end - 1 - start`` bytes apart physically, so the
+    region is one contiguous piece of the image rather than pages a walk
+    stitched together. *end* is exclusive.
+    """
+    phys_start = va_to_phys(start)
+    phys_last = va_to_phys(end - 1)
+    if phys_start is None or phys_last is None:
+        return None
+    return (start, end) if phys_last - phys_start == end - 1 - start else None

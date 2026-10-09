@@ -21,6 +21,16 @@ Two independent routes, each of which only *nominates*:
   pointer-width load whose value passes ``is_table_pointer``.
 * **scan** -- `mount_hash_scan`: a value-driven cluster search over a window,
   named only through a bucket-content classifier.
+* **membership** -- only when the xref route had no function to decode at all
+  (every family function lacks a text symbol) and the scan did not find
+  exactly one cluster: the hashed mounts' own ``pprev`` chains name their
+  buckets, and the one variable whose table spans them -- and, when every
+  namespace's mounts were walked, holds nothing else -- is the table
+  (`mount_hash_scan.decide_membership`). Its candidates come from one
+  generator, `mount_hash_scan.find_loose_groups` (shift/mask pairs adjacent or
+  not, so the interleaved layout arm64 6.8 links too), run once over the union
+  of the init_task window and the window past the measured kernel text. This
+  is what a CONFIG_KALLSYMS=n image has, and nothing else ever reaches it.
 
 A family (table, shift, mask) is published only whole. When both routes ran
 and contradict each other, nothing is published.
@@ -33,14 +43,22 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.data_refs import DataReference, DataRefKind
+from pakunoda.recovery.fingerprints import TABLE_SEARCH_SPAN
 from pakunoda.recovery.mount_hash_scan import (
     BucketLayout,
     BucketReads,
     Cluster,
+    HashedNodes,
+    LooseGroup,
+    MembershipReads,
+    MembershipVerdict,
     TableKind,
     bucket_layout,
     classify_table,
+    decide_membership,
     find_clusters,
+    find_loose_groups,
+    hash_shift_floor,
     is_shift_mask,
 )
 
@@ -64,6 +82,14 @@ MP_HASH_FUNCTIONS: tuple[str, ...] = ("lookup_mountpoint", "get_mountpoint")
 
 #: Notes key for the scan route's cluster report.
 SCAN_NOTE = "mount_hash.scan"
+
+#: Per-name provenance of a table the scan route named (`_publish`).
+SCAN_LABEL = "scan: unique cluster, table named by bucket contents"
+
+#: Per-name provenance of a table the membership witness named.
+MEMBERSHIP_LABEL = (
+    "scan: membership witness, table named by the buckets its hashed nodes' chains hang off"
+)
 
 MOUNT_HASH_CONFLICT = (
     "withheld: the xref and scan routes disagree on the mount hash variables ({})"
@@ -108,11 +134,47 @@ class _Found:
 
 @dataclass(frozen=True)
 class _ScanResult:
-    """The unique cluster (or None) and the table names the classifier gave it."""
+    """The unique cluster (or None), the table names given to it, and how.
+
+    *label* is the per-name provenance `_publish` records for each named table.
+    """
 
     cluster: Cluster | None
     named: dict[str, int]
     note: str
+    label: str = SCAN_LABEL
+
+
+def _unmasked(value: int) -> int:
+    """`ArchDefinition.mask_pointer`'s default: the value unchanged."""
+    return value
+
+
+@dataclass(frozen=True)
+class MembershipInputs:
+    """What the membership witness reads, each evaluated only once it is gated in.
+
+    *hashed_nodes* enumerates the hashed mounts and mountpoints
+    (`mount_namespace.mount_hash_nodes`); *text_window* is the runtime window
+    just past the measured kernel text, the second place candidates are
+    sought. Both are thunks so a run the gate keeps out walks and measures
+    nothing, and each is called at most once. *mask_pointer* strips pointer
+    tags from the slots the reverse check reads in bulk; *page_size* sets the
+    shift floor (`mount_hash_scan.hash_shift_floor`), none when None.
+    """
+
+    hashed_nodes: Callable[[], HashedNodes | None]
+    text_window: Callable[[], tuple[int, int] | None]
+    mask_pointer: Callable[[int], int] = _unmasked
+    page_size: int | None = None
+
+
+#: The family functions whose absence lets the membership witness run.
+FAMILY_FUNCTIONS: tuple[str, ...] = M_HASH_FUNCTIONS + MP_HASH_FUNCTIONS
+
+_KIND_NAMES: dict[TableKind, str] = {
+    TableKind.MOUNT: MOUNT_HASHTABLE, TableKind.MOUNTPOINT: MOUNTPOINT_HASHTABLE,
+}
 
 
 def recover_mount_hashtables(
@@ -127,6 +189,7 @@ def recover_mount_hashtables(
     read_window_bytes: Callable[[int, int], bytes | None],
     pointer_size: int,
     byte_order: str,
+    membership: MembershipInputs | None = None,
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Return ``(name -> runtime VA, name -> provenance or refusal)``.
 
@@ -138,10 +201,16 @@ def recover_mount_hashtables(
     address prefix (LA57 moves the direct map). *byte_order* is a `struct`
     prefix (``"<"``/``">"``). The notes dict holds an entry for every one of
     the six names, plus `SCAN_NOTE` when the scan route reported a cluster.
+    *membership*, None by default, enables the membership witness behind its
+    gate (`membership_gated`).
     """
     reads = _Reads(read_ptr_at_va, read_u32_at_va, is_table_pointer, pointer_size)
     xref, notes = _xref_route(read_function, decode, reads)
-    scan = _scan_route(btf_table, scan_window, read_window_bytes, reads, byte_order)
+    clusters = _window_clusters(scan_window, read_window_bytes, reads, byte_order)
+    scan = None if clusters is None else _scan_result(clusters, btf_table, reads)
+    if membership is not None and membership_gated(xref, read_function, clusters):
+        scan = _membership_route(scan, membership,
+                                 _Windows(scan_window, read_window_bytes, byte_order), reads)
     if scan is not None:
         notes[SCAN_NOTE] = scan.note
     conflict = _conflict(xref, scan)
@@ -250,11 +319,33 @@ def _scan_route(
     reads: _Reads,
     byte_order: str,
 ) -> _ScanResult | None:
-    """The unique cluster in the window, named where the classifier allows."""
+    """The unique cluster in the window, named where the classifier allows.
+
+    No longer called: `recover_mount_hashtables` needs the clusters
+    themselves for the membership gate, so it runs `_window_clusters` and
+    `_scan_result` -- this function's two halves -- directly. Kept as it was.
+    """
+    clusters = _window_clusters(scan_window, read_window_bytes, reads, byte_order)
+    return None if clusters is None else _scan_result(clusters, btf_table, reads)
+
+
+def _window_clusters(
+    scan_window: tuple[int, int] | None,
+    read_window_bytes: Callable[[int, int], bytes | None],
+    reads: _Reads,
+    byte_order: str,
+) -> list[Cluster] | None:
+    """`find_clusters` over *scan_window*, or None without a window."""
     if scan_window is None:
         return None
-    clusters = find_clusters(scan_window, read_window_bytes, reads.is_table_pointer,
-                             reads.pointer_size, byte_order)
+    return find_clusters(scan_window, read_window_bytes, reads.is_table_pointer,
+                         reads.pointer_size, byte_order)
+
+
+def _scan_result(
+    clusters: list[Cluster], btf_table: BTFTypeTable | None, reads: _Reads,
+) -> _ScanResult:
+    """The scan route's verdict on *clusters*: unique and named, or a count."""
     if len(clusters) != 1:
         listed = "; ".join(c.describe() for c in clusters[:4])
         return _ScanResult(None, {}, f"{len(clusters)} clusters in the window {listed}".rstrip())
@@ -293,6 +384,130 @@ def _classify_slot(
 
 
 # --------------------------------------------------------------------------
+# membership route
+# --------------------------------------------------------------------------
+
+
+def membership_gated(
+    xref: dict[str, _Found],
+    read_function: Callable[[str], tuple[bytes, int] | None] | None,
+    clusters: list[Cluster] | None,
+) -> bool:
+    """True when the xref route had nothing to decode and the scan was not unique.
+
+    Every family function must lack a text symbol -- a decoded body that
+    merely failed an invariant keeps the old answer -- and the window must
+    hold zero clusters or several. So any table carrying ``__lookup_mnt``
+    (every kallsyms image) never reaches the witness.
+    """
+    if xref or (clusters is not None and len(clusters) == 1):
+        return False
+    return read_function is None or all(read_function(n) is None for n in FAMILY_FUNCTIONS)
+
+
+@dataclass(frozen=True)
+class _Windows:
+    """The init_task window and how the scans read it."""
+
+    scan_window: tuple[int, int] | None
+    read_window_bytes: Callable[[int, int], bytes | None]
+    byte_order: str
+
+
+def _membership_route(
+    scan: _ScanResult | None,
+    membership: MembershipInputs,
+    windows: _Windows,
+    reads: _Reads,
+) -> _ScanResult | None:
+    """The witness's result in the scan route's shape, or *scan* with its counts.
+
+    When no mount can be enumerated the witness has not run, and *scan* is
+    returned unchanged so the refusal reads exactly as it did without it.
+    """
+    nodes = membership.hashed_nodes()
+    if nodes is None:
+        # Nothing to witness with: the scan's own report stands, byte for byte.
+        return scan
+    verdict, where = _verdict(nodes, membership, windows, reads)
+    note = (f"membership ({nodes.source}; candidates {where}; {_reverse_note(nodes)}): "
+            f"{verdict.describe()}")
+    answer = _answered(verdict)
+    if answer is None:
+        return _with_note(scan, note)
+    logger.debug("mount hash membership: %s", note)
+    return _ScanResult(answer[0], answer[1], note, MEMBERSHIP_LABEL)
+
+
+def _verdict(
+    nodes: HashedNodes, membership: MembershipInputs, windows: _Windows, reads: _Reads,
+) -> tuple[MembershipVerdict, str]:
+    """`decide_membership` over one loose scan of every window, and where it looked."""
+    min_shift = hash_shift_floor(membership.page_size, reads.pointer_size)
+    groups: list[LooseGroup] = []
+    counts: list[str] = []
+    for window, label in scan_windows(windows.scan_window, membership.text_window()):
+        found = find_loose_groups(window, windows.read_window_bytes, reads.is_table_pointer,
+                                  reads.pointer_size, windows.byte_order, min_shift=min_shift)
+        groups.extend(found)
+        counts.append(f"{label} [{window[0]:#x}, {window[1]:#x}): {len(found)} group(s)")
+    membership_reads = MembershipReads(reads.read_ptr, windows.read_window_bytes,
+                                       membership.mask_pointer, reads.pointer_size,
+                                       windows.byte_order)
+    verdict = decide_membership(groups, nodes, membership_reads)
+    return verdict, ", ".join(counts) or "nowhere (no window)"
+
+
+def scan_windows(
+    init_window: tuple[int, int] | None, text_window: tuple[int, int] | None,
+) -> list[tuple[tuple[int, int], str]]:
+    """The windows to scan once each: both cut at `TABLE_SEARCH_SPAN`, overlaps merged.
+
+    The init_task window and the window past the kernel text usually
+    overlap (``.data`` follows ``.text``); merging them scans every byte once,
+    and a group straddling the two is still read whole.
+    """
+    spans = sorted((start, min(end, start + TABLE_SEARCH_SPAN), label)
+                   for window, label in ((init_window, "init_task window"),
+                                         (text_window, "past kernel text"))
+                   if window is not None for start, end in (window,))
+    merged: list[tuple[int, int, str]] = []
+    for start, end, label in spans:
+        if merged and start <= merged[-1][1]:
+            low, high, labels = merged[-1]
+            merged[-1] = (low, max(high, end), f"{labels} + {label}")
+        else:
+            merged.append((start, end, label))
+    return [((start, end), label) for start, end, label in merged]
+
+
+def _reverse_note(nodes: HashedNodes) -> str:
+    """Whether the reverse check ran, for the note."""
+    if nodes.all_namespaces:
+        return "reverse check applied"
+    return ("reverse check skipped: the mount walk did not cover every namespace"
+            " (one namespace only, or an incomplete super_blocks walk)")
+
+
+def _answered(verdict: MembershipVerdict) -> tuple[Cluster, dict[str, int]] | None:
+    """The cluster and the names, when the verdict names a table and holds its cluster."""
+    named = _named(verdict)
+    return None if not named or verdict.cluster is None else (verdict.cluster, named)
+
+
+def _named(verdict: MembershipVerdict) -> dict[str, int]:
+    """The verdict's accepted variables under their symbol names."""
+    return {_KIND_NAMES[kind]: va for kind, va in verdict.named().items()}
+
+
+def _with_note(scan: _ScanResult | None, note: str) -> _ScanResult:
+    """*scan* (or an empty result) with *note* appended to its report."""
+    if scan is None:
+        return _ScanResult(None, {}, note)
+    return _ScanResult(scan.cluster, scan.named, f"{scan.note}; {note}", scan.label)
+
+
+# --------------------------------------------------------------------------
 # reconcile
 # --------------------------------------------------------------------------
 
@@ -321,10 +536,11 @@ def _publish(
         if found is not None:
             result.update({family.table: found.table, family.shift: found.shift,
                            family.mask: found.mask})
-    for name, va in (scan.named if scan else {}).items():
+    named, label = (scan.named, scan.label) if scan else ({}, SCAN_LABEL)
+    for name, va in named.items():
         if name not in result:
             result[name] = va
-            notes[name] = "scan: unique cluster, table named by bucket contents"
+            notes[name] = label
         else:
             notes[name] += "; corroborated by scan"
     logger.debug("mount hash variables: %s", {k: hex(v) for k, v in result.items()})
