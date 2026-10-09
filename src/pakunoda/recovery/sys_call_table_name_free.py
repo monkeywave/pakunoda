@@ -465,19 +465,84 @@ def _accepts(row: _Row, words: _Words, base: int, stub: int, extent: TextExtent)
     The pinned and native-only slots are single-word reads, so a base fails on
     its first mismatching slot before any table is sliced out of the window.
     """
+    return _accepted_length(row, words, base, stub, extent) is not None
+
+
+def _accepted_length(
+    row: _Row, words: _Words, base: int, stub: int, extent: TextExtent,
+) -> int | None:
+    """The content-measured length of the table at word *base*, or None when it fails.
+
+    The body of `_accepts`, kept whole so that `measure_table_length` measures
+    a table by exactly the tests that accept it: the length is the first slot
+    that is not a text pointer (or the row's *max_slots*), and it is returned
+    only when every pinned slot holds *stub*, no native-only slot does, the
+    length passes the highest pinned slot, and the assigned slots are distinct.
+    """
     if any(words.at(base + slot) != stub for slot in row.pinned):
-        return False
+        return None
     if any(words.at(base + slot) == stub for slot in row.signature.native_only):
-        return False
+        return None
     max_slots = row.signature.max_slots
     table = words.slice(base, max_slots or MAX_TABLE_SLOTS)
     length = next((i for i, word in enumerate(table) if not _in_text(word, extent)), None)
     if length is None and len(table) == max_slots:
         length = max_slots  # all text up to the ABI's size: the next table abuts it
     if length is None or length <= row.highest:
-        return False
+        return None
     assigned = [word for word in table[:length] if word != stub]
-    return len(set(assigned)) >= MIN_DISTINCT_FRACTION * len(assigned)
+    distinct = len(set(assigned)) >= MIN_DISTINCT_FRACTION * len(assigned)
+    return length if distinct else None
+
+
+# ---------------------------------------------------------------------------
+# The length of a table whose base is already known
+# ---------------------------------------------------------------------------
+
+
+def measure_table_length(
+    base_va: int,
+    rows: Sequence[NeverAssignedSignature],
+    extent: TextExtent,
+    inputs: NameFreeInputs,
+) -> int | None:
+    """The number of entries of the table at runtime *base_va*, measured from content.
+
+    The length `_accepts` reads off and discards, for a base found by any
+    route: the run of text pointers from *base_va* up to the first word that
+    is not one. It is returned only when the table also passes every
+    never-assigned test of some applicable row of *rows* -- the row's stub N
+    (read at its lowest pinned slot) returns the row's ``stub_return`` and
+    fills every pinned slot -- so the run is this table and not a neighbour.
+    None when the release is unknown, no row applies, the table cannot be
+    read linearly, no row accepts it, or accepting rows disagree on the length.
+    """
+    release = parse_kernel_version(inputs.release or "")
+    applicable = () if release == VERSION_UNAVAILABLE else _resolve_rows(
+        rows, release, inputs.arch.pointer_size,
+    )
+    words = _read_table(base_va, applicable, inputs) if applicable else None
+    if words is None:
+        return None
+    constant_of = partial(returns_constant, read_code=inputs.read_code, arch=inputs.arch)
+    lengths = {
+        _accepted_length(row, words, 0, stub, extent)
+        for row in applicable
+        if (stub := words.at(row.block[0])) is not None
+        and constant_of(stub) == row.signature.stub_return
+    } - {None}
+    return lengths.pop() if len(lengths) == 1 else None
+
+
+def _read_table(base_va: int, rows: Sequence[_Row], inputs: NameFreeInputs) -> _Words | None:
+    """Enough words from *base_va* for every row's bound, or None unless linear and readable."""
+    word = struct.Struct(inputs.arch.pointer_format)
+    size = word.size * max(row.signature.max_slots or MAX_TABLE_SLOTS for row in rows)
+    phys = inputs.va_to_phys(base_va)
+    if phys is None or inputs.va_to_phys(base_va + size - 1) != phys + size - 1:
+        return None
+    data = read_phys_or_none(inputs.dump, phys, size)
+    return None if data is None else _Words(data, word, base_va)
 
 
 def _in_text(value: int, extent: TextExtent) -> bool:

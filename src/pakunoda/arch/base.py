@@ -24,7 +24,7 @@ from pakunoda.arch.data_refs import DataRefKind as DataRefKind
 from pakunoda.arch.data_refs import DecodedFunction, no_decoder
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.core.pagetable import PagingFormat
@@ -1185,6 +1185,26 @@ class ArchDefinition(ABC):
             name: self.deshift_va(va, kaslr_shift) for name, va in symbols.items()
         }
 
+    def text_from_stext(
+        self,
+        stext: int,
+        *,
+        read_va: Callable[[int, int], bytes | None],
+        end: int | None,
+    ) -> int | None:
+        """The runtime `_text` implied by the runtime `_stext`, or None.
+
+        `_text` is a data symbol under ``CONFIG_KALLSYMS_ALL=n``, so
+        scripts/kallsyms.c drops it while keeping `_stext`; Volatility still
+        reads `_text` as the lower kernel-text bound. *read_va* (``(va, n)``
+        bytes or None) and *end* (runtime `_end`) let an architecture confirm
+        its answer against the image itself. The default declines: i386 is
+        the counter-example -- on 2.6.26-2-686 `_stext` sits ``0x10e8`` above
+        `_text` -- so identity is not a safe generic assumption.
+        """
+        del stext, read_va, end
+        return None
+
     @property
     def arg_registers(self) -> tuple[str, ...]:
         """The integer argument registers of the kernel calling convention, in order.
@@ -1197,12 +1217,38 @@ class ArchDefinition(ABC):
         """
         return ()
 
+    @property
+    def syscall_bound_functions(self) -> tuple[str, ...]:
+        """Functions whose swept body carries ``NR_syscalls`` as an immediate, in order.
+
+        The syscall entry path bounds the system-call number against
+        ``NR_syscalls`` (or passes it on as an argument), so the decoded body
+        of one of these functions is an independent measurement of the length
+        of ``sys_call_table``. The default, empty, offers no such body: the
+        length then stands on the table's content alone.
+        """
+        return ()
+
     def decode_data_references(self, code: bytes, va: int) -> DecodedFunction:
         """Data addresses the function body ``code`` (linked/loaded at ``va``) refers to.
 
         Pure and dump-independent. An architecture without a decoder answers
         an empty, incomplete result rather than raising, so a caller can ask
         every architecture the same question and read the stop reason.
+        """
+        del code, va
+        return no_decoder(self.name)
+
+    def sweep_data_references(self, code: bytes, va: int) -> DecodedFunction:
+        """`decode_data_references`, but over the whole body rather than up to the first exit.
+
+        Opt-in: the default decode stops at the first return or tail jump, and
+        existing recoveries rely on that. A sweep steps over every exit and
+        ends where the function does -- the end of ``code`` (a caller that
+        knows the next symbol passes exactly the body), padding before the next
+        function's entry, or the decoder's sweep cap -- and also reports the
+        plain immediates it saw. Pure and dump-independent; the default
+        declines like `decode_data_references` does.
         """
         del code, va
         return no_decoder(self.name)

@@ -138,12 +138,20 @@ from pakunoda.data_symbols import (
     OPTIONAL_SYNTHESIZABLE_SYMBOLS,
     PROC_NET_OPTIONAL,
     SYNTHESIZABLE_SYMBOLS,
+    PostMergeContext,
     ProcNetAnchors,
     TranslationFacts,
+    config_inapplicable_symbols,
+    post_merge_context,
+    recover_etext_symbol,
     recover_proc_net_symbols,
+    recover_static_objects,
+    recover_text_symbol,
     recover_timekeeping_symbols,
     report_capture_specific,
+    static_objects_missing,
     synthesize_data_symbols,
+    text_bound_gap,
     timekeeping_group_missing,
 )
 from pakunoda.errors import (
@@ -201,6 +209,7 @@ from pakunoda.profile_selector import (
     vmcoreinfo_note_hint,
     settled_banner_phys,
 )
+from pakunoda.recovery.etext import ETEXT_PROVENANCE
 from pakunoda.recovery.hardware_anchors import (
     HARDWARE_ANCHOR_SYMBOLS,
     AnchorResult,
@@ -505,6 +514,9 @@ class PipelineResult:
     #: True once that anchor was computed in this run -- found or not -- so a
     #: second tier reuses a None too instead of sweeping again.
     post_merge_anchor_settled: bool = False
+    #: The static-object, `_text` and `_etext` tiers' shared translation and
+    #: readers, built on first use by `_post_merge_context` and kept for the run.
+    post_merge_context: PostMergeContext | None = None
 
     @property
     def measured_arch(self) -> str | None:
@@ -767,6 +779,29 @@ PROC_NET_NO_ANCHOR = "no init_task anchor could be computed to translate the wal
 TIMEKEEPING_PROVENANCE = "timekeeping-routes"
 TIMEKEEPING_OBJECTS_KEY = "timekeeping_objects_provenance"
 TIMEKEEPING_NO_ANCHOR = "no init_task anchor could be computed to read the timekeeper"
+
+#: The tier label and ``PipelineResult.metadata`` key of the post-merge R242
+#: static-object tier (`Pipeline._merge_static_objects`): ``{"provenance",
+#: "missing_before", "symbols", "refusals", "routes"}`` (plus ``"refusal"``
+#: when it could not start), present only when the tier ran. Like
+#: `TIMEKEEPING_OBJECTS_KEY` it runs after the synthesis and its oracle
+#: snapshot, so it contaminates neither.
+STATIC_OBJECTS_PROVENANCE = "static-object-routes"
+STATIC_OBJECTS_KEY = "static_objects_tier"
+STATIC_OBJECTS_NO_ANCHOR = "no init_task anchor could be computed to read the static objects"
+
+#: The tier label and ``PipelineResult.metadata`` key of the post-merge R243
+#: `_text` tier (`Pipeline._merge_text_symbol`): ``{"provenance", "symbols",
+#: "refusal"?}``, present only when the table lacked `_text` but named `_stext`.
+TEXT_FROM_STEXT_PROVENANCE = "text-from-stext"
+TEXT_FROM_STEXT_KEY = "text_from_stext_tier"
+TEXT_FROM_STEXT_DECLINED = "the architecture could not confirm '_text' from '_stext'"
+
+#: The tier label and ``PipelineResult.metadata`` key of the post-merge
+#: `_etext` tier (`Pipeline._merge_etext_symbol`): ``{"provenance", "symbols",
+#: "refusal"?}``, present only when the table lacked `_etext` but named `_stext`.
+ETEXT_KEY = "etext_tier"
+ETEXT_NO_ANCHOR = "no init_task anchor could be computed to read core_kernel_text"
 
 #: The BTF section that names the per-CPU variables. Every vmlinux built with
 #: `CONFIG_DEBUG_INFO_BTF=y` carries it as a `BTF_KIND_DATASEC` whose secinfo
@@ -2612,6 +2647,32 @@ def _post_merge_init_task_anchor(
     return result.post_merge_anchor
 
 
+def _post_merge_context(
+    result: PipelineResult,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    symbols: dict[str, int],
+    btf_table: BTFTypeTable | None,
+    kaslr_shift: int,
+    init_task: InitTaskResult | None,
+) -> PostMergeContext | None:
+    """The run's `PostMergeContext`, built on first use and memoised on *result*.
+
+    None, and nothing memoised, when there is no real BTF to anchor through or
+    no anchor (`_post_merge_init_task_anchor`, itself memoised) is found.
+    """
+    if result.post_merge_context is None:
+        anchor = None if not isinstance(btf_table, BTFTypeTable) else (
+            _post_merge_init_task_anchor(
+                result, dump, arch, symbols, btf_table, kaslr_shift, init_task))
+        if anchor is None:
+            return None
+        result.post_merge_context = post_merge_context(
+            dump, arch, anchor, kaslr_shift, symbols,
+            swapper_pg_dir=_walker_root(symbols), facts=_translation_facts(result))
+    return result.post_merge_context
+
+
 def _reads_swapper_comm(dump: MemoryDump, comm_phys: int) -> bool:
     """Whether *comm_phys* holds init_task's ``comm`` (`reads_swapper_comm`)."""
     if comm_phys < 0:
@@ -2845,6 +2906,7 @@ def _synthesizable_here(
     *,
     kernel_version: str | None = None,
     include_optional: bool = False,
+    btf_table: BTFTypeTable | None = None,
 ) -> frozenset[str]:
     """`SYNTHESIZABLE_SYMBOLS`, minus the names this kernel cannot have.
 
@@ -2881,8 +2943,13 @@ def _synthesizable_here(
     ``*_seq_ops`` the synthesis derives without the demand gate waiting on
     them -- unnarrowed by either exclusion, for a caller asking "what can the
     synthesis produce" rather than "what holds the gate open".
+
+    *btf_table*, when given, adds a third exclusion: a name whose BTF witness
+    is absent (`data_symbols.config_inapplicable_symbols` -- ``mod_tree``
+    without `struct mod_tree_root` is a ``CONFIG_MODULES=n`` build). None, the
+    default, excuses nothing, in the same safe direction as *arch*.
     """
-    applicable = SYNTHESIZABLE_SYMBOLS
+    applicable = SYNTHESIZABLE_SYMBOLS - config_inapplicable_symbols(btf_table)
     if arch is not None:
         applicable = applicable - arch.inapplicable_required_symbols
     applicable = applicable - names_outside_release_window(applicable, kernel_version)
@@ -2953,6 +3020,7 @@ def _symbols_needing_recovery(
     *,
     arch: ArchDefinition | None = None,
     kernel_version: str | None = None,
+    btf_table: BTFTypeTable | None = None,
 ) -> frozenset[str]:
     """Which `SYNTHESIZABLE_SYMBOLS` still want an independent derivation.
 
@@ -2972,7 +3040,7 @@ def _symbols_needing_recovery(
     `_synthesizable_here`. This is the *reporting* half of that correction: a
     name left in here is one `data_symbols.py` is allowed to warn about.
     """
-    applicable = _synthesizable_here(arch, kernel_version=kernel_version)
+    applicable = _synthesizable_here(arch, kernel_version=kernel_version, btf_table=btf_table)
     return applicable - (symbols.keys() - aliased.keys())
 
 
@@ -2981,6 +3049,7 @@ def _symbols_absent_entirely(
     *,
     arch: ArchDefinition | None = None,
     kernel_version: str | None = None,
+    btf_table: BTFTypeTable | None = None,
 ) -> frozenset[str]:
     """Which `SYNTHESIZABLE_SYMBOLS` the run holds no value for, under any name.
 
@@ -3032,7 +3101,8 @@ def _symbols_absent_entirely(
     expensive one: a name that can never be present keeps the gate open on
     every dump of that architecture.
     """
-    return _synthesizable_here(arch, kernel_version=kernel_version) - symbols.keys()
+    applicable = _synthesizable_here(arch, kernel_version=kernel_version, btf_table=btf_table)
+    return applicable - symbols.keys()
 
 
 def _proc_net_tier_missing(
@@ -3248,6 +3318,32 @@ _WALKER_ROOT = "swapper_pg_dir"
 
 #: The link-frame anchors the /proc/net tier reads out of the merged table.
 _PROC_NET_ANCHOR_NAMES: tuple[str, ...] = ("init_net", "modules", _WALKER_ROOT)
+
+
+def _merge_text_bound(
+    result: PipelineResult,
+    symbols: dict[str, int],
+    bound: str,
+    provenance: str,
+    metadata_key: str,
+    recover: Callable[[], tuple[int | None, str]],
+) -> None:
+    """Gap-fill the text *bound* (`_text`, `_etext`) with what *recover* returns.
+
+    A no-op unless `text_bound_gap`, so a kallsyms-complete table costs a set
+    lookup. Otherwise records ``{"provenance", "symbols", "refusal"?}`` under
+    *metadata_key* before *recover* runs; *recover* answers ``(link-frame
+    value | None, refusal)``.
+    """
+    if not text_bound_gap(symbols.keys(), bound):
+        return
+    record: dict[str, Any] = {"provenance": provenance, "symbols": []}
+    result.metadata[metadata_key] = record
+    value, refusal = recover()
+    if value is None:
+        record["refusal"] = refusal
+        return
+    record["symbols"] = sorted(_adopt_gap_symbols(symbols, {bound: value}, provenance))
 
 
 def _walker_root(symbols: Mapping[str, int]) -> int | None:
@@ -4825,8 +4921,11 @@ class Pipeline:
             # Release-scoped too, so a name the running kernel never asks for
             # (the `*_seq_afinfo` four on >= 4.18) cannot hold the gate open.
             running_release = result.kernel_version or None
+            # The BTF witnesses excuse a name only where the table is real BTF;
+            # a structural (research) table answers no `get_by_name`.
+            witness_btf = btf_table if isinstance(btf_table, BTFTypeTable) else None
             absent_data_symbols = _symbols_absent_entirely(
-                symbols, arch=arch, kernel_version=running_release,
+                symbols, arch=arch, kernel_version=running_release, btf_table=witness_btf,
             )
             # Whether the run holds a symbol table at all, distinct from
             # whether it holds these nine. `synthesize_data_symbols` refuses
@@ -4932,12 +5031,13 @@ class Pipeline:
                 # and dropping a name kallsyms did carry would later read as
                 # "no oracle" -- the provenance inversion that stamp prevents.
                 needed_any_release = _symbols_needing_recovery(
-                    symbols, aliased, arch=arch,
+                    symbols, aliased, arch=arch, btf_table=witness_btf,
                 )
                 needed = _symbols_needing_recovery(
                     symbols, aliased, arch=arch, kernel_version=running_release,
+                    btf_table=witness_btf,
                 )
-                applicable_here = _synthesizable_here(arch)
+                applicable_here = _synthesizable_here(arch, btf_table=witness_btf)
                 if needed or _forces_synthesis(config):
                     assert arch is not None  # guaranteed by init_task gate
                     clock.begin("data_symbol_synthesis")
@@ -5339,6 +5439,23 @@ class Pipeline:
             # the merged table names neither `tk_core` nor `timekeeper_data`
             # and the synthesis, whose own step decides the group, never ran.
             self._merge_timekeeping_objects(
+                result, dump, arch, symbols, btf_table, kaslr_shift, init_task_result,
+            )
+            # Step 5.8b'': R242's optional static objects (prog_idr, the tty and
+            # keyboard heads, the ftrace pair, the sched classes) the merged
+            # table lacks while the synthesis, whose own step decides them,
+            # never ran. A set check first, so a complete table costs nothing.
+            self._merge_static_objects(
+                result, dump, arch, symbols, btf_table, kaslr_shift, init_task_result,
+            )
+            # Step 5.8b''': R243's `_text`, which KALLSYMS_ALL=n drops while
+            # keeping `_stext`; last, so `_stext` and `_end` are final.
+            self._merge_text_symbol(
+                result, dump, arch, symbols, btf_table, kaslr_shift, init_task_result,
+            )
+            # Step 5.8b'''': `_etext`, which KALLSYMS=n drops; read off
+            # core_kernel_text's bound compares, after `_stext` is final.
+            self._merge_etext_symbol(
                 result, dump, arch, symbols, btf_table, kaslr_shift, init_task_result,
             )
 
@@ -6338,6 +6455,126 @@ class Pipeline:
             ledger_tier="synthesis", provenance=TIMEKEEPING_PROVENANCE, record=record,
         )
         return None
+
+    @staticmethod
+    def _merge_static_objects(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        symbols: dict[str, int],
+        btf_table: BTFTypeTable | None,
+        kaslr_shift: int,
+        init_task: InitTaskResult | None,
+    ) -> None:
+        """Gap-fill the R242 static objects the merged table lacks.
+
+        Runs only with real BTF (every route's layout and the config witnesses
+        come from it), only when the synthesis did not run, and only when
+        `static_objects_missing` names something -- so a kallsyms-complete
+        table, or one missing only objects its build lacks, returns at once.
+        Records `STATIC_OBJECTS_KEY` when it ran.
+        """
+        if not isinstance(btf_table, BTFTypeTable) or SYNTHESIZED_SYMBOLS_KEY in result.metadata:
+            return
+        missing = static_objects_missing(btf_table, symbols.keys())
+        if not missing:
+            return
+        record: dict[str, Any] = {"provenance": STATIC_OBJECTS_PROVENANCE,
+                                  "missing_before": sorted(missing), "symbols": []}
+        _run_timed_tier(
+            result, record,
+            lambda: Pipeline._run_static_objects_tier(
+                result, dump, arch, symbols, btf_table, kaslr_shift, init_task, record,
+                missing),
+            metadata_key=STATIC_OBJECTS_KEY, timing_key="static_objects",
+            ledger_tier="synthesis", failure="static-object recovery failed",
+        )
+
+    @staticmethod
+    def _run_static_objects_tier(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        symbols: dict[str, int],
+        btf_table: BTFTypeTable,
+        kaslr_shift: int,
+        init_task: InitTaskResult | None,
+        record: dict[str, Any],
+        missing: frozenset[str],
+    ) -> str | None:
+        """Anchor, recover and adopt for `_merge_static_objects`, filling *record*.
+
+        Returns why the tier could not start, or None once it ran.
+        """
+        context = _post_merge_context(
+            result, dump, arch, symbols, btf_table, kaslr_shift, init_task)
+        if context is None:
+            return STATIC_OBJECTS_NO_ANCHOR
+        recovery = recover_static_objects(context, btf_table, symbols, wanted=missing)
+        adopted = _adopt_tier_recovery(
+            result, symbols, recovery.symbols, recovery.refusals,
+            ledger_tier="synthesis", provenance=STATIC_OBJECTS_PROVENANCE, record=record,
+        )
+        record["routes"] = {n: recovery.routes[n] for n in adopted if n in recovery.routes}
+        return None
+
+    @staticmethod
+    def _merge_text_symbol(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        symbols: dict[str, int],
+        btf_table: BTFTypeTable | None,
+        kaslr_shift: int,
+        init_task: InitTaskResult | None,
+    ) -> None:
+        """Gap-fill `_text` from `_stext` through `ArchDefinition.text_from_stext`.
+
+        Reads build the run's `PostMergeContext` lazily: x86_64 answers
+        without reading, so it never pays for an init_task anchor. Records
+        `TEXT_FROM_STEXT_KEY`.
+        """
+        def read_va(va: int, length: int) -> bytes | None:
+            context = _post_merge_context(
+                result, dump, arch, symbols, btf_table, kaslr_shift, init_task)
+            return None if context is None else context.reader.raw(va, length)
+
+        def recover() -> tuple[int | None, str]:
+            try:
+                text = recover_text_symbol(arch, symbols, kaslr_shift, read_va)
+            except PakunodaError as exc:
+                result.warnings.append(f"_text recovery failed: {exc}")
+                text = None
+            return text, TEXT_FROM_STEXT_DECLINED
+
+        _merge_text_bound(result, symbols, "_text", TEXT_FROM_STEXT_PROVENANCE,
+                          TEXT_FROM_STEXT_KEY, recover)
+
+    @staticmethod
+    def _merge_etext_symbol(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        symbols: dict[str, int],
+        btf_table: BTFTypeTable | None,
+        kaslr_shift: int,
+        init_task: InitTaskResult | None,
+    ) -> None:
+        """Gap-fill `_etext` from core_kernel_text's bounds (`recover_etext_symbol`).
+
+        Records `ETEXT_KEY`.
+        """
+        def recover() -> tuple[int | None, str]:
+            try:
+                context = _post_merge_context(
+                    result, dump, arch, symbols, btf_table, kaslr_shift, init_task)
+                if context is None:
+                    return None, ETEXT_NO_ANCHOR
+                return recover_etext_symbol(context, symbols)
+            except PakunodaError as exc:
+                return None, f"_etext recovery failed: {exc}"
+
+        _merge_text_bound(result, symbols, "_etext", ETEXT_PROVENANCE, ETEXT_KEY, recover)
 
     @staticmethod
     def _merge_system_map_residue(

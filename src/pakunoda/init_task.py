@@ -1052,6 +1052,24 @@ def validate_init_task_at(
     return None
 
 
+def is_page_mapping_delta(va_to_pa_delta: int, arch: ArchDefinition) -> bool:
+    """Whether *va_to_pa_delta* can be the offset of a real page mapping.
+
+    Paging maps whole pages, so a virtual address and the physical address it
+    translates to agree in their offset within the page: their difference is a
+    multiple of the page size. ``arch.page_size`` is the smallest page the
+    architecture's kernel uses by default, and every larger page is a multiple
+    of it, so the test holds for huge and large-granule mappings too.
+
+    It is what tells the live ``init_task`` from a stale byte copy of it (R244).
+    A copy's list heads still point at the live struct's VA, so they are just as
+    self-consistent, but the copy sits at an unrelated physical address. On the
+    6.8.12 ``KALLSYMS=n`` S2 dump, two such copies come before the real one in
+    physical order, with deltas ending in ``...4c0`` and ``...1c0``.
+    """
+    return va_to_pa_delta % arch.page_size == 0
+
+
 def synthesize_init_task_va(
     dump: MemoryDump,
     arch: ArchDefinition,
@@ -1200,7 +1218,7 @@ def synthesize_init_task_va(
             deltas = [v - p for p, v in self_ref_pairs]
             delta_counts = Counter(deltas)
             best_delta, best_count = delta_counts.most_common(1)[0]
-            if best_count < 2:
+            if best_count < 2 or not is_page_mapping_delta(best_delta, arch):
                 continue
 
             agreeing = [(p, v) for p, v in self_ref_pairs if v - p == best_delta]

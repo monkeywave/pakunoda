@@ -17,7 +17,7 @@ from pakunoda.core.translate import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from pakunoda.arch.data_refs import DecodedFunction
 
@@ -94,6 +94,10 @@ class X86_64Arch(ArchDefinition):
         """Data references of a function body, via the pure `decode_x86_64` decoder."""
         return decode_x86_64.decode_data_references(code, va)
 
+    def sweep_data_references(self, code: bytes, va: int) -> DecodedFunction:
+        """The whole-body sweep, via the pure `decode_x86_64` decoder."""
+        return decode_x86_64.sweep_data_references(code, va)
+
     def entry_preamble_end(self, code: bytes) -> int:
         """The entry preamble's end, via the pure `decode_x86_64` decoder."""
         return decode_x86_64.entry_preamble_end(code)
@@ -106,6 +110,11 @@ class X86_64Arch(ArchDefinition):
     def arg_registers(self) -> tuple[str, ...]:
         """The System V AMD64 order the kernel follows, ``rdi`` first."""
         return ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
+
+    @property
+    def syscall_bound_functions(self) -> tuple[str, ...]:
+        """``do_syscall_64`` bounds the number with a pointer-wide ``cmp`` against NR."""
+        return ("do_syscall_64",)
 
     @property
     def pointer_size(self) -> int:
@@ -260,6 +269,21 @@ class X86_64Arch(ArchDefinition):
         either anchor symbol resolves here.
         """
         return (self.default_stext,)
+
+    def text_from_stext(
+        self,
+        stext: int,
+        *,
+        read_va: Callable[[int, int], bytes | None],
+        end: int | None,
+    ) -> int | None:
+        """`_text` is `_stext` on x86_64: the linker script places them together.
+
+        Measured, as `link_text_bases` records; nothing needs reading, so
+        *read_va* and *end* are unused.
+        """
+        del read_va, end
+        return stext
 
     @property
     def has_absolute_percpu(self) -> bool:

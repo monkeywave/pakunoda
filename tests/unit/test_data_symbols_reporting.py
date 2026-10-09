@@ -147,7 +147,11 @@ class TestSynthesizableSymbols:
         wired: `super_blocks` (ring walk from `init_fs`), `sysctl_table_root`
         (self-pointer scan), `log_buf`/`log_buf_len` (getter xrefs), the two
         mount hash tables (xref + cluster scan) and the four `*_seq_afinfo`
-        (init_net's /proc/net walk, corroborated by code). One more
+        (init_net's /proc/net walk, corroborated by code), and twenty-eight
+        with R242's `mod_tree` (name-free, via the `__module_address` xref
+        and the latch-tree climb from a loaded module; owner-approved
+        2026-10-09 -- the name keeps "twenty_seven" only to stay stable, and
+        the paper figure must change with it). One more
         `TableSignature` is all it takes to move it again, and that would
         silently falsify a published figure. Changing this test is
         therefore a deliberate act that comes with a paper edit.
@@ -178,6 +182,7 @@ class TestSynthesizableSymbols:
             "iomem_resource",
             "log_buf",
             "log_buf_len",
+            "mod_tree",  # R242 2026-10-09: the 28th, owner-approved
             "module_kset",
             "modules",
             "mount_hashtable",

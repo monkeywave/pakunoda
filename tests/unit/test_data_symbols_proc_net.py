@@ -22,6 +22,7 @@ from pakunoda.data_symbols import (
     COMPLETION_TARGETS,
     OPTIONAL_SYNTHESIZABLE_SYMBOLS,
     PROC_NET_OPTIONAL,
+    STATIC_OBJECT_OPTIONAL,
     SYNTHESIZABLE_SYMBOLS,
     ProcNetAnchors,
     _proc_net_wanted,
@@ -112,9 +113,12 @@ def _synthesize(
 class TestOptionalSet:
     def test_seq_ops_are_optional_not_demanded(self) -> None:
         # The seq_ops are their own family; the optional set is that family
-        # plus the timekeeper group, and neither is demanded.
+        # plus the timekeeper group and (R242 2026-10-09, owner-approved) the
+        # static-object family, and none is demanded.
         assert frozenset(SEQ_OPS_SYMBOLS) == PROC_NET_OPTIONAL
-        assert PROC_NET_OPTIONAL | {"tk_core", "timekeeper_data"} == OPTIONAL_SYNTHESIZABLE_SYMBOLS
+        assert (PROC_NET_OPTIONAL | {"tk_core", "timekeeper_data"} | STATIC_OBJECT_OPTIONAL
+                == OPTIONAL_SYNTHESIZABLE_SYMBOLS)
+        assert STATIC_OBJECT_OPTIONAL.isdisjoint(PROC_NET_OPTIONAL | {"tk_core", "timekeeper_data"})
         assert OPTIONAL_SYNTHESIZABLE_SYMBOLS.isdisjoint(SYNTHESIZABLE_SYMBOLS)
         assert COMPLETION_TARGETS == SYNTHESIZABLE_SYMBOLS | OPTIONAL_SYNTHESIZABLE_SYMBOLS
 

@@ -11,21 +11,24 @@ from __future__ import annotations
 
 import logging
 import struct
+from bisect import bisect_right
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from functools import cache, cached_property
 from itertools import compress
 from operator import and_
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.arch.base import ArchDefinition, merge_spans
+from pakunoda.arch.data_refs import MAX_SWEEP_BYTES
 from pakunoda.core.constants import TIMEKEEPING_ALTERNATIVE_GROUP, group_is_answered
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.pagetable import PageTableWalker
 from pakunoda.core.symbol_invariants import symbol_span
 from pakunoda.core.translate import MapRegime, VirtualTranslator
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
-from pakunoda.init_task import InitTaskResult, btf_member_offset
+from pakunoda.init_task import InitTaskResult, btf_member_offset, btf_named_container
 from pakunoda.parsers.btf.parser import BTFTypeTable
 from pakunoda.recovery._reads import (
     SegmentIndex,
@@ -43,14 +46,21 @@ from pakunoda.recovery.code_anchored import (
     recover_modules_by_xref,
     recover_symbol_get_bodies,
 )
+from pakunoda.recovery.etext import recover_etext
 from pakunoda.recovery.fingerprints import (
     ARRAY_SIGNATURE_SYMBOLS,
+    NEVER_ASSIGNED_SIGNATURES,
     TABLE_SEARCH_SPAN,
     TABLE_SIGNATURES,
     recover_array_symbols,
     recover_table_symbols,
     search_window_bounds,
 )
+from pakunoda.recovery.ftrace_mod_maps import (
+    FTRACE_MOD_MAPS_NO_BODY_WARNING,
+    recover_ftrace_mod_maps,
+)
+from pakunoda.recovery.ftrace_ops import FTRACE_PAIR, recover_ftrace_pair
 from pakunoda.recovery.hardware_anchors import (
     HARDWARE_ANCHOR_SYMBOLS,
     AnchorResult,
@@ -66,6 +76,8 @@ from pakunoda.recovery.list_sentinels import (
     recover_net_namespace_list,
     recover_super_blocks,
 )
+from pakunoda.recovery.mod_tree import recover_mod_tree
+from pakunoda.recovery.module_symbols import read_loaded_modules
 from pakunoda.recovery.mount_hash import (
     MOUNT_HASHTABLE,
     MOUNTPOINT_HASHTABLE,
@@ -74,6 +86,10 @@ from pakunoda.recovery.mount_hash import (
     recover_mount_hashtables,
 )
 from pakunoda.recovery.mount_namespace import mount_hash_nodes
+from pakunoda.recovery.notifier_heads import (
+    KEYBOARD_NOTIFIER_LIST_NO_BODY_WARNING,
+    recover_keyboard_notifier_list,
+)
 from pakunoda.recovery.proc_modules import ProcModulesReads, recover_proc_modules_bodies
 from pakunoda.recovery.proc_net import SEQ_AFINFO_SYMBOLS, SEQ_OPS_SYMBOLS
 from pakunoda.recovery.proc_net_completion import (
@@ -84,8 +100,17 @@ from pakunoda.recovery.proc_net_completion import (
     missing_names,
     resolve_proc_net,
 )
+from pakunoda.recovery.prog_idr import recover_prog_idr
+from pakunoda.recovery.sched_classes import class_symbol, recover_sched_classes
+from pakunoda.recovery.sys_call_table_end import (
+    MAX_PADDING_WORDS,
+    PAKUNODA_SYS_CALL_TABLE_END,
+    VDSO_MAPPING,
+    recover_sys_call_table_end,
+)
 from pakunoda.recovery.sys_call_table_name_free import (
     NameFreeInputs,
+    measure_table_length,
     with_name_free_tables,
 )
 from pakunoda.recovery.sysctl_root import recover_sysctl_table_root
@@ -96,13 +121,24 @@ from pakunoda.recovery.timekeeping import (
     Verdict,
     recover_timekeeper,
 )
+from pakunoda.recovery.tty_drivers import TTY_DRIVERS_NO_BODY_WARNING, recover_tty_drivers
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from pakunoda.arch.data_refs import DecodedFunction
+    from pakunoda.recovery.module_symbols import ModuleRegion
+    from pakunoda.recovery.swept_bodies import SweptBodies
 
 logger = logging.getLogger(__name__)
+
+#: R242's statics named here, where their recoveries are wired; each
+#: recovery module names its own symbol only inside its refusal sentences.
+MOD_TREE = "mod_tree"
+PROG_IDR = "prog_idr"
+KEYBOARD_NOTIFIER_LIST = "keyboard_notifier_list"
+TTY_DRIVERS = "tty_drivers"
+FTRACE_MOD_MAPS = "ftrace_mod_maps"
 
 #: Every symbol `synthesize_data_symbols` is able to produce.
 #:
@@ -151,6 +187,10 @@ SYNTHESIZABLE_SYMBOLS: frozenset[str] = frozenset(
         "log_buf_len",
         MOUNT_HASHTABLE,
         MOUNTPOINT_HASHTABLE,
+        # R242: the root of the module latch tree, which nine module-scanning
+        # plugins need. Demanded only where BTF defines `struct mod_tree_root`
+        # (`config_inapplicable_symbols`) and from 4.15 (`SYMBOL_RELEASE_RANGES`).
+        MOD_TREE,
     }
     | frozenset(SEQ_AFINFO_SYMBOLS)
     | {signature.symbol for signature in TABLE_SIGNATURES}
@@ -192,13 +232,41 @@ PROC_NET_OPTIONAL: frozenset[str] = frozenset(SEQ_OPS_SYMBOLS)
 #: `SYMBOL_ALTERNATIVE_GROUPS` registers, so the two cannot name different objects.
 TIMEKEEPING_SYMBOLS: frozenset[str] = frozenset().union(*TIMEKEEPING_ALTERNATIVE_GROUP)
 
+#: Every scheduling-class label a kernel's class order can hold; ``ext`` only
+#: with sched_ext. `recover_sched_classes` publishes the kernel's own subset.
+_SCHED_CLASS_LABELS = ("stop", "dl", "rt", "fair", "ext", "idle")
+SCHED_CLASS_SYMBOLS: frozenset[str] = frozenset(map(class_symbol, _SCHED_CLASS_LABELS))
+
+#: R242's static objects: statics a ``CONFIG_KALLSYMS_ALL=n`` kernel leaves
+#: unnamed, each reached by its own code or structural route (design note §5).
+#: Optional for the reason the seq_ops are: each serves one optional plugin
+#: (ebpf, keyboard_notifiers, tty_check, check_ftrace, psscan, check_syscall,
+#: pscallstack's ftrace module-map pass),
+#: so none may hold the demand gate open. They get the cheap post-merge tier
+#: `Pipeline._merge_static_objects`. ``vdso_mapping`` is here so verify mode
+#: blinds it, but only the sys_call_table-end step ever produces it, and the
+#: tier never seeks it (`STATIC_OBJECT_TIER_SYMBOLS`); the Pakunoda marker
+#: `PAKUNODA_SYS_CALL_TABLE_END` is no kernel symbol and is in no set at all.
+STATIC_OBJECT_OPTIONAL: frozenset[str] = (
+    frozenset({PROG_IDR, KEYBOARD_NOTIFIER_LIST, TTY_DRIVERS, FTRACE_MOD_MAPS,
+               *FTRACE_PAIR, VDSO_MAPPING})
+    | SCHED_CLASS_SYMBOLS
+)
+
+#: The names the static-object steps and tier look for when a table lacks them.
+STATIC_OBJECT_TIER_SYMBOLS: frozenset[str] = STATIC_OBJECT_OPTIONAL - {VDSO_MAPPING}
+
 #: Symbols `synthesize_data_symbols` also produces, but which never open the
 #: caller's demand gate and are never swept by the refusal backstop: the
-#: /proc/net seq_ops (`PROC_NET_OPTIONAL`) and the timekeeper group
-#: (`TIMEKEEPING_SYMBOLS`). Each family has its own cheap post-merge tier
-#: (`Pipeline._merge_proc_net_objects`, `Pipeline._merge_timekeeping_objects`);
-#: code that means one family uses that family's set, never this union.
-OPTIONAL_SYNTHESIZABLE_SYMBOLS: frozenset[str] = PROC_NET_OPTIONAL | TIMEKEEPING_SYMBOLS
+#: /proc/net seq_ops (`PROC_NET_OPTIONAL`), the timekeeper group
+#: (`TIMEKEEPING_SYMBOLS`) and R242's static objects (`STATIC_OBJECT_OPTIONAL`).
+#: Each family has its own cheap post-merge tier
+#: (`Pipeline._merge_proc_net_objects`, `Pipeline._merge_timekeeping_objects`,
+#: `Pipeline._merge_static_objects`); code that means one family uses that
+#: family's set, never this union.
+OPTIONAL_SYNTHESIZABLE_SYMBOLS: frozenset[str] = (
+    PROC_NET_OPTIONAL | TIMEKEEPING_SYMBOLS | STATIC_OBJECT_OPTIONAL
+)
 
 #: Every name the synthesis derives, demanded or optional: what no recovery may
 #: read back out of the symbol table it is handed.
@@ -474,6 +542,17 @@ MODULES_NO_BTF_WARNING = (
     "and 'struct module.name', which is what the .data scan uses to prove a "
     "candidate list_head really is the module list. Vol3 lsmod/check_modules "
     "will report no modules."
+)
+
+#: Recorded when a table lacking ``mod_tree`` meets BTF without its root.
+#:
+#: ``mod_tree`` is demanded, so it may not go missing in silence (roadmap
+#: R26): BTF that defines no `struct mod_tree_root` describes a build with no
+#: module latch tree, and that is the reason. Never recorded when the table
+#: already names ``mod_tree`` -- the step is gap-only. Roadmap R242.
+MOD_TREE_NOT_APPLICABLE_WARNING = (
+    "'mod_tree' was not recovered: BTF defines no struct mod_tree_root "
+    "(CONFIG_MODULES=n or no latch tree)"
 )
 
 #: Recorded when the table fingerprints could not be attempted at all.
@@ -1568,6 +1647,16 @@ def synthesize_data_symbols(
     data_window = _data_window(
         symbols, arch, kaslr_shift, translator.translate, init_task.phys + delta,
     )
+    # R242's inputs, bound once: the swept bodies are lazy, so a run whose
+    # table lacks no R242 name never sweeps a function.
+    is_kernel_text = _kernel_text_predicate(symbols, _reshift, in_image, arch)
+    static_inputs = _StaticObjectInputs(
+        btf_table, reader,
+        _swept_bodies(read_function, symbols, _reshift, is_kernel_text, arch),
+        is_kernel_text, data_window, init_task.phys + delta,
+    )
+    # Gap-only, as the timekeeping step: a name the table holds is not sought.
+    present = None if symbols is None or force_timekeeping else symbols.keys()
 
     # --- idt_table: the descriptor pointer first, the page carve second ---
     #
@@ -1669,6 +1758,24 @@ def synthesize_data_symbols(
             # reason.
             reporter.refuse("modules", refusal)
 
+    # R242: `mod_tree`, right after the `modules` head that seeds its
+    # latch-tree route. Not sought where BTF lacks `struct mod_tree_root` or
+    # the table already names it, and then not swept by the backstop either.
+    mod_tree_sought = _mod_tree_sought(btf_table, present)
+    if mod_tree_sought:
+        _recover_mod_tree_step(
+            static_inputs,
+            _loaded_module_regions(
+                _modules_head_va(modules_head, symbols, _reshift), btf_table, reader),
+            arch.module_va_range(va_bits=translator.va_bits, kernel_version=release)
+            or published_module_window(vmcoreinfo),
+            publication, metadata_sink,
+        )
+    elif present is None or MOD_TREE not in present:
+        # Demanded, so inapplicable is said aloud; only the optional
+        # families stay silent when BTF excuses them (R242).
+        reporter.refuse(MOD_TREE, MOD_TREE_NOT_APPLICABLE_WARNING)
+
     # --- module_kset: the .bss slot holding the kset named "module" ---
     # Vol3 check_modules does not degrade without this symbol, it raises
     # TypeError and prints a header and nothing else -- so the cell reads as an
@@ -1722,6 +1829,15 @@ def synthesize_data_symbols(
     # the `_etext` search bound and for the `__x64_sys_*` handler addresses each
     # entry must hold. So both live inside this one `symbols is not None` gate
     # rather than each restating it.
+    # Bound once: the sys_call_table-end step below measures the same table.
+    name_free = NameFreeInputs(
+        dump=dump,
+        arch=arch,
+        release=release,
+        text_extent=text_extent,
+        read_code=reader.raw,
+        va_to_phys=reader.translate,
+    )
     if symbols is not None:
         _fingerprint_tables(
             dump, arch, symbols, kaslr_shift, btf_table,
@@ -1731,14 +1847,7 @@ def synthesize_data_symbols(
         )
         _array_tables(
             symbols, kaslr_shift, _va_to_phys,
-            NameFreeInputs(
-                dump=dump,
-                arch=arch,
-                release=release,
-                text_extent=text_extent,
-                read_code=reader.raw,
-                va_to_phys=reader.translate,
-            ),
+            name_free,
             de_shift=_de_shift,
             synthesized=synthesized,
             reporter=reporter,
@@ -1812,7 +1921,19 @@ def synthesize_data_symbols(
     # is left. A specific reason always wins; this one only ever fills a gap,
     # and a `refusal_sink` entry naming it is a defect report about this
     # module. Roadmap R26.
-    for name in sorted(SYNTHESIZABLE_SYMBOLS - synthesized.keys()):
+    # R242's optional static objects and the sys_call_table end. Last, so the
+    # end step sees every address this synthesis published.
+    _recover_static_objects_step(
+        static_inputs, publication, present=present, metadata_sink=metadata_sink,
+    )
+    _recover_sys_call_table_end_step(
+        static_inputs,
+        _TableEndInputs(name_free, text_extent, frame),
+        symbols, synthesized, metadata_sink,
+    )
+
+    not_sought = set() if mod_tree_sought else {MOD_TREE}
+    for name in sorted(SYNTHESIZABLE_SYMBOLS - synthesized.keys() - not_sought):
         reporter.refuse_if_unexplained(name, UNEXPLAINED_ABSENCE_WARNING.format(name))
 
     return synthesized
@@ -2152,6 +2273,10 @@ class _PageRead:
                 and following.segment_end == self.segment_end)
 
 
+#: `struct` codes for an unsigned word of each pointer size.
+_WORD_CODES: Mapping[int, str] = MappingProxyType({4: "I", 8: "Q"})
+
+
 @dataclass(frozen=True)
 class _VaReader:
     """Reads by runtime VA through one translation; every failure is None.
@@ -2282,6 +2407,11 @@ class _VaReader:
         """The unsigned 32-bit value at *va*, in the architecture's byte order."""
         return self._unsigned(va, "I", 4)
 
+    def word(self, va: int) -> int | None:
+        """The unsigned pointer-sized word at *va*, any value, in the architecture's byte order."""
+        size = self.arch.pointer_size
+        return self._unsigned(va, _WORD_CODES[size], size)
+
     def exact(self, va: int, size: int) -> bytes | None:
         """Exactly *size* bytes at *va*, or None if fewer read."""
         data = self.raw(va, size)
@@ -2322,7 +2452,10 @@ def _function_reader(
         code = reader.raw(runtime_va, _FUNCTION_READ_LIMIT)
         return None if not code else (code, runtime_va)
 
-    return _KernelFunctions(read_function, reader.arch.decode_data_references, read_at)
+    return _KernelFunctions(
+        read_function, reader.arch.decode_data_references, read_at,
+        sweep_code=reader.arch.sweep_data_references, read_span_at=reader.raw,
+    )
 
 
 class _KernelFunctions:
@@ -2339,10 +2472,16 @@ class _KernelFunctions:
         read_code: Callable[[str], tuple[bytes, int] | None],
         decode_code: Callable[[bytes, int], DecodedFunction],
         read_code_at: Callable[[int], tuple[bytes, int] | None] | None = None,
+        sweep_code: Callable[[bytes, int], DecodedFunction] | None = None,
+        read_span_at: Callable[[int, int], bytes | None] | None = None,
     ) -> None:
         self._read_code = read_code
         self._decode_code = decode_code
         self._read_code_at = read_code_at
+        self._sweep_code = sweep_code
+        self._read_span_at = read_span_at
+        # Kept apart from `_decoded` so the default decode's cache is untouched.
+        self._swept: dict[tuple[int, int], DecodedFunction | None] = {}
         # One body cache, keyed by runtime VA; names only map to a VA, so a
         # body reached by name and again by address is read once.
         self._va_of: dict[str, int | None] = {}
@@ -2377,6 +2516,99 @@ class _KernelFunctions:
         if key not in self._decoded:
             self._decoded[key] = self._decode_code(code, va)
         return self._decoded[key]
+
+    def sweep_at(self, va: int, limit: int) -> DecodedFunction | None:
+        """`ArchDefinition.sweep_data_references` over *limit* bytes at runtime VA *va*.
+
+        Opt-in and memoized per ``(va, limit)``, apart from `decode`. *limit*
+        is clamped to `MAX_SWEEP_BYTES`, the decoders' own sweep cap; a caller
+        that knows the next text symbol passes the body's extent. None when this reader was built
+        without a sweep or a span reader, or nothing at *va* reads.
+        """
+        key = (va, min(limit, MAX_SWEEP_BYTES))
+        if key not in self._swept:
+            self._swept[key] = self._sweep_uncached(*key)
+        return self._swept[key]
+
+    def _sweep_uncached(self, va: int, limit: int) -> DecodedFunction | None:
+        if self._sweep_code is None or self._read_span_at is None or limit <= 0:
+            return None
+        code = self._read_span_at(va, limit)
+        return None if not code else self._sweep_code(code, va)
+
+
+class _KernelSweptBodies:
+    """The real `SweptBodies`: whole-body sweeps over a `_KernelFunctions`.
+
+    A body runs from its start to the next known text symbol strictly above
+    it, capped at `MAX_SWEEP_BYTES`; with no symbol above, the cap alone
+    bounds it and the decoder's own end detection decides. The table carries
+    no symbol types, so "text symbol" is every table VA the kernel text
+    predicate accepts, re-shifted into the runtime frame. Name lookups resolve
+    through the table like `_function_reader` and refuse completion targets
+    the same way, without reading the body twice.
+    """
+
+    def __init__(
+        self, functions: _KernelFunctions, symbols: Mapping[str, int],
+        reshift: Callable[[int], int], is_text: Callable[[int], bool],
+        arch: ArchDefinition,
+    ) -> None:
+        self._functions = functions
+        self._symbols = symbols
+        self._reshift = reshift
+        self._is_text = is_text
+        self._arch = arch
+        self._text_vas: tuple[int, ...] = ()
+        self._sorted_at_size = -1
+
+    @property
+    def arg_registers(self) -> tuple[str, ...]:
+        """`ArchDefinition.arg_registers` of the reader's architecture."""
+        return self._arch.arg_registers
+
+    @property
+    def text_vas(self) -> tuple[int, ...]:
+        """Ascending runtime VAs of the table's text symbols, aliases collapsed.
+
+        Sorted once, and again only after the table has grown: the post-merge
+        tiers share one of these and gap-fill (never overwrite) the table.
+        """
+        if self._sorted_at_size != len(self._symbols):
+            runtime = (self._reshift(va) for va in self._symbols.values())
+            self._text_vas = tuple(sorted({va for va in runtime if self._is_text(va)}))
+            self._sorted_at_size = len(self._symbols)
+        return self._text_vas
+
+    def body_limit(self, va: int) -> int:
+        """Bytes to sweep at runtime *va*: up to the next text VA above it, capped."""
+        text_vas = self.text_vas
+        following = bisect_right(text_vas, va)
+        if following == len(text_vas):
+            return MAX_SWEEP_BYTES
+        return min(text_vas[following] - va, MAX_SWEEP_BYTES)
+
+    def by_name(self, name: str, /) -> DecodedFunction | None:
+        """The swept body of text symbol *name*; None for a completion target."""
+        link_va = None if name in COMPLETION_TARGETS else self._symbols.get(name)
+        return None if link_va is None else self.at(self._reshift(link_va))
+
+    def at(self, va: int, /) -> DecodedFunction | None:
+        """The swept body of the function starting at runtime *va*."""
+        return self._functions.sweep_at(va, self.body_limit(va))
+
+
+def _swept_bodies(
+    read_function: _KernelFunctions | None,
+    symbols: Mapping[str, int] | None,
+    reshift: Callable[[int], int],
+    is_text: Callable[[int], bool],
+    arch: ArchDefinition,
+) -> SweptBodies | None:
+    """The `SweptBodies` the R242 recoveries read, or None without a function reader."""
+    if read_function is None or symbols is None:
+        return None
+    return _KernelSweptBodies(read_function, symbols, reshift, is_text, arch)
 
 
 def _table_pointer_predicate(translator: VirtualTranslator) -> Callable[[int], bool]:
@@ -2752,6 +2984,389 @@ def _recover_timekeeping_step(
     out.adopt(*_resolve_timekeeping(btf_table, memory, read_function))
 
 
+# ---------------------------------------------------------------------------
+# R242: mod_tree and the optional static objects (design note §5, §7.2)
+# ---------------------------------------------------------------------------
+
+#: The BTF fact each config-dependent R242 name needs, as ``(struct, member)``
+#: or ``(struct, None)`` for the struct alone. A kernel whose BTF lacks the
+#: witness was built without the object -- ``CONFIG_FUNCTION_TRACER=n`` has no
+#: `struct ftrace_ops`, ``CONFIG_MODULES=n`` no `struct mod_tree_root` -- so
+#: the name is not applicable: silently, never a refusal, which is what keeps
+#: a kallsyms-complete dump that merely lacks the config byte-identical.
+_CONFIG_WITNESSES: Mapping[str, tuple[str, str | None]] = MappingProxyType({
+    MOD_TREE: ("mod_tree_root", None),
+    PROG_IDR: ("bpf_prog_aux", None),
+    KEYBOARD_NOTIFIER_LIST: ("keyboard_notifier_param", None),
+    TTY_DRIVERS: ("tty_driver", None),
+    FTRACE_MOD_MAPS: ("ftrace_mod_map", None),
+    **dict.fromkeys(FTRACE_PAIR, ("ftrace_ops", None)),
+    class_symbol("ext"): ("task_struct", "scx"),
+})
+
+#: `PipelineResult.metadata` key naming the route behind every R242 name a
+#: synthesis or tier published, and marking `PAKUNODA_SYS_CALL_TABLE_END` as
+#: a Pakunoda marker rather than a kernel symbol. Written only on a publication.
+STATIC_OBJECT_PROVENANCE_KEY = "static_object_provenance"
+
+#: What the provenance record says about the marker.
+SYS_CALL_TABLE_END_MARKER_NOTE = (
+    "Pakunoda marker, not a kernel symbol: it ends sys_call_table after its "
+    "content-measured entry count so Volatility sizes the table correctly"
+)
+
+
+def config_inapplicable_symbols(btf_table: BTFTypeTable | None) -> frozenset[str]:
+    """The R242 names whose BTF witness is absent: objects this build lacks.
+
+    None (no BTF) excuses nothing, the safe direction for a demand gate.
+    """
+    if btf_table is None:
+        return frozenset()
+    return frozenset(name for name, (struct_name, member) in _CONFIG_WITNESSES.items()
+                     if not _btf_witnessed(btf_table, struct_name, member))
+
+
+def _btf_witnessed(btf_table: BTFTypeTable, struct_name: str, member: str | None) -> bool:
+    """Whether BTF defines *struct_name* (with *member*, when one is named)."""
+    if member is None:
+        return btf_named_container(btf_table, struct_name) is not None
+    return btf_member_offset(btf_table, struct_name, member) is not None
+
+
+def static_objects_missing(
+    btf_table: BTFTypeTable | None, present: Collection[str] | None,
+) -> frozenset[str]:
+    """The static objects this kernel has and *present* lacks; None lacks all.
+
+    The gate both the synthesis step and `Pipeline._merge_static_objects` run
+    behind: a set check, so a table that names every applicable object
+    returns empty at once and nothing is read.
+    """
+    applicable = STATIC_OBJECT_TIER_SYMBOLS - config_inapplicable_symbols(btf_table)
+    return frozenset(name for name in applicable if present is None or name not in present)
+
+
+def _mod_tree_sought(btf_table: BTFTypeTable, present: Collection[str] | None) -> bool:
+    """Whether the `mod_tree` step runs: BTF has the latch root and the table lacks it."""
+    if MOD_TREE in config_inapplicable_symbols(btf_table):
+        return False
+    return present is None or MOD_TREE not in present
+
+
+@dataclass(frozen=True)
+class _StaticObjectInputs:
+    """What every R242 recovery reads, all in the runtime frame."""
+
+    btf_table: BTFTypeTable
+    reader: _VaReader
+    bodies: SweptBodies | None
+    is_text: Callable[[int], bool]
+    data_window: tuple[int, int] | None
+    init_task_va: int
+
+
+_Found = tuple[dict[str, int], dict[str, str]]
+_Route = tuple[frozenset[str], str, "Callable[[_StaticObjectInputs], _Found]"]
+
+
+def _single(name: str, runtime_va: int | None, reason: str) -> _Found:
+    """One recovery's ``(va | None, reason)`` as the ``(found, refused)`` pair."""
+    if runtime_va is None:
+        return {}, {name: reason}
+    if reason:
+        logger.info(reason)
+    return {name: runtime_va}, {}
+
+
+def _prog_idr_route(inputs: _StaticObjectInputs) -> _Found:
+    """`recover_prog_idr`: the data-window scan and, under ALL=n, its code."""
+    return _single(PROG_IDR, *recover_prog_idr(
+        btf_table=inputs.btf_table, reads=inputs.reader,
+        data_window=inputs.data_window, bodies=inputs.bodies,
+    ))
+
+
+def _keyboard_route(inputs: _StaticObjectInputs) -> _Found:
+    """`recover_keyboard_notifier_list` over the exported wrappers."""
+    if inputs.bodies is None:
+        return {}, {KEYBOARD_NOTIFIER_LIST: KEYBOARD_NOTIFIER_LIST_NO_BODY_WARNING}
+    return _single(KEYBOARD_NOTIFIER_LIST, *recover_keyboard_notifier_list(
+        bodies=inputs.bodies, reads=inputs.reader, btf_table=inputs.btf_table,
+        is_text=inputs.is_text,
+    ))
+
+
+def _tty_route(inputs: _StaticObjectInputs) -> _Found:
+    """`recover_tty_drivers` over the exported ``tty_register_driver``."""
+    if inputs.bodies is None:
+        return {}, {TTY_DRIVERS: TTY_DRIVERS_NO_BODY_WARNING}
+    return _single(TTY_DRIVERS, *recover_tty_drivers(
+        bodies=inputs.bodies, reads=inputs.reader, btf_table=inputs.btf_table,
+    ))
+
+
+def _ftrace_mod_maps_route(inputs: _StaticObjectInputs) -> _Found:
+    """`recover_ftrace_mod_maps` over the two text walkers of the list."""
+    if inputs.bodies is None:
+        return {}, {FTRACE_MOD_MAPS: FTRACE_MOD_MAPS_NO_BODY_WARNING}
+    return _single(FTRACE_MOD_MAPS, *recover_ftrace_mod_maps(
+        bodies=inputs.bodies, reads=inputs.reader, btf_table=inputs.btf_table,
+    ))
+
+
+def _ftrace_route(inputs: _StaticObjectInputs) -> _Found:
+    """`recover_ftrace_pair`: both names or neither."""
+    return recover_ftrace_pair(
+        btf_table=inputs.btf_table, reads=inputs.reader, bodies=inputs.bodies,
+        word_bytes=inputs.reader.arch.pointer_size,
+    )
+
+
+def _sched_route(inputs: _StaticObjectInputs) -> _Found:
+    """`recover_sched_classes` from the task ring and the class layout."""
+    return recover_sched_classes(
+        btf_table=inputs.btf_table, reads=inputs.reader,
+        init_task_va=inputs.init_task_va, is_text=inputs.is_text,
+    )
+
+
+#: ``(names, route label, recovery)``, run in this order. A family runs only
+#: when one of its names is wanted, and only wanted names are kept from it.
+_STATIC_OBJECT_ROUTES: tuple[_Route, ...] = (
+    (frozenset({PROG_IDR}), "recovery.prog_idr", _prog_idr_route),
+    (frozenset({KEYBOARD_NOTIFIER_LIST}), "recovery.notifier_heads", _keyboard_route),
+    (frozenset({TTY_DRIVERS}), "recovery.tty_drivers", _tty_route),
+    (frozenset({FTRACE_MOD_MAPS}), "recovery.ftrace_mod_maps", _ftrace_mod_maps_route),
+    (frozenset(FTRACE_PAIR), "recovery.ftrace_ops", _ftrace_route),
+    (SCHED_CLASS_SYMBOLS, "recovery.sched_classes", _sched_route),
+)
+
+
+@dataclass(frozen=True)
+class StaticObjectOutcome:
+    """R242's answer: runtime VAs, refusals, and the route behind each VA."""
+
+    found: dict[str, int]
+    refusals: dict[str, str]
+    routes: dict[str, str]
+
+
+def resolve_static_objects(
+    inputs: _StaticObjectInputs, wanted: Collection[str],
+) -> StaticObjectOutcome:
+    """Run every route with a *wanted* name; keep *wanted* names only (gap-only)."""
+    found: dict[str, int] = {}
+    refusals: dict[str, str] = {}
+    routes: dict[str, str] = {}
+    for names, label, route in _STATIC_OBJECT_ROUTES:
+        if not names & set(wanted):
+            continue
+        hits, misses = route(inputs)
+        found.update({n: va for n, va in hits.items() if n in wanted})
+        refusals.update({n: why for n, why in misses.items() if n in wanted})
+        routes.update({n: label for n in hits if n in wanted})
+    return StaticObjectOutcome(found, refusals, routes)
+
+
+def _record_static_routes(
+    routes: Mapping[str, Mapping[str, Any] | str], metadata_sink: dict[str, Any] | None,
+) -> None:
+    """Merge *routes* into `STATIC_OBJECT_PROVENANCE_KEY`; nothing when empty."""
+    if not routes or metadata_sink is None:
+        return
+    record = metadata_sink.setdefault(STATIC_OBJECT_PROVENANCE_KEY, {})
+    record.update({name: route if isinstance(route, str) else dict(route)
+                   for name, route in routes.items()})
+
+
+def _recover_static_objects_step(
+    inputs: _StaticObjectInputs,
+    out: _Publication,
+    *,
+    present: Collection[str] | None,
+    metadata_sink: dict[str, Any] | None,
+) -> None:
+    """Publish the static objects the table lacks; nothing at all when it lacks none."""
+    wanted = static_objects_missing(inputs.btf_table, present)
+    if not wanted:
+        return
+    outcome = resolve_static_objects(inputs, wanted)
+    out.adopt(outcome.found, outcome.refusals)
+    _record_static_routes(outcome.routes, metadata_sink)
+
+
+def _loaded_module_regions(
+    head: int | None, btf_table: BTFTypeTable, reader: _VaReader,
+) -> tuple[ModuleRegion, ...] | None:
+    """The modules on the ring at runtime *head*, or None when it cannot be walked."""
+    if head is None:
+        return None
+    regions = read_loaded_modules(
+        head, btf_table=btf_table, read_ptr_at_va=reader.ptr,
+        read_bytes_at_va=reader.raw, read_u32_at_va=reader.u32,
+    )
+    if isinstance(regions, str):
+        logger.debug("mod_tree: no module seeds: %s", regions)
+        return None
+    return regions
+
+
+def _modules_head_va(
+    recovered: int | str, symbols: Mapping[str, int] | None, reshift: Callable[[int], int],
+) -> int | None:
+    """``modules``' runtime VA: the synthesis's own answer, else the table's."""
+    if isinstance(recovered, int):
+        return recovered
+    listed = None if symbols is None else symbols.get("modules")
+    return None if listed is None else reshift(listed)
+
+
+def published_module_window(vmcoreinfo: VMCoreinfoFacts | None) -> tuple[int, int] | None:
+    """``[MODULES_VADDR, VMALLOC_END)`` as vmcoreinfo states it, inclusive, or None."""
+    if vmcoreinfo is None:
+        return None
+    modules, vmalloc = vmcoreinfo.modules_range, vmcoreinfo.vmalloc_range
+    if modules is None or vmalloc is None:
+        return None
+    return (modules[0], vmalloc[1] - 1)
+
+
+def _recover_mod_tree_step(
+    inputs: _StaticObjectInputs,
+    modules: Sequence[ModuleRegion] | None,
+    module_range: tuple[int, int] | None,
+    out: _Publication,
+    metadata_sink: dict[str, Any] | None,
+) -> None:
+    """Publish `mod_tree` by its code and latch-tree routes, or file the refusal."""
+    runtime_va, reason = recover_mod_tree(
+        btf_table=inputs.btf_table, reads=inputs.reader, bodies=inputs.bodies,
+        modules=modules, data_window=inputs.data_window, module_range=module_range,
+    )
+    out.one(MOD_TREE, runtime_va, reason)
+    if runtime_va is not None:
+        _record_static_routes({MOD_TREE: "recovery.mod_tree"}, metadata_sink)
+
+
+@dataclass(frozen=True)
+class _TableEndInputs:
+    """What the sys_call_table-end step reads besides the static-object inputs."""
+
+    name_free: NameFreeInputs
+    text_extent: Callable[[], TextExtent | None]
+    frame: _KaslrFrame
+
+
+def _symbol_text_extent(
+    symbols: Mapping[str, int], reshift: Callable[[int], int],
+) -> TextExtent | None:
+    """``[_stext, _etext)`` in the runtime frame when the table bounds text."""
+    start = symbols.get("_stext") or symbols.get("_text")
+    end = symbols.get("_etext")
+    if start is None or end is None or start >= end:
+        return None
+    return TextExtent(reshift(start), reshift(end), provenance="symbol table")
+
+
+def _end_is_marked(
+    table: int, entries: int, word: int, emitted: Collection[int],
+) -> bool:
+    """Whether a link-frame symbol already lies in ``(table, table + (NR + pad) * word]``."""
+    limit = table + (entries + MAX_PADDING_WORDS) * word
+    return any(table < va <= limit for va in emitted)
+
+
+def _recover_sys_call_table_end_step(
+    inputs: _StaticObjectInputs,
+    table_end: _TableEndInputs,
+    symbols: Mapping[str, int] | None,
+    synthesized: dict[str, int],
+    metadata_sink: dict[str, Any] | None,
+) -> None:
+    """End a *synthesized* sys_call_table whose end no symbol marks (gap-only).
+
+    Runs only when the table came from this synthesis, not the symbol table: a
+    kallsyms-named table is a complete dump's, and its ISF must not change.
+    """
+    table_link = synthesized.get("sys_call_table")
+    if symbols is None or "sys_call_table" in symbols or table_link is None:
+        return
+    reshift = table_end.frame.reshift
+    extent = _symbol_text_extent(symbols, reshift) or table_end.text_extent()
+    rows = tuple(r for r in NEVER_ASSIGNED_SIGNATURES if r.symbol == "sys_call_table")
+    entries = None if extent is None else measure_table_length(
+        reshift(table_link), rows, extent, table_end.name_free)
+    arch = inputs.reader.arch
+    word = arch.pointer_size
+    emitted = (*symbols.values(), *synthesized.values())
+    if entries is not None and _end_is_marked(table_link, entries, word, emitted):
+        return
+    end, reason = recover_sys_call_table_end(
+        table_va=reshift(table_link), nr_content=entries, bodies=inputs.bodies,
+        reads=inputs.reader, btf_table=inputs.btf_table, word_bytes=word,
+        nr_bound_functions=arch.syscall_bound_functions,
+    )
+    _publish_table_end(end, reason, entries, table_end.frame, synthesized, metadata_sink)
+
+
+def _publish_table_end(
+    end: tuple[str, int] | None,
+    reason: str,
+    entries: int | None,
+    frame: _KaslrFrame,
+    synthesized: dict[str, int],
+    metadata_sink: dict[str, Any] | None,
+) -> None:
+    """De-shift and record the end symbol; a refusal is logged and recorded, never filed."""
+    if end is None:
+        logger.info("%s", reason)
+        _record_static_routes({PAKUNODA_SYS_CALL_TABLE_END: {"refused": reason}}, metadata_sink)
+        return
+    name, runtime_va = end
+    synthesized[name] = frame.deshift(runtime_va)
+    route: dict[str, Any] = {"route": "recovery.sys_call_table_end", "entries": entries}
+    if name == PAKUNODA_SYS_CALL_TABLE_END:
+        route["note"] = SYS_CALL_TABLE_END_MARKER_NOTE
+    _record_static_routes({name: route}, metadata_sink)
+
+
+@dataclass(frozen=True)
+class StaticObjectRecovery:
+    """The post-merge tier's answer: de-shifted symbols, refusals and routes."""
+
+    symbols: dict[str, int]
+    refusals: dict[str, str]
+    routes: dict[str, str]
+
+
+def recover_static_objects(
+    context: PostMergeContext,
+    btf_table: BTFTypeTable,
+    symbols: Mapping[str, int],
+    *,
+    wanted: Collection[str],
+) -> StaticObjectRecovery:
+    """The static-object routes outside the synthesis, for an already-merged table.
+
+    Reads through the run's shared *context* (`post_merge_context`) and decides
+    exactly as the synthesis step does (`resolve_static_objects`). The caller
+    gates on `static_objects_missing`.
+    """
+    arch, translator = context.reader.arch, context.translator
+    inputs = _StaticObjectInputs(
+        btf_table, context.reader, context.bodies, context.is_text,
+        _data_window(symbols, arch, context.frame.shift, translator.translate,
+                     context.init_task_va),
+        context.init_task_va,
+    )
+    outcome = resolve_static_objects(inputs, wanted)
+    return StaticObjectRecovery(
+        arch.deshift_symbols(outcome.found, context.frame.shift), outcome.refusals,
+        outcome.routes,
+    )
+
+
 class _TextSymbolStarts:
     """Runtime VAs of the table's text symbols, as a membership test.
 
@@ -2912,6 +3527,124 @@ def recover_timekeeping_symbols(
     return TimekeepingRecovery(arch.deshift_symbols(found, kaslr_shift), refusals)
 
 
+def text_bound_gap(symbols: Collection[str], bound: str) -> bool:
+    """Whether the table lacks the text *bound* while naming the `_stext` it is sought from.
+
+    *bound* is `_text` or `_etext`, Volatility's lower and upper kernel-text
+    bounds. ``CONFIG_KALLSYMS_ALL=n`` keeps only symbols inside
+    ``[_stext, _etext]``, so `_text` is dropped while `_stext` survives, and
+    ``CONFIG_KALLSYMS=n`` leaves no `_etext` in any table. A kallsyms-complete
+    table answers False, which is what keeps `recover_text_symbol` and
+    `recover_etext_symbol` gap-only.
+    """
+    return bound not in symbols and "_stext" in symbols
+
+
+def recover_text_symbol(
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    kaslr_shift: int,
+    read_va: Callable[[int, int], bytes | None],
+) -> int | None:
+    """The de-shifted `_text` that `ArchDefinition.text_from_stext` implies, or None.
+
+    *symbols* is the merged, de-shifted table and *read_va* reads runtime VAs
+    (``(va, n)`` bytes or None). `_stext` and, when present, `_end` are
+    reshifted before the hook sees them and its answer is de-shifted back, so
+    the hook works in one frame -- the runtime one its reads live in. None
+    when there is no gap to fill or the architecture declines.
+    """
+    if not text_bound_gap(symbols, "_text"):
+        return None
+    frame = _KaslrFrame(arch, kaslr_shift)
+    end = symbols.get("_end")
+    runtime = arch.text_from_stext(
+        frame.reshift(symbols["_stext"]), read_va=read_va,
+        end=None if end is None else frame.reshift(end),
+    )
+    return None if runtime is None else frame.deshift(runtime)
+
+
+#: Recorded when the merged table names no function to read bodies through.
+ETEXT_NO_READER_WARNING = "'_etext' was not recovered: no function reader could be built."
+
+
+def recover_etext_symbol(
+    context: PostMergeContext, symbols: Mapping[str, int],
+) -> tuple[int | None, str]:
+    """The de-shifted `_etext` that `recovery.etext.recover_etext` reads, or None and why.
+
+    Reads through the run's shared *context*. The page-table text extent,
+    measured from the reshifted `_stext` through the verified walker, is the
+    hint that tells `_etext` from the init-text bounds. The caller gates on
+    `text_bound_gap`.
+    """
+    if context.bodies is None:
+        return None, ETEXT_NO_READER_WARNING
+    frame, arch = context.frame, context.reader.arch
+    stext = frame.reshift(symbols["_stext"])
+    runtime, reason = recover_etext(
+        bodies=context.bodies, stext=stext, word_bytes=arch.pointer_size,
+        text_end_hint=_page_table_text_end(context.translator.walker, stext, arch),
+    )
+    return (None if runtime is None else frame.deshift(runtime)), reason
+
+
+def _page_table_text_end(
+    walker: PageTableWalker | None, stext: int, arch: ArchDefinition,
+) -> int | None:
+    """The end of the page-table text extent from runtime *stext*, or None."""
+    if walker is None:
+        return None
+    extent = _logged_text_extent(*kernel_text_extent(walker, stext, arch))
+    return None if extent is None else extent.end
+
+
+@dataclass(frozen=True)
+class PostMergeContext:
+    """One post-merge translation and its readers, shared by the tiers after the merge.
+
+    Built once per run (`post_merge_context`) for the static-object, `_text`
+    and `_etext` tiers: the same anchor, walker root and facts would build the
+    same translator, reader, text predicate and swept bodies three times. Its
+    page memo and body caches then live for the run; the dump does not change
+    under them, so every read answers as a freshly built reader would. The
+    swept bodies' function reader reads the live table, which the tiers only
+    gap-fill, never overwrite.
+    """
+
+    frame: _KaslrFrame
+    translator: VirtualTranslator
+    reader: _VaReader
+    init_task_va: int
+    is_text: Callable[[int], bool]
+    bodies: SweptBodies | None
+
+
+def post_merge_context(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    init_task: InitTaskResult,
+    kaslr_shift: int,
+    symbols: Mapping[str, int],
+    *,
+    swapper_pg_dir: int | None = None,
+    facts: TranslationFacts | None = None,
+) -> PostMergeContext:
+    """The `PostMergeContext` for the merged, link-frame *symbols*.
+
+    Translated as `recover_timekeeping_symbols` does; *swapper_pg_dir* (link
+    frame) anchors the walker.
+    """
+    frame, translator, reader = _post_merge_reader(
+        dump, arch, init_task, kaslr_shift, facts, swapper_pg_dir)
+    is_text = _kernel_text_predicate(symbols, frame.reshift, translator.in_image_window, arch)
+    bodies = _swept_bodies(_function_reader(symbols, frame.reshift, reader), symbols,
+                           frame.reshift, is_text, arch)
+    return PostMergeContext(frame, translator, reader,
+                            init_task.phys + init_task.va_to_pa_delta, is_text, bodies)
+
+
 def _post_merge_reader(
     dump: MemoryDump,
     arch: ArchDefinition,
@@ -2985,14 +3718,24 @@ def _attach_verified_walker(
     """*translator* with `_build_verified_walker`'s walker attached, or unchanged.
 
     The one sequence `synthesize_data_symbols` and `_walking_translator` share;
-    the walker, when there is one, is ``translator.walker`` afterwards.
+    the walker, when there is one, is ``translator.walker`` afterwards. With a
+    walker, the image end is measured from `init_task`'s runtime VA too (R245),
+    so a vmalloc address above `_end` but inside the image window's reach is
+    walked first rather than handed the image delta.
     """
     walker = _build_verified_walker(
         dump, translator, init_task, swapper_pgd_va, arch,
         page_size=None if vmcoreinfo is None else vmcoreinfo.page_size,
         fallback_anchors=fallback_anchors,
     )
-    return translator if walker is None else translator.with_walker(walker)
+    if walker is None:
+        return translator
+    walking = translator.with_walker(walker).with_measured_image_end(
+        init_task.phys + init_task.va_to_pa_delta,
+    )
+    if walking.image_end is not None:
+        logger.debug("kernel image end measured at %#x (runtime)", walking.image_end)
+    return walking
 
 
 def _recover_log_buf_step(

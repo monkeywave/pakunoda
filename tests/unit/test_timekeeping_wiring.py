@@ -31,6 +31,7 @@ from pakunoda.core.translate import MapRegime, VirtualTranslator
 from pakunoda.data_symbols import (
     OPTIONAL_SYNTHESIZABLE_SYMBOLS,
     PROC_NET_OPTIONAL,
+    STATIC_OBJECT_OPTIONAL,
     TIMEKEEPING_SYMBOLS,
     TIMEKEEPING_WITHHELD_WARNING,
     ProcNetRecovery,
@@ -121,8 +122,11 @@ class TestTheSets:
         assert {"tk_core", "timekeeper_data"} == TIMEKEEPING_SYMBOLS
 
     def test_optional_is_the_two_families(self) -> None:
-        assert PROC_NET_OPTIONAL | {"tk_core", "timekeeper_data"} == OPTIONAL_SYNTHESIZABLE_SYMBOLS
+        # R242 2026-10-09 (owner-approved): the static-object family is the third.
+        assert (PROC_NET_OPTIONAL | {"tk_core", "timekeeper_data"} | STATIC_OBJECT_OPTIONAL
+                == OPTIONAL_SYNTHESIZABLE_SYMBOLS)
         assert PROC_NET_OPTIONAL.isdisjoint({"tk_core", "timekeeper_data"})
+        assert STATIC_OBJECT_OPTIONAL.isdisjoint(PROC_NET_OPTIONAL | {"tk_core", "timekeeper_data"})
 
     @pytest.mark.parametrize(("present", "missing"), [
         (None, True),

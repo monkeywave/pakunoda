@@ -22,13 +22,14 @@ format or an architecture.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
-from pakunoda.arch.data_refs import DataRefKind, DecodedFunction
+from pakunoda.arch.data_refs import DataRefKind, DecodedFunction, ImmediateKind
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     #: name -> (code bytes, runtime VA) of a kallsyms text symbol, or None.
     ReadFunction = Callable[[str], tuple[bytes, int] | None]
@@ -251,11 +252,73 @@ def address_targets(decoded: DecodedFunction) -> tuple[int, ...]:
     return _distinct(r.target for r in decoded.refs if r.kind in _ADDRESS_KINDS)
 
 
+def targets_of_kind(decoded: DecodedFunction, kind: DataRefKind) -> frozenset[int]:
+    """Every target *decoded* refers to with a reference of *kind*."""
+    return frozenset(r.target for r in decoded.refs if r.kind is kind)
+
+
+def loaded_and_stored(decoded: DecodedFunction) -> frozenset[int]:
+    """The targets *decoded* both LOADs and STOREs (a ``list_add`` head, a counter)."""
+    return targets_of_kind(decoded, DataRefKind.LOAD) & targets_of_kind(decoded, DataRefKind.STORE)
+
+
+def compared_addresses(
+    decoded: DecodedFunction, word_bytes: int, *, compare_width: int | None = None,
+) -> frozenset[int]:
+    """`address_targets` plus the kernel-half COMPARE immediates, wrapped to a word.
+
+    A sign-extended imm32 such as ``-0x7c9b73c0`` wraps to
+    ``0xffffffff83648c40`` modulo ``2**(8*word_bytes)``; "kernel half" is the
+    upper half of that word-sized address space. *compare_width*, when given,
+    keeps only compares of that operand width (``cmp r64, imm32``, not a
+    32-bit ``cmp`` of a small count).
+    """
+    modulus = 1 << (8 * word_bytes)
+    wrapped = (
+        operand.value % modulus for operand in decoded.immediates
+        if operand.kind is ImmediateKind.COMPARE and compare_width in (None, operand.width)
+    )
+    compared = (value for value in wrapped if value >= modulus >> 1)
+    return frozenset((*address_targets(decoded), *compared))
+
+
 def address_targets_into(decoded: DecodedFunction, register: str) -> tuple[int, ...]:
     """Distinct addresses *decoded* materialises into *register*, loads excluded."""
     return _distinct(
         r.target for r in decoded.refs if r.dest_reg == register and r.kind in _ADDRESS_KINDS
     )
+
+
+def argument_targets(
+    decoded: DecodedFunction, arg_registers: tuple[str, ...], index: int = 0,
+) -> tuple[int, ...]:
+    """Distinct addresses *decoded* materialises into argument *index*, loads excluded.
+
+    *arg_registers* is `ArchDefinition.arg_registers`, so the question "what is
+    passed first" is asked without knowing the ABI. Only the final register
+    counts: an arm64 section-anchor ``adrp x2`` shared by several references
+    is not argument 0, the ``add x0, x2, #off`` built from it is. Empty when
+    *index* names no argument register (including an architecture with none).
+    """
+    if not 0 <= index < len(arg_registers):
+        return ()
+    return address_targets_into(decoded, arg_registers[index])
+
+
+def function_extent(va: int, sorted_text_vas: Sequence[int]) -> int | None:
+    """Byte length from text symbol *va* to the next strictly higher text VA.
+
+    *sorted_text_vas* is ascending and may repeat (aliases share an entry).
+    None when *va* is not one of them, or is the last: the end of the final
+    function is not bounded by any symbol.
+    """
+    start = bisect_left(sorted_text_vas, va)
+    if start == len(sorted_text_vas) or sorted_text_vas[start] != va:
+        return None
+    following = bisect_right(sorted_text_vas, va, lo=start)
+    if following == len(sorted_text_vas):
+        return None
+    return sorted_text_vas[following] - va
 
 
 def _distinct(targets: Iterable[int]) -> tuple[int, ...]:

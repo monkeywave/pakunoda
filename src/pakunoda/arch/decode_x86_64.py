@@ -30,17 +30,32 @@ first after ``endbr64``, is ``call __fentry__`` (patched to a 5-byte nop when
 tracing is off). The destination of a terminating direct ``jmp`` is
 `DecodedFunction.tail_target` when it lies outside the decoded range -- a real
 tail call, not a jump within the function.
+
+`sweep_data_references` is the opt-in whole-body variant: the same
+per-instruction decode, but it steps over every exit and ends at the end of
+the buffer, at padding before the next function's entry (`_ENTRY_SIGNATURES`)
+or at `MAX_SWEEP_BYTES`, and it also reports ``cmp r/m, imm`` immediates.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
-from pakunoda.arch.data_refs import DataReference, DataRefKind, DecodedFunction
+from pakunoda.arch.data_refs import (
+    MAX_SWEEP_BYTES as MAX_SWEEP_BYTES,
+)
+from pakunoda.arch.data_refs import (
+    DataReference,
+    DataRefKind,
+    DecodedFunction,
+    ImmediateKind,
+    ImmediateOperand,
+)
 
 #: The decoder looks at most this far into a function body.
 MAX_FUNCTION_BYTES = 512
+_DECODE_LIMIT_REASON = f"decode limit of {MAX_FUNCTION_BYTES} bytes"
 _MAX_INSN_LEN = 15
 _MASK64 = (1 << 64) - 1
 _MASK32 = (1 << 32) - 1
@@ -663,6 +678,35 @@ def _tail_target(insn: _Insn, va: int) -> int | None:
     return None if va <= target <= insn.va else target
 
 
+@dataclass
+class _Trace:
+    """What a linear decode has accumulated so far (a mutable accumulator, not a value).
+
+    Shared by the default decode and the sweep, so both see one instruction
+    exactly the same way: its references, the registers it leaves tracked and
+    the direct call it makes.
+    """
+
+    preamble_end: int
+    refs: list[DataReference] = field(default_factory=list)
+    calls: list[int] = field(default_factory=list)
+    tracked: dict[int, int] = field(default_factory=dict)
+
+    def absorb(self, insn: _Insn, off: int) -> None:
+        """Record *insn* (at byte offset *off*): its references and its call target."""
+        self.refs.extend(_step(insn, self.tracked))
+        call = _call_target(insn, off, self.preamble_end)
+        if call is not None:
+            self.calls.append(call)
+
+
+def _decode_limit_reason(stop: _DecodeError, capped: bool, limit_reason: str) -> str:
+    """Why decoding stopped: *limit_reason* when truncation is only the window's doing."""
+    if isinstance(stop, _TruncatedError) and capped:
+        return limit_reason
+    return str(stop)
+
+
 def decode_data_references(code: bytes, va: int) -> DecodedFunction:
     """Decode ``code`` (the body of a function at ``va``) for data references.
 
@@ -670,30 +714,23 @@ def decode_data_references(code: bytes, va: int) -> DecodedFunction:
     through `DecodedFunction.complete` and `DecodedFunction.stop_reason`.
     """
     window = code[:MAX_FUNCTION_BYTES]
-    refs: list[DataReference] = []
-    calls: list[int] = []
-    tracked: dict[int, int] = {}
-    preamble_end = entry_preamble_end(window)
+    trace = _Trace(entry_preamble_end(window))
     off = 0
     while off < len(window):
         insn_va = (va + off) & _MASK64
         try:
             insn = _decode_insn(window, off, insn_va)
-        except _TruncatedError as stop:
-            capped = len(code) > MAX_FUNCTION_BYTES
-            reason = f"decode limit of {MAX_FUNCTION_BYTES} bytes" if capped else str(stop)
-            return _result(refs, calls, False, reason)
         except _DecodeError as stop:
-            return _result(refs, calls, False, str(stop))
-        refs.extend(_step(insn, tracked))
-        call = _call_target(insn, off, preamble_end)
-        if call is not None:
-            calls.append(call)
+            capped = len(code) > MAX_FUNCTION_BYTES
+            reason = _decode_limit_reason(stop, capped, _DECODE_LIMIT_REASON)
+            return _result(trace.refs, trace.calls, False, reason)
+        trace.absorb(insn, off)
         end = _terminator(insn)
         if end is not None:
-            return _result(refs, calls, True, f"{end} at {insn_va:#x}", _tail_target(insn, va))
+            tail = _tail_target(insn, va)
+            return _result(trace.refs, trace.calls, True, f"{end} at {insn_va:#x}", tail)
         off += insn.length
-    return _result(refs, calls, False, _unterminated_reason(code))
+    return _result(trace.refs, trace.calls, False, _unterminated_reason(code))
 
 
 def _result(
@@ -707,8 +744,369 @@ def _unterminated_reason(code: bytes) -> str:
     if not code:
         return "empty input"
     if len(code) > MAX_FUNCTION_BYTES:
-        return f"decode limit of {MAX_FUNCTION_BYTES} bytes"
+        return _DECODE_LIMIT_REASON
     return "end of buffer without a terminating instruction"
+
+
+# --------------------------------------------------------------------------
+# Whole-body sweep
+# --------------------------------------------------------------------------
+
+_SWEEP_CAP_REASON = f"sweep cap of {MAX_SWEEP_BYTES} bytes"
+#: x86-64 kernels align every function entry to 16 bytes.
+_FUNCTION_ALIGNMENT = 16
+
+
+@dataclass(frozen=True)
+class _EntrySignature:
+    """Bytes that start the next function when found at an aligned VA after an exit.
+
+    ``after_nop_padding`` marks a signature too weak to stand alone: a bare
+    ftrace nop is also how a static branch (``asm goto`` jump label) is
+    spelled, and one of those can sit at an aligned jump target right after a
+    ``jmp``/``ud2`` (measured on Ubuntu 6.5.0-41, ``xen_write_idt_entry`` and
+    ``bpf_bprintf_prepare``). It counts only after at least one ``nop`` of
+    padding -- ``int3`` alone does not do, since a patched return thunk is
+    ``ret; int3; int3; int3; int3``.
+    """
+
+    name: str
+    prefix: bytes
+    after_nop_padding: bool
+
+
+#: The ``__pfx_`` run ``CONFIG_CALL_PADDING`` (6.2+) places before an entry.
+#: It stands alone, whatever follows it: ``notrace`` functions open with no
+#: ftrace nop, and on Ubuntu 6.5.0-41 requiring one after the run left 715 of
+#: 3,000 sampled functions without an end. Sixteen ``90`` at an aligned VA
+#: after an exit is never seen inside a function body.
+_CALL_PADDING_PREFIX = b"\x90" * 16
+#: What the next function may start with: ``endbr64`` (IBT), a ``__pfx_``
+#: run, or the nops the ftrace entry slot is patched to.
+_ENTRY_SIGNATURES: tuple[_EntrySignature, ...] = (
+    _EntrySignature("endbr64", _ENDBR64, False),
+    _EntrySignature("__pfx_", _CALL_PADDING_PREFIX, False),
+    _EntrySignature("fentry nop", _NOP5, True),
+    _EntrySignature("fentry K8 nop", _K8_NOP5, True),
+)
+#: Inter-function padding: ``int3``, ``nop`` (``90``, ``66 90``) and the
+#: multi-byte ``0F 1F /0`` nops, however prefixed (``66``, ``2e``).
+_PADDING_OPCODES = frozenset({0xCC, 0x90, 0x0F1F})
+#: ``cmp r/m, imm`` (``/7`` of the immediate ALU groups) and ``cmp al|eax, imm``.
+_COMPARE_GROUPS = frozenset({0x80, 0x81, 0x83})
+_COMPARE_ACCUMULATOR = frozenset({0x3C, 0x3D})
+_CMP_EXTENSION = 7
+#: Without REX, byte registers 4-7 are ``ah``/``ch``/``dh``/``bh``.
+_LEGACY_HIGH_BYTE = range(4, 8)
+
+
+def _is_padding(insn: _Insn) -> bool:
+    """``int3`` or a true nop (``90`` without REX.B is not ``xchg r8, rax``)."""
+    if insn.opcode not in _PADDING_OPCODES:
+        return False
+    if insn.opcode == 0x90:
+        return not insn.prefixes.rex & 1
+    return insn.opcode == 0xCC or insn.group_reg == 0
+
+
+def _entry_signature_at(code: bytes, pos: int, saw_nop: bool) -> bool:
+    """Whether an `_ENTRY_SIGNATURES` member starts at *pos* (*saw_nop*: nop padding precedes)."""
+    return any(
+        code.startswith(sig.prefix, pos) and (saw_nop or not sig.after_nop_padding)
+        for sig in _ENTRY_SIGNATURES
+    )
+
+
+# Fallback end rule: how a function *without* an entry signature of its own
+# ends. A kernel built without IBT, ftrace and call padding gives the next
+# function no signature either, so the end is read off the layout: padding
+# after an exit that stops at a 16-byte-aligned VA *no branch decoded so far
+# reaches* (`_Sweep.reach`). Padding alone is not enough -- despite
+# ``-falign-jumps=1`` GCC still nop-pads some labels to 16 (measured on
+# 6.1.128: 166 of 59,646 functions, e.g. ``get_signal``) -- but code after an
+# exit is reachable only through a jump from before it (the kernel builds with
+# ``-fno-jump-tables``), so an aligned spot no earlier branch reaches is where
+# the function ends. Three fixed decisions (`_ends_at`, `_next_entry`,
+# `_may_precede_padding`):
+#
+# * ``int3`` never counts as the nop the padding must contain: ``ret; int3``
+#   (``CONFIG_SLS``) is how every return inside a function is spelled there;
+# * an exit that ends exactly on the boundary, with no padding at all, does
+#   not end the function;
+# * padding after a direct ``call`` (a ``noreturn`` callee) counts.
+
+#: Direct branches whose destination `_Sweep.reach` tracks: ``jmp``, ``jcc``
+#: (rel8 and rel32), ``loop``/``jrcxz``.
+_DIRECT_BRANCHES = frozenset(
+    {*_DIRECT_JUMPS, *range(0x70, 0x80), *range(0x0F80, 0x0F90), *range(0xE0, 0xE4)}
+)
+
+
+def _has_own_signature(code: bytes) -> bool:
+    """Whether the function body *code* opens with an entry signature (`entry_preamble_end`).
+
+    The function's own entry states the kernel's convention: if it carries
+    ``endbr64`` or an ftrace slot, so does the next function, and
+    `_ENTRY_SIGNATURES` decide the end; if it carries neither, the fallback
+    end rule does.
+    """
+    return entry_preamble_end(code) > 0
+
+
+def _ends_at(code: bytes, pos: int, saw_nop: bool, signed: bool) -> bool:
+    """Whether the next function starts at aligned *pos*, under the signed or fallback rule.
+
+    The fallback rule needs nop padding: an exit right on the boundary does not end the body.
+    """
+    return _entry_signature_at(code, pos, saw_nop) if signed else saw_nop
+
+
+def _next_entry(code: bytes, off: int, va: int, signed: bool) -> int | None:
+    """Offset of the next function, if only padding separates *off* from its entry.
+
+    The entry must sit at a 16-byte-aligned VA. With a *signed* body it must
+    also match `_entry_signature_at` -- padding alone (a mid-function
+    alignment of a jump target) is not enough; without, the fallback end rule
+    does. ``int3`` is padding but never the nop either rule asks for.
+    """
+    pos, saw_nop = off, False
+    while pos < len(code):
+        aligned = (va + pos) % _FUNCTION_ALIGNMENT == 0
+        if aligned and _ends_at(code, pos, saw_nop, signed):
+            return pos
+        insn = _decode_or_none(code, pos)
+        if insn is None or not _is_padding(insn):
+            return None
+        saw_nop |= insn.opcode != 0xCC
+        pos += insn.length
+    return None
+
+
+def _register_64(number: int, width: int, has_rex: bool) -> str:
+    """The 64-bit name of operand register *number* (``ah`` is part of ``rax``)."""
+    if width == 1 and not has_rex and number in _LEGACY_HIGH_BYTE:
+        number -= 4
+    return _reg_name(number, 8, True)
+
+
+def _compare_operand(insn: _Insn) -> tuple[int | None, int] | None:
+    """(register number or None for memory, operand width) of a ``cmp`` with an immediate."""
+    if insn.opcode in _COMPARE_ACCUMULATOR:
+        return 0, 1 if insn.opcode == 0x3C else _operand_size(insn.prefixes)
+    modrm = insn.modrm
+    if insn.opcode not in _COMPARE_GROUPS or modrm is None or insn.group_reg != _CMP_EXTENSION:
+        return None
+    width = 1 if insn.opcode == 0x80 else _operand_size(insn.prefixes)
+    return (modrm.rm if modrm.mem is None else None), width
+
+
+def _compare_immediate(insn: _Insn) -> ImmediateOperand | None:
+    """The immediate a ``cmp r/m, imm`` compares against, sign-extended as the CPU does."""
+    operand = _compare_operand(insn)
+    if operand is None:
+        return None
+    number, width = operand
+    reg = None if number is None else _register_64(number, width, insn.prefixes.rex != 0)
+    value = _sext(insn.imm, insn.imm_size * 8)
+    return ImmediateOperand(insn.va, value, ImmediateKind.COMPARE, reg, width)
+
+
+@dataclass
+class _Sweep:
+    """A `_Trace` plus what only a sweep keeps (a mutable accumulator, not a value).
+
+    ``jumps`` holds the destination of every terminating direct jump that left
+    the range decoded up to it (`_tail_target`); `finish` keeps the last one
+    that also leaves the whole swept body.
+    """
+
+    va: int
+    trace: _Trace
+    immediates: list[ImmediateOperand] = field(default_factory=list)
+    jumps: list[int] = field(default_factory=list)
+    terminators: int = 0
+    #: The furthest destination of a direct branch decoded so far.
+    reach: int = 0
+    #: Nops met in straight-line code (not as padding after an exit): static
+    #: branch sites (``asm goto``, 2- or 5-byte nops) whose destination only
+    #: ``__jump_table`` knows, so `reach` cannot be trusted past them.
+    patch_sites: int = 0
+    after_exit: bool = False
+
+    def absorb(self, insn: _Insn, off: int) -> None:
+        """Record *insn*, stepping over it when it is a terminator."""
+        self.trace.absorb(insn, off)
+        self._track_flow(insn, off)
+        compare = _compare_immediate(insn)
+        if compare is not None:
+            self.immediates.append(compare)
+        if _terminator(insn) is None:
+            return
+        self.terminators += 1
+        jump = _tail_target(insn, self.va)
+        if jump is not None:
+            self.jumps.append(jump)
+
+    def _track_flow(self, insn: _Insn, off: int) -> None:
+        """Update `reach`, `patch_sites` and `after_exit` for *insn* at offset *off*."""
+        if insn.opcode in _DIRECT_BRANCHES:
+            self._extend_reach(_branch_target(insn))
+        padding = _is_padding(insn)
+        in_body = off >= self.trace.preamble_end and not self.after_exit
+        if padding and insn.opcode != 0xCC and in_body:
+            self.patch_sites += 1
+        self.after_exit = _terminator(insn) is not None or (padding and self.after_exit)
+
+    def fallback_may_end_at(self, entry_va: int) -> bool:
+        """Whether the fallback end rule may end the body at *entry_va*."""
+        return self.patch_sites == 0 and self.reach < entry_va
+
+    def _extend_reach(self, target: int) -> None:
+        """Track *target* when it lies within the sweep window of this function.
+
+        A destination outside it -- ``jmp __x86_return_thunk``, a ``.cold``
+        part in ``.text.unlikely``, a distant tail call -- says nothing about
+        where this body ends.
+        """
+        if self.va <= target < self.va + MAX_SWEEP_BYTES:
+            self.reach = max(self.reach, target)
+
+    def finish(self, end: int, complete: bool, reason: str) -> DecodedFunction:
+        """The result, for a body that spans ``[va, va + end)``."""
+        end_va = self.va + end
+        leaving = [t for t in self.jumps if not self.va <= t < end_va]
+        tail = leaving[-1] if leaving else None
+        return DecodedFunction(
+            tuple(self.trace.refs), complete, reason, tuple(self.trace.calls), tail,
+            tuple(self.immediates),
+        )
+
+
+def _branches_back(code: bytes, entry: int) -> bool:
+    """Whether code from offset *entry* on jumps into offsets ``(0, entry)``: the body's own tail.
+
+    Code a static branch or an alternative reaches after the last exit (only
+    ``__jump_table`` knows the way in) jumps back into its function; a
+    neighbouring function never jumps into the middle of another (a tail call
+    targets the entry, ``va``, which is excluded). Measured on 6.1.128: 3 of
+    the fallback's 83 early candidates, e.g. ``put_prev_task_rt``.
+    """
+    pos = entry
+    while pos < len(code):
+        insn = _decode_or_none(code, pos)  # decoded at VA = offset
+        if insn is None:
+            return False
+        target = _branch_target(insn) if insn.opcode in _DIRECT_BRANCHES else 0
+        if 0 < target < entry:
+            return True
+        pos += insn.length
+    return False
+
+
+def _fallback_ends(sweep: _Sweep, code: bytes, entry: int) -> bool:
+    """The fallback end rule's checks on an aligned candidate *entry* offset."""
+    return sweep.fallback_may_end_at(sweep.va + entry) and not _branches_back(code, entry)
+
+
+def _unsigned_accepts(sweep: _Sweep, code: bytes, pos: int) -> bool:
+    """Whether an unsigned body accepts the signature match at *pos* as the next entry."""
+    return _pfx_is_backed(code, pos) or sweep.reach < sweep.va + pos
+
+
+def _pfx_is_backed(code: bytes, pos: int) -> bool:
+    """Unless a ``__pfx_`` run starts at *pos*, True; else whether an entry signature follows it.
+
+    A run of sixteen ``90`` alone is weak in a kernel without signatures:
+    6.1.128 asm (``__switch_to_asm``) carries such runs as alternative padding
+    that a ``jmp`` skips -- hence `_unsigned_accepts` also asks `_Sweep.reach`.
+    """
+    if not code.startswith(_CALL_PADDING_PREFIX, pos):
+        return True
+    after = pos + len(_CALL_PADDING_PREFIX)
+    return any(
+        code.startswith(sig.prefix, after)
+        for sig in _ENTRY_SIGNATURES
+        if sig.prefix != _CALL_PADDING_PREFIX
+    )
+
+
+def _function_end(sweep: _Sweep, code: bytes, off: int, signed: bool) -> int | None:
+    """Offset of the next function after the exit ending at *off*, if one starts there.
+
+    A next-entry signature ends the body. An unsigned body (6.8
+    ``do_syscall_64`` is ``noinstr``: no ``endbr64``, no ftrace slot, yet its
+    neighbours carry both) may also end by the fallback end rule; for it a bare
+    ``__pfx_`` run counts only when no branch decoded so far reaches it
+    (`_pfx_is_backed`, `_Sweep.reach`).
+    """
+    by_signature = _next_entry(code, off, sweep.va, True)
+    if signed or (by_signature is not None and _unsigned_accepts(sweep, code, by_signature)):
+        return by_signature
+    entry = _next_entry(code, off, sweep.va, False)
+    return entry if entry is not None and _fallback_ends(sweep, code, entry) else None
+
+
+def _may_precede_padding(insn: _Insn) -> bool:
+    """Whether the function may end right after *insn*: a terminator, or a direct call.
+
+    A call is included because a call to a ``noreturn`` function
+    (``__stack_chk_fail``, ``panic``) ends a function without any terminator:
+    measured on Ubuntu 6.5.0-41, 495 of 3,000 sampled functions end that way.
+    It counts under the signed and the fallback rule alike.
+    """
+    return insn.opcode == _CALL_REL32 or _terminator(insn) is not None
+
+
+def _sweep_capped(code: bytes) -> bool:
+    """Whether *code* fills the sweep window, so its end need not be the body's.
+
+    ``>=`` rather than the default decode's ``>``: a caller that does not know
+    the body length reads a fixed span, and a span of exactly the cap must not
+    be mistaken for an exact body.
+    """
+    return len(code) >= MAX_SWEEP_BYTES
+
+
+def _sweep_unterminated(code: bytes, end_va: int, terminators: int) -> tuple[bool, str]:
+    """(complete, reason) for a sweep that ran to the end of its window."""
+    if _sweep_capped(code):
+        return False, _SWEEP_CAP_REASON
+    if terminators:
+        return True, f"body end at {end_va:#x}"
+    return False, _unterminated_reason(code)
+
+
+def sweep_data_references(code: bytes, va: int) -> DecodedFunction:
+    """Decode the whole body ``code`` of the function at ``va``, stepping over every exit.
+
+    Unlike `decode_data_references` it continues past ``ret``, tail jumps,
+    ``ud2`` (``BUG()`` code continues after it) and ``int3``, and ends at the
+    first of: the end of ``code`` (``complete`` when a terminator was seen),
+    padding then a next-function entry right after a terminator
+    (`_next_entry`; by entry signature when the body has one of its own, else
+    by the fallback end rule), `MAX_SWEEP_BYTES`, or a decode error. Register tracking
+    stays linear across the exits it steps over -- the same imprecision the
+    default decode accepts for conditional branches -- so a register tracked
+    before a ``ret`` is still tracked after it. ``cmp r/m, imm`` immediates are
+    reported in `DecodedFunction.immediates`. Never raises on malformed input.
+    """
+    window = code[:MAX_SWEEP_BYTES]
+    sweep = _Sweep(va, _Trace(entry_preamble_end(window)))
+    signed = _has_own_signature(window)
+    off = 0
+    while off < len(window):
+        try:
+            insn = _decode_insn(window, off, (va + off) & _MASK64)
+        except _DecodeError as stop:
+            reason = _decode_limit_reason(stop, _sweep_capped(code), _SWEEP_CAP_REASON)
+            return sweep.finish(off, False, reason)
+        sweep.absorb(insn, off)
+        off += insn.length
+        may_end = _may_precede_padding(insn)
+        entry = _function_end(sweep, window, off, signed) if may_end else None
+        if entry is not None:
+            return sweep.finish(off, True, f"function end (padding) at {(va + entry) & _MASK64:#x}")
+    return sweep.finish(off, *_sweep_unterminated(code, (va + off) & _MASK64, sweep.terminators))
 
 
 # --------------------------------------------------------------------------

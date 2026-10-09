@@ -28,13 +28,26 @@ A ``bl`` destination (``pc + sext(imm26) << 2``) is recorded as
 hints (``bti``, ``paciasp``) precede that ``mov``. The destination of a
 terminating ``b`` is `DecodedFunction.tail_target` when it lies outside the
 decoded range -- a real tail call, not a branch within the function.
+
+`sweep_data_references` is the opt-in whole-body variant: it steps over every
+exit, ends where the function does, and also reports plain immediates
+(``mov wN, #imm``, ``cmp wN, #imm``) as `DecodedFunction.immediates`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 
-from pakunoda.arch.data_refs import DataReference, DataRefKind, DecodedFunction
+from pakunoda.arch.data_refs import (
+    MAX_SWEEP_BYTES as MAX_SWEEP_BYTES,
+)
+from pakunoda.arch.data_refs import (
+    DataReference,
+    DataRefKind,
+    DecodedFunction,
+    ImmediateKind,
+    ImmediateOperand,
+)
 
 #: The decoder looks at most this far into a function body.
 MAX_FUNCTION_BYTES = 512
@@ -529,3 +542,248 @@ def _x0_immediate(word: int) -> int | None:
         return None
     value = _move_wide_value(word)
     return None if value is None else _sext(value, 64)
+
+
+# --------------------------------------------------------------------------
+# Whole-body sweep (opt-in)
+# --------------------------------------------------------------------------
+
+#: Words a toolchain fills the gap between two functions with. Measured on
+#: debian-12 6.1.0 arm64 (42,549 kallsyms text bodies): of the words after a
+#: body's last terminator, 37,454 are ``nop`` and 8,928 are ``0x00000000``.
+_PADDING_WORDS = frozenset({_NOP, 0x00000000})
+_BTI_C, _PACIASP, _PACIBSP = 0xD503245F, 0xD503233F, 0xD503237F
+
+
+def _any_word(word: int | None) -> bool:
+    del word
+    return True
+
+
+#: (first word, test on the word after it, minimum padding words before it,
+#: alignment in bytes, probed after any word rather than only right after a
+#: terminator or a ``bl``) of a next function's entry. A ``bl`` counts because a
+#: call to a noreturn function such as ``__stack_chk_fail`` ends ~15 % of
+#: bodies. Measured on debian-12 6.1.0 (42,549 kallsyms text bodies):
+#:
+#: * the patchable-entry pair ``mov x9, x30; nop|bl`` starts 36,400 bodies,
+#:   8,331 of them only 4-aligned with no padding, and occurs inside a body
+#:   only where a symbol-less function sits (285 times: an overridden
+#:   ``__weak`` definition, a ``COND_SYSCALL`` stub) -- so it needs neither
+#:   padding nor alignment nor a preceding exit (bodies also end on
+#:   out-of-line alternative code); CALL_OPS pre-entry nops are padding to it;
+#: * ``paciasp`` starts 4,865 bodies, but also follows a terminator *inside*
+#:   777 bodies (shrink-wrapping places it after an early ``ret``), all but one
+#:   of them with no padding and that one 4-aligned -- so it counts only after
+#:   at least one padding word and 16-aligned. ``bti c`` and ``pacibsp`` never
+#:   followed a terminator inside a body and take the same conservative rule.
+#:
+#: ``stp x29, x30, [sp, #-N]!`` is deliberately absent: shrink-wrapping emits
+#: it right after a ``ret`` inside a function.
+_EntrySignature = tuple[int, Callable[[int | None], bool], int, int, bool]
+_ENTRY_SIGNATURES: tuple[_EntrySignature, ...] = (
+    (_FTRACE_SAVE_LR, _is_ftrace_call, 0, _WORD, True),
+    (_BTI_C, _any_word, 1, 16, False),
+    (_PACIASP, _any_word, 1, 16, False),
+    (_PACIBSP, _any_word, 1, 16, False),
+)
+
+
+def _past_padding(code: bytes, off: int) -> int:
+    while _word_at(code, off) in _PADDING_WORDS:
+        off += _WORD
+    return off
+
+
+def _is_entry(code: bytes, off: int, padding: int, va: int, after_exit: bool) -> bool:
+    """Whether a next function's entry starts at *off*, after *padding* words of padding."""
+    word, follower = _word_at(code, off), _word_at(code, off + _WORD)
+    for first, follows, min_padding, alignment, after_any in _ENTRY_SIGNATURES:
+        if word == first and follows(follower) and padding >= min_padding:
+            return (after_exit or after_any) and (va + off) % alignment == 0
+    return False
+
+
+def _next_function_at(code: bytes, off: int, va: int, after_exit: bool) -> bool:
+    """Whether padding then the next function's entry start at *off*.
+
+    *after_exit* says the word before *off* was a terminator or a ``bl``.
+    """
+    entry = _past_padding(code, off)
+    return _is_entry(code, entry, (entry - off) // _WORD, va, after_exit)
+
+
+# Immediates ------------------------------------------------------------------
+
+_MOVE_WIDE_MASK = 0xFF800000
+_MOVZ_W, _MOVN_W, _MOVZ_X, _MOVN_X = 0x52800000, 0x12800000, 0xD2800000, 0x92800000
+_MOVK_X_MASK, _MOVK_X = 0xFF80001F, 0xF2800000
+#: ``subs wzr|xzr, Rn, #imm{, lsl 12}``: the ``cmp`` alias; bit 31 is ``sf``.
+_CMP_IMM_MASK, _CMP_IMM = 0x7F80001F, 0x7100001F
+_MASK32 = (1 << 32) - 1
+
+
+def _reg64(reg: int) -> str:
+    return "sp" if reg == _ZR_OR_SP else f"x{reg}"
+
+
+def _move_32(word: int, pc: int) -> ImmediateOperand | None:
+    """``mov wN, #imm`` (32-bit ``movz``/``movn``), valued as a ``wN`` read."""
+    rd, hw = word & 31, (word >> 21) & 3
+    if word & _MOVE_WIDE_MASK not in (_MOVZ_W, _MOVN_W) or hw > 1 or rd == _ZR_OR_SP:
+        return None
+    field = ((word >> 5) & 0xFFFF) << (16 * hw)
+    value = field if word & _MOVE_WIDE_MASK == _MOVZ_W else ~field & _MASK32
+    return ImmediateOperand(pc, _sext(value, 32), ImmediateKind.MOVE, f"x{rd}", 4)
+
+
+def _move_64(word: int, pc: int, follower: int | None) -> ImmediateOperand | None:
+    """A 64-bit ``movz``/``movn`` of a non-address constant no ``movk`` extends next."""
+    rd = word & 31
+    if word & _MOVE_WIDE_MASK not in (_MOVZ_X, _MOVN_X) or rd == _ZR_OR_SP:
+        return None
+    if follower is not None and follower & _MOVK_X_MASK == _MOVK_X | rd:
+        return None
+    value = _move_wide_value(word)
+    if value is None or _is_kernel_address(value):
+        return None
+    return ImmediateOperand(pc, _sext(value, 64), ImmediateKind.MOVE, f"x{rd}", 8)
+
+
+def _compare(word: int, pc: int) -> ImmediateOperand | None:
+    """``cmp wN|xN, #imm{, lsl 12}``."""
+    if word & _CMP_IMM_MASK != _CMP_IMM:
+        return None
+    imm = ((word >> 10) & 0xFFF) << (12 if (word >> 22) & 1 else 0)
+    width = 8 if word >> 31 else 4
+    return ImmediateOperand(pc, imm, ImmediateKind.COMPARE, _reg64((word >> 5) & 31), width)
+
+
+def _immediate(word: int, pc: int, follower: int | None) -> ImmediateOperand | None:
+    return _move_32(word, pc) or _move_64(word, pc, follower) or _compare(word, pc)
+
+
+# Ordered accesses (sweep only) -------------------------------------------------
+
+#: ``ldar``/``stlr`` and ``ldlar``/``stllr`` (``Rs`` and ``Rt2`` all ones,
+#: ``o2`` set, ``o1`` clear), every size. ``rcu_assign_pointer`` compiles to
+#: ``stlr``: ``__register_ftrace_function`` publishes ``ftrace_ops_list`` with
+#: ``add x1, x2, #0xbe0; stlr x0, [x1]`` (debian-12 6.1.0 arm64, measured), so
+#: without this the sweep saw the head loaded but never stored.
+_ORDERED_MASK, _ORDERED_VALUE = 0x3FBF7C00, 0x089F7C00
+_ORDERED_LOAD_BIT = 1 << 22
+
+
+def _ordered_access(word: int, pc: int, state: _Tracker) -> None:
+    """``ldar``/``stlr`` family: a single access at the base register, no offset."""
+    size, rt = word >> 30, word & 31
+    base, load = state.base((word >> 5) & 31), bool(word & _ORDERED_LOAD_BIT)
+    if base is not None:
+        kind = DataRefKind.LOAD if load else DataRefKind.STORE
+        dest = _register_name(size, 0, 1, rt) if load else None
+        state.emit(pc, base, kind, 1 << size, dest)
+    if load:
+        state.forget(rt)
+
+
+def _sweep_step(word: int, pc: int, state: _Tracker) -> None:
+    """`_step`, plus the ordered accesses the default decode leaves unknown.
+
+    Kept out of `_HANDLERS` so `decode_data_references` answers exactly as
+    before; there the word still falls to `_unknown`.
+    """
+    if word & _ORDERED_MASK != _ORDERED_VALUE:
+        _step(word, pc, state)
+        return
+    state.flush_chains()
+    _ordered_access(word, pc, state)
+
+
+# The sweep -------------------------------------------------------------------
+
+
+class _Sweep:
+    """A `_Tracker` plus what only a sweep keeps.
+
+    ``jumps`` holds every terminating ``b`` destination that left the range
+    decoded up to it (`_tail_target`); `finish` keeps the last one that also
+    leaves the whole swept body. ``at_boundary`` says the last word may have
+    been a function's last (a terminator or a ``bl``), so the next word is
+    probed for every next-function entry, not only the unambiguous ones.
+    """
+
+    def __init__(self, va: int, preamble_end: int) -> None:
+        self.state = _Tracker(va, preamble_end)
+        self.immediates: list[ImmediateOperand] = []
+        self.jumps: list[int] = []
+        self.terminators = 0
+        self.at_boundary = False
+
+    def may_end_at(self, off: int) -> bool:
+        """Whether the body may end at *off*: never inside its own entry preamble."""
+        return off > 0 and off >= self.state.preamble_end
+
+    def absorb(self, word: int, pc: int, follower: int | None) -> None:
+        """Record *word*; a terminator is stepped over, not obeyed."""
+        immediate = _immediate(word, pc, follower)
+        if immediate is not None:
+            self.immediates.append(immediate)
+        is_terminator = _terminator(word) is not None
+        self.at_boundary = is_terminator or word & _BL_MASK == _BL_VALUE
+        if not is_terminator:
+            _sweep_step(word, pc, self.state)
+            return
+        self.terminators += 1
+        self.state.flush_chains()
+        jump = _tail_target(word, pc, self.state.va)
+        if jump is not None:
+            self.jumps.append(jump)
+
+    def finish(self, end: int, complete: bool, reason: str) -> DecodedFunction:
+        """The result, for a body that spans ``[va, va + end)``."""
+        va = self.state.va
+        leaving = [t for t in self.jumps if not va <= t < va + end]
+        decoded = _result(self.state, complete, reason, leaving[-1] if leaving else None)
+        return DecodedFunction(
+            decoded.refs, decoded.complete, decoded.stop_reason,
+            decoded.call_targets, decoded.tail_target, tuple(self.immediates),
+        )
+
+
+def _sweep_unterminated(code: bytes, end_va: int, terminators: int) -> tuple[bool, str]:
+    """(complete, reason) for a sweep that ran to the end of its window."""
+    if len(code) > MAX_SWEEP_BYTES:
+        return False, f"sweep cap of {MAX_SWEEP_BYTES} bytes"
+    if len(code) % _WORD:
+        return False, _unterminated_reason(code)
+    if terminators:
+        return True, f"body end at {end_va:#x}"
+    return False, _unterminated_reason(code)
+
+
+def sweep_data_references(code: bytes, va: int) -> DecodedFunction:
+    """Decode the whole body ``code`` of the function at ``va``, stepping over every exit.
+
+    Unlike `decode_data_references` it continues past ``ret``/``retaa``/
+    ``retab``, ``b``, ``br`` and ``brk`` (``BUG()`` code continues after it),
+    and ends at the first of: padding then a next-function entry
+    (`_ENTRY_SIGNATURES`), the end of ``code``
+    (``complete`` when a terminator was seen), or `MAX_SWEEP_BYTES`.
+
+    Register tracking stays linear across the exits it steps over: compilers
+    hoist an ``adrp`` above a branch, so state carried across an exit is what
+    lets an ``adrp`` before a ``ret`` and its ``add`` after it pair up. The
+    price is that a value from one path can meet code on another; consumers
+    validate the references. Never raises on malformed input.
+    """
+    window = code[:MAX_SWEEP_BYTES]
+    sweep = _Sweep(va, entry_preamble_end(window))
+    end = len(window) - len(window) % _WORD
+    for off in range(0, end, _WORD):
+        pc = (va + off) & _MASK64
+        if sweep.may_end_at(off) and _next_function_at(window, off, va, sweep.at_boundary):
+            return sweep.finish(off, True, f"function end (padding) at {pc:#x}")
+        word = int.from_bytes(window[off : off + _WORD], "little")
+        sweep.absorb(word, pc, _word_at(window, off + _WORD))
+    end_va = (va + end) & _MASK64
+    return sweep.finish(end, *_sweep_unterminated(code, end_va, sweep.terminators))

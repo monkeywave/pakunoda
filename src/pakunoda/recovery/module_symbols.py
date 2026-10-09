@@ -177,6 +177,23 @@ class ModuleReads(Protocol):
         """The unsigned 32-bit value at *va*."""
 
 
+class WordReads(ModuleReads, Protocol):
+    """`ModuleReads` plus a word read that never refuses a value.
+
+    A separate protocol so `_Reads`, which bundles only the three injected
+    accessors, still satisfies `ModuleReads`; `data_symbols._VaReader`
+    satisfies both.
+    """
+
+    def word(self, va: int, /) -> int | None:
+        """The unsigned pointer-sized word at *va* in the dump's byte order.
+
+        Whatever its value -- ``~0UL`` or a flags word is returned as read,
+        where `ptr` would refuse it as no kernel pointer. None only if
+        unreadable.
+        """
+
+
 @dataclass(frozen=True)
 class _Reads:
     """The caller's injected memory accessors, bundled for internal helpers."""

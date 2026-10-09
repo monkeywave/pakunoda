@@ -30,12 +30,13 @@ from __future__ import annotations
 import struct
 from bisect import bisect_right
 from dataclasses import dataclass
+from itertools import islice
 from typing import TYPE_CHECKING
 
 from pakunoda.errors import OutOfBoundsError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.memory_dump import MemoryDump
@@ -226,3 +227,12 @@ def linear_window(
     if phys_start is None or phys_last is None:
         return None
     return (start, end) if phys_last - phys_start == end - 1 - start else None
+
+
+def hex_list(vas: Iterable[int], cap: int | None = None) -> str:
+    """*vas* as a comma-separated hex list for a refusal, the first *cap* only if given.
+
+    Empty for no addresses; a caller that wants a word there says so with
+    ``or "none"``.
+    """
+    return ", ".join(f"{va:#x}" for va in islice(vas, cap))

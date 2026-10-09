@@ -36,6 +36,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -310,6 +311,16 @@ class VirtualTranslator:
     #: window every translator had before (R233: sonic-master 6.1 arm64 runs
     #: 0x20aa5ae00000 above it, and every image pointer read as off-image).
     kaslr_shift: int | None = None
+    #: One past the last byte of the running kernel image (`_end`), runtime
+    #: frame, where something measured it; None otherwise (R245). A measured
+    #: `image_va_range` is anchored at its base but its top is still the
+    #: architecture's reach, which on AArch64 runs 128 MiB past `_end` into
+    #: vmalloc space -- deb-arm64's `bpf_prog`s sit there, and image
+    #: arithmetic hands them a wrong address that still lands in RAM. So an
+    #: IMAGE-regime address at or above this defers to a verified walk first,
+    #: exactly as an unmeasured window does (R27); below it, and whenever it
+    #: is None, nothing changes. See `with_measured_image_end`.
+    image_end: int | None = None
     #: The architecture's linear-map window for *this* translator's `va_bits`,
     #: resolved once at construction. Derived, never passed: it is the single
     #: answer `arch.linear_map_va_range(va_bits=...)` gives, cached because
@@ -542,6 +553,44 @@ class VirtualTranslator:
         """
         return replace(self, walker=walker)
 
+    def with_image_end(self, image_end: int) -> VirtualTranslator:
+        """Return a copy carrying the measured runtime *image_end* (`_end`)."""
+        return replace(self, image_end=image_end)
+
+    def with_measured_image_end(self, anchor_va: int) -> VirtualTranslator:
+        """A copy whose `image_end` the verified walk measured, or this one unchanged.
+
+        *anchor_va* is a runtime VA inside the image whose image arithmetic is
+        already proven -- `init_task`, which the walker's own `self_test`
+        checked. From its page upward the walk and the arithmetic agree until
+        the image mapping ends; the first page where they part (or the walk
+        declines) is the end of the image *as mapped*: `_end` on AArch64, where
+        the data segment ends there, and at worst a page bound elsewhere.
+        Measured only where it can matter -- a measured window with a walker
+        and a delta attached -- and an error in either direction is harmless:
+        above the end the walk answers first and its decline falls back to the
+        same arithmetic, so reach is never removed.
+        """
+        end = self._contiguous_image_end(anchor_va)
+        return self if end is None else self.with_image_end(end)
+
+    def _contiguous_image_end(self, anchor_va: int) -> int | None:
+        """The first page above *anchor_va* the walk does not map by the image delta.
+
+        None when the measurement does not apply, when the anchor itself is not
+        mapped by the delta, or when the agreement runs to the window's top --
+        then there is no end inside the window to report.
+        """
+        image, walker, delta = self._image_range, self.walker, self.image_delta
+        if not self.image_va_measured or image is None or walker is None or delta is None:
+            return None
+        start = self.arch.mask_pointer(anchor_va) & ~((1 << walker.fmt.page_shift) - 1)
+        return _measured_image_end(walker, delta, image, start)
+
+    def _past_image_end(self, va: int) -> bool:
+        """Whether *va* lies at or above the measured `image_end` (False if unknown)."""
+        return self.image_end is not None and va >= self.image_end
+
     @property
     def _image_range(self) -> tuple[int, int] | None:
         """The image window to classify against, measured or derived, or None.
@@ -764,7 +813,12 @@ class VirtualTranslator:
                 return None
             phys = (masked - self.linear_map_base) + self.phys_offset
         elif regime is MapRegime.IMAGE:
-            walked = self._walked_unless_proven(masked, proven=self.image_va_measured)
+            # Past the measured `_end` the window's top is reach, not a
+            # measurement, so the arithmetic is unproven there (R245).
+            walked = self._walked_unless_proven(
+                masked,
+                proven=self.image_va_measured and not self._past_image_end(masked),
+            )
             if walked is not None:
                 return walked
             if self.image_delta is None:
@@ -791,6 +845,42 @@ class VirtualTranslator:
         each have to remember where the level count comes from.
         """
         return self.arch.paging_format(va_bits=self.va_bits, page_size=page_size)
+
+
+@lru_cache(maxsize=16)
+def _measured_image_end(
+    walker: PageTableWalker, delta: int, image: tuple[int, int], start: int,
+) -> int | None:
+    """`VirtualTranslator._contiguous_image_end`'s walk from page-aligned *start*.
+
+    Memoised: the synthesis and every post-merge tier attach an equal walker
+    (same dump, format and root) with the same delta, window and anchor, so a
+    run measures once. Stepped a whole leaf at a time where the format reports
+    leaf sizes: a leaf maps contiguously, so when its first page agrees with
+    the delta every page in it does, and the first disagreeing page is the
+    one a page-by-page walk would stop at.
+    """
+    va = start
+    while image[0] <= va <= image[1]:
+        step = _agreeing_span(walker, va, delta)
+        if step is None:
+            break
+        va += step
+    return va if start < va <= image[1] else None
+
+
+def _agreeing_span(walker: PageTableWalker, va: int, delta: int) -> int | None:
+    """Bytes from *va* to the end of its mapping when the walk agrees with *delta*, else None.
+
+    The leaf's remainder where `walk_with_permissions` reports leaf sizes,
+    one page otherwise.
+    """
+    if not walker.fmt.states_execute_permission:
+        return (1 << walker.fmt.page_shift) if walker.walk(va) == va - delta else None
+    mapping = walker.walk_with_permissions(va)
+    if mapping is None or mapping.phys != va - delta:
+        return None
+    return (va & ~(mapping.leaf_size - 1)) + mapping.leaf_size - va
 
 
 def banner_image_delta(

@@ -17,7 +17,11 @@ import pytest
 import symbol_completion_matrix as matrix
 
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import OPTIONAL_SYNTHESIZABLE_SYMBOLS, SYNTHESIZABLE_SYMBOLS
+from pakunoda.data_symbols import (
+    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
+    STATIC_OBJECT_OPTIONAL,
+    SYNTHESIZABLE_SYMBOLS,
+)
 from pakunoda.pipeline import (
     COMPLETION_BLINDED_NAMES_KEY,
     KALLSYMS_PRE_MERGE_KEY,
@@ -62,10 +66,15 @@ def _result(*, synthesized: dict[str, int], kallsyms: dict[str, int],
 class TestSymbolSet:
     def test_new_names_are_scored(self) -> None:
         assert set(NEW_NAMES) <= set(matrix.ALL_SYMBOLS)
-        assert len(SYNTHESIZABLE_SYMBOLS) == 27
-        # 27 demanded, nine /proc/net seq_ops, and the two-name timekeeper group.
-        assert len(OPTIONAL_SYNTHESIZABLE_SYMBOLS) == 9 + 2
-        assert len(matrix.ALL_SYMBOLS) == 27 + 9 + 2
+        # R242 2026-10-09 (owner-approved): `mod_tree` makes 28 demanded, and
+        # the static-object family joins the optional set: twelve names, plus
+        # `ftrace_mod_maps` (R246, for pscallstack) makes thirteen.
+        assert len(SYNTHESIZABLE_SYMBOLS) == 28
+        assert len(STATIC_OBJECT_OPTIONAL) == 13
+        # 28 demanded; nine /proc/net seq_ops, the two-name timekeeper group
+        # and R242's static objects optional.
+        assert len(OPTIONAL_SYNTHESIZABLE_SYMBOLS) == 9 + 2 + len(STATIC_OBJECT_OPTIONAL)
+        assert len(matrix.ALL_SYMBOLS) == 28 + 9 + 2 + len(STATIC_OBJECT_OPTIONAL)
 
     def test_optional_seq_ops_are_scored_and_flagged(self, tmp_path: Path) -> None:
         record = matrix.record_for(_result(synthesized={}, kallsyms={}),

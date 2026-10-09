@@ -16,6 +16,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+#: A whole-body sweep (``sweep_data_references``, both decoders) looks at most
+#: this far into a function body: one page, so a caller that does not know the
+#: body length can read a single fixed span.
+MAX_SWEEP_BYTES = 4096
+
 
 class DataRefKind(Enum):
     """How an instruction refers to a data address."""
@@ -51,6 +56,35 @@ class DataReference:
     dest_reg: str | None
 
 
+class ImmediateKind(Enum):
+    """What an instruction does with a plain (non-address) immediate."""
+
+    #: Compared against a register or memory operand (x86 ``cmp r/m, imm``) --
+    #: the shape of a bound check such as ``nr < NR_syscalls``.
+    COMPARE = "compare"
+    #: Moved into a register (arm64 ``mov wN, #imm``) -- the shape of a constant
+    #: passed as an argument, such as ``el0_svc_common(regs, scno, NR_syscalls, ...)``.
+    MOVE = "move"
+
+
+@dataclass(frozen=True)
+class ImmediateOperand:
+    """One plain immediate an instruction uses, as opposed to an address it refers to.
+
+    ``value`` is sign-extended to the operand ``width`` (bytes) the way the CPU
+    reads it. ``reg`` names the register compared or written, spelled as
+    `DataReference.dest_reg` spells registers (the 64-bit name, so that a
+    consumer can match it against ``ArchDefinition.arg_registers``), or None
+    when the other operand is memory.
+    """
+
+    insn_va: int
+    value: int
+    kind: ImmediateKind
+    reg: str | None
+    width: int
+
+
 @dataclass(frozen=True)
 class DecodedFunction:
     """The data references of a function body, and how decoding ended.
@@ -68,6 +102,10 @@ class DecodedFunction:
     that ended a complete decode, if that is how it ended. Both cover only
     what was decoded -- a prefix, when ``complete`` is False -- and neither is
     a data reference, so ``refs`` is unchanged by them.
+
+    ``immediates`` are filled only by a whole-body sweep
+    (``sweep_data_references``); the default decode leaves them empty, so its
+    answer is unchanged by their existence.
     """
 
     refs: tuple[DataReference, ...]
@@ -75,6 +113,7 @@ class DecodedFunction:
     stop_reason: str
     call_targets: tuple[int, ...] = ()
     tail_target: int | None = None
+    immediates: tuple[ImmediateOperand, ...] = ()
 
 
 def no_decoder(arch_name: str) -> DecodedFunction:

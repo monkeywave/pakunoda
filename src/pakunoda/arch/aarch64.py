@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -17,6 +18,8 @@ from pakunoda.core.pagetable import PagingFormat
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pakunoda.arch.data_refs import DecodedFunction
 
 #: The one granule this codebase models. Stated rather than assumed wherever
@@ -28,6 +31,13 @@ _AARCH64_4K_GRANULE = 4096
 _AARCH64_PXN_BIT = 1 << 53
 #: PXNTable, in a table descriptor; it overrides every entry beneath it.
 _AARCH64_PXN_TABLE_BIT = 1 << 59
+#: The arm64 Image header sits at `_text` (Documentation/arch/arm64/booting.rst,
+#: "Call the kernel image"): ``u64 text_offset`` at +0x08, ``u64 image_size``
+#: at +0x10 and the magic ``"ARM\x64"`` at +0x38. Measured on Debian 6.1:
+#: ``image_size == _end - _text`` exactly (0x1aa0000).
+_IMAGE_HEADER_SIZE_OFFSET = 0x10
+_IMAGE_HEADER_MAGIC_OFFSET = 0x38
+_IMAGE_HEADER_MAGIC = b"ARM\x64"
 #: Upper bound on ``_etext - _stext`` the PTE text extent will accept; see
 #: `_X86_64_MAX_KERNEL_TEXT_SPAN`, whose reasoning applies unchanged.
 _AARCH64_MAX_KERNEL_TEXT_SPAN = 64 << 20
@@ -390,6 +400,10 @@ class AArch64Arch(ArchDefinition):
         """Data references of a function body, via the pure `decode_aarch64` decoder."""
         return decode_aarch64.decode_data_references(code, va)
 
+    def sweep_data_references(self, code: bytes, va: int) -> DecodedFunction:
+        """The whole-body sweep, via the pure `decode_aarch64` decoder."""
+        return decode_aarch64.sweep_data_references(code, va)
+
     def entry_preamble_end(self, code: bytes) -> int:
         """The entry preamble's end, via the pure `decode_aarch64` decoder."""
         return decode_aarch64.entry_preamble_end(code)
@@ -402,6 +416,11 @@ class AArch64Arch(ArchDefinition):
     def arg_registers(self) -> tuple[str, ...]:
         """AAPCS64: ``x0``-``x7``, as `decode_aarch64` names 64-bit destinations."""
         return tuple(f"x{n}" for n in range(8))
+
+    @property
+    def syscall_bound_functions(self) -> tuple[str, ...]:
+        """``el0_svc_common`` receives NR as a ``mov`` (constant-propagated on 6.1)."""
+        return ("el0_svc_common.constprop.0", "el0_svc_common")
 
     @property
     def pointer_size(self) -> int:
@@ -899,6 +918,55 @@ class AArch64Arch(ArchDefinition):
                 return None
             text = stext - self._TEXT_OFFSET
         return self._smallest_plausible_reading(text, kernel_version)
+
+    def text_from_stext(
+        self,
+        stext: int,
+        *,
+        read_va: Callable[[int, int], bytes | None],
+        end: int | None,
+    ) -> int | None:
+        """`_stext - _TEXT_OFFSET`, from the Image header or the linker layout.
+
+        The header is the first path: a candidate carrying the ``ARM\\x64``
+        magic is accepted when runtime *end* is unknown or its ``image_size``
+        equals ``end - candidate``, and declined when the size contradicts
+        *end* -- present but disagreeing evidence is never overridden.
+
+        Where the header cannot confirm (magic absent or unreadable, or the
+        size unreadable) the layout fact answers instead. arm64's linker
+        script places ``.head.text`` at ``_text`` and starts ``.text``
+        (``_stext``) at the next ``SEGMENT_ALIGN`` (64 KiB) boundary, the
+        offset `resolve_kimage` already applies; so the candidate is accepted
+        iff *stext* is ``_TEXT_OFFSET``-aligned. Measured need: on Debian
+        arm64 the live first image page no longer holds the header (only a
+        stale copy elsewhere does). Roadmap R243.
+        """
+        text = stext - self._TEXT_OFFSET
+        verdict = self._image_header_verdict(text, read_va=read_va, end=end)
+        if verdict is None:
+            return text if stext % self._TEXT_OFFSET == 0 else None
+        return text if verdict else None
+
+    def _image_header_verdict(
+        self,
+        text: int,
+        *,
+        read_va: Callable[[int, int], bytes | None],
+        end: int | None,
+    ) -> bool | None:
+        """Whether an Image header at *text* confirms it (True), contradicts it
+        (False), or cannot say (None: no magic, or an unreadable size)."""
+        magic = read_va(text + _IMAGE_HEADER_MAGIC_OFFSET, len(_IMAGE_HEADER_MAGIC))
+        if magic != _IMAGE_HEADER_MAGIC:
+            return None
+        if end is None:
+            return True
+        raw = read_va(text + _IMAGE_HEADER_SIZE_OFFSET, 8)
+        if raw is None or len(raw) != 8:
+            return None
+        (image_size,) = struct.unpack(self.struct_format("Q"), raw)
+        return bool(image_size == end - text)
 
     def _smallest_plausible_reading(
         self, text: int, kernel_version: str | None = None
