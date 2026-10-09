@@ -589,6 +589,11 @@ class NeverAssignedSignature:
     placed directly before another text-pointer array is not read as one with
     it (its length is otherwise the first slot that is not text); None leaves
     the validator's own bound.
+
+    *word_bytes* is the pointer width of the kernel the table lives in, for a
+    table only one width carries (the x86_64 compat twins hold 64-bit
+    pointers), so it never competes on an architecture of another width; None
+    lets every width score it.
     """
 
     symbol: str
@@ -597,6 +602,7 @@ class NeverAssignedSignature:
     native_only: tuple[int, ...] = ()
     optional: bool = False
     max_slots: int | None = None
+    word_bytes: int | None = None
 
     def __post_init__(self) -> None:
         """Reject a row with no floor, unordered generations, or a pinned native slot."""
@@ -620,6 +626,23 @@ class NeverAssignedSignature:
             if release >= generation.since:
                 pinned |= generation.slots
         return pinned
+
+    def fits(self, word_bytes: int) -> bool:
+        """Whether the row may score a kernel whose pointers are *word_bytes* wide."""
+        return self.word_bytes in (None, word_bytes)
+
+
+def never_assigned_rows(*rows: NeverAssignedSignature) -> tuple[NeverAssignedSignature, ...]:
+    """*rows* as a table, refused when one symbol's rows disagree on *optional*.
+
+    Whether a symbol's miss is filed is a property of the symbol, so every row
+    naming it must say the same.
+    """
+    flags: dict[str, bool] = {}
+    for row in rows:
+        if flags.setdefault(row.symbol, row.optional) != row.optional:
+            raise ValueError(f"{row.symbol}: its never-assigned rows disagree on optional")
+    return rows
 
 
 #: x86_64 ``sys_call_table``'s never-assigned slots, measured by
@@ -680,6 +703,7 @@ NI_IA32_SYS_CALL_TABLE = NeverAssignedSignature(
         "322,327-328,335-386,393-414,416-423",
     ))),
     optional=True,
+    word_bytes=8,
 )
 
 #: x86_64 ``x32_sys_call_table`` (``CONFIG_X86_X32_ABI``), measured on the one
@@ -710,6 +734,7 @@ NI_X32_SYS_CALL_TABLE = NeverAssignedSignature(
     ))),
     optional=True,
     max_slots=548,
+    word_bytes=8,
 )
 
 #: The name-free rows, competing exactly as `ARRAY_SIGNATURES` rows do: every
@@ -721,7 +746,7 @@ NI_X32_SYS_CALL_TABLE = NeverAssignedSignature(
 #: checkout reads it, and its longest pinned block is three slots, so the
 #: stub-run scan would sample every word of the window for a symbol nothing
 #: consumes.
-NEVER_ASSIGNED_SIGNATURES: tuple[NeverAssignedSignature, ...] = (
+NEVER_ASSIGNED_SIGNATURES: tuple[NeverAssignedSignature, ...] = never_assigned_rows(
     NI_SYS_CALL_TABLE_X86_64,
     NI_SYS_CALL_TABLE_AARCH64,
     NI_IA32_SYS_CALL_TABLE,

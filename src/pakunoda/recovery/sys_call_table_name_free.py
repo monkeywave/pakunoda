@@ -36,9 +36,10 @@ import struct
 import sys
 import time
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache, partial
-from typing import TYPE_CHECKING
+from itertools import pairwise
+from typing import TYPE_CHECKING, Literal
 
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version, spell_release
 from pakunoda.recovery._reads import read_phys_or_none
@@ -178,8 +179,9 @@ def with_name_free_tables(
     Opens only when some *required* row's symbol is absent from *recovered*
     and the text extent thunk yields an extent; otherwise the pair passes
     through unchanged, so a kernel with ``_etext`` -- or without a measured
-    extent -- gets no new warning. Once open, every absent row symbol is
-    searched, the optional ones too, over one shared read of the window. A
+    extent -- gets no new warning. Once open, every absent row symbol with a
+    row of this pointer width is searched, the optional ones too, over one
+    shared read of the window. A
     name-free find replaces the named refusal; a name-free refusal is appended
     to it, or stands alone when there was none -- except for an optional
     symbol, whose miss is logged and not filed.
@@ -194,7 +196,9 @@ def with_name_free_tables(
         return found, reasons
     read_words = cache(partial(_read_window, extent, inputs))  # one read for every symbol
     for name, rows in groups.items():
-        base, reason = _timed_recover(name, rows, extent, inputs, read_words)
+        if not any(row.fits(inputs.arch.pointer_size) for row in rows):
+            continue  # a table this pointer width never carries: nothing to search
+        base, reason = _timed_recover(rows, extent, inputs, read_words)
         if base is None and all(row.optional for row in rows):
             logger.debug("%s name-free validator: optional, not filed: %s", name, reason)
             continue
@@ -203,7 +207,6 @@ def with_name_free_tables(
 
 
 def _timed_recover(
-    name: str,
     rows: Sequence[NeverAssignedSignature],
     extent: TextExtent,
     inputs: NameFreeInputs,
@@ -211,9 +214,9 @@ def _timed_recover(
 ) -> tuple[int | None, str]:
     """`recover_never_assigned`, its duration logged at debug level."""
     started = time.perf_counter()
-    base, reason = _recover(name, rows, extent, inputs, read_words)
+    base, reason = recover_never_assigned(rows, extent, inputs, read_words)
     logger.debug(
-        "%s name-free validator: %s in %.3f s", name,
+        "%s name-free validator: %s in %.3f s", rows[0].symbol,
         "found" if base is not None else "refused", time.perf_counter() - started,
     )
     return base, reason
@@ -241,23 +244,34 @@ def _record(
 class _Row:
     """A never-assigned row resolved at this release."""
 
+    signature: NeverAssignedSignature
     pinned: frozenset[int]
-    native_only: tuple[int, ...]
     block: tuple[int, int]
     #: The highest pinned slot: a table must reach past it.
     highest: int
-    stub_return: int
-    #: The row's ABI-fixed table size, or None to read the length off content.
-    max_slots: int | None = None
+
+
+#: `struct` byte-order prefixes that name an order; native ones need no swap.
+_BYTE_ORDERS = {"<": "little", ">": "big", "!": "big"}
+
+#: Unsigned `array` typecodes, one of which matches every pointer width.
+_WORD_TYPECODES: tuple[Literal["H", "I", "L", "Q"], ...] = ("H", "I", "L", "Q")
 
 
 @dataclass(frozen=True)
 class _Words:
-    """The window as pointer-width words, read lazily in the architecture's order."""
+    """The window as pointer-width words, read lazily in the architecture's order.
+
+    One instance is shared by every symbol's search, so `sampled` keeps each
+    stride it has unpacked.
+    """
 
     data: bytes
     word: struct.Struct
     va_start: int
+    _samples: dict[int, array[int]] = field(
+        default_factory=dict, init=False, repr=False, compare=False,
+    )
 
     @property
     def count(self) -> int:
@@ -270,14 +284,20 @@ class _Words:
         return int(self.word.unpack_from(self.data, index * self.word.size)[0])
 
     def sampled(self, stride: int) -> array[int]:
-        """Every *stride*-th word from index 0, unpacked in one pass."""
-        typecode = next(code for code in "BHILQ" if array(code).itemsize == self.word.size)
-        values = array(typecode, self.data[: self.count * self.word.size])
-        order = self.word.format[0]
-        byte_order = {"<": "little", ">": "big", "!": "big"}.get(order, sys.byteorder)
-        if byte_order != sys.byteorder:
+        """Every *stride*-th word from index 0, unpacked in one pass (and kept)."""
+        if stride not in self._samples:
+            self._samples[stride] = self._unpack_every(stride)
+        return self._samples[stride]
+
+    def _unpack_every(self, stride: int) -> array[int]:
+        """Every *stride*-th word as a compact native array, in the window's byte order."""
+        size = self.word.size
+        typecode = next(code for code in _WORD_TYPECODES if array(code).itemsize == size)
+        strided = memoryview(self.data)[: self.count * size].cast(typecode)[::stride]
+        values = array(typecode, strided.tobytes())
+        if _BYTE_ORDERS.get(self.word.format[0], sys.byteorder) != sys.byteorder:
             values.byteswap()
-        return values[::stride]
+        return values
 
     def slice(self, first: int, count: int) -> tuple[int, ...]:
         """Up to *count* words from index *first* (fewer at the window's end)."""
@@ -290,45 +310,36 @@ def recover_never_assigned(
     rows: Sequence[NeverAssignedSignature],
     extent: TextExtent,
     inputs: NameFreeInputs,
+    read_words: Callable[[], _Words | None] | None = None,
 ) -> tuple[int | None, str]:
-    """The array's runtime VA by its never-assigned slots, or None and why not."""
-    name = rows[0].symbol if rows else ""
-    return _recover(name, rows, extent, inputs, partial(_read_window, extent, inputs))
+    """The array's runtime VA by its never-assigned slots, or None and why not.
 
-
-def _recover(
-    name: str,
-    rows: Sequence[NeverAssignedSignature],
-    extent: TextExtent,
-    inputs: NameFreeInputs,
-    read_words: Callable[[], _Words | None],
-) -> tuple[int | None, str]:
-    """`recover_never_assigned`, with the window read supplied (and shareable)."""
+    *read_words* supplies the window (shareable across symbols); None reads it.
+    """
     release = parse_kernel_version(inputs.release or "")
     if release == VERSION_UNAVAILABLE:
         return None, NAME_FREE_NO_RELEASE_WARNING
-    applicable = _resolve_rows(rows, release)
+    applicable = _resolve_rows(rows, release, inputs.arch.pointer_size)
     if not applicable:
         floors = ", ".join(spell_release(row.floor) for row in rows)
         return None, NAME_FREE_BELOW_FLOOR_WARNING.format(spell_release(release), floors)
-    words = read_words()
+    words = (read_words or partial(_read_window, extent, inputs))()
     if words is None:
         return None, NAME_FREE_NO_WINDOW_WARNING.format(TABLE_SEARCH_SPAN >> 20, extent.end)
-    return _unique_base(name, applicable, words, extent, inputs)
+    return _unique_base(applicable, words, extent, inputs)
 
 
 def _resolve_rows(
-    rows: Sequence[NeverAssignedSignature], release: tuple[int, int],
+    rows: Sequence[NeverAssignedSignature], release: tuple[int, int], word_bytes: int,
 ) -> tuple[_Row, ...]:
-    """The rows whose measured floor *release* reaches, with their pinned slots."""
+    """The rows of this pointer width whose measured floor *release* reaches."""
     resolved = []
     for row in rows:
+        if not row.fits(word_bytes):
+            continue
         pinned = row.pinned_at(release)
         if pinned:
-            resolved.append(_Row(
-                pinned, row.native_only, _longest_block(pinned), max(pinned), row.stub_return,
-                row.max_slots,
-            ))
+            resolved.append(_Row(row, pinned, _longest_block(pinned), max(pinned)))
     return tuple(resolved)
 
 
@@ -358,7 +369,6 @@ def _read_window(extent: TextExtent, inputs: NameFreeInputs) -> _Words | None:
 
 
 def _unique_base(
-    name: str,
     rows: tuple[_Row, ...],
     words: _Words,
     extent: TextExtent,
@@ -372,7 +382,7 @@ def _unique_base(
     bases: set[int] = set()
     for value, first, last in runs:
         for row in rows:
-            if constant_of(value) != row.stub_return:
+            if constant_of(value) != row.signature.stub_return:
                 continue
             for base in _bases_for_run(row, first, last):
                 base_va = words.va_start + base * words.word.size
@@ -380,7 +390,7 @@ def _unique_base(
                     scored += 1
                     if _accepts(row, words, base, value, extent):
                         bases.add(base_va)
-    return _verdict(name, bases, (len(runs), min_run), scored, len(rows))
+    return _verdict(rows, bases, len(runs), min_run, scored)
 
 
 def _min_run(rows: Sequence[_Row]) -> int:
@@ -389,20 +399,20 @@ def _min_run(rows: Sequence[_Row]) -> int:
 
 
 def _verdict(
-    name: str, bases: set[int], runs: tuple[int, int], scored: int, rows: int,
+    rows: Sequence[_Row], bases: set[int], run_count: int, min_run: int, scored: int,
 ) -> tuple[int | None, str]:
     """The single accepted base, or the refusal that says why there is none.
 
-    *runs* is ``(runs found, the run length searched for)``.
+    *run_count* runs of at least *min_run* stub words were found.
     """
     if len(bases) == 1:
         base_va = next(iter(bases))
-        logger.debug("%s name-free at runtime VA %#x", name, base_va)
+        logger.debug("%s name-free at runtime VA %#x", rows[0].signature.symbol, base_va)
         return base_va, ""
     if bases:
         return None, NAME_FREE_AMBIGUOUS_WARNING.format(len(bases))
     return None, NAME_FREE_NO_MATCH_WARNING.format(
-        runs[0], runs[1], TABLE_SEARCH_SPAN >> 20, scored, rows,
+        run_count, min_run, TABLE_SEARCH_SPAN >> 20, scored, len(rows),
     )
 
 
@@ -421,7 +431,7 @@ def _stub_runs(
     runs: list[tuple[int, int, int]] = []
     resume = 0
     samples = words.sampled(stride)
-    for index, (value, following) in enumerate(zip(samples[:-1], samples[1:], strict=True)):
+    for index, (value, following) in enumerate(pairwise(samples)):
         sample = index * stride
         if value != following or sample < resume or not _in_text(value, extent):
             continue
@@ -457,12 +467,13 @@ def _accepts(row: _Row, words: _Words, base: int, stub: int, extent: TextExtent)
     """
     if any(words.at(base + slot) != stub for slot in row.pinned):
         return False
-    if any(words.at(base + slot) == stub for slot in row.native_only):
+    if any(words.at(base + slot) == stub for slot in row.signature.native_only):
         return False
-    table = words.slice(base, row.max_slots or MAX_TABLE_SLOTS)
+    max_slots = row.signature.max_slots
+    table = words.slice(base, max_slots or MAX_TABLE_SLOTS)
     length = next((i for i, word in enumerate(table) if not _in_text(word, extent)), None)
-    if length is None and row.max_slots is not None and len(table) == row.max_slots:
-        length = row.max_slots  # all text up to the ABI's size: the next table abuts it
+    if length is None and len(table) == max_slots:
+        length = max_slots  # all text up to the ABI's size: the next table abuts it
     if length is None or length <= row.highest:
         return False
     assigned = [word for word in table[:length] if word != stub]

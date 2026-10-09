@@ -1,17 +1,21 @@
-"""The BTF branch declines the no-BTF ``struct module`` sweep explicitly.
+"""The BTF branch never runs the no-BTF ``struct module`` sweep.
 
-`Pipeline._merge_ksymtab` lets `recover_modules_symbol` ride along whenever the
-``__ksymtab`` carve ends up holding an image delta. On the BTF branch that sweep
-duplicates the BTF-typed ``modules`` route in `synthesize_data_symbols` and,
+`recover_modules_symbol` is attempted (via `_attempt_modules_after_ksymtab`,
+which calls `_attempt_modules_symbol`) by the no-BTF caller right after
+`Pipeline._merge_ksymtab`, whenever the ``__ksymtab`` carve left an image delta
+on the result. On the BTF branch that sweep would
+duplicate the BTF-typed ``modules`` route in `synthesize_data_symbols` and,
 with no walker behind it, can only refuse. It used to be kept off that branch
 by accident -- the carve failed first on ``debian-12_6.1.0-28-arm64`` -- and
 when the R231 image-local retry made the carve succeed there the sweep cost
-71 s to refuse. These tests pin the explicit gate that replaced the accident.
+71 s to refuse. These tests pin the structure that replaced the accident: the
+rung itself never sweeps, and only the no-BTF branch calls the sweep.
 """
 
 from __future__ import annotations
 
 import ast
+import functools
 import inspect
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
@@ -25,24 +29,25 @@ from pakunoda.pipeline import (
     MODULES_SYMBOL_KEY,
     Pipeline,
     PipelineResult,
+    _attempt_modules_after_ksymtab,
 )
-from pakunoda.recovery.ksymtab import LAYOUT_PREL32_V3, KsymtabFacts
+from pakunoda.recovery.ksymtab import LAYOUT_PREL32_V3
+from tests.unit.test_pipeline_ksymtab import _facts
 
 if TYPE_CHECKING:
     import pytest
+
+    from pakunoda.recovery.ksymtab import KsymtabFacts
 
 _DELTA = 0xFFFF_7FFF_C000_0000
 
 
 def _facts_with_delta() -> KsymtabFacts:
     """A PREL32 carve that echoed back a note-supplied delta, as on debian-12 arm64."""
-    return KsymtabFacts(
+    return _facts(
         symbols={"init_net": 0xFFFF_8000_0990_0000},
         entry_count=1,
         layout=LAYOUT_PREL32_V3,
-        strings_start=0x1000,
-        strings_end=0x1800,
-        table_start=0x4000,
         va_pa_delta=_DELTA,
     )
 
@@ -50,7 +55,6 @@ def _facts_with_delta() -> KsymtabFacts:
 def _merge(
     monkeypatch: pytest.MonkeyPatch,
     recover: Any,
-    **gate: bool,
 ) -> tuple[PipelineResult, dict[str, int]]:
     """Run `_merge_ksymtab` with the carve stubbed and *recover* as the sweep."""
     monkeypatch.setattr(
@@ -65,50 +69,79 @@ def _merge(
     symbols: dict[str, int] = {}
     Pipeline._merge_ksymtab(
         result, MagicMock(name="dump"), AARCH64, PakunodaConfig(), symbols, 0,
-        classes=None, **gate,
+        classes=None,
     )
     return result, symbols
 
 
-class TestCarveModuleListGate:
-    def test_declined_gate_never_sweeps(self, monkeypatch: pytest.MonkeyPatch) -> None:
+class TestRungNeverSweeps:
+    def test_the_rung_never_sweeps(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _forbidden(*a: Any, **k: Any) -> Any:
             raise AssertionError("recover_modules_symbol must not be called")
 
-        result, symbols = _merge(monkeypatch, _forbidden, carve_module_list=False)
+        result, symbols = _merge(monkeypatch, _forbidden)
 
         assert MODULES_SYMBOL_KEY not in result.metadata
         assert "modules" not in symbols
 
-    def test_declined_gate_keeps_the_ksymtab_adoption(
+    def test_the_rung_keeps_the_ksymtab_adoption(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         result, symbols = _merge(
             monkeypatch, lambda *a, **k: (0xCAFE, MODULE_LIST_PROVENANCE),
-            carve_module_list=False,
         )
 
         assert symbols["init_net"] == 0xFFFF_8000_0990_0000
         assert result.metadata[KSYMTAB_ADOPTED_KEY]["symbols"] == ["init_net"]
 
-    def test_default_still_rides_along(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The no-BTF branch has no other ``modules`` route, so it keeps the attempt."""
-        result, symbols = _merge(
-            monkeypatch, lambda *a, **k: (0xCAFE, MODULE_LIST_PROVENANCE),
+    def test_the_no_btf_follow_up_still_sweeps(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The no-BTF branch has no other ``modules`` route, so it keeps the attempt.
+
+        Runs that branch's own follow-up after the rung: it reads the carve's
+        delta back off the result and hands it to the sweep.
+        """
+        seen: list[int] = []
+
+        def _recover(*a: Any, **k: Any) -> tuple[int, str]:
+            seen.append(k["va_pa_delta"])
+            return 0xCAFE, MODULE_LIST_PROVENANCE
+
+        result, symbols = _merge(monkeypatch, _recover)
+        _attempt_modules_after_ksymtab(
+            result, MagicMock(name="dump"), AARCH64, PakunodaConfig(), symbols, 0
         )
 
+        assert seen == [_DELTA]
         assert symbols["modules"] == 0xCAFE
         assert result.metadata[MODULES_SYMBOL_KEY]["address"] == 0xCAFE
 
 
-def _merge_ksymtab_calls() -> list[ast.Call]:
-    tree = ast.parse(inspect.getsource(pipeline_module))
+@functools.cache
+def _pipeline_tree() -> ast.Module:
+    """The pipeline module's AST, parsed once for every structural check."""
+    return ast.parse(inspect.getsource(pipeline_module))
+
+
+def _calls(name: str, scope: ast.AST | None = None) -> list[ast.Call]:
+    """Calls to *name* (a method or a plain function) anywhere under *scope*."""
+    tree = scope or _pipeline_tree()
     return [
         node for node in ast.walk(tree)
         if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "_merge_ksymtab"
+        and (
+            (isinstance(node.func, ast.Attribute) and node.func.attr == name)
+            or (isinstance(node.func, ast.Name) and node.func.id == name)
+        )
     ]
+
+
+def _method(name: str) -> ast.FunctionDef:
+    return next(
+        node for node in ast.walk(_pipeline_tree())
+        if isinstance(node, ast.FunctionDef) and node.name == name
+    )
 
 
 def _keyword(call: ast.Call, name: str) -> object:
@@ -119,19 +152,30 @@ def _keyword(call: ast.Call, name: str) -> object:
 
 
 class TestCallSites:
-    """The two branches pass the gate the way the docstring says they do."""
+    """Only the no-BTF branch follows the rung with the sweep."""
 
     def test_both_branches_call_the_rung(self) -> None:
-        assert len(_merge_ksymtab_calls()) == 2
+        assert len(_calls("_merge_ksymtab")) == 2
 
-    def test_the_btf_branch_declines_the_sweep(self) -> None:
-        btf = [c for c in _merge_ksymtab_calls() if _keyword(c, "require_suppliable") is True]
+    def test_the_sweep_is_reached_only_through_the_follow_up(self) -> None:
+        follow_up = _method("_attempt_modules_after_ksymtab")
 
-        assert len(btf) == 1
-        assert _keyword(btf[0], "carve_module_list") is False
+        assert len(_calls("_attempt_modules_symbol")) == 1
+        assert len(_calls("_attempt_modules_symbol", follow_up)) == 1
+        assert len(_calls("_attempt_modules_after_ksymtab")) == 1
 
-    def test_the_no_btf_branch_keeps_the_default(self) -> None:
-        no_btf = [c for c in _merge_ksymtab_calls() if _keyword(c, "require_suppliable") is None]
+    def test_the_btf_branch_never_sweeps(self) -> None:
+        btf = _method("_execute")
 
-        assert len(no_btf) == 1
-        assert _keyword(no_btf[0], "carve_module_list") is None
+        assert [_keyword(c, "require_suppliable") for c in _calls("_merge_ksymtab", btf)] == [True]
+        assert _calls("_attempt_modules_after_ksymtab", btf) == []
+        assert _calls("_attempt_modules_symbol", btf) == []
+
+    def test_the_no_btf_branch_sweeps_right_after_the_rung(self) -> None:
+        no_btf = _method("_run_no_btf_legs")
+        (merge,) = _calls("_merge_ksymtab", no_btf)
+        (sweep,) = _calls("_attempt_modules_after_ksymtab", no_btf)
+        (tracepoints,) = _calls("_merge_tracepoints", no_btf)
+
+        assert _keyword(merge, "require_suppliable") is None
+        assert merge.lineno < sweep.lineno < tracepoints.lineno

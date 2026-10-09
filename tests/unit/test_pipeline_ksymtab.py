@@ -35,6 +35,7 @@ from pakunoda.pipeline import (
     VERIFICATION_FRAME_LINK,
     Pipeline,
     PipelineResult,
+    _attempt_modules_after_ksymtab,
     _ksymtab_va_pa_delta,
     _physical_pointer_reader,
     _usable_note_image_delta,
@@ -156,12 +157,18 @@ def _merge(
     result.vmcoreinfo = vmcoreinfo
     if va_bits is not None:
         result.metadata[KALLSYMS_VA_BITS_KEY] = va_bits
+    dump = MagicMock(name="dump")
     Pipeline._merge_ksymtab(
-        result, MagicMock(name="dump"), arch, config, symbols, kaslr_shift,
+        result, dump, arch, config, symbols, kaslr_shift,
         classes=classes,
         percpu=percpu,
         require_suppliable=require_suppliable,
     )
+    # The no-BTF caller's follow-up: the modules sweep moved out of the rung.
+    if not require_suppliable:
+        _attempt_modules_after_ksymtab(
+            result, dump, arch, config, symbols, kaslr_shift
+        )
     return result
 
 

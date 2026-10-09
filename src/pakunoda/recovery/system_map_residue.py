@@ -383,12 +383,14 @@ class Envelope:
     and ``highest_start`` the largest at which it *starts*, so "some validated
     page ends at or below *x*" is ``lowest_end <= x`` without a scan.
     ``low``/``high`` are the outer bounds, for the overlap test witnesses get.
+    ``measured`` is whether any page validated in the frame (see `frame_envelope`).
     """
 
     lowest_end: int
     highest_start: int
     low: int
     high: int
+    measured: bool = True
 
     def brackets(self, page: CarvedPage) -> bool:
         """Whether validated evidence ends at or below *page* and starts at or above it."""
@@ -398,10 +400,10 @@ class Envelope:
         return page.first <= self.high and page.last >= self.low
 
 
-def validated_envelope(
+def frame_envelope(
     judged: Sequence[JudgedPage], frame: PageFrame, oracle: Oracle,
 ) -> Envelope | None:
-    """The envelope of *frame*'s validated pages plus every oracle address as a point.
+    """*frame*'s validated pages plus every oracle address as a point, built once.
 
     The oracle's own addresses count as zero-width validated spans: they are
     build-verified positions in the same sorted address space, and without
@@ -409,34 +411,25 @@ def validated_envelope(
     section -- measured on ``debian-12_6.1.0-28-amd64``, 165 of the 186
     otherwise-unplaced pages lie above the last text-validated page.
 
-    ``None`` when no page validated in *frame*: the points then say only where
-    the oracle would sit *if* the residue were in that frame, which is the
-    question, not evidence for an answer. Without this the live frame -- the
+    ``measured`` records whether any page validated in *frame*. Placement uses
+    only measured envelopes: without a validated page the points say only
+    where the oracle would sit *if* the residue were in that frame, which is
+    the question, not evidence for an answer. Otherwise the live frame -- the
     oracle shifted up by ``kaslr_shift`` -- always reached ``kaslr_shift``
     above the link frame's top, so every link-frame ``.bss`` page in that gap
     was bracketed in the live frame alone and offered ``kaslr_shift`` too low
     (R219: 1,052 offers ``0x40000`` below ground truth on
     ``debian-12_6.1.0-28-arm64`` with a sparse oracle, no live-validated page).
+
+    Voting uses every envelope, measured or not. A conflict witness can only
+    refuse a name, never supply one, so letting it vote in a frame nothing
+    validated in errs towards refusal. Narrowing voting to measured frames
+    would silence the witnesses above the top of the link frame's evidence --
+    measured on ``debian-12_6.1.0-28-arm64``, that let two duplicate local
+    names (``hp_online``, ``debug``) through at the wrong copy.
     """
-    if not _validated_spans(judged, frame):
-        return None
-    return reach_envelope(judged, frame, oracle)
-
-
-def reach_envelope(
-    judged: Sequence[JudgedPage], frame: PageFrame, oracle: Oracle,
-) -> Envelope | None:
-    """`validated_envelope` without the measured-frame requirement, for voting only.
-
-    A conflict witness can only refuse a name, never supply one, so letting it
-    vote in a frame nothing validated in errs towards refusal. Narrowing this
-    to measured frames would silence the witnesses above the top of the link
-    frame's evidence -- measured on ``debian-12_6.1.0-28-arm64``, that let two
-    duplicate local names (``hp_online``, ``debug``) through at the wrong copy.
-    """
-    shift = oracle.kaslr_shift if frame is PageFrame.LIVE else 0
-    points = [p + shift for p in (*oracle.text_table.values(), *oracle.anchors.values())]
-    spans = _validated_spans(judged, frame) + [(p, p) for p in points]
+    validated = _validated_spans(judged, frame)
+    spans = validated + _oracle_extremes(frame, oracle)
     if not spans:
         return None
     return Envelope(
@@ -444,7 +437,54 @@ def reach_envelope(
         highest_start=max(first for first, _ in spans),
         low=min(first for first, _ in spans),
         high=max(last for _, last in spans),
+        measured=bool(validated),
     )
+
+
+def measured_only(
+    envelopes: Mapping[PageFrame, Envelope | None],
+) -> dict[PageFrame, Envelope | None]:
+    """*envelopes* with every unmeasured frame's envelope replaced by ``None``."""
+    return {frame: _if_measured(envelope) for frame, envelope in envelopes.items()}
+
+
+def _if_measured(envelope: Envelope | None) -> Envelope | None:
+    return envelope if envelope is not None and envelope.measured else None
+
+
+def validated_envelope(
+    judged: Sequence[JudgedPage], frame: PageFrame, oracle: Oracle,
+) -> Envelope | None:
+    """`frame_envelope` when *frame* is measured, else ``None`` -- placement's view.
+
+    Kept for the committed tests and API; `place_unjudged` builds every frame's
+    envelope once and filters with `measured_only` instead.
+    """
+    return _if_measured(frame_envelope(judged, frame, oracle))
+
+
+def reach_envelope(
+    judged: Sequence[JudgedPage], frame: PageFrame, oracle: Oracle,
+) -> Envelope | None:
+    """`frame_envelope` regardless of measurement -- the conflict check's view.
+
+    A plain delegate, kept for the committed tests and API.
+    """
+    return frame_envelope(judged, frame, oracle)
+
+
+def _oracle_extremes(frame: PageFrame, oracle: Oracle) -> list[tuple[int, int]]:
+    """The lowest and highest oracle address in *frame*, as zero-width spans.
+
+    Every oracle address is a zero-width validated span, but only the two
+    extremes can move an envelope bound, so the rest are never materialised.
+    """
+    addresses = (*oracle.text_table.values(), *oracle.anchors.values())
+    if not addresses:
+        return []
+    shift = oracle.kaslr_shift if frame is PageFrame.LIVE else 0
+    low, high = min(addresses) + shift, max(addresses) + shift
+    return [(low, low), (high, high)]
 
 
 def _validated_spans(judged: Sequence[JudgedPage], frame: PageFrame) -> list[tuple[int, int]]:
@@ -506,11 +546,11 @@ def place_unjudged(judged: Sequence[JudgedPage], oracle: Oracle) -> Placement:
 
     A page bracketed in both frames is not placed: which frame it is in is
     exactly what its addresses would have to say, and they do not. Placement
-    brackets only in frames some page validated in (`validated_envelope`);
-    witnesses vote wherever the oracle reaches (`reach_envelope`).
+    brackets only in measured frames, those some page validated in;
+    witnesses vote wherever the oracle reaches (`frame_envelope`).
     """
-    envelopes = {f: validated_envelope(judged, f, oracle) for f in _frames(oracle)}
-    reach = {f: reach_envelope(judged, f, oracle) for f in _frames(oracle)}
+    reach = {f: frame_envelope(judged, f, oracle) for f in _frames(oracle)}
+    envelopes = measured_only(reach)
     placed: list[JudgedPage] = []
     witnesses: list[JudgedPage] = []
     unplaced = 0

@@ -16,10 +16,16 @@ identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/
 # BTF + CONFIG_KALLSYMS_ALL=n (real build, not an ablation): running 6.1.0-44-cloud-arm64
 # despite the 6.1.0-28 filename. kallsyms decodes 44,616 entries with one 'D' and no
 # d/b/B/r/R, so data symbols such as tk_core reach the ISF only via the page-cache
-# System.map. Kept 'identical': the current output is the reference; nothing may move.
+# System.map. The row stays 'identical'. Against a pre-R234 baseline (f4d5754) it is
+# NOT identical: 8 added and 22 per-CPU symbols moved to GT-exact absolute link VAs
+# (R234/R231), plus ksymtab adoption. Such a comparison must pass
+# `compare --accepted experiments/nonregression_accepted.json`, which pins those 30
+# changes at their exact candidate addresses; anything else that moves still fails.
 identical	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/debian-12_6.1.0-28-arm64.lime
 
 # Reduced metadata: data-symbol recoveries may add symbols here, never move one.
+# nokallsyms vs f4d5754: the BTF branch no longer runs the no-BTF module sweep, so
+# metadata.modules_symbol.refused disappears; nonregression_accepted.json pins that removal.
 additions_only	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04_6.1.128-pakunoda-kallsymsn.lime
 additions_only	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/ubuntu-22.04_6.1.128-pakunoda-nokallsyms.lime
 additions_only	/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/dumps/acquired/centos-7_3.10.0-1160.el7.lime

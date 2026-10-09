@@ -57,6 +57,11 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "src") not in sys.path:
     sys.path.insert(0, str(REPO / "src"))
 
+from pakunoda.recovery.fingerprints import (  # noqa: E402 -- needs src/ on sys.path
+    PinnedSlots,
+    slot_set,
+)
+
 ACQUIRED = REPO / "experiments" / "dumps" / "acquired"
 
 #: ``(dump file, arch, gt isf file or None for ``<stem>.gt.isf.json``)``.
@@ -442,8 +447,9 @@ def reassigned_slots(tables: Sequence[Mapping[str, Any]]) -> set[int]:
     for i, older in enumerate(ordered):
         for newer in ordered[i + 1:]:
             if newer["version"] > older["version"]:
+                newer_ni = set(newer["ni_slots"])
                 out |= {s for s in older["ni_slots"]
-                        if s < newer["length"] and s not in set(newer["ni_slots"])}
+                        if s < newer["length"] and s not in newer_ni}
     return out
 
 
@@ -456,8 +462,9 @@ def derive_generations(own: Sequence[Mapping[str, Any]], bound: int,
     """
     generations: list[dict[str, Any]] = []
     cumulative: set[int] = set()
-    for version in sorted({tuple(t["version"][:2]) for t in own}):
-        later = [set(t["ni_slots"]) for t in own if tuple(t["version"][:2]) >= version]
+    own_sets = [(tuple(t["version"][:2]), set(t["ni_slots"])) for t in own]
+    for version in sorted({v for v, _ in own_sets}):
+        later = [slots for v, slots in own_sets if v >= version]
         pinned = {s for s in set.intersection(*later) if s < bound} - unsafe
         added = pinned - cumulative
         if added:
@@ -484,29 +491,28 @@ def must_not_hold(own: Sequence[Mapping[str, Any]],
     return out
 
 
-def slots_at(generations: Sequence[Mapping[str, Any]], version: tuple[int, ...]) -> set[int]:
-    """The cumulative pinned set at *version* (empty below the floor)."""
-    out: set[int] = set()
-    for generation in generations:
-        if tuple(version[:2]) >= tuple(generation["since"]):
-            out |= _parse_slots(generation["slots"])
-    return out
+def parse_generations(generations: Sequence[Mapping[str, Any]]) -> list[PinnedSlots]:
+    """The shipped `PinnedSlots` per generation, the compact slot spec parsed once."""
+    return [PinnedSlots(tuple(g["since"]), slot_set(g["slots"])) for g in generations]
 
 
-def _parse_slots(spec: str) -> set[int]:
-    out: set[int] = set()
-    for part in filter(None, spec.split(",")):
-        low, _, high = part.partition("-")
-        out.update(range(int(low), int(high or low) + 1))
-    return out
+def slots_at(generations: Sequence[PinnedSlots], version: tuple[int, ...]) -> set[int]:
+    """The cumulative pinned set at *version* (empty below the floor).
+
+    `NeverAssignedSignature.pinned_at`'s rule, looped here because that row
+    refuses an empty generation list, which `derive_generations` may return.
+    """
+    release = tuple(version[:2])
+    return set().union(*(g.slots for g in generations if release >= g.since))
 
 
 def score_candidate(table: Mapping[str, Any], pinned: set[int],
                     forbidden: set[int]) -> dict[str, Any]:
     """How *table* fares against one row: pinned hits, length test, forbidden hits."""
     values, ni = table["values"], table["ni"]
-    hits = sum(1 for s in pinned if s < len(values) and values[s] == ni)
-    bad = sum(1 for s in forbidden if s < len(values) and values[s] == ni)
+    # hit_rate's own rate divides by in-range slots; this row divides by all.
+    hits = hit_rate(values, ni, pinned)["hits"]
+    bad = hit_rate(values, ni, forbidden)["hits"]
     length_ok = bool(pinned) and table["length"] > max(pinned)
     return {"pinned": len(pinned), "hits": hits,
             "rate": round(hits / len(pinned), 4) if pinned else None,
@@ -516,35 +522,47 @@ def score_candidate(table: Mapping[str, Any], pinned: set[int],
 
 def aggregate_compat(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Rows, discriminators and the full cross-hit matrix for every non-native table."""
-    out: dict[str, Any] = {}
     # Every table of every arch: the validator is arch-agnostic, so an x86_64
     # row also scores arm64's tables (and vice versa) on a real run.
     everywhere = {f"{arch}:{name}": table_records(records, arch, name)
                   for arch, families in NUMBERING_FAMILY.items() for name in families}
+    out: dict[str, Any] = {}
     for arch, families in NUMBERING_FAMILY.items():
-        tables = {name: table_records(records, arch, name) for name in families}
+        tables = {name: everywhere[f"{arch}:{name}"] for name in families}
         for name, own in tables.items():
-            if name == "sys_call_table" or not own:
-                continue
-            family = {n: ts for n, ts in tables.items() if families[n] == families[name]}
-            bound = min(t["length"] for ts in family.values() for t in ts)
-            # Per table, then unioned: x32 leaving 13 ni while native fills it
-            # is two tables differing, not a reassignment.
-            unsafe = set().union(*(reassigned_slots(ts) for ts in family.values()))
-            generations = derive_generations(own, bound, unsafe)
-            others = {n: ts for n, ts in tables.items() if n != name}
-            forbidden_by = must_not_hold(own, others)
-            forbidden = set().union(*map(set, forbidden_by.values()))
-            matrix = {f"{n}@{version_label(t['version'])}": score_candidate(
-                t, slots_at(generations, t["version"]), forbidden)
-                for n, ts in everywhere.items() for t in ts}
-            out[name] = {"arch": arch, "versions": [version_label(t["version"]) for t in own],
-                         "lengths": [t["length"] for t in own], "family_bound": bound,
-                         "reassigned_in_family": sorted(unsafe),
-                         "generations": generations, "must_not_hold": forbidden_by,
-                         "must_not_hold_union": compact_ranges(forbidden),
-                         "cross_hits": matrix}
+            if name != "sys_call_table" and own:
+                out[name] = compat_row(arch, name, tables, everywhere)
     return out
+
+
+def compat_row(arch: str, name: str, tables: Mapping[str, Sequence[Mapping[str, Any]]],
+               everywhere: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, Any]:
+    """Pinned generations, sibling discriminators and cross hits of table *name*."""
+    own, families = tables[name], NUMBERING_FAMILY[arch]
+    family = [ts for n, ts in tables.items() if families[n] == families[name]]
+    bound = min(t["length"] for ts in family for t in ts)
+    # Per table, then unioned: x32 leaving 13 ni while native fills it
+    # is two tables differing, not a reassignment.
+    unsafe = set().union(*(reassigned_slots(ts) for ts in family))
+    generations = derive_generations(own, bound, unsafe)
+    forbidden_by = must_not_hold(own, {n: ts for n, ts in tables.items() if n != name})
+    forbidden = set().union(*map(set, forbidden_by.values()))
+    return {"arch": arch, "versions": [version_label(t["version"]) for t in own],
+            "lengths": [t["length"] for t in own], "family_bound": bound,
+            "reassigned_in_family": sorted(unsafe),
+            "generations": generations, "must_not_hold": forbidden_by,
+            "must_not_hold_union": compact_ranges(forbidden),
+            "cross_hits": cross_hits(everywhere, generations, forbidden)}
+
+
+def cross_hits(everywhere: Mapping[str, Sequence[Mapping[str, Any]]],
+               generations: Sequence[Mapping[str, Any]],
+               forbidden: set[int]) -> dict[str, Any]:
+    """``score_candidate`` of one row against every table of every arch."""
+    parsed = parse_generations(generations)
+    return {f"{n}@{version_label(t['version'])}": score_candidate(
+        t, slots_at(parsed, t["version"]), forbidden)
+        for n, ts in everywhere.items() for t in ts}
 
 
 def strip_private(obj: Any) -> Any:

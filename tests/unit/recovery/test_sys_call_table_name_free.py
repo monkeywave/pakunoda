@@ -12,13 +12,11 @@ is either rejected or makes the answer ambiguous, never wrong.
 
 from __future__ import annotations
 
-import struct
-from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from dataclasses import replace
+from functools import partial
 
 import pytest
 
-from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.recovery import sys_call_table_name_free as name_free
 from pakunoda.recovery.fingerprints import (
@@ -37,20 +35,20 @@ from pakunoda.recovery.sys_call_table_name_free import (
     returns_constant,
     with_name_free_tables,
 )
-from pakunoda.recovery.text_extent import TextExtent
-from tests.unit.arch.synthetic_aarch64 import SYS_NI_SYSCALL, ni_syscall_wrapper, words
+from tests.unit.arch.synthetic_aarch64 import ni_syscall_wrapper
+from tests.unit.recovery.synthetic_sys_call_table import (
+    INNER_OFF,
+    SPAN,
+    STUB_OFF,
+    TEXT_SIZE,
+    X86_DELTA,
+    SyntheticImage,
+    arm_image,
+    small_window,  # noqa: F401 (autouse)
+    x86_image,
+)
 
-if TYPE_CHECKING:
-    from pakunoda.arch.base import ArchDefinition
-
-_SPAN = 0x100000  # the tests shrink the 32 MiB window to 1 MiB
-_TEXT_SIZE = 0x10000
-_X86_DELTA = 0xFFFF_FFFF_8000_0000
-_ARM_DELTA = 0xFFFF_8000_0800_0000
-_STUB_OFF = 0x100
-_INNER_OFF = 0x200
 _X86_RELEASE = "6.1.128-pakunoda-nokallsyms"
-_ARM_RELEASE = "6.1.0-28-arm64"
 
 #: Measured on 6.1.128: 451 entries; the 32 MiB window is shrunk for speed.
 _X86_LENGTH = 451
@@ -58,93 +56,12 @@ _ARM_LENGTH = 451
 #: ``-ENOSYS``, what the measured rows expect the stub to return.
 _ENOSYS = NI_SYS_CALL_TABLE_X86_64.stub_return
 
-
-@pytest.fixture(autouse=True)
-def _small_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(name_free, "TABLE_SEARCH_SPAN", _SPAN)
-
-
-# ---------------------------------------------------------------------------
-# Synthetic kernel image
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class _FakeDump:
-    data: bytearray
-
-    def read(self, phys: int, size: int) -> bytes:
-        return bytes(self.data[phys : phys + size])
-
-
-@dataclass
-class _Image:
-    """Text at physical 0, the window after it, VA = delta + physical."""
-
-    arch: ArchDefinition
-    delta: int
-    release: str
-    buf: bytearray = field(default_factory=lambda: bytearray(_TEXT_SIZE + _SPAN))
-
-    @property
-    def extent(self) -> TextExtent:
-        return TextExtent(self.delta, self.delta + _TEXT_SIZE)
-
-    @property
-    def stub_va(self) -> int:
-        return self.delta + _STUB_OFF
-
-    def handler(self, index: int) -> int:
-        return self.delta + 0x1000 + 16 * index
-
-    def put(self, phys: int, data: bytes) -> None:
-        self.buf[phys : phys + len(data)] = data
-
-    def put_words(self, window_off: int, words: list[int]) -> int:
-        """Place *words* at *window_off* past text; return their runtime VA."""
-        packed = struct.pack(f"<{len(words)}Q", *words)
-        self.put(_TEXT_SIZE + window_off, packed)
-        return self.delta + _TEXT_SIZE + window_off
-
-    def va_to_phys(self, va: int) -> int | None:
-        phys = va - self.delta
-        return phys if 0 <= phys < len(self.buf) else None
-
-    def read_code(self, va: int, size: int) -> bytes | None:
-        phys = self.va_to_phys(va)
-        return None if phys is None else bytes(self.buf[phys : phys + size]) or None
-
-    def inputs(self, *, release: str | None = None, extent: bool = True) -> NameFreeInputs:
-        measured = self.extent if extent else None
-        return NameFreeInputs(
-            _FakeDump(self.buf),  # type: ignore[arg-type]
-            self.arch,
-            self.release if release is None else release,
-            lambda: measured,
-            self.read_code,
-            self.va_to_phys,
-        )
-
-
-def _x86_image(stub: bytes = bytes.fromhex("48c7c0daffffffc3")) -> _Image:
-    image = _Image(X86_64Arch(), _X86_DELTA, _X86_RELEASE)
-    image.put(_STUB_OFF, stub)
-    return image
-
-
-def _arm_image() -> _Image:
-    return _arm_image_with(ni_syscall_wrapper(_STUB_OFF, _INNER_OFF))
-
-
-def _arm_image_with(wrapper: bytes) -> _Image:
-    image = _Image(AArch64Arch(), _ARM_DELTA, _ARM_RELEASE)
-    image.put(_STUB_OFF, wrapper)
-    image.put(_INNER_OFF, words(*SYS_NI_SYSCALL))
-    return image
+#: An x86_64 image at the measured release; pass a stub to replace the default.
+_x86_image = partial(x86_image, _X86_RELEASE)
 
 
 def _table(
-    image: _Image,
+    image: SyntheticImage,
     stub_slots: frozenset[int] | set[int],
     length: int,
     *,
@@ -165,12 +82,12 @@ def _arm_pinned() -> frozenset[int]:
     return NI_SYS_CALL_TABLE_AARCH64.pinned_at((6, 1))
 
 
-def _x86_table(image: _Image) -> list[int]:
+def _x86_table(image: SyntheticImage) -> list[int]:
     # 6.1 also holds the stub at 335, which is not pinned (real on 6.11).
     return _table(image, _x86_pinned() | {335}, _X86_LENGTH) + [0]
 
 
-def _recover(image: _Image, **kwargs: object) -> tuple[int | None, str]:
+def _recover(image: SyntheticImage, **kwargs: object) -> tuple[int | None, str]:
     rows = (NI_SYS_CALL_TABLE_X86_64, NI_SYS_CALL_TABLE_AARCH64)
     return recover_never_assigned(rows, image.extent, image.inputs(**kwargs))  # type: ignore[arg-type]
 
@@ -233,41 +150,41 @@ class TestReturnsConstant:
 
     def test_x86_54_wrapper_is_followed_one_call_deep(self) -> None:
         # 5.4 __x64_sys_ni_syscall: nop5; push rbp; mov rbp,rsp; call; pop rbp; ret
-        rel = (_INNER_OFF - (_STUB_OFF + 14)).to_bytes(4, "little", signed=True)
+        rel = (INNER_OFF - (STUB_OFF + 14)).to_bytes(4, "little", signed=True)
         image = _x86_image(bytes.fromhex("6666666690554889e5e8") + rel + b"\x5d\xc3")
-        image.put(_INNER_OFF, bytes.fromhex("66666666905548c7c0daffffff4889e55dc3"))
+        image.put(INNER_OFF, bytes.fromhex("66666666905548c7c0daffffff4889e55dc3"))
         assert returns_constant(image.stub_va, image.read_code, image.arch) == _ENOSYS
 
     def test_x86_tail_jump_is_followed(self) -> None:
-        rel = (_INNER_OFF - (_STUB_OFF + 5)).to_bytes(4, "little", signed=True)
+        rel = (INNER_OFF - (STUB_OFF + 5)).to_bytes(4, "little", signed=True)
         image = _x86_image(b"\xe9" + rel)
-        image.put(_INNER_OFF, bytes.fromhex("48c7c0daffffffc3"))
+        image.put(INNER_OFF, bytes.fromhex("48c7c0daffffffc3"))
         assert returns_constant(image.stub_va, image.read_code, image.arch) == _ENOSYS
 
     def test_x86_two_calls_are_not_a_wrapper(self) -> None:
         def call(at: int) -> bytes:
-            return b"\xe8" + (_INNER_OFF - (_STUB_OFF + at + 5)).to_bytes(4, "little", signed=True)
+            return b"\xe8" + (INNER_OFF - (STUB_OFF + at + 5)).to_bytes(4, "little", signed=True)
 
         image = _x86_image(b"\x55" + call(1) + call(6) + b"\x5d\xc3")
-        image.put(_INNER_OFF, bytes.fromhex("48c7c0daffffffc3"))
+        image.put(INNER_OFF, bytes.fromhex("48c7c0daffffffc3"))
         assert returns_constant(image.stub_va, image.read_code, image.arch) is None
 
     def test_only_one_level_is_followed(self) -> None:
-        rel = (_INNER_OFF - (_STUB_OFF + 5)).to_bytes(4, "little", signed=True)
+        rel = (INNER_OFF - (STUB_OFF + 5)).to_bytes(4, "little", signed=True)
         image = _x86_image(b"\xe9" + rel)
-        rel2 = (0x300 - (_INNER_OFF + 5)).to_bytes(4, "little", signed=True)
-        image.put(_INNER_OFF, b"\xe9" + rel2)
+        rel2 = (0x300 - (INNER_OFF + 5)).to_bytes(4, "little", signed=True)
+        image.put(INNER_OFF, b"\xe9" + rel2)
         image.put(0x300, bytes.fromhex("48c7c0daffffffc3"))
         assert returns_constant(image.stub_va, image.read_code, image.arch) is None
 
     def test_arm_wrapper_reaches_sys_ni_syscall(self) -> None:
-        image = _arm_image()
+        image = arm_image()
         assert returns_constant(image.stub_va, image.read_code, image.arch) == _ENOSYS
 
     def test_arm_scs_wrapper_reaches_sys_ni_syscall(self) -> None:
         # ubuntu-24.04 arm64: adds the shadow-call-stack push and pop
-        image = _arm_image_with(
-            ni_syscall_wrapper(_STUB_OFF, _INNER_OFF, shadow_call_stack=True),
+        image = arm_image(
+            wrapper=ni_syscall_wrapper(STUB_OFF, INNER_OFF, shadow_call_stack=True),
         )
         assert returns_constant(image.stub_va, image.read_code, image.arch) == _ENOSYS
 
@@ -331,7 +248,7 @@ class TestX86Tables:
     def test_a_table_running_past_the_window_is_rejected(self) -> None:
         image = _x86_image()
         words = _table(image, _x86_pinned(), 600)  # no terminator
-        image.put_words(_SPAN - 600 * 8, words)
+        image.put_words(SPAN - 600 * 8, words)
         assert _recover(image)[0] is None
 
     def test_a_tagged_value_below_the_last_pinned_slot_is_rejected(self) -> None:
@@ -362,7 +279,7 @@ class TestX86Tables:
 
     def test_a_stub_outside_text_is_not_a_candidate(self) -> None:
         image = _x86_image()
-        outside = image.delta + _TEXT_SIZE + 0x40
+        outside = image.delta + TEXT_SIZE + 0x40
         words = [outside if i in _x86_pinned() else image.handler(i)
                  for i in range(_X86_LENGTH)] + [0]
         image.put_words(0x2A0, words)
@@ -386,7 +303,7 @@ class TestX86Tables:
         inputs = image.inputs()
         broken = NameFreeInputs(
             inputs.dump, inputs.arch, inputs.release, inputs.text_extent,
-            inputs.read_code, lambda va: None if va > image.delta + _TEXT_SIZE else 0,
+            inputs.read_code, lambda va: None if va > image.delta + TEXT_SIZE else 0,
         )
         rows = (NI_SYS_CALL_TABLE_X86_64,)
         base, reason = recover_never_assigned(rows, image.extent, broken)
@@ -394,17 +311,17 @@ class TestX86Tables:
 
 
 class TestArmTables:
-    def _arm_table(self, image: _Image) -> list[int]:
+    def _arm_table(self, image: SyntheticImage) -> list[int]:
         return _table(image, _arm_pinned(), _ARM_LENGTH) + [0]
 
     def test_finds_the_native_table(self) -> None:
-        image = _arm_image()
+        image = arm_image()
         base = image.put_words(0x9F0, self._arm_table(image))
         assert _recover(image) == (base, "")
 
     def test_compat_table_with_the_same_stub_is_rejected(self) -> None:
         # compat_sys_call_table: 0x6500 above, same N, only scattered stub slots.
-        image = _arm_image()
+        image = arm_image()
         native = image.put_words(0x9F0, self._arm_table(image))
         compat_ni = slot_set(
             "7,13,17-18,22,25,27-28,30-32,35,44,48,53,56,58-59,254-255,313,402,415",
@@ -413,12 +330,12 @@ class TestArmTables:
         assert _recover(image) == (native, "")
 
     def test_68_requires_slot_18(self) -> None:
-        image = _arm_image()
+        image = arm_image()
         image.put_words(0x9F0, self._arm_table(image))  # 18 holds a real handler
         assert _recover(image, release="6.8.0-106-generic")[0] is None
 
     def test_below_515_it_abstains_but_the_x86_row_still_scores(self) -> None:
-        image = _arm_image()
+        image = arm_image()
         image.put_words(0x9F0, self._arm_table(image))
         base, reason = _recover(image, release="5.10.0-36-arm64")
         assert base is None and "1 applicable" in reason
@@ -458,17 +375,6 @@ class TestStubReturn:
 # ---------------------------------------------------------------------------
 
 
-def _counting(image: _Image, calls: list[int], *, extent: bool = True) -> NameFreeInputs:
-    """*image*'s inputs, with a text-extent thunk that records every call."""
-    measured = image.extent if extent else None
-
-    def thunk() -> TextExtent | None:
-        calls.append(1)
-        return measured
-
-    return replace(image.inputs(), text_extent=thunk)
-
-
 class TestGate:
     def _no_abi(self) -> str:
         return FINGERPRINT_NO_ABI_WARNING.format("sys_call_table", 2, 0, 8)
@@ -476,7 +382,7 @@ class TestGate:
     def test_a_named_success_passes_through_without_walking(self) -> None:
         image = _x86_image()
         calls: list[int] = []
-        assert with_name_free_tables({"sys_call_table": 5}, {}, _counting(image, calls)) == (
+        assert with_name_free_tables({"sys_call_table": 5}, {}, image.inputs(calls)) == (
             {"sys_call_table": 5}, {},
         )
         assert calls == []
@@ -484,7 +390,7 @@ class TestGate:
     def test_the_extent_is_measured_once(self) -> None:
         image = _x86_image()
         calls: list[int] = []
-        with_name_free_tables({}, {}, _counting(image, calls))
+        with_name_free_tables({}, {}, image.inputs(calls))
         assert calls == [1]
 
     def test_no_extent_leaves_the_refusal_unchanged(self) -> None:
@@ -540,9 +446,9 @@ def test_the_full_32_mib_window_scans_quickly(monkeypatch: pytest.MonkeyPatch) -
     import time
 
     monkeypatch.setattr(name_free, "TABLE_SEARCH_SPAN", 32 * 1024 * 1024)
-    image = _Image(X86_64Arch(), _X86_DELTA, _X86_RELEASE,
-                   bytearray(_TEXT_SIZE + 32 * 1024 * 1024))
-    image.put(_STUB_OFF, bytes.fromhex("48c7c0daffffffc3"))
+    image = SyntheticImage(X86_64Arch(), X86_DELTA, _X86_RELEASE,
+                   bytearray(TEXT_SIZE + 32 * 1024 * 1024))
+    image.put(STUB_OFF, bytes.fromhex("48c7c0daffffffc3"))
     base = image.put_words(30 * 1024 * 1024, _x86_table(image))
     started = time.perf_counter()
     assert _recover(image)[0] == base

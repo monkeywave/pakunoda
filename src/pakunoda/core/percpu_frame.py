@@ -21,12 +21,16 @@ there must be at least `MIN_EVIDENCE` pieces of it, and the base must be
 page-aligned, since the generic ``PERCPU_SECTION`` macro aligns the section to
 ``PAGE_SIZE``. A refusal emits nothing, never offsets.
 
+The pipeline asks once, after both per-CPU tiers have merged their offsets
+(classed `AddressClass.PERCPU_OFFSET`), so neither tier's output can witness
+the other's base: an offset-classed name is never evidence.
+
 Pure: no dump access, no pipeline imports.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.symbol_invariants import AddressClass
@@ -51,13 +55,14 @@ class PercpuLinkBase:
     """The established ``__per_cpu_start``, or why none could be.
 
     *base* is None exactly when *refusal* is set. *declared* is the table's own
-    ``__per_cpu_start`` when it was a kernel VA; *witnesses* maps each per-CPU
-    variable already placed at a kernel VA to the base it implies.
+    ``__per_cpu_start`` when it was a kernel VA; *witnesses* pairs each per-CPU
+    variable already placed at a kernel VA with the base it implies. A tuple of
+    pairs rather than a dict so the frozen record cannot be mutated through it.
     """
 
     base: int | None
     declared: int | None
-    witnesses: Mapping[str, int] = field(default_factory=dict)
+    witnesses: tuple[tuple[str, int], ...] = ()
     refusal: str | None = None
 
     def as_record(self) -> dict[str, Any]:
@@ -86,6 +91,21 @@ def _placed_at_kernel_va(
     return value
 
 
+def declared_percpu_start(
+    symbols: Mapping[str, int],
+    classes: Mapping[str, AddressClass] | None,
+    arch: ArchDefinition,
+) -> int | None:
+    """The table's ``__per_cpu_start`` when it is a kernel VA, else None.
+
+    The one predicate for "the section is placed at a kernel VA": the
+    zero-based branch's decline (`pipeline._percpu_section_is_linked_at_zero`)
+    and the link-VA branch's declared evidence both ask it here, so the two
+    cannot drift apart. An absent or non-VA ``__per_cpu_start`` answers None.
+    """
+    return _placed_at_kernel_va(PERCPU_START_SYMBOL, symbols, classes, arch)
+
+
 def percpu_witness_bases(
     symbols: Mapping[str, int],
     classes: Mapping[str, AddressClass] | None,
@@ -103,26 +123,26 @@ def percpu_witness_bases(
     return witnesses
 
 
-def _refusal(
+def _settle_base(
     declared: int | None, witnesses: Mapping[str, int], arch: ArchDefinition
-) -> str | None:
-    """Why the evidence does not establish one base, or None when it does."""
+) -> tuple[int | None, str | None]:
+    """``(base, None)`` when the evidence names one base, else ``(None, why)``."""
     bases = set(witnesses.values()) | ({declared} if declared is not None else set())
     evidence = len(witnesses) + (declared is not None)
     if not bases:
-        return (
+        return None, (
             f"no {PERCPU_START_SYMBOL} and no per-CPU variable placed at a "
             "kernel VA to derive one from"
         )
     if len(bases) > 1:
         named = ", ".join(hex(b) for b in sorted(bases)[:4])
-        return f"evidence names {len(bases)} different bases: {named}"
+        return None, f"evidence names {len(bases)} different bases: {named}"
     if evidence < MIN_EVIDENCE:
-        return f"only {evidence} piece of evidence; {MIN_EVIDENCE} required"
+        return None, f"only {evidence} piece of evidence; {MIN_EVIDENCE} required"
     (base,) = bases
     if base % arch.page_size:
-        return f"base {base:#x} is not {arch.page_size:#x}-aligned"
-    return None
+        return None, f"base {base:#x} is not {arch.page_size:#x}-aligned"
+    return base, None
 
 
 def establish_percpu_link_base(
@@ -133,16 +153,15 @@ def establish_percpu_link_base(
 ) -> PercpuLinkBase:
     """Establish ``__per_cpu_start`` in the table's frame, or say why not.
 
-    *offsets* is ``{name: offset into .data..percpu}`` -- the BTF DATASEC's
-    variables. See the module docstring for the rule.
+    *offsets* is ``{name: offset into .data..percpu}`` for every name either
+    per-CPU tier knows. Names classed `AddressClass.PERCPU_OFFSET` -- the
+    tiers' own pending outputs -- are never witnesses, so the base rests only
+    on what the table held independently of them. See the module docstring.
     """
-    declared = _placed_at_kernel_va(PERCPU_START_SYMBOL, symbols, classes, arch)
+    declared = declared_percpu_start(symbols, classes, arch)
     witnesses = percpu_witness_bases(symbols, classes, offsets, arch)
-    refusal = _refusal(declared, witnesses, arch)
-    base = None
-    if refusal is None:
-        base = declared if declared is not None else next(iter(witnesses.values()))
-    return PercpuLinkBase(base, declared, witnesses, refusal)
+    base, refusal = _settle_base(declared, witnesses, arch)
+    return PercpuLinkBase(base, declared, tuple(witnesses.items()), refusal)
 
 
 def rebase_percpu_offsets(offsets: Mapping[str, int], base: int) -> dict[str, int]:

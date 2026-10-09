@@ -40,7 +40,8 @@ def test_must_not_hold_is_own_assigned_and_sibling_always_ni() -> None:
 
 
 def test_slots_at_accumulates_from_the_floor() -> None:
-    generations = [{"since": [5, 4], "slots": "1-2"}, {"since": [5, 10], "slots": "7"}]
+    generations = ni.parse_generations([{"since": [5, 4], "slots": "1-2"},
+                                        {"since": [5, 10], "slots": "7"}])
     assert ni.slots_at(generations, (5, 3, 0)) == set()
     assert ni.slots_at(generations, (5, 4, 0)) == {1, 2}
     assert ni.slots_at(generations, (6, 1, 0)) == {1, 2, 7}

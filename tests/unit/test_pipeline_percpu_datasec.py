@@ -29,6 +29,7 @@ from pakunoda.pipeline import (
     PipelineResult,
     _merge_percpu_datasec,
     _percpu_datasec,
+    _resolve_percpu_frame,
 )
 
 if TYPE_CHECKING:
@@ -83,6 +84,8 @@ def _merge(
         result.metadata.update(metadata)
     classes: dict[str, AddressClass] = {}
     _merge_percpu_datasec(result, arch, symbols, classes, datasec, verify=verify)
+    # Step 5.4e is followed by the per-CPU frame step, as in the pipeline.
+    _resolve_percpu_frame(result, arch, symbols, classes, datasec, verify=verify)
     return result, symbols, classes
 
 

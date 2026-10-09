@@ -1,0 +1,58 @@
+{
+  "baseline_commit": "f4d5754",
+  "rows": {
+    "debian-12_6.1.0-28-arm64": {
+      "reason": "R234/R231: 8 added symbols and 22 per-CPU symbols now at GT-exact absolute link VAs (per-CPU = 0xffff8000094b8000 + old offset; all 30 cross-checked against the f4d5754-vs-candidate guard run, the current tree and the dwarf2json GT); __ksymtab adoption; ~+10 s ksymtab stage",
+      "symbols_added": {
+        "__SCK__tp_func_dma_fence_enable_signal": "0xffff8000099819b0",
+        "crypto_aes_inv_sbox": "0xffff800009925740",
+        "efi": "0xffff800009814000",
+        "fs_overflowuid": "0xffff80000982f834",
+        "in6addr_linklocal_allrouters": "0xffff800008d1c210",
+        "pnp_platform_devices": "0xffff800009a739b8",
+        "sched_smt_present": "0xffff800009a0be48",
+        "sha1_zero_message_hash": "0xffff800008c77d38"
+      },
+      "symbols_changed": {
+        "__irq_regs": "0xffff8000094cb230",
+        "arch_freq_scale": "0xffff8000094ca1a0",
+        "bpf_redirect_info": "0xffff8000094caa60",
+        "context_tracking": "0xffff8000094c8548",
+        "cpu_number": "0xffff8000094b8008",
+        "cpu_scale": "0xffff8000094ca180",
+        "fpsimd_context_busy": "0xffff8000094b80a8",
+        "int_active_memcg": "0xffff8000094c90b0",
+        "irq_stat": "0xffff8000094cb280",
+        "kernel_cpustat": "0xffff8000094ba858",
+        "kstat": "0xffff8000094ba8a8",
+        "nf_skb_duplicated": "0xffff8000094cae90",
+        "numa_node": "0xffff8000094c8e40",
+        "processors": "0xffff8000094c9858",
+        "radix_tree_preloads": "0xffff8000094cb238",
+        "softnet_data": "0xffff8000094cca80",
+        "tcp_memory_per_cpu_fw_alloc": "0xffff8000094caecc",
+        "tcp_orphan_count": "0xffff8000094caec8",
+        "timer_unstable_counter_workaround": "0xffff8000094ca688",
+        "udp_memory_per_cpu_fw_alloc": "0xffff8000094caf10",
+        "vm_event_states": "0xffff8000094c88e8",
+        "xen_vcpu_id": "0xffff8000094ba738"
+      },
+      "metadata_paths": [
+        "metadata.ksymtab_adopted.",
+        "metadata.btf_percpu_adopted.symbols",
+        "metadata.pre_merge_tier_supplied",
+        "metadata.percpu_symbol_frame."
+      ],
+      "warnings_removed": [
+        "__ksymtab rejected"
+      ],
+      "timing_allowance_s": 10.0
+    },
+    "ubuntu-22.04_6.1.128-pakunoda-nokallsyms": {
+      "reason": "BTF branch no longer runs the no-BTF module sweep (owner decision 2026-10-09j): the whole metadata.modules_symbol record disappears; its only key was 'refused'",
+      "metadata_removed": [
+        "metadata.modules_symbol.refused"
+      ]
+    }
+  }
+}

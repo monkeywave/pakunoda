@@ -9,6 +9,8 @@ per-CPU exports at link VAs -- two frames in one section.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.core.symbol_invariants import AddressClass
 from pakunoda.parsers.btf.parser import BTFDataSec
@@ -18,9 +20,12 @@ from pakunoda.pipeline import (
     PERCPU_DATASEC_NAME,
     PERCPU_SYMBOL_FRAME_KEY,
     PipelineResult,
-    _ksymtab_percpu_in_table_frame,
-    _merge_percpu_datasec,
+    _resolve_percpu_frame,
 )
+from tests.unit.test_pipeline_percpu_datasec import _merge as _merge_datasec
+
+if TYPE_CHECKING:
+    from pakunoda.arch.base import ArchDefinition
 
 #: debian-12 6.1.0-28 arm64 ground truth.
 _BASE = 0xFFFF_8000_094B_8000
@@ -31,12 +36,10 @@ _KSYMTAB_EXPORTS = {"cpu_number": _BASE + 0x18, "irq_stat": _BASE + 0x40}
 
 
 def _merge(
-    symbols: dict[str, int], arch: object = AARCH64, *, verify: bool = False
+    symbols: dict[str, int], arch: ArchDefinition = AARCH64, *, verify: bool = False
 ) -> tuple[PipelineResult, dict[str, int], dict[str, AddressClass]]:
-    result = PipelineResult(kernel_version="6.1.0")
-    classes: dict[str, AddressClass] = {}
-    _merge_percpu_datasec(result, arch, symbols, classes, _SECTION, verify=verify)  # type: ignore[arg-type]
-    return result, symbols, classes
+    """The shared step-5.4e driver, defaulted to this file's arm64 section."""
+    return _merge_datasec(symbols, _SECTION, arch, verify=verify)
 
 
 def _percpu_values(symbols: dict[str, int]) -> set[bool]:
@@ -119,26 +122,43 @@ class TestRebasedVerification:
 
 
 class TestKsymtabPerCpuFrame:
+    """The carve's per-CPU exports arrive offset-classed and are settled once."""
+
+    def _settle(
+        self,
+        symbols: dict[str, int],
+        classes: dict[str, AddressClass],
+        arch: ArchDefinition,
+        datasec: BTFDataSec | None = None,
+    ) -> PipelineResult:
+        result = PipelineResult(kernel_version="6.1.0")
+        _resolve_percpu_frame(result, arch, symbols, classes, datasec, verify=False)
+        return result
+
     def test_x86_64_offsets_pass_through(self) -> None:
-        values, frame = _ksymtab_percpu_in_table_frame(
-            X86_64, {}, None, {"runqueues": 0x2BC40}, None
-        )
-        assert values == {"runqueues": 0x2BC40}
-        assert frame is None
+        symbols = {"runqueues": 0x2BC40}
+        classes = {"runqueues": AddressClass.PERCPU_OFFSET}
+        result = self._settle(symbols, classes, X86_64)
+        assert symbols == {"runqueues": 0x2BC40}
+        assert classes["runqueues"] is AddressClass.PERCPU_OFFSET
+        assert PERCPU_SYMBOL_FRAME_KEY not in result.metadata
 
     def test_aarch64_offsets_are_rebased(self) -> None:
-        values, frame = _ksymtab_percpu_in_table_frame(
-            AARCH64, dict(_KSYMTAB_EXPORTS), None, {"runqueues": 0x12000}, _SECTION
-        )
-        assert values == {"runqueues": _BASE + 0x12000}
-        assert frame is not None and frame.base == _BASE
+        symbols = {**_KSYMTAB_EXPORTS, "runqueues": 0x12000}
+        classes = {"runqueues": AddressClass.PERCPU_OFFSET}
+        result = self._settle(symbols, classes, AARCH64, _SECTION)
+        assert symbols["runqueues"] == _BASE + 0x12000
+        assert classes == {}
+        assert result.metadata[PERCPU_SYMBOL_FRAME_KEY]["base"] == hex(_BASE)
 
     def test_aarch64_offsets_without_a_base_are_dropped(self) -> None:
-        values, frame = _ksymtab_percpu_in_table_frame(
-            AARCH64, {}, None, {"runqueues": 0x12000}, _SECTION
-        )
-        assert values == {}
-        assert frame is not None and frame.refusal
+        symbols = {"runqueues": 0x12000}
+        classes = {"runqueues": AddressClass.PERCPU_OFFSET}
+        result = self._settle(symbols, classes, AARCH64)
+        assert symbols == {}
+        assert classes == {}
+        assert result.metadata[PERCPU_SYMBOL_FRAME_KEY]["refusal"]
 
     def test_aarch64_with_nothing_to_place_is_a_no_op(self) -> None:
-        assert _ksymtab_percpu_in_table_frame(AARCH64, {}, None, {}, _SECTION) == ({}, None)
+        result = self._settle({}, {}, AARCH64)
+        assert result.metadata == {}

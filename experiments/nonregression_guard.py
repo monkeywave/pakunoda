@@ -14,7 +14,7 @@ Usage::
     nonregression_guard.py run --label candidate --pythonpath REPO/src ...
     nonregression_guard.py run-pair --baseline-pythonpath BASE \\
         --candidate-pythonpath REPO/src --dumps-file ... --work-dir W ...
-    nonregression_guard.py compare --work-dir W [--require-all]
+    nonregression_guard.py compare --work-dir W [--require-all] [--accepted FILE]
 
 ``run`` writes ``W/<label>/<dump_stem>/{isf.json, run.json}``.  ``run-pair``
 writes the same layout for both labels, interleaving them per repeat (baseline
@@ -24,6 +24,13 @@ verdict) when a run.json sits under the wrong label or a baseline/candidate
 pair shares one PYTHONPATH; otherwise it diffs the two labels, prints a
 report-only per-stage timing diff, and exits 1 when any per-class criterion
 fails.
+
+Accepted diffs.  ``compare --accepted FILE`` (opt-in; without it nothing
+changes) tolerates differences an owner reviewed against a named older
+baseline: per dump stem, symbols at pinned candidate addresses, metadata paths,
+removed paths and warnings, and a timing allowance.  The row keeps its class
+(reported as ``<class>+accepted``); a listed change that does not occur is a
+note, never a failure.
 
 Donor cache.  ``pakunoda`` reads its donor cache from ``PAKUNODA_CACHE_DIR``
 (resolved once at import).  An *empty* cache would silently switch the donor
@@ -51,7 +58,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -258,10 +265,10 @@ def diff_isf(base: Mapping[str, Any], cand: Mapping[str, Any]) -> IsfDiff:
     )
 
 
-def timing_passes(base_median: float, cand_median: float) -> bool:
-    """Candidate median within max(3 %, 0.5 s) of the baseline median."""
+def timing_passes(base_median: float, cand_median: float, allowance: float = 0.0) -> bool:
+    """Candidate median within max(3 %, 0.5 s) of the baseline median, plus *allowance*."""
     limit = max(base_median * TIMING_REL_TOLERANCE, base_median + TIMING_ABS_TOLERANCE_S)
-    return cand_median <= limit
+    return cand_median <= limit + allowance
 
 
 def metadata_failures(diff: MetadataDiff, expectation: str, where: str) -> list[str]:
@@ -300,6 +307,124 @@ def declines_failures(base_exit: int, cand_exit: int, cand_has_isf: bool) -> lis
     if cand_has_isf:
         fails.append("candidate wrote an ISF on a declining dump")
     return fails
+
+
+# ---------------------------------------------------------------------------
+# Accepted diffs (``compare --accepted``)
+# ---------------------------------------------------------------------------
+
+ACCEPTED_FILE_KEYS = frozenset({"baseline_commit", "rows"})
+ACCEPTED_ENTRY_KEYS = frozenset({
+    "reason", "symbols_added", "symbols_changed", "metadata_paths",
+    "metadata_removed", "warnings_removed", "timing_allowance_s",
+})
+
+
+@dataclass(frozen=True)
+class AcceptedDiff:
+    """Owner-pinned differences one dump may show against an older baseline.
+
+    Each field narrows a tolerance to exactly what was reviewed: a symbol only
+    at its pinned candidate address, a metadata path by exact name (or by
+    prefix when the entry ends in ``.``), a removed path only while it stays
+    absent, a removed warning only by substring.
+    """
+
+    reason: str
+    symbols_added: Mapping[str, int] = field(default_factory=dict)
+    symbols_changed: Mapping[str, int] = field(default_factory=dict)
+    metadata_paths: tuple[str, ...] = ()
+    metadata_removed: tuple[str, ...] = ()
+    warnings_removed: tuple[str, ...] = ()
+    timing_allowance_s: float = 0.0
+
+    def covers_metadata_path(self, path: str) -> bool:
+        return any(metadata_path_matches(entry, path) for entry in self.metadata_paths)
+
+
+@dataclass(frozen=True)
+class AcceptedFile:
+    """The whole ``--accepted`` file: rows keyed by dump stem."""
+
+    baseline_commit: str
+    rows: Mapping[str, AcceptedDiff]
+
+
+def metadata_path_matches(entry: str, path: str) -> bool:
+    """A trailing ``.`` makes *entry* a prefix; otherwise it must match exactly."""
+    return path.startswith(entry) if entry.endswith(".") else path == entry
+
+
+def load_accepted_file(path: Path) -> AcceptedFile:
+    """Parse an accepted-diff file; unknown keys or bad values raise ValueError."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, Mapping):
+        raise ValueError(f"{path}: expected a JSON object")
+    _reject_unknown_keys(data, ACCEPTED_FILE_KEYS, str(path))
+    rows = data.get("rows", {})
+    if not isinstance(rows, Mapping):
+        raise ValueError(f"{path}: 'rows' must be an object keyed by dump stem")
+    return AcceptedFile(str(data.get("baseline_commit", "")),
+                        {stem: parse_accepted_entry(stem, raw) for stem, raw in rows.items()})
+
+
+ACCEPTED_ADDRESS_MAP_KEYS = ("symbols_added", "symbols_changed")
+ACCEPTED_STRING_LIST_KEYS = ("metadata_paths", "metadata_removed", "warnings_removed")
+
+
+def parse_accepted_entry(stem: str, raw: Any) -> AcceptedDiff:
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{stem}: accepted entry must be an object")
+    _reject_unknown_keys(raw, ACCEPTED_ENTRY_KEYS, stem)
+    reason = raw.get("reason")
+    if not isinstance(reason, str) or not reason:
+        raise ValueError(f"{stem}: 'reason' must be a non-empty string")
+    added, changed = (_address_map(raw.get(key, {}), f"{stem}.{key}")
+                      for key in ACCEPTED_ADDRESS_MAP_KEYS)
+    paths, removed, warnings = (_string_tuple(raw.get(key, []), f"{stem}.{key}")
+                                for key in ACCEPTED_STRING_LIST_KEYS)
+    allowance = _allowance(raw.get("timing_allowance_s", 0.0), stem)
+    return AcceptedDiff(reason, added, changed, paths, removed, warnings, allowance)
+
+
+def _reject_unknown_keys(raw: Mapping[str, Any], allowed: frozenset[str], where: str) -> None:
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise ValueError(f"{where}: unknown key(s) {', '.join(unknown)}")
+
+
+def _address_map(raw: Any, where: str) -> dict[str, int]:
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{where}: expected an object of name -> address")
+    return {str(name): parse_address(value, f"{where}.{name}") for name, value in raw.items()}
+
+
+def parse_address(value: Any, where: str) -> int:
+    """A non-negative int, or a string ``int(s, 0)`` accepts (``0x...`` or decimal)."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        address = value
+    elif isinstance(value, str):
+        try:
+            address = int(value, 0)
+        except ValueError:
+            raise ValueError(f"{where}: bad address {value!r}") from None
+    else:
+        raise ValueError(f"{where}: bad address {value!r}")
+    if address < 0:
+        raise ValueError(f"{where}: negative address {value!r}")
+    return address
+
+
+def _string_tuple(raw: Any, where: str) -> tuple[str, ...]:
+    if not isinstance(raw, list) or not all(isinstance(x, str) and x for x in raw):
+        raise ValueError(f"{where}: expected a list of non-empty strings")
+    return tuple(raw)
+
+
+def _allowance(raw: Any, stem: str) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw < 0:
+        raise ValueError(f"{stem}: 'timing_allowance_s' must be a non-negative number")
+    return float(raw)
 
 
 # ---------------------------------------------------------------------------
@@ -569,13 +694,20 @@ class DumpVerdict:
     failures: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     row: dict[str, str] = field(default_factory=dict)
+    accepted: AcceptedDiff | None = None
+
+    @property
+    def class_label(self) -> str:
+        """The expectation class, marked when an accepted-diff entry applied."""
+        return self.expectation + ("+accepted" if self.accepted is not None else "")
 
 
 def compare_results(
     stem: str, base_run: Mapping[str, Any], cand_run: Mapping[str, Any],
     base_isf: Mapping[str, Any] | None, cand_isf: Mapping[str, Any] | None,
+    accepted: AcceptedDiff | None = None,
 ) -> DumpVerdict:
-    """Apply the dump's expectation class to one baseline/candidate pair."""
+    """Apply the dump's expectation class (and any accepted diff) to one pair."""
     v = DumpVerdict(stem, str(base_run["expectation"]))
     b_exit, c_exit = int(base_run["exit_code"]), int(cand_run["exit_code"])
     b_med = float(base_run["median_wall_seconds"])
@@ -584,26 +716,50 @@ def compare_results(
     if v.expectation == "declines":
         v.failures += declines_failures(b_exit, c_exit, cand_isf is not None)
         return v
+    _mark_accepted(v, accepted)
     if b_exit != c_exit:
         v.failures.append(f"exit code changed {b_exit} -> {c_exit}")
-    if not timing_passes(b_med, c_med):
-        v.failures.append(f"timing regression: median {b_med:.2f}s -> {c_med:.2f}s")
-    _compare_payload_metadata(v, base_run, cand_run, (base_isf, cand_isf))
+    v.failures += timing_failures(b_med, c_med, accepted.timing_allowance_s if accepted else 0.0)
+    isfs = (base_isf, cand_isf)
+    isf_diff = diff_isf_pair(isfs)
+    pins = pin_outcome(isf_diff, accepted, isfs)  # once per dump; payload and ISF checks share it
+    _compare_payload_metadata(v, base_run, cand_run, isfs, pins)
     _compare_vol3(v, base_run, cand_run)
-    if base_isf is None or cand_isf is None:
+    if isf_diff is None:
         if (base_isf is None) != (cand_isf is None):
             v.failures.append("ISF present in only one run")
         return v
-    _apply_isf_diff(v, diff_isf(base_isf, cand_isf))
+    _apply_isf_diff(v, isf_diff, pins)
     return v
 
 
-def _apply_isf_diff(v: DumpVerdict, diff: IsfDiff) -> None:
+def diff_isf_pair(isfs: IsfPair) -> IsfDiff | None:
+    """`diff_isf` of both ISFs, or None when either run emitted none."""
+    base, cand = isfs
+    return None if base is None or cand is None else diff_isf(base, cand)
+
+
+def _mark_accepted(v: DumpVerdict, accepted: AcceptedDiff | None) -> None:
+    if accepted is not None:
+        v.accepted = accepted
+        v.notes.append(f"accepted diff applied: {accepted.reason}")
+
+
+def timing_failures(b_med: float, c_med: float, allowance: float) -> list[str]:
+    """A median wall-time regression beyond tolerance plus any accepted *allowance*."""
+    if timing_passes(b_med, c_med, allowance):
+        return []
+    extra = f" (beyond the accepted +{allowance:.1f}s)" if allowance else ""
+    return [f"timing regression: median {b_med:.2f}s -> {c_med:.2f}s{extra}"]
+
+
+def _apply_isf_diff(v: DumpVerdict, diff: IsfDiff, pins: PinOutcome) -> None:
     sym = diff.symbols
     v.row.update({"+sym": str(len(sym.added)), "-sym": str(len(sym.removed)),
                   "~sym": str(len(sym.changed)), "types": str(diff.type_diff_count),
                   "meta": str(diff.metadata.count)})
-    v.failures += isf_failures(diff, v.expectation)
+    v.failures += isf_failures(without_pinned_symbols(diff, pins), v.expectation)
+    v.notes += pins.notes
     if sym.added:
         v.notes.append(f"added symbols: {', '.join(sym.added[:50])}"
                        + (" ..." if len(sym.added) > 50 else ""))
@@ -626,6 +782,23 @@ def list_delta(base: Any, cand: Any) -> tuple[list[Any], list[Any]]:
     return [x for x in c if x not in b], [x for x in b if x not in c]
 
 
+@dataclass(frozen=True)
+class PayloadDelta:
+    """One run-payload pair, diffed and flattened once."""
+
+    diff: MetadataDiff
+    flat_b: dict[str, Any]
+    flat_c: dict[str, Any]
+
+    @classmethod
+    def of(cls, base: Mapping[str, Any], cand: Mapping[str, Any]) -> PayloadDelta:
+        return cls(diff_metadata(base, cand), flatten(base), flatten(cand))
+
+    @property
+    def paths(self) -> list[str]:
+        return self.diff.added + self.diff.removed + self.diff.changed
+
+
 def payload_failures(
     base: Mapping[str, Any], cand: Mapping[str, Any], expectation: str,
     base_isf: Mapping[str, Any] | None = None, cand_isf: Mapping[str, Any] | None = None,
@@ -636,17 +809,22 @@ def payload_failures(
     are listed rather than failed: a larger ``symbol_count`` and changed
     ``warnings``.  A smaller count or a *new* error still fails.  On every
     class, two removals are tolerated when the emitted ISFs prove them
-    harmless (see `_anchor_removal_tolerated` and `_withheld_removal_tolerated`).
+    harmless (see `_anchor_removal_tolerated` and `_warning_removal_tolerated`).
     """
-    diff = diff_metadata(base, cand)
-    flat_b, flat_c = flatten(base), flatten(cand)
-    isfs = (base_isf, cand_isf)
+    return delta_failures(PayloadDelta.of(base, cand), expectation, (base_isf, cand_isf))
+
+
+def delta_failures(
+    delta: PayloadDelta, expectation: str, isfs: IsfPair,
+    accepted: AcceptedDiff | None = None, pins: PinOutcome | None = None,
+) -> tuple[list[str], list[str]]:
+    """`payload_failures` over an already-diffed pair; *accepted* is consulted first."""
     fails, notes = [], []
-    for path in diff.added + diff.removed + diff.changed:
-        new, gone = list_delta(flat_b.get(path, []), flat_c.get(path, []))
+    for path in delta.paths:
+        new, gone = list_delta(delta.flat_b.get(path, []), delta.flat_c.get(path, []))
         notes += [f"run-payload {path}: + {str(x)[:240]}" for x in new]
         notes += [f"run-payload {path}: - {str(x)[:240]}" for x in gone]
-        if not _payload_change_tolerated(path, flat_b, flat_c, expectation, isfs):
+        if not _payload_change_tolerated(path, delta, expectation, isfs, accepted, pins):
             fails.append(f"run-payload metadata diff outside allowlist: {path}")
     return fails, notes
 
@@ -665,12 +843,15 @@ WITHHELD_WARNING_RE = re.compile(r"^'([^']+)' was withheld, not merely absent")
 
 
 def _payload_change_tolerated(
-    path: str, flat_b: Mapping[str, Any], flat_c: Mapping[str, Any], expectation: str,
-    isfs: IsfPair = (None, None),
+    path: str, delta: PayloadDelta, expectation: str, isfs: IsfPair,
+    accepted: AcceptedDiff | None, pins: PinOutcome | None,
 ) -> bool:
+    flat_b, flat_c = delta.flat_b, delta.flat_c
+    if accepted is not None and _accepted_payload_change(path, delta, isfs, accepted, pins):
+        return True
     if _anchor_removal_tolerated(path, flat_b, flat_c, isfs):
         return True
-    if path == "warnings" and _withheld_removal_tolerated(flat_b, flat_c, isfs):
+    if path == "warnings" and _warning_removal_tolerated(flat_b, flat_c, isfs, accepted):
         return True
     if expectation != "additions_only":
         return False
@@ -681,10 +862,16 @@ def _payload_change_tolerated(
     return path == "warnings" or path not in flat_b
 
 
+def isf_symbol_entry(isf: Mapping[str, Any] | None, name: str) -> Mapping[str, Any] | None:
+    """The emitted symbol entry for *name* in *isf*, or None when absent."""
+    entry = ((isf or {}).get("symbols") or {}).get(name)
+    return entry if isinstance(entry, Mapping) else None
+
+
 def isf_symbol_address(isf: Mapping[str, Any] | None, name: str) -> Any:
     """The emitted address of *name* in *isf*, or `_MISSING` when absent."""
-    entry = ((isf or {}).get("symbols") or {}).get(name)
-    return entry.get("address", _MISSING) if isinstance(entry, Mapping) else _MISSING
+    entry = isf_symbol_entry(isf, name)
+    return _MISSING if entry is None else entry.get("address", _MISSING)
 
 
 def _anchor_removal_tolerated(
@@ -713,19 +900,28 @@ def withheld_symbol(warning: Any) -> str | None:
     return match.group(1) if match else None
 
 
-def _withheld_removal_tolerated(
-    flat_b: Mapping[str, Any], flat_c: Mapping[str, Any], isfs: IsfPair
+def _warning_removal_tolerated(
+    flat_b: Mapping[str, Any], flat_c: Mapping[str, Any], isfs: IsfPair,
+    accepted: AcceptedDiff | None,
 ) -> bool:
-    """Only withheld warnings left, each for a symbol the candidate now emits.
+    """Warnings only removed, each a resolved withheld one or an accepted one.
 
-    No warning may be added (that stays with the class rules), and each
-    removed one must name a symbol present in the candidate ISF -- at the
-    baseline ISF's address when the baseline emitted it too.
+    A withheld warning is resolved when the candidate ISF now emits its
+    symbol -- at the baseline ISF's address when the baseline emitted it too.
+    An accepted one contains a ``warnings_removed`` substring of *accepted*.
     """
+    listed = accepted.warnings_removed if accepted is not None else ()
+    return _only_warnings_removed(
+        flat_b, flat_c,
+        lambda w: _withheld_symbol_resolved(withheld_symbol(w), isfs) or _warning_listed(w, listed))
+
+
+def _only_warnings_removed(
+    flat_b: Mapping[str, Any], flat_c: Mapping[str, Any], keep: Callable[[Any], bool]
+) -> bool:
+    """No warning added, at least one removed, and *keep* holds for every removed one."""
     new, gone = list_delta(flat_b.get("warnings", []), flat_c.get("warnings", []))
-    if new or not gone:
-        return False
-    return all(_withheld_symbol_resolved(withheld_symbol(w), isfs) for w in gone)
+    return not new and bool(gone) and all(keep(w) for w in gone)
 
 
 def _withheld_symbol_resolved(name: str | None, isfs: IsfPair) -> bool:
@@ -736,18 +932,131 @@ def _withheld_symbol_resolved(name: str | None, isfs: IsfPair) -> bool:
     return cand_addr is not _MISSING and base_addr in (_MISSING, cand_addr)
 
 
+# --- accepted-diff judging ---------------------------------------------------
+
+
+def _accepted_payload_change(
+    path: str, delta: PayloadDelta, isfs: IsfPair, accepted: AcceptedDiff,
+    pins: PinOutcome | None,
+) -> bool:
+    """True when *accepted* pins this payload change; False defers to the class rules."""
+    if accepted.covers_metadata_path(path):
+        return True
+    if path in accepted.metadata_removed:
+        return path not in delta.flat_c
+    if path == "symbol_count":
+        count = int(delta.flat_c.get(path) or 0) - int(delta.flat_b.get(path) or 0)
+        return count == len(pinned_additions_present(pins, accepted, isfs))
+    return False
+
+
+def _warning_listed(warning: Any, substrings: tuple[str, ...]) -> bool:
+    return isinstance(warning, str) and any(s in warning for s in substrings)
+
+
+@dataclass(frozen=True)
+class PinOutcome:
+    """How one dump's symbol diff met its accepted pins.
+
+    *matched* are changed or added names at their pinned candidate address (a
+    changed one keeping every other field); *mismatched* pairs ``"<kind> <name>"``
+    with its pin; *unobserved* are pinned ``"<kind> <name>"`` that did not change.
+    """
+
+    matched: frozenset[str] = frozenset()
+    mismatched: tuple[tuple[str, int], ...] = ()
+    unobserved: tuple[str, ...] = ()
+
+    @property
+    def notes(self) -> list[str]:
+        return ([f"accepted but not observed: {label}" for label in self.unobserved]
+                + [f"accepted {label} does not match its pin {address:#x}"
+                   for label, address in self.mismatched])
+
+
+def pin_outcome(diff: IsfDiff | None, accepted: AcceptedDiff | None, isfs: IsfPair) -> PinOutcome:
+    """Each pinned symbol of *accepted* judged against the dump's ISF *diff*."""
+    if accepted is None or diff is None:
+        return PinOutcome()
+    matched: set[str] = set()
+    mismatched: list[tuple[str, int]] = []
+    unobserved: list[str] = []
+    for kind, pinned, seen, holds in (
+        ("symbols_added", accepted.symbols_added, set(diff.symbols.added), _at_pin),
+        ("symbols_changed", accepted.symbols_changed, set(diff.symbols.changed),
+         _moved_to_pin),
+    ):
+        for name, address in sorted(pinned.items()):
+            if name not in seen:
+                unobserved.append(f"{kind} {name}")
+            elif holds(name, address, isfs):
+                matched.add(name)
+            else:
+                mismatched.append((f"{kind} {name}", address))
+    return PinOutcome(frozenset(matched), tuple(mismatched), tuple(unobserved))
+
+
+def _at_pin(name: str, address: int, isfs: IsfPair) -> bool:
+    return bool(isf_symbol_address(isfs[1], name) == address)
+
+
+def _moved_to_pin(name: str, address: int, isfs: IsfPair) -> bool:
+    """At its pinned address and otherwise unchanged."""
+    return _at_pin(name, address, isfs) and _same_except_address(name, isfs)
+
+
+def _same_except_address(name: str, isfs: IsfPair) -> bool:
+    base, cand = (dict(isf_symbol_entry(isf, name) or {}) for isf in isfs)
+    base.pop("address", None)
+    cand.pop("address", None)
+    return base == cand
+
+
+def pinned_additions_present(
+    pins: PinOutcome | None, accepted: AcceptedDiff, isfs: IsfPair
+) -> list[str]:
+    """Accepted added symbols the candidate emits at their pinned address (baseline lacks)."""
+    matched = pins.matched if pins is not None else frozenset()
+    return [name for name in sorted(matched & accepted.symbols_added.keys())
+            if isf_symbol_address(isfs[0], name) is _MISSING]
+
+
+def without_pinned_symbols(diff: IsfDiff, pins: PinOutcome) -> IsfDiff:
+    """*diff* with the symbol changes *pins* matched removed."""
+    if not pins.matched:
+        return diff
+    sym = diff.symbols
+    added = [n for n in sym.added if n not in pins.matched]
+    changed = [n for n in sym.changed if n not in pins.matched]
+    return IsfDiff(KeyedDiff(added, sym.removed, changed), diff.types, diff.metadata)
+
+
+def accepted_payload_notes(accepted: AcceptedDiff | None, delta: PayloadDelta) -> list[str]:
+    """Accepted payload changes the candidate does not show."""
+    if accepted is None:
+        return []
+    flat_b, flat_c = delta.flat_b, delta.flat_c
+    gone = list_delta(flat_b.get("warnings", []), flat_c.get("warnings", []))[1]
+    unseen = [f"metadata_paths {p}" for p in accepted.metadata_paths
+              if not any(metadata_path_matches(p, q) for q in delta.paths)]
+    unseen += [f"metadata_removed {p}" for p in accepted.metadata_removed
+               if p not in flat_b or p in flat_c]
+    unseen += [f"warnings_removed {s!r}" for s in accepted.warnings_removed
+               if not any(_warning_listed(w, (s,)) for w in gone)]
+    return [f"accepted but not observed: {u}" for u in unseen]
+
+
 def _compare_payload_metadata(
     v: DumpVerdict, base_run: Mapping[str, Any], cand_run: Mapping[str, Any],
-    isfs: IsfPair = (None, None),
+    isfs: IsfPair, pins: PinOutcome,
 ) -> None:
     """The run's own ``--json`` metadata/warnings/errors, same allowlist."""
-    base, cand = base_run.get("payload") or {}, cand_run.get("payload") or {}
-    fails, notes = payload_failures(base, cand, v.expectation, *isfs)
+    delta = PayloadDelta.of(base_run.get("payload") or {}, cand_run.get("payload") or {})
+    fails, notes = delta_failures(delta, v.expectation, isfs, v.accepted, pins)
     v.failures += fails
-    v.notes += notes
-    diff = diff_metadata(base, cand)  # only for the ignored-key listing
+    v.notes += notes + accepted_payload_notes(v.accepted, delta)
     v.notes += [f"ignored run-payload key: {p} ({'differs' if d else 'same'})"
-                for p, d in diff.ignored if d]
+                for p, d in delta.diff.ignored if d]
     if not cand_run.get("repeats_deterministic", True):
         v.failures.append("candidate repeats produced different ISFs")
 
@@ -763,14 +1072,16 @@ def _compare_vol3(v: DumpVerdict, base_run: Mapping[str, Any], cand_run: Mapping
 
 
 def compare_dump(
-    work: Path, stem: str, base_run: Mapping[str, Any], cand_run: Mapping[str, Any] | None
+    work: Path, stem: str, base_run: Mapping[str, Any], cand_run: Mapping[str, Any] | None,
+    accepted: AcceptedDiff | None = None,
 ) -> DumpVerdict | None:
     """Verdict for *stem* from its already-loaded run.json bodies; None if no candidate."""
     if cand_run is None:
         return None
     base_dir, cand_dir = work / "baseline" / stem, work / "candidate" / stem
     return compare_results(stem, base_run, cand_run,
-                           load_isf(base_dir / "isf.json"), load_isf(cand_dir / "isf.json"))
+                           load_isf(base_dir / "isf.json"), load_isf(cand_dir / "isf.json"),
+                           accepted)
 
 
 TABLE_COLUMNS = ("exit", "median_s", "+sym", "-sym", "~sym", "types", "meta", "pslist")
@@ -778,15 +1089,16 @@ TABLE_COLUMNS = ("exit", "median_s", "+sym", "-sym", "~sym", "types", "meta", "p
 
 def print_verdicts(verdicts: list[DumpVerdict], missing: list[str]) -> None:
     for v in verdicts:
-        print(f"\n== {v.stem} [{v.expectation}]")
+        print(f"\n== {v.stem} [{v.class_label}]")
         for note in v.notes:
             print(f"   {note}")
         for fail in v.failures:
             print(f"   FAIL: {fail}")
-    print("\n" + " | ".join(["dump".ljust(44), "class".ljust(14), *TABLE_COLUMNS, "verdict"]))
+    width = max([14, *(len(v.class_label) for v in verdicts)])
+    print("\n" + " | ".join(["dump".ljust(44), "class".ljust(width), *TABLE_COLUMNS, "verdict"]))
     for v in verdicts:
         cells = [v.row.get(c, "-") for c in TABLE_COLUMNS]
-        print(" | ".join([v.stem[:44].ljust(44), v.expectation.ljust(14), *cells,
+        print(" | ".join([v.stem[:44].ljust(44), v.class_label.ljust(width), *cells,
                           "FAIL" if v.failures else "PASS"]))
     for stem in missing:
         print(f"{stem[:44].ljust(44)} | not run for candidate")
@@ -868,7 +1180,43 @@ def print_stage_diffs(
         print(format_stage_diff(stem, stage_timing_diff(base_runs[stem], cand_runs[stem])))
 
 
+def compare_all(
+    work: Path, base_runs: Mapping[str, Mapping[str, Any]],
+    cand_runs: Mapping[str, Mapping[str, Any]], accepted: AcceptedFile | None,
+) -> tuple[list[DumpVerdict], list[str]]:
+    """(verdicts, stems not run for the candidate) over every baseline dump."""
+    rows = accepted.rows if accepted is not None else {}
+    verdicts, missing = [], []
+    for stem in sorted(base_runs):
+        verdict = compare_dump(work, stem, base_runs[stem], cand_runs.get(stem), rows.get(stem))
+        if verdict is None:
+            missing.append(stem)
+        else:
+            verdicts.append(verdict)
+    return verdicts, missing
+
+
+def unapplied_accepted_rows(accepted: AcceptedFile, verdicts: list[DumpVerdict]) -> list[str]:
+    """Accepted rows that judged nothing: stem not compared, or a ``declines`` row."""
+    classes = {v.stem: v.expectation for v in verdicts}
+    unapplied = [(stem, "not compared") for stem in accepted.rows if stem not in classes]
+    unapplied += [(stem, "class declines") for stem in accepted.rows
+                  if classes.get(stem) == "declines"]
+    return [f"accepted row not applied: {stem} ({why})" for stem, why in sorted(unapplied)]
+
+
+def print_accepted_trailer(path: Path, accepted: AcceptedFile, verdicts: list[DumpVerdict]) -> None:
+    print(f"Accepted-diff file: {path} (baseline_commit {accepted.baseline_commit})")
+    for note in unapplied_accepted_rows(accepted, verdicts):
+        print(f"   {note}")
+
+
 def cmd_compare(args: argparse.Namespace) -> int:
+    try:
+        accepted = None if args.accepted is None else load_accepted_file(args.accepted)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: --accepted {args.accepted}: {exc}", file=sys.stderr)
+        return 2
     base_runs = read_runs(args.work_dir, "baseline")
     cand_runs = read_runs(args.work_dir, "candidate")
     errors = provenance_errors(base_runs, cand_runs)
@@ -877,14 +1225,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
             print(f"ERROR: {error}")
         print("REFUSED: run.json provenance is inconsistent; no verdict produced.")
         return 2
-    stems = sorted(base_runs)
-    verdicts, missing = [], []
-    for stem in stems:
-        verdict = compare_dump(args.work_dir, stem, base_runs[stem], cand_runs.get(stem))
-        if verdict is None:
-            missing.append(stem)
-        else:
-            verdicts.append(verdict)
+    verdicts, missing = compare_all(args.work_dir, base_runs, cand_runs, accepted)
     print_verdicts(verdicts, missing)
     print_stage_diffs(base_runs, cand_runs)
     failed = any(v.failures for v in verdicts) or (args.require_all and bool(missing))
@@ -892,6 +1233,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
           f"{len(missing)} not run for candidate)")
     print("Metadata allowlist: exact " + ", ".join(sorted(VOLATILE_METADATA_PATHS))
           + "; key substrings " + ", ".join(VOLATILE_KEY_SUBSTRINGS))
+    if accepted is not None:
+        print_accepted_trailer(args.accepted, accepted, verdicts)
     return 1 if failed else 0
 
 
@@ -1011,6 +1354,9 @@ def build_parser() -> argparse.ArgumentParser:
     cmp_.add_argument("--work-dir", type=Path, required=True)
     cmp_.add_argument("--require-all", action="store_true",
                       help="fail when a baseline dump was not run for the candidate")
+    cmp_.add_argument("--accepted", type=Path, default=None,
+                      help="JSON of owner-pinned per-dump differences against an older "
+                           "baseline (experiments/nonregression_accepted.json)")
     return parser
 
 
