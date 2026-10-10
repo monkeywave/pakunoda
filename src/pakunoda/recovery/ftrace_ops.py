@@ -12,22 +12,29 @@ search for "the one image word equal to ``&ftrace_list_end``" lands on the
 ``function_trace_op`` decoy, and the real head may point at a heap
 `ftrace_ops` first. The head is the one address that the swept
 ``__register_ftrace_function`` both loads and stores (``add_ftrace_ops`` is
-inlined into it) and that ``arch_ftrace_ops_list_func`` loads.
+inlined into it) and that the list walker loads. The walker is
+``arch_ftrace_ops_list_func`` on 6.x and ``ftrace_ops_list_func`` before it
+(on 6.x that older name is only a header macro, so the two never coexist in
+kallsyms); `_LIST_FUNCS` tries them in that order.
 
-`ftrace_list_end` (the sentinel) is named by ``arch_ftrace_ops_list_func``
-too: x86_64 compares the loop pointer against a sign-extended imm32, arm64
-materialises it with ``adrp``+``add``. Each candidate must look like the
-static initializer::
+`ftrace_list_end` (the sentinel) is named by the walker too: x86_64 compares the loop
+pointer against a sign-extended imm32, AArch64 materialises it with
+``adrp``+``add``. Each candidate must look like the static initializer::
 
     struct ftrace_ops ftrace_list_end = {
         .func  = ftrace_stub,
-        .flags = FTRACE_OPS_FL_STUB,
+        .flags = FTRACE_OPS_FL_STUB,        /* 5.11+ */
         INIT_OPS_HASH(ftrace_list_end)      /* func_hash = &self.local_hash */
     };
 
-so ``next == NULL``, ``flags == FTRACE_OPS_FL_STUB`` (read out of the BTF
+so ``next == NULL``, ``flags`` is ``FTRACE_OPS_FL_STUB`` (read out of the BTF
 enum that defines it, never hard-coded), ``func_hash`` points at the
-candidate's own ``local_hash`` and ``func`` is set. ``global_ops`` passes the
+candidate's own ``local_hash`` and ``func`` is set. Before 5.11 the
+initializer was ``FTRACE_OPS_FL_RECURSION_SAFE | FTRACE_OPS_FL_STUB`` (0x30
+measured on 4.18, 5.4 and 5.10); 5.11 inverted the flag into
+``FTRACE_OPS_FL_RECURSION``. So that union is accepted too, but only when BTF
+defines ``FTRACE_OPS_FL_RECURSION_SAFE``, i.e. the kernel predates the
+inversion. ``global_ops`` passes the
 self-hash test and is rejected by its flags (0x2040 measured on 6.8). The
 pair is finally cross-checked: the ``next`` chain from the head's value must
 reach the sentinel.
@@ -65,11 +72,20 @@ FTRACE_PAIR = (FTRACE_OPS_LIST, FTRACE_LIST_END)
 #: The ftrace list walker: loads the head and compares against the sentinel.
 _LIST_FUNC = "arch_ftrace_ops_list_func"
 
+#: The walker's names, newest first: 6.x renamed ``ftrace_ops_list_func`` to
+#: `_LIST_FUNC` and kept the old name only as a header macro, so at most one
+#: is ever in kallsyms and the 6.x name keeps its old precedence.
+_LIST_FUNCS = (_LIST_FUNC, "ftrace_ops_list_func")
+
 #: The registration path: ``add_ftrace_ops`` (inlined) loads and stores the head.
 _REGISTER_FUNC = "__register_ftrace_function"
 
 #: The enumerator whose value the sentinel's ``flags`` carries.
 _STUB_ENUMERATOR = "FTRACE_OPS_FL_STUB"
+
+#: Pre-5.11 flag the sentinel also carries; 5.11 replaced it with
+#: ``FTRACE_OPS_FL_RECURSION``, which the sentinel does not carry.
+_RECURSION_SAFE_ENUMERATOR = "FTRACE_OPS_FL_RECURSION_SAFE"
 
 #: How many ``next`` hops the head-to-sentinel walk takes before giving up.
 _MAX_CHAIN_STEPS = 256
@@ -85,9 +101,9 @@ FTRACE_ABSENT_BY_CONFIG_WARNING = (
 
 FTRACE_NO_CODE_ROUTE_WARNING = (
     "'ftrace_ops_list' and 'ftrace_list_end' were not recovered: the dump names "
-    "no 'arch_ftrace_ops_list_func' (or '__register_ftrace_function'). The "
-    "recovery needs kallsyms text names, and CONFIG_FUNCTION_TRACER implies "
-    "CONFIG_KALLSYMS, so their absence means kallsyms is missing, not ftrace."
+    "neither list walker ('arch_ftrace_ops_list_func' on 6.x, "
+    "'ftrace_ops_list_func' before it) or no '__register_ftrace_function'. The "
+    "recovery reads those functions' code by their kallsyms text names."
 )
 
 FTRACE_NO_BTF_LAYOUT_WARNING = (
@@ -104,13 +120,15 @@ FTRACE_NO_STUB_FLAG_WARNING = (
 FTRACE_OPS_LIST_NOT_UNIQUE_WARNING = (
     "'ftrace_ops_list' and 'ftrace_list_end' were withheld: {} addresses are "
     "both loaded and stored by '__register_ftrace_function' and loaded by "
-    "'arch_ftrace_ops_list_func' ({}); exactly one list head exists."
+    "the list walker ('arch_ftrace_ops_list_func' or 'ftrace_ops_list_func') "
+    "({}); exactly one list head exists."
 )
 
 FTRACE_LIST_END_NOT_UNIQUE_WARNING = (
     "'ftrace_ops_list' and 'ftrace_list_end' were withheld: {} addresses named "
-    "by 'arch_ftrace_ops_list_func' have the static ftrace_list_end shape "
-    "(next NULL, flags FTRACE_OPS_FL_STUB, self func_hash, func set) ({}); "
+    "by the list walker ('arch_ftrace_ops_list_func' or 'ftrace_ops_list_func') "
+    "have the static ftrace_list_end shape (next NULL, flags FTRACE_OPS_FL_STUB "
+    "or, pre-5.11, STUB|RECURSION_SAFE, self func_hash, func set) ({}); "
     "exactly one sentinel exists."
 )
 
@@ -123,7 +141,11 @@ FTRACE_CHAIN_BROKEN_WARNING = (
 
 @dataclass(frozen=True)
 class _OpsLayout:
-    """`struct ftrace_ops` byte offsets, the flags width and the stub flag value."""
+    """`struct ftrace_ops` byte offsets, the flags width and the sentinel's flags.
+
+    *stub_flag* is ``FTRACE_OPS_FL_STUB``; *stub_flags* is every value the
+    sentinel's ``flags`` may hold on this kernel (see the module docstring).
+    """
 
     next: int
     func: int
@@ -132,6 +154,7 @@ class _OpsLayout:
     local_hash: int
     flags_size: int
     stub_flag: int
+    stub_flags: frozenset[int]
 
 
 def recover_ftrace_pair(
@@ -150,7 +173,7 @@ def recover_ftrace_pair(
     layout = _ops_layout(btf_table, word_bytes)
     if isinstance(layout, str):
         return _refuse_both(layout)
-    list_func = None if bodies is None else bodies.by_name(_LIST_FUNC)
+    list_func = _list_walker(bodies)
     register = None if bodies is None else bodies.by_name(_REGISTER_FUNC)
     if list_func is None or register is None:
         return _refuse_both(FTRACE_NO_CODE_ROUTE_WARNING)
@@ -187,7 +210,32 @@ def _ops_layout(btf_table: BTFTypeTable, word_bytes: int) -> _OpsLayout | str:
     if stub is None:
         return FTRACE_NO_STUB_FLAG_WARNING
     next_off, func, flags, func_hash, local_hash = (offset for offset, _ in resolved)
-    return _OpsLayout(next_off, func, flags, func_hash, local_hash, flags_size, stub)
+    return _OpsLayout(next_off, func, flags, func_hash, local_hash, flags_size, stub,
+                      _sentinel_flags(btf_table, stub))
+
+
+def _sentinel_flags(btf_table: BTFTypeTable, stub: int) -> frozenset[int]:
+    """The exact ``flags`` values ``ftrace_list_end`` may hold, given *stub*.
+
+    ``STUB`` always; ``STUB | RECURSION_SAFE`` only when BTF still defines
+    ``FTRACE_OPS_FL_RECURSION_SAFE`` (pre-5.11). An exact set, not a "STUB
+    bit set" test, so ``global_ops`` (0x2040) stays out.
+    """
+    recursion_safe = _enumerator_value(btf_table, _RECURSION_SAFE_ENUMERATOR)
+    if recursion_safe is None:
+        return frozenset({stub})
+    return frozenset({stub, stub | recursion_safe})
+
+
+def _list_walker(bodies: SweptBodies | None) -> DecodedFunction | None:
+    """The first of `_LIST_FUNCS` the sweep names, else None."""
+    if bodies is None:
+        return None
+    for name in _LIST_FUNCS:
+        walker = bodies.by_name(name)
+        if walker is not None:
+            return walker
+    return None
 
 
 def _enumerator_value(btf_table: BTFTypeTable, name: str) -> int | None:
@@ -227,7 +275,7 @@ def _is_list_end(candidate: int, layout: _OpsLayout, reads: WordReads) -> bool:
     return (
         reads.ptr(candidate + layout.next) == 0
         and reads.ptr(candidate + layout.func_hash) == candidate + layout.local_hash
-        and _flags(candidate, layout, reads) == layout.stub_flag
+        and _flags(candidate, layout, reads) in layout.stub_flags
         and bool(reads.ptr(candidate + layout.func))
     )
 

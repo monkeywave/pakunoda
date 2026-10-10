@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 from pakunoda.arch.base import Endianness, ScanRegion
 from pakunoda.core.constants import LIME_HEADER_SIZE, LIME_MAGIC
+from pakunoda.core.vmware_format import VMwareRegion, checkpoint_sibling, load_regions
 from pakunoda.errors import MemoryMapError, OutOfBoundsError
 
 logger = logging.getLogger(__name__)
@@ -512,6 +513,87 @@ class ELFCoreFormat:
         return [(s, e) for s, e, _, _ in self._segments]
 
 
+class VMwareFormat:
+    """VMware ``.vmem`` laid out by its sibling checkpoint's region table.
+
+    The ``.vmem`` has no header, so nothing in its bytes says it is not raw;
+    `MemoryDump` builds this from the ``.vmsn`` / ``.vmss`` beside it (see
+    `vmware_format`). Each region is one file-contiguous segment, so the
+    PCI-hole split is a seam `segment_extent` reports and a read never
+    crosses. Regions are reported in file order and never coalesced: two
+    regions that touch physically would still be two file slices.
+    """
+
+    name: ClassVar[str] = "VMware vmem"
+
+    def __init__(self, regions: Sequence[VMwareRegion], size: int) -> None:
+        # (phys_start, phys_end, file_offset), clipped to what the file holds.
+        self._segments = [
+            seg for region in regions if (seg := _clip_region(region, size)) is not None
+        ]
+        self._table = _SegmentTable(self._segments)
+
+    def physical_to_file_offset(self, phys_addr: int) -> int | None:
+        return extent[0] if (extent := self.segment_extent(phys_addr)) else None
+
+    def file_offset_to_physical(self, file_offset: int) -> int:
+        for phys_start, phys_end, f_offset in self._segments:
+            if f_offset <= file_offset < f_offset + (phys_end - phys_start):
+                return phys_start + (file_offset - f_offset)
+        return file_offset  # fallback, as in the other segmented formats
+
+    def segment_extent(self, phys_addr: int) -> tuple[int, int] | None:
+        """One region, first match."""
+        return self._table.extent(phys_addr)
+
+    def physical_ranges(self) -> list[tuple[int, int]]:
+        """Every region is guest RAM, so all of them, in file order."""
+        return [(s, e) for s, e, _ in self._segments]
+
+    def readable_ranges(self) -> list[tuple[int, int]]:
+        """A ``.vmem`` holds RAM only, so the two views coincide."""
+        return self.physical_ranges()
+
+
+def _clip_region(region: VMwareRegion, size: int) -> tuple[int, int, int] | None:
+    """*region* as a segment, cut at the end of a ``.vmem`` shorter than declared.
+
+    Same reasoning as `LiMEFormat`'s clamp: advertising bytes the file does not
+    hold lets a scan "complete" over memory it never read.
+    """
+    available = min(region.length, size - region.file_offset)
+    if available < region.length:
+        logger.warning(
+            "VMware region phys %#x (+%#x) at file %#x runs past the %#x-byte "
+            ".vmem; clamping it to %#x bytes",
+            region.physical_start, region.length, region.file_offset, size,
+            max(available, 0),
+        )
+    if available <= 0:
+        return None
+    return region.physical_start, region.physical_start + available, region.file_offset
+
+
+def format_from_path(path: Path, size: int) -> DumpFormat | None:
+    """The format a file's *name* and siblings decide, or None to sniff its bytes.
+
+    Only a VMware ``.vmem`` qualifies today. With no checkpoint beside it the
+    answer is None and the ``.vmem`` stays raw, as it always was. With one
+    that cannot be parsed, the `ParseError` propagates: falling back to raw
+    there is the silent mistranslation this exists to prevent. A checkpoint
+    that records no split also yields None, because a flat ``.vmem`` is raw.
+    """
+    checkpoint = checkpoint_sibling(path)
+    if checkpoint is None:
+        return None
+    regions = load_regions(checkpoint)
+    if not regions:
+        logger.info("VMware checkpoint %s records no memory split; using raw", checkpoint)
+        return None
+    logger.info("Detected VMware vmem with %d regions from %s", len(regions), checkpoint)
+    return VMwareFormat(regions, size)
+
+
 def detect_format(data: mmap.mmap | bytes, size: int) -> DumpFormat:
     """Auto-detect dump format from magic bytes."""
     if size >= 4:
@@ -634,11 +716,24 @@ class MemoryDump:
             raise MemoryMapError(f"Failed to mmap {self._path}: {e}") from e
 
         if self._format is None:
-            self._format = detect_format(self._mm, self._size)
+            self._format = self._detect_format(self._mm)
 
         self._reset_range_cache()
 
         return self
+
+    def _detect_format(self, mm: mmap.mmap) -> DumpFormat:
+        """The path-decided format if there is one, else the content-sniffed one.
+
+        A sibling checkpoint that cannot be parsed closes the mapping before the
+        error propagates, so a refused dump leaks no file handle.
+        """
+        try:
+            by_path = format_from_path(self._path, self._size)
+        except BaseException:
+            self.__exit__()
+            raise
+        return by_path if by_path is not None else detect_format(mm, self._size)
 
     def __exit__(self, *args: object) -> None:
         if self._mm is not None:

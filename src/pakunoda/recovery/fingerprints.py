@@ -1162,18 +1162,36 @@ def _search_window(
     mapping is a fixed delta, so translating both ends and requiring the
     physical distance to equal the virtual one proves the region is one
     contiguous image rather than something a page-table walk stitched together.
+
+    The span stops at ``_end`` when that is known (`_image_data_span`).
     """
     etext = symbols.get("_etext")
     if etext is None:
         return None
     va_start = arch.reshift_va(etext, kaslr_shift)
+    span = _image_data_span(symbols, etext)
     phys_start = va_to_phys(va_start)
-    phys_last = va_to_phys(va_start + TABLE_SEARCH_SPAN - 1)
+    phys_last = va_to_phys(va_start + span - 1)
     if phys_start is None or phys_last is None:
         return None
-    if phys_last - phys_start != TABLE_SEARCH_SPAN - 1:
+    if phys_last - phys_start != span - 1:
         return None
-    return _Window(va_start=va_start, phys_start=phys_start, span=TABLE_SEARCH_SPAN)
+    return _Window(va_start=va_start, phys_start=phys_start, span=span)
+
+
+def _image_data_span(symbols: Mapping[str, int], etext: int) -> int:
+    """`TABLE_SEARCH_SPAN`, cut at ``_end`` when that symbol is known (R249).
+
+    Every object these routes look for is static image data, so nothing past
+    ``_end`` can be one -- but whatever is mapped there (module pages on Pixel 7
+    Android, ftrace records past ``_end`` on a 5.10 x86_64 kernel) can be a
+    decoy, or, unmapped, make the whole window fail its linearity check. Both
+    happened. Without ``_end`` the fixed span stands.
+    """
+    end = symbols.get("_end")
+    if end is None or end <= etext:
+        return TABLE_SEARCH_SPAN
+    return min(TABLE_SEARCH_SPAN, end - etext)
 
 
 def search_window_bounds(

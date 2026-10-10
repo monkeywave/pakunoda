@@ -36,6 +36,7 @@ root filesystem's superblock, rather than from a static member of the ring.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pakunoda.init_task import btf_member_offset, btf_member_path_offset
@@ -206,7 +207,7 @@ def recover_super_blocks(
     if isinstance(start, str):
         return None, start
     start_node, prev_off = start
-    walk = _ring_nodes_tolerant(
+    walk = _ring_nodes_bridged(
         start_node, prev_off, read_ptr, va_to_phys, max_nodes=_MAX_SUPER_BLOCKS,
     )
     if walk is None:
@@ -311,15 +312,23 @@ def recover_net_namespace_list(
     and image windows are disjoint. On x86-32 the linear window contains the
     image, so every genuine static node classified ``LINEAR``, the count below
     came out zero and this recovery refused a ring it had walked correctly.
+
+    The `next` ring must close and every back-pointer must agree, except for
+    the one disagreement `_poison_verdict` admits: a dead namespace whose
+    ``prev`` `list_del_rcu` set to `LIST_POISON2`. A clean ring walks exactly
+    as the strict `_ring_nodes` did.
     """
     list_off = btf_member_offset(btf_table, "net", "list")
     prev_off = btf_member_offset(btf_table, "list_head", "prev")
     if list_off is None or prev_off is None:
         return None, NET_NAMESPACE_LIST_UNREACHABLE_WARNING
     start = init_net_va + list_off
-    nodes = _ring_nodes(start, prev_off, read_ptr, va_to_phys)
-    if nodes is None:
+    walk = _ring_nodes_tolerant(
+        start, prev_off, read_ptr, va_to_phys, max_nodes=_MAX_RING_NODES,
+    )
+    if walk is None or not _poison_verdict(walk[1]):
         return None, NET_NAMESPACE_LIST_UNREACHABLE_WARNING
+    nodes = walk[0]
 
     static = [
         node for node in nodes
@@ -334,6 +343,45 @@ def recover_net_namespace_list(
         static[0], len(nodes) - 1,
     )
     return static[0], ""
+
+
+def _poison_verdict(strays: tuple[int, ...]) -> bool:
+    """Whether the namespace ring's back-pointer mismatches are forgivable.
+
+    At most one, and only `LIST_POISON2`. `list_del_rcu` poisons the removed
+    node's ``prev`` but leaves ``next`` intact, precisely so RCU readers still
+    walking `next` -- Volatility among them -- reach the rest of the ring. A
+    dead `struct net` caught in that state (``passive == count == 0``,
+    measured on both aristaeos 5.10 boots, AVML and LEMON) is therefore still
+    on the `next` ring with ``prev == 0xdead000000000122``. Anything else --
+    a second mismatch, or a stray naming a real address -- is not that state,
+    and the ring is not trusted.
+    """
+    return len(strays) <= 1 and all(_is_list_poison2(stray) for stray in strays)
+
+
+#: `LIST_POISON2`'s offset from `POISON_POINTER_DELTA` (include/linux/poison.h).
+_LIST_POISON2_OFFSET: int = 0x122
+
+#: The tag `CONFIG_ILLEGAL_POINTER_VALUE` places in a 64-bit delta's top 16 bits.
+_POISON_DELTA_TAG: int = 0xDEAD
+_POISON_DELTA_TAG_SHIFT: int = 48
+
+
+def _is_list_poison2(value: int) -> bool:
+    """Whether *value* is `LIST_POISON2`: ``0x122 + POISON_POINTER_DELTA``.
+
+    The delta is `CONFIG_ILLEGAL_POINTER_VALUE` where set and 0 otherwise.
+    Recognised by shape rather than per architecture: either no delta (every
+    32-bit port, 0x122 itself) or ``0xdead`` in the top 16 bits over zeros,
+    which is the value x86_64, AArch64 and RISC-V all configure. Neither shape
+    can be a genuine list_head address on these ports.
+    """
+    delta = value - _LIST_POISON2_OFFSET
+    tag_mask = (1 << _POISON_DELTA_TAG_SHIFT) - 1
+    return delta == 0 or (
+        delta >> _POISON_DELTA_TAG_SHIFT == _POISON_DELTA_TAG and delta & tag_mask == 0
+    )
 
 
 def _ring_nodes(
@@ -384,24 +432,95 @@ def _ring_nodes_tolerant(
     another node (a cycle that misses *start* is not this ring), and every
     `next` and `prev` must be readable. What is no longer fatal is
     ``next(n).prev != n``: each such ``prev`` is collected instead, in walk
-    order, for the caller to judge. `_ring_nodes` stays strict because
-    `net_namespace_list` has no reason to forgive anything.
+    order, for the caller to judge. `_ring_nodes` stays strict; the
+    `net_namespace_list` walk forgives only `_poison_verdict`'s one case.
+    """
+    walk = _walk_links(start, 0, prev_off, read_ptr, va_to_phys, max_nodes=max_nodes)
+    if walk is None or not walk.closed:
+        return None
+    return walk.nodes, walk.strays
+
+
+@dataclass(frozen=True)
+class _LinkWalk:
+    """One direction of a ring walk: its nodes, stray back-links, and outcome.
+
+    *closed* is False when the walk re-entered a node other than its start;
+    the last of *nodes* is then the node whose link did that, which is what
+    `_ring_nodes_bridged` inspects to tell a detached node from a foreign
+    cycle.
+    """
+
+    nodes: tuple[int, ...]
+    strays: tuple[int, ...]
+    closed: bool
+
+
+def _walk_links(
+    start: int,
+    follow_off: int,
+    back_off: int,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+    *,
+    max_nodes: int,
+) -> _LinkWalk | None:
+    """Follow the link at *follow_off*, checking the one at *back_off* each hop.
+
+    ``(0, prev_off)`` walks by `next` and checks `prev`; ``(prev_off, 0)`` is
+    the same walk mirrored. None when a link is unreadable or *max_nodes* is
+    reached without closing; a re-entry that misses *start* ends the walk
+    with ``closed=False``.
     """
     nodes: dict[int, None] = {}
     strays: list[int] = []
     node = start
     for _ in range(max_nodes):
         nodes[node] = None
-        nxt = read_ptr_at_va(node, read_ptr, va_to_phys)
-        back = None if nxt is None else read_ptr_at_va(nxt + prev_off, read_ptr, va_to_phys)
-        if nxt is None or back is None or (nxt != start and nxt in nodes):
+        nxt = read_ptr_at_va(node + follow_off, read_ptr, va_to_phys)
+        back = None if nxt is None else read_ptr_at_va(nxt + back_off, read_ptr, va_to_phys)
+        if nxt is None or back is None:
             return None
         if back != node:
             strays.append(back)
-        if nxt == start:
-            return tuple(nodes), tuple(strays)
+        if nxt == start or nxt in nodes:
+            return _LinkWalk(tuple(nodes), tuple(strays), closed=nxt == start)
         node = nxt
     return None
+
+
+def _ring_nodes_bridged(
+    start: int,
+    prev_off: int,
+    read_ptr: Callable[[int], int | None],
+    va_to_phys: Callable[[int], int | None],
+    *,
+    max_nodes: int,
+) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
+    """`_ring_nodes_tolerant`, bridging one detached node met on the `next` side.
+
+    `_smear_verdict` already forgives a stray ``prev`` naming a detached
+    (self-linked) list_head. The mirror image -- a stale ``next`` caught
+    pointing at a node `list_del_init` has since detached -- dead-ends the
+    forward walk on that node's self-loop. Measured on the aristaeos LEMON
+    capture: ``tmpfs.next`` names a self-linked `proc` superblock read after
+    its unmount. The ring is then walked by `prev` instead, and accepted only
+    when that walk closes, its single stray is exactly the detached node, and
+    it covers every node the forward walk reached. One anomaly, explained,
+    and the ring still closes -- or nothing.
+    """
+    forward = _walk_links(start, 0, prev_off, read_ptr, va_to_phys, max_nodes=max_nodes)
+    if forward is None or forward.closed:
+        return None if forward is None else (forward.nodes, forward.strays)
+    dead_end = forward.nodes[-1]
+    if not _is_detached(dead_end, prev_off, read_ptr, va_to_phys):
+        return None
+    backward = _walk_links(start, prev_off, 0, read_ptr, va_to_phys, max_nodes=max_nodes)
+    if backward is None or not backward.closed or backward.strays != (dead_end,):
+        return None
+    if not set(forward.nodes[:-1]) <= set(backward.nodes):
+        return None
+    return backward.nodes, backward.strays
 
 
 def walk_ring_tolerant(

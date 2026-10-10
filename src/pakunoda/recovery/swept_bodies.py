@@ -12,7 +12,8 @@ end detection otherwise.
 
 This module states what a recovery may ask for, so that each recovery is
 testable with a fake, and `data_symbols` supplies the one real implementation.
-`reachable_bodies` is the one bounded callee walk the recoveries share.
+`named_bodies` reads a list of named bodies, and `reachable_bodies` is the
+one bounded callee walk the recoveries share.
 Every address here is a runtime VA, in the frame the dump was captured in.
 """
 
@@ -50,6 +51,16 @@ class SweptBodies(Protocol):
 
     def at(self, va: int, /) -> DecodedFunction | None:
         """The swept body of the function starting at runtime *va*."""
+
+
+def named_bodies(bodies: SweptBodies, names: Iterable[str]) -> list[DecodedFunction]:
+    """The readable bodies of *names*, in order, unreadable names skipped.
+
+    Each name is asked of `SweptBodies.by_name`; a None answer is dropped, so
+    the result says nothing about which name a body belongs to.
+    """
+    found = (bodies.by_name(name) for name in names)
+    return [body for body in found if body is not None]
 
 
 def reachable_bodies(

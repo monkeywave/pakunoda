@@ -13,9 +13,9 @@ import logging
 import struct
 from bisect import bisect_right
 from collections.abc import Collection
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache, cached_property
-from itertools import compress
+from itertools import compress, islice
 from operator import and_
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -102,6 +102,7 @@ from pakunoda.recovery.proc_net_completion import (
 )
 from pakunoda.recovery.prog_idr import recover_prog_idr
 from pakunoda.recovery.sched_classes import class_symbol, recover_sched_classes
+from pakunoda.recovery.sockfs_ops import SOCKFS_OPS_SYMBOLS, recover_sockfs_ops
 from pakunoda.recovery.sys_call_table_end import (
     MAX_PADDING_WORDS,
     PAKUNODA_SYS_CALL_TABLE_END,
@@ -890,6 +891,8 @@ class _RefusalReporter:
     #: rather than read back out of `refusal_sink`, because the sink is
     #: optional and the backstop must behave identically without it.
     _explained: set[str] = field(default_factory=set)
+    #: The warning lines filed per name, so `supersede` can take them back.
+    _warned: dict[str, list[str]] = field(default_factory=dict)
 
     def refuse(self, name: str, refusal: str) -> None:
         """Record that *name* was declined, telling a caller that wanted it."""
@@ -932,6 +935,21 @@ class _RefusalReporter:
             return
         logger.warning(refusal)
         self.warning_sink.append(refusal)
+        self._warned.setdefault(name, []).append(refusal)
+
+    def supersede(self, name: str) -> None:
+        """Take back what was filed for *name*: a later route has answered it (R249).
+
+        A refusal is a claim that the symbol was not produced; once a later
+        route publishes it, leaving the refusal in either channel would
+        contradict the result.
+        """
+        self._explained.discard(name)
+        if self.refusal_sink is not None:
+            self.refusal_sink.pop(name, None)
+        for line in self._warned.pop(name, []):
+            if self.warning_sink is not None and line in self.warning_sink:
+                self.warning_sink.remove(line)
 
 
 @dataclass(frozen=True)
@@ -1391,6 +1409,25 @@ def synthesize_data_symbols(
         # field the scan reads is byte-identical between them by declaration.
         mmlist_off = btf_member_offset(btf_table, "mm_struct", "mmlist")
 
+        @cache
+        def _mmlist_translate() -> Callable[[int], int | None]:
+            """The translator for the `mmlist` neighbour read, walking where it can (R249).
+
+            The neighbour is a slab ``mm_struct`` in the linear map, and this
+            runs before the pipeline's own walker exists: with a randomised
+            linear map the arithmetic answer is not even in the dump (measured
+            on Ubuntu 6.5.0-41 and 6.14.0-37, where swap keeps ``mmlist``
+            non-empty), so the real `init_mm` failed closed. A walker anchored
+            at vmcoreinfo's `swapper_pg_dir` -- the pgd every candidate here
+            must already carry -- is built once and kept only if it self-tests;
+            otherwise this is ``translator.translate`` unchanged.
+            """
+            if expected_pgd_va is None:
+                return _va_to_phys
+            return _attach_verified_walker(
+                dump, translator, init_task, expected_pgd_va, arch, vmcoreinfo=vmcoreinfo,
+            ).translate
+
         def _read_ptr_at_va(va: int) -> int | None:
             """Read a pointer at runtime VA *va*, or None if it is unreachable.
 
@@ -1400,7 +1437,7 @@ def synthesize_data_symbols(
             regime decision stays in `VirtualTranslator` and is not duplicated
             here.
             """
-            phys = _va_to_phys(va)
+            phys = _mmlist_translate()(va)
             return None if phys is None else _read_ptr(phys)
 
         # Collects the scan's own reason for returning None, so the two
@@ -1408,6 +1445,7 @@ def synthesize_data_symbols(
         # generic backstop. R39: `_scan_for_init_mm` used to compute exactly
         # this and hand it only to `logger`, where no artifact could read it.
         init_mm_scan_causes: list[str] = []
+        init_mm_candidates: list[InitMmCandidate] = []
         candidate = _scan_for_init_mm(
             dump, arch, init_task.phys, pgd_off,
             image_delta=delta,
@@ -1424,7 +1462,16 @@ def synthesize_data_symbols(
             va_bits=translator.va_bits,
             kernel_version=release,
             kaslr_shift=kaslr_shift,
+            candidate_sink=init_mm_candidates,
         )
+        if expected_pgd_va is None and (candidate is None or not candidate.confirmed):
+            candidate = _confirm_init_mm_by_walker(
+                init_mm_candidates,
+                lambda pgd: _self_tested_translator(
+                    dump, translator, init_task, pgd, arch, vmcoreinfo),
+                lambda c, walked: _mm_heads_own_list(
+                    c, mmlist_off, dump, arch, walked.translate),
+            ) or candidate
         if candidate is not None and candidate.confirmed:
             swapper_pgd_va = candidate.pgd_va
             synthesized["init_mm"] = _de_shift(candidate.mm_va)
@@ -1744,6 +1791,8 @@ def synthesize_data_symbols(
             read_function=read_function,
             list_prev_off=btf_member_offset(btf_table, "list_head", "prev"),
             extra_bodies=extra_bodies,
+            mod_state_off=btf_member_offset(btf_table, "module", "state"),
+            in_image=translator.in_image_by_walk,
         )
         modules_head = modules_va if modules_va is not None else refusal
         if modules_va is not None:
@@ -1876,12 +1925,16 @@ def synthesize_data_symbols(
     # super_blocks: the one image-resident node of the superblock ring, reached
     # from init_fs.root.mnt->mnt_sb.
     _recover_super_blocks_step(init_fs_source, btf_table, reader, in_image, publication)
+    # socket_file_ops / sockfs_dentry_operations, name-free from the sockfs
+    # superblock, for whatever the fingerprint route above could not answer.
+    _recover_sockfs_ops_step(symbols, static_inputs, in_image, _reshift, publication)
     # *_seq_afinfo and *_seq_ops: one walk of init_net's /proc/net entries,
     # cross-checked by code; module-resident objects the caller lacks are
     # published with their module handlers, as capture-specific addresses.
     capture_specific = _recover_proc_net_step(
         init_net_source,
-        _proc_net_inputs(btf_table, reader, in_image, symbols, frame, read_function),
+        _proc_net_inputs(btf_table, reader, in_image, symbols, frame, read_function,
+                         ksymtab_values=ksymtab_values),
         publication,
         present=None if symbols is None or force_proc_net else symbols.keys(),
         modules_head=modules_head,
@@ -1929,7 +1982,7 @@ def synthesize_data_symbols(
     _recover_sys_call_table_end_step(
         static_inputs,
         _TableEndInputs(name_free, text_extent, frame),
-        symbols, synthesized, metadata_sink,
+        symbols, synthesized, metadata_sink, reporter,
     )
 
     not_sought = set() if mod_tree_sought else {MOD_TREE}
@@ -2692,6 +2745,38 @@ class _Publication:
         )
 
 
+def _recover_sockfs_ops_step(
+    symbols: Mapping[str, int] | None,
+    inputs: _StaticObjectInputs,
+    in_image: Callable[[int], bool],
+    reshift: Callable[[int], int],
+    out: _Publication,
+) -> None:
+    """Fill the sockfs ops the fingerprint route left open, from the sockfs superblock (R249).
+
+    Gap-only: a name kallsyms or an earlier route answered is not sought. Under
+    ``CONFIG_KALLSYMS=n`` every fingerprint member is a static function, so the
+    fingerprint route can never answer there; this one needs only BTF, the
+    published `super_blocks` and the task ring. Its answer supersedes the
+    fingerprint's refusal; its own refusal never overwrites an earlier one.
+    """
+    known = {**(symbols or {}), **out.synthesized}
+    wanted = SOCKFS_OPS_SYMBOLS - known.keys()
+    if not wanted:
+        return
+    head = known.get("super_blocks")
+    found, refused = recover_sockfs_ops(
+        btf_table=inputs.btf_table, reads=inputs.reader,
+        super_blocks_head=None if head is None else reshift(head),
+        init_task_va=inputs.init_task_va, in_image=in_image, is_text=inputs.is_text,
+    )
+    for name in wanted & found.keys():
+        out.reporter.supersede(name)
+    out.adopt({n: va for n, va in found.items() if n in wanted}, {})
+    for name in wanted & refused.keys():
+        out.reporter.refuse_if_unexplained(name, refused[name])
+
+
 def _recover_super_blocks_step(
     init_fs: DerivationSource,
     btf_table: BTFTypeTable,
@@ -3015,6 +3100,21 @@ SYS_CALL_TABLE_END_MARKER_NOTE = (
     "content-measured entry count so Volatility sizes the table correctly"
 )
 
+#: Why ``vdso_mapping`` stayed unnamed when a symbol already ends the table
+#: (`_end_is_marked`), so the step never looked at the object after it.
+VDSO_MAPPING_END_MARKED_REFUSAL = (
+    "'vdso_mapping' was not sought: the end of the synthesized sys_call_table "
+    "is already marked by '{marker}'"
+)
+
+#: Why ``vdso_mapping`` stayed unnamed when the step ran and published the
+#: Pakunoda marker: the first non-zero word after the table is not a
+#: ``vm_special_mapping`` named ``"[vdso]"`` (or no BTF names its ``name``).
+VDSO_MAPPING_NOT_NEXT_OBJECT_REFUSAL = (
+    "'vdso_mapping' withheld: the object after the synthesized sys_call_table "
+    "is not a vm_special_mapping named \"[vdso]\""
+)
+
 
 def config_inapplicable_symbols(btf_table: BTFTypeTable | None) -> frozenset[str]:
     """The R242 names whose BTF witness is absent: objects this build lacks.
@@ -3090,7 +3190,7 @@ def _prog_idr_route(inputs: _StaticObjectInputs) -> _Found:
 def _keyboard_route(inputs: _StaticObjectInputs) -> _Found:
     """`recover_keyboard_notifier_list` over the exported wrappers."""
     if inputs.bodies is None:
-        return {}, {KEYBOARD_NOTIFIER_LIST: KEYBOARD_NOTIFIER_LIST_NO_BODY_WARNING}
+        return _single(KEYBOARD_NOTIFIER_LIST, None, KEYBOARD_NOTIFIER_LIST_NO_BODY_WARNING)
     return _single(KEYBOARD_NOTIFIER_LIST, *recover_keyboard_notifier_list(
         bodies=inputs.bodies, reads=inputs.reader, btf_table=inputs.btf_table,
         is_text=inputs.is_text,
@@ -3100,7 +3200,7 @@ def _keyboard_route(inputs: _StaticObjectInputs) -> _Found:
 def _tty_route(inputs: _StaticObjectInputs) -> _Found:
     """`recover_tty_drivers` over the exported ``tty_register_driver``."""
     if inputs.bodies is None:
-        return {}, {TTY_DRIVERS: TTY_DRIVERS_NO_BODY_WARNING}
+        return _single(TTY_DRIVERS, None, TTY_DRIVERS_NO_BODY_WARNING)
     return _single(TTY_DRIVERS, *recover_tty_drivers(
         bodies=inputs.bodies, reads=inputs.reader, btf_table=inputs.btf_table,
     ))
@@ -3109,7 +3209,7 @@ def _tty_route(inputs: _StaticObjectInputs) -> _Found:
 def _ftrace_mod_maps_route(inputs: _StaticObjectInputs) -> _Found:
     """`recover_ftrace_mod_maps` over the two text walkers of the list."""
     if inputs.bodies is None:
-        return {}, {FTRACE_MOD_MAPS: FTRACE_MOD_MAPS_NO_BODY_WARNING}
+        return _single(FTRACE_MOD_MAPS, None, FTRACE_MOD_MAPS_NO_BODY_WARNING)
     return _single(FTRACE_MOD_MAPS, *recover_ftrace_mod_maps(
         bodies=inputs.bodies, reads=inputs.reader, btf_table=inputs.btf_table,
     ))
@@ -3272,9 +3372,39 @@ def _symbol_text_extent(
 def _end_is_marked(
     table: int, entries: int, word: int, emitted: Collection[int],
 ) -> bool:
-    """Whether a link-frame symbol already lies in ``(table, table + (NR + pad) * word]``."""
+    """Whether a link-frame symbol already lies in ``(table, table + (NR + pad) * word)``.
+
+    The window is the one `recover_sys_call_table_end` itself would search:
+    `_next_object` inspects the `MAX_PADDING_WORDS` words *starting* at the
+    table's end, ``[end, end + pad * word)``, so a symbol counts as marking the
+    end only when it lies strictly below ``end + pad * word``. The bound used
+    to be inclusive, which let a symbol on the first word *past* that window
+    stand in for the end: on ubuntu2204 6.5 ``vvar_mapping`` sits exactly at
+    slot NR + 4, and the step stood down although the next object it would
+    have found -- the withheld ``vdso_mapping`` -- was unnamed.
+    """
+    return any(map(_marks_table_end(table, entries, word), emitted))
+
+
+def _marks_table_end(table: int, entries: int, word: int) -> Callable[[int], bool]:
+    """The `_end_is_marked` window as a predicate over link-frame VAs."""
     limit = table + (entries + MAX_PADDING_WORDS) * word
-    return any(table < va <= limit for va in emitted)
+    return lambda va: table < va < limit
+
+
+def _end_marker(
+    table: int, entries: int, word: int, emitted: Mapping[str, int],
+) -> str | None:
+    """The name of the lowest symbol `_end_is_marked` accepts in *emitted*, or None."""
+    inside = _marks_table_end(table, entries, word)
+    marks = sorted((va, name) for name, va in emitted.items() if inside(va))
+    return marks[0][1] if marks else None
+
+
+#: The never-assigned rows that bound a synthesized ``sys_call_table``'s length.
+_SYS_CALL_TABLE_NEVER_ASSIGNED_ROWS = tuple(
+    r for r in NEVER_ASSIGNED_SIGNATURES if r.symbol == "sys_call_table"
+)
 
 
 def _recover_sys_call_table_end_step(
@@ -3283,31 +3413,58 @@ def _recover_sys_call_table_end_step(
     symbols: Mapping[str, int] | None,
     synthesized: dict[str, int],
     metadata_sink: dict[str, Any] | None,
+    reporter: _RefusalReporter | None = None,
 ) -> None:
     """End a *synthesized* sys_call_table whose end no symbol marks (gap-only).
 
     Runs only when the table came from this synthesis, not the symbol table: a
     kallsyms-named table is a complete dump's, and its ISF must not change.
+    Once it runs, a ``vdso_mapping`` it does not name is refused through
+    *reporter* (`_refuse_vdso_mapping`); the emitted symbols are unaffected.
     """
     table_link = synthesized.get("sys_call_table")
     if symbols is None or "sys_call_table" in symbols or table_link is None:
         return
     reshift = table_end.frame.reshift
     extent = _symbol_text_extent(symbols, reshift) or table_end.text_extent()
-    rows = tuple(r for r in NEVER_ASSIGNED_SIGNATURES if r.symbol == "sys_call_table")
+    table_va = reshift(table_link)
     entries = None if extent is None else measure_table_length(
-        reshift(table_link), rows, extent, table_end.name_free)
+        table_va, _SYS_CALL_TABLE_NEVER_ASSIGNED_ROWS, extent, table_end.name_free)
     arch = inputs.reader.arch
     word = arch.pointer_size
-    emitted = (*symbols.values(), *synthesized.values())
-    if entries is not None and _end_is_marked(table_link, entries, word, emitted):
+    marker = None if entries is None else _end_marker(
+        table_link, entries, word, {**symbols, **synthesized})
+    if marker is not None:
+        _refuse_vdso_mapping(reporter, symbols, synthesized,
+                             VDSO_MAPPING_END_MARKED_REFUSAL.format(marker=marker))
         return
     end, reason = recover_sys_call_table_end(
-        table_va=reshift(table_link), nr_content=entries, bodies=inputs.bodies,
+        table_va=table_va, nr_content=entries, bodies=inputs.bodies,
         reads=inputs.reader, btf_table=inputs.btf_table, word_bytes=word,
         nr_bound_functions=arch.syscall_bound_functions,
     )
     _publish_table_end(end, reason, entries, table_end.frame, synthesized, metadata_sink)
+    _refuse_vdso_mapping(reporter, symbols, synthesized,
+                         reason or VDSO_MAPPING_NOT_NEXT_OBJECT_REFUSAL)
+
+
+def _refuse_vdso_mapping(
+    reporter: _RefusalReporter | None,
+    symbols: Mapping[str, int],
+    synthesized: Mapping[str, int],
+    refusal: str,
+) -> None:
+    """File why the sys_call_table-end step left ``vdso_mapping`` unnamed.
+
+    `vdso_mapping` is produced only by that step and sought by no tier
+    (`STATIC_OBJECT_TIER_SYMBOLS`), so without this its absence went
+    unexplained: the step's reason reached `STATIC_OBJECT_PROVENANCE_KEY`
+    under the marker's name only. Nothing is filed when either table holds
+    the name, so an emitted symbol is never contradicted.
+    """
+    if reporter is None or VDSO_MAPPING in symbols or VDSO_MAPPING in synthesized:
+        return
+    reporter.refuse(VDSO_MAPPING, refusal)
 
 
 def _publish_table_end(
@@ -3392,6 +3549,57 @@ class _TextSymbolStarts:
         return self._deshift(va) in self._links
 
 
+#: tunable -- kernel-text symbols outside the ``__ksymtab`` exports that prove
+#: a complete text-symbol tier (kallsyms, a System.map, a donor) filled the
+#: table. Any such tier names tens of thousands of static functions (28,531
+#: symbols on the 2.6.26 i386 floor, most of them text); a ``CONFIG_KALLSYMS=n``
+#: table holds only the exports plus the handful of bounds the name-free tiers
+#: place (``_text``, ``_stext``, ``_etext``). 256 sits far from both.
+_TEXT_TIER_MIN_UNEXPORTED = 256
+
+
+def _text_symbol_starts(
+    symbols: Mapping[str, int] | None,
+    frame: _KaslrFrame,
+    is_text: Callable[[int], bool],
+    ksymtab_values: Collection[int] | None,
+) -> _TextSymbolStarts | None:
+    """The symbol-start test for /proc/net callbacks, or None when the table cannot answer it.
+
+    The test asks "is this callback the start of a named text symbol", which
+    only a table naming *every* text symbol can answer. Under
+    ``CONFIG_KALLSYMS=n`` the table is not None -- the ``__ksymtab`` carve
+    supplies the exported functions -- but every static callback
+    (``tcp4_seq_show``, ``unix_seq_start``) is absent from it, so the test
+    refused all nine correct ``*_seq_ops`` by construction. The condition is
+    the text-symbol provenance, read off the data: a ``__ksymtab`` carve ran
+    (*ksymtab_values* not None) and fewer than `_TEXT_TIER_MIN_UNEXPORTED`
+    kernel-text values in the table are not among its exports, so no complete
+    text tier ran. Then None, which leaves in-image, non-NULL and
+    in-kernel-text, exactly what the /proc/modules check
+    (`seq_operations_refusal`) does without a table. With a text tier the test
+    is kept, so a kallsyms, KALLSYMS_ALL=n or System.map run is unchanged.
+    Without a carve (*ksymtab_values* None, as on the post-merge tier) the
+    provenance is unknown and the test is kept, as before. The same object
+    gates module-resident handlers that land in vmlinux
+    (`ProcNetInputs.text_symbol_starts`), for the same reason.
+    """
+    if symbols is None:
+        return None
+    if ksymtab_values is None:
+        return _TextSymbolStarts(symbols, frame.deshift, is_text)
+    exports = frozenset(ksymtab_values)
+    unexplained = (
+        va for va in map(frame.reshift, symbols.values())
+        if va not in exports and is_text(va)
+    )
+    if next(islice(unexplained, _TEXT_TIER_MIN_UNEXPORTED - 1, None), None) is None:
+        logger.debug("/proc/net: the table names no text tier beyond the exports; "
+                     "no symbol-start test")
+        return None
+    return _TextSymbolStarts(symbols, frame.deshift, is_text)
+
+
 def _kernel_text_predicate(
     symbols: Mapping[str, int] | None,
     reshift: Callable[[int], int],
@@ -3415,10 +3623,16 @@ def _proc_net_inputs(
     symbols: Mapping[str, int] | None,
     frame: _KaslrFrame,
     read_function: _KernelFunctions | None,
+    ksymtab_values: Collection[int] | None = None,
 ) -> ProcNetInputs:
-    """Bind one reader, the text window and the table's names for the /proc/net route."""
+    """Bind one reader, the text window and the table's names for the /proc/net route.
+
+    *ksymtab_values* (runtime frame) are the carved ``__ksymtab``'s exports;
+    they decide whether the table's text names may serve as a symbol-start
+    test at all (`_text_symbol_starts`).
+    """
     is_text = _kernel_text_predicate(symbols, frame.reshift, in_image, reader.arch)
-    starts = None if symbols is None else _TextSymbolStarts(symbols, frame.deshift, is_text)
+    starts = _text_symbol_starts(symbols, frame, is_text, ksymtab_values)
     return ProcNetInputs(
         btf_table=btf_table, arch=reader.arch,
         reads=reader,
@@ -3793,6 +4007,7 @@ def _recover_mount_hash_step(
         is_table_pointer=is_table_pointer, scan_window=window,
         read_window_bytes=reader.raw, pointer_size=arch.pointer_size,
         byte_order=arch.endianness.value, membership=membership,
+        sweep=arch.sweep_data_references,
     )
     logger.debug("mount hash recovery: found %s, notes %s",
                  {k: hex(v) for k, v in found.items()}, notes)
@@ -3883,6 +4098,8 @@ def _recover_modules(
     read_function: _KernelFunctions | None = None,
     list_prev_off: int | None = None,
     extra_bodies: _ExtraModulesBodies | None = None,
+    mod_state_off: int | None = None,
+    in_image: Callable[[int], bool] | None = None,
 ) -> tuple[int | None, str]:
     """Return the ``modules`` sentinel VA, or None and the reason it was refused.
 
@@ -3925,25 +4142,29 @@ def _recover_modules(
     # One page memo for both probes: the xref's ring walks revisit the pages
     # the scan's already translated.
     memo_translate = _page_memo_translator(walking_translator.translate, arch.page_size)
+    # Image residency rejects a ring member; the caller may pass a stricter test
+    # (`VirtualTranslator.in_image_by_walk`) than the window alone.
+    resident = in_image if in_image is not None else walking_translator.in_image_window
     modules_va = _scan_for_modules_list(
         dump, arch, init_task.phys,
         mod_list_off, mod_name_off,
         va_to_phys=memo_translate,
         va_pa_delta=va_pa_delta,
-        in_image=walking_translator.in_image_window,
+        in_image=resident,
         refusal_sink=scan_causes,
         extra_ranges=_image_phys_ranges(data_window, va_pa_delta),
         list_prev_off=list_prev_off,
         has_regime=lambda va: walking_translator.regime(va) is not None,
         validated_sink=scan_heads,
+        mod_state_off=mod_state_off,
     )
     refusal = scan_causes[0] if scan_causes else _modules_scan_refusal(walking_translator)
     if read_function is None:
         return modules_va, refusal
     probe = _ModuleRingProbe(
         dump, arch, memo_translate, mod_list_off=mod_list_off,
-        mod_name_off=mod_name_off, in_image=walking_translator.in_image_window,
-        prev_off=_list_prev_off(arch, list_prev_off),
+        mod_name_off=mod_name_off, in_image=resident,
+        prev_off=_list_prev_off(arch, list_prev_off), state_off=mod_state_off,
     )
     xref_va, xref_note = _modules_by_xref(
         probe, read_function, scan_heads=frozenset(scan_heads), extra_bodies=extra_bodies,
@@ -4773,8 +4994,19 @@ _IOMEM_MIN_CHILDREN = 2
 #: a few hundred entries, so the bound only stops a corrupt or cyclic chain.
 _IOMEM_MAX_CHILDREN = 4096
 
-#: tunable -- longest child name read; resource names are short literals.
-_IOMEM_CHILD_NAME_MAX = 64
+#: tunable -- bytes read for a child's name, NUL included. Both a read length
+#: and a plausibility cap: `read_c_string` reads this many bytes and accepts
+#: the name only when its NUL falls inside them, so a longer name reads as "not
+#: a printable string" and silences the whole children derivation. It used to
+#: be 64 on the theory that resource names are short literals; on device-tree
+#: platforms they are ``dev_name + " " + res->name`` and run longer -- the
+#: Pixel 7 images carry 8 of 304 top-level children with 65-byte names
+#: (``1a4f1300.dcphy_m0s4s4s4s4s4_csi0 dcphy_m0s4s4s4s4s4_csi0@1A4F1300``),
+#: which withheld ``iomem_resource`` there. Raising it changes nothing for a
+#: name that already fit: the read stops at the first page that does not
+#: translate (`_VaReader.raw`), and the name is the text before the first NUL.
+#: The printable-text test is unchanged.
+_IOMEM_CHILD_NAME_MAX = 256
 
 #: The smallest all-ones ``end`` this scan will accept as a tree root.
 #:
@@ -5402,6 +5634,81 @@ def _heads_its_own_list(
     return read_ptr_at_va(next_va + pointer_size) == node_va
 
 
+#: At most this many distinct ``pgd`` values get a walker built to test them:
+#: the walker route is for a window holding a handful of survivors (2 on Pixel 7
+#: Android), not the thousand a filter alone can leave.
+_MAX_WALKER_TESTED_PGDS = 16
+
+
+def _confirm_init_mm_by_walker(
+    candidates: Sequence[InitMmCandidate],
+    walking: Callable[[int], VirtualTranslator | None],
+    heads_own_list: Callable[[InitMmCandidate, VirtualTranslator], bool],
+) -> InitMmCandidate | None:
+    """The one candidate whose ``pgd`` is a working page-table root, or None (R249).
+
+    For a dump with no independently-known `swapper_pg_dir` (a LEMON capture
+    leaves no vmcoreinfo, and the masked regime withholds the symbol), the scan
+    can only rank. *walking* returns a translator whose walker anchored at a
+    ``pgd`` passed `_build_verified_walker`'s self-test, or None. Exactly one
+    ``pgd`` may pass, and of the candidates carrying it exactly one may pass
+    *heads_own_list* (the `tboot_mm` gate, walked); otherwise None -- a twin or
+    a second working root leaves it ambiguous, as before.
+    """
+    pgds = sorted({c.pgd_va for c in candidates})
+    if not pgds or len(pgds) > _MAX_WALKER_TESTED_PGDS:
+        return None
+    roots = [(pgd, t) for pgd in pgds if (t := walking(pgd)) is not None]
+    if len(roots) != 1:
+        return None
+    pgd, translator = roots[0]
+    linked = [c for c in candidates if c.pgd_va == pgd and heads_own_list(c, translator)]
+    return replace(linked[0], confirmed=True) if len(linked) == 1 else None
+
+
+def _self_tested_translator(
+    dump: MemoryDump,
+    translator: VirtualTranslator,
+    init_task: InitTaskResult,
+    pgd_va: int,
+    arch: ArchDefinition,
+    vmcoreinfo: VMCoreinfoFacts | None,
+) -> VirtualTranslator | None:
+    """*translator* walking from *pgd_va*, or None when that walker fails its self-test."""
+    walking = _attach_verified_walker(
+        dump, translator, init_task, pgd_va, arch, vmcoreinfo=vmcoreinfo,
+    )
+    return walking if walking.walker is not None else None
+
+
+def _mm_heads_own_list(
+    candidate: InitMmCandidate,
+    mmlist_off: int | None,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    translate: Callable[[int], int | None],
+) -> bool:
+    """`_heads_its_own_list` for *candidate*'s ``mmlist``, every read through *translate*."""
+    if mmlist_off is None:
+        return True
+
+    def read_ptr(va: int) -> int | None:
+        phys = translate(va)
+        if phys is None:
+            return None
+        try:
+            raw = struct.unpack(arch.pointer_format, dump.read(phys, arch.pointer_size))[0]
+        except Exception:
+            return None
+        return arch.mask_pointer(raw)
+
+    node = arch.mask_pointer(candidate.mm_va + mmlist_off)
+    head_next = read_ptr(node)
+    return head_next is not None and _heads_its_own_list(
+        node, head_next, arch.pointer_size, read_ptr,
+    )
+
+
 def _scan_for_init_mm(
     dump: MemoryDump,
     arch: ArchDefinition,
@@ -5418,6 +5725,7 @@ def _scan_for_init_mm(
     kernel_version: str | None = None,
     read_ptr_at_va: Callable[[int], int | None] | None = None,
     kaslr_shift: int | None = None,
+    candidate_sink: list[InitMmCandidate] | None = None,
 ) -> InitMmCandidate | None:
     """Find ``init_mm`` by scanning ``.data`` near ``init_task``.
 
@@ -5632,6 +5940,8 @@ def _scan_for_init_mm(
             distance=abs(candidate_phys - init_task_phys),
             confirmed=expected_pgd_va is not None and masked == expected_pgd_va,
         )
+        if candidate_sink is not None:
+            candidate_sink.append(candidate)
         if candidate.confirmed:
             # The pgd got it this far and cannot get it further: `tboot_mm`
             # carries the same one. Only the list-head invariant separates
@@ -5800,6 +6110,29 @@ def _read_module_name(
     return raw[:nul]
 
 
+#: ``enum module_state``: LIVE, COMING, GOING, UNFORMED (unchanged since 3.7).
+_MODULE_STATES = range(4)
+
+
+def _has_module_state(
+    dump: MemoryDump, arch: ArchDefinition, mod_list_phys: int, mod_list_off: int, state_off: int,
+) -> bool:
+    """Whether the `struct module` whose `list` is at *mod_list_phys* holds a valid ``state``.
+
+    A ring check alone cannot tell a module from a structure that keeps a
+    name at the same offset from its list entry: on Pixel 7 Android the USB
+    FunctionFS ``ffs_devices`` ring ("ptp", "mtp", "adb") passed every other
+    check and was published as `modules` (R249). Its slot at ``state`` holds
+    a kernel pointer, never a small enum value.
+    """
+    try:
+        raw = dump.read(mod_list_phys - mod_list_off + state_off, 4)
+        state = struct.unpack(f"{arch.endianness.value}I", raw)[0]
+    except Exception:
+        return False
+    return state in _MODULE_STATES
+
+
 def _walk_module_ring(
     dump: MemoryDump,
     arch: ArchDefinition,
@@ -5812,6 +6145,7 @@ def _walk_module_ring(
     mod_list_off: int,
     mod_name_off: int,
     in_image: Callable[[int], bool],
+    mod_state_off: int | None = None,
 ) -> int | None:
     """Count the modules on the ring anchored at *sentinel_va*.
 
@@ -5884,6 +6218,10 @@ def _walk_module_ring(
         )
         if name is None or not _is_plausible_module_name(name):
             return None
+        if mod_state_off is not None and not _has_module_state(
+            dump, arch, entry_phys, mod_list_off, mod_state_off,
+        ):
+            return None
         try:
             raw_next = _struct.unpack(
                 ptr_fmt, dump.read(entry_phys, ptr_size),
@@ -5911,6 +6249,7 @@ def _scan_for_modules_list(
     list_prev_off: int | None = None,
     has_regime: Callable[[int], bool] | None = None,
     validated_sink: list[int] | None = None,
+    mod_state_off: int | None = None,
 ) -> int | None:
     """Find the ``modules`` list_head by scanning .data near init_task.
 
@@ -5987,7 +6326,7 @@ def _scan_for_modules_list(
     probe = _ModuleRingProbe(
         dump, arch, _page_memo_translator(va_to_phys, arch.page_size),
         mod_list_off=mod_list_off, mod_name_off=mod_name_off, in_image=in_image,
-        prev_off=_list_prev_off(arch, list_prev_off),
+        prev_off=_list_prev_off(arch, list_prev_off), state_off=mod_state_off,
     )
     # `ring_length` rejects an image-resident first entry before anything else;
     # asked here once per distinct value instead of once per candidate.
@@ -6192,6 +6531,8 @@ class _ModuleRingProbe:
     in_image: Callable[[int], bool]
     #: ``offsetof(struct list_head, prev)``, from BTF where the caller has it.
     prev_off: int
+    #: ``offsetof(struct module, state)`` from BTF; None skips the state check.
+    state_off: int | None = None
 
     def ring_length(self, head_va: int, first_va: int) -> int | None:
         """Modules on the ring from *head_va* via *first_va*, or None if not one.
@@ -6219,6 +6560,7 @@ class _ModuleRingProbe:
             ptr_fmt=self.arch.pointer_format, ptr_size=self.arch.pointer_size,
             va_to_phys=self.va_to_phys, mod_list_off=self.mod_list_off,
             mod_name_off=self.mod_name_off, in_image=self.in_image,
+            mod_state_off=self.state_off,
         )
 
     def accepts_head(self, head_va: int) -> bool:

@@ -36,8 +36,8 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from functools import lru_cache
 from typing import TYPE_CHECKING
+from weakref import WeakKeyDictionary
 
 if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
@@ -699,6 +699,27 @@ class VirtualTranslator:
         image = self._image_range
         return image is not None and image[0] <= masked <= image[1]
 
+    def in_image_by_walk(self, va: int) -> bool:
+        """`in_image_window`, unless a verified walker maps *va* elsewhere than the image does.
+
+        Only the image delta maps image memory, so a walked physical address
+        that differs from ``va - image_delta`` proves *va* is not image memory,
+        however wide the window. That is what a *derived* window gets wrong
+        (R249): on Pixel 7 Android it spans the modules loaded around the
+        image, and 305 of 320 real modules counted as image-resident, so the
+        real `modules` ring was rejected and a decoy ring was published. An
+        unmapped *va* (the walk declines) or a translator without a walker
+        keeps the window's answer, so a genuine image address is never
+        reclassified.
+        """
+        if not self.in_image_window(va):
+            return False
+        if self.walker is None or self.image_delta is None:
+            return True
+        masked = self.arch.mask_pointer(va)
+        walked = self.walker.walk(masked)
+        return walked is None or walked == masked - self.image_delta
+
     def _walked_unless_proven(self, va: int, *, proven: bool) -> int | None:
         """The MMU's own answer, wherever a regime's constants are unproven.
 
@@ -847,18 +868,40 @@ class VirtualTranslator:
         return self.arch.paging_format(va_bits=self.va_bits, page_size=page_size)
 
 
-@lru_cache(maxsize=16)
+#: `_measured_image_end`'s memo, keyed weakly on the walker so an entry -- and
+#: with it nothing of the walker's dump -- outlives the run that built it.
+_IMAGE_END_MEMO: WeakKeyDictionary[
+    PageTableWalker, dict[tuple[int, tuple[int, int], int], int | None]
+] = WeakKeyDictionary()
+
+
 def _measured_image_end(
+    walker: PageTableWalker, delta: int, image: tuple[int, int], start: int,
+) -> int | None:
+    """`_walk_image_end`, memoised for as long as an equal walker is alive.
+
+    The synthesis and every post-merge tier attach an equal walker (same dump,
+    format and root) with the same delta, window and anchor, so a run measures
+    once. The memo is weak on the walker rather than a process-wide
+    `lru_cache`, which held up to 16 walkers -- and their dumps' mmaps -- for
+    the life of the process.
+    """
+    memo = _IMAGE_END_MEMO.setdefault(walker, {})
+    key = (delta, image, start)
+    if key not in memo:
+        memo[key] = _walk_image_end(walker, delta, image, start)
+    return memo[key]
+
+
+def _walk_image_end(
     walker: PageTableWalker, delta: int, image: tuple[int, int], start: int,
 ) -> int | None:
     """`VirtualTranslator._contiguous_image_end`'s walk from page-aligned *start*.
 
-    Memoised: the synthesis and every post-merge tier attach an equal walker
-    (same dump, format and root) with the same delta, window and anchor, so a
-    run measures once. Stepped a whole leaf at a time where the format reports
-    leaf sizes: a leaf maps contiguously, so when its first page agrees with
-    the delta every page in it does, and the first disagreeing page is the
-    one a page-by-page walk would stop at.
+    Stepped a whole leaf at a time where the format reports leaf sizes: a leaf
+    maps contiguously, so when its first page agrees with the delta every page
+    in it does, and the first disagreeing page is the one a page-by-page walk
+    would stop at.
     """
     va = start
     while image[0] <= va <= image[1]:

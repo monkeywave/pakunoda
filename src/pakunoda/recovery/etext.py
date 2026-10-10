@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING
 
 from pakunoda.recovery._reads import hex_list
 from pakunoda.recovery.code_anchored import compared_addresses
-from pakunoda.recovery.swept_bodies import reachable_bodies
+from pakunoda.recovery.swept_bodies import named_bodies, reachable_bodies
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -125,8 +125,7 @@ def _candidate_bodies(bodies: SweptBodies) -> Iterator[DecodedFunction]:
     if named is not None:
         yield named
         return
-    roots = (bodies.by_name(name) for name in CORE_KERNEL_TEXT_CALLERS)
-    present = [root for root in roots if root is not None]
+    present = named_bodies(bodies, CORE_KERNEL_TEXT_CALLERS)
     yield from reachable_bodies(
         bodies, present, depth=MAX_CALL_DEPTH, budget=MAX_CALLEE_BODIES,
     )

@@ -46,7 +46,7 @@ from pakunoda.init_task import btf_member_path_offsets, btf_named_container
 from pakunoda.recovery._reads import hex_list
 from pakunoda.recovery._scan import iter_window_chunks
 from pakunoda.recovery.code_anchored import address_targets
-from pakunoda.recovery.swept_bodies import reachable_bodies
+from pakunoda.recovery.swept_bodies import named_bodies, reachable_bodies
 from pakunoda.recovery.xarray import (
     XaNodeLayout,
     is_leaf_entry,
@@ -243,24 +243,53 @@ def _code_route(layout: _IdrLayout, reads: ModuleReads, bodies: SweptBodies) -> 
     the exported roots and the bodies they reach. A target whose IDR is
     populated must also close; an empty one is accepted on the code's word
     alone, which is why only this route may name an empty `prog_idr`.
+    Several targets are narrowed by `_populated_if_unique` before the route
+    calls them ambiguous.
     """
-    decoded = _named_bodies(bodies, PROG_IDR_CODE_ANCHORS)
-    ambiguous = PROG_IDR_CODE_AMBIGUOUS_WARNING
-    if not decoded:
-        decoded = _export_bodies(bodies)
-        ambiguous = PROG_IDR_EXPORT_AMBIGUOUS_WARNING
+    decoded, ambiguous = _code_route_bodies(bodies)
     if not decoded:
         return None
     targets = sorted({va for d in decoded for va in address_targets(d)})
-    named = [va for va in targets if _code_candidate_ok(layout, reads, va)]
+    named = _populated_if_unique(
+        layout, reads, [va for va in targets if _code_candidate_ok(layout, reads, va)],
+    )
     if len(named) > 1:
         return _Routes(None, ambiguous.format(len(named), hex_list(named, _MAX_LISTED_CANDIDATES)))
     return _Routes(named[0] if named else None, "")
 
 
+def _populated_if_unique(layout: _IdrLayout, reads: ModuleReads, named: list[int]) -> list[int]:
+    """*named* narrowed to its one populated target, when exactly one is populated.
+
+    Every *named* target already passed `_code_candidate_ok`, so a populated
+    one has closed: its entries are bpf_progs whose ``aux->id`` is their
+    index, a positive identity no other IDR can show. The 5.4 export walk
+    (`bpf_prog_put` -> ... -> ``btf_free_id``) also names the empty
+    ``btf_idr``, and an empty IDR shows nothing, so it yields to the one that
+    closes. Two empty targets, or two populated ones, stay *named* and are
+    refused as ambiguous: nothing tells them apart.
+    """
+    if len(named) < 2:
+        return named
+    populated = [va for va in named if reads.ptr(va + layout.xa_head)]
+    return populated if len(populated) == 1 else named
+
+
+def _code_route_bodies(bodies: SweptBodies) -> tuple[list[DecodedFunction], str]:
+    """The bodies the code route reads, with the refusal its ambiguity records.
+
+    The anchors when the dump names any, with `PROG_IDR_CODE_AMBIGUOUS_WARNING`;
+    otherwise `_export_bodies`, with `PROG_IDR_EXPORT_AMBIGUOUS_WARNING`.
+    """
+    anchors = _named_bodies(bodies, PROG_IDR_CODE_ANCHORS)
+    if anchors:
+        return anchors, PROG_IDR_CODE_AMBIGUOUS_WARNING
+    return _export_bodies(bodies), PROG_IDR_EXPORT_AMBIGUOUS_WARNING
+
+
 def _named_bodies(bodies: SweptBodies, names: tuple[str, ...]) -> list[DecodedFunction]:
     """The readable swept bodies of *names*, in order."""
-    return [d for d in (bodies.by_name(n) for n in names) if d is not None]
+    return named_bodies(bodies, names)
 
 
 def _export_bodies(bodies: SweptBodies) -> list[DecodedFunction]:
@@ -275,11 +304,13 @@ def _export_bodies(bodies: SweptBodies) -> list[DecodedFunction]:
 
 
 def _code_candidate_ok(layout: _IdrLayout, reads: ModuleReads, va: int) -> bool:
-    """Shape holds, and the IDR is either empty or closes."""
-    head = reads.ptr(va + layout.xa_head)
-    if not _has_shape(layout, reads, va) or head is None:
-        return False
-    return head == 0 or _closure(layout, reads, va)
+    """Shape holds, and the IDR is either empty or closes.
+
+    `_has_shape` already requires a readable ``xa_head``, so no None test.
+    """
+    return _has_shape(layout, reads, va) and (
+        reads.ptr(va + layout.xa_head) == 0 or _closure(layout, reads, va)
+    )
 
 
 def _has_shape(layout: _IdrLayout, reads: ModuleReads, va: int) -> bool:

@@ -19,6 +19,12 @@ Two independent routes, each of which only *nominates*:
   shift and mask are told apart by *value* (exactly one ordered pair must
   satisfy the invariant), never by instruction order; the table is the single
   pointer-width load whose value passes ``is_table_pointer``.
+  When no family function answers that way, and only then, the same bodies
+  are swept whole (`ArchDefinition.sweep_data_references`): Clang on AArch64
+  ends `get_mountpoint`'s prefix at an unconditional ``b`` the default decoder
+  takes for a tail call. A sweep sees more loads, `kmalloc_caches` among
+  them, so a swept table must also *be* one: a closed ``hlist_head`` array
+  whose chains hold the family's own node type (`_is_family_table`).
 * **scan** -- `mount_hash_scan`: a value-driven cluster search over a window,
   named only through a bucket-content classifier.
 * **membership** -- only when the xref route had no function to decode at all
@@ -45,6 +51,7 @@ from typing import TYPE_CHECKING
 from pakunoda.arch.data_refs import DataReference, DataRefKind
 from pakunoda.recovery.fingerprints import TABLE_SEARCH_SPAN
 from pakunoda.recovery.mount_hash_scan import (
+    MAX_BUCKETS,
     BucketLayout,
     BucketReads,
     Cluster,
@@ -176,6 +183,9 @@ _KIND_NAMES: dict[TableKind, str] = {
     TableKind.MOUNT: MOUNT_HASHTABLE, TableKind.MOUNTPOINT: MOUNTPOINT_HASHTABLE,
 }
 
+#: The node type each family's table chains, for the sweep's tie-break.
+_FAMILY_KINDS: dict[str, TableKind] = {name: kind for kind, name in _KIND_NAMES.items()}
+
 
 def recover_mount_hashtables(
     *,
@@ -190,6 +200,7 @@ def recover_mount_hashtables(
     pointer_size: int,
     byte_order: str,
     membership: MembershipInputs | None = None,
+    sweep: Callable[[bytes, int], DecodedFunction] | None = None,
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Return ``(name -> runtime VA, name -> provenance or refusal)``.
 
@@ -202,10 +213,13 @@ def recover_mount_hashtables(
     prefix (``"<"``/``">"``). The notes dict holds an entry for every one of
     the six names, plus `SCAN_NOTE` when the scan route reported a cluster.
     *membership*, None by default, enables the membership witness behind its
-    gate (`membership_gated`).
+    gate (`membership_gated`). *sweep*, None by default, is
+    ``ArchDefinition.sweep_data_references``: the xref route's fallback when
+    the default decode answers no family function (`_swept_family`).
     """
     reads = _Reads(read_ptr_at_va, read_u32_at_va, is_table_pointer, pointer_size)
-    xref, notes = _xref_route(read_function, decode, reads)
+    fallback = None if sweep is None else SweepFallback(sweep, btf_table)
+    xref, notes = _xref_route(read_function, decode, reads, fallback)
     clusters = _window_clusters(scan_window, read_window_bytes, reads, byte_order)
     scan = None if clusters is None else _scan_result(clusters, btf_table, reads)
     if membership is not None and membership_gated(xref, read_function, clusters):
@@ -227,10 +241,19 @@ def recover_mount_hashtables(
 # --------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class SweepFallback:
+    """The whole-body sweep the xref route falls back to, and the BTF its tie-break reads."""
+
+    sweep: Callable[[bytes, int], DecodedFunction]
+    btf_table: BTFTypeTable | None
+
+
 def _xref_route(
     read_function: Callable[[str], tuple[bytes, int] | None] | None,
     decode: Callable[[bytes, int], DecodedFunction] | None,
     reads: _Reads,
+    fallback: SweepFallback | None = None,
 ) -> tuple[dict[str, _Found], dict[str, str]]:
     """Per-family xref results keyed by table name, and a note per variable."""
     found: dict[str, _Found] = {}
@@ -239,7 +262,7 @@ def _xref_route(
         if read_function is None or decode is None:
             hit, reason = None, "xref route unavailable (no text reader or decoder)"
         else:
-            hit, reason = _xref_family(family, read_function, decode, reads)
+            hit, reason = _xref_family(family, read_function, decode, reads, fallback)
         if hit is not None:
             found[family.table] = hit
         notes.update(dict.fromkeys((family.table, family.shift, family.mask), reason))
@@ -249,6 +272,27 @@ def _xref_route(
 
 
 def _xref_family(
+    family: _Family,
+    read_function: Callable[[str], tuple[bytes, int] | None],
+    decode: Callable[[bytes, int], DecodedFunction],
+    reads: _Reads,
+    fallback: SweepFallback | None = None,
+) -> tuple[_Found | None, str]:
+    """`_decoded_family`, then -- only when it found nothing -- `_swept_family`.
+
+    The sweep runs after *every* function's default decode failed, so an
+    image any default decode answers keeps that answer and its note.
+    """
+    found, reason = _decoded_family(family, read_function, decode, reads)
+    if found is not None or fallback is None:
+        return found, reason
+    swept, why = _swept_family(family, read_function, fallback, reads)
+    if swept is not None:
+        return swept, swept.source
+    return None, f"{reason}; sweep fallback: {why}"
+
+
+def _decoded_family(
     family: _Family,
     read_function: Callable[[str], tuple[bytes, int] | None],
     decode: Callable[[bytes, int], DecodedFunction],
@@ -268,17 +312,88 @@ def _xref_family(
     return None, "not recovered by xref: " + "; ".join(reasons)
 
 
+def _swept_family(
+    family: _Family,
+    read_function: Callable[[str], tuple[bytes, int] | None],
+    fallback: SweepFallback,
+    reads: _Reads,
+) -> tuple[_Found | None, str]:
+    """The first of *family*'s swept bodies naming one table that `_is_family_table`."""
+    layout = bucket_layout(fallback.btf_table)
+    if layout is None:
+        return None, "withheld: BTF lacks struct mount/mountpoint members"
+    kind = _FAMILY_KINDS[family.table]
+
+    def is_family_table(variable: int, mask_va: int) -> bool:
+        return _is_family_table(variable, mask_va, kind, layout, reads)
+
+    reasons: list[str] = []
+    for name in family.functions:
+        fetched = read_function(name)
+        if fetched is not None:
+            found, why = _classify_refs(fallback.sweep(*fetched).refs, reads,
+                                        f"xref-sweep:{name}", is_family_table)
+            if found is not None:
+                return found, ""
+            reasons.append(f"{name}: {why}")
+    return None, "; ".join(reasons) or "no function to sweep"
+
+
+def _is_family_table(
+    variable: int, mask_va: int, kind: TableKind, layout: BucketLayout, reads: _Reads,
+) -> bool:
+    """Whether the table *variable* points at is a closed hash of *kind* nodes.
+
+    Every non-NULL slot among the first `MAX_BUCKETS` must head an hlist chain
+    whose ``pprev`` names that slot (`_is_closed_hlist_array`), and the R216
+    bucket classifier (`classify_table`) must give the chains *kind*. An array
+    of `kmem_cache` pointers such as `kmalloc_caches` fails the first test.
+    """
+    table = reads.read_ptr(variable)
+    mask = reads.read_u32(mask_va)
+    if not table or mask is None:
+        return False
+    bucket_reads = BucketReads(reads.read_ptr, reads.read_u32, reads.is_table_pointer,
+                               reads.pointer_size)
+    return (_is_closed_hlist_array(table, mask + 1, reads)
+            and classify_table(table, mask + 1, layout, bucket_reads) is kind)
+
+
+def _is_closed_hlist_array(table: int, buckets: int, reads: _Reads) -> bool:
+    """True when each readable non-NULL slot's first node points ``pprev`` back at it."""
+    for index in range(min(buckets, MAX_BUCKETS)):
+        bucket = table + index * reads.pointer_size
+        first = reads.read_ptr(bucket)
+        if first is None:
+            return False
+        if first and reads.read_ptr(first + reads.pointer_size) != bucket:
+            return False
+    return True
+
+
+def _any_table(variable: int, mask_va: int) -> bool:
+    """`_classify_refs`'s default table filter: every candidate stands."""
+    del variable, mask_va
+    return True
+
+
 def _classify_refs(
     refs: Sequence[DataReference], reads: _Reads, source: str,
+    accept_table: Callable[[int, int], bool] = _any_table,
 ) -> tuple[_Found | None, str]:
-    """Decide shift/mask by value and the table by predicate, or say why not."""
+    """Decide shift/mask by value and the table by predicate, or say why not.
+
+    *accept_table* ``(variable_va, mask_va)`` further filters the table
+    candidates; the default decode keeps every one (`_any_table`).
+    """
     loads = [r for r in refs if r.kind is DataRefKind.LOAD]
     pairs = _shift_mask_pairs(sorted({r.target for r in loads if r.width == 4}), reads)
     if len(pairs) != 1:
         return None, f"{len(pairs)} 4-byte load pairs satisfy mask == (1 << shift) - 1"
     used = set(pairs[0])
     tables = [t for t in sorted({r.target for r in loads if r.width == reads.pointer_size})
-              if t not in used and _holds_table_pointer(t, reads)]
+              if t not in used and _holds_table_pointer(t, reads)
+              and accept_table(t, pairs[0][1])]
     if len(tables) != 1:
         return None, f"{len(tables)} pointer-width loads hold a table pointer"
     return _Found(tables[0], pairs[0][0], pairs[0][1], source), ""

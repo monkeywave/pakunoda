@@ -475,7 +475,7 @@ class TestSysCallTableEnd:
             "refused": "refused: no NR"}
 
     @pytest.mark.parametrize(("offset", "marked"), [
-        (0, False), (8, True), ((_NR + 4) * 8, True), ((_NR + 4) * 8 + 1, False),
+        (0, False), (8, True), ((_NR + 4) * 8, False), ((_NR + 4) * 8 + 1, False),
     ])
     def test_the_marked_window_is_half_open_below(self, offset: int, marked: bool) -> None:
         assert _end_is_marked(_TABLE_LINK, _NR, 8, [_TABLE_LINK + offset]) is marked

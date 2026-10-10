@@ -30,12 +30,14 @@ exported, so under ``CONFIG_KALLSYMS=n`` this refuses with the no-body reason.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pakunoda.init_task import btf_member_path_offsets
 from pakunoda.recovery._reads import hex_list
 from pakunoda.recovery.code_anchored import loads_of_width
 from pakunoda.recovery.list_sentinels import walk_ring_tolerant
+from pakunoda.recovery.swept_bodies import named_bodies
 
 if TYPE_CHECKING:
     from pakunoda.arch.data_refs import DecodedFunction
@@ -89,15 +91,13 @@ def recover_ftrace_mod_maps(
     btf_table: BTFTypeTable,
 ) -> tuple[int | None, str]:
     """Return `ftrace_mod_maps`' runtime VA, or None and the refusal."""
-    found = (bodies.by_name(name) for name in _WALKERS)
-    walkers = [walker for walker in found if walker is not None]
+    walkers = named_bodies(bodies, _WALKERS)
     if len(walkers) != len(_WALKERS):
         return None, FTRACE_MOD_MAPS_NO_BODY_WARNING
-    layout = btf_member_path_offsets(btf_table, (
-        ("list_head", "prev"), ("ftrace_mod_map", "list"), ("ftrace_mod_map", "mod")))
+    layout = _ModMapLayout.from_btf(btf_table)
     if layout is None:
         return None, FTRACE_MOD_MAPS_NO_BTF_WARNING
-    heads = _shared_loads(walkers, width=layout[0])
+    heads = _shared_loads(walkers, width=layout.prev)
     if len(heads) != 1:
         listed = hex_list(heads) or "none"
         return None, FTRACE_MOD_MAPS_AMBIGUOUS_WARNING.format(len(heads), listed)
@@ -105,6 +105,26 @@ def recover_ftrace_mod_maps(
         return None, FTRACE_MOD_MAPS_NOT_A_RING_WARNING.format(heads[0])
     logger.debug("ftrace_mod_maps=%#x", heads[0])
     return heads[0], ""
+
+
+@dataclass(frozen=True)
+class _ModMapLayout:
+    """The BTF offsets the ring check needs.
+
+    *prev* is ``offsetof(list_head, prev)``, which is also the pointer width;
+    *entry_list* and *mod* are the ``ftrace_mod_map`` member offsets.
+    """
+
+    prev: int
+    entry_list: int
+    mod: int
+
+    @classmethod
+    def from_btf(cls, btf_table: BTFTypeTable) -> _ModMapLayout | None:
+        """The layout, or None when BTF lacks any of the three members."""
+        offsets = btf_member_path_offsets(btf_table, (
+            ("list_head", "prev"), ("ftrace_mod_map", "list"), ("ftrace_mod_map", "mod")))
+        return None if offsets is None else cls(*offsets)
 
 
 def _shared_loads(walkers: list[DecodedFunction], *, width: int) -> tuple[int, ...]:
@@ -117,14 +137,14 @@ def _shared_loads(walkers: list[DecodedFunction], *, width: int) -> tuple[int, .
     return tuple(t for t in first if all(t in others for others in rest))
 
 
-def _heads_mod_map_ring(head: int, layout: list[int], reads: ModuleReads) -> bool:
+def _heads_mod_map_ring(head: int, layout: _ModMapLayout, reads: ModuleReads) -> bool:
     """Whether *head* heads a closed ring whose every entry names a module."""
-    prev_off, list_off, mod_off = layout
     nxt = reads.ptr(head)
-    prev = reads.ptr(head + prev_off)
-    if not nxt or not prev or reads.ptr(nxt + prev_off) != head:
+    prev = reads.ptr(head + layout.prev)
+    if not nxt or not prev or reads.ptr(nxt + layout.prev) != head:
         return False
-    nodes = walk_ring_tolerant(head, prev_off, reads.ptr, max_nodes=_MAX_MOD_MAPS)
+    nodes = walk_ring_tolerant(head, layout.prev, reads.ptr, max_nodes=_MAX_MOD_MAPS)
     if nodes is None:
         return False
-    return all(reads.ptr(node - list_off + mod_off) for node in nodes if node != head)
+    mod_from_node = layout.mod - layout.entry_list
+    return all(reads.ptr(node + mod_from_node) for node in nodes if node != head)

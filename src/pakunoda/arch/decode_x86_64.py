@@ -869,17 +869,59 @@ def _next_entry(code: bytes, off: int, va: int, signed: bool) -> int | None:
     alignment of a jump target) is not enough; without, the fallback end rule
     does. ``int3`` is padding but never the nop either rule asks for.
     """
-    pos, saw_nop = off, False
-    while pos < len(code):
-        aligned = (va + pos) % _FUNCTION_ALIGNMENT == 0
-        if aligned and _ends_at(code, pos, saw_nop, signed):
-            return pos
-        insn = _decode_or_none(code, pos)
+    return _EntryScan(code, va).next_entry(off, signed)
+
+
+#: A point in an `_EntryScan`: (offset, whether a nop was seen since the exit, *signed*).
+_ScanState = tuple[int, bool, bool]
+
+
+@dataclass
+class _EntryScan:
+    """`_next_entry` over one sweep window, memoised (a mutable cache, not a value).
+
+    A scan's outcome depends only on where it stands, whether it has seen a
+    nop and which end rule it applies (*signed*), so a scan that reaches a
+    state an earlier scan settled stops there.
+    Without this a run of ``int3`` -- each one a terminator the sweep steps
+    over and then scans for the next entry from -- is rescanned from every
+    byte: after 6.8.12's ``__x86_return_thunk`` some 3,600 ``int3`` of fill
+    cost 12.6 million decodes, about 25 s per sweep (R247).
+    """
+
+    code: bytes
+    va: int
+    settled: dict[_ScanState, int | None] = field(default_factory=dict)
+
+    def next_entry(self, off: int, signed: bool) -> int | None:
+        """`_next_entry` from *off*; every state the scan passes is settled with its outcome."""
+        passed: list[_ScanState] = []
+        state: _ScanState | None = (off, False, signed)
+        outcome: int | None = None
+        while state is not None and state not in self.settled:
+            passed.append(state)
+            outcome, state = self._step(*state)
+        if state is not None:
+            outcome = self.settled[state]
+        self.settled.update(dict.fromkeys(passed, outcome))
+        return outcome
+
+    def _step(
+        self, pos: int, saw_nop: bool, signed: bool
+    ) -> tuple[int | None, _ScanState | None]:
+        """(entry, None) when the scan ends at *pos*, else (None, next state).
+
+        The entry is None when the scan ends without finding a function.
+        """
+        if pos >= len(self.code):
+            return None, None
+        aligned = (self.va + pos) % _FUNCTION_ALIGNMENT == 0
+        if aligned and _ends_at(self.code, pos, saw_nop, signed):
+            return pos, None
+        insn = _decode_or_none(self.code, pos)
         if insn is None or not _is_padding(insn):
-            return None
-        saw_nop |= insn.opcode != 0xCC
-        pos += insn.length
-    return None
+            return None, None
+        return None, (pos + insn.length, saw_nop or insn.opcode != 0xCC, signed)
 
 
 def _register_64(number: int, width: int, has_rex: bool) -> str:
@@ -1030,7 +1072,7 @@ def _pfx_is_backed(code: bytes, pos: int) -> bool:
     )
 
 
-def _function_end(sweep: _Sweep, code: bytes, off: int, signed: bool) -> int | None:
+def _function_end(sweep: _Sweep, scan: _EntryScan, off: int, signed: bool) -> int | None:
     """Offset of the next function after the exit ending at *off*, if one starts there.
 
     A next-entry signature ends the body. An unsigned body (6.8
@@ -1039,11 +1081,11 @@ def _function_end(sweep: _Sweep, code: bytes, off: int, signed: bool) -> int | N
     ``__pfx_`` run counts only when no branch decoded so far reaches it
     (`_pfx_is_backed`, `_Sweep.reach`).
     """
-    by_signature = _next_entry(code, off, sweep.va, True)
-    if signed or (by_signature is not None and _unsigned_accepts(sweep, code, by_signature)):
+    by_signature = scan.next_entry(off, True)
+    if signed or (by_signature is not None and _unsigned_accepts(sweep, scan.code, by_signature)):
         return by_signature
-    entry = _next_entry(code, off, sweep.va, False)
-    return entry if entry is not None and _fallback_ends(sweep, code, entry) else None
+    entry = scan.next_entry(off, False)
+    return entry if entry is not None and _fallback_ends(sweep, scan.code, entry) else None
 
 
 def _may_precede_padding(insn: _Insn) -> bool:
@@ -1093,6 +1135,7 @@ def sweep_data_references(code: bytes, va: int) -> DecodedFunction:
     window = code[:MAX_SWEEP_BYTES]
     sweep = _Sweep(va, _Trace(entry_preamble_end(window)))
     signed = _has_own_signature(window)
+    scan = _EntryScan(window, va)
     off = 0
     while off < len(window):
         try:
@@ -1103,7 +1146,7 @@ def sweep_data_references(code: bytes, va: int) -> DecodedFunction:
         sweep.absorb(insn, off)
         off += insn.length
         may_end = _may_precede_padding(insn)
-        entry = _function_end(sweep, window, off, signed) if may_end else None
+        entry = _function_end(sweep, scan, off, signed) if may_end else None
         if entry is not None:
             return sweep.finish(off, True, f"function end (padding) at {(va + entry) & _MASK64:#x}")
     return sweep.finish(off, *_sweep_unterminated(code, (va + off) & _MASK64, sweep.terminators))

@@ -15,7 +15,11 @@ independent measurement: the bound check ``nr < NR_syscalls`` is a COMPARE as
 wide as a pointer (x86_64 ``do_syscall_64``: ``0x1c3`` on 6.1, ``0x1ce`` on
 6.8; the 4-byte compare against NR - 1 beside it is excluded by its width),
 and arm64 passes NR as a MOVE (``mov w2, #0x1c3`` in
-``el0_svc_common.constprop.0``). NR is confirmed when *any* decoded body
+``el0_svc_common.constprop.0``). Post-BHI x86_64 builds (measured on 6.11 and
+6.12) keep only the narrow ``cmp eax, 0x1cf`` that feeds the ``sbb`` bound
+mask, so a compare narrower than a pointer also counts -- but only when it is
+*isolated*, no other compare of the body lying one above or below it (see
+`nr_candidates`). NR is confirmed when *any* decoded body
 carries it among those immediates -- a plain ``el0_svc_common`` that receives
 NR in a register carries none, and must not veto. The recovery refuses only
 when some body decoded and none carries NR; with no body, NR stands on content.
@@ -73,7 +77,7 @@ SYS_CALL_TABLE_END_NO_NR_WARNING = (
 #: Recorded when no decoded bound-check body carries the content length.
 SYS_CALL_TABLE_END_NR_DISAGREES_WARNING = (
     "The end of 'sys_call_table' was withheld: its content gives {} entries, "
-    "but no decoded bound-check body ({}) carries a pointer-wide compare or "
+    "but no decoded bound-check body ({}) carries a bound compare or "
     "move of that value (candidates: {})."
 )
 
@@ -127,13 +131,36 @@ def _code_disagreement(
 def nr_candidates(decoded: DecodedFunction, word_bytes: int) -> frozenset[int]:
     """The immediates of *decoded* that may be NR_syscalls.
 
-    A COMPARE as wide as a pointer (the ``nr < NR_syscalls`` bound), or a
-    MOVE of any width (NR passed as an argument).
+    A COMPARE as wide as a pointer (the ``nr < NR_syscalls`` bound), a MOVE of
+    any width (NR passed as an argument), or an isolated narrow COMPARE
+    (`_isolated_narrow_compares`).
     """
-    return frozenset(
+    wide_or_moved = frozenset(
         operand.value for operand in decoded.immediates
         if operand.kind is ImmediateKind.MOVE
         or (operand.kind is ImmediateKind.COMPARE and operand.width == word_bytes)
+    )
+    return wide_or_moved | _isolated_narrow_compares(decoded, word_bytes)
+
+
+def _isolated_narrow_compares(decoded: DecodedFunction, word_bytes: int) -> frozenset[int]:
+    """The values of compares narrower than *word_bytes* that no other compare adjoins.
+
+    Post-BHI x86_64 ``do_syscall_64`` (6.11, 6.12) bounds NR with a lone 4-byte
+    ``cmp eax, NR`` feeding ``sbb``. Earlier builds pair a pointer-wide compare
+    against NR with a 4-byte one against NR - 1, so a narrow compare with a
+    compare at value + 1 is that NR - 1 and never NR. One with a compare at
+    value - 1 is the mirror shape -- which of the two is NR cannot be told from
+    values alone -- so it is refused too. The decoder exposes no data flow to
+    the ``sbb``; adjacency is the data-driven stand-in. The content walk must
+    still equal the value for it to confirm anything.
+    """
+    compares = [op for op in decoded.immediates if op.kind is ImmediateKind.COMPARE]
+    values = {op.value for op in compares}
+    return frozenset(
+        op.value for op in compares
+        if op.width < word_bytes
+        and op.value + 1 not in values and op.value - 1 not in values
     )
 
 

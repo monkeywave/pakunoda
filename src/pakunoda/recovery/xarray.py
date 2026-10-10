@@ -42,6 +42,17 @@ _NODE_MIN = 4096
 #: records no size for ``BTF_KIND_PTR``.
 _WORD_TYPE = "long unsigned int"
 
+#: Every spelling a BTF producer gives that integer: GCC's DWARF (and so
+#: pahole) says `_WORD_TYPE`, Clang's says ``"unsigned long"`` (Android GKI).
+#: Looking up only the GCC name made `XaNodeLayout.from_btf` return None on
+#: every Clang kernel, so `prog_idr` was refused as "BTF does not describe
+#: struct idr" on a BTF that does describe it.
+_WORD_TYPES = (_WORD_TYPE, "unsigned long")
+
+#: A struct of exactly two pointers (``next``, ``prev``) under every compiler,
+#: so half its size is the pointer width without naming any integer type.
+_TWO_POINTER_STRUCT = "list_head"
+
 
 @dataclass(frozen=True)
 class XaNodeLayout:
@@ -101,10 +112,23 @@ def _array_shape(btf_table: BTFTypeTable, type_id: int) -> tuple[int, int]:
 
 
 def _word_size(btf_table: BTFTypeTable) -> int:
-    """Byte size of the BTF ``unsigned long``, the pointer width; 0 if absent."""
-    return next(
-        (t.size for t in btf_table.get_by_name(_WORD_TYPE) if t.kind == BTFKind.INT), 0,
-    )
+    """The pointer width in bytes, from BTF; 0 if BTF cannot tell.
+
+    The ``unsigned long`` integer under any of `_WORD_TYPES`, else half of
+    `_TWO_POINTER_STRUCT` -- so the answer never hangs on one compiler's
+    spelling of a base type.
+    """
+    for name in _WORD_TYPES:
+        size = next((t.size for t in btf_table.get_by_name(name) if t.kind == BTFKind.INT), 0)
+        if size:
+            return size
+    return _half_of_two_pointer_struct(btf_table)
+
+
+def _half_of_two_pointer_struct(btf_table: BTFTypeTable) -> int:
+    """Half the size of `_TWO_POINTER_STRUCT`, or 0 when BTF does not describe it."""
+    container = btf_named_container(btf_table, _TWO_POINTER_STRUCT)
+    return 0 if container is None else container.size // 2
 
 
 def is_node_entry(value: int) -> bool:
