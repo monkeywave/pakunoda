@@ -537,10 +537,8 @@ class VMwareFormat:
         return extent[0] if (extent := self.segment_extent(phys_addr)) else None
 
     def file_offset_to_physical(self, file_offset: int) -> int:
-        for phys_start, phys_end, f_offset in self._segments:
-            if f_offset <= file_offset < f_offset + (phys_end - phys_start):
-                return phys_start + (file_offset - f_offset)
-        return file_offset  # fallback, as in the other segmented formats
+        physical = self._table.to_physical(file_offset)
+        return file_offset if physical is None else physical  # as the other formats fall back
 
     def segment_extent(self, phys_addr: int) -> tuple[int, int] | None:
         """One region, first match."""
@@ -649,6 +647,17 @@ class _SegmentTable:
         for phys_start, phys_end, file_offset in candidates:
             if phys_start <= phys_addr < phys_end:
                 return file_offset + (phys_addr - phys_start), phys_end - phys_addr
+        return None
+
+    def to_physical(self, file_offset: int) -> int | None:
+        """The physical address of *file_offset*, first match in file order, or None.
+
+        The reverse of `extent`: a segment holds ``phys_end - phys_start``
+        file bytes from its own file offset, half-open like its physical span.
+        """
+        for phys_start, phys_end, seg_offset in self._in_file_order:
+            if seg_offset <= file_offset < seg_offset + (phys_end - phys_start):
+                return phys_start + (file_offset - seg_offset)
         return None
 
 

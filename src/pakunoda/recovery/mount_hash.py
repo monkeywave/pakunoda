@@ -218,7 +218,7 @@ def recover_mount_hashtables(
     the default decode answers no family function (`_swept_family`).
     """
     reads = _Reads(read_ptr_at_va, read_u32_at_va, is_table_pointer, pointer_size)
-    fallback = None if sweep is None else SweepFallback(sweep, btf_table)
+    fallback = None if sweep is None else SweepFallback(sweep, bucket_layout(btf_table))
     xref, notes = _xref_route(read_function, decode, reads, fallback)
     clusters = _window_clusters(scan_window, read_window_bytes, reads, byte_order)
     scan = None if clusters is None else _scan_result(clusters, btf_table, reads)
@@ -243,10 +243,14 @@ def recover_mount_hashtables(
 
 @dataclass(frozen=True)
 class SweepFallback:
-    """The whole-body sweep the xref route falls back to, and the BTF its tie-break reads."""
+    """The whole-body sweep the xref route falls back to, and its tie-break's layout.
+
+    *layout* is `bucket_layout` of the image's BTF, resolved once for every
+    family; None when BTF lacks the members, which withholds the sweep.
+    """
 
     sweep: Callable[[bytes, int], DecodedFunction]
-    btf_table: BTFTypeTable | None
+    layout: BucketLayout | None
 
 
 def _xref_route(
@@ -319,7 +323,7 @@ def _swept_family(
     reads: _Reads,
 ) -> tuple[_Found | None, str]:
     """The first of *family*'s swept bodies naming one table that `_is_family_table`."""
-    layout = bucket_layout(fallback.btf_table)
+    layout = fallback.layout
     if layout is None:
         return None, "withheld: BTF lacks struct mount/mountpoint members"
     kind = _FAMILY_KINDS[family.table]
@@ -353,10 +357,15 @@ def _is_family_table(
     mask = reads.read_u32(mask_va)
     if not table or mask is None:
         return False
-    bucket_reads = BucketReads(reads.read_ptr, reads.read_u32, reads.is_table_pointer,
-                               reads.pointer_size)
+    bucket_reads = _bucket_reads(reads)
     return (_is_closed_hlist_array(table, mask + 1, reads)
             and classify_table(table, mask + 1, layout, bucket_reads) is kind)
+
+
+def _bucket_reads(reads: _Reads) -> BucketReads:
+    """*reads* as the bucket classifier's `BucketReads`."""
+    return BucketReads(reads.read_ptr, reads.read_u32, reads.is_table_pointer,
+                       reads.pointer_size)
 
 
 def _is_closed_hlist_array(table: int, buckets: int, reads: _Reads) -> bool:
@@ -476,8 +485,7 @@ def _name_tables(
     layout = bucket_layout(btf_table)
     if layout is None:
         return {}, "names withheld: BTF lacks struct mount/mountpoint members"
-    bucket_reads = BucketReads(reads.read_ptr, reads.read_u32, reads.is_table_pointer,
-                               reads.pointer_size)
+    bucket_reads = _bucket_reads(reads)
     buckets = min(p.buckets for p in cluster.pairs)
     kinds = {slot: _classify_slot(slot, buckets, layout, bucket_reads)
              for slot in cluster.tables}

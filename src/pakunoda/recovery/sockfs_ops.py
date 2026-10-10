@@ -44,18 +44,20 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pakunoda.init_task import btf_member_path_offsets
+from pakunoda.recovery import fingerprints
 from pakunoda.recovery.mount_namespace import MAX_SUPER_BLOCKS, list_members
+from pakunoda.recovery.sched_classes import MAX_TASKS as MAX_TASKS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Collection, Iterator
 
     from pakunoda.parsers.btf.parser import BTFTypeTable
     from pakunoda.recovery.module_symbols import WordReads
 
 logger = logging.getLogger(__name__)
 
-SOCKET_FILE_OPS = "socket_file_ops"
-SOCKFS_DENTRY_OPERATIONS = "sockfs_dentry_operations"
+SOCKET_FILE_OPS = fingerprints.SOCKET_FILE_OPS.symbol
+SOCKFS_DENTRY_OPERATIONS = fingerprints.SOCKFS_DENTRY_OPERATIONS.symbol
 SOCKFS_OPS_SYMBOLS: frozenset[str] = frozenset({SOCKET_FILE_OPS, SOCKFS_DENTRY_OPERATIONS})
 
 #: ``SOCKFS_MAGIC`` from ``include/uapi/linux/magic.h`` ("SOCK"). User-visible
@@ -67,8 +69,8 @@ SOCKFS_MAGIC = 0x534F434B
 #: has dozens (178 on ``ubuntu-22.04_6.1.128-pakunoda-nokallsyms``).
 MIN_SOCKET_FILES = 2
 
-#: Most tasks the descriptor walk visits, as `sched_classes.MAX_TASKS`.
-MAX_TASKS = 65_536
+# MAX_TASKS, the most tasks the descriptor walk visits, is imported from
+# `sched_classes` (and re-exported) so the two task walks share one bound.
 
 #: Most descriptor slots read from one task's table. ``max_fds`` grows by
 #: doubling from 64; a table past this is no descriptor table worth trusting.
@@ -77,6 +79,11 @@ MAX_FDS_PER_TASK = 65_536
 #: Most descriptor slots read in total, so a corrupt ``max_fds`` cannot turn
 #: the walk into a sweep of the dump. The vote is over what was seen.
 MAX_FD_SLOTS = 1 << 20
+
+#: Bytes of a descriptor array fetched per bulk read: the smallest page size,
+#: so a chunk never straddles two pages of any port. Nothing depends on it
+#: matching the real page size -- a short read falls back to per-slot reads.
+FD_CHUNK_BYTES = 4096
 
 SOCKFS_OPS_NO_BTF_WARNING = (
     "'{}' was not recovered by the sockfs walk: BTF does not describe every "
@@ -158,26 +165,28 @@ def recover_sockfs_ops(
     init_task_va: int,
     in_image: Callable[[int], bool],
     is_text: Callable[[int], bool],
+    wanted: Collection[str] | None = None,
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Return ``(found, refusals)`` for the two sockfs objects, by runtime VA.
 
     *super_blocks_head* is ``super_blocks``' runtime VA (None when it was not
     recovered); *init_task_va* is init_task's; *reads* reads by runtime VA.
     *in_image* says whether a VA is kernel-image resident, *is_text* whether
-    it is kernel text. Each name lands in exactly one of the two dicts.
+    it is kernel text. *wanted* names the objects to decide (None: both);
+    each wanted name lands in exactly one of the two dicts, no other does.
     """
+    names = SOCKFS_OPS_SYMBOLS if wanted is None else SOCKFS_OPS_SYMBOLS & set(wanted)
+    if not names:
+        return {}, {}
     offsets = btf_member_path_offsets(btf_table, _LAYOUT_MEMBERS)
     if offsets is None:
-        return {}, _refuse_both(_Refusal(SOCKFS_OPS_NO_BTF_WARNING))
+        return {}, _refuse_both(_Refusal(SOCKFS_OPS_NO_BTF_WARNING), names)
     layout = _SockfsLayout(*offsets)
     sockfs = _sockfs_super_block(reads, super_blocks_head, layout)
     if isinstance(sockfs, _Refusal):
-        return {}, _refuse_both(sockfs)
-    verdicts = {
-        SOCKFS_DENTRY_OPERATIONS: _dentry_ops(reads, sockfs, layout, in_image, is_text),
-        SOCKET_FILE_OPS: _socket_file_ops(
-            reads, sockfs, init_task_va, layout, in_image, is_text),
-    }
+        return {}, _refuse_both(sockfs, names)
+    probe = _Probe(reads, sockfs, init_task_va, layout, in_image, is_text)
+    verdicts = {name: verdict(probe) for name, verdict in _VERDICTS.items() if name in names}
     found = {name: va for name, va in verdicts.items() if isinstance(va, int)}
     refusals = {name: why for name, why in verdicts.items() if isinstance(why, str)}
     return found, refusals
@@ -191,12 +200,40 @@ class _Refusal:
     args: tuple[int, ...] = ()
 
 
-def _refuse_both(refusal: _Refusal) -> dict[str, str]:
-    """*refusal*, formatted with each name first, for both names."""
-    return {
-        name: refusal.warning.format(name, *refusal.args)
-        for name in sorted(SOCKFS_OPS_SYMBOLS)
-    }
+def _refuse_both(refusal: _Refusal, names: Collection[str]) -> dict[str, str]:
+    """*refusal*, formatted with each name first, for each of *names*."""
+    return {name: refusal.warning.format(name, *refusal.args) for name in sorted(names)}
+
+
+@dataclass(frozen=True)
+class _Probe:
+    """Everything one verdict needs, once the sockfs superblock is known."""
+
+    reads: WordReads
+    sockfs: int
+    init_task_va: int
+    layout: _SockfsLayout
+    in_image: Callable[[int], bool]
+    is_text: Callable[[int], bool]
+
+
+def _dentry_ops_verdict(probe: _Probe) -> int | str:
+    """`_dentry_ops` over *probe*."""
+    return _dentry_ops(probe.reads, probe.sockfs, probe.layout, probe.in_image, probe.is_text)
+
+
+def _socket_file_ops_verdict(probe: _Probe) -> int | str:
+    """`_socket_file_ops` over *probe*."""
+    return _socket_file_ops(
+        probe.reads, probe.sockfs, probe.init_task_va, probe.layout,
+        probe.in_image, probe.is_text)
+
+
+#: Each object's verdict, by name; computed only for the names asked for.
+_VERDICTS: dict[str, Callable[[_Probe], int | str]] = {
+    SOCKFS_DENTRY_OPERATIONS: _dentry_ops_verdict,
+    SOCKET_FILE_OPS: _socket_file_ops_verdict,
+}
 
 
 def _sockfs_super_block(
@@ -331,13 +368,43 @@ def _table_slots(
     fd = reads.ptr(fdt + layout.fd) if fdt else None
     if not fd or not max_fds or max_fds > MAX_FDS_PER_TASK:
         return
-    word = _word_size(layout)
-    for index in range(min(max_fds, budget)):
-        yield reads.ptr(fd + index * word) or 0
+    yield from _slot_values(reads, fd, min(max_fds, budget), _word_size(layout))
+
+
+def _slot_values(reads: WordReads, fd: int, count: int, word: int) -> Iterator[int]:
+    """``reads.ptr(slot) or 0`` for each of *count* slots from *fd*, read in chunks.
+
+    Each `FD_CHUNK_BYTES`-aligned chunk is fetched with one ``raw`` read. A
+    slot whose word lies wholly inside what came back and is all zero bytes
+    is NULL in any byte order -- ``ptr`` decodes those same bytes to 0 -- so
+    it is answered from the chunk; every other slot (a live pointer, or one
+    past a hole) is read with ``ptr`` exactly as the per-slot walk did.
+    """
+    index = 0
+    while index < count:
+        start = fd + index * word
+        span = min(FD_CHUNK_BYTES - start % FD_CHUNK_BYTES, (count - index) * word)
+        in_chunk = max(1, span // word)
+        chunk = reads.raw(start, in_chunk * word) or b""
+        for slot in range(in_chunk):
+            yield _slot_value(reads, chunk, slot * word, start, word)
+        index += in_chunk
+
+
+def _slot_value(reads: WordReads, chunk: bytes, offset: int, start: int, word: int) -> int:
+    """The slot at *start* + *offset*: 0 when *chunk* shows it zero, else ``ptr``."""
+    raw_word = chunk[offset:offset + word]
+    if len(raw_word) == word and not any(raw_word):
+        return 0
+    return reads.ptr(start + offset) or 0
 
 
 def _word_size(layout: _SockfsLayout) -> int:
-    """The pointer size: ``list_head.prev`` sits one pointer after ``next``."""
+    """The pointer size: ``list_head.prev`` sits one pointer after ``next``.
+
+    `WordReads` exposes no pointer size of its own (only ``ptr``/``raw``/
+    ``u32``/``word``), so BTF's ``list_head`` layout is the one source here.
+    """
     return layout.list_prev
 
 

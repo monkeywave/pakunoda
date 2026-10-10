@@ -272,10 +272,6 @@ def _place_and_validate(
     placement = _place_any(pointers, classes, reads)
     if isinstance(placement, str):
         return {}, _refuse_all(classes.order, placement)
-    for label in classes.order:
-        if label not in placement.addresses:
-            name = class_symbol(label)
-            refusals[name] = SCHED_CLASSES_CHAIN_UNREACHED_WARNING.format(name)
     found, refusals = _validate(placement, classes, reads, is_text, refusals)
     logger.debug("sched classes: found %s, refused %s", sorted(found), sorted(refusals))
     return found, refusals
@@ -499,14 +495,12 @@ def _candidate_orders(order: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
 
 
 def _place(
-    pointers: Mapping[str, int], classes: _ClassLayout, order: tuple[str, ...] | None = None,
+    pointers: Mapping[str, int], classes: _ClassLayout, order: tuple[str, ...],
 ) -> _Placement | None:
     """Every class's VA from one anchor in *order*; None if an observed pointer disagrees.
 
-    *order* is the in-memory order, lowest address first; it defaults to
-    ``classes.order``.
+    *order* is the in-memory order, lowest address first.
     """
-    order = order or classes.order
     anchor = _PREFERRED_ANCHOR if _PREFERRED_ANCHOR in pointers else next(iter(pointers))
     rank = order.index(anchor)
     addresses = {
@@ -527,10 +521,11 @@ def _place_by_chain(
     observed pointer must land on its own label.
     """
     walks = [_walk_chain(reads, va, next_offset, len(classes.order)) for va in pointers.values()]
-    if any(walk is None for walk in walks):
+    complete = [walk for walk in walks if walk is not None]
+    if len(complete) != len(walks):
         return SCHED_CLASSES_LINKED_WARNING
-    chain = max((walk for walk in walks if walk is not None), key=len)
-    if any(chain[len(chain) - len(walk):] != walk for walk in walks if walk is not None):
+    chain = max(complete, key=len)
+    if any(chain[len(chain) - len(walk):] != walk for walk in complete):
         return SCHED_CLASSES_LINKED_WARNING
     tail_first = classes.order[::-1]
     addresses = {tail_first[distance]: va for distance, va in enumerate(reversed(chain))}
@@ -568,11 +563,15 @@ def _validate(
     """Publish each placed class that looks like a sched_class; refuse the rest.
 
     An observed class that fails refuses everything: the harvest itself is
-    then suspect. A placed-only class that fails is refused on its own.
+    then suspect. A placed-only class that fails is refused on its own, and a
+    class the ``next`` chain did not reach (absent from the placement) is
+    refused as unreached, overriding any earlier refusal of it.
     """
     found: dict[str, int] = {}
     for label in classes.order:
         name, va = class_symbol(label), placement.addresses.get(label)
+        if va is None:
+            refusals[name] = SCHED_CLASSES_CHAIN_UNREACHED_WARNING.format(name)
         if name in refusals or va is None:
             continue
         if _looks_like_class(reads, va, classes.function_pointers, is_text):

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
+from pakunoda.recovery import sockfs_ops
 from pakunoda.recovery.sockfs_ops import (
     MIN_SOCKET_FILES,
     SOCKET_FILE_OPS,
@@ -25,6 +26,7 @@ from pakunoda.recovery.sockfs_ops import (
     SOCKFS_OPS_NO_BTF_WARNING,
     SOCKFS_OPS_NO_SOCKFS_WARNING,
     SOCKFS_OPS_RING_WARNING,
+    SOCKFS_OPS_SYMBOLS,
     recover_sockfs_ops,
 )
 from tests.unit.recovery.synthetic_swept import FakeReads
@@ -323,3 +325,166 @@ def test_open_super_block_ring_refuses_both() -> None:
     world.memory.put(world.sockfs + _S_LIST, 0)
     _, refusals = _recover(world)
     assert refusals[SOCKET_FILE_OPS] == SOCKFS_OPS_RING_WARNING.format(SOCKET_FILE_OPS)
+
+
+# --- chunked descriptor reads: identical to one ``ptr`` per slot ------------
+
+
+def _per_slot(reads: FakeReads, fd: int, count: int) -> list[int]:
+    """The pre-chunking reference: one ``ptr`` per slot, unreadable as 0."""
+    return [reads.ptr(fd + index * 8) or 0 for index in range(count)]
+
+
+def _chunked(reads: FakeReads, fd: int, count: int) -> list[int]:
+    return list(sockfs_ops._slot_values(reads, fd, count, 8))
+
+
+def _holed_array(pointer_floor: int = 0) -> tuple[FakeReads, int, int]:
+    """A descriptor array over three pages whose middle page is unreadable.
+
+    It starts mid-page and ends mid-page; the mapped pages mix NULL slots, live
+    pointers and a small non-NULL word that a *pointer_floor* makes ``ptr``
+    refuse. The hole's first half is unreadable; its second half holds loose
+    (readable) words, so the hole page reads partially.
+    """
+    reads = FakeReads(pointer_floor=pointer_floor)
+    base = _HEAP + 0x10_0000
+    reads.map(base, 0x1000)
+    reads.map(base + 0x2000, 0x1000)
+    fd = base + 0xF00
+    count = (0x2000 + 0x100) // 8
+    for index in range(0, count, 3):
+        va = fd + index * 8
+        if not base + 0x1000 <= va < base + 0x1800:
+            reads.put(va, _HEAP + index * 0x40)
+    reads.put(fd + 8, 0x1234)
+    reads.put(base + 0x2000 + 0x18, 0x99)
+    return reads, fd, count
+
+
+def test_chunked_slots_match_per_slot_across_a_hole() -> None:
+    reads, fd, count = _holed_array()
+    hole = range(fd + 0x100, fd + 0x900, 8)
+    assert all(reads.raw(va, 8) is None for va in hole)
+    assert _chunked(reads, fd, count) == _per_slot(reads, fd, count)
+    assert any(_per_slot(reads, fd + 0x900, 0x700 // 8))
+
+
+def test_chunked_slots_match_per_slot_when_ptr_refuses_small_words() -> None:
+    reads, fd, count = _holed_array(pointer_floor=_HEAP)
+    expected = _per_slot(reads, fd, count)
+    assert 0x1234 not in expected
+    assert _chunked(reads, fd, count) == expected
+
+
+def test_chunked_slots_match_per_slot_for_loose_words_with_a_gap() -> None:
+    reads = FakeReads()
+    fd = _HEAP + 0xFF8
+    reads.put_words(fd, _HEAP, 0, _HEAP + 8, 0, _HEAP + 16)
+    reads.forget(fd + 16)
+    assert _chunked(reads, fd, 6) == _per_slot(reads, fd, 6)
+
+
+def test_chunked_slots_answer_null_slots_without_ptr() -> None:
+    reads, fd, count = _holed_array()
+    calls: list[int] = []
+    original = reads.ptr
+
+    def counting_ptr(va: int, /) -> int | None:
+        calls.append(va)
+        return original(va)
+
+    reads.ptr = counting_ptr  # type: ignore[method-assign]
+    values = _chunked(reads, fd, count)
+    readable_nulls = [
+        va for va, value in zip(range(fd, fd + count * 8, 8), values, strict=True)
+        if value == 0 and original(va) == 0
+    ]
+    assert not set(calls) & set(readable_nulls)
+
+
+def test_recovery_unchanged_with_a_hole_in_a_descriptor_table() -> None:
+    world = _World()
+    world.super_blocks((world.decoy_sb, _TMPFS_MAGIC), (world.sockfs, SOCKFS_MAGIC))
+    world.ops(_SOCKET_FILE_OPS)
+    foreign = world.socket_file(world.ops(0xFFFF_FFFF_8232_1800))
+    table = world.files_struct(world.socket_file(), foreign, world.socket_file())
+    world.tasks(world.files_struct(), table)
+    assert SOCKET_FILE_OPS in _recover(world)[1]
+    fdt = world.memory.word(table + _FDT) or 0
+    fd = world.memory.word(fdt + _FD) or 0
+    world.memory.forget(fd + 8)
+    found, _ = _recover(world)
+    assert found[SOCKET_FILE_OPS] == _SOCKET_FILE_OPS
+
+
+def test_max_tasks_is_shared_with_sched_classes() -> None:
+    from pakunoda.recovery import sched_classes
+
+    assert sockfs_ops.MAX_TASKS == sched_classes.MAX_TASKS
+
+
+# --- wanted: only the requested verdicts are computed -----------------------
+
+
+class _ReadLog(FakeReads):
+    """`FakeReads` that records every ``ptr`` VA."""
+
+    def __init__(self, memory: FakeReads) -> None:
+        super().__init__(segments=memory.segments, loose=memory.loose)
+        self.seen: list[int] = []
+
+    def ptr(self, va: int, /) -> int | None:
+        self.seen.append(va)
+        return super().ptr(va)
+
+
+def _recover_wanted(
+    reads: FakeReads, wanted: set[str] | None, head: int | None = _SUPER_BLOCKS,
+) -> tuple[dict[str, int], dict[str, str]]:
+    return recover_sockfs_ops(
+        btf_table=_btf_table(), reads=reads, super_blocks_head=head,
+        init_task_va=_INIT_TASK, in_image=lambda va: va in _IMAGE,
+        is_text=lambda va: va in _TEXT, wanted=wanted,
+    )
+
+
+def test_wanted_none_is_both() -> None:
+    world = _standard(_World())
+    assert _recover_wanted(world.memory, None) == _recover(world)
+
+
+def test_wanted_both_names_is_both() -> None:
+    world = _standard(_World())
+    assert _recover_wanted(world.memory, set(SOCKFS_OPS_SYMBOLS)) == _recover(world)
+
+
+def test_wanted_dentry_ops_skips_the_descriptor_walk() -> None:
+    reads = _ReadLog(_standard(_World()).memory)
+    found, refusals = _recover_wanted(reads, {SOCKFS_DENTRY_OPERATIONS})
+    assert found == {SOCKFS_DENTRY_OPERATIONS: _SOCKFS_DOPS}
+    assert refusals == {}
+    assert _INIT_TASK + _FILES not in reads.seen
+
+
+def test_wanted_socket_file_ops_only() -> None:
+    found, refusals = _recover_wanted(_standard(_World()).memory, {SOCKET_FILE_OPS})
+    assert found == {SOCKET_FILE_OPS: _SOCKET_FILE_OPS}
+    assert refusals == {}
+
+
+def test_wanted_empty_reads_nothing() -> None:
+    reads = _ReadLog(_standard(_World()).memory)
+    assert _recover_wanted(reads, set()) == ({}, {})
+    assert reads.seen == []
+
+
+def test_wanted_ignores_unknown_names() -> None:
+    world = _standard(_World())
+    assert _recover_wanted(world.memory, {"init_task", SOCKET_FILE_OPS}) == (
+        {SOCKET_FILE_OPS: _SOCKET_FILE_OPS}, {})
+
+
+def test_wanted_limits_shared_refusals() -> None:
+    _, refusals = _recover_wanted(_standard(_World()).memory, {SOCKET_FILE_OPS}, head=None)
+    assert refusals == {SOCKET_FILE_OPS: SOCKFS_OPS_NO_ANCHOR_WARNING.format(SOCKET_FILE_OPS)}

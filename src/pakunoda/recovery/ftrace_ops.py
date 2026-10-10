@@ -143,8 +143,8 @@ FTRACE_CHAIN_BROKEN_WARNING = (
 class _OpsLayout:
     """`struct ftrace_ops` byte offsets, the flags width and the sentinel's flags.
 
-    *stub_flag* is ``FTRACE_OPS_FL_STUB``; *stub_flags* is every value the
-    sentinel's ``flags`` may hold on this kernel (see the module docstring).
+    *stub_flag* is ``FTRACE_OPS_FL_STUB``; *recursion_safe* is the pre-5.11
+    ``FTRACE_OPS_FL_RECURSION_SAFE``, or None when BTF does not define it.
     """
 
     next: int
@@ -154,7 +154,19 @@ class _OpsLayout:
     local_hash: int
     flags_size: int
     stub_flag: int
-    stub_flags: frozenset[int]
+    recursion_safe: int | None
+
+    @property
+    def stub_flags(self) -> frozenset[int]:
+        """The exact ``flags`` values ``ftrace_list_end`` may hold on this kernel.
+
+        ``STUB`` always; ``STUB | RECURSION_SAFE`` only when BTF still defines
+        ``FTRACE_OPS_FL_RECURSION_SAFE`` (pre-5.11). An exact set, not a "STUB
+        bit set" test, so ``global_ops`` (0x2040) stays out.
+        """
+        if self.recursion_safe is None:
+            return frozenset({self.stub_flag})
+        return frozenset({self.stub_flag, self.stub_flag | self.recursion_safe})
 
 
 def recover_ftrace_pair(
@@ -210,32 +222,16 @@ def _ops_layout(btf_table: BTFTypeTable, word_bytes: int) -> _OpsLayout | str:
     if stub is None:
         return FTRACE_NO_STUB_FLAG_WARNING
     next_off, func, flags, func_hash, local_hash = (offset for offset, _ in resolved)
-    return _OpsLayout(next_off, func, flags, func_hash, local_hash, flags_size, stub,
-                      _sentinel_flags(btf_table, stub))
-
-
-def _sentinel_flags(btf_table: BTFTypeTable, stub: int) -> frozenset[int]:
-    """The exact ``flags`` values ``ftrace_list_end`` may hold, given *stub*.
-
-    ``STUB`` always; ``STUB | RECURSION_SAFE`` only when BTF still defines
-    ``FTRACE_OPS_FL_RECURSION_SAFE`` (pre-5.11). An exact set, not a "STUB
-    bit set" test, so ``global_ops`` (0x2040) stays out.
-    """
     recursion_safe = _enumerator_value(btf_table, _RECURSION_SAFE_ENUMERATOR)
-    if recursion_safe is None:
-        return frozenset({stub})
-    return frozenset({stub, stub | recursion_safe})
+    return _OpsLayout(next_off, func, flags, func_hash, local_hash, flags_size, stub,
+                      recursion_safe)
 
 
 def _list_walker(bodies: SweptBodies | None) -> DecodedFunction | None:
-    """The first of `_LIST_FUNCS` the sweep names, else None."""
+    """The first of `_LIST_FUNCS` the sweep names, else None (looked up lazily)."""
     if bodies is None:
         return None
-    for name in _LIST_FUNCS:
-        walker = bodies.by_name(name)
-        if walker is not None:
-            return walker
-    return None
+    return next(filter(None, map(bodies.by_name, _LIST_FUNCS)), None)
 
 
 def _enumerator_value(btf_table: BTFTypeTable, name: str) -> int | None:

@@ -109,12 +109,7 @@ def parse_regions(data: bytes | mmap.mmap) -> list[VMwareRegion]:
 
 
 def _unpack(layout: struct.Struct, data: bytes | mmap.mmap, offset: int) -> tuple[Any, ...]:
-    if offset < 0 or offset + layout.size > len(data):
-        raise TruncatedDataError(
-            f"VMware checkpoint truncated: {layout.size} bytes at {offset:#x} "
-            f"past its end ({len(data):#x})"
-        )
-    return layout.unpack_from(data, offset)
+    return layout.unpack(_bytes_at(data, offset, layout.size))
 
 
 def _memory_group_offset(data: bytes | mmap.mmap, group_count: int) -> int:
@@ -179,9 +174,11 @@ def _skip_blob(data: bytes | mmap.mmap, body: int, version: int) -> int:
 
 
 def _bytes_at(data: bytes | mmap.mmap, offset: int, length: int) -> bytes:
-    if offset + length > len(data):
+    """*length* bytes at *offset*, or `TruncatedDataError`: the one bounds check."""
+    if offset < 0 or offset + length > len(data):
         raise TruncatedDataError(
-            f"VMware checkpoint truncated: {length} bytes at {offset:#x} past its end"
+            f"VMware checkpoint truncated: {length} bytes at {offset:#x} "
+            f"past its end ({len(data):#x})"
         )
     return bytes(data[offset : offset + length])
 
@@ -196,7 +193,8 @@ def _regions_from_tags(tags: Mapping[_TagKey, int | None]) -> list[VMwareRegion]
 
 def _region(tags: Mapping[_TagKey, int | None], index: int) -> VMwareRegion:
     pages = [tags.get((name, (index,))) for name in ("regionPPN", "regionPageNum", "regionSize")]
-    if any(value is None for value in pages) or pages[2] == 0:
+    present = [value for value in pages if value is not None]
+    if len(present) != len(pages) or present[2] == 0:
         raise CorruptedDataError(f"VMware region {index} is incomplete or empty: {pages}")
-    ppn, page_num, size = (int(value or 0) * VMWARE_PAGE_SIZE for value in pages)
+    ppn, page_num, size = (value * VMWARE_PAGE_SIZE for value in present)
     return VMwareRegion(physical_start=ppn, file_offset=page_num, length=size)

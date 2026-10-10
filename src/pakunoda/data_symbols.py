@@ -18,7 +18,7 @@ from functools import cache, cached_property
 from itertools import compress, islice
 from operator import and_
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from pakunoda.arch.base import ArchDefinition, merge_spans
 from pakunoda.arch.data_refs import MAX_SWEEP_BYTES
@@ -75,8 +75,10 @@ from pakunoda.recovery.list_sentinels import (
     SUPER_BLOCKS_NO_ANCHOR_WARNING,
     recover_net_namespace_list,
     recover_super_blocks,
+    tolerating_list_poison2,
 )
 from pakunoda.recovery.mod_tree import recover_mod_tree
+from pakunoda.recovery.module_list import MAX_MODULE_STATE
 from pakunoda.recovery.module_symbols import read_loaded_modules
 from pakunoda.recovery.mount_hash import (
     MOUNT_HASHTABLE,
@@ -125,7 +127,7 @@ from pakunoda.recovery.timekeeping import (
 from pakunoda.recovery.tty_drivers import TTY_DRIVERS_NO_BODY_WARNING, recover_tty_drivers
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
     from pakunoda.arch.data_refs import DecodedFunction
     from pakunoda.recovery.module_symbols import ModuleRegion
@@ -1424,9 +1426,9 @@ def synthesize_data_symbols(
             """
             if expected_pgd_va is None:
                 return _va_to_phys
-            return _attach_verified_walker(
-                dump, translator, init_task, expected_pgd_va, arch, vmcoreinfo=vmcoreinfo,
-            ).translate
+            return (_self_tested_translator(
+                dump, translator, init_task, expected_pgd_va, arch, vmcoreinfo,
+            ) or translator).translate
 
         def _read_ptr_at_va(va: int) -> int | None:
             """Read a pointer at runtime VA *va*, or None if it is unreachable.
@@ -1467,10 +1469,12 @@ def synthesize_data_symbols(
         if expected_pgd_va is None and (candidate is None or not candidate.confirmed):
             candidate = _confirm_init_mm_by_walker(
                 init_mm_candidates,
-                lambda pgd: _self_tested_translator(
-                    dump, translator, init_task, pgd, arch, vmcoreinfo),
-                lambda c, walked: _mm_heads_own_list(
-                    c, mmlist_off, dump, arch, walked.translate),
+                lambda pgd: _build_verified_walker(
+                    dump, translator, init_task, pgd, arch,
+                    page_size=None if vmcoreinfo is None else vmcoreinfo.page_size),
+                lambda c, walker: _mm_heads_own_list(
+                    c, mmlist_off, dump, arch,
+                    _with_measured_walker(translator, walker, init_task).translate),
             ) or candidate
         if candidate is not None and candidate.confirmed:
             swapper_pgd_va = candidate.pgd_va
@@ -1669,7 +1673,9 @@ def synthesize_data_symbols(
     # (a default base that is wrong) only a verified walk reaches them.
     init_net_source = DerivationSource("init_net", init_net_va, init_net_refusal)
     _recover_net_namespace_list_step(
-        init_net_source, btf_table, _read_ptr, translator, publication,
+        init_net_source, btf_table,
+        tolerating_list_poison2(_read_ptr, _raw_word_reader(dump, arch)),
+        translator, publication,
     )
     _recover_pid_and_user_ns_step(
         btf_table, init_task.phys, nsproxy_chain, init_cred_source,
@@ -1792,7 +1798,7 @@ def synthesize_data_symbols(
             list_prev_off=btf_member_offset(btf_table, "list_head", "prev"),
             extra_bodies=extra_bodies,
             mod_state_off=btf_member_offset(btf_table, "module", "state"),
-            in_image=translator.in_image_by_walk,
+            in_image=_page_memo_in_image_by_walk(translator, arch.page_size),
         )
         modules_head = modules_va if modules_va is not None else refusal
         if modules_va is not None:
@@ -2760,15 +2766,20 @@ def _recover_sockfs_ops_step(
     published `super_blocks` and the task ring. Its answer supersedes the
     fingerprint's refusal; its own refusal never overwrites an earlier one.
     """
-    known = {**(symbols or {}), **out.synthesized}
-    wanted = SOCKFS_OPS_SYMBOLS - known.keys()
+    known = symbols or {}
+    # Built as ``SOCKFS_OPS_SYMBOLS - {**known, **synthesized}.keys()`` was --
+    # a copy, then discards -- without merging the two tables.
+    wanted = set(SOCKFS_OPS_SYMBOLS)
+    wanted.difference_update(
+        [name for name in SOCKFS_OPS_SYMBOLS if name in known or name in out.synthesized])
     if not wanted:
         return
-    head = known.get("super_blocks")
+    head = _layered_get("super_blocks", known, out.synthesized)
     found, refused = recover_sockfs_ops(
         btf_table=inputs.btf_table, reads=inputs.reader,
         super_blocks_head=None if head is None else reshift(head),
         init_task_va=inputs.init_task_va, in_image=in_image, is_text=inputs.is_text,
+        wanted=wanted,
     )
     for name in wanted & found.keys():
         out.reporter.supersede(name)
@@ -2802,6 +2813,16 @@ class _PhysReads:
 
     ptr: Callable[[int], int | None]
     u32: Callable[[int], int | None]
+
+
+def _raw_word_reader(dump: MemoryDump, arch: ArchDefinition) -> Callable[[int], int | None]:
+    """A pointer-sized word at a physical address, unmasked and unvalidated, or None."""
+    def read(phys: int) -> int | None:
+        try:
+            return int(struct.unpack(arch.pointer_format, dump.read(phys, arch.pointer_size))[0])
+        except Exception:
+            return None
+    return read
 
 
 def _recover_net_namespace_list_step(
@@ -3394,11 +3415,32 @@ def _marks_table_end(table: int, entries: int, word: int) -> Callable[[int], boo
 
 def _end_marker(
     table: int, entries: int, word: int, emitted: Mapping[str, int],
+    overrides: Mapping[str, int] | None = None,
 ) -> str | None:
-    """The name of the lowest symbol `_end_is_marked` accepts in *emitted*, or None."""
+    """The name of the lowest symbol `_end_is_marked` accepts in *emitted*, or None.
+
+    *overrides* layers over *emitted* without a merged copy: a name in both
+    is judged at its *overrides* address, as ``{**emitted, **overrides}`` would.
+    """
     inside = _marks_table_end(table, entries, word)
-    marks = sorted((va, name) for name, va in emitted.items() if inside(va))
+    items = _layered_items(emitted, overrides or {})
+    marks = sorted((va, name) for name, va in items if inside(va))
     return marks[0][1] if marks else None
+
+
+def _layered_items(
+    base: Mapping[str, int], overrides: Mapping[str, int],
+) -> Iterator[tuple[str, int]]:
+    """The items of ``{**base, **overrides}`` (overrides first), without building that dict."""
+    yield from overrides.items()
+    yield from ((name, va) for name, va in base.items() if name not in overrides)
+
+
+def _layered_get(
+    name: str, base: Mapping[str, int], overrides: Mapping[str, int],
+) -> int | None:
+    """``{**base, **overrides}.get(name)``, without building that dict."""
+    return overrides[name] if name in overrides else base.get(name)
 
 
 #: The never-assigned rows that bound a synthesized ``sys_call_table``'s length.
@@ -3425,15 +3467,12 @@ def _recover_sys_call_table_end_step(
     table_link = synthesized.get("sys_call_table")
     if symbols is None or "sys_call_table" in symbols or table_link is None:
         return
-    reshift = table_end.frame.reshift
-    extent = _symbol_text_extent(symbols, reshift) or table_end.text_extent()
-    table_va = reshift(table_link)
-    entries = None if extent is None else measure_table_length(
-        table_va, _SYS_CALL_TABLE_NEVER_ASSIGNED_ROWS, extent, table_end.name_free)
+    table_va = table_end.frame.reshift(table_link)
+    entries = _measured_table_entries(table_end, symbols, table_va)
     arch = inputs.reader.arch
     word = arch.pointer_size
     marker = None if entries is None else _end_marker(
-        table_link, entries, word, {**symbols, **synthesized})
+        table_link, entries, word, symbols, synthesized)
     if marker is not None:
         _refuse_vdso_mapping(reporter, symbols, synthesized,
                              VDSO_MAPPING_END_MARKED_REFUSAL.format(marker=marker))
@@ -3446,6 +3485,15 @@ def _recover_sys_call_table_end_step(
     _publish_table_end(end, reason, entries, table_end.frame, synthesized, metadata_sink)
     _refuse_vdso_mapping(reporter, symbols, synthesized,
                          reason or VDSO_MAPPING_NOT_NEXT_OBJECT_REFUSAL)
+
+
+def _measured_table_entries(
+    table_end: _TableEndInputs, symbols: Mapping[str, int], table_va: int,
+) -> int | None:
+    """The synthesized sys_call_table's entry count, measured over the text extent."""
+    extent = _symbol_text_extent(symbols, table_end.frame.reshift) or table_end.text_extent()
+    return None if extent is None else measure_table_length(
+        table_va, _SYS_CALL_TABLE_NEVER_ASSIGNED_ROWS, extent, table_end.name_free)
 
 
 def _refuse_vdso_mapping(
@@ -3586,18 +3634,34 @@ def _text_symbol_starts(
     """
     if symbols is None:
         return None
-    if ksymtab_values is None:
-        return _TextSymbolStarts(symbols, frame.deshift, is_text)
+    if ksymtab_values is not None and not _names_text_tier(
+        symbols, frame, is_text, ksymtab_values,
+    ):
+        logger.debug("/proc/net: the table names no text tier beyond the exports; "
+                     "no symbol-start test")
+        return None
+    return _TextSymbolStarts(symbols, frame.deshift, is_text)
+
+
+def _names_text_tier(
+    symbols: Mapping[str, int],
+    frame: _KaslrFrame,
+    is_text: Callable[[int], bool],
+    ksymtab_values: Collection[int],
+) -> bool:
+    """Whether *symbols* holds `_TEXT_TIER_MIN_UNEXPORTED` text values beyond the exports."""
     exports = frozenset(ksymtab_values)
     unexplained = (
         va for va in map(frame.reshift, symbols.values())
         if va not in exports and is_text(va)
     )
-    if next(islice(unexplained, _TEXT_TIER_MIN_UNEXPORTED - 1, None), None) is None:
-        logger.debug("/proc/net: the table names no text tier beyond the exports; "
-                     "no symbol-start test")
-        return None
-    return _TextSymbolStarts(symbols, frame.deshift, is_text)
+    return _has_at_least(unexplained, _TEXT_TIER_MIN_UNEXPORTED)
+
+
+def _has_at_least(items: Iterable[object], count: int) -> bool:
+    """Whether *items* yields at least *count* (>= 1) elements, consuming no more."""
+    missing = object()
+    return next(islice(items, count - 1, None), missing) is not missing
 
 
 def _kernel_text_predicate(
@@ -3944,12 +4008,19 @@ def _attach_verified_walker(
     )
     if walker is None:
         return translator
-    walking = translator.with_walker(walker).with_measured_image_end(
-        init_task.phys + init_task.va_to_pa_delta,
-    )
+    walking = _with_measured_walker(translator, walker, init_task)
     if walking.image_end is not None:
         logger.debug("kernel image end measured at %#x (runtime)", walking.image_end)
     return walking
+
+
+def _with_measured_walker(
+    translator: VirtualTranslator, walker: PageTableWalker, init_task: InitTaskResult,
+) -> VirtualTranslator:
+    """*translator* walking with *walker*, its image end measured from `init_task` (R245)."""
+    return translator.with_walker(walker).with_measured_image_end(
+        init_task.phys + init_task.va_to_pa_delta,
+    )
 
 
 def _recover_log_buf_step(
@@ -5634,6 +5705,9 @@ def _heads_its_own_list(
     return read_ptr_at_va(next_va + pointer_size) == node_va
 
 
+#: What `_confirm_init_mm_by_walker`'s *walking* yields for a working root.
+_Walked = TypeVar("_Walked")
+
 #: At most this many distinct ``pgd`` values get a walker built to test them:
 #: the walker route is for a window holding a handful of survivors (2 on Pixel 7
 #: Android), not the thousand a filter alone can leave.
@@ -5642,15 +5716,17 @@ _MAX_WALKER_TESTED_PGDS = 16
 
 def _confirm_init_mm_by_walker(
     candidates: Sequence[InitMmCandidate],
-    walking: Callable[[int], VirtualTranslator | None],
-    heads_own_list: Callable[[InitMmCandidate, VirtualTranslator], bool],
+    walking: Callable[[int], _Walked | None],
+    heads_own_list: Callable[[InitMmCandidate, _Walked], bool],
 ) -> InitMmCandidate | None:
     """The one candidate whose ``pgd`` is a working page-table root, or None (R249).
 
     For a dump with no independently-known `swapper_pg_dir` (a LEMON capture
     leaves no vmcoreinfo, and the masked regime withholds the symbol), the scan
-    can only rank. *walking* returns a translator whose walker anchored at a
-    ``pgd`` passed `_build_verified_walker`'s self-test, or None. Exactly one
+    can only rank. *walking* returns a walker (or a translator walking with
+    one) anchored at a ``pgd`` that passed `_build_verified_walker`'s
+    self-test, or None; it is not asked again once a second ``pgd`` passes,
+    since that alone leaves the answer ambiguous. Exactly one
     ``pgd`` may pass, and of the candidates carrying it exactly one may pass
     *heads_own_list* (the `tboot_mm` gate, walked); otherwise None -- a twin or
     a second working root leaves it ambiguous, as before.
@@ -5658,12 +5734,27 @@ def _confirm_init_mm_by_walker(
     pgds = sorted({c.pgd_va for c in candidates})
     if not pgds or len(pgds) > _MAX_WALKER_TESTED_PGDS:
         return None
-    roots = [(pgd, t) for pgd in pgds if (t := walking(pgd)) is not None]
-    if len(roots) != 1:
+    root = _sole_working_root(pgds, walking)
+    if root is None:
         return None
-    pgd, translator = roots[0]
-    linked = [c for c in candidates if c.pgd_va == pgd and heads_own_list(c, translator)]
+    pgd, walked = root
+    linked = [c for c in candidates if c.pgd_va == pgd and heads_own_list(c, walked)]
     return replace(linked[0], confirmed=True) if len(linked) == 1 else None
+
+
+def _sole_working_root(
+    pgds: Sequence[int], walking: Callable[[int], _Walked | None],
+) -> tuple[int, _Walked] | None:
+    """The one ``(pgd, walking(pgd))`` that is not None, or None; stops at a second."""
+    found: tuple[int, _Walked] | None = None
+    for pgd in pgds:
+        walked = walking(pgd)
+        if walked is None:
+            continue
+        if found is not None:
+            return None
+        found = (pgd, walked)
+    return found
 
 
 def _self_tested_translator(
@@ -6110,10 +6201,6 @@ def _read_module_name(
     return raw[:nul]
 
 
-#: ``enum module_state``: LIVE, COMING, GOING, UNFORMED (unchanged since 3.7).
-_MODULE_STATES = range(4)
-
-
 def _has_module_state(
     dump: MemoryDump, arch: ArchDefinition, mod_list_phys: int, mod_list_off: int, state_off: int,
 ) -> bool:
@@ -6123,14 +6210,16 @@ def _has_module_state(
     name at the same offset from its list entry: on Pixel 7 Android the USB
     FunctionFS ``ffs_devices`` ring ("ptp", "mtp", "adb") passed every other
     check and was published as `modules` (R249). Its slot at ``state`` holds
-    a kernel pointer, never a small enum value.
+    a kernel pointer, never a small enum value. ``enum module_state`` (LIVE,
+    COMING, GOING, UNFORMED, unchanged since 3.7) shares its bound with the
+    carve in `recovery.module_list`.
     """
     try:
         raw = dump.read(mod_list_phys - mod_list_off + state_off, 4)
         state = struct.unpack(f"{arch.endianness.value}I", raw)[0]
     except Exception:
         return False
-    return state in _MODULE_STATES
+    return bool(state <= MAX_MODULE_STATE)
 
 
 def _walk_module_ring(
@@ -6394,6 +6483,33 @@ def _page_memo_translator(
         return None if base is None else base + (va & offset_mask)
 
     return translate
+
+
+def _page_memo_in_image_by_walk(
+    translator: VirtualTranslator, page_size: int,
+) -> Callable[[int], bool]:
+    """`VirtualTranslator.in_image_by_walk` with its walks memoised per page.
+
+    The same answer for every *va*: a walk maps whole pages, so the walked
+    address of any VA on a page is the page's walked base plus its offset
+    (`_page_memo_translator`). The ``modules`` scan asks it of every
+    in-window ring member, and without the memo each one re-walked the page
+    tables. Build it per recovery; the memo must not outlive the walker.
+    """
+    walker, delta = translator.walker, translator.image_delta
+    if walker is None or delta is None:
+        return translator.in_image_by_walk
+    walk = _page_memo_translator(walker.walk, page_size)
+    mask = translator.arch.mask_pointer
+
+    def in_image(va: int) -> bool:
+        if not translator.in_image_window(va):
+            return False
+        masked = mask(va)
+        walked = walk(masked)
+        return walked is None or walked == masked - delta
+
+    return in_image
 
 
 def _single_validating_ring(

@@ -384,6 +384,27 @@ def _is_list_poison2(value: int) -> bool:
     )
 
 
+def tolerating_list_poison2(
+    read_ptr: Callable[[int], int | None],
+    read_word: Callable[[int], int | None],
+) -> Callable[[int], int | None]:
+    """*read_ptr*, except that a word equal to `LIST_POISON2` is returned raw.
+
+    The kernel-VA readers the walks are given drop any word that is not a
+    kernel address, and `LIST_POISON2` is deliberately not one -- so without
+    this the ``prev`` `_poison_verdict` forgives never reaches it, and the walk
+    refuses as unreadable first. *read_word* reads the same word unfiltered.
+    Only the exact poison value passes; every other non-pointer stays None.
+    """
+    def read(phys: int) -> int | None:
+        value = read_ptr(phys)
+        if value is not None:
+            return value
+        raw = read_word(phys)
+        return raw if raw is not None and _is_list_poison2(raw) else None
+    return read
+
+
 def _ring_nodes(
     start: int,
     prev_off: int,

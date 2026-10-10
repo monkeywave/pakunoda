@@ -63,6 +63,10 @@ PROVENANCE = "module-list carve"
 #: weak gate -- zeroed memory passes it -- so the name gate carries the weight.
 _MAX_MODULE_STATE = 3
 
+#: Public name for the same bound, for the BTF-driven twin in ``data_symbols``
+#: (`_has_module_state`), so the two gates cannot drift apart.
+MAX_MODULE_STATE = _MAX_MODULE_STATE
+
 #: Termination bound for the ring walk.  Real module counts are in the low
 #: hundreds; this only has to stop a walk over corrupt data, and mirrors the
 #: bound the BTF-driven twin in ``data_symbols`` uses for the same reason.
